@@ -3,6 +3,8 @@
 //! [`Decoder`] accepts input in arbitrary pieces, joins fragments and returns
 //! whole messages and control frames. [`Encoder`] writes single frames and
 //! refuses sequences that a peer would have to reject.
+#[cfg(verus_only)]
+use crate::stream::{self, State};
 use crate::{utf8::Utf8, CloseCode, CloseFrame, Message};
 use std::fmt;
 
@@ -100,7 +102,8 @@ impl Partial {
         requires match *old(self) { Partial::Text(_, u) => u.wf(), _ => true },
         ensures ({
             let b = mask::masked(old(bytes)@, key, 0);
-            match (*old(self), *final(self)) {
+            &&& b.len() == 0 ==> r.is_ok()
+            &&& match (*old(self), *final(self)) {
                 (Partial::Binary(x), Partial::Binary(y)) => r.is_ok() && y@ == x@ + b,
                 (Partial::Text(s, u), Partial::Text(t, v)) => {
                     let all = u.held(&s) + b;
@@ -119,7 +122,13 @@ impl Partial {
                 // The check needs the plain bytes in one place.
                 apply_mask(key, 0, bytes);
                 #[cfg(verus_only)]
-                proof! { crate::text::classify(state.held(text) + bytes@); }
+                proof! {
+                    crate::text::classify(state.held(text) + bytes@);
+                    if bytes@.len() == 0 {
+                        state.status(text);
+                        assert(state.held(text) + bytes@ =~= state.held(text));
+                    }
+                }
                 if state.push(bytes, text).is_err() {
                     return Err(ProtocolError::InvalidUtf8);
                 }
@@ -165,6 +174,17 @@ impl fmt::Debug for Decoder {
 #[cfg(verus_only)]
 verus! {
 impl Decoder {
+    pub closed spec fn state(&self) -> State {
+        State {
+            role: self.role, limits: self.limits, h: self.header@.take(self.filled as int),
+            frame: self.frame, size: self.size, ctrl: self.control@, closed: self.closed,
+            data: match self.partial {
+                Some(Partial::Text(s,u)) => Some((true,u.held(&s))),
+                Some(Partial::Binary(b)) => Some((false,b@)),
+                None => None,
+            },
+        }
+    }
     pub closed spec fn failed(&self) -> Option<ProtocolError> { self.failure }
     pub closed spec fn side(&self) -> Role { self.role }
     pub open spec fn message_input(&self, w: Seq<u8>) -> bool {
@@ -230,9 +250,10 @@ impl Event {
 #[cfg_attr(verus_only, verus_verify)]
 impl Decoder {
     /// `role` is the local side, so a server expects masked frames.
-    #[cfg_attr(verus_only, verus_spec(r => ensures r.wf(), r.idle(), r.side() == role, !r.stopped(), r.failed().is_none(), r.bounds() == limits, r.held() == 0))]
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.wf(), r.idle(), r.side() == role, !r.stopped(), r.failed().is_none(), r.bounds() == limits, r.held() == 0,
+        r.state() == (State { role, limits, h: seq![], frame: None, size: 0, data: None, ctrl: seq![], closed: false })))]
     pub fn new(role: Role, limits: Limits) -> Self {
-        Self {
+        let decoder = Self {
             role,
             limits,
             header: [0; 14],
@@ -243,7 +264,10 @@ impl Decoder {
             control: Vec::new(),
             failure: None,
             closed: false,
-        }
+        };
+        #[cfg(verus_only)]
+        proof! { assert(decoder.state().h =~= seq![]); assert(decoder.control@ =~= seq![]); }
+        decoder
     }
 
     /// Decode until one item is complete or the input is exhausted. Return the
@@ -256,6 +280,10 @@ impl Decoder {
         requires old(self).failed().is_some() || old(self).wf(),
         ensures final(self).bounds() == old(self).bounds(),
             old(self).message_input(old(input)@) ==> delivered(r, old(input)@, old(self).side()),
+            old(self).failed().is_none() ==> match r {
+                Ok((n,e)) => stream::run(old(self).state(),old(input)@.take(n as int)) == stream::observe(final(self).state(),e),
+                Err(e) => stream::run(old(self).state(),old(input)@) == stream::bad(e),
+            },
             old(self).failed().is_some() ==> r.is_err() && r.unwrap_err() == old(self).failed().unwrap() && *final(self) == *old(self),
             r.is_err() ==> final(self).failed() == Some(r.unwrap_err()),
             old(self).stopped() && old(self).failed().is_none() ==> r == Ok((old(input).len(), None::<Event>)) && final(self).stopped(),
@@ -289,6 +317,10 @@ impl Decoder {
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(), old(self).frame.is_none(),
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
             final(self).closed == old(self).closed,
+            !old(self).closed ==> match r {
+                Ok(n) => stream::run(old(self).state(),input@.take(n as int)) == stream::settle(final(self).state()),
+                Err(e) => stream::run(old(self).state(),input@) == stream::bad(e),
+            },
             r.is_ok() ==> final(self).charged() && r.unwrap() <= input.len() &&
                 (if final(self).frame.is_none() { r.unwrap() == input.len() } else { r.unwrap() > 0 }),
             old(self).message_input(input@) ==> ({
@@ -306,6 +338,11 @@ impl Decoder {
             })
     ))]
     fn prepare(&mut self, input: &[u8]) -> Result<usize, ProtocolError> {
+        #[cfg(verus_only)]
+        proof! {
+            if !self.closed { stream::read(self.state(),input@); }
+            reveal(stream::prepared);
+        }
         let (n, frame) = rules::read_header(
             input,
             &mut self.header,
@@ -326,11 +363,23 @@ impl Decoder {
             }
             self.frame = Some(frame);
         }
+        #[cfg(verus_only)]
+        proof! {
+            if let Some((_,b)) = self.state().data {
+                if b.len() == 0 { assert(b =~= seq![]); }
+            }
+            if self.control@.len() == 0 { assert(self.control@ =~= seq![]); }
+            assert(self.state() == stream::prepared(old(self).state(),old(self).state().h + input@.take(n as int),self.frame));
+        }
         Ok(n)
     }
 
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(),
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
+            match r {
+                Ok((n,e)) => stream::run(old(self).state(),old(input)@.take(n as int)) == stream::observe(final(self).state(),e),
+                Err(e) => stream::run(old(self).state(),old(input)@) == stream::bad(e),
+            },
             old(self).closed ==> r == Ok((old(input).len(), None::<Event>)) && final(self).closed,
             old(self).message_input(old(input)@) ==> delivered(r, old(input)@, old(self).side()),
             r.is_ok() ==> ({
@@ -345,92 +394,165 @@ impl Decoder {
     fn advance(&mut self, input: &mut [u8]) -> Result<(usize, Option<Event>), ProtocolError> {
         #[cfg(verus_only)]
         proof_decl! { let ghost w = input@; let ghost peer = self.role; let ghost single = self.message_input(w); }
+        #[cfg(verus_only)]
+        proof! { reveal(stream::run); }
         let mut used = 0;
         #[cfg_attr(verus_only, verus_spec(
             invariant self.wf(), self.limits == old(self).limits, self.failure == old(self).failure,
                 self.closed == old(self).closed, used <= input.len() == old(input).len(),
                 w == old(input)@, peer == old(self).role, single == old(self).message_input(w),
                 single ==> used == 0 && *self == *old(self) && input@ == w,
-                forall|j: int| used <= j < input.len() ==> #[trigger] input@[j] == old(input)@[j],
+                stream::run(old(self).state(), w.take(used as int)) == stream::quiet(self.state()),
+                input@.skip(used as int) == w.skip(used as int),
             decreases input.len() - used,
         ))]
         loop {
+            #[cfg(verus_only)]
+            proof_decl! { let ghost start = old(self).state(); let ghost prev = self.state(); let ghost pos = used as int; }
+            #[cfg(verus_only)]
+            proof! {
+                reveal(stream::settle);
+                assert(input@.skip(pos) =~= w.skip(pos));
+                stream::follow(start,w,pos,prev,w.len()-pos);
+                assert(w.take(w.len() as int) =~= w);
+                assert(w.skip(pos).take(w.len()-pos) =~= w.skip(pos));
+            }
             if self.closed {
+                #[cfg(verus_only)]
+                proof! { stream::silent(prev,w.skip(pos)); }
                 return Ok((input.len(), None));
             }
             if self.frame.is_none() {
                 #[cfg(verus_only)]
                 proof! { if single { assert(input@.skip(used as int) =~= w); } }
                 used += self.prepare(&input[used..])?;
+                #[cfg(verus_only)]
+                proof! { stream::follow(start,w,pos,prev,used-pos); }
                 if self.frame.is_none() {
                     return Ok((used, None));
                 }
             }
+            #[cfg(verus_only)]
+            proof_decl! { let ghost s = self.state(); let ghost i = used as int; }
+            #[cfg(verus_only)]
+            proof! { assert(stream::run(start,w.take(i)) == stream::settle(s)); }
             // The payload may be empty, so do not wait for another byte.
-            if let Some(frame) = &mut self.frame {
-                let key = turned(frame.key.unwrap_or([0; 4]), frame.received);
-                let count =
-                    rules::consume(&mut frame.received, frame.length, &mut used, input.len());
-                let bytes = &mut input[used - count..used];
-                #[cfg(verus_only)]
-                proof! {
-                    if single {
-                        assert(frame.fin && frame.received == frame.length);
-                        assert(used == w.len());
-                        assert(bytes@ =~= w.skip(rules::end(w, peer)));
-                        assert(key@ =~= rules::key_bytes(w, peer));
-                        assert(mask::masked(bytes@, key, 0) =~= plain(w, peer));
-                    }
+            #[cfg(verus_only)]
+            proof_decl! { let ghost offered = input@; }
+            let result = self.payload(input, &mut used);
+            #[cfg(verus_only)]
+            proof! {
+                stream::link(start,w,i,used as int,s);
+                let bytes = w.subrange(i,used as int);
+                assert forall|j:int| pos <= j < w.len() implies #[trigger] offered[j] == w[j] by {
+                    assert(offered.skip(pos)[j-pos] == w.skip(pos)[j-pos]);
                 }
-                let done = frame.received == frame.length;
-                let (fin, opcode) = (frame.fin, frame.opcode);
-                if opcode.is_control() {
-                    extend_masked(&mut self.control, key, bytes);
-                } else {
-                    #[cfg(verus_only)]
-                    proof! {
-                        if single {
-                            assert(fin && (opcode == Opcode::Text || opcode == Opcode::Binary));
-                            assert(match self.partial {
-                                Some(Partial::Binary(b)) => w[0] == 130 && b@ + mask::masked(bytes@, key, 0) == plain(w, peer),
-                                Some(Partial::Text(s,u)) => w[0] == 129 && u.held(&s) + mask::masked(bytes@, key, 0) == plain(w, peer),
-                                None => false,
-                            });
-                        }
-                    }
-                    match &mut self.partial {
-                        Some(partial) => partial.append(key, bytes)?,
-                        None => return Err(ProtocolError::UnexpectedContinuation),
-                    }
+                assert(offered.subrange(i,used as int) =~= bytes);
+                assert(stream::window(s,bytes) == match result {
+                    Ok(e) => stream::observe(self.state(),e), Err(e) => stream::bad(e),
+                });
+                assert(offered.skip(used as int) =~= w.skip(used as int));
+                if single {
+                    assert(used == w.len());
+                    assert(s.data.unwrap().1 =~= seq![]);
+                    assert(stream::key(s.frame.unwrap())@ =~= rules::key_bytes(w,peer));
+                    assert(bytes =~= w.skip(rules::end(w,peer)));
+                    assert(stream::plain(s.frame.unwrap(),bytes) =~= plain(w,peer));
+                    stream::final_data(s,bytes,plain(w,peer),w[0] == 129);
+                    assert(stream::window(s,bytes).out.len() == 1);
+                    assert(result.is_ok() && result.unwrap().is_some());
+                    assert(stream::window(s,bytes).out[0] == stream::item(result.unwrap().unwrap()));
+                    assert(stream::item(result.unwrap().unwrap()) == stream::Item::Data(w[0] == 129,plain(w,peer)));
                 }
-                #[cfg(verus_only)]
-                proof! {
-                    assert(input@.skip(used as int) =~= old(input)@.skip(used as int));
-                    if single {
-                        assert(match self.partial {
-                            Some(Partial::Binary(b)) => w[0] == 130 && b@ == plain(w, peer),
-                            Some(Partial::Text(s, u)) => w[0] == 129 && u.pending().len() == 0 && encode_utf8(s@) == plain(w, peer),
-                            None => false,
-                        });
-                    }
-                }
-                if !done {
-                    return Ok((used, None));
-                }
-                self.frame = None;
-                self.filled = 0;
-                #[cfg(verus_only)]
-                proof! { assert(self.wf()); }
-                if let Some(event) = self.finish(fin, opcode)? {
-                    return Ok((used, Some(event)));
-                }
+            }
+            let event = result?;
+            if self.frame.is_some() || event.is_some() {
+                return Ok((used, event));
             }
         }
     }
 
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires old(self).charged(), old(self).frame.is_some(), !old(self).closed, *old(used) <= old(input).len(),
+        ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
+            *old(used) <= *final(used) <= old(input).len() == final(input).len(),
+            ({
+                let f = old(self).frame.unwrap();
+                let n = f.received + *final(used) - *old(used);
+                &&& n <= f.length && (n == f.length || *final(used) == old(input).len())
+                &&& r.is_ok() ==> final(self).frame.is_some() == (n < f.length)
+            }),
+            stream::window(old(self).state(),old(input)@.subrange(*old(used) as int,*final(used) as int)) == match r {
+                Ok(e) => stream::observe(final(self).state(),e), Err(e) => stream::bad(e),
+            },
+            r.is_ok() ==> final(self).wf() && final(input)@.skip(*final(used) as int) == old(input)@.skip(*final(used) as int),
+            r.is_ok() && r.unwrap().is_none() ==> !final(self).closed,
+            r.is_ok() && r.unwrap().is_some() ==> final(self).frame.is_none() &&
+                r.unwrap().unwrap().bounded(old(self).limits.max_message) && (r.unwrap().unwrap() is Close ==> final(self).closed)
+    ))]
+    fn payload(
+        &mut self,
+        input: &mut [u8],
+        used: &mut usize,
+    ) -> Result<Option<Event>, ProtocolError> {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost s = self.state(); }
+        let Some(frame) = &mut self.frame else {
+            return Err(ProtocolError::UnexpectedContinuation);
+        };
+        let key = turned(frame.key.unwrap_or([0; 4]), frame.received);
+        let count = rules::consume(&mut frame.received, frame.length, used, input.len());
+        let bytes = &mut input[*used - count..*used];
+        #[cfg(verus_only)]
+        proof_decl! { let ghost raw = bytes@; let ghost b = mask::masked(raw,key,0); }
+        #[cfg(verus_only)]
+        proof! {
+            reveal(stream::window); reveal(stream::settle);
+            assert(raw == old(input)@.subrange(*old(used) as int,*used as int));
+            assert(b =~= stream::plain(s.frame.unwrap(),raw));
+            if count == 0 {
+                if let Some((_,data)) = s.data { assert(data+b =~= data); }
+                assert(s.ctrl+b =~= s.ctrl);
+                assert(stream::appended(s,b) == s);
+            }
+        }
+        let done = frame.received == frame.length;
+        let (fin, opcode) = (frame.fin, frame.opcode);
+        if opcode.is_control() {
+            extend_masked(&mut self.control, key, bytes);
+        } else {
+            match &mut self.partial {
+                Some(partial) => partial.append(key, bytes)?,
+                None => return Err(ProtocolError::UnexpectedContinuation),
+            }
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert(input@.skip(*used as int) =~= old(input)@.skip(*used as int));
+            assert(stream::accepts(s,b));
+            assert(self.state() == stream::appended(s,b));
+            assert(stream::window(s,raw) == stream::settle(self.state()));
+        }
+        if !done {
+            return Ok(None);
+        }
+        self.frame = None;
+        self.filled = 0;
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.wf());
+            assert(self.state().h =~= seq![]);
+            assert(stream::window(s,raw) == stream::finish(self.state(),fin,opcode));
+        }
+        self.finish(fin, opcode)
+    }
+
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(), old(self).frame.is_none(), !old(self).closed,
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
-            r.is_ok() ==> final(self).wf() && final(self).closed == (opcode == Opcode::Close),
+            stream::finish(old(self).state(),fin,opcode) == match r {
+                Ok(e) => stream::observe(final(self).state(),e), Err(e) => stream::bad(e),
+            },
+            r.is_ok() ==> final(self).wf() && final(self).frame.is_none() && final(self).closed == (opcode == Opcode::Close),
             r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().bounded(old(self).limits.max_message) &&
                 ((r.unwrap().unwrap() is Close) == (opcode == Opcode::Close)),
             r.is_ok() && opcode == Opcode::Close ==> r.unwrap().is_some(),
@@ -442,10 +564,20 @@ impl Decoder {
             }
     ))]
     fn finish(&mut self, fin: bool, opcode: Opcode) -> Result<Option<Event>, ProtocolError> {
+        #[cfg(verus_only)]
+        proof! {
+            reveal(stream::finish);
+            if let Some(Partial::Text(s,u)) = &self.partial {
+                u.status(s);
+                if u.pending().len() == 0 { assert(u.held(s) =~= encode_utf8(s@)); }
+            }
+        }
         Ok(match opcode {
             Opcode::Ping | Opcode::Pong => {
                 let mut data = Vec::new();
                 std::mem::swap(&mut self.control, &mut data);
+                #[cfg(verus_only)]
+                proof! { assert(self.control@ =~= seq![]); }
                 if matches!(opcode, Opcode::Ping) {
                     Some(Event::Ping(data))
                 } else {
@@ -472,6 +604,9 @@ impl Decoder {
 }
 
 #[cfg_attr(verus_only, verus_spec(r => requires payload.len() <= 125, ensures
+    stream::close(payload@) == match r {
+        Err(e) => Err(e), Ok(None) => Ok(None), Ok(Some(c)) => Ok(Some((c.status().wire(),c.bytes()))),
+    },
     r.is_ok() == (payload.len() == 0 || (payload.len() >= 2 && ({
         let n = payload@[0] * 256 + payload@[1];
         (1000 <= n <= 1003 || 1007 <= n <= 1014 || 3000 <= n <= 4999) && valid_utf8(payload@.skip(2))
@@ -481,6 +616,8 @@ impl Decoder {
         r.unwrap().unwrap().bytes() == payload@.skip(2)
 ))]
 fn parse_close(payload: &[u8]) -> Result<Option<CloseFrame>, ProtocolError> {
+    #[cfg(verus_only)]
+    proof! { reveal(stream::close); }
     let Some((known, reason)) = rules::close_prefix(payload)? else {
         return Ok(None);
     };

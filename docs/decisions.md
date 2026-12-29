@@ -278,6 +278,7 @@ row itself only when new evidence confirms or refines it.
 | 0244 | 2026-12-30 | Retry interrupted WebSocket writes and flushes within the current deadline | adopted | An interrupted operation transfers zero bytes but restarted the whole timeout, even after the final 10 ms retry window. | [test and code](../crates/ritsu-ws/src/session.rs) |
 | 0245 | 2026-12-30 | Track the thread of each shutdown notification batch instead of just counting batches | adopted | A waker dropping the runtime waited for its own return; one slot per batch lets the wait omit its own thread without overlooking batches that have not started. | [regression](../crates/ritsu-core-proto/src/runtime/retirement.rs) |
 | 0246 | 2026-12-30 | Keep 16-byte WebSocket mask blocks with explicit slice bounds | adopted | A byte loop emitted scalar XOR. Fixed blocks retain vector XOR in both loops on arm64 and expose every index to Verus without iterator assumptions. No timing comparison. | [WebSocket proofs](websocket-proof.md) |
+| 0247 | 2026-12-30 | Verify WebSocket payload consumption separately from the decoder loop against one byte fold | adopted | The monolithic loop exceeded the solver limit even at `--rlimit 20`; the split proves event and first-error equality at the default limit on four seeds without adding a count to errors. | [WebSocket proofs](websocket-proof.md) |
 
 ## Sources that disagree
 

@@ -940,7 +940,7 @@ ws_mask_control 'xor(tail, key)' 'xor(tail, [0; 4])'
 mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
 cp crates/ritsu-ws/proofs/codec.rs "$tmp/ws/proofs/"
-cp crates/ritsu-ws/proofs/support/{text,trace}.rs "$tmp/ws/proofs/support/"
+cp crates/ritsu-ws/proofs/support/{text,trace,ws_stream}.rs "$tmp/ws/proofs/support/"
 cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
 cp crates/ritsu-ws/src/{frame,message,utf8}.rs "$tmp/ws/src/"
 ws_codec_control() {
@@ -958,6 +958,12 @@ ws_codec_control utf8 'self.len = tail.len()' 'self.len = 0'
 ws_codec_control frame 'self.failure = Some(error)' 'self.failure = None'
 ws_codec_control frame 'self.closed = true' 'self.closed = false'
 ws_codec_control frame 'Some(Event::Message(Message::Binary(data)))' 'Some(Event::Message(Message::Binary(Vec::new())))'
+ws_codec_control frame 'turned(frame.key.unwrap_or([0; 4]), frame.received)' 'turned(frame.key.unwrap_or([0; 4]), 0)'
+ws_codec_control frame 'extend_masked(&mut self.control, key, bytes)' 'extend_masked(&mut self.control, [0; 4], bytes)'
+ws_codec_control frame 'Some(Event::Pong(data))' 'Some(Event::Ping(data))'
+ws_codec_control frame 'Some(Event::Close(status))' 'Some(Event::Close(None))'
+ws_codec_control frame 'let result = self.payload(input, &mut used);' 'if used == input.len() { return Ok((used, None)); } let result = self.payload(input, &mut used);'
+ws_codec_control frame 'Opcode::Continuation => {}' 'Opcode::Continuation => self.partial = Some(Partial::Binary(Vec::new())),'
 ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
 ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
 echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'

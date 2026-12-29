@@ -24,6 +24,13 @@ impl Utf8 {
     pub closed spec fn pending(&self) -> Seq<u8> { self.tail@.take(self.len as int) }
     pub closed spec fn wf(&self) -> bool { self.len <= 3 && lemma::tail(self.pending()) }
     pub open spec fn held(&self, s: &String) -> Seq<u8> { encode_utf8(s@) + self.pending() }
+    pub proof fn status(&self, s: &String)
+        requires self.wf(),
+        ensures lemma::possible(self.held(s)), lemma::complete(self.held(s)) == (self.pending().len() == 0),
+    {
+        lemma::joined(s@,self.pending());
+        lemma::classify(self.held(s));
+    }
 }
 }
 

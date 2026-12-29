@@ -677,6 +677,6 @@ pub(super) fn read_header(
         }
     }
     #[cfg(verus_only)]
-    proof! { assert(input@.take(n as int) =~= input@); }
+    proof! { assert(input@.take(input@.len() as int) =~= input@); }
     Ok((n, None))
 }

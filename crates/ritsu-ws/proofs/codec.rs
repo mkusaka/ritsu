@@ -13,6 +13,8 @@ mod frame;
 use frame::*;
 #[path = "support/ws_header.rs"]
 mod wire_lemma;
+#[path = "support/ws_stream.rs"]
+mod stream;
 #[path = "support/trace.rs"]
 mod trace;
 use vstd::prelude::*;
