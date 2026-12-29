@@ -1,4 +1,7 @@
 //! Ordered header fields that cannot contain a line break.
+pub use super::packed::is_token;
+pub(crate) use super::packed::trim;
+use super::packed::{matches_name, prefix, trimmed, Entries, PREFIX};
 use std::fmt;
 
 /// Why a header field was refused.
@@ -27,7 +30,7 @@ impl std::error::Error for InvalidHeader {}
 /// [mark_sensitive](Self::mark_sensitive). It shows all others.
 #[derive(Clone, Default)]
 pub struct Headers {
-    /// Entries in order, each with three lengths in front. See [Entry]. A
+    /// Entries in order, each with three lengths in front. A
     /// parser also collects the next line behind them.
     text: Vec<u8>,
     /// Bytes of complete entries.
@@ -36,38 +39,6 @@ pub struct Headers {
     sensitive: Box<[String]>,
 }
 
-/// Three numbers in front of each entry: its whole length, that of the name
-/// and that of the value. The name follows them and the value comes last. A
-/// received line stays where it was read, so its colon lies between the two.
-use super::packed::PREFIX;
-
-fn prefix(entry: usize, name: usize, value: usize) -> Option<[u8; PREFIX]> {
-    // The first one is the largest.
-    let entry = u32::try_from(entry).ok()?;
-    let mut out = [0; PREFIX];
-    out[..4].copy_from_slice(&entry.to_ne_bytes());
-    out[4..8].copy_from_slice(&(name as u32).to_ne_bytes());
-    out[8..].copy_from_slice(&(value as u32).to_ne_bytes());
-    Some(out)
-}
-
-/// Splits complete entries off the front.
-#[derive(Clone)]
-pub(super) struct Entries<'a>(&'a [u8]);
-impl<'a> Entries<'a> {
-    /// The entry with its prefix, its name and its value.
-    fn split(&mut self) -> Option<(usize, &'a [u8], &'a [u8])> {
-        let (prefix, _) = self.0.split_first_chunk::<PREFIX>()?;
-        let number = |at: usize| {
-            let bytes = [prefix[at], prefix[at + 1], prefix[at + 2], prefix[at + 3]];
-            u32::from_ne_bytes(bytes) as usize
-        };
-        let (entry, rest) = self.0.split_at(number(0));
-        self.0 = rest;
-        let name = &entry[PREFIX..PREFIX + number(4)];
-        Some((entry.len(), name, &entry[entry.len() - number(8)..]))
-    }
-}
 impl<'a> Iterator for Entries<'a> {
     type Item = (&'a [u8], &'a [u8]);
     fn next(&mut self) -> Option<Self::Item> {
@@ -219,7 +190,7 @@ impl Headers {
         name: &'n str,
     ) -> impl Iterator<Item = &'a [u8]> + use<'a, 'n> {
         self.raw()
-            .filter(move |(other, _)| other.eq_ignore_ascii_case(name.as_bytes()))
+            .filter(move |(other, _)| matches_name(other, name.as_bytes()))
             .map(|(_, value)| value)
     }
 
@@ -340,7 +311,8 @@ impl Incoming {
     /// the limit is the largest number of fields.
     pub fn push(&mut self, colon: usize) -> Result<&[u8], InvalidHeader> {
         let line = &self.headers.text[self.line..];
-        let (name, value) = (&line[..colon], trim(&line[colon + 1..]));
+        let name = &line[..colon];
+        let (value, blank) = trimmed(&line[colon + 1..]);
         if !is_token(name) {
             return Err(InvalidHeader::Name);
         }
@@ -348,9 +320,6 @@ impl Incoming {
             return Err(InvalidHeader::Value);
         }
         // Drop the space behind the value, so that it ends the entry.
-        let blank = line[colon + 1..].iter().rev();
-        let blank = blank.take_while(|b| matches!(b, b' ' | b'\t')).count();
-        let blank = if value.is_empty() { 0 } else { blank };
         let start = self.headers.end;
         let size = PREFIX + line.len() - blank;
         let prefix = prefix(size, colon, value.len()).ok_or(InvalidHeader::Value)?;
@@ -381,23 +350,6 @@ impl Incoming {
         self.finish();
         std::mem::take(self).headers
     }
-}
-
-/// Whether this is a token, the grammar of names of fields, methods and
-/// protocols.
-pub fn is_token(bytes: &[u8]) -> bool {
-    let symbol = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
-    !bytes.is_empty() && bytes.iter().all(symbol)
-}
-
-pub(crate) fn trim(mut bytes: &[u8]) -> &[u8] {
-    while let [b' ' | b'\t', rest @ ..] = bytes {
-        bytes = rest;
-    }
-    while let [rest @ .., b' ' | b'\t'] = bytes {
-        bytes = rest;
-    }
-    bytes
 }
 
 #[cfg(test)]

@@ -763,6 +763,11 @@ packed_control() {
     echo "Rejected HTTP/1 packed mutation: $1"
 }
 packed_control 'let budget = cap - used;' 'let budget = cap;' 'postcondition not satisfied'
+packed_control 'number(input, 8)' 'number(input, 4)' 'postcondition not satisfied'
+packed_control 'self.0 = &input[n..]' 'self.0 = input' 'postcondition not satisfied'
+packed_control "b'~'" "b':'" 'postcondition not satisfied'
+packed_control 'fold(a[i]) != fold(b[i])' 'a[i] != b[i]' 'postcondition not satisfied'
+packed_control '(n / 256 % 256)' '(n / 512 % 256)' 'postcondition not satisfied'
 
 # HTTP/1 field structure and serialization.
 cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"
