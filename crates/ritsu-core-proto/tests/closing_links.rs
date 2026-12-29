@@ -10,6 +10,28 @@ use std::{
     time::Instant,
 };
 
+#[test]
+fn unwinding_a_nested_destructor_restores_the_outer_registration() {
+    use ritsu_core_proto::closing::Exits;
+    struct Panics;
+    impl Drop for Panics {
+        fn drop(&mut self) {
+            panic!("destructor failed");
+        }
+    }
+    struct Outer<'a>(&'a Exits);
+    impl Drop for Outer<'_> {
+        fn drop(&mut self) {
+            assert!(self.0.destroys_here());
+            assert!(std::panic::catch_unwind(|| self.0.destroy(Panics)).is_err());
+            assert!(self.0.destroys_here());
+        }
+    }
+    let exits = Exits::default();
+    exits.destroy(Outer(&exits));
+    assert!(!exits.destroys_here());
+}
+
 struct Trace(Alone<()>, RefCell<Vec<usize>>);
 
 impl Rolls for Trace {

@@ -326,13 +326,19 @@ impl Exits {
     /// Drop this on a thread that is no worker. Not under a lock, because it is code of a user.
     #[cold]
     pub fn destroy<T>(&self, task: T) {
+        struct Registration<'a>(&'a Exits);
+        impl Drop for Registration<'_> {
+            fn drop(&mut self) {
+                let own = sys::thread::current().id();
+                let threads = &mut self.0.leaving.lock().unwrap().destroying;
+                let at = threads.iter().position(|one| one.id() == own);
+                threads.swap_remove(at.expect("only this thread takes it out"));
+            }
+        }
         let own = sys::thread::current();
-        self.leaving.lock().unwrap().destroying.push(own.clone());
-        // The end of a task lets no panic out.
+        self.leaving.lock().unwrap().destroying.push(own);
+        let _registration = Registration(self);
         drop(task);
-        let threads = &mut self.leaving.lock().unwrap().destroying;
-        let at = threads.iter().position(|one| one.id() == own.id());
-        threads.swap_remove(at.expect("only this thread takes it out"));
     }
 
     /// Whether the current thread is inside of [`Self::destroy`].
