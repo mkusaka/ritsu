@@ -137,6 +137,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
     cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
+    cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement
@@ -286,7 +287,7 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

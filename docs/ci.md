@@ -61,12 +61,18 @@ must not delay the start of stress and duplex tests.
   (`instabox-large`, 8 CPUs and 16 GiB). The fallback is `ubuntu-24.04`.
   If jobs stay queued, delete both,
   cancel the run and start it again. These machines cost money by the second.
-- Measurements, Windows and macOS stay on GitHub's runners, so that results
-  remain comparable with earlier ones. In [prototype.yml](../.github/workflows/prototype.yml),
-  five variants and Miri run separately on `LONG_RUNNER` beside `counts`
-  on GitHub's `ubuntu-24.04`. All must pass before using the timings. The
-  four busy variants each repeat both programs 300 times, including the
-  blocking waker every tenth round. The wake-slot job runs both counter builds.
+- Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
+  remain comparable with earlier ones. Those on ARM ([dissect.yml](../.github/workflows/dissect.yml),
+  [prototype.yml](../.github/workflows/prototype.yml)) use the machine named by the
+  variable `ARM_RUNNER`, since 2026-12-30 four virtual CPUs of Ubicloud
+  (`ubicloud-standard-4-arm-ubuntu-2404`), and GitHub's `ubuntu-24.04-arm` without it.
+  The processor is another one, so compare arms only within a run, and never
+  with a run from before.
+- In [prototype.yml](../.github/workflows/prototype.yml), five variants and
+  Miri run separately on `LONG_RUNNER` beside `counts` on GitHub's
+  `ubuntu-24.04`. All must pass before using the timings. The four busy
+  variants each repeat both programs 300 times, including the blocking
+  waker every tenth round. The wake-slot job runs both counter builds.
   In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
   bpftrace stopped before it counted on the long runner. Keep bpftrace and
   perf on GitHub's kernel. `counts` installs strace and Valgrind without
@@ -74,7 +80,7 @@ must not delay the start of stress and duplex tests.
   Linux matrix jobs in audit mode need strace, not Valgrind otherwise.
 - Measurements run beside each other, at most three jobs each. Their arms
   alternate on one host, so another run elsewhere does not disturb them.
-- Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
+- Only [multicore.yml](../.github/workflows/multicore.yml) may use the largest
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.

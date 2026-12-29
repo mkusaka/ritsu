@@ -12,7 +12,8 @@
 //    shortest one plus one. That is for one batch and for the lengths that it was given. Several
 //    workers that place at the same time do not see each other.
 //
-// Not covered: runtime.rs, which reads the lengths, adds the tasks and tells the workers. A queue can
+// 5. assign appends at a fresh (group, index), preserving all earlier slots in this batch.
+// Not covered: runtime.rs reading the lengths, draining groups and telling the workers. A queue can
 // be closed or its worker asleep by then. Lengths of 2^32 - 1 do not grow any more.
 // scripts/place-proof.py changes place.rs to wrong rules.
 #![feature(proc_macro_hygiene)]
@@ -75,6 +76,26 @@ proof fn candidate_bits(asleep: u64, stuck: u64, me: u64)
 }
 }
 verus! {
+// Induct on assignments, tracking any earlier occupied position. Its index is
+// relative to the group, not to the saturating estimate used to choose a queue.
+fn preserves_slot<T>(b: &mut Batch, home: Option<usize>, lengths: &mut [u32],
+    groups: &mut [Vec<T>], task: T, Ghost(q): Ghost<int>, Ghost(k): Ghost<int>)
+    requires old(b).fits(old(lengths)@), old(groups).len() == old(lengths).len(),
+        home is Some ==> home->0 < old(lengths).len(),
+        0 <= q < old(groups).len(), 0 <= k < old(groups)@[q].len(),
+    ensures final(b).fits(final(lengths)@), final(groups).len() == final(lengths).len(),
+        q < final(groups).len(), k < final(groups)@[q].len(),
+        final(groups)@[q]@[k] == old(groups)@[q]@[k],
+        ({ let i = chosen(old(b), old(lengths)@, home);
+           let n = old(groups)@[i].len() as int;
+           &&& 0 <= i < final(groups).len() && n < final(groups)@[i].len()
+           &&& (q, k) != (i, n)
+           &&& final(groups)@[i]@[n] == task
+        }),
+{
+    b.assign(home, lengths, groups, task);
+}
+
 // What follows for a whole batch. `homes` has the homes in order.
 pub fn place_all(batch: &mut Batch, homes: &Vec<Option<usize>>, lengths: &mut [u32]) -> (out: Vec<usize>)
     requires old(batch).fits(old(lengths)@), forall|i: int| 0 <= i < homes.len() && #[trigger] homes[i] is Some ==> homes[i]->0 < old(lengths).len(),
