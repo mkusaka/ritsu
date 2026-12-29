@@ -1,12 +1,22 @@
 //! Runs the stored inputs of the fuzz targets with the stable compiler. Add an
 //! input that made a target fail to its directory in /fuzz/corpus.
+#[path = "common/h2_connection.rs"]
+mod h2_connection;
+#[path = "common/h2_frame.rs"]
+mod h2_frame;
+#[path = "common/hpack.rs"]
+mod hpack;
 #[path = "common/properties.rs"]
 mod properties;
 
 #[test]
 fn stored_fuzz_inputs_hold_every_property() {
     let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fuzz/corpus");
-    for (name, run) in properties::TARGETS {
+    for (name, run) in properties::TARGETS.into_iter().chain([
+        ("h2_connection", h2_connection::exercise as fn(&[u8])),
+        ("h2_frame", h2_frame::exercise),
+        ("hpack", hpack::exercise),
+    ]) {
         let mut count = 0;
         for entry in std::fs::read_dir(format!("{corpus}/{name}")).unwrap() {
             let path = entry.unwrap().path();
