@@ -59,6 +59,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "h3_request"
+path = "fuzz_targets/h3_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_request"
 path = "fuzz_targets/http_request.rs"
 test = false
