@@ -21,6 +21,7 @@ case "${1:-all}" in
   # These take seconds and need no build. CI runs them for every push in its first job.
   selection)
     python3 scripts/test-ci-select.py
+    python3 scripts/test-nightly-seeds.py
     python3 scripts/test-ci-run.py
     python3 scripts/test-landing.py
     ;;

@@ -10,10 +10,10 @@ on:
         description: Part of the mutations, 0 to 6. Empty for the one of the day
         default: ''
       area:
-        description: Only the mutations of this area, and no other job
+        description: Run all checks, seeds only, swaps only, or mutations for one area
         type: choice
         default: all
-        options: [all, channel, sync, primitives, time, http, swaps]
+        options: [all, seeds, channel, sync, primitives, time, http, swaps]
   schedule:
     - cron: '17 3 * * *'
 concurrency:
@@ -22,25 +22,33 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  first:
+    if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds'
+    runs-on: ubuntu-24.04
+    outputs:
+      seed: ${{ steps.day.outputs.seed }}
+    steps:
+      - id: day
+        run: echo "seed=$(($(date +%s) / 86400))000000" >> "$GITHUB_OUTPUT"
   seeds:
-    if: inputs.area == '' || inputs.area == 'all'
+    needs: first
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [queues, meeting, futures, remaining, hostile]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
+      RITSU_CHECK_FIRST: ${{ needs.first.outputs.seed }}
       RITSU_CHECK_SCALE: ${{ inputs.scale || '20' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      # Seeds that no night before has used. A failure prints its seed and the command that repeats it.
-      - run: |
-          night=$(($(date +%s) / 86400))
-          export RITSU_CHECK_FIRST=${night}000000
-          echo "First seed: $RITSU_CHECK_FIRST"
-          cargo +stable test --locked -p ritsu-check
-          # Code of the user that stops in polls, destructors and wakers, see docs/checking.md.
-          cargo +stable test --locked -p ritsu-core-proto --test hostile_shuttle
+      - run: bash scripts/nightly-seeds.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
   # Every simulated program of the task core with one thread at a time held up for long, with
   # seeds that no night before has used. See docs/task-core-idle.md.
   stalls:
@@ -79,6 +87,7 @@ jobs:
   # About 1,700 changed lines and those of time, one seventh of them each night. A mutation that no
   # test notices fails the job unless docs/mutation-gaps.txt explains it.
   mutations:
+    if: inputs.area != 'seeds'
     strategy:
       # The account has a limit of jobs, and Checks needs them too.
       max-parallel: 2
