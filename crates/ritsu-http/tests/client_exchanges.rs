@@ -26,6 +26,9 @@ fn stored_fuzz_inputs_hold_every_property() {
     }
     // The inputs still reach what they are for. Each request has the number of its connection.
     let expected = [
+        ("bodiless", "1 GET a/1, 1 GET a/2"),
+        ("bodiless_with_body", "1 GET a/1, 2 GET a/2"),
+        ("close_in_second_line", "1 GET a/1, 2 GET a/2"),
         ("connection", "1 GET a/1, 1 GET a/2"),
         ("head", "1 HEAD a/1, 1 GET a/2"),
         ("interim", "1 GET a/1, 1 GET a/2"),
@@ -64,6 +67,7 @@ fn stored_fuzz_inputs_hold_every_property() {
         ("stray_same_read", "1 GET a/1, 2 GET a/2"),
         ("switch", "1 GET a/1, 2 GET a/2"),
         ("truncated", "1 GET a/1, 2 GET a/2"),
+        ("unflushed", "1 GET a/1, 2 GET a/2"),
         ("until_close", "1 GET a/1, 2 GET a/2"),
     ];
     for (name, expected) in expected {

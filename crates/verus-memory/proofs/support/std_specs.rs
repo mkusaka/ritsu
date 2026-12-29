@@ -12,6 +12,38 @@ use vstd::std_specs::range::{slice_range_start, slice_range_end, slice_range_val
 use vstd::laws_cmp::obeys_cmp;
 
 verus! {
+// Checked conversion: valid_up_to is the longest complete prefix. A missing
+// error length means the remaining bytes can still become one scalar.
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExUtf8Error(std::str::Utf8Error);
+
+pub uninterp spec fn good(e: std::str::Utf8Error) -> usize;
+pub uninterp spec fn broken(e: std::str::Utf8Error) -> bool;
+
+pub open spec fn repairable(b: Seq<u8>) -> bool {
+    exists|suffix: Seq<u8>| #[trigger] vstd::utf8::valid_utf8(b + suffix)
+}
+
+pub assume_specification[std::str::from_utf8](b: &[u8]) -> (r: Result<&str, std::str::Utf8Error>)
+    ensures
+        r.is_ok() == vstd::utf8::valid_utf8(b@),
+        r.is_ok() ==> vstd::utf8::encode_utf8(r.unwrap()@) == b@,
+        r.is_err() ==> ({
+            let e = r.unwrap_err();
+            let n = good(e) as int;
+            &&& 0 <= n < b.len()
+            &&& vstd::utf8::valid_utf8(b@.take(n))
+            &&& forall|j: int| n < j <= b.len() ==> !vstd::utf8::valid_utf8(#[trigger] b@.take(j))
+            &&& broken(e) == !repairable(b@)
+            &&& !broken(e) ==> b.len() - n <= 3
+        });
+
+pub assume_specification[std::str::Utf8Error::valid_up_to](e: &std::str::Utf8Error) -> (n: usize)
+    ensures n == good(*e);
+pub assume_specification[std::str::Utf8Error::error_len](e: &std::str::Utf8Error) -> (n: Option<usize>)
+    ensures n.is_some() == broken(*e);
+
 #[verifier::external_type_specification]
 #[verifier::external_body]
 #[verifier::reject_recursive_types(T)]
