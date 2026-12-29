@@ -5,6 +5,9 @@ Start with the [design](docs/design.md), [roadmap](docs/plan.md) and latest
 already in flight. See the [README](README.md#development-and-cloud-setup)
 for setup and [AGENTS.md](AGENTS.md) for integration checks.
 
+On macOS, run `rustup target add --toolchain stable x86_64-unknown-linux-gnu` once, then check Linux-only warnings with
+`cargo +stable clippy --locked --target x86_64-unknown-linux-gnu -p ritsu-core-proto --all-targets -- -D warnings`.
+
 ## TLS compatibility at release time
 
 Use `ritsu_tls::rustls` in consumer examples. Its types appear in public
