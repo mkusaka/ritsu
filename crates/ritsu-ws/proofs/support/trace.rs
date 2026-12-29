@@ -1,6 +1,8 @@
 use crate::frame::*;
 use crate::stream::*;
 use vstd::prelude::*;
+#[path = "ws_fragments.rs"]
+mod fragments;
 
 verus! {
 spec fn items(v: Seq<Event>) -> Seq<Item> {

@@ -8,7 +8,7 @@
 | XOR at every offset, ordered append and inverse | `turned`, `apply_mask`, `extend_masked` | Proved on both bulk and tail paths | Payload changes across a split |
 | Exactly complete UTF-8 at FIN, reject impossible prefixes immediately | `Utf8::push`, `is_complete`, `Partial::append`, `finish`, `parse_close` | Proved transitions under checked std conversion, including split equivalence on arbitrary fragmented traces | Invalid text reaches an application |
 | No further frames after close | `Decoder::decode`, `Encoder::encode` | Proved for the codec. Session queues and close reply outside this claim | Data crosses shutdown |
-| Opposite roles recover legal messages in all three length forms | `Encoder::encode`, `Decoder::decode` | Proved for one final text or binary frame. Fragmented round trips tested | Peer receives different data |
+| Opposite roles recover legal messages in all three length forms | `Encoder::encode`, `Decoder::decode` | Proved for final and fragmented text and binary messages with interleaved ping and pong | Peer receives different data |
 
 ## Decoder invariant and scope
 
@@ -34,6 +34,8 @@ The second term is zero between fragments and during a control frame. The live c
 ## Wire and text
 
 `round_trip` runs the actual encoder into an empty vector, then the opposite decoder on the result. It requires a fresh codec pair, one final text or binary message within both peer limits, valid UTF-8 for text, the correct key presence, a 63-bit length and room for the 14-byte reservation in `usize`. The output contract also covers an existing prefix and unchanged output on rejection. `recover` identifies the 7-, 16- or 64-bit length, FIN, opcode and key. `same_network` connects the input to the incremental header buffer. `message_input` implies one delivery of exactly the original message bytes and consumption of the entire frame. This does not validate arbitrary raw text passed to `encode` or establish key unpredictability.
+
+[The fragmented client](../crates/ritsu-ws/proofs/support/ws_fragments.rs) runs `encode` and drains the opposite production decoder for each frame in an arbitrary legal list. The expected events come from the original unmasked fragments. A continuation appends to the previous bytes, while ping and pong deliver their own bytes and leave the message open. Text prefixes must be repairable and complete at FIN; a nonfinal fragment can end inside a scalar. The same length, reservation, side and data-limit premises apply per frame and cumulative message. A legal list may end with a pending message. Close terminates rather than interrupts a message, and is covered by the split theorem, not this round trip.
 
 [The mask client](../crates/ritsu-ws/proofs/websocket.rs) checks two in-place applications and append after in-place masking. The specification indexes the four-byte key with mathematical `(offset + i) % 4`; the code reduces the offset before adding. It assumes no slice alignment. Explicit 16-byte blocks replace unsupported chunk, array and iterator adapters. A simple indexed byte loop gave scalar XOR only. In the stable arm64 release object, `objdump -d --demangle` shows `eor.16b` in both production loops before and after, not a timing or cost-equivalence result. The new append loop still has a capacity check per block.
 
