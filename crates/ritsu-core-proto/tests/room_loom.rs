@@ -1,6 +1,9 @@
 //! Targeted stock and cancellation races beyond the generated room histories.
 #![cfg(not(miri))]
-use loom::thread;
+use loom::{
+    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+    thread,
+};
 use ritsu_core_loom::room::{NoRoom, Room};
 use std::{
     future::Future,
@@ -9,15 +12,15 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
+struct Calls(AtomicUsize);
+impl Wake for Calls {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
 #[test]
 fn closing_while_a_served_waiter_leaves_conserves_its_unit() {
-    use loom::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-    struct Calls(AtomicUsize);
-    impl Wake for Calls {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, SeqCst);
-        }
-    }
     loom::model(|| {
         let room = Arc::new(Room::with_batch(1, 1, 1));
         assert!(room.try_take_at(0));
@@ -49,6 +52,119 @@ fn closing_while_a_served_waiter_leaves_conserves_its_unit() {
         }
         assert_eq!(room.used(), 0);
         assert!(!room.try_take_at(0));
+    });
+}
+
+#[test]
+fn sampling_a_moving_unit_at_maximum_capacity() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(usize::MAX, 2, 2));
+        assert!(room.try_take(1));
+        room.give_back_at(0).run();
+        let other = room.clone();
+        let moving = thread::spawn(move || {
+            assert!(other.try_take_at(0));
+            other.give_back_at(1).run();
+        });
+        assert!(room.used() <= 1);
+        moving.join().unwrap();
+        assert_eq!(room.used(), 0);
+    });
+}
+
+// Do not inherit a sampling limit from another Loom run.
+fn exhaustive(check: impl Fn() + Send + Sync + 'static) {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = None;
+    model.max_permutations = None;
+    model.max_duration = None;
+    model.checkpoint_file = None;
+    let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let runs = count.clone();
+    model.check(move || {
+        check();
+        runs.fetch_add(1, SeqCst);
+    });
+    eprintln!("{} complete executions", count.load(SeqCst));
+}
+
+#[test]
+fn refill_stop_and_cancel_leave_a_fitting_head_awake() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(3, 2, 2));
+        assert!(room.try_take(1));
+        let other = room.clone();
+        let refill = thread::spawn(move || {
+            // Part zero starts empty. A successful refill stocks one extra unit.
+            if other.try_take_at(0) {
+                other.give_back_at(1).run();
+            }
+        });
+
+        // Keep the last unit until both tickets have registered. Cancellation
+        // can then remove the head either before or after it is served.
+        let mut head = room.take(3);
+        let mut next = room.take(3);
+        let calls = Arc::new(Calls(AtomicUsize::new(0)));
+        let waker = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut head)
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        assert!(Pin::new(&mut next).poll(&mut cx).is_pending());
+        let cancel = thread::spawn(move || drop(head));
+        room.give_back_at(0).run();
+        cancel.join().unwrap();
+        refill.join().unwrap();
+
+        // No settle or wake is still in flight. Never rescue a lost wake by polling.
+        assert_eq!(calls.0.load(SeqCst), 1);
+        assert_eq!(room.used(), 3);
+        assert_eq!(Pin::new(&mut next).poll(&mut cx), Poll::Ready(Ok(())));
+        assert!(!room.try_take(1));
+        room.give_back(3).run();
+        assert_eq!(room.used(), 0);
+        assert!(room.try_take(3));
+        assert!(!room.try_take(1));
+    });
+}
+
+#[test]
+fn close_tells_the_whole_line_during_refund_and_cancellation() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(2, 2, 2));
+        assert!(room.try_take_at(0));
+        assert!(room.try_take_at(0));
+        let mut cancelled = room.take(2);
+        assert!(Pin::new(&mut cancelled)
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        let mut pending = [room.take(2), room.take(1)].map(|mut ticket| {
+            let calls = Arc::new(Calls(AtomicUsize::new(0)));
+            let waker = Waker::from(calls.clone());
+            assert!(Pin::new(&mut ticket)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            (ticket, calls, waker)
+        });
+        // One unit stays out, so the first surviving ticket cannot be served.
+        let other = room.clone();
+        let refund = thread::spawn(move || other.give_back_at(1).run());
+        let cancel = thread::spawn(move || drop(cancelled));
+        room.close().run();
+        cancel.join().unwrap();
+        refund.join().unwrap();
+        for (ticket, calls, waker) in &mut pending {
+            assert_eq!(calls.0.load(SeqCst), 1);
+            assert_eq!(
+                Pin::new(ticket).poll(&mut Context::from_waker(waker)),
+                Poll::Ready(Err(NoRoom::Closed))
+            );
+        }
+        assert_eq!(room.used(), 1);
+        room.give_back_at(0).run();
+        assert_eq!(room.used(), 0);
+        assert!(!room.try_take_at(0) && !room.try_take_at(1));
     });
 }
 

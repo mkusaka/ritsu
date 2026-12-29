@@ -131,6 +131,14 @@ also verify the optional slot build; the default root verifies FIFO.
 
 ## Room
 
+### Stock and line obligations before the weak-memory check
+
+| Property | Production cut | Starting evidence | If wrong |
+| --- | --- | --- | --- |
+| Free + low fields + transfers + reservations + held = capacity; `used()` stays in range | `Part::{take,clear}`, `Room::{refill,give_back_at,settle,used}`, `Stock::stop`, `go_on` | Locked debits proved; atomic values tested, not proved. Check the pinned weak RMW contracts first | A caller bypasses a resource limit or drains it permanently |
+| A fitting head has a server, even during cancellation | `Take::{poll,leave}`, `Room::{give_back,settle,serve}` | Locked FIFO proved given valid tickets; stop versus return tested | A client can strand other requests despite available units |
+| Close hands every registered waiter and observer to notification | `Room::close`, `Closed::poll`, `Later::run` | Tested in part; callback progress assumed | Shutdown can leave a client asleep |
+
 [Locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
 new request when closed, when anyone waits or when it does not fit. Each
 iteration removes the minimum key, charges the exact request, records its
@@ -152,17 +160,95 @@ capacity alone does not bound the low field. The automatic batch and the
 room's capacity are unchanged. The tests exercise these two cases, not
 unbounded concurrent refills or returns.
 
-**Open: the combined stock and line invariant.** The required sum is free
-plus stock, transfers, served and held. In the pinned vstd, `std_specs/atomic.rs`
-checks legal orderings but does not relate values of load, fetch-add, fetch-or
-or weak CAS to the word. `atomic.rs` supplies value permissions for a different
-wrapper with SeqCst operations. It cannot justify replacing the production
-Acquire/AcqRel operations in a proof. The missing step is a value permission
-for the actual part word at each successful update, including cancellation
-racing stop and restart. Matched returns, ticket freshness, wrap of the
-return count between scans, `Later` execution and delivery at close are not
-proved by the locked result. `room_check`, `room_loom` and the restart test
-exercise these paths; they are not that theorem.
+### Why the stock proof is still open
+
+Both pinned versions of `std_specs/atomic.rs` lack a value specification
+for `AtomicU64`. Even `let w = AtomicU64::new(0); let x = w.fetch_or(0,
+AcqRel); assert(x == 0);` fails in a Verus function. The [weak build](memory.md#optional-irc11-run)
+does not change that contract. It adds a different type, `PAtomicWeakU64`,
+with an `AtomicPointsTo` history and thread views. `fetch_add_wrapping`,
+`fetch_or`, `fetch_and` and successful weak CAS have `update_success`
+relations. A dense history of RMWs can support a frontier, as in
+[worker returns](../crates/verus-memory/irc11/worker_returns.rs). There is
+no such permission argument on the production std calls.
+
+Even with a wrapper, the [pinned weak CAS](https://github.com/verus-lang/verus/blob/d2b273e8d5831a607c144597d57e885f8050d34a/source/vstd/atomic_weak.rs#L898-L925)
+passes `current` (the expected operand), not `v` from `Err(v)`, to
+`update_fail`. `Part::change` retries with `v`. Save as `retry.rs` and run
+`"$IRC11_VERUS" retry.rs` with the weak build:
+
+```rust
+use vstd::{atomic_weak::PAtomicWeakU64, prelude::*, thread_view::ReleaseViewSeen};
+use std::sync::atomic::Ordering::{AcqRel, Acquire};
+fn main() {}
+verus! {
+fn retry() {
+    let (word, Tracked(mut pt), Tracked(mut view), _) = PAtomicWeakU64::new(0);
+    let tracked rel = ReleaseViewSeen::new();
+    let (r, _, _) = word.compare_exchange_weak(0, 1 << 31, AcqRel, Acquire,
+        Tracked(&mut view), Tracked(rel), Tracked(&mut pt));
+    if let Err(now) = r { assert(now == 0); }
+}
+}
+```
+
+The assertion failed with the pinned `atomic_weak.rs` and `thread_view.rs`
+loaded as source under the normal verifier (the three internal macro
+attributes on `impl` replaced by `#[verus_verify]`, no contract edits).
+This is a contract probe, not a run of the separate weak compiler.
+A spurious failure is legal, but no value other than zero exists here.
+The postcondition leaves `now` unconstrained. Conversely, on a fresh
+`AtomicU64::new(1)`, the same Rust CAS returns `Err(1)`. The wrapper would
+require a read of zero from a singleton history containing only one.
+This is not just an imprecise overapproximation. The missing failure rule
+is an Acquire read of **the returned value** with unchanged history,
+allowing equality with the expected value. A failure moves no units;
+only a successful CAS authorizes a debit. A stale Acquire load alone
+cannot grant one. There is no Relaxed stock load or non-atomic data race
+here. Correcting the wrapper alone would not connect its permissions to
+std, the lock, tickets or outstanding returns.
+
+### Bounded checks, not the combined theorem
+
+The [cut model](../crates/ritsu-core-proto/src/room/model.rs) reached a
+fixed point of 1,575 states with capacity three, batch two, two parts,
+one repeating stock caller and two one-shot requests of three and two
+in that order.
+It checks central + low fields + transfer + served + held at each cut,
+including between clears and between restarts. A fitting waiting head
+requires a settle on a part with enough units together with central, or a
+close draining the line. A grant or close must produce a notification for
+each affected ticket. The model uses `Part::take`, `Part::clear`, the line
+functions and, on unlocked snapshots, `Room::used`. It models the other
+steps, collapses immediate grant and return, and omits empty scans, return
+sequence numbers and failed CAS stutters. It is not a weak-memory proof.
+
+[Room Loom](../crates/ritsu-core-proto/tests/room_loom.rs) runs the actual
+operations with Loom synchronization. The three-caller tests race a refill
+and return with stop, cancellation and refund, and separately race close
+with cancellation and a stopped return. They inspect wake counts before
+repolling and check the balance after joining. Loom 0.7.3 explored 90,056
+and 506 executions respectively, without a permutation, time or preemption
+cutoff. Loom reduces equivalent schedules; it does not model every hardware
+execution or arbitrary spurious failures.
+The native close test also registers a `Closed` observer outside the line.
+
+`used()` is a sample, not an atomic snapshot. A unit taken from an already
+sampled part can return to a later one. With capacity `usize::MAX`, adding
+the two observations to `usize::MAX - 1` overflowed before saturation.
+Subtracting each sample with saturation keeps the result in range without
+adding a lock or changing a load. The regression covered 25 Loom executions.
+No exact concurrent count is claimed.
+
+```sh
+cargo +stable test --locked -p ritsu-core-proto --lib room:: -- --nocapture
+cargo +stable test --locked -p ritsu-core-proto --test room_loom --test room_check -- --nocapture
+```
+
+Unbounded stock conservation and wake coverage remain open. They require
+matched returns, fresh tickets, no carry into the stop bit and, for empty
+scan evidence, no return-sequence wrap between observations. Delivery
+requires running every returned `Later` and callbacks that finish.
 
 Allocation, standard collections and locks, compiler atomics, advancing
 clocks, scheduling, kernel waits, and user poll, wake and destructor behavior
