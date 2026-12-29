@@ -93,6 +93,18 @@ fn nobody_waits_while_the_side_is_ready() {
     readiness.leave(first.unwrap());
 }
 
+/// A poll state can keep its ticket while the stream goes on with operations that wait alone.
+#[test]
+fn an_old_ticket_does_not_take_out_one_that_waits_alone() {
+    let readiness = Readiness::default();
+    let old = wait(&readiness, "old");
+    assert_eq!(edge(&readiness, Signs::default()), ["old"]);
+    nothing_left(&readiness);
+    assert!(readiness.wait_alone(Side::Read, "alone"));
+    readiness.leave(old.unwrap());
+    assert_eq!(edge(&readiness, Signs::default()), ["alone"]);
+}
+
 #[test]
 fn a_single_waiter_of_each_side_allocates_nothing() {
     let readiness = Readiness::default();

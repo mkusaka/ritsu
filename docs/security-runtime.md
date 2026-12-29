@@ -165,8 +165,8 @@ crates deny `unsafe_code`; the few exceptions are in
   `exhausted_ids_preserve_live_tasks` (ritsu-compat/src/hyper.rs).
 - In `proto`, with 2^24 live sources, adding another returns an I/O error
   until a slot is freed. A source number repeats after 2^40 others, so an event
-  that a worker keeps for that long can cause a try for nothing. A waiter number
-  repeats after 2^32 others, and 2^27 events during one attempt look like none.
+  that a worker keeps for that long can cause a try for nothing. 2^27 events
+  during one attempt look like none.
 - A program can still choose unbounded memory: `channel::unbounded`,
   `Command::output`, or a timer for each peer. Limits for each client are
   [planned](plan.md).
