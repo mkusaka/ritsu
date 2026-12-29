@@ -2820,3 +2820,11 @@ These are regression tests, with no change to runtime code or proof coverage.
 Recount on Linux before updating the inventory. The two parity checks in
 the test harness still assign even seeds to random scheduling and even
 clients to sending.
+
+Local macOS validation with `bash scripts/check.sh` passed 1,769 workspace
+tests (three skipped), 53 additional feature tests, two 20-second load runs,
+doc tests, examples and 160/160 proof checks using the repository cache.
+Nextest marked `ritsu-tls::websocket echo_and_close_over_tls` as leaky on
+the workspace run. The test passed without that marker on an isolated rerun.
+Clippy 1.101.0 also passed for `ritsu` on macOS and the Linux and Windows
+cross-targets. No runtime tests ran on those cross-targets locally.
