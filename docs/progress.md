@@ -2851,3 +2851,15 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   targets passed; neither proves the kernel handshake. The historical duty
   proof is not a proof of the sharded scheduler. Can fewer returns offset
   the extra re-arms without delaying help or increasing p99 on Linux?
+
+## 2026-12-29 — Light-load callback delivery screen
+
+- [Trace and criteria](light-load-cpu.md) precede the measurement arm.
+  Pop one waker under the pending lock and remember whether it was last.
+  A callback still runs unlocked. This relies on one owner per shard:
+  concurrent assistance drains its own publications under the fetch gate,
+  or shutdown takes that gate and drains them. No batch is held privately
+  across a callback. This is a source argument, not an executable proof.
+- `cargo +stable test --locked -p ritsu-core-proto --features counters,lazy-role --test counters --test net --test lookout --test blocking_wakers -- --test-threads 1`
+  passed 23 tests. Does avoiding the final empty pop save measurable Linux
+  CPU without changing wake rates, p99 or rescue latency?

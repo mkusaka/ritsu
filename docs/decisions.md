@@ -233,6 +233,7 @@ row itself only when new evidence confirms or refines it.
 | 0199 | 2026-12-29 | New core: one event queue per worker and one independent lookout | open | At 1,000 busy connections the two-worker trial cut p99 from 1.53–1.74 to 0.90–1.07 of the better reference by rotating registrations instead of redistributing batches, but small-load CPU is still open. | [shards](task-core-shards.md) |
 | 0200 | 2026-12-29 | Keep the lookout armed for 25 quiet scans | open | A gap between requests looks idle even at 5,000/s; checking for unchanged turns brought lookout returns per single reply from 0.402 / 0.435 to 0.279 on the shared Mac, not a CPU result. | [counts](task-core-shards-experiment.md#mac-counts-not-a-speed-comparison) |
 | 0201 | 2026-12-29 | Rest on the first all-asleep scan and re-arm from the first worker out | open | At 5,000 singles/s the prior Linux screen saw 0.485 and 0.493 returns/reply; one movable alarm per rest could cover several turns without extending the 400 µs sampling interval (inferred). | [screen](lookout-light-load.md) |
+| 0202 | 2026-12-29 | Stop delivery after popping the last callback without locking again | open | An isolated reply takes 3 pending queue locks; checking emptiness before unlock saves 1 without hiding the rest of a batch from helpers (inferred). | [screen](light-load-cpu.md) |
 
 ## Sources that disagree
 

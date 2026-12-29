@@ -171,9 +171,17 @@ impl Driver {
     pub(crate) fn deliver(&self, me: usize) {
         let pending = &self.shards[me].pending;
         loop {
-            let next = pending.lock().unwrap().pop_front();
-            let Some(waker) = next else { break };
+            let mut queue = pending.lock().unwrap();
+            let Some(waker) = queue.pop_front() else {
+                break;
+            };
+            let last = queue.is_empty();
+            drop(queue);
             crate::task::call(waker);
+            // Concurrent batches are drained by the lookout or by shutdown.
+            if last {
+                break;
+            }
         }
     }
     pub(crate) fn wait(
