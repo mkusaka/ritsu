@@ -478,6 +478,26 @@ fn d6_reset_returns_queued_capacity_immediately() {
 }
 
 #[test]
+fn blocked_stream_yields_to_its_sibling_then_resumes_on_credit() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    for id in [1, 3] {
+        d.wire.io.frame(1, 5, id, GET);
+    }
+    pump(&mut d, &h, |d| d.queued_data() == 2 * CHUNK);
+    for id in [3, 1] {
+        d.wire.io.frame(8, 0, id, &(CHUNK as u32).to_be_bytes());
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let frames = d.wire.io.frames();
+        let last = frames.last().unwrap();
+        assert_eq!((last.0, last.1, last.2, last.3.len()), (0, 1, id, CHUNK));
+        join(&rt, &mut d);
+    }
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+}
+
+#[test]
 fn d9_tiny_frames_yield_to_a_second_connection() {
     let (rt, mut d) = setup();
     let h = Arc::new(hang);

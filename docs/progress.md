@@ -2890,3 +2890,22 @@ short-I/O test. The driver now replaces the wait on wake.
 
 Next: recheck on the replacement task core. D10 and real transport, differential,
 soak and performance gates remain [step 7 work](http2-design.md#independently-landable-steps).
+
+## 2026-12-29 — HTTP/2 in-memory peers and schedules
+
+- `cargo +stable test -p ritsu-compat --features hyper --test h2_driver`
+  runs the private driver against h2 0.4.21. Two 640 KiB echoes share one
+  connection. The released client also checks HEAD, empty DATA, trailers,
+  cancellation, early completion and drain. Two identical byte scripts against
+  both servers agree: a missing method resets stream 1, stream 3 echoes body
+  and trailers with 200, and GOAWAY ends at 3. DATA on stream zero instead
+  ends the connection at 0 without dispatch (RFC 9113 §§6.1, 6.8, 8.1.1).
+- `cargo +stable test -p ritsu-http --lib h2::` includes 48 seeded schedules
+  and a sibling progressing past a zero window. A CONNECT 501 kept its head
+  charge because no endpoint could return it. Release on flush only if no
+  child or endpoint remains: a joined handler can hand its endpoint off.
+
+These are tests, not proofs of fairness or interoperability on a network.
+The raw replay uses the same HPACK decoder to observe both outputs, with
+explicit expected fields. Next: a test listener for pinned h2spec and D10
+before considering real transport.
