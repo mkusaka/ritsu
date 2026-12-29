@@ -146,6 +146,28 @@ fn a_nested_executor_hides_the_outer_driver() {
 }
 
 #[test]
+fn owner_is_quiet_before_eviction_callbacks() {
+    struct Check(Arc<Parker>, mpsc::Sender<bool>);
+    impl Wake for Check {
+        fn wake(self: Arc<Self>) {
+            let _ = self.1.send(self.0.attended.load(Ordering::SeqCst));
+        }
+    }
+    let poller = Poller::new(Driver::new().unwrap());
+    let attending = attend(Some(&poller));
+    let (a, _b) = pair();
+    let (send, received) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Check(poller.parker().clone(), send)));
+    let mut read = std::pin::pin!(byte(&a));
+    assert!(read
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(attending);
+    assert!(!received.recv_timeout(LIMIT).unwrap());
+}
+
+#[test]
 fn a_wait_started_on_an_owner_survives_its_exit() {
     struct Signal(mpsc::Sender<()>);
     impl Wake for Signal {
