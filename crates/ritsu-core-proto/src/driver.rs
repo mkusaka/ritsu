@@ -337,6 +337,15 @@ impl Driver {
         readiness: Arc<Readiness>,
         register: impl FnOnce(&Queue, u64) -> io::Result<()>,
     ) -> io::Result<u64> {
+        self.add_with_limit(readiness, register, 1 << SLOT_BITS)
+    }
+
+    fn add_with_limit(
+        &self,
+        readiness: Arc<Readiness>,
+        register: impl FnOnce(&Queue, u64) -> io::Result<()>,
+        limit: u32,
+    ) -> io::Result<u64> {
         let mut sources = self.sources();
         if self.closed.load(SeqCst) {
             return Err(io::Error::other("the runtime has ended"));
@@ -345,11 +354,13 @@ impl Driver {
         if number >= 1 << (64 - SLOT_BITS) {
             return Err(io::Error::other("source numbers are used up"));
         }
+        if !sources.live.has_room(limit) {
+            return Err(io::Error::other("too many sources"));
+        }
         sources.next = number;
         let (one, by) = self.duty.add();
         let slot = sources.live.insert((number, readiness, one));
         drop(sources);
-        assert!(slot < 1 << SLOT_BITS, "too many sources");
         let key = number << SLOT_BITS | u64::from(slot);
         let registered = register(&self.queue, key);
         if registered.is_err() {
@@ -461,6 +472,22 @@ impl Driver {
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_without_a_slot_is_an_error() {
+        let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+        let add = || driver.add_with_limit(Arc::default(), |_, _| Ok(()), 1);
+        let first = add().unwrap();
+        assert!(driver
+            .add_with_limit(Arc::default(), |_, _| unreachable!(), 1)
+            .is_err());
+        assert_eq!(driver.count_sources(), 1);
+        driver.remove(first);
+        let next = add().unwrap();
+        assert_ne!(first, next);
+        driver.remove(next);
+        assert_eq!(driver.count_sources(), 0);
+    }
 
     #[test]
     fn a_source_without_a_number_is_an_error() {
