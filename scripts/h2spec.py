@@ -22,11 +22,12 @@ SHA256 = {
 COUNTS = {'generic': 44, 'http2': 94, 'hpack': 8}
 REPORT = Path('target/h2spec.xml')
 
+# See docs/http2-design.md#h2spec-differences for the per-case decisions.
 # h2spec reports expected events followed by the last observed event in <error>.
 CREDIT = 'WINDOW_UPDATE Frame (length:4, flags:0x00, stream_id:0)'
 EXPECTED = {
-    # RFC 9113 §5.1 permits minimal processing on ALL closed streams instead
-    # of 7540's STREAM_CLOSED. After peer reset, account DATA and decode
+    # Read RFC 9113 §5.1's closed-state exception with §§6.1 and 6.4:
+    # after peer reset, do not send RST_STREAM. Account DATA and decode
     # HEADERS (RFC 7541 §2.2) without opening another request.
     'http2/5.1/8': (CREDIT,),
     # The initial connection window grant can arrive after the handshake.
@@ -48,14 +49,19 @@ EXPECTED = {
 def check(report, status):
     counts = collections.Counter()
     differences = {}
+    seen = set()
     for suite in ET.parse(report).getroot():
         package = suite.attrib['package']
         for index, case in enumerate(suite.findall('testcase'), 1):
+            key = f'{package}/{index}'
+            if key in seen:
+                raise SystemExit(f'duplicate h2spec case: {key}')
+            seen.add(key)
             counts[package.split('/')[0]] += 1
             if len(case):
                 issue, = case
                 event = issue.text.splitlines()[-1] if issue.tag == 'error' else issue.tag
-                differences[f'{package}/{index}'] = event
+                differences[key] = event
     unexpected = any(event not in EXPECTED.get(key, ()) for key, event in differences.items())
     if counts != COUNTS or status != 1 or unexpected or differences.keys() != EXPECTED.keys():
         raise SystemExit(f'h2spec exit={status}, counts={counts}\nactual={differences}\nexpected={EXPECTED}')
