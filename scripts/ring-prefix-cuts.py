@@ -8,7 +8,7 @@ body, compact = helpers["body"], helpers["compact"]
 exact = helpers["exact"]
 
 
-def check(driver, budget, owner, limit, primitives, blocking, refill, wake, count):
+def check(driver, budget, owner, limit, primitives, blocking, refill, wake, count, recovery):
     exact(driver, "pub async fn drain(", """
             crate::blocking::guarded_drain(
                 || {
@@ -354,10 +354,7 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
     """)
     if not body(owner, "fn defer(").startswith(compact("""
         recovery.record(&batch, consumed, true, false, 0);
-        for entry in batch.iter_mut().flatten() {
-            let reply = entry.reply.take();
-            isolate(|| drop(reply));
-        }
+        recovery_steps::disconnect(&mut batch, |reply| isolate(|| drop(reply)));
         handoff(move |owner| {
             recovery.claim_drainer(owner);
             drain_visible(&mut ring, &mut batch, consumed);
@@ -475,31 +472,27 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
         )
     """)
     exact(owner, "fn reap_window(", """
-        let mut confirmed = false;
-        for (tag, rc) in events {
-            #[cfg(test)]
-            if witnessed(armed, tag, rc)
-                && monitor
-                    .0
-                    .hide_first_drain
-                    .swap(false, std::sync::atomic::Ordering::SeqCst)
-            {
-                continue;
-            }
-            if !observe_marker(&mut confirmed, armed, tag, rc) {
-                let _ = complete(prefix, tag, rc);
-            }
-        }
-        retire_drained(prefix, confirmed)
+        #[cfg(test)]
+        let events = events.filter(|&(tag, rc)| {
+            !witnessed(armed, tag, rc)
+                || !monitor.0.hide_first_drain.swap(false, std::sync::atomic::Ordering::SeqCst)
+        });
+        let mut events = events;
+        recovery_steps::reap(prefix, armed, &mut events, |flight, rc| {
+            let _ = finish_slot(Some(flight), rc);
+        }, release_drained,)
     """)
-    exact(owner, "fn retire_drained(", """
-        retire_prefix(prefix, confirmed, |flight| {
-            isolate(|| {
-                let (file, buffer) = thaw_pair(flight.data);
-                drop(crate::fs::release_descriptor(file, buffer));
-            });
-        })
+    exact(owner, "fn receipt(", "self.next()")
+    exact(owner, "fn release_drained(", """
+        isolate(|| {
+            let (file, buffer) = thaw_pair(flight.data);
+            drop(crate::fs::release_descriptor(file, buffer));
+        });
     """)
+    for rule in ("abandon(entry.reply.take());", "if!observe_marker(&mutconfirmed,armed,tag,rc){",
+                 "ifletSome(flight)=claimed{finish(flight,rc);}", "returnretire_prefix(slots,confirmed,release);"):
+        if rule not in recovery:
+            raise ValueError("review ring prefix receipt and disposal callbacks")
     exact(owner, "fn record(", """
         let unresolved = outstanding(batch);
         self.report(RecoveryStatus {
@@ -626,7 +619,7 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
 
 def verify():
     src = ROOT / "crates/ritsu/src"
-    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs", "uring/refill.rs", "uring/wake.rs", "active_count.rs")]
+    files = [compact((src / name).read_text()) for name in ("uring.rs", "uring/budget.rs", "uring/owner.rs", "time/limit.rs", "primitives.rs", "blocking.rs", "uring/refill.rs", "uring/wake.rs", "active_count.rs", "uring/recovery_steps.rs")]
     check(*files)
     for index, old, new in [
         (0, "progress.drainer==Some(me)", "false"),
@@ -684,7 +677,7 @@ def verify():
         (2, "epoch+=1;", "epoch+=0;"),
         (2, "flight.finish(result);", "drop(flight);"),
         (2, "isolate(||drop(buffer));", "drop(buffer);"),
-        (2, "entry.reply.take();", "None;"),
+        (9, "entry.reply.take()", "None"),
         (2, "local(RecoveryOwner::HandoffFailed);", "drop(local);"),
         (2, "work(RecoveryOwner::SpawnFailed(error.kind()));", "drop(work);"),
         (2, "claim_batch(batch,token,", "claim_batch(batch,0,"),
@@ -693,9 +686,11 @@ def verify():
         (2, "if!can_fence(total,consumed,sq.len())", "iffalse"),
         (2, ".flags(io_uring::squeue::Flags::IO_DRAIN)", ""),
         (2, "let_=enter(ring);ring.submission().len()", "let_=enter(ring);0"),
-        (2, "observe_marker(&mutconfirmed,armed,tag,rc)", "armed"),
-        (2, "let_=complete(prefix,tag,rc);", "if!confirmed{let_=complete(prefix,tag,rc);}"),
-        (2, "retire_prefix(prefix,confirmed,", "retire_prefix(prefix,true,"),
+        (9, "observe_marker(&mutconfirmed,armed,tag,rc)", "armed"),
+        (9, "finish(flight,rc);", "if!confirmed{finish(flight,rc);}"),
+        (9, "retire_prefix(slots,confirmed,", "retire_prefix(slots,true,"),
+        (2, "reap(prefix,armed,", "reap(prefix,true,"),
+        (2, "finish_slot(Some(flight),rc)", "finish_slot(None,rc)"),
     ]:
         changed = files.copy()
         if old not in changed[index]:

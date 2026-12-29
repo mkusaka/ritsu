@@ -1150,3 +1150,4 @@ fi
 echo 'Rejected releasing the reply receiver after failed admission.'
 
 bash scripts/timer-control.sh crates/ritsu-core-proto/proofs/timers.rs
+bash scripts/blocking-control.sh crates/ritsu/proofs/recovery_window.rs
