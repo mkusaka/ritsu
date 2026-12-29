@@ -85,6 +85,72 @@ mod native {
     use ritsu_http_proto::h2::hpack::{Block, Decoder};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    async fn reply(mut x: Endpoint) -> Result<(), ()> {
+        let mut buf = [0; 8192];
+        while x.read(&mut buf).await? != 0 {}
+        x.respond(
+            Response::new(Status::OK).body(b"ok".to_vec()),
+            Headers::new(),
+        )
+        .await
+    }
+
+    #[test]
+    #[ignore = "started by scripts/h2spec.py"]
+    fn h2spec() {
+        use ritsu::{
+            io::TcpListener,
+            time::{sleep, timeout},
+        };
+        let rt = Runtime::new(1, 128).unwrap();
+        rt.block_on(timeout(Duration::from_secs(120), async {
+            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            println!("READY {}", listener.local_addr().unwrap().port());
+            use futures_util::{
+                future::{select, Either},
+                stream::{FuturesUnordered, StreamExt},
+            };
+            let mut connections = FuturesUnordered::new();
+            loop {
+                let accept = std::pin::pin!(listener.accept());
+                let (socket, _) = if connections.is_empty() {
+                    accept.await.unwrap()
+                } else {
+                    match select(connections.next(), accept).await {
+                        Either::Left(_) => continue,
+                        Either::Right((result, _)) => result.unwrap(),
+                    }
+                };
+                if std::env::var("RITSU_TEST_MODE").as_deref() != Ok("prior-knowledge") {
+                    continue;
+                }
+                let driver = Driver::new(socket, rt.spawner(), Arc::default(), 1).unwrap();
+                let clock = Clock::default();
+                let ticker = clock.clone();
+                let timer = rt
+                    .spawn(async move {
+                        loop {
+                            sleep(Duration::from_millis(10)).await;
+                            ticker.advance(10);
+                        }
+                    })
+                    .unwrap();
+                let run = driver.run(
+                    clock,
+                    CancellationToken::new(),
+                    ServeConfig::default(),
+                    Arc::new(reply),
+                );
+                connections.push(async move {
+                    let (_, live) = timeout(Duration::from_secs(8), run).await.unwrap();
+                    assert_eq!(live, 0);
+                    drop(timer);
+                });
+            }
+        }))
+        .unwrap();
+    }
+
     fn script(fatal: bool) -> Vec<u8> {
         let mut wire = frame::PREFACE.to_vec();
         let mut push = |ty, flags, id: u8, data: &[u8]| {
