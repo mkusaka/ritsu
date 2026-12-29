@@ -183,6 +183,10 @@ impl Decoder {
         }
     }
     pub closed spec fn wf(&self) -> bool {
+        self.charged() && (self.frame.is_some() ==> self.frame.unwrap().received < self.frame.unwrap().length)
+    }
+    // Between header admission and consumption, even an empty frame is active.
+    closed spec fn charged(&self) -> bool {
         &&& self.filled <= 14
         &&& self.size <= self.limits.max_message
         &&& self.control@.len() <= 125
@@ -190,7 +194,7 @@ impl Decoder {
         &&& match self.partial { Some(Partial::Text(_, u)) => u.wf(), _ => true }
         &&& match self.frame {
             None => self.filled < 14 && (self.partial.is_some() ==> self.held() == self.size),
-            Some(f) => f.received < f.length && match f.opcode {
+            Some(f) => f.received <= f.length && match f.opcode {
                 Opcode::Close | Opcode::Ping | Opcode::Pong => f.fin && f.length <= 125 &&
                     self.control@.len() == f.received && (self.partial.is_some() ==> self.held() == self.size),
                 _ => self.partial.is_some() && f.length <= self.limits.max_frame &&
@@ -282,6 +286,49 @@ impl Decoder {
         self.filled == 0 && self.frame.is_none() && self.partial.is_none()
     }
 
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(), old(self).frame.is_none(),
+        ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
+            final(self).closed == old(self).closed,
+            r.is_ok() ==> final(self).charged() && r.unwrap() <= input.len() &&
+                (if final(self).frame.is_none() { r.unwrap() == input.len() } else { r.unwrap() > 0 }),
+            old(self).message_input(input@) ==> ({
+                let f = final(self).frame.unwrap();
+                let role = old(self).role;
+                &&& r.is_ok() && r.unwrap() == rules::end(input@, role)
+                &&& final(self).frame.is_some() && f.received == 0 && f.fin && f.length + r.unwrap() == input.len()
+                &&& f.key.is_some() == (role == Role::Server)
+                &&& f.key.is_some() ==> f.key.unwrap()@ == rules::key_bytes(input@, role)
+                &&& match final(self).partial {
+                    Some(Partial::Text(s,u)) => input@[0] == 129 && f.opcode == Opcode::Text && u.held(&s).len() == 0,
+                    Some(Partial::Binary(b)) => input@[0] == 130 && f.opcode == Opcode::Binary && b@.len() == 0,
+                    None => false,
+                }
+            })
+    ))]
+    fn prepare(&mut self, input: &[u8]) -> Result<usize, ProtocolError> {
+        let (n, frame) = rules::read_header(
+            input,
+            &mut self.header,
+            &mut self.filled,
+            self.role,
+            self.partial.is_some(),
+            &mut self.size,
+            (self.limits.max_frame, self.limits.max_message),
+        )?;
+        if let Some(frame) = frame {
+            match frame.opcode {
+                Opcode::Text => {
+                    self.partial = Some(Partial::Text(String::new(), Utf8::new()));
+                }
+                Opcode::Binary => self.partial = Some(Partial::Binary(Vec::new())),
+                Opcode::Continuation => {}
+                _ => self.control.clear(),
+            }
+            self.frame = Some(frame);
+        }
+        Ok(n)
+    }
+
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(),
         ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
             old(self).closed ==> r == Ok((old(input).len(), None::<Event>)) && final(self).closed,
@@ -314,28 +361,10 @@ impl Decoder {
             if self.frame.is_none() {
                 #[cfg(verus_only)]
                 proof! { if single { assert(input@.skip(used as int) =~= w); } }
-                let (n, frame) = rules::read_header(
-                    &input[used..],
-                    &mut self.header,
-                    &mut self.filled,
-                    self.role,
-                    self.partial.is_some(),
-                    &mut self.size,
-                    (self.limits.max_frame, self.limits.max_message),
-                )?;
-                used += n;
-                let Some(frame) = frame else {
+                used += self.prepare(&input[used..])?;
+                if self.frame.is_none() {
                     return Ok((used, None));
-                };
-                match frame.opcode {
-                    Opcode::Text => {
-                        self.partial = Some(Partial::Text(String::new(), Utf8::new()));
-                    }
-                    Opcode::Binary => self.partial = Some(Partial::Binary(Vec::new())),
-                    Opcode::Continuation => {}
-                    _ => self.control.clear(),
                 }
-                self.frame = Some(frame);
             }
             // The payload may be empty, so do not wait for another byte.
             if let Some(frame) = &mut self.frame {

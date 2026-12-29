@@ -434,6 +434,7 @@ verus! {
         &&& n >= at(w) ==> length(w) <= limits.0 && length(w) <= limits.1 && length(w) < 9223372036854775808 &&
             (at(w) != 4 || length(w) >= 126) && (at(w) != 10 || length(w) >= 65536)
     }
+    #[verifier::opaque]
     pub open spec fn ready(w: Seq<u8>, role: Role, limits: (usize, usize)) -> bool {
         &&& w.len() >= 2
         &&& data_prefix(w, w.len() as int, role, limits)
@@ -557,7 +558,8 @@ fn header(
             let f = r.unwrap().1.unwrap();
             &&& r.is_ok() && r.unwrap().1.is_some() && r.unwrap().0 == end(input@, role)
             &&& f.fin && f.opcode == (if input@[0] == 129 { Opcode::Text } else { Opcode::Binary })
-            &&& f.length == length(input@)
+            &&& input@[0] == 129 || input@[0] == 130
+            &&& f.length == length(input@) && f.length + r.unwrap().0 == input.len()
             &&& f.key.is_some() ==> f.key.unwrap()@ == key_bytes(input@, role)
         }),
         r.is_ok() ==> ({
@@ -587,6 +589,8 @@ pub(super) fn read_header(
     size: &mut usize,
     limits: (usize, usize),
 ) -> Result<(usize, Option<Frame>), ProtocolError> {
+    #[cfg(verus_only)]
+    proof! { reveal(ready); }
     let mut n = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant n <= input.len(), *filled == *old(filled) + n, *filled < 14,
@@ -603,6 +607,7 @@ pub(super) fn read_header(
         n += 1;
         #[cfg(verus_only)]
         proof! {
+            reveal(ready);
             assert(h@.take(*filled as int) =~= prefix.push(input@[n - 1]));
             assert(input@.take(n as int) =~= input@.take(n - 1).push(input@[n - 1]));
             assert(prefix.push(input@[n - 1]) =~= old(h)@.take(*old(filled) as int) + input@.take(n as int));

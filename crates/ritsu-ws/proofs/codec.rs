@@ -55,6 +55,7 @@ proof fn recover(op: Opcode, b: Seq<u8>, k: Option<[u8; 4]>, role: Role, limits:
         &&& plain(w, role) == b
     }),
 {
+    reveal(rules::ready);
     let n = b.len() as u64;
     let w = wire(true, op, b, k);
     let header = head(true, op, n, k);
