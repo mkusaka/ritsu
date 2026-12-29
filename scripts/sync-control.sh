@@ -756,7 +756,7 @@ mkdir -p "$tmp/http/src/h2/hpack"
 mkdir -p "$tmp/http/proofs/specs"
 cp "$hpack/proofs/specs/hpack_bits.rs" "$tmp/http/proofs/specs/"
 cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
-cp "$hpack/src/h2/hpack/"{bounds,bits,decode}.rs "$tmp/http/src/h2/hpack/"
+cp "$hpack/src/h2/hpack/"{bounds,bits,decode,encode}.rs "$tmp/http/src/h2/hpack/"
 hpack_control() {
     local file=${3:-bounds}.rs
     local source=$hpack/src/h2/hpack/$file copy=$tmp/http/src/h2/hpack/$file
@@ -787,7 +787,10 @@ hpack_control 's/input.len() > 65536/input.len() > 65537/' 'invariant not satisf
 hpack_control 's/\*input = \&input\[len\.\.\];/*input = \&input[0..];/' 'postcondition not satisfied' decode
 hpack_control 's/if add {$/if !add {/' 'assertion failed' decode
 hpack_control 's/let never = tag \& 0xf0 == 0x10;/let never = false;/' 'assertion failed' decode
-echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress and instruction errors.'
+hpack_control 's/field.sensitive || protect/protect/' 'precondition not satisfied' encode
+hpack_control 's/if !never \&\& value/if value/' 'assertion failed' encode
+hpack_control 's/rest >>= 7/rest >>= 6/' 'invariant not satisfied' encode
+echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding, EOS, failure, block limit, progress, instruction and encoding errors.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

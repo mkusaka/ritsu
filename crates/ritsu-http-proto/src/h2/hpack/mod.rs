@@ -16,8 +16,23 @@ pub use bits::Error;
 use bounds::integer;
 pub use bounds::Field;
 pub use decode::{Block, Decoder};
-pub use encode::encode;
 use tables::STATIC;
+
+/// Encode a complete block with static references and raw strings only.
+/// Never index marked fields, authorization, proxy-authorization, cookie or
+/// set-cookie. No connection state changes, even if the result is discarded.
+pub fn encode(block: Block, fields: &[Field]) -> Result<Vec<u8>, Error> {
+    encode::encode(block, fields, &STATIC, |name| {
+        [
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "set-cookie",
+        ]
+        .iter()
+        .any(|protected| name.eq_ignore_ascii_case(protected.as_bytes()))
+    })
+}
 
 impl Default for Decoder {
     fn default() -> Self {

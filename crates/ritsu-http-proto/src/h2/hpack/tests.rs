@@ -322,6 +322,22 @@ fn sensitive_even_on_exact_matches() {
 }
 
 #[test]
+fn round_trip_promotes_unmarked_credentials_without_indexing() {
+    let fields = [field(b"authorization", b""), field(b"authorization", b"x")];
+    let wire = encode(Head, &fields).unwrap();
+    let mut decoder = Decoder::default();
+    let out = decoder.decode(Head, &wire).unwrap();
+    assert!(out != fields);
+    assert_eq!(out.len(), fields.len());
+    for (input, output) in fields.iter().zip(out) {
+        assert_eq!(output.name, input.name);
+        assert_eq!(output.value, input.value);
+        assert!(output.sensitive);
+    }
+    assert_eq!(decoder.used, 0);
+}
+
+#[test]
 fn all_static_and_binary_literals_round_trip() {
     for (i, (name, value)) in STATIC.into_iter().enumerate() {
         let mut decoder = Decoder::default();

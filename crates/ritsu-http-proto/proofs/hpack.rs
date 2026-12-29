@@ -6,12 +6,26 @@ mod bits;
 mod bounds;
 #[path = "../src/h2/hpack/decode.rs"]
 mod decode;
+#[path = "../src/h2/hpack/encode.rs"]
+mod encode;
+use bits::Error;
+use decode::Block;
 #[path = "specs/hpack_bits.rs"]
 mod hpack_bits;
 use bounds::*;
 fn main() {}
 
 verus! {
+proof fn sent_step(t: decode::Fixed, fs: Seq<Field>, prior: Seq<u8>, bytes: Seq<u8>, never: bool)
+    requires fs.len() > 0, prior.len() < bytes.len(), encode::sent(t, fs.drop_last(), prior),
+        bytes.take(prior.len() as int) == prior,
+        encode::representation(t, fs.last(), never, bytes.skip(prior.len() as int)),
+    ensures encode::sent(t, fs, bytes),
+{
+    assert(bytes =~= prior + bytes.skip(prior.len() as int));
+    reveal_with_fuel(encode::sent, 2);
+}
+
 spec fn resolve(fixed: decode::Fixed, table: Seq<Field>, i: usize) -> Option<(Seq<u8>, Seq<u8>)> {
     if i == 0 || i > 61 + table.len() { None }
     else if i <= 61 { Some((fixed@[i - 1].0@, fixed@[i - 1].1@)) }
