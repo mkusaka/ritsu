@@ -23,6 +23,12 @@ pub fn now() -> Instant {
     Clock::current().now()
 }
 
+/// An `Instant` cannot be arbitrarily late. A time beyond the last one ends after a century.
+pub(crate) fn later(begin: Instant, after: Duration) -> Instant {
+    const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
+    begin.checked_add(after).unwrap_or_else(|| begin + CENTURY)
+}
+
 /// The clock that a deadline belongs to: the one that was current when it was set.
 pub(crate) struct Clock {
     #[cfg(feature = "test-clock")]

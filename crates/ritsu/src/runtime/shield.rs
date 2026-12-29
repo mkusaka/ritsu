@@ -69,7 +69,8 @@ impl Spawner {
     /// The section takes a slot like any task and waits for one as
     /// [`Self::spawn_wait`] does. The caller keeps its own slot meanwhile. If
     /// tasks fill the runtime and all of them wait here, none can continue, so
-    /// leave room for as many sections as may start at once.
+    /// leave room for as many sections as may start at once. See the
+    /// [listener task budget](super::Spawner#listener-task-budget).
     ///
     /// Task locals of the caller are not visible in the section.
     ///

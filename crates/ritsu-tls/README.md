@@ -2,6 +2,8 @@
 
 TLS clients and servers over Ritsu byte streams. [rustls](https://docs.rs/rustls)
 does all protocol and cryptographic work. This crate contains no unsafe code.
+Use the `ritsu_tls::rustls` re-export below so your configuration types match
+those accepted by `Connector` and `Acceptor`.
 
 ```rust,no_run
 use ritsu::io::{TcpListener, TcpStream};
@@ -43,6 +45,10 @@ verification.
 
 Share one configuration between connections. It holds the session cache, so later
 handshakes can resume. `TlsStream::handshake_kind` tells which ones did.
+**Do not share `session_storage` or `ticketer` between server configurations with different
+client authentication.** A client could resume in one a session that the other accepted.
+Each configuration from a helper has its own store. If the host name selects the client
+authentication, also compare the Host of each request with that name.
 
 Set `alpn_protocols` on a configuration to negotiate a protocol, then read
 `TlsStream::alpn_protocol`. `Accepting::read` returns the `ClientHello` first, so

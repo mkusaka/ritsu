@@ -50,7 +50,21 @@ const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// Pool threads do not keep the process alive. Returning from `main` ends them,
 /// even inside a closure, and jobs still waiting never run. Await every result
 /// that matters. Shutting down a [`Runtime`](crate::Runtime) neither waits for
-/// this pool nor stops it.
+/// this pool nor stops it. Dropping the future after admission does not
+/// cancel the job. Keep important jobs outside cancellable handlers and
+/// wait for both results before checking either. This wait has its own cost
+/// outside the shutdown deadlines.
+///
+/// ```
+/// use ritsu::{blocking, future::join, Runtime};
+/// use std::time::Duration;
+///
+/// let runtime = Runtime::new(1, 4).unwrap();
+/// let (a, b) = runtime.block_on(join(blocking::spawn(|| 21), blocking::spawn(|| 42)));
+/// assert_eq!((a.unwrap(), b.unwrap()), (21, 42));
+/// let limit = Duration::from_secs(1);
+/// runtime.shutdown_graceful(limit, limit).unwrap();
+/// ```
 ///
 /// # Deadlock
 /// Closures that wait for other jobs of this pool can use up its threads.

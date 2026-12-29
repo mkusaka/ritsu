@@ -44,6 +44,25 @@ fn nothing_left(readiness: &Readiness<&'static str>) {
     readiness.nothing_left(Side::Read, seen);
 }
 
+/// Futures that were forgotten leave their wakers behind, and dropping one is code of a user.
+#[test]
+fn a_forgotten_waiter_that_fails_does_not_poison_the_lock() {
+    struct Fails;
+    impl Drop for Fails {
+        fn drop(&mut self) {
+            panic!("dropped");
+        }
+    }
+    let readiness = Readiness::default();
+    for waiter in [None, Some(Fails)] {
+        assert!(readiness.wait(Side::Read, &mut None, waiter));
+    }
+    let alone = || readiness.wait_alone(Side::Read, None);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(alone));
+    let woken = readiness.edge(Side::Read, Signs::default());
+    woken.wake(std::mem::forget);
+}
+
 #[test]
 fn an_edge_wakes_all_in_the_order_in_which_they_began() {
     let readiness = Readiness::default();

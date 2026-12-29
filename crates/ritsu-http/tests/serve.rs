@@ -53,10 +53,8 @@ fn many_connections_survive_panics_and_shut_down() {
     let runtime = Runtime::new(2, 64).unwrap();
     let (listener, address) = listen();
     let stop = CancellationToken::new();
-    let config = ServeConfig {
-        max_connections: 4,
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.max_connections = 4;
     let mut server = runtime.join_set();
     let serving = serve(listener, runtime.spawner(), config, stop.clone(), path);
     server.spawn(serving).ok().unwrap();
@@ -140,10 +138,8 @@ fn setup_failure_or_delay_affects_one_connection() {
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
     };
-    let config = ServeConfig {
-        setup_timeout: Duration::from_secs(20),
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.setup_timeout = Duration::from_secs(20);
     let mut server = runtime.join_set();
     let serving = serve_with(
         listener,
@@ -282,11 +278,9 @@ fn a_blocked_thread_does_not_hold_the_server_after_its_deadline() {
                 Ok(())
             }
         };
-        let config = ServeConfig {
-            grace: Duration::from_millis(50),
-            cleanup: Duration::from_millis(300),
-            ..ServeConfig::default()
-        };
+        let mut config = ServeConfig::default();
+        config.grace = Duration::from_millis(50);
+        config.cleanup = Duration::from_millis(300);
         // Not on a worker, which a handler could block.
         let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
         let client = async {
@@ -332,12 +326,10 @@ fn an_early_abort_brings_the_deadline_forward() {
             Ok(())
         }
     };
-    let config = ServeConfig {
-        grace: Duration::MAX,
-        cleanup: Duration::from_millis(10),
-        abort: abort.clone(),
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.grace = Duration::MAX;
+    config.cleanup = Duration::from_millis(10);
+    config.abort = abort.clone();
     let serving = serve(listener, runtime.spawner(), config, stop, handler);
     let client = async {
         let mut stream = TcpStream::connect(address).await.unwrap();

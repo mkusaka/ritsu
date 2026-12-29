@@ -24,8 +24,24 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Limits for a [Client].
+/// Limits for a [Client]. Start with the defaults so new limits can be added.
+///
+/// ```
+/// use ritsu_http::ClientConfig;
+///
+/// let mut config = ClientConfig::default();
+/// config.max_connections = 32;
+/// config.connection.response_timeout = std::time::Duration::from_secs(5);
+/// ```
+///
+/// Outside this crate, even a literal with update syntax is not allowed:
+///
+/// ```compile_fail,E0639
+/// use ritsu_http::ClientConfig;
+/// let config = ClientConfig { max_connections: 32, ..ClientConfig::default() };
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ClientConfig {
     /// Limits for each connection.
     pub connection: ConnectionConfig,

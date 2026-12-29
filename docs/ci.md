@@ -44,6 +44,14 @@ minutes.
 - Before suites took turns separately, the first job waited 215 minutes for
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
+- The jobs of Checks on Linux, fuzzing and the deep checks run on Instabox,
+  outside the shared 40 jobs. Two repository variables name the machines:
+  `SHORT_RUNNER` for the first job and the decision (`instabox-medium`, 4 CPUs),
+  `LONG_RUNNER` for the rest (`instabox-large`, 8 CPUs and 16 GiB). Without
+  a variable its jobs use `ubuntu-24.04`. If jobs stay queued, delete both,
+  cancel the run and start it again. These machines cost money by the second.
+- Measurements, Windows and macOS stay on GitHub's runners, so that results
+  remain comparable with earlier ones.
 - Measurements take turns, and each uses at most three jobs at a time.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
@@ -272,7 +280,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | macOS readiness | The macOS suite |
 | [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |
-| [Deep checks](../.github/workflows/deep-checks.yml) | More seeds, the thread sanitizer and mutations, see [checking](checking.md) |
+| [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
 If the last daily run of one of them failed, the first job of every push shows

@@ -5,7 +5,7 @@
 #[path = "common/properties.rs"]
 mod properties;
 
-use properties::{body, messages, Delivery, TIGHT};
+use properties::{body, messages, tight, Delivery};
 use proptest::{
     collection::vec,
     prelude::*,
@@ -23,7 +23,7 @@ fn config() -> Config {
 fn delivery() -> impl Strategy<Value = Delivery> {
     let limits = prop_oneof![
         3 => Just(Limits::default()),
-        1 => Just(TIGHT),
+        1 => Just(tight()),
     ];
     let cuts = prop_oneof![vec(0..4u8, 0..5), vec(0..60u8, 0..5)];
     (limits, cuts).prop_map(|(limits, cuts)| Delivery::new(limits, &cuts))

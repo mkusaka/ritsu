@@ -674,7 +674,7 @@ runner of the measurements.
 | --- | --- |
 | T | Time that the lock of the timers is held for the request |
 | E | Time that the one worker in the event queue needs in the kernel for an event, 64 at once |
-| C | 7.3 µs, processor time of the prototype for a reply under full load: two workers and 273,000 replies/s in the [report](task-core-report.md#limits) |
+| C | 7.3 µs, processor time of the prototype for a reply under full load: two workers and 273,000 replies/s in the [original report](https://github.com/mkusaka/ritsu/blob/fc85dca936c6077cb9007ed4892699bec57c32e0d53be9cf6d80bdfce0abb930/docs/task-core-report.md#limits) |
 
 1. With 64 workers the lock is taken for 64 T / C of the time. Below 50% it stays.
 2. Above 50% it stays as well if T is not more than E, because the event queue then limits first.

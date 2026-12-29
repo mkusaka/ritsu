@@ -36,11 +36,9 @@ async fn tls() -> (TlsStream<TcpStream>, TlsStream<TcpStream>) {
 async fn sockets() -> (Secure, Secure) {
     let (client, server) = tls().await;
     let request = ClientRequest::new("localhost", "/").origin("https://localhost");
-    let options = ServerOptions {
-        origin: OriginPolicy::SameOrigin(Scheme::Https),
-        hosts: vec!["localhost".into()],
-        ..Default::default()
-    };
+    let mut options = ServerOptions::default();
+    options.origin = OriginPolicy::SameOrigin(Scheme::Https);
+    options.hosts = vec!["localhost".into()];
     let (client, server) = join(
         connect(client, &request, Config::default()),
         accept(server, &options, Config::default()),
@@ -214,12 +212,10 @@ fn every_end_of_a_websocket_ends_tls_properly() {
                         Role::Server => (client, server),
                         Role::Client => (server, client),
                     };
-                    let config = Config {
-                        idle_timeout: Some(Duration::from_millis(50)),
-                        close_timeout: Duration::from_millis(50),
-                        server_close_timeout: Duration::from_millis(20),
-                        ..Config::default()
-                    };
+                    let mut config = Config::default();
+                    config.idle_timeout = Some(Duration::from_millis(50));
+                    config.close_timeout = Duration::from_millis(50);
+                    config.server_close_timeout = Duration::from_millis(20);
                     let socket = WebSocket::new(stream, role, config, vec![]).unwrap();
                     let close: &[u8] = match role {
                         Role::Server => b"\x88\x80\0\0\0\0",

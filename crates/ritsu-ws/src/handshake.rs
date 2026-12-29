@@ -218,6 +218,7 @@ impl fmt::Debug for OriginPolicy {
 
 /// How a server answers an upgrade request.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct ServerOptions {
     /// Which origins may connect. [`OriginPolicy::SameHost`] by default.
     pub origin: OriginPolicy,

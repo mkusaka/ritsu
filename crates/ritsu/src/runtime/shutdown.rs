@@ -276,6 +276,9 @@ impl Runtime {
     /// of abandoned workers are the same. This call blocks for at most the sum
     /// of both durations, with the exceptions listed there.
     ///
+    /// Neither phase joins shared blocking jobs. See how to
+    /// [wait for jobs before shutdown](crate::blocking::spawn#process-and-runtime-exit).
+    ///
     /// # Panics
     /// Panics when called on one of this runtime's own workers, whose current
     /// task would wait for itself. The runtime then shuts down as if dropped.

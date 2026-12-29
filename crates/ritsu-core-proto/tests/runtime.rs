@@ -282,6 +282,34 @@ fn _handles_are_send(runtime: &Runtime) {
 }
 
 #[test]
+fn a_local_future_is_dropped_on_its_worker() {
+    struct Report(mpsc::Sender<thread::ThreadId>);
+    impl Drop for Report {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+        }
+    }
+    within(|| {
+        let runtime = runtime(2);
+        let (send, ids) = mpsc::channel();
+        let parent = runtime.spawn(async move {
+            let (guard, begun) = (Report(send.clone()), send);
+            spawn_local(async move {
+                let _guard = guard;
+                begun.send(thread::current().id()).unwrap();
+                pending::<()>().await
+            })
+            .detach();
+        });
+        block_on(parent).unwrap();
+        let worker = ids.recv().unwrap();
+        // From this thread, which is no worker.
+        drop(runtime);
+        assert_eq!(ids.recv().unwrap(), worker);
+    });
+}
+
+#[test]
 fn local_tasks_stay_on_their_worker() {
     within(|| {
         let runtime = runtime(3);
@@ -342,6 +370,53 @@ fn local_tasks_stay_on_their_worker() {
         .unwrap();
         runtime.shutdown(LIMIT).unwrap();
         assert_eq!(dropped.load(SeqCst), 1);
+    });
+}
+
+/// A cancelled task gives its number to the next one while its own handle still exists.
+#[test]
+fn a_late_handle_leaves_the_next_local_task_alone() {
+    within(|| {
+        let runtime = runtime(1);
+        let (done, result) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                let old = spawn_local(pending::<i32>());
+                old.abort();
+                yield_now().await;
+                let next = spawn_local(async {
+                    yield_now().await;
+                    7
+                });
+                drop(old);
+                done.send(next.await).unwrap();
+            })
+            .detach();
+        }))
+        .unwrap();
+        assert_eq!(result.recv().unwrap(), Ok(7));
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
+/// Not even an `Instant` can be that late.
+#[test]
+fn a_time_without_an_end_is_no_failure() {
+    use ritsu_core_proto::source::sleep;
+    within(|| {
+        for watch in [None, Some(Duration::MAX)] {
+            let runtime = Builder::new(1).watch(watch).build().unwrap();
+            let nap = runtime.spawn(sleep(Duration::MAX));
+            let limits = Limits {
+                time: Some(Duration::MAX),
+                ..Limits::default()
+            };
+            let scope = Scope::new(runtime.spawner(), limits);
+            assert_eq!(block_on(scope.try_spawn(async { 7 }).unwrap()), Ok(7));
+            assert!(!nap.is_finished());
+            runtime.shutdown(LIMIT).unwrap();
+            assert_eq!(block_on(nap), Err(JoinError::Cancelled));
+        }
     });
 }
 

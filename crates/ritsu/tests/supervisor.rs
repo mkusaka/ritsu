@@ -38,17 +38,16 @@ fn done<T>(polled: Poll<T>) -> T {
     }
 }
 fn spec(restart: Restart, limit: Option<(u32, u64)>, backoff: Backoff) -> ChildSpec {
-    ChildSpec {
-        restart,
-        limit: limit.map(|(max, window)| RestartLimit {
-            max,
-            window: ns(window),
-        }),
-        backoff,
-        healthy_after: ns(1000),
-        grace: None,
-        cleanup: None,
-    }
+    let mut spec = ChildSpec::new(restart);
+    spec.limit = limit.map(|(max, window)| RestartLimit {
+        max,
+        window: ns(window),
+    });
+    spec.backoff = backoff;
+    spec.healthy_after = ns(1000);
+    spec.grace = None;
+    spec.cleanup = None;
+    spec
 }
 const NO_DELAY: Backoff = Backoff::constant(Duration::ZERO);
 
@@ -438,10 +437,8 @@ fn a_handle_adds_children_and_keeps_the_supervisor_alive() {
 #[test]
 fn grace_periods_abort_stuck_children() {
     let (clock, stop) = (Clock::default(), CancellationToken::new());
-    let policy = ChildSpec {
-        grace: Some(ns(10)),
-        ..spec(Restart::Always, None, NO_DELAY)
-    };
+    let mut policy = spec(Restart::Always, None, NO_DELAY);
+    policy.grace = Some(ns(10));
     let group = Supervisor::with_clock(stop.clone(), clock.clone());
     // Ends in time, needs its hook, has no hook, has a broken hook.
     group.add(policy, |token| async move {
@@ -524,11 +521,9 @@ fn stubborn(_: CancellationToken) -> (Pending<Result<(), &'static str>>, fn()) {
 fn a_slow_child_is_awaited_after_its_abort_however_short_the_grace_period() {
     for cleanup in [Some(ns(1000)), None] {
         let (clock, stop) = (Clock::default(), CancellationToken::new());
-        let policy = ChildSpec {
-            grace: Some(ns(1)),
-            cleanup,
-            ..spec(Restart::Always, None, NO_DELAY)
-        };
+        let mut policy = spec(Restart::Always, None, NO_DELAY);
+        policy.grace = Some(ns(1));
+        policy.cleanup = cleanup;
         let group = Supervisor::with_clock(stop.clone(), clock.clone());
         // Notices its abort, then a busy machine delays the end.
         let end = CancellationToken::new();
@@ -560,11 +555,9 @@ fn a_slow_child_is_awaited_after_its_abort_however_short_the_grace_period() {
 #[test]
 fn a_shutdown_leaves_an_aborted_child_behind_after_the_cleanup() {
     let (clock, stop) = (Clock::default(), CancellationToken::new());
-    let policy = ChildSpec {
-        grace: Some(ns(10)),
-        cleanup: Some(ns(20)),
-        ..spec(Restart::Always, None, NO_DELAY)
-    };
+    let mut policy = spec(Restart::Always, None, NO_DELAY);
+    policy.grace = Some(ns(10));
+    policy.cleanup = Some(ns(20));
     let group = Supervisor::with_clock(stop.clone(), clock.clone());
     group.add_abortable(policy, stubborn);
     let mut group = Box::pin(group.run());
@@ -588,11 +581,9 @@ fn a_shutdown_leaves_an_aborted_child_behind_after_the_cleanup() {
 #[test]
 fn a_group_restart_waits_for_an_aborted_child_until_the_shutdown() {
     let (clock, stop) = (Clock::default(), CancellationToken::new());
-    let policy = ChildSpec {
-        grace: Some(ns(10)),
-        cleanup: Some(ns(10)),
-        ..spec(Restart::Always, None, NO_DELAY)
-    };
+    let mut policy = spec(Restart::Always, None, NO_DELAY);
+    policy.grace = Some(ns(10));
+    policy.cleanup = Some(ns(10));
     let group = Supervisor::with_clock(stop.clone(), clock.clone()).strategy(Strategy::OneForAll);
     let starts = Arc::new(AtomicUsize::new(0));
     let count = starts.clone();
@@ -688,11 +679,9 @@ fn runtime_children_restart_and_drain() {
     let live = Arc::new(AtomicUsize::new(0));
     let group = Supervisor::<&'static str, _>::with_clock(stop.clone(), OneGrace::default());
     for child in 0..CHILDREN {
-        let policy = ChildSpec {
-            backoff: NO_DELAY,
-            grace: (child == 0).then_some(ns(1)),
-            ..ChildSpec::new(Restart::OnFailure)
-        };
+        let mut policy = ChildSpec::new(Restart::OnFailure);
+        policy.backoff = NO_DELAY;
+        policy.grace = (child == 0).then_some(ns(1));
         let (spawner, starts, live) = (rt.spawner(), starts.clone(), live.clone());
         let mut run = 0;
         group.add_abortable(policy, move |token| {
@@ -846,10 +835,8 @@ fn a_child_that_always_fails_leaves_its_siblings_alone_by_default() {
 fn an_explicit_limit_still_stops_the_group() {
     let clock = Clock::default();
     let group = Supervisor::with_clock(CancellationToken::new(), clock.clone());
-    let policy = ChildSpec {
-        backoff: NO_DELAY,
-        ..ChildSpec::new(Restart::OnFailure).give_up_after(3, Duration::from_secs(1))
-    };
+    let mut policy = ChildSpec::new(Restart::OnFailure).give_up_after(3, Duration::from_secs(1));
+    policy.backoff = NO_DELAY;
     let broken = group.add(policy, |_| ready(Err(())));
     group.add(ChildSpec::new(Restart::OnFailure), |token| async move {
         token.cancelled().await;
@@ -878,10 +865,8 @@ fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
         });
     });
     let main = std::thread::current().id();
-    let policy = ChildSpec {
-        backoff: NO_DELAY,
-        ..ChildSpec::new(Restart::OnFailure)
-    };
+    let mut policy = ChildSpec::new(Restart::OnFailure);
+    policy.backoff = NO_DELAY;
     let mut run = 0;
     group.add_spawned(policy, &runtime.spawner(), move |token| {
         run += 1;
@@ -928,10 +913,8 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
     let runtime = runtimes::new(1, 4).unwrap();
     let stop = CancellationToken::new();
     let gone = Arc::new(AtomicUsize::new(0));
-    let policy = ChildSpec {
-        grace: Some(ns(1)),
-        ..ChildSpec::new(Restart::OnFailure)
-    };
+    let mut policy = ChildSpec::new(Restart::OnFailure);
+    policy.grace = Some(ns(1));
     let group = Supervisor::<io::Error, _>::with_clock(stop.clone(), OneGrace::default());
     let (count, end) = (gone.clone(), stop.clone());
     group.add_spawned(policy, &runtime.spawner(), move |_| {

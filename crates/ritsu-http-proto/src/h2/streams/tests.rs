@@ -363,6 +363,48 @@ fn charged_events_share_their_wire_buckets() {
 }
 
 #[test]
+fn discarded_frames_have_a_budget() {
+    // A block for no live stream still costs a full HPACK decode.
+    for stopped in [false, true] {
+        let mut s = Streams::new(0);
+        let live = s.open(1, false);
+        // The newest stream is closed.
+        s.open(3, false);
+        s.feed(3, 0, Payload::Reset(0)).unwrap();
+        if stopped {
+            s.stop();
+        }
+        let late = |i: u32| if stopped { 5 + 2 * i } else { 3 };
+        for i in 0..256 {
+            assert_eq!(s.feed(late(i), 4, Payload::Headers(&[])), Ok(Action::None));
+        }
+        assert_eq!(
+            s.feed(1, 5, Payload::Headers(&[])),
+            Ok(Action::Trailers(live))
+        );
+        assert_eq!(
+            s.feed(late(256), 4, Payload::Headers(&[])),
+            Err(Error::EnhanceYourCalm)
+        );
+    }
+    for last in [Payload::Data(&[]), Payload::GoAway(LAST, 0, &[])] {
+        let mut s = Streams::new(0);
+        let live = s.open(3, false);
+        for _ in 0..2048 {
+            s.feed(1, 1, Payload::Data(&[])).unwrap();
+            s.feed(0, 0, Payload::GoAway(LAST, 0, &[])).unwrap();
+        }
+        // The empty end of a live stream is ordinary traffic.
+        assert_eq!(
+            s.feed(3, 1, Payload::Data(&[])),
+            Ok(Action::Data(live, &[], true))
+        );
+        let id = u32::from(matches!(last, Payload::Data(_)));
+        assert_eq!(s.feed(id, 1, last), Err(Error::EnhanceYourCalm));
+    }
+}
+
+#[test]
 fn stalled_stream_sibling_connection_and_socket() {
     let mut s = Streams::new(0);
     s.settings(&[0]).unwrap();

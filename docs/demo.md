@@ -3,7 +3,8 @@
 [ritsu-demo](../crates/ritsu-demo) stores pastes and runs a chat room. It uses
 only public APIs of ritsu, ritsu-http, ritsu-tls and ritsu-ws, to find out what
 is missing when they are used together. The [friction log](#friction-log) is the
-result.
+result. The [service trial](service-trial.md) adds `GET /summary.json`, with a
+blocking size calculation and an optional loopback quota lookup.
 
 ```sh
 cargo +stable run --release --locked -p ritsu-demo --features service

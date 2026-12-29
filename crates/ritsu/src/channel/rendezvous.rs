@@ -362,6 +362,43 @@ mod budget_tests {
         unsafe { Waker::from_raw(raw(std::ptr::null())) }
     }
 
+    #[test]
+    fn send_unlocks_before_retiring_each_unused_clone() {
+        let (tx, rx) = channel();
+        let check = |send: Pin<&mut dyn Future<Output = Result<(), SendError<i32>>>>| {
+            let other = rx.clone();
+            let unlocked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let observed = unlocked.clone();
+            let waker = blocking_clone(move || {
+                observed.store(other.0 .0.try_lock().is_ok(), Ordering::Relaxed);
+            });
+            let result = send.poll(&mut Context::from_waker(&waker));
+            // Check outside the hook: retirement isolates destructor panics.
+            assert!(unlocked.load(Ordering::Relaxed));
+            result
+        };
+
+        let mut accepted = std::pin::pin!(tx.send(1));
+        assert!(poll(accepted.as_mut()).is_pending());
+        assert_eq!(rx.try_recv(), Ok(1));
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                coop::spend();
+            }
+            assert!(check(accepted.as_mut()).is_pending());
+        });
+        assert_eq!(check(accepted.as_mut()), Poll::Ready(Ok(())));
+
+        let mut offered = std::pin::pin!(tx.send(2));
+        assert!(poll(offered.as_mut()).is_pending());
+        rx.close();
+        assert_eq!(check(offered.as_mut()), Poll::Ready(Err(SendError(2))));
+        assert_eq!(
+            check(std::pin::pin!(tx.send(3))),
+            Poll::Ready(Err(SendError(3)))
+        );
+    }
+
     fn retirement(exhaust: bool) {
         use std::{sync::mpsc, time::Duration};
         const LIMIT: Duration = Duration::from_secs(60);

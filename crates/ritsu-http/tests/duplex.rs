@@ -190,11 +190,9 @@ fn a_refusal_is_readable_after_the_server_stops_reading() {
 
 #[test]
 fn blocked_writes_time_out_but_a_slow_source_does_not() {
-    let config = ConnectionConfig {
-        write_timeout: Duration::from_millis(20),
-        response_timeout: Duration::from_millis(20),
-        ..ConnectionConfig::default()
-    };
+    let mut config = ConnectionConfig::default();
+    config.write_timeout = Duration::from_millis(20);
+    config.response_timeout = Duration::from_millis(20);
     within(async {
         let (near, _far) = pipe(100);
         let mut c = ClientConnection::new(near, config.clone());
@@ -246,10 +244,8 @@ fn streamed_requests_reuse_a_pooled_connection() {
 #[test]
 fn a_stalled_upload_looks_for_an_early_response_before_failing() {
     use ritsu::coop::{checkpoint, yield_now, DEFAULT_BUDGET};
-    let config = ConnectionConfig {
-        write_timeout: Duration::ZERO,
-        ..ConnectionConfig::default()
-    };
+    let mut config = ConnectionConfig::default();
+    config.write_timeout = Duration::ZERO;
     within(async {
         for spent in 0..=DEFAULT_BUDGET {
             let (mut script, _) = Script::text(OK);

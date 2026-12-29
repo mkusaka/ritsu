@@ -21,7 +21,8 @@ env:
 jobs:
   # Again, because the run before this one may have passed some of them in the meantime.
   decide:
-    runs-on: ubuntu-24.04
+    # Short, and the suites wait for it. See docs/ci.md.
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       jobs: ${{ steps.decide.outputs.jobs }}
@@ -43,7 +44,7 @@ jobs:
     needs: decide
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -171,6 +172,7 @@ jobs:
           path: |
             .tools/ci-out
             target/autobahn
+            target/h2spec.xml
             fuzz/artifacts
           include-hidden-files: true
           if-no-files-found: ignore

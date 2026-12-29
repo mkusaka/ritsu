@@ -41,12 +41,10 @@ async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), Error> {
 }
 
 async fn echo(exchange: Exchange<TcpStream>) -> Result<(), Error> {
-    let options = ServerOptions {
-        // The names of this server. Without them a hostile page could connect
-        // through a name of its own that resolves to this address.
-        hosts: vec!["localhost".into(), "127.0.0.1".into()],
-        ..Default::default()
-    };
+    let mut options = ServerOptions::default();
+    // The names of this server. Without them a hostile page could connect
+    // through a name of its own that resolves to this address.
+    options.hosts = vec!["localhost".into(), "127.0.0.1".into()];
     let shutdown = exchange.shutdown_token();
     let Ok(mut socket) = http::accept(exchange, &options, Config::default()).await? else {
         return Ok(());

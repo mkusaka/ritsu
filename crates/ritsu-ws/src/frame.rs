@@ -61,6 +61,7 @@ impl Opcode {
 /// Bounds on what a peer may send. They are checked when a header arrives,
 /// before its payload is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Limits {
     /// The largest payload of one data frame. 16 MiB by default.
     pub max_frame: usize,

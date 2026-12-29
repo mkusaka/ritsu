@@ -11,7 +11,7 @@ use crate::{
 use pin_project_lite::pin_project;
 use std::{
     any::Any,
-    cell::RefCell,
+    cell::{Cell, RefCell},
     future::Future,
     marker::PhantomData,
     pin::Pin,
@@ -55,6 +55,8 @@ where
 }
 
 struct Entry {
+    /// Never given again on this thread, unlike the number.
+    id: u64,
     /// None while it is polled.
     job: Option<Pin<Box<dyn Run>>>,
     ended: bool,
@@ -66,6 +68,7 @@ struct Entry {
 // table, and each number belongs to one task.
 std::thread_local! {
     static JOBS: RefCell<Slab<Entry>> = RefCell::default();
+    static LAST_ID: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Stands for the future in the task. It can be sent, but its task is pinned.
@@ -114,6 +117,8 @@ fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) {
 pub struct LocalTask<T> {
     handle: Option<Handle<()>>,
     number: u32,
+    /// The number belongs to another task once this one was cancelled or has panicked.
+    id: u64,
     output: PhantomData<fn() -> T>,
     here: PhantomData<Rc<()>>,
 }
@@ -132,7 +137,10 @@ where
         future: Some(future),
         output: None,
     });
+    let id = LAST_ID.get() + 1;
+    LAST_ID.set(id);
     let entry = Entry {
+        id,
         job: Some(job),
         ended: false,
         wanted: true,
@@ -141,6 +149,7 @@ where
     LocalTask {
         handle: Some(start_pinned(Number(number))),
         number,
+        id,
         output: PhantomData,
         here: PhantomData,
     }
@@ -173,6 +182,9 @@ impl<T> LocalTask<T> {
 
     fn forget(&self) {
         release(self.number, |entry| {
+            if entry.id != self.id {
+                return false;
+            }
             entry.wanted = false;
             entry.ended
         });

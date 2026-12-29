@@ -33,6 +33,7 @@ use std::{
 /// A service whose clients pause inside a body must relax
 /// [min_body_rate](Self::min_body_rate).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ServerConfig {
     /// Parser limits.
     pub limits: Limits,
@@ -87,6 +88,7 @@ pub struct ServerConfig {
 }
 /// A lower bound on the speed of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BodyRate {
     /// Average bytes required for each second of waiting. Zero requires
     /// nothing.

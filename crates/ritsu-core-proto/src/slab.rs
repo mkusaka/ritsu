@@ -19,6 +19,10 @@ impl<T> Default for Slab<T> {
 }
 
 impl<T> Slab<T> {
+    pub(crate) fn has_room(&self, limit: u32) -> bool {
+        self.free.is_some() || self.places() < limit
+    }
+
     pub(crate) fn insert(&mut self, value: T) -> u32 {
         let Some(slot) = self.free else {
             self.entries.push(Entry::Full(value));

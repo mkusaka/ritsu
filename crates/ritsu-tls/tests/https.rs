@@ -96,16 +96,13 @@ impl Server {
 
 /// Long limits, so that only a hang can exceed them.
 fn patient() -> ClientConfig {
-    ClientConfig {
-        connect_timeout: Duration::from_secs(100),
-        ..ClientConfig::default()
-    }
+    let mut config = ClientConfig::default();
+    config.connect_timeout = Duration::from_secs(100);
+    config
 }
 fn patient_server() -> ServeConfig {
-    let mut config = ServeConfig {
-        setup_timeout: Duration::from_secs(100),
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.setup_timeout = Duration::from_secs(100);
     config.connection.max_body_bytes = Some(8 << 20);
     config
 }
@@ -317,10 +314,8 @@ fn the_server_ends_a_connection_with_close_notify() {
 fn a_silent_client_loses_its_connection_after_the_handshake_timeout() {
     let runtime = Runtime::new(2, 64).unwrap();
     let ca = Authority::new();
-    let config = ServeConfig {
-        setup_timeout: Duration::from_millis(20),
-        ..ServeConfig::default()
-    };
+    let mut config = ServeConfig::default();
+    config.setup_timeout = Duration::from_millis(20);
     let server = Server::start(&runtime, &ca, config);
     on(&runtime, async move {
         let address = ([127, 0, 0, 1], server.port).into();
@@ -335,10 +330,8 @@ fn a_silent_server_fails_the_connect_timeout() {
     run(async {
         let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let config = ClientConfig {
-            connect_timeout: Duration::from_millis(20),
-            ..ClientConfig::default()
-        };
+        let mut config = ClientConfig::default();
+        config.connect_timeout = Duration::from_millis(20);
         let connector = HttpsConnector::new(TcpConnector::new(), Authority::new().client());
         let client: Client<HttpsConnector> = Client::new(connector, config);
         let error = client.get(&format!("https://localhost:{port}/")).await;

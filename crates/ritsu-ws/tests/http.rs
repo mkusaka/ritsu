@@ -23,10 +23,8 @@ async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), HttpError> {
     if exchange.request().path() != "/echo" {
         return exchange.respond(Response::text(Status::OK, "page")).await;
     }
-    let options = ServerOptions {
-        protocols: vec!["echo".into()],
-        ..Default::default()
-    };
+    let mut options = ServerOptions::default();
+    options.protocols = vec!["echo".into()];
     let shutdown = exchange.shutdown_token();
     let Ok(socket) = http::accept(exchange, &options, Config::default()).await? else {
         return Ok(());
@@ -195,10 +193,8 @@ fn a_client_checks_the_answer_and_limits_the_wait() {
             let stream = TcpStream::connect(address).await.unwrap();
             let (mut server, _) = listener.accept().await.unwrap();
             let connection = ClientConnection::new(stream, ConnectionConfig::default());
-            let config = Config {
-                handshake_timeout: silent.then_some(Duration::from_millis(30)),
-                ..Config::default()
-            };
+            let mut config = Config::default();
+            config.handshake_timeout = silent.then_some(Duration::from_millis(30));
             let answer = async {
                 read_until(&mut server, "\r\n\r\n").await;
                 if !silent {

@@ -182,9 +182,9 @@ fields. A valid classic CONNECT gives NotImplemented: send 501 and do not
 dispatch a tunnel. This origin-server profile requires an authority or Host,
 compares both case-insensitively without normalizing ports, and accepts only
 origin paths or OPTIONS `*`. Repeated lengths must agree, as in H1. Check
-length on unpadded content, including an end on headers or trailers. Field
-errors are stream errors, not a reason to stop HPACK halfway. `admit` is the
-external resource decision at
+length on unpadded content, including an end on headers or trailers. Trailers
+refuse the same names as H1. Field errors are stream errors, not a reason to
+stop HPACK halfway. `admit` is the external resource decision at
 END_HEADERS. Reserve a control slot before reading and commit actions in order.
 Use `consume` with cumulative body offsets, not deltas. Padding and discarded
 bytes become pending immediately. `grant` moves pending credit into the wire
@@ -228,9 +228,9 @@ Test exactly at the limit, one beyond, and refill with a virtual clock.
 | HPACK expansion | 4096-byte dynamic table; 100 fields, 8 KiB per name+value, 64 KiB decoded head, 8 KiB trailers, count name+value+32 per occurrence; 10 octets per integer | Repeat one large indexed field, overflow a length, split Huffman padding. Bound before copy; close on budget rather than skip compressed bytes and reuse context |
 | PING | 16 frames/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
 | SETTINGS | 8 frames/s including ACKs, 32 entries/frame including repeats, 10 s for our ACK | Toggle initial window, send unknown duplicates and withhold ACK. Check ordered changes, one ACK per non-ACK, SETTINGS_TIMEOUT |
-| Tiny control bursts | 4096 empty non-final DATA, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
+| Tiny control bursts | 4096 empty non-final DATA, empty DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
 | Slow windows or TCP | 64 KiB queued response/stream, 1 MiB total, 128 pending control frames. 30 s without write progress or below 240 B/s after 30 s grace | Freeze one stream then trickle single-byte grants; sibling finishes, stalled stream cancels. Freeze connection credit or socket: close within bound |
-| Dependency trees | Zero dependency nodes. 256 priority frames/s; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
+| Dependency trees | Zero dependency nodes. 256 priority frames/s, counting each field block for a closed stream or after `stop` as one; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
 
 Send SETTINGS_NO_RFC7540_PRIORITIES=1 in the first SETTINGS, validate its value
 and reject changes. Ignore legacy weights after frame validation. Validate
@@ -249,6 +249,66 @@ Refuse new work under pressure, never revoke advertised credit.
 These are ceilings, not eager allocations or bounds on application heap, TLS or
 kernel memory. Test reconnect churn at server saturation and a healthy peer
 beside empty-frame floods; count turns, peak charges and releases after close.
+
+## Client replays
+
+[`h2_clients`](../crates/ritsu-http-proto/tests/h2_clients.rs) feeds the public
+stream machine, not a network driver. The sources below establish event shapes.
+Burst sizes, timing and window deltas are test inputs, not observed frequencies.
+
+- **Drain.** Chromium 131.0.6778.85 can add a
+  [Priority field](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_http_utils.cc#L227-L240).
+  It is not the [legacy dependency flag](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_session.cc#L1039-L1077).
+  After `stop`, 100 such heads plus one PRIORITY_UPDATE each cost 200 of 256
+  tokens. The last admitted response completes. Sending both on every request
+  was not confirmed. Do not infer a fresh budget at GOAWAY.
+- **Before SETTINGS.** [Chromium](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_session.h#L79-L81),
+  [Go x/net v0.33.0](https://github.com/golang/net/blob/v0.33.0/http2/transport.go#L52-L55)
+  and [hyper 1.13.1](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h2/client.rs#L61-L109)
+  start at 100. [h2 0.4.21 alone](https://github.com/hyperium/h2/blob/v0.4.21/src/client.rs#L667)
+  starts at `usize::MAX`; that does not establish a 165-request burst. Without
+  driver action, 100 open and 64 refusals exhaust the local reset budget.
+- **Download credit.** [curl 8.11.1](https://github.com/curl/curl/blob/curl-8_11_1/lib/http2.c#L278-L309)
+  can submit a stream window delta through nghttp2. A one-byte delta is a
+  boundary case, not a claimed default. [gRPC-Go v1.67.1](https://github.com/grpc/grpc-go/blob/v1.67.1/internal/transport/http2_client.go#L1141-L1195)
+  can grow the connection window then change INITIAL_WINDOW_SIZE. The replay
+  isolates those events: only the second unblocks a stream short of credit.
+- **BDP probes.** The same client can flush connection credit before a PING.
+  Its [estimator](https://github.com/grpc/grpc-go/blob/v1.67.1/internal/transport/bdp_estimator.go#L81-L138)
+  can sample again after an ACK. With 100-byte chunks and each ACK back before
+  the next chunk, 19 probes 63 ms apart pass; at 10 ms the 19th closes the
+  connection (16 + 2.88 tokens). This is a compatibility risk, not a measured
+  client trace. The payload and a preceding grant are not authentication.
+- **Upload end.** [Go](https://github.com/golang/net/blob/v0.33.0/http2/transport.go#L2015-L2023)
+  and [hyper](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h2/mod.rs#L283-L289)
+  can end with empty DATA. It delivers one end and permits the reply.
+- **Cancellation.** Firefox 133.0 [closes a transaction with CANCEL](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_133_0_RELEASE/netwerk/protocol/http/Http2Session.cpp#L3911-L3934)
+  and [conditionally emits a reset](https://github.com/mozilla-firefox/firefox/blob/FIREFOX_133_0_RELEASE/netwerk/protocol/http/Http2Session.cpp#L1325-L1337).
+  A navigation cancelling 65 live requests without refill was not confirmed.
+  The first 64 cancel only their streams; the 65th closes the connection.
+
+## Driver acceptance tests
+
+The state machine cannot enforce these alone. They come from the
+[audit of known attacks](security-protocols.md). Each needs a test before HTTP/2
+is enabled.
+
+| Test | Attack | Required result |
+| --- | --- | --- |
+| D1 | Open and reset, or provoke a reset, while handlers ignore cancellation | The handler is cancelled, and its task permit returns only after it has ended. Never more than 128 tasks |
+| D2 | Requests and their resets arrive in one read | Buffered resets are handled before handlers start |
+| D3 | 100 streams with 64 KiB of decoded fields each, zero window | Fields count toward the 16 MiB of the connection and the 512 MiB of the server until released. New streams are refused at the limit |
+| D4 | PING, SETTINGS and resets while the client does not read | A control slot is reserved before each read. At most 128 wait, then the connection closes |
+| D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
+| D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
+| D7 | More bytes after a connection error | Nothing more reaches codec or streams. One GOAWAY is tried, then the connection closes |
+| D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s |
+| D9 | One read full of tiny frames or field blocks | At most 64 frames or 256 KiB per turn. Other connections of the worker go on |
+| D10 | Preface without ALPN `h2`, `Upgrade: h2c`, or HTTP/1.1 bytes after ALPN `h2` | No switch and no fallback. Cleartext needs an explicit setting |
+| D11 | A handler answers with connection fields, line breaks or forbidden trailers | Refused as in HTTP/1.1. Request trailers stay apart from the headers |
+| D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
+| D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
+| D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at 30 s the machine cancels even this stream; do not extend the 5 min lifetime |
 
 ## HPACK implementation boundary
 
@@ -287,9 +347,14 @@ No claim about the HTTP/2 server follows from these checks.
   Require progress for enabled siblings under fair service and writable transport.
 - [Existing fuzz targets](../fuzz/fuzz_targets) `http_request`, `http_response`,
   `http_body`, `http_url` cover H1/URL, not H2. Keep them for shared regressions.
-  Add `h2_frame` (splits/sentinel), `hpack` (RFC 7541 Appendix C, table reuse,
-  round trips), `h2_connection` (bytes mixed with deterministic app/timer events,
-  bounded work and storage). Store minimized failures and run short/long CI jobs.
+  `h2_frame` checks splits and a sentinel; `hpack` checks table reuse and round trips.
+  Run `bash scripts/fuzz.sh 30 h2_connection` to compare whole and split reads
+  through the codec and stream machine. The first byte counts command bytes;
+  the remainder follows a fixed preface and SETTINGS. Commands modulo ten select
+  a frame, consume, stream grant, connection grant, queue, write, cancel, stop,
+  retire control or advance time. Remaining frames run after the commands.
+  The target tracks delivered and queued bytes and outstanding controls. Codec
+  errors must stick; stream errors require the owner to drop the connection.
 - Run pinned h2spec HTTP/2 and HPACK suites on fresh cleartext connections,
   then TLS. Record each discrepancy against 9113: it tests older 7540 rules,
   notably priorities. No blanket exclusions. Replay identical scripted clients

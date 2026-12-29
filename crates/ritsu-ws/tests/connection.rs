@@ -86,10 +86,8 @@ fn raw_peer(shape: Shape, config: &Config) -> (Peer<End>, WebSocket<End>) {
 #[test]
 fn messages_and_close_over_one_byte_streams() {
     for fragment in [None, NonZeroUsize::new(1), NonZeroUsize::new(3)] {
-        let config = Config {
-            fragment_size: fragment,
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.fragment_size = fragment;
         let (mut client, mut server) = sockets(TINY, &config);
         run(async {
             let echo = async {
@@ -131,11 +129,9 @@ fn messages_and_close_over_one_byte_streams() {
 #[test]
 fn dropped_operations_neither_lose_nor_repeat_nor_tear_frames() {
     for polls in 1..12 {
-        let config = Config {
-            fragment_size: NonZeroUsize::new(4),
-            write_buffer: 8,
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.fragment_size = NonZeroUsize::new(4);
+        config.write_buffer = 8;
         let (mut peer, mut server) = raw_peer(TINY, &config);
         let messages = ["first", "", "\u{1f600} second", "third message"].map(text);
         run(async {
@@ -253,14 +249,12 @@ fn random_cancellation_with_both_forms() {
             step: 1 + rng.below(20),
             stutter: rng.chance(2),
         };
-        let config = Config {
-            fragment_size: NonZeroUsize::new(rng.below(30)),
-            read_buffer: 1 + rng.below(50),
-            write_buffer: 1 + rng.below(200),
-            ping_interval: rng.chance(2).then_some(Duration::from_millis(1)),
-            server_close_timeout: Duration::ZERO,
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.fragment_size = NonZeroUsize::new(rng.below(30));
+        config.read_buffer = 1 + rng.below(50);
+        config.write_buffer = 1 + rng.below(200);
+        config.ping_interval = rng.chance(2).then_some(Duration::from_millis(1));
+        config.server_close_timeout = Duration::ZERO;
         let (client, server) = sockets(shape, &config);
         let messages = |rng: &mut Rng| -> Vec<Message> {
             (0..12)
@@ -460,6 +454,22 @@ fn blocked_output_does_not_stop_input() {
     });
 }
 
+#[test]
+fn many_empty_frames_do_not_nest() {
+    let (mut peer, mut server) = raw_peer(WIDE, &Config::default());
+    let mut out = Vec::new();
+    peer.frame(false, Opcode::Text, b"", &mut out);
+    for _ in 0..50_000 {
+        peer.frame(false, Opcode::Continuation, b"", &mut out);
+        peer.frame(true, Opcode::Pong, b"", &mut out);
+    }
+    peer.frame(true, Opcode::Continuation, b"end", &mut out);
+    run(async {
+        peer.raw(&out).await;
+        assert_eq!(server.recv().await.unwrap(), Some(text("end")));
+    });
+}
+
 const NARROW: Shape = Shape {
     capacity: 64,
     step: 64,
@@ -492,11 +502,9 @@ fn undivided_peers_can_send_large_messages_at_the_same_time() {
 
 #[test]
 fn a_blocked_send_stores_a_bounded_number_of_messages() {
-    let config = Config {
-        read_ahead: 1_000,
-        send_timeout: Some(Duration::from_millis(200)),
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.read_ahead = 1_000;
+    config.send_timeout = Some(Duration::from_millis(200));
     let (peer, mut server) = raw_peer(NARROW, &config);
     let End {
         reader: _reader,
@@ -538,10 +546,8 @@ fn a_blocked_send_defers_the_end_of_input() {
     // A close, a violation and EOF, each after a message.
     let endings: [&[u8]; 3] = [b"\x88\x80\0\0\0\0", b"\xff", b""];
     for (index, ending) in endings.into_iter().enumerate() {
-        let config = Config {
-            send_timeout: Some(Duration::from_millis(100)),
-            ..Default::default()
-        };
+        let mut config = Config::default();
+        config.send_timeout = Some(Duration::from_millis(100));
         let (a, b) = pipe(NARROW);
         let mut server = WebSocket::new(b, Role::Server, config, vec![]).unwrap();
         let End {
@@ -574,10 +580,8 @@ fn admission_is_bounded_while_the_peer_does_not_read() {
         capacity: 1,
         ..WIDE
     };
-    let config = Config {
-        write_buffer: 100,
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.write_buffer = 100;
     let (_peer, mut server) = raw_peer(shape, &config);
     run(async {
         let mut accepted = 0;
@@ -599,13 +603,9 @@ fn admission_is_bounded_while_the_peer_does_not_read() {
 
 #[test]
 fn violations_are_reported_to_both_sides() {
-    let config = Config {
-        limits: Limits {
-            max_frame: 100,
-            max_message: 100,
-        },
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.limits.max_frame = 100;
+    config.limits.max_message = 100;
     for (bytes, error, code) in [
         (
             &b"\x81\x00"[..],
@@ -679,10 +679,8 @@ fn closing_handshake() {
 
 #[test]
 fn close_is_bounded_and_eof_is_not_a_close() {
-    let config = Config {
-        close_timeout: Duration::from_millis(20),
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.close_timeout = Duration::from_millis(20);
     // Silent peer.
     let (_peer, mut server) = raw_peer(WIDE, &config);
     run(async {
@@ -743,10 +741,8 @@ fn close_is_bounded_and_eof_is_not_a_close() {
 
 #[test]
 fn send_times_out_only_without_progress() {
-    let config = Config {
-        send_timeout: Some(Duration::from_millis(20)),
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.send_timeout = Some(Duration::from_millis(20));
     let narrow = Shape {
         capacity: 4,
         step: 4,
@@ -795,9 +791,10 @@ fn send_times_out_only_without_progress() {
 
 #[test]
 fn client_waits_for_the_server_to_close_the_stream() {
-    let config = |wait| Config {
-        server_close_timeout: wait,
-        ..Default::default()
+    let config = |wait| {
+        let mut config = Config::default();
+        config.server_close_timeout = wait;
+        config
     };
     // The server closes, after data that no longer counts.
     let (a, mut server) = pipe(WIDE);
@@ -839,10 +836,8 @@ fn client_waits_for_the_server_to_close_the_stream() {
 
 #[test]
 fn handshakes_are_bounded() {
-    let config = Config {
-        handshake_timeout: Some(Duration::from_millis(20)),
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.handshake_timeout = Some(Duration::from_millis(20));
     let (_a, b) = pipe(WIDE);
     let (c, _d) = pipe(WIDE);
     run(async {
@@ -857,11 +852,9 @@ fn handshakes_are_bounded() {
 
 #[test]
 fn keepalive() {
-    let ping = Config {
-        ping_interval: Some(Duration::from_millis(2)),
-        idle_timeout: Some(LONG),
-        ..Default::default()
-    };
+    let mut ping = Config::default();
+    ping.ping_interval = Some(Duration::from_millis(2));
+    ping.idle_timeout = Some(LONG);
     // Pings go out during silence and a live peer answers them.
     let (mut peer, mut server) = raw_peer(WIDE, &ping);
     run(async {
@@ -876,11 +869,9 @@ fn keepalive() {
         assert_eq!(received.unwrap(), Some(text("alive")));
     });
 
-    let idle = Config {
-        ping_interval: Some(Duration::from_millis(2)),
-        idle_timeout: Some(Duration::from_millis(20)),
-        ..Default::default()
-    };
+    let mut idle = Config::default();
+    idle.ping_interval = Some(Duration::from_millis(2));
+    idle.idle_timeout = Some(Duration::from_millis(20));
     // A silent peer, which does not even read.
     for shape in [
         WIDE,
@@ -902,10 +893,8 @@ fn keepalive() {
 
     // Input that arrived while the application was busy counts, even after the
     // limit and whatever budget is left.
-    let busy = Config {
-        idle_timeout: Some(Duration::from_millis(1)),
-        ..Default::default()
-    };
+    let mut busy = Config::default();
+    busy.idle_timeout = Some(Duration::from_millis(1));
     for spent in 0..=ritsu::coop::DEFAULT_BUDGET {
         let (mut peer, mut server) = raw_peer(WIDE, &busy);
         run(async {
@@ -922,9 +911,10 @@ fn keepalive() {
 
 #[test]
 fn opening_handshake_over_streams() {
-    let options = || ServerOptions {
-        protocols: vec!["chat".into()],
-        ..Default::default()
+    let options = || {
+        let mut options = ServerOptions::default();
+        options.protocols = vec!["chat".into()];
+        options
     };
     for shape in [TINY, WIDE] {
         let (a, b) = pipe(shape);

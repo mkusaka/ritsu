@@ -279,10 +279,8 @@ mod tests {
 
     #[test]
     fn cumulative_extensions_cannot_wrap() {
-        let mut decoder = ChunkedDecoder::new(Limits {
-            chunk_extension_bytes: usize::MAX,
-            ..Limits::default()
-        });
+        let mut decoder = ChunkedDecoder::new(Limits::default());
+        decoder.limits.chunk_extension_bytes = usize::MAX;
         decoder.extensions = usize::MAX - 1;
         assert_eq!(
             decoder.decode(b"1;a\r\n", 1).unwrap_err(),

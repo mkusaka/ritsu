@@ -11,10 +11,12 @@ use ritsu_ws::{
 };
 
 /// Small enough that random input reaches every limit.
-pub const TIGHT: Limits = Limits {
-    max_frame: 200,
-    max_message: 300,
-};
+pub fn tight() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_frame = 200;
+    limits.max_message = 300;
+    limits
+}
 
 pub const OPCODES: [Opcode; 6] = [
     Opcode::Continuation,
@@ -326,14 +328,13 @@ pub fn handshake(input: &[u8], sizes: &[u8]) {
     if let Ok(Some((used, head))) = whole {
         assert!(used <= 16 << 10 && input[..used].ends_with(b"\r\n\r\n"));
         let request = head.as_request();
-        for options in [
-            ServerOptions::default(),
-            ServerOptions {
-                origin: OriginPolicy::SameOrigin(Scheme::Https),
-                hosts: vec!["a".to_owned(), "[::1]:1".to_owned()],
-                protocols: vec!["chat".to_owned()],
-            },
-        ] {
+        for options in [ServerOptions::default(), {
+            let mut options = ServerOptions::default();
+            options.origin = OriginPolicy::SameOrigin(Scheme::Https);
+            options.hosts = vec!["a".to_owned(), "[::1]:1".to_owned()];
+            options.protocols = vec!["chat".to_owned()];
+            options
+        }] {
             let answer = options.respond(&request);
             if let Ok(upgrade) = answer {
                 let key = request.header("Sec-WebSocket-Key").next().unwrap();
@@ -415,7 +416,7 @@ pub mod raw {
             _ => Role::Server,
         };
         let limits = match first & 0x80 {
-            0 => TIGHT,
+            0 => tight(),
             _ => Limits::default(),
         };
         let (sizes, bytes) = rest.split_at(usize::from(first & 7).min(rest.len()));

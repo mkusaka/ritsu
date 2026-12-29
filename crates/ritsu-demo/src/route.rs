@@ -21,6 +21,7 @@ const PIECE: usize = 64 * 1024;
 const HELP: &str = "\
 GET    /healthz
 GET    /metrics
+GET    /summary.json      paste sizes and optional local advisory quota
 GET    /pastes            name, size and version of every paste
 POST   /pastes            store the body under a new name
 PUT    /pastes/NAME       store or replace
@@ -33,6 +34,7 @@ enum Route<'a> {
     Help,
     Health,
     Metrics,
+    Summary,
     Pastes,
     Paste(&'a str),
     BadName,
@@ -47,6 +49,7 @@ fn route(path: &str) -> Route<'_> {
         "/" => Route::Help,
         "/healthz" => Route::Health,
         "/metrics" => Route::Metrics,
+        "/summary.json" => Route::Summary,
         "/pastes" => Route::Pastes,
         "/chat" => Route::Chat,
         _ => match (path.strip_prefix("/pastes/"), path.strip_prefix("/chaos/")) {
@@ -179,6 +182,7 @@ where
             }
         }
         (Route::Metrics, _) if read => Response::text(Status::OK, metrics(app).await),
+        (Route::Summary, _) if read => summary(app).await?,
         (Route::Pastes, _) if read => {
             let mut list = String::new();
             for (name, entry) in app.store.list().await {
@@ -246,6 +250,64 @@ async fn reply<S: AsyncRead + AsyncWrite>(
     let status = response.status;
     exchange.respond(response).await?;
     Ok(status)
+}
+
+async fn local_quota(port: u16) -> Result<u64, Error> {
+    use ritsu::time::{timeout, Backoff, Retry};
+    use ritsu_http::{Client, ClientConfig, TcpConnector};
+    use std::{num::NonZeroU32, time::Duration};
+
+    // Only the operator selects the port. The client does not follow redirects.
+    let url = format!("http://127.0.0.1:{port}/kv/quota");
+    let client = Client::new(TcpConnector::new(), ClientConfig::default());
+    let fetch = || async {
+        let mut response = client.get(&url).await?;
+        if response.head().status != Status::OK {
+            return Err(Error::other(format!(
+                "quota returned {}",
+                response.head().status.code()
+            )));
+        }
+        response.read_to_end(20).await
+    };
+    let delay = Backoff::exponential(Duration::from_millis(25), Duration::from_millis(100));
+    let bytes = Retry::new(NonZeroU32::new(2).unwrap(), delay)
+        .run_if(
+            |e| matches!(e, Error::Timeout(_) | Error::Io(_) | Error::UnexpectedEof),
+            |_| async { timeout(Duration::from_secs(1), fetch()).await? },
+        )
+        .await
+        .map_err(Error::other)?;
+    std::str::from_utf8(&bytes)
+        .map_err(Error::other)?
+        .parse()
+        .map_err(Error::other)
+}
+
+async fn summary(app: &App) -> Result<Response, Error> {
+    let quota = match std::env::var("RITSU_DEMO_QUOTA_PORT") {
+        Err(std::env::VarError::NotPresent) => app.config.max_store,
+        Err(error) => return Err(Error::other(error)),
+        Ok(port) => match local_quota(port.parse().map_err(Error::other)?).await {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                log::event("warn", "quota lookup", &[("error", &error)]);
+                return Ok(Response::text(Status::BAD_GATEWAY, "Quota unavailable\n"));
+            }
+        },
+    };
+    let mut sizes = app.store.sizes().await;
+    let body = blocking::spawn(move || {
+        sizes.sort_unstable();
+        let count = sizes.len();
+        let median = sizes.get(count / 2).copied().unwrap_or(0);
+        format!(r#"{{"count":{count},"upper_median_bytes":{median},"quota_bytes":{quota}}}"#)
+    })
+    .await
+    .map_err(Error::other)?;
+    Ok(Response::new(Status::OK)
+        .header("Content-Type", "application/json")?
+        .body(body))
 }
 
 async fn metrics(app: &App) -> String {

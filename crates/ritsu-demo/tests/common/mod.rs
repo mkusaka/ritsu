@@ -62,9 +62,17 @@ impl Site {
     }
 
     pub fn start(&self, args: &[&str]) -> Server {
+        self.start_with_quota(args, None)
+    }
+
+    pub fn start_with_quota(&self, args: &[&str], quota: Option<u16>) -> Server {
         let log = self.root.join("log");
         let stderr = File::options().create(true).append(true).open(&log);
         let mut command = Command::new(env!("CARGO_BIN_EXE_ritsu-demo"));
+        command.env_remove("RITSU_DEMO_QUOTA_PORT");
+        if let Some(port) = quota {
+            command.env("RITSU_DEMO_QUOTA_PORT", port.to_string());
+        }
         command
             .args(["--http", "127.0.0.1:0", "--https", "127.0.0.1:0"])
             .arg("--tls-cert")

@@ -4,6 +4,34 @@ What is open today is on the [status page](status.md).
 
 See the [P0 ledger](p0.md) for per-component gaps, dependencies and promotion gates.
 
+## Goal
+
+Set by the owner on 2026-12-29. **Ritsu is to be an async runtime that a real
+service can choose instead of Tokio, with machine-checked correctness as what
+sets it apart.** If goals conflict, the earlier one wins:
+
+1. Correctness and security
+2. p99 and the time until a blocked worker gets help
+3. CPU and throughput
+4. Number of features
+
+A simple API is a constraint on every change, not a goal to trade.
+
+| Version 1.0 | Scope |
+| --- | --- |
+| Required | The new task core, file and network I/O, HTTP/1.1, HTTP/2, TLS and WebSocket |
+| Experimental, not a condition | HTTP/3 |
+
+Version 1.0 is done when all of these hold:
+
+- The [performance conditions](task-core.md#conditions-for-replacing-the-present-core) are met.
+- The main invariants are proved, and the assumptions that remain are published.
+- Known attacks on the protocols, and vulnerabilities fixed in comparable
+  runtimes and libraries, are checked against Ritsu. None that applies is open.
+- A long soak has passed, and a real application runs on Ritsu.
+
+## Phases
+
 Updated 2026-12-26. This plan expands the original five implementation passes
 into seven phases. Earlier results remain in the [engineering log](progress.md).
 Phase numbers describe dependencies and scope. Phases 2, 3 and 4 run together.
@@ -48,8 +76,9 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Names and features as in `ritsu` | The same | The tests of `ritsu` run on the new core without changes to them |
 | Long [soak](core-soak.md) and [overload](overload.md) with 32 cores, about $0.66 | The version that will replace | No leak, no hang, recovery reported |
 | Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
+| Admission, placement and cancellation ([API review](api-review.md), 1–3) | After the replacement; accepted by the owner on 2026-12-29 | Preserve fallible submission with future recovery, retire explicit worker placement in the runtime and hyper adapter together, and keep only `abort_handle` |
 | Limits for tasks, bytes, jobs and time for each connection by default | The replacement and an owner decision on [fair admission](fair-admission.md) | One client cannot use up the server. The owner decides on the defaults |
-| HTTP/2: driver, and a server that is switched on by hand | The replacement | Steps 6 and 7 of the [design](http2-design.md), then its gate against hyper |
+| HTTP/2: a server that is switched on by hand | The replacement. The driver of step 6 exists before it, for tests only, as the owner accepted on 2026-12-29 | Step 7 of the [design](http2-design.md), then its gate against hyper |
 | Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core
@@ -419,7 +448,7 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
 | Scheduling | Sleep, deadline, timeout, yield and cooperative budget | Interval, virtual clock, rate limiter | Workload-specific tuning |
 | Storage | Ring, generational arena, concurrent slab, lock-free queue evaluation, stealing deque and reference-count contracts | Timing wheel, sharded pools, hazard pointers, epoch reclamation as needed | RCU |
 | I/O | Linux io_uring, epoll and macOS kqueue readiness, bounded blocking pool | IOCP | Specialized drivers after measurement |
-| Protocols | Stable byte and ownership contracts | HTTP/1.1, TLS via rustls | HTTP/2, QUIC, HTTP/3 |
+| Protocols | Stable byte and ownership contracts | HTTP/1.1, TLS via rustls, HTTP/2 | QUIC, HTTP/3 |
 
 Treat these as capability targets. Existing adapters and partial proofs
 remain identified until replacement. For channels specify per-sender and

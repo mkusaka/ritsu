@@ -15,11 +15,12 @@ pub fn url(text: &str, reference: &str) {
         let mut out = Vec::new();
         let none = BodyLength::None;
         encode_request(&mut out, &Method::Get, url.target(), &host, none, None).unwrap();
-        let mut parser = RequestParser::new(Limits {
-            start_line: usize::MAX,
-            header_line: usize::MAX,
-            head_bytes: usize::MAX,
-            ..Limits::default()
+        let mut parser = RequestParser::new({
+            let mut limits = Limits::default();
+            limits.start_line = usize::MAX;
+            limits.header_line = usize::MAX;
+            limits.head_bytes = usize::MAX;
+            limits
         });
         let head = parser.parse(&out).unwrap().1.unwrap();
         assert_eq!(head.target, url.target());

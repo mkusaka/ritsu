@@ -128,12 +128,10 @@ fn invalid_requests_send_nothing_and_keep_the_connection() {
 #[test]
 fn timeouts_and_cancellation_retire_the_connection() {
     let short = Duration::from_millis(10);
-    let config = ConnectionConfig {
-        response_timeout: short,
-        body_timeout: short,
-        write_timeout: short,
-        ..ConnectionConfig::default()
-    };
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = short;
+    config.body_timeout = short;
+    config.write_timeout = short;
     within(async {
         let mut c = ClientConnection::new(Script::new([Step::Stall]).0, config.clone());
         let result = c.send(&Method::Get, "/", &host(), b"").await;
@@ -323,11 +321,9 @@ fn a_connection_closed_while_idle_is_replaced_even_for_post() {
 #[test]
 fn idle_limits_and_expiry_hold() {
     let one = || vec![Step::Data(OK.into()), Step::Stall];
-    let config = ClientConfig {
-        max_idle_per_origin: 2,
-        max_idle: 3,
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_idle_per_origin = 2;
+    config.max_idle = 3;
     let (client, _) = Scripts::client((0..6).map(|_| one()), config);
     within(async {
         let mut held = Vec::new();
@@ -348,13 +344,15 @@ fn idle_limits_and_expiry_hold() {
         assert_eq!(client.idle_connections(), 3);
     });
     for config in [
-        ClientConfig {
-            idle_timeout: Duration::ZERO,
-            ..ClientConfig::default()
+        {
+            let mut config = ClientConfig::default();
+            config.idle_timeout = Duration::ZERO;
+            config
         },
-        ClientConfig {
-            max_idle_per_origin: 0,
-            ..ClientConfig::default()
+        {
+            let mut config = ClientConfig::default();
+            config.max_idle_per_origin = 0;
+            config
         },
     ] {
         let (client, scripts) = Scripts::client([one(), one()], config);
@@ -385,10 +383,8 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
         headers.append(name, value).unwrap();
     }
     let run = |start: &str, method: Method, body: &str, limit, hops: Vec<Vec<Step>>| {
-        let config = ClientConfig {
-            max_redirects: limit,
-            ..ClientConfig::default()
-        };
+        let mut config = ClientConfig::default();
+        config.max_redirects = limit;
         let hops = hops.into_iter().chain([vec![Step::Data(OK.into())]]);
         let (client, scripts) = Scripts::client(hops, config);
         let response = within(client.request(method, start, headers.clone(), body));
@@ -432,10 +428,8 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
     assert!(opened[1].1.starts_with("GET /x/y ") && opened[1].1.ends_with("\r\n\r\n"));
     assert!(!opened[1].1.contains("Content-"));
 
-    let config = ClientConfig {
-        max_redirects: 1,
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_redirects = 1;
     let (client, _) = Scripts::client([close(307), vec![Step::Data(OK.into())]], config);
     let body = Body::stream(None, ritsu::stream::iter([Ok(b"x".to_vec())]));
     let response = within(client.request(Method::Post, "http://a/", Headers::new(), body));
@@ -619,10 +613,8 @@ fn framing_bytes_do_not_extend_the_body_timeout() {
         Step::Data(head.into()),
         Step::Drip(Duration::from_millis(5), trailer),
     ]);
-    let config = ConnectionConfig {
-        body_timeout: Duration::from_millis(200),
-        ..ConnectionConfig::default()
-    };
+    let mut config = ConnectionConfig::default();
+    config.body_timeout = Duration::from_millis(200);
     within(async {
         let mut c = ClientConnection::new(script.0, config);
         c.send(&Method::Get, "/", &host(), b"").await.unwrap();
@@ -648,11 +640,9 @@ fn reusable() -> Vec<Step> {
 #[test]
 fn requests_over_the_limit_wait_in_order() {
     let scripts = (0..9).map(|_| vec![Step::Data(OK.into())]);
-    let config = ClientConfig {
-        max_connections_per_origin: 1,
-        max_connections: 2,
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_connections_per_origin = 1;
+    config.max_connections = 2;
     let (client, scripts) = Scripts::client(scripts, config);
     within(async {
         let first = client.get("http://a/1").await.unwrap();
@@ -690,11 +680,9 @@ fn requests_over_the_limit_wait_in_order() {
 /// As documented at `Client`. The others are not stuck forever, because their wait has a limit.
 #[test]
 fn a_request_that_is_only_kept_can_hold_a_place() {
-    let config = ClientConfig {
-        max_connections: 1,
-        acquire_timeout: Duration::from_millis(50),
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_connections = 1;
+    config.acquire_timeout = Duration::from_millis(50);
     let (client, _) = Scripts::client([reusable()], config);
     within(async {
         let first = client.get("http://a/").await.unwrap();
@@ -712,10 +700,8 @@ fn a_request_that_is_only_kept_can_hold_a_place() {
 
 #[test]
 fn an_idle_connection_makes_room_for_another_origin() {
-    let config = ClientConfig {
-        max_connections: 2,
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_connections = 2;
     let (client, scripts) = Scripts::client((0..4).map(|_| reusable()), config);
     within(async {
         for host in ["a", "b", "c", "d"] {
@@ -735,11 +721,9 @@ fn an_idle_connection_makes_room_for_another_origin() {
 
 #[test]
 fn waiting_for_a_place_times_out_and_failures_return_places() {
-    let config = ClientConfig {
-        max_connections: 1,
-        acquire_timeout: Duration::from_millis(50),
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_connections = 1;
+    config.acquire_timeout = Duration::from_millis(50);
     // The first connection answers. Every later attempt is refused.
     let (client, _) = Scripts::client([reusable()], config);
     within(async {
@@ -768,10 +752,8 @@ fn limits_hold_under_concurrent_and_cancelled_requests() {
     let mut server = runtime.join_set();
     let serving = serve(listener, runtime.spawner(), config, stop.clone(), slow);
     server.spawn(serving).ok().unwrap();
-    let config = ClientConfig {
-        max_connections_per_origin: 3,
-        ..ClientConfig::default()
-    };
+    let mut config = ClientConfig::default();
+    config.max_connections_per_origin = 3;
     let client = Client::new(TcpConnector::new(), config);
     let mut group = runtime.group();
     for n in 0..16u64 {

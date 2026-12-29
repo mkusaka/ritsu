@@ -290,6 +290,15 @@ struct Directory {
 }
 
 /// A shareable submission endpoint. It does not keep worker threads alive.
+///
+/// # Listener task budget
+/// Run one listener in [`Runtime::block_on`] (no worker slot). Cap it at 32
+/// connection tasks. If each handler awaits one child, budget 32 parents +
+/// 32 children = 64 slots: two workers with 32 slots each for unpinned work.
+/// With only 32 slots, every parent could be waiting for a child to start.
+/// Add slots for background tasks and any shielded children that outlive
+/// their parents. Bound those separately: a replacement connection can arrive
+/// before the old child finishes.
 #[derive(Clone)]
 pub struct Spawner {
     shards: Arc<[Shard]>,
@@ -407,7 +416,8 @@ impl Spawner {
     ///
     /// # Deadlock
     /// A task keeps its slot while it waits here. If every running task waits
-    /// for capacity, none of them can release any.
+    /// for capacity, none of them can release any. See the
+    /// [listener task budget](Spawner#listener-task-budget).
     pub fn spawn_wait<F>(
         &self,
         future: F,

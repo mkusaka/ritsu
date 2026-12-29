@@ -425,13 +425,15 @@ def sample(cell, runtime, options, trace=None, counters=False):
     mode, name = ("one", "ritsu") if runtime == ONE else (cell["mode"], program_of(runtime))
     settings = ["env", f"BASELINE_NOISY={cell['noisy']}"]
     warm = LONG_WARM if conns >= 1000 else WARM
+    payload, window = cell.get("payload", PAYLOAD), cell.get("window", WINDOW)
     children = []
     try:
-        server = defaults.Child(server_cpus, *settings, *baseline.program("server", name, counters), workers, PAYLOAD, mode)
+        server = defaults.Child(server_cpus, *settings, *baseline.program("server", name, counters), workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
         threads = len(client_cpus) if client_cpus else 2
-        client = defaults.Child(client_cpus, CLIENT, address[0], conns, PAYLOAD, cell["load"], warm, WINDOW, min(threads, conns))
+        load = cell.get("client_load", cell["load"])
+        client = defaults.Child(client_cpus, CLIENT, address[0], conns, payload, load, warm, window, min(threads, conns))
         children.append(client)
         client.expect("connected")
         server.send("noise")
@@ -456,11 +458,11 @@ def sample(cell, runtime, options, trace=None, counters=False):
     found = {line[0]: list(map(float, line[1:])) for line in lines}
     replies = max(found["replies"][0], 1)
     row = {
-        "per_second": found["replies"][0] * 1000 / WINDOW,
+        "per_second": found["replies"][0] * 1000 / window,
         "fewest_of_a_connection": found["replies"][1], "most_of_a_connection": found["replies"][2],
         "cpu_us": used / 1000 / replies,
         "cpu_kernel_us": (after[1] - split[1]) * 1e6 / replies,
-        "busy_workers": used / 1e6 / WINDOW,
+        "busy_workers": used / 1e6 / window,
         # With the work that the kernel did there for others, such as receiving.
         "server_cpus_busy": host["server"][0] * len(server_cpus or []),
         "p50_us": found["latency"][1], "p99_us": found["latency"][2], "p999_us": found["latency"][3], "max_us": found["latency"][4],
@@ -474,6 +476,9 @@ def sample(cell, runtime, options, trace=None, counters=False):
     }
     row["counts"] = float(row["client_lag_us"] <= MOST_LAG and row["steal"] <= MOST_STEAL and row["drift"] <= MOST_DRIFT
                           and (not closed or row["client_busiest"] <= MOST_BUSY))
+    if "client_load" in cell:
+        row["counts"] = float(row["counts"] and row["busy_workers"] >= 1.8 and row["fewest_of_a_connection"] > 0
+                              and len(found["busy"]) == 2 and all(0 < busy <= MOST_BUSY for busy in found["busy"]))
     if trace:
         return row, text
     if counters:

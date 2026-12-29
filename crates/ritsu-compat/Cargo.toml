@@ -49,6 +49,10 @@ name = "hyper"
 required-features = ["hyper"]
 
 [[test]]
+name = "h2_driver"
+required-features = ["hyper"]
+
+[[test]]
 name = "http2"
 required-features = ["hyper"]
 

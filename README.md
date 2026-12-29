@@ -1,6 +1,6 @@
 # Ritsu
 
-A Rust async runtime built alongside machine-checked specifications. Experimental, unpublished, and not yet verified end to end.
+A Rust async runtime built alongside machine-checked specifications. Experimental, unpublished, and not yet verified end to end. See the [goal and the scope of version 1.0](docs/plan.md#goal).
 
 **Using Ritsu**
 

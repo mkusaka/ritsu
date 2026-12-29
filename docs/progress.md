@@ -508,7 +508,7 @@ the atomic park token. The following changes extend that baseline.
 - A. The temporal permit client checks eventual service with finite
   barging and continued polling. Capacity-one channels still lag the
   comparison implementation. See [channel data](../perf/channels.csv).
-- B. The typed SC [lifetime witness](../crates/verus-memory/proofs/index_lifetime.rs)
+- B. The typed SC [lifetime witness](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/crates/verus-memory/proofs/index_lifetime.rs)
   covers publication or rejection, claim and exactly one final release.
   Its single-slot result does not establish a full execution history.
 - C. The opt-in atomic stealing backend connects lane admission, affinity,
@@ -561,7 +561,7 @@ The strict Linux suite also exercises atomic admission with native files.
   registration mutant failed. [CPU samples](../perf/channel-cpu.csv)
   show lower CPU time on the multicore host. Single-CPU tail latency
   remains a tuning item.
-- B. After close and the last reservation, the [SC progress proof](../crates/verus-memory/proofs/index_progress.rs)
+- B. After close and the last reservation, the [SC progress proof](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/crates/verus-memory/proofs/index_progress.rs)
   bounds productive steps by 28 for seven cells. It assumes outstanding
   rights receive service. Arbitrary stalls have no wall-clock bound.
 - C. The new [borrowed combinators](futures.md) cover left-biased races,
@@ -755,7 +755,7 @@ proving eventual reaper service remain open.
 - B. Scoped slab access borrows the arena. Identifier issue and final
   release have separate iRC11 obligations. Logical removal can precede
   physical destruction.
-- C. [Atomic slots](atomic-slot.md) remain opt-in. Measured worker
+- C. [Atomic slots](https://github.com/mkusaka/ritsu/blob/2aa0a1c3d025194f7e2f9ccd527755291a79257124ee01b158900e63e5d9df16/docs/atomic-slot.md) remain opt-in. Measured worker
   performance varies by CPU placement. Review the new UnsafeCell contract
   in the [TCB ledger](tcb.md).
 - D. A queued drain marker survives interrupted submission. The strict
@@ -2281,7 +2281,7 @@ cross-platform checks are separate gates.
 
 ## 2026-12-27 — Timer decision, ownership and reentry
 
-- The [timer comparison](time.md#jump-and-overflow-measurement) retains
+- The [timer comparison](https://github.com/mkusaka/ritsu/blob/2ee2e8b072c226d3f795db7c83ce0eb56cc0a764e6c1f901e690402aded13b3f/docs/time.md#jump-and-overflow-measurement) retains
   the tree. Faster short-range insertion does not offset the long sweep
   regression or the memory cost. The empty-word proof needs a separate
   bit-vector case. Check it alongside the randomized wheel test.
@@ -2837,3 +2837,92 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   The [combined CSV](../perf/task-core-shards.csv) adds run and series labels.
 - The [callback-order results](checking.md#callback-order-results) now include
   the feature run. Both counts describe revisions before the added tests.
+
+## 2026-12-29 — Security audits and split nightly seeds
+
+- **Protocols.** The [protocol audit](security-protocols.md) compared known attacks
+  with the code. It found none that works on the shipped HTTP/1.1, WebSocket and TLS
+  code. Three gaps in the HTTP/2 stream machine are fixed, each with a test that
+  failed before. That machine has no driver, so no server used it.
+- **Runtimes.** The [runtime audit](security-runtime.md) compared 158 advisories and
+  fixes of Tokio, smol, their dependencies and std. Four defects in the prototype of
+  the task core are fixed, each with a test that failed before. The equivalent code
+  of `ritsu` was read and does not have them.
+- **Limits.** Both are comparisons with known problems, not a search for new ones.
+  Many rows rest on reading. Rows for io_uring, epoll and pidfd cite tests that
+  were not run on Linux during the audit.
+- **Nightly seeds.** The five parts [passed](https://github.com/mkusaka/ritsu/actions/runs/52523638709)
+  at scale 20 with the shared first seed 20816000000. Each of the 20 targets ran once.
+  `python3 scripts/test-nightly-seeds.py` checks that for every push.
+
+| Part | queues | meeting | futures | remaining | hostile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Job time | 15m16s | 16m11s | 12m20s | 13m49s | 16m30s |
+
+The next question is whether the scheduled run stays below the limit of 90 minutes
+for each job. One dispatched run cannot show the spread between hosts.
+
+## 2026-12-29 — HTTP/2 step 6 on a simulated transport
+
+The [driver](../crates/ritsu-http/src/h2/driver.rs) is private and compiled only
+for tests. No public server, protocol selection or default changed. One owner
+polls both directions. It processes at most 32 input frames, two field blocks
+and 32 output frames per turn. A read split across turns delays launch until
+its last reset. A join, not a reset, returns a child slot. An empty join set
+completed immediately; polling that wait again panicked in the one-worker
+short-I/O test. The driver now replaces the wait on wake.
+
+- **Tests:** `cargo +stable test -p ritsu-http --lib h2::` exercises D1–D9 and
+  D11–D14 plus cancellation, panic and shutdown, including 100 full response
+  slots. `cargo +stable test -p ritsu-http-proto --test h2_clients` replays
+  eight client event sequences. These are not interoperability results.
+- **Model:** `cargo +stable test -p ritsu-check --test h2_mailbox` uses the
+  same slot transitions under a Loom mutex. It checks conservation of one
+  command across publication, selection, reset and close. It does not model
+  transport delivery, the notifier or the executor. No new proof.
+- **Limits:** The experiment reserves 5 MiB per connection before receiving,
+  covering credit, page slack and scratch. It charges compacted heads, trailer
+  reserves, encoded blocks and one outstanding command per stream. This is
+  conservative admission accounting, not measured RSS. The response path uses
+  at most 8 KiB per command and waits for flush before the next one. It uses
+  bounded scans, not an optimized ready list. Cleanup assumes terminating
+  polls and reports how many children remain after the wait.
+
+Next: recheck on the replacement task core. D10 and real transport, differential,
+soak and performance gates remain [step 7 work](http2-design.md#independently-landable-steps).
+
+## 2026-12-29 — HTTP/2 in-memory peers and schedules
+
+- `cargo +stable test -p ritsu-compat --features hyper --test h2_driver`
+  runs the private driver against h2 0.4.21. Two 640 KiB echoes share one
+  connection. The released client also checks HEAD, empty DATA, trailers,
+  cancellation, early completion and drain. Two identical byte scripts against
+  both servers agree: a missing method resets stream 1, stream 3 echoes body
+  and trailers with 200, and GOAWAY ends at 3. DATA on stream zero instead
+  ends the connection at 0 without dispatch (RFC 9113 §§6.1, 6.8, 8.1.1).
+- `cargo +stable test -p ritsu-http --lib h2::` includes 48 seeded schedules
+  and a sibling progressing past a zero window. A CONNECT 501 kept its head
+  charge because no endpoint could return it. Release on flush only if no
+  child or endpoint remains: a joined handler can hand its endpoint off.
+
+These are tests, not proofs of fairness or interoperability on a network.
+The raw replay uses the same HPACK decoder to observe both outputs, with
+explicit expected fields. Next: a test listener for pinned h2spec and D10
+before considering real transport.
+
+## 2026-12-29 — HTTP/2 prior knowledge on loopback
+
+`python3 scripts/h2spec.py` on macOS arm64 with the pinned v2.6.0 macOS
+amd64 release: 146 tests, 139 passed, 0 skipped, 7 failed. The stable CI
+suite checks the [case list and reasons](../scripts/h2spec.py) against
+`target/h2spec.xml`, including unexpected passes. Five cases expect errors
+instead of minimal processing on closed streams (including a skipped ID);
+two expect rejection of deprecated self-dependencies. No change to the
+protocol. A five-byte fixture lets the negative-window test run.
+
+The ignored `h2_driver` test serves concurrent loopback connections on Ritsu
+with independent simulated clocks. D10 checks rejection with the fixture
+switched off and no HTTP/1.1 fallback or h2c upgrade when enabled. These
+are default-suite tests, not proofs or a shipped server. They trust the
+pinned tool and its JUnit ordering. Next: repeat on Linux and test ALPN
+selection when a TLS entry point exists.

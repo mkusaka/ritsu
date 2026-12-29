@@ -4,15 +4,17 @@
 use ritsu_http_proto::*;
 
 /// Small enough that random input reaches every limit.
-pub const TIGHT: Limits = Limits {
-    start_line: 48,
-    header_line: 40,
-    headers: 5,
-    head_bytes: 160,
-    trailer_bytes: 60,
-    chunk_line: 24,
-    chunk_extension_bytes: 32,
-};
+pub fn tight() -> Limits {
+    let mut limits = Limits::default();
+    limits.start_line = 48;
+    limits.header_line = 40;
+    limits.headers = 5;
+    limits.head_bytes = 160;
+    limits.trailer_bytes = 60;
+    limits.chunk_line = 24;
+    limits.chunk_extension_bytes = 32;
+    limits
+}
 
 /// How to deliver an input.
 #[derive(Debug, Clone)]
@@ -27,11 +29,11 @@ impl Delivery {
     /// sizes that follow it, and its highest bit selects the default limits.
     pub fn from_bytes(data: &[u8]) -> (Self, &[u8]) {
         let Some((&first, rest)) = data.split_first() else {
-            return (Self::new(TIGHT, &[]), data);
+            return (Self::new(tight(), &[]), data);
         };
         let (cuts, input) = rest.split_at(usize::from(first & 7).min(rest.len()));
         let limits = if first & 0x80 == 0 {
-            TIGHT
+            tight()
         } else {
             Limits::default()
         };
@@ -375,13 +377,11 @@ fn round_trip<P: Parser>(message: &Received<P::Head>, delivery: &Delivery) {
     // Room for the fields that the encoder adds, and for the space that it writes
     // after the colon of a field that came without one.
     let trailers = message.trailers.as_ref().map_or(0, Headers::len);
-    let limits = Limits {
-        trailer_bytes: delivery.limits.trailer_bytes + trailers,
-        head_bytes: delivery.limits.head_bytes + 100,
-        header_line: delivery.limits.header_line + 40,
-        headers: delivery.limits.headers + 3,
-        ..delivery.limits
-    };
+    let mut limits = delivery.limits;
+    limits.trailer_bytes += trailers;
+    limits.head_bytes += 100;
+    limits.header_line += 40;
+    limits.headers += 3;
     let again = receive::<P>(delivery.pieces(&wire), limits, delivery.most());
     assert_eq!((again.error, again.partial), (None, follows), "{end}");
     let [received] = &again.messages[..] else {

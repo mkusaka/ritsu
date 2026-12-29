@@ -73,15 +73,15 @@ fn requests<'a>(pieces: impl IntoIterator<Item = &'a [u8]>, limits: Limits) -> O
 }
 
 fn small() -> Limits {
-    Limits {
-        start_line: 40,
-        header_line: 40,
-        headers: 4,
-        head_bytes: 120,
-        trailer_bytes: 40,
-        chunk_line: 24,
-        chunk_extension_bytes: 30,
-    }
+    let mut limits = Limits::default();
+    limits.start_line = 40;
+    limits.header_line = 40;
+    limits.headers = 4;
+    limits.head_bytes = 120;
+    limits.trailer_bytes = 40;
+    limits.chunk_line = 24;
+    limits.chunk_extension_bytes = 30;
+    limits
 }
 
 fn post(rest: &str) -> Vec<u8> {
@@ -270,6 +270,10 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
         (chunked("0\r\nhost: x\r\n\r\n"), ForbiddenTrailer),
         (chunked("0\r\nA : x\r\n\r\n"), WhitespaceBeforeColon),
         (chunked("0\r\n x\r\n\r\n"), ObsoleteFold),
+        (chunked("0\r\nA: x\nB: y\r\n\r\n"), BareLf),
+        (chunked("0\r\nA: x\r\n\n"), BareLf),
+        (chunked("1;a=\"b\rc\"\r\n"), BareCr),
+        (chunked("1;a=\"b\nc\"\r\n"), BareLf),
     ]
 }
 

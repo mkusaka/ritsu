@@ -17,10 +17,8 @@ fn main() -> io::Result<()> {
     let stop = CancellationToken::new();
     let (jobs, queue) = channel::unbounded::<u32>();
     let (done, finished) = channel::unbounded::<u32>();
-    let policy = ChildSpec {
-        backoff: Backoff::exponential(Duration::from_millis(1), Duration::from_millis(10)),
-        ..ChildSpec::new(Restart::OnFailure)
-    };
+    let mut policy = ChildSpec::new(Restart::OnFailure);
+    policy.backoff = Backoff::exponential(Duration::from_millis(1), Duration::from_millis(10));
     let group = Supervisor::new(stop.clone()).on_restart(|id, event| {
         println!("{id:?} restarts in {:?}: {:?}", event.delay, event.last);
     });

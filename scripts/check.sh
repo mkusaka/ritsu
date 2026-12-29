@@ -21,6 +21,7 @@ case "${1:-all}" in
   # These take seconds and need no build. CI runs them for every push in its first job.
   selection)
     python3 scripts/test-ci-select.py
+    python3 scripts/test-nightly-seeds.py
     python3 scripts/test-ci-run.py
     python3 scripts/test-landing.py
     ;;
@@ -61,6 +62,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable nextest run --locked -p ritsu-core-proto --features counters,diagnostics,test-clock --test counters --test diagnostics --test test_clock
     cargo +stable nextest run --locked -p ritsu-compat --all-features
+    python3 scripts/h2spec.py
     # Mixed load on the new core. It ends itself if something hangs. See docs/core-soak.md.
     for spread in shortest home; do
       cargo +stable run --locked -p ritsu-compat --all-features --features ritsu-core-proto/diagnostics --example core_soak -- "spread=$spread" seconds=20

@@ -33,19 +33,18 @@ fn finish<T: Send + 'static>(handle: Handle<T>) -> T {
 }
 
 fn config(rng: &mut Rng) -> Config {
-    Config {
-        read_buffer: rng.range(1, 20_000),
-        write_buffer: rng.range(1, 70_000),
-        fragment_size: rng
-            .chance(60)
-            .then(|| NonZeroUsize::new(rng.range(1, 3000)).unwrap()),
-        ping_interval: rng
-            .chance(40)
-            .then(|| Duration::from_micros(rng.range(1000, 5000) as u64)),
-        // Only a hang takes this long.
-        close_timeout: Duration::from_secs(60),
-        ..Config::default()
-    }
+    let mut config = Config::default();
+    config.read_buffer = rng.range(1, 20_000);
+    config.write_buffer = rng.range(1, 70_000);
+    config.fragment_size = rng
+        .chance(60)
+        .then(|| NonZeroUsize::new(rng.range(1, 3000)).unwrap());
+    config.ping_interval = rng
+        .chance(40)
+        .then(|| Duration::from_micros(rng.range(1000, 5000) as u64));
+    // Only a hang takes this long.
+    config.close_timeout = Duration::from_secs(60);
+    config
 }
 
 fn message(rng: &mut Rng) -> Message {
@@ -69,10 +68,8 @@ async fn open<S: AsyncRead + AsyncWrite>(
     configs: (Config, Config),
 ) -> (WebSocket<S>, WebSocket<S>) {
     let request = ClientRequest::new("localhost", "/chat").protocol("one");
-    let options = ServerOptions {
-        protocols: vec!["one".into()],
-        ..ServerOptions::default()
-    };
+    let mut options = ServerOptions::default();
+    options.protocols = vec!["one".into()];
     let accepting = ritsu_ws::accept(server, &options, configs.1);
     let connecting = ritsu_ws::connect(client, &request, configs.0);
     let (client, server) = ritsu::future::try_join(connecting, accepting)

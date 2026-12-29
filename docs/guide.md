@@ -98,6 +98,8 @@ fn main() -> std::io::Result<()> {
 - Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
   panic from cancellation. Unlike in Tokio, dropping the handle cancels the task.
   Use `Spawner::shield` for a step that must finish even if its caller is gone.
+  Both `shield` and `spawn_wait` need a free slot for the child. See the
+  [listener task budget](../crates/ritsu/src/runtime.rs#L294-L301).
 - `Runtime::new` keeps a task on the worker it was assigned to.
   `Runtime::builder` offers work stealing and other
   [options](runtime.md#configuration).
@@ -182,9 +184,10 @@ assert_eq!(total, 500500);
 - The pool needs no setup and grows to 512 threads. When its queue is full, the
   call waits.
 - Unlike Tokio's `spawn_blocking`, nothing starts until you await or poll the
-  future. Dropping it after that does not stop the closure.
-- The process does not wait for the pool when `main` returns. Neither does
-  `Runtime::shutdown`. See [the details](runtime.md#shared-blocking-pool).
+  future. Dropping it after admission does not stop the closure.
+- Neither process exit nor `Runtime::shutdown_graceful` waits for the shared
+  pool. [Wait for important jobs](../crates/ritsu/src/blocking/shared.rs#L49-L67)
+  before shutdown. See [the details](runtime.md#shared-blocking-pool).
 
 There is no `block_in_place`, because a started task cannot leave its worker. Move
 the data into the closure and return it. The

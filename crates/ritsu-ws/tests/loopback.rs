@@ -64,11 +64,9 @@ fn many_concurrent_connections() {
         clients
             .spawn(async move {
                 let mut rng = Rng::new(id as u64);
-                let config = Config {
-                    fragment_size: NonZeroUsize::new(rng.below(3) * 1_000),
-                    ping_interval: rng.chance(2).then_some(Duration::from_millis(1)),
-                    ..Default::default()
-                };
+                let mut config = Config::default();
+                config.fragment_size = NonZeroUsize::new(rng.below(3) * 1_000);
+                config.ping_interval = rng.chance(2).then_some(Duration::from_millis(1));
                 let mut socket = open(address, config).await;
                 for _ in 0..MESSAGES {
                     let message = message(&mut rng);

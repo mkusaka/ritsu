@@ -33,6 +33,7 @@ use crate::{
         },
     },
     task::{self, Handle, JoinError, Later, Reference, Runnable, Schedule},
+    time::later,
     timers::Alarm,
 };
 use std::{
@@ -991,7 +992,7 @@ impl Shared {
         let Some(watch) = self.watch else {
             return false;
         };
-        own.patrol = now + watch;
+        own.patrol = later(now, watch);
         count(Count::Looks, 1);
         for peer in self.others(own.me) {
             if self.driver.duty.is_asleep(peer) {
@@ -1384,7 +1385,7 @@ impl Spawner {
         let worker = here.map(|current| current.home.worker);
         self.shared()
             .driver
-            .alarm(worker, sys::time::now() + after, waker)
+            .alarm(worker, later(sys::time::now(), after), waker)
     }
 
     pub(crate) fn cancel_alarm(&self, alarm: Alarm) {

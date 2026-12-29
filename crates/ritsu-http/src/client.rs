@@ -22,6 +22,7 @@ const MAX_INTERIM: usize = 16;
 /// Limits for one client connection. Durations too long to represent as a
 /// deadline never expire.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConnectionConfig {
     /// Parser limits.
     pub limits: Limits,

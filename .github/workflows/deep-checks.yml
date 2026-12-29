@@ -24,7 +24,7 @@ permissions:
 jobs:
   seeds:
     if: inputs.area == '' || inputs.area == 'all'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 90
     env:
       RITSU_CHECK_SCALE: ${{ inputs.scale || '20' }}
@@ -45,7 +45,7 @@ jobs:
   # seeds that no night before has used. See docs/task-core-idle.md.
   stalls:
     if: inputs.area == '' || inputs.area == 'all'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     env:
       RITSU_CHECK_SCALE: ${{ inputs.scale || '20' }}
@@ -63,7 +63,7 @@ jobs:
           cargo +stable test --locked -p ritsu-core-proto --features lazy-role,ritsu-core-shuttle/lazy-role --test runtime_shuttle --test hostile_shuttle
   thread-sanitizer:
     if: inputs.area == '' || inputs.area == 'all'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       # Shuttle and Loom switch stacks, which the sanitizer cannot follow. So
@@ -100,7 +100,7 @@ jobs:
           - area: http
             sources: crates/ritsu-http-proto/src
             tests: ritsu-http-proto,ritsu-http,ritsu-ws
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 240
     env:
       # A schedule has no inputs. A step cannot leave a job, so each asks.
@@ -153,7 +153,7 @@ jobs:
             part: 0/1
             features: --features ritsu/inline-readiness,ritsu/test-clock
             sources: crates/ritsu/src/io/edge.rs crates/ritsu/src/io/test_clock.rs
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 300
     env:
       CARGO_INCREMENTAL: '0'

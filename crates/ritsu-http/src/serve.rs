@@ -26,6 +26,7 @@ use std::{
 
 /// Limits for a listening server. Clones share the monitor and the token.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ServeConfig {
     /// Limits for each connection.
     pub connection: ServerConfig,
@@ -98,6 +99,7 @@ impl Default for ServeConfig {
 
 /// What a server did until it stopped.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ServeReport {
     /// Accepted connections.
     pub accepted: u64,
@@ -444,11 +446,10 @@ mod tests {
     }
 
     fn config() -> ServeConfig {
-        ServeConfig {
-            min_backoff: Duration::from_millis(1),
-            max_backoff: Duration::from_millis(4),
-            ..ServeConfig::default()
-        }
+        let mut config = ServeConfig::default();
+        (config.min_backoff, config.max_backoff) =
+            (Duration::from_millis(1), Duration::from_millis(4));
+        config
     }
 
     fn within<T>(future: impl Future<Output = T>) -> T {
@@ -488,12 +489,8 @@ mod tests {
             stop,
             connect,
         ));
-        let expected = ServeReport {
-            accepted: 2,
-            accept_errors: 4,
-            failed: 2,
-            ..ServeReport::default()
-        };
+        let mut expected = ServeReport::default();
+        (expected.accepted, expected.accept_errors, expected.failed) = (2, 4, 2);
         assert_eq!(report.unwrap(), expected);
     }
 
