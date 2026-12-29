@@ -6,57 +6,9 @@
 use crate::{utf8::Utf8, CloseCode, CloseFrame, Message};
 use std::fmt;
 
-/// The largest payload of a control frame.
-pub const MAX_CONTROL_PAYLOAD: usize = 125;
-
-/// The local side of a connection. Clients mask what they send.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    /// Sends masked frames and accepts only unmasked ones.
-    Client,
-    /// Sends unmasked frames and accepts only masked ones.
-    Server,
-}
-
-/// The kind of a frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(missing_docs)]
-pub enum Opcode {
-    Continuation,
-    Text,
-    Binary,
-    Close,
-    Ping,
-    Pong,
-}
-
-impl Opcode {
-    fn from_bits(bits: u8) -> Option<Self> {
-        Some(match bits {
-            0x0 => Self::Continuation,
-            0x1 => Self::Text,
-            0x2 => Self::Binary,
-            0x8 => Self::Close,
-            0x9 => Self::Ping,
-            0xa => Self::Pong,
-            _ => return None,
-        })
-    }
-    fn bits(self) -> u8 {
-        match self {
-            Self::Continuation => 0x0,
-            Self::Text => 0x1,
-            Self::Binary => 0x2,
-            Self::Close => 0x8,
-            Self::Ping => 0x9,
-            Self::Pong => 0xa,
-        }
-    }
-    /// Whether this is a close, ping or pong.
-    pub fn is_control(self) -> bool {
-        matches!(self, Self::Close | Self::Ping | Self::Pong)
-    }
-}
+pub(crate) mod rules;
+use rules::Frame;
+pub use rules::{EncodeError, Encoder, Opcode, ProtocolError, Role, MAX_CONTROL_PAYLOAD};
 
 /// Bounds on what a peer may send. They are checked when a header arrives,
 /// before its payload is stored.
@@ -76,42 +28,6 @@ impl Default for Limits {
             max_message: 16 << 20,
         }
     }
-}
-
-/// Input that violates the protocol or a limit. The connection must fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ProtocolError {
-    /// A reserved bit is set, but no extension was negotiated.
-    ReservedBits,
-    /// The opcode is reserved.
-    UnknownOpcode(u8),
-    /// A control frame is fragmented.
-    FragmentedControl,
-    /// The payload of a control frame exceeds 125 bytes.
-    ControlTooLong,
-    /// A client sent an unmasked frame.
-    Unmasked,
-    /// A server sent a masked frame.
-    Masked,
-    /// The length does not use the shortest form.
-    NonMinimalLength,
-    /// The most significant bit of a 64-bit length is set.
-    LengthOverflow,
-    /// A continuation without a message to continue.
-    UnexpectedContinuation,
-    /// A new message before the previous one was finished.
-    UnfinishedMessage,
-    /// A frame exceeds [`Limits::max_frame`].
-    FrameTooBig,
-    /// A message exceeds [`Limits::max_message`].
-    MessageTooBig,
-    /// Text or a close reason is not UTF-8.
-    InvalidUtf8,
-    /// A close payload of a single byte.
-    TruncatedCloseCode,
-    /// A close code that must not appear on the wire.
-    InvalidCloseCode(u16),
 }
 
 impl ProtocolError {
@@ -160,15 +76,6 @@ pub enum Event {
     Pong(Vec<u8>),
     /// The last item of a connection, possibly without a status.
     Close(Option<CloseFrame>),
-}
-
-#[derive(Debug)]
-struct Frame {
-    fin: bool,
-    opcode: Opcode,
-    key: Option<[u8; 4]>,
-    length: usize,
-    received: usize,
 }
 
 /// Fragments joined so far.
@@ -252,21 +159,35 @@ impl Decoder {
                 return Ok((input.len(), None));
             }
             if self.frame.is_none() {
-                let Some(byte) = input.get(used) else {
+                let (n, frame) = rules::read_header(
+                    &input[used..],
+                    &mut self.header,
+                    &mut self.filled,
+                    self.role,
+                    self.partial.is_some(),
+                    &mut self.size,
+                    (self.limits.max_frame, self.limits.max_message),
+                )?;
+                used += n;
+                let Some(frame) = frame else {
                     return Ok((used, None));
                 };
-                used += 1;
-                self.header[self.filled] = *byte;
-                self.filled += 1;
-                self.frame = self.parse_header()?;
+                match frame.opcode {
+                    Opcode::Text => {
+                        self.partial = Some(Partial::Text(String::new(), Utf8::default()));
+                    }
+                    Opcode::Binary => self.partial = Some(Partial::Binary(Vec::new())),
+                    Opcode::Continuation => {}
+                    _ => self.control.clear(),
+                }
+                self.frame = Some(frame);
             }
             // The payload may be empty, so do not wait for another byte.
             if let Some(frame) = &mut self.frame {
-                let count = (frame.length - frame.received).min(input.len() - used);
-                let bytes = &mut input[used..used + count];
                 let key = turned(frame.key.unwrap_or_default(), frame.received);
-                frame.received += count;
-                used += count;
+                let count =
+                    rules::consume(&mut frame.received, frame.length, &mut used, input.len());
+                let bytes = &mut input[used - count..used];
                 let done = frame.received == frame.length;
                 let (fin, opcode) = (frame.fin, frame.opcode);
                 if opcode.is_control() {
@@ -296,98 +217,6 @@ impl Decoder {
         }
     }
 
-    /// Reject each violation at the first byte that proves it.
-    fn parse_header(&mut self) -> Result<Option<Frame>, ProtocolError> {
-        let first = self.header[0];
-        let fin = first & 0x80 != 0;
-        if first & 0x70 != 0 {
-            return Err(ProtocolError::ReservedBits);
-        }
-        let bits = first & 0x0f;
-        let opcode = Opcode::from_bits(bits).ok_or(ProtocolError::UnknownOpcode(bits))?;
-        if self.filled == 1 {
-            return match (opcode, &self.partial) {
-                _ if opcode.is_control() && !fin => Err(ProtocolError::FragmentedControl),
-                (Opcode::Continuation, None) => Err(ProtocolError::UnexpectedContinuation),
-                (Opcode::Text | Opcode::Binary, Some(_)) => Err(ProtocolError::UnfinishedMessage),
-                _ => Ok(None),
-            };
-        }
-        let second = self.header[1];
-        let masked = second & 0x80 != 0;
-        match (self.role, masked) {
-            (Role::Server, false) => return Err(ProtocolError::Unmasked),
-            (Role::Client, true) => return Err(ProtocolError::Masked),
-            _ => {}
-        }
-        let short = second & 0x7f;
-        if opcode.is_control() && usize::from(short) > MAX_CONTROL_PAYLOAD {
-            return Err(ProtocolError::ControlTooLong);
-        }
-        let extended = match short {
-            126 => 2,
-            127 => 8,
-            _ => 0,
-        };
-        let key_at = 2 + extended;
-        if self.filled < key_at {
-            return Ok(None);
-        }
-        let mut length = u64::from(short);
-        if extended > 0 {
-            length = self.header[2..key_at]
-                .iter()
-                .fold(0, |sum, byte| sum << 8 | u64::from(*byte));
-            if length >> 63 != 0 {
-                return Err(ProtocolError::LengthOverflow);
-            }
-            if length < 126 || (extended == 8 && length <= 0xffff) {
-                return Err(ProtocolError::NonMinimalLength);
-            }
-        }
-        let length = usize::try_from(length).map_err(|_| ProtocolError::FrameTooBig)?;
-        if !opcode.is_control() {
-            if length > self.limits.max_frame {
-                return Err(ProtocolError::FrameTooBig);
-            }
-            let before = match opcode {
-                Opcode::Continuation => self.size,
-                _ => 0,
-            };
-            if length > self.limits.max_message.saturating_sub(before) {
-                return Err(ProtocolError::MessageTooBig);
-            }
-        }
-        let end = key_at + if masked { 4 } else { 0 };
-        if self.filled < end {
-            return Ok(None);
-        }
-        let key = masked.then(|| {
-            let mut key = [0; 4];
-            key.copy_from_slice(&self.header[key_at..end]);
-            key
-        });
-        match opcode {
-            Opcode::Text => {
-                self.partial = Some(Partial::Text(String::new(), Utf8::default()));
-                self.size = length;
-            }
-            Opcode::Binary => {
-                self.partial = Some(Partial::Binary(Vec::new()));
-                self.size = length;
-            }
-            Opcode::Continuation => self.size += length,
-            _ => self.control.clear(),
-        }
-        Ok(Some(Frame {
-            fin,
-            opcode,
-            key,
-            length,
-            received: 0,
-        }))
-    }
-
     fn finish(&mut self, fin: bool, opcode: Opcode) -> Result<Option<Event>, ProtocolError> {
         Ok(match opcode {
             Opcode::Ping => Some(Event::Ping(std::mem::take(&mut self.control))),
@@ -412,12 +241,9 @@ impl Decoder {
 }
 
 fn parse_close(payload: &[u8]) -> Result<Option<CloseFrame>, ProtocolError> {
-    let (code, reason) = match payload {
-        [] => return Ok(None),
-        [_] => return Err(ProtocolError::TruncatedCloseCode),
-        [a, b, reason @ ..] => (u16::from_be_bytes([*a, *b]), reason),
+    let Some((known, reason)) = rules::close_prefix(payload)? else {
+        return Ok(None);
     };
-    let known = CloseCode::new(code).ok_or(ProtocolError::InvalidCloseCode(code))?;
     let reason = std::str::from_utf8(reason).map_err(|_| ProtocolError::InvalidUtf8)?;
     CloseFrame::new(known, reason)
         .map(Some)
@@ -461,24 +287,6 @@ fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     out.extend(rest.iter().zip(wide).map(|(byte, mask)| byte ^ mask));
 }
 
-/// A frame that must not be sent. Nothing was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum EncodeError {
-    /// A control frame must not be fragmented.
-    FragmentedControl,
-    /// A control payload exceeds 125 bytes, or a close reason 123.
-    ControlTooLong,
-    /// A continuation without a message to continue.
-    UnexpectedContinuation,
-    /// A new message before the previous one was finished.
-    UnfinishedMessage,
-    /// Clients need a masking key and servers must not use one.
-    MaskMismatch,
-    /// A close frame was already written.
-    Closed,
-}
-
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -493,27 +301,7 @@ impl fmt::Display for EncodeError {
 }
 impl std::error::Error for EncodeError {}
 
-/// Writes frames and tracks fragmentation.
-///
-/// Text content is not checked here, since a fragment may end inside a
-/// character. The [`Payload`](crate::Payload) type ensures it for messages.
-#[derive(Debug)]
-pub struct Encoder {
-    role: Role,
-    open: bool,
-    closed: bool,
-}
-
 impl Encoder {
-    /// `role` is the local side.
-    pub fn new(role: Role) -> Self {
-        Self {
-            role,
-            open: false,
-            closed: false,
-        }
-    }
-
     /// Append one frame to `out`. A client must pass a fresh unpredictable key
     /// for each frame.
     pub fn encode(
@@ -524,29 +312,9 @@ impl Encoder {
         key: Option<[u8; 4]>,
         out: &mut Vec<u8>,
     ) -> Result<(), EncodeError> {
-        if self.closed {
-            return Err(EncodeError::Closed);
-        }
-        if key.is_some() != (self.role == Role::Client) {
-            return Err(EncodeError::MaskMismatch);
-        }
-        if opcode.is_control() {
-            if !fin {
-                return Err(EncodeError::FragmentedControl);
-            }
-            if payload.len() > MAX_CONTROL_PAYLOAD {
-                return Err(EncodeError::ControlTooLong);
-            }
-            self.closed = opcode == Opcode::Close;
-        } else {
-            match (opcode == Opcode::Continuation, self.open) {
-                (true, false) => return Err(EncodeError::UnexpectedContinuation),
-                (false, true) => return Err(EncodeError::UnfinishedMessage),
-                _ => self.open = !fin,
-            }
-        }
+        let first = self.begin(fin, opcode, payload.len(), key.is_some())?;
         out.reserve(payload.len() + 14);
-        out.push(if fin { 0x80 } else { 0 } | opcode.bits());
+        out.push(first);
         let mask = if key.is_some() { 0x80 } else { 0 };
         let length = payload.len();
         if length < 126 {
