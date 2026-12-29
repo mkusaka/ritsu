@@ -341,9 +341,11 @@ impl Driver {
         if self.closed.load(SeqCst) {
             return Err(io::Error::other("the runtime has ended"));
         }
-        sources.next += 1;
-        let number = sources.next;
-        assert!(number < 1 << (64 - SLOT_BITS), "source numbers are used up");
+        let number = sources.next + 1;
+        if number >= 1 << (64 - SLOT_BITS) {
+            return Err(io::Error::other("source numbers are used up"));
+        }
+        sources.next = number;
         let (one, by) = self.duty.add();
         let slot = sources.live.insert((number, readiness, one));
         drop(sources);
@@ -453,5 +455,23 @@ impl Driver {
             source.set(&event, |waker| wakers.push(waker));
         }
         wakers.into_iter().collect()
+    }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_source_without_a_number_is_an_error() {
+        let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+        driver.sources().next = (1 << (64 - SLOT_BITS)) - 2;
+        let add = || driver.add(Arc::default(), |_, _| Ok(()));
+        let last = add().unwrap();
+        for _ in 0..2 {
+            assert!(add().is_err());
+        }
+        driver.remove(last);
+        assert_eq!(driver.count_sources(), 0);
     }
 }
