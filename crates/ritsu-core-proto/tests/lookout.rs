@@ -98,6 +98,107 @@ fn every_shard_serves_sockets_while_all_workers_are_blocked() {
         runtime.shutdown(LIMIT).unwrap();
     }
 }
+#[cfg(target_os = "linux")]
+mod deadlines {
+    use super::*;
+    use ritsu_core_proto::runtime::Spawner;
+    use std::{io::Write, time::Instant};
+
+    struct Stamp(mpsc::Sender<Instant>);
+    impl Wake for Stamp {
+        fn wake(self: Arc<Self>) {
+            self.0.send(Instant::now()).unwrap();
+        }
+    }
+
+    fn arm(runtime: &Runtime, mut future: Pin<&mut impl Future>) -> mpsc::Receiver<Instant> {
+        let (tx, rx) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Stamp(tx)));
+        runtime.block_on(poll_fn(|_| {
+            assert!(future
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            Poll::Ready(())
+        }));
+        rx
+    }
+
+    #[test]
+    #[ignore = "timing screen: run in release on a dedicated Linux host"]
+    fn lone_task_help() {
+        let runtime = Builder::new(2).build().unwrap();
+        let mut samples = Vec::new();
+        for n in 0..500 {
+            std::thread::sleep(Duration::from_micros(1000 + n * 37 % 1000));
+            let elapsed = runtime
+                .block_on(runtime.spawn(async {
+                    let (tx, rx) = mpsc::channel();
+                    let start = Instant::now();
+                    Spawner::current()
+                        .unwrap()
+                        .spawn(async move {
+                            tx.send(start.elapsed()).unwrap();
+                        })
+                        .detach();
+                    rx.recv_timeout(LIMIT).unwrap()
+                }))
+                .unwrap();
+            samples.push(elapsed);
+        }
+        runtime.shutdown(LIMIT).unwrap();
+        samples.sort_unstable();
+        println!(
+            "help p50 {:?} p99 {:?} max {:?}",
+            samples[249], samples[494], samples[499]
+        );
+        assert!(samples[494] <= Duration::from_millis(2));
+    }
+
+    fn blocked(name: &str, mut delay: impl FnMut(&Runtime) -> Duration) {
+        for workers in [1, 2, 8] {
+            let runtime = Builder::new(workers).build().unwrap();
+            let gates = block(&runtime, workers);
+            let mut samples: Vec<_> = (0..200).map(|_| delay(&runtime)).collect();
+            drop(gates);
+            runtime.shutdown(LIMIT).unwrap();
+            samples.sort_unstable();
+            println!(
+                "{name} {workers} p99 {:?} max {:?}",
+                samples[197], samples[199]
+            );
+            assert!(samples[199] <= Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    #[ignore = "timing screen: run in release on a dedicated Linux host"]
+    fn socket_deadline() {
+        blocked("socket", |runtime| {
+            let (mut client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+            let mut server = ritsu_core_proto::unix::UnixStream::from_std(server).unwrap();
+            let mut byte = [0];
+            let mut read = std::pin::pin!(server.read(&mut byte));
+            let rx = arm(runtime, read.as_mut());
+            let start = Instant::now();
+            client.write_all(b"x").unwrap();
+            rx.recv_timeout(LIMIT).unwrap() - start
+        });
+    }
+
+    #[test]
+    #[ignore = "timing screen: run in release on a dedicated Linux host"]
+    fn timer_deadline() {
+        blocked("timer", |runtime| {
+            let duration = Duration::from_millis(5);
+            let start = Instant::now();
+            let mut timer = std::pin::pin!(sleep(duration));
+            let rx = arm(runtime, timer.as_mut());
+            (rx.recv_timeout(LIMIT).unwrap() - start).saturating_sub(duration)
+        });
+    }
+}
+
 #[test]
 fn shutdown_reports_a_blocked_callback() {
     let runtime = Builder::new(1).build().unwrap();
