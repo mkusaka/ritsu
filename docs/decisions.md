@@ -231,6 +231,7 @@ row itself only when new evidence confirms or refines it.
 | 0197 | 2026-12-29 | Notify an accepted rendezvous sender before retiring the receiver clone | adopted | With the clone destructor stopped, the sender saw 0 wakes instead of 1. Reorder the two callbacks after unlocking without adding another clone or lock. | [Blocking wakers](checking.md#code-of-the-user-that-stops) |
 | 0198 | 2026-12-29 | Replace the current runtime with the measured per-worker queue candidate | rejected | At 5,000 requests/s on 64 connections, x64 CPU/reply reached 1.249× Ritsu and 1.316× Tokio, above the 1.03 limit. | [Two-worker comparison](task-core-shards.md#controlled-comparison-with-two-workers) |
 | 0199 | 2026-12-29 | Reuse one hot client frame per thread for full exchanges | open | With 5, 0 and 0 valid x64 control pairs, test whether reuse across 1,000 connections leaves at least 10% headroom without reducing the 16 KiB payload. | [Client qualification](task-core-shards.md#client-qualification-before-another-throughput-comparison) |
+| 0200 | 2026-12-30 | Repeat the 16 KiB screen with x64 reuse before comparing servers | adopted | Only x64 reuse met the numeric gates (4/4/5 common rounds, controls 0.979–0.997), but checks failed and neither ARM64 client had three qualifying hosts. | [Client screen result](task-core-shards.md#client-screen-result) |
 
 ## Sources that disagree
 
