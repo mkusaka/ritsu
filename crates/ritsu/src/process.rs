@@ -374,6 +374,9 @@ macro_rules! output_pipe {
             /// added by this call. After cancellation or an error, the
             /// bytes read so far remain in the vector, so a later call
             /// continues without loss.
+            ///
+            /// The child decides how much memory this takes. Use
+            /// [Command::output_limited] for a program that is not trusted.
             pub async fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
                 let start = bytes.len();
                 while self.0.read_with(|file| append(file, bytes)).await? > 0 {}

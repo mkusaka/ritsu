@@ -5,6 +5,9 @@
 //! thread-local storage for each poll. A future can therefore move between
 //! threads at any await point. Spawned tasks do not inherit values. Wrap
 //! the spawned future in its own scope to pass one on.
+//!
+//! A task polled inside a scope, by `tick`, `run_until` or `block_on` on the
+//! same thread, sees the values of that scope.
 use std::{
     cell::RefCell,
     future::Future,
