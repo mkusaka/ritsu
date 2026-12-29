@@ -11,6 +11,9 @@ on:
       group:
         description: dissect, threads, instructions, profile, prototype-scaling, or reads (fixed seven pairs, one worker)
         default: dissect
+      control:
+        description: reads control commit (8–64 hex digits); dispatch ref selects candidate
+        default: '4ac30556a5d5b99ace3be67a193d9a3f5b79629ca094b038ce3d3eed770bcd7f'
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
         default: ubuntu-24.04
@@ -53,10 +56,13 @@ jobs:
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - if: inputs.group == 'reads'
+        env:
+          CONTROL: ${{ inputs.control }}
         run: |
           set -eo pipefail
+          [[ "$CONTROL" =~ ^[0-9a-f]{8,64}$ ]]
+          base=$(git rev-parse --verify "$CONTROL^{commit}")
           sudo apt-get update -q && sudo apt-get install -qy strace
-          base=4ac30556a5d5b99ace3be67a193d9a3f5b79629ca094b038ce3d3eed770bcd7f
           control="$RUNNER_TEMP/control"
           mkdir "$control" reads
           git archive "$base" | tar -x -C "$control"
