@@ -474,6 +474,18 @@ fn idle_admission_for_each_protocol() {
 }
 
 #[test]
+fn empty_finish_needs_no_budget_reference_at_full_output() {
+    let budget = Budget::new(Arc::default()).unwrap();
+    let _full = budget.reserve(MIB, true).unwrap();
+    let refs = Arc::strong_count(&budget);
+    let finish = Command::new(&budget, false, true, &[]).unwrap();
+    assert_eq!(Arc::strong_count(&budget), refs);
+    assert!(Command::new(&budget, false, true, &[1]).is_err());
+    drop(finish);
+    assert_eq!(budget.output.load(Relaxed), MIB);
+}
+
+#[test]
 fn concurrent_growth_cannot_overbook() {
     use std::sync::Barrier;
     let server = Arc::new(Server::default());

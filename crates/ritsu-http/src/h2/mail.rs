@@ -119,11 +119,16 @@ pub(super) struct Command {
     pub headers: bool,
     pub end: bool,
     pub bytes: Box<[u8]>,
-    _charge: Charge,
+    _charge: Option<Charge>,
 }
 impl Command {
     pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
-        let charge = b.reserve(data.len(), true).ok_or(())?;
+        // An empty END_STREAM still needs a receipt but retains no payload.
+        let charge = if data.is_empty() {
+            None
+        } else {
+            Some(b.reserve(data.len(), true).ok_or(())?)
+        };
         Ok(Self {
             headers,
             end,
