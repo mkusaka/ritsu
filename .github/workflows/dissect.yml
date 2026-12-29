@@ -23,10 +23,6 @@ on:
       hosts:
         description: JSON list with one entry for each host
         default: '[1, 2, 3, 4]'
-# Measurements take turns, so that they do not hold all slots of the account.
-concurrency:
-  group: measurements
-  queue: max
 permissions:
   contents: read
 env:

@@ -52,7 +52,8 @@ minutes.
   cancel the run and start it again. These machines cost money by the second.
 - Measurements, Windows and macOS stay on GitHub's runners, so that results
   remain comparable with earlier ones.
-- Measurements take turns, and each uses at most three jobs at a time.
+- Measurements run beside each other, at most three jobs each. Their arms
+  alternate on one host, so another run elsewhere does not disturb them.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and

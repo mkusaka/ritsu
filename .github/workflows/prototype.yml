@@ -30,10 +30,6 @@ on:
       workers:
         description: Worker threads. More than two share the processors with the client, only as an indication
         default: '2'
-# Measurements take turns, so that they do not hold all slots of the account. Checks alone need no turn.
-concurrency:
-  group: ${{ inputs.groups == '[]' && github.run_id || 'measurements' }}
-  queue: max
 permissions:
   contents: read
 env:
