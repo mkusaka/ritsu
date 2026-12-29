@@ -194,6 +194,73 @@ fn a_handle_that_waits_keeps_the_output_only() {
     assert_eq!(LIVE.get(), before);
 }
 
+// Count on the submitter, not the worker. Same future and 16 KiB reservation in both arms.
+#[test]
+fn connection_request_allocations() {
+    fn count<T>(f: impl FnOnce() -> T) -> (T, (usize, usize)) {
+        let before = COUNT.get();
+        let value = f();
+        (value, (COUNT.get().0 - before.0, COUNT.get().1 - before.1))
+    }
+
+    let tasks = Limits {
+        tasks: Some(128),
+        ..Limits::default()
+    };
+    let all = Limits {
+        bytes: Some(16 << 20),
+        jobs: Some(1),
+        time: Some(Duration::from_secs(900)),
+        ..tasks
+    };
+    for limits in [tasks, all] {
+        let runtime = Builder::new(1).build().unwrap();
+        let open = || Scope::new(runtime.spawner(), limits);
+        drop(open());
+        let (scope, setup) = count(open);
+        let submit = |hold: bool| {
+            let bytes = scope.try_charge(16 << 10)?;
+            scope
+                .try_spawn(async move {
+                    if hold {
+                        std::future::pending::<()>().await;
+                    }
+                    drop(bytes);
+                })
+                .ok()
+        };
+        let join = |task: task::Handle<()>| ritsu_core_proto::runtime::block_on(task).unwrap();
+        let (first, cold) = count(|| submit(false));
+        join(first.unwrap());
+        let mut total = (0, 0);
+        for _ in 0..128 {
+            let (task, (calls, bytes)) = count(|| submit(false));
+            join(task.unwrap());
+            total.0 += calls;
+            total.1 += bytes;
+        }
+        let mut pending = Vec::with_capacity(128);
+        let (_, burst) = count(|| {
+            for _ in 0..128 {
+                pending.push(submit(true).unwrap());
+            }
+        });
+        let (refused, cost) = count(|| submit(false));
+        assert!(refused.is_none());
+        assert_eq!(cost, (0, 0));
+        assert_eq!(scope.used().bytes, limits.bytes.map(|_| 128 * (16 << 10)));
+        println!("{limits:?}: (calls, bytes) setup {setup:?}, first {cold:?}, 128 serial {total:?}, 128 held {burst:?}, full {cost:?}");
+        for task in pending {
+            task.abort();
+            assert_eq!(
+                ritsu_core_proto::runtime::block_on(task),
+                Err(task::JoinError::Cancelled)
+            );
+        }
+        assert_eq!(scope.used().bytes, limits.bytes.map(|_| 0));
+    }
+}
+
 // One timer for each, and it goes with the scope. The clock could not show that, because a
 // worker that sleeps already keeps the time at which it wants to wake up.
 #[test]

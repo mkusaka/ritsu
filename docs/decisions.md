@@ -264,6 +264,7 @@ row itself only when new evidence confirms or refines it.
 | 0230 | 2026-12-30 | A request body may take 10 minutes of waiting in total, by default | adopted | At the smallest rate 1 MiB took 73 minutes, while 10 minutes still let it arrive at 14 kbit/s and only servers that raise the size limit for large uploads must raise the time too. | [README](../crates/ritsu-http/README.md#facing-untrusted-clients), [tests](../crates/ritsu-http/tests/age.rs) |
 | 0231 | 2026-12-30 | Select a runnable privately for any singleton driver callback | rejected | A forwarding callback stopped after scheduling hid 1 of 1 runnable tasks from a peer in the replay, against 0 of 1 when only a known runtime wake could bypass publication. | [Scheduler experiment](research-scheduler.md) |
 | 0232 | 2026-12-30 | One flush receipt for all streams in a gathered HTTP/2 write | rejected | A shared receipt delayed up to nine complete replies at 828 of 921 simulated flush cuts in a ten-reply buffer; keep a terminal offset per stream when trying shared writes. | [Output replay](research-http2.md#output-replay-run) |
+| 0229 | 2026-12-30 | Use `Scope::close` alone to end a connection on the new core | rejected | Closing admission left 128 pending tasks and 16 MiB charged in the test, while an owner that also requested cancellation drained both to zero without stopping the runtime. | [connection trial](research-isolation.md#what-ran) |
 
 ## Sources that disagree
 
