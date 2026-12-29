@@ -84,13 +84,14 @@ async fn serve<F: Future<Output = ()>>(
     // Incomplete body. Either EOF cancels the timer or the deadline
     // cancels a registered socket read.
     let expired = smol::future::or(
-        async {
-            let _ = s.read().await;
-            false
-        },
+        // Poll the timer first, even when EOF is already readable.
         async {
             delay(25).await;
             true
+        },
+        async {
+            let _ = s.read().await;
+            false
         },
     )
     .await;

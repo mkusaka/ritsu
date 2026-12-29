@@ -2,8 +2,10 @@
 import argparse
 import asyncio
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 import socket
@@ -52,7 +54,7 @@ async def request(address, storm, idx):
         return f'{phase}_{type(error).__name__}_{error.errno}'
 
 
-async def offer(address, phases):
+async def send_slice(address, phases, start, index, clients):
     """Keep one absolute clock across transitions. Only drain at the very end."""
     loop = asyncio.get_running_loop()
     pending = set()
@@ -65,12 +67,12 @@ async def offer(address, phases):
         if answer == 'ok':
             bucket['ms'].append((loop.time() - due) * 1000)
 
-    start = loop.time()
+    await asyncio.sleep(max(0, start - loop.time()))
     for name, rate, seconds in phases:
         bucket = dict(name=name, rate=rate, seconds=seconds, lag=[], ms=[], outcomes=Counter())
         buckets.append(bucket)
         cpu = time.process_time()
-        for i in range(rate * seconds):
+        for i in range(index, rate * seconds, clients):
             due = start + i / rate
             if due > loop.time():
                 await asyncio.sleep(due - loop.time())
@@ -81,7 +83,42 @@ async def offer(address, phases):
         await asyncio.sleep(max(0, start - loop.time()))
         bucket['cpu'] = (time.process_time() - cpu) / seconds
     await asyncio.gather(*pending)
-    return [summarize(b) for b in buckets]
+    return buckets
+
+
+def client(cpu, *args):
+    os.sched_setaffinity(0, [cpu])
+    return asyncio.run(send_slice(*args))
+
+
+def merge(parts):
+    # Keep the worst client's saturation verdict, not just the aggregate lag.
+    bad = any(stalled(p['cpu'], p['lag']) for p in parts)
+    first, *others = parts
+    for part in others:
+        first['outcomes'].update(part['outcomes'])
+        first['lag'].extend(part['lag'])
+        first['ms'].extend(part['ms'])
+        first['cpu'] = max(first['cpu'], part['cpu'])
+    result = summarize(first)
+    result['void'] |= bad
+    return result
+
+
+async def offer(address, phases, pool, cpus):
+    loop = asyncio.get_running_loop()
+    if pool is None:
+        return [summarize(b) for b in await send_slice(address, phases, loop.time(), 0, 1)]
+    # Linux's default event loop uses the system monotonic clock in every process.
+    start = loop.time() + 1
+    jobs = [loop.run_in_executor(pool, client, cpu, address, phases, start, i, len(cpus))
+            for i, cpu in enumerate(cpus)]
+    slices = await asyncio.gather(*jobs)
+    return [merge(parts) for parts in zip(*slices, strict=True)]
+
+
+def stalled(cpu, lag):
+    return cpu >= 0.9 or not lag or quantile(lag) > 5 or max(lag) > 100
 
 
 def summarize(bucket):
@@ -89,8 +126,7 @@ def summarize(bucket):
     totals = bucket['outcomes']
     planned = bucket['seconds'] * bucket['rate']
     late = quantile(lag)
-    void = (sum(totals.values()) != planned or bucket['cpu'] >= 0.9 or
-            late is None or late > 5 or max(lag) > 100 or
+    void = (sum(totals.values()) != planned or stalled(bucket['cpu'], lag) or
             any('OSError' in key for key in totals))
     return dict(**bucket, planned=planned, lag99=late, void=void,
                 p99=quantile(latencies), p999=quantile(latencies, .999))
@@ -112,12 +148,12 @@ def returned(base, end):
             and end['VmRSS'] <= base['VmRSS'] + 1024)
 
 
-async def arm_run(binary, arm, workers, cpus, number):
+async def arm_run(binary, arm, workers, cpus, number, pool, clients):
     server = await asyncio.create_subprocess_exec('taskset', '-c', cpus, binary, arm, str(workers),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         address = ('127.0.0.1', int(await asyncio.wait_for(server.stdout.readline(), 5)))
-        calibration, = await offer(address, [('capacity', workers * 320, 5)])
+        calibration, = await offer(address, [('capacity', workers * 320, 5)], pool, clients)
         rate = round(calibration['outcomes']['ok'] / 5)
         if rate < 2 or calibration['outcomes']['busy'] == 0:
             raise RuntimeError(f'capacity not bracketed: {calibration}')
@@ -127,12 +163,12 @@ async def arm_run(binary, arm, workers, cpus, number):
         for factor in LOADS:
             phases = [('before', rate // 2, 10), ('high', round(rate * factor), 20)]
             phases += [('after', rate // 2, 1)] * 20
-            before, high, *after = await offer(address, phases)
+            before, high, *after = await offer(address, phases, pool, clients)
             back = recovery(before['p99'], [b['p99'] for b in after])
             trials.append(dict(factor=factor, before=before, high=high, after=after,
                                recovered_s=back, memory=await snapshot(server),
                                void=any(b['void'] for b in [calibration, before, high, *after])))
-        storm, = await offer(address, [('storm', rate // 2 * 2, 10)])
+        storm, = await offer(address, [('storm', rate // 2 * 2, 10)], pool, clients)
         await asyncio.sleep(2)
         end = await snapshot(server)
         expected = storm['planned'] // 2
@@ -163,10 +199,13 @@ async def run(args):
         raise ValueError('need separate server and client CPUs')
     server = ','.join(map(str, cpus[:workers]))
     os.sched_setaffinity(0, cpus[workers:])
-    with open(args.out, 'x') as out:
+    clients = cpus[workers:workers * 2] if args.full else cpus[workers:workers + 1]
+    with open(args.out, 'x') as out, ProcessPoolExecutor(
+            len(clients), mp_context=multiprocessing.get_context('spawn')) as executor:
+        pool = executor if len(clients) > 1 else None
         for n in range(3 if args.full else 1):
             for arm in ARMS[n:] + ARMS[:n]:
-                row = await arm_run(args.binary, arm, workers, server, n + 1)
+                row = await arm_run(args.binary, arm, workers, server, n + 1, pool, clients)
                 print(json.dumps(dict(row, cpus=cpus)), file=out, flush=True)
                 report(row)
 
