@@ -8,7 +8,7 @@ use std::{collections::VecDeque, sync::Mutex};
 
 // Clients with an even number own a sender, the others a receiver.
 fn sends(client: usize) -> bool {
-    client % 2 == 0
+    client.is_multiple_of(2)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
