@@ -47,6 +47,18 @@ logic or generated code. Inspect safety comments on every change.
   delivery. The single-byte transfer and repeated shutdown tests cover those
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
+- [TLS sender loan](tls-proof.md): `Gate` models a single caller's lock
+  observations, not a shared mutable snapshot after unlocking. Its adapter
+  must lock the same mutex, expose its exact value, drop the guard on unlock,
+  clone the same task identity and perform each indicated callback once.
+  `SendState` supplies the actual idle flag and a callback-free fan-out Arc
+  clone. Rust supplies two exclusive halves, no leaked loan, synchronous drop,
+  and exclusive `into_inner` after both halves stop. The `push`/poll and Drop
+  wrappers, poisoning, panic cleanup and eventual executor delivery are not
+  verified. See `return_wakes_only_the_latest_poll_and_forwards_failure`,
+  `blocked_halves_do_not_keep_waking_each_other`,
+  `a_synchronous_transport_wake_can_reenter_the_other_half` and
+  `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
 
 
 ### WebSocket transport

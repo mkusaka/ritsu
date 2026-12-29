@@ -18,17 +18,65 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 
 ## Outer sender loan (decision 0267)
 
-| Property | Production functions | Evidence before this work | If wrong, a peer could |
+| Property | Production functions | Evidence today | If wrong, a peer could |
 | --- | --- | --- | --- |
-| One sender, returned even on Pending; extraction only when idle | `sending`, `push`, `Sending::drop`, `into_inner` | Reentry and cancellation tested | Stall both halves or interrupt a record |
-| One opposite waiter; retry after cloning, latest registration wins | `sending`, `Sending::drop` | Reentry tested | Strand a poll after cancellation |
-| Failure during a loan requests one broadcast on return | `TlsReadHalf::feed`, `Sending::drop` | Failure tests, concurrent forwarding unproved | Leave the writer waiting after rejection |
-| No waker clone, retirement or wake inside the sender lock | `sending`, `Sending::drop`, `feed` | Successful reentry tested | Deadlock a synchronous callback |
+| One sender, returned even on Pending; extraction only when idle | `sending`, `push`, `Sending::drop`, `into_inner` | Ownership, restoration and extraction proved; drop tested | Stall both halves or interrupt a record |
+| One opposite waiter; retry after cloning, latest registration wins | `sending`, `Sending::drop` | Arbitrary histories and both acquisitions proved | Strand a poll after cancellation |
+| Failure during a loan requests one broadcast on return | `TlsReadHalf::feed`, `Sending::drop` | Deferred and immediate requests proved | Leave the writer waiting after rejection |
+| No waker clone, retirement or wake inside the sender lock | `sending`, `Sending::drop`, `feed` | Callback order proved under the gate contract; reentry tested | Deadlock a synchronous callback |
 
-Count one uncontended async read of one ready record and one write accepted and
-sent in one poll, with an idle sender and no control traffic. Compare adapter
-mutex acquisitions, waker clones and explicit atomic operations to `759dcead`.
-Do not count dependency internals or infer elapsed time from these counts.
+[The history client](../crates/ritsu-tls/proofs/sender_history.rs) runs the
+[production slot](../crates/ritsu-tls/src/stream/send_slot.rs) from construction
+to exclusive extraction. The sender is an opaque owned value, not a copy of
+its evolving I/O state. The slot and the two local holders contain exactly
+one sender. Only a half not holding it may try to acquire. A failed probe
+changes nothing; any number of returns and new acquisitions may precede
+the retry. A busy retry replaces the same half's waiter. Cancellation of a
+waiting poll needs no removal: the latest registration gets a possibly
+redundant wake unless superseded. At every cut, registrations equal retired
+plus requested wakes plus the one possible outstanding waiter. Repeated
+reports of a sticky failure during a loan share one broadcast obligation.
+Returning the last loan settles both counts.
+
+`acquire`, `release` and `report` also prove the exact per-call sequence of
+unlocks, clones, retirements and wake requests. The retry uses a fresh lock
+observation, not the state before cloning. Restore empties both obligations
+before unlock. A subsequent poll may already hold the sender at callback
+time. `push` skips transport work on contention and otherwise drives `records`
+under the same RAII loan as a write. The adapter, normal return of callbacks,
+exclusive access to each half and Drop running on every exit are [premises](tcb.md),
+not progress theorems. If an inner poll unwinds, the panic propagates but the
+future is retired and subsequent sends fail. This is tested, not verified.
+
+### Work per operation
+
+Source counts, not timings. Start idle, no control traffic, no interruption,
+one ready record yielding the requested plaintext, or one nonempty write sent
+in one poll without flush. Count adapter locks as sender + session + fan-out.
+Use an Arc-backed task waker; exclude the transport, executor, rustls and
+internal mutex operations. `759dcead` predates the loan. Decision 0267 and
+this proof have identical counts.
+
+| Async operation | Locks at `759dcead` | Locks now | Task waker clones, both | Explicit atomics, both |
+| --- | --- | --- | --- | --- |
+| Read | 3 + 7 + 0 = 10 | 6 + 7 + 0 = 13 | 0 | 0 |
+| Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 1 | 1 store + 4 reference updates |
+
+Read drives `push` before each of two plaintext attempts and at input, plus
+one feed and one failure check. Buffered plaintext alone costs 3 → 4 locks.
+Write checks permission, collects three times and accepts once. Register,
+finish and wake-all take three fan-out locks; register clears the wake hint.
+The stored task waker and the fan-out Arc used to construct the inner waker
+each add one increment and decrement. With a no-op task waker subtract two.
+The outer loan adds one return lock per successful acquisition and no clone
+or explicit atomic on these paths. A busy probe takes a second lock and one
+clone. Failure forwarding clones the fan-out Arc, never a user waker.
+
+To recover the old totals without locking across transport code, first try
+an idle `push` fast path checking for an empty queue under the sender and
+session locks, and drain the first accepted batch under the acceptance guard
+instead of reacquiring it. These are proposals: they require checking nested
+lock order and the write-loop contract, not changes to make for this proof.
 
 ## What the verifier checks
 
@@ -128,13 +176,8 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   the next `take` prioritizes plaintext. Next give packet processing a typed
   success/error event and compose both session checks under the guard. A read
   error deferred by `poll_read` is consumed once, not a permanent protocol error.
-- **E — unbounded wake delivery.** The outer `Shared::sending` loan is tested,
-  not part of the Loom model or Verus proof. A poll takes the sender before
-  running the transport. Only the other half can contend, so the slot holds
-  one replaceable waiter. Registration rechecks availability after cloning.
-  `Sending::drop` restores the sender before calling the waiter and forwards
-  any protocol failure that arrived during the loan. Neither mutex spans
-  transport polling. The register/replace probe lacked `Waker`,
+- **E — unbounded wake delivery.** The outer loan's requests are proved above.
+  For the inner fan-out and unsplit transport, the register/replace probe lacked `Waker`,
   `Mutex::lock` and guard specifications. A guard contract alone cannot prove
   delivery. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
   registration, finish, wake, loan return, cancelled turn and paused-writer
@@ -147,11 +190,11 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
 ## Reproduce
 
 ```sh
-python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/transport.rs
+python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history}.rs
 bash scripts/tls-control.sh
 cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test tls
 cargo +stable test --locked -p ritsu-tls --features test-clock,ritsu/internals \
-  --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream
+  --lib --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream
 bash scripts/check.sh affected
 ```
 

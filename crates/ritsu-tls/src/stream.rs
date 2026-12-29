@@ -1,6 +1,6 @@
 use crate::{
     transport::Transport,
-    wire::{Receiver, Sender, Side, Task},
+    wire::{Receiver, Sender, Side, Task, Wakers},
 };
 use ritsu::io::{append_from, AsyncRead, AsyncWrite, Transfer};
 use rustls::{
@@ -17,6 +17,7 @@ use std::{
 
 mod output;
 mod poll;
+mod send_slot;
 mod steps;
 pub(crate) mod window;
 
@@ -88,42 +89,67 @@ struct Shared<W> {
     session: Mutex<Session>,
 }
 
-// Only the opposite half can be waiting while a poll owns the sender.
-struct SendSlot<W> {
-    available: Option<Sender<W>>,
-    waiting: Option<Waker>,
-    notify: bool,
+type SendSlot<W> = send_slot::SendSlot<Sender<W>, Waker>;
+
+impl<W> send_slot::Fanout for Sender<W> {
+    type Listeners = Arc<Wakers>;
 }
 
-impl<W> SendSlot<W> {
-    fn new(sender: Sender<W>) -> Self {
-        Self {
-            available: Some(sender),
-            waiting: None,
-            notify: false,
-        }
+impl<W: AsyncWrite + 'static> send_slot::SendState for Sender<W> {
+    fn listeners(&self) -> Arc<Wakers> {
+        self.wakers.clone()
+    }
+    fn idle(&self) -> bool {
+        self.is_idle()
     }
 }
 
-struct Sending<'a, W> {
+struct Gate<'a, W> {
+    mutex: &'a Mutex<SendSlot<W>>,
+    guard: Option<std::sync::MutexGuard<'a, SendSlot<W>>>,
+}
+
+impl<'a, W> Gate<'a, W> {
+    fn new(mutex: &'a Mutex<SendSlot<W>>) -> Self {
+        Self { mutex, guard: None }
+    }
+}
+
+impl<W: AsyncWrite + 'static> send_slot::SlotTypes for Gate<'_, W> {
+    type Sender = Sender<W>;
+    type Waiter = Waker;
+}
+
+impl<W: AsyncWrite + 'static> send_slot::Gate for Gate<'_, W> {
+    fn lock(&mut self) -> &mut SendSlot<W> {
+        self.guard = Some(self.mutex.lock().unwrap());
+        self.guard.as_deref_mut().unwrap()
+    }
+    fn unlock(&mut self) {
+        self.guard = None;
+    }
+    fn duplicate(&mut self, w: &Waker) -> Waker {
+        w.clone()
+    }
+    fn retire(&mut self, w: Waker) {
+        drop(w);
+    }
+    fn wake(&mut self, w: Waker) {
+        w.wake();
+    }
+    fn broadcast(&mut self, n: Arc<Wakers>) {
+        n.wake_all();
+    }
+}
+
+struct Sending<'a, W: AsyncWrite + 'static> {
     slot: &'a Mutex<SendSlot<W>>,
     sender: Option<Sender<W>>,
 }
 
-impl<W> Drop for Sending<'_, W> {
+impl<W: AsyncWrite + 'static> Drop for Sending<'_, W> {
     fn drop(&mut self) {
-        let mut slot = self.slot.lock().unwrap();
-        slot.available = self.sender.take();
-        let waiting = slot.waiting.take();
-        let notify = std::mem::take(&mut slot.notify)
-            .then(|| slot.available.as_ref().unwrap().wakers.clone());
-        drop(slot);
-        if let Some(wakers) = notify {
-            wakers.wake_all();
-        }
-        if let Some(waker) = waiting {
-            waker.wake();
-        }
+        send_slot::release(&mut Gate::new(self.slot), &mut self.sender);
     }
 }
 
@@ -276,24 +302,13 @@ impl<W: AsyncWrite + 'static> output::Writer<io::IoSlice<'_>, io::Error> for Bat
 impl<W: AsyncWrite + 'static> Shared<W> {
     // The transport may synchronously wake a task that polls the other half.
     fn sending(&self, cx: &Context<'_>) -> Poll<Sending<'_, W>> {
-        // An unused clone must outlive the lock on the successful retry.
-        let waker;
-        let mut slot = self.sender.lock().unwrap();
-        if slot.available.is_none() {
-            drop(slot);
-            waker = cx.waker().clone();
-            slot = self.sender.lock().unwrap();
-            if slot.available.is_none() {
-                let old = slot.waiting.replace(waker);
-                drop(slot);
-                drop(old);
-                return Poll::Pending;
-            }
+        match send_slot::acquire(&mut Gate::new(&self.sender), cx.waker()) {
+            Some(sender) => Poll::Ready(Sending {
+                slot: &self.sender,
+                sender: Some(sender),
+            }),
+            None => Poll::Pending,
         }
-        Poll::Ready(Sending {
-            slot: &self.sender,
-            sender: slot.available.take(),
-        })
     }
 
     /// Send all queued records. Ready once idle or failed.
@@ -490,14 +505,7 @@ impl<S: Transport> TlsReadHalf<S> {
         receiver.consume(count);
         if shared.session.lock().unwrap().failure.is_some() {
             // A blocked write must fail too.
-            let mut slot = shared.sender.lock().unwrap();
-            if let Some(sender) = &slot.available {
-                let wakers = sender.wakers.clone();
-                drop(slot);
-                wakers.wake_all();
-            } else {
-                slot.notify = true;
-            }
+            send_slot::report(&mut Gate::new(&shared.sender));
         }
         Ok(count)
     }
@@ -702,16 +710,7 @@ impl<S: Transport> TlsStream<S> {
     /// ahead. Read until `Ok(0)` before, or a connection cut by an attacker looks
     /// like a complete one.
     pub fn into_inner(self) -> Result<(S::Reader, S::Writer), Box<Self>> {
-        if !self
-            .write
-            .shared
-            .sender
-            .lock()
-            .unwrap()
-            .available
-            .as_ref()
-            .is_some_and(Sender::is_idle)
-        {
+        if !self.write.shared.sender.lock().unwrap().extractable() {
             return Err(Box::new(self));
         }
         let Self { read, write, facts } = self;
@@ -720,7 +719,7 @@ impl<S: Transport> TlsStream<S> {
         } = read;
         drop(shared);
         let writer = Arc::into_inner(write.shared)
-            .and_then(|shared| shared.sender.into_inner().unwrap().available?.into_inner());
+            .and_then(|shared| shared.sender.into_inner().unwrap().extract().into_inner());
         drop(facts);
         let writer = writer.expect("an idle sender owned by its two halves");
         Ok((receiver.into_inner(), writer))
@@ -900,6 +899,53 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Relaxed);
         }
+    }
+
+    struct Blocked;
+    impl AsyncWrite for Blocked {
+        async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+
+    #[test]
+    fn return_wakes_only_the_latest_poll_and_forwards_failure() {
+        let shared = shared(Blocked);
+        let writer = Arc::new(Count::default());
+        let write = Waker::from(writer.clone());
+        let mut cx = Context::from_waker(&write);
+        assert!(shared.poll_flush(&mut cx, Side::Write).is_pending());
+        let Poll::Ready(loan) = shared.sending(&cx) else {
+            panic!()
+        };
+        let cancelled = Arc::new(Count::default());
+        let current = Arc::new(Count::default());
+        for reader in [&cancelled, &current] {
+            let waker = Waker::from(reader.clone());
+            shared.push(&mut Context::from_waker(&waker), Side::Read);
+        }
+        assert_eq!(Arc::strong_count(&cancelled), 1);
+        send_slot::report(&mut Gate::new(&shared.sender));
+        assert_eq!(writer.0.load(Relaxed), 0);
+        assert_eq!(current.0.load(Relaxed), 0);
+        drop(loan);
+        assert_eq!(writer.0.load(Relaxed), 1);
+        assert_eq!(current.0.load(Relaxed), 1);
+        assert_eq!(cancelled.0.load(Relaxed), 0);
+        assert!(!shared.sender.try_lock().unwrap().notify);
+    }
+
+    #[test]
+    fn blocked_halves_do_not_keep_waking_each_other() {
+        let shared = shared(Blocked);
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        for _ in 0..8 {
+            assert!(shared.poll_flush(&mut cx, Side::Write).is_pending());
+            assert!(shared.poll_input(&mut cx, |_| Poll::Pending).is_pending());
+        }
+        assert_eq!(count.0.load(Relaxed), 0);
     }
 
     #[test]
