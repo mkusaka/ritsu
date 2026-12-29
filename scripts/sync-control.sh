@@ -1181,3 +1181,5 @@ echo 'Rejected releasing the reply receiver after failed admission.'
 
 bash scripts/timer-control.sh crates/ritsu-core-proto/proofs/timers.rs
 bash scripts/h2-output-control.sh crates/ritsu-http/proofs/h2_output.rs
+bash scripts/blocking-control.sh crates/ritsu/proofs/files.rs crates/ritsu/proofs/recovery_window.rs \
+    crates/ritsu/proofs/pool.rs crates/ritsu/proofs/pool_places.rs

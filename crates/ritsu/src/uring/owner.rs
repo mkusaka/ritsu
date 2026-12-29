@@ -3,7 +3,7 @@ use super::*;
 use crate::channel::TrySendError;
 use crate::files::isolate;
 use io_uring::{opcode, types, IoUring};
-use std::{mem::ManuallyDrop, os::fd::AsRawFd};
+use std::os::fd::AsRawFd;
 #[path = "../ring_steps.rs"]
 mod ring_steps;
 use ring_steps::{
@@ -33,13 +33,9 @@ reaper_steps!(rust_items);
 
 // Unknown kernel ownership on fatal error or unwind must never lead
 // to early reuse. Only the file and bytes are retained on that path.
-pub(super) struct Flight {
-    data: ManuallyDrop<(File, Storage)>,
-    reply: Option<Reply<Completion<Storage>>>,
-    offset: u64,
-    write: bool,
-    token: u64,
-}
+#[path = "recovery_steps.rs"]
+mod recovery_steps;
+pub(super) type Flight = recovery_steps::Loan<File, Storage, Reply<Completion<Storage>>>;
 impl Request {
     pub(super) fn prepare(self, token: u64) -> Option<Flight> {
         let Self {
@@ -367,32 +363,37 @@ fn reap_window(
     events: impl Iterator<Item = (u64, i32)>,
     #[cfg(test)] monitor: &Recovery,
 ) -> usize {
-    let mut confirmed = false;
-    for (tag, rc) in events {
-        #[cfg(test)]
-        if witnessed(armed, tag, rc)
-            && monitor
+    #[cfg(test)]
+    let events = events.filter(|&(tag, rc)| {
+        !witnessed(armed, tag, rc)
+            || !monitor
                 .0
                 .hide_first_drain
                 .swap(false, std::sync::atomic::Ordering::SeqCst)
-        {
-            continue;
-        }
-        if !observe_marker(&mut confirmed, armed, tag, rc) {
-            let _ = complete(prefix, tag, rc);
-        }
-    }
-    retire_drained(prefix, confirmed)
+    });
+    let mut events = events;
+    recovery_steps::reap(
+        prefix,
+        armed,
+        &mut events,
+        |flight, rc| {
+            let _ = finish_slot(Some(flight), rc);
+        },
+        release_drained,
+    )
 }
 
+// Only the disconnected reaper can dispose of a flight without a result.
+fn release_drained(flight: Flight) {
+    isolate(|| {
+        let (file, buffer) = thaw_pair(flight.data);
+        drop(crate::fs::release_descriptor(file, buffer));
+    });
+}
+
+#[cfg(test)]
 fn retire_drained(prefix: &mut [Option<Flight>], confirmed: bool) -> usize {
-    // Only the disconnected reaper can dispose of a flight without a result.
-    retire_prefix(prefix, confirmed, |flight| {
-        isolate(|| {
-            let (file, buffer) = thaw_pair(flight.data);
-            drop(crate::fs::release_descriptor(file, buffer));
-        });
-    })
+    retire_prefix(prefix, confirmed, release_drained)
 }
 
 // The original arm remains valid while issuing one redundant NOP.
@@ -445,10 +446,7 @@ fn defer(
     recovery.record(&batch, consumed, true, false, 0);
     // Disconnect observers now, before moving the ring to the reaper.
     // Closing a reply cannot release the allocation or descriptor.
-    for entry in batch.iter_mut().flatten() {
-        let reply = entry.reply.take();
-        isolate(|| drop(reply));
-    }
+    recovery_steps::disconnect(&mut batch, |reply| isolate(|| drop(reply)));
     // Establish the receiver before moving ownership to a new thread.
     // On resource exhaustion, the existing owner continues the drain.
     handoff(

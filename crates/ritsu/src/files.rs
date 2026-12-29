@@ -24,6 +24,8 @@ pub(crate) mod submission_steps;
 pub(crate) use submission_steps::supported;
 include!("buffer_steps.rs");
 buffer_steps!(items);
+#[path = "file_access.rs"]
+mod file_access;
 
 fn initialized(buffer: &impl AsRef<[u8]>) -> usize {
     buffer.as_ref().len()
@@ -294,18 +296,19 @@ impl Request {
             write,
             reply,
         } = self;
-        let (buffer, result) = match route_buffer(reply.start(), write, buffer) {
-            Transfer::Cancelled(buffer) => (buffer, Err(io::ErrorKind::Interrupted.into())),
-            Transfer::Empty(buffer) => (buffer, Ok(0)),
-            Transfer::Read(mut buffer, len) => {
-                let result = positional(&file, &mut buffer[..len], offset, false);
+        let (buffer, result) = file_access::access(
+            route_buffer(reply.start(), write, buffer),
+            &file,
+            || io::ErrorKind::Interrupted.into(),
+            |file, mut buffer, len| {
+                let result = positional(file, &mut buffer[..len], offset, false);
                 (buffer, result)
-            }
-            Transfer::Write(mut buffer) => {
-                let result = positional(&file, &mut buffer, offset, true);
+            },
+            |file, mut buffer| {
+                let result = positional(file, &mut buffer, offset, true);
                 (buffer, result)
-            }
-        };
+            },
+        );
         let buffer = crate::fs::release_descriptor(file, buffer);
         let (buffer, result) = checked_buffer(buffer, result, io::ErrorKind::InvalidData.into());
         reply.complete(Completion { result, buffer });

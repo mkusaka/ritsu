@@ -435,50 +435,73 @@ def check_elastic(text):
         raise ValueError("review shared blocking input lifetime")
     if body(text, "fn admit(") != compact("""
         let mut state=self.state.lock().unwrap();
-        if needs_worker(state.queue.len(),state.idle,state.threads,state.limit){
-            if let Err(error)=self.start(&mut state){
-                if state.threads==0{return Err(error);}
-            }
-        }
-        offer_job(&mut state.queue,(job,place));
+        let result=state.admit((job,place),|id| self.start(id));
         drop(state);
+        if let Err((error,(job,place)))=result {
+            drop(place);
+            drop(job);
+            return Err(error);
+        }
         self.work.notify_one();
         Ok(())
     """):
         raise ValueError("review elastic admission ownership")
     if body(text, "fn serve(") != compact("""
         let mut state=self.state.lock().unwrap();
+        let mut expired=false;
         loop {
-            if let Some((job,place))=take_job(&mut state.queue){
-                state.idle-=1;
-                drop(state);
-                let _=isolated(||drop(place));
-                job();
-                state=self.state.lock().unwrap();
-                state.idle+=1;
-                continue;
+            match state.next(expired) {
+                Next::Run((job,place))=>{
+                    drop(state);
+                    let _=isolated(||drop(place));
+                    job();
+                    state=self.state.lock().unwrap();
+                    state.returned();
+                    expired=false;
+                }
+                Next::Wait=>{
+                    let(next,wait)=self.work.wait_timeout(state,self.keep_alive).unwrap();
+                    state=next;
+                    expired=wait.timed_out();
+                }
+                Next::Exit=>return,
             }
-            if state.threads>state.limit{break;}
-            let(next,wait)=self.work.wait_timeout(state,self.keep_alive).unwrap();
-            state=next;
-            if timeout_exit(wait.timed_out(),state.queue.is_empty()){break;}
         }
-        (state.threads,state.idle)=retired_counts(state.threads,state.idle);
     """):
         raise ValueError("review elastic dispatch, permit disposal or idle retirement")
+    if body(text, "fn limit(") != compact("""
+        let mut state=self.state.lock().unwrap();
+        state.resize(limit,|id|self.start(id));
+        drop(state);
+        self.work.notify_all();
+    """):
+        raise ValueError("review elastic resize and wake")
+    if body(text, "async fn run<T, F>(") != compact("""
+        let place=self.places.acquire().await;
+        let (reply,result)=oneshot::channel();
+        let job=Box::new(move||{
+            let result=caught(job);
+            let _=isolated(||drop(reply.send(result)));
+        });
+        self.admit(job,place).map_err(JobError::NoThread)?;
+        result.await.expect("an admitted job always replies")
+            .map_err(|payload|JobError::Panicked(JoinError::panic(payload)))
+    """):
+        raise ValueError("review elastic permit acquisition and reply")
 
 
 if __name__ == "__main__":
     elastic = source("crates/ritsu/src/blocking/shared.rs")
     check_elastic(elastic)
-    for cut in ("Class::General,job", "pool(class)", "input.take()", "ifstate.threads==0", "self.work.notify_one();", "drop(state);",
-                "let_=isolated(||drop(place));", "state.queue.is_empty()"):
+    for cut in ("Class::General,job", "pool(class)", "input.take()", "returnErr(error);", "self.work.notify_one();", "drop(state);",
+                "let_=isolated(||drop(place));", "state.next(expired)", "state.returned();", "wait.timed_out()",
+                "self.work.notify_all();", "self.places.acquire().await", "reply.send(result)"):
         try:
             check_elastic(elastic.replace(cut, ""))
         except ValueError:
             continue
         raise ValueError(f"unnoticed elastic pool mutation: {cut}")
-    print("Elastic worker cuts matched, eight mutations rejected")
+    print("Elastic worker cuts matched, thirteen mutations rejected")
 
 
 def check_withdrawal(token, group):
