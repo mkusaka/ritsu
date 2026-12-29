@@ -27,6 +27,10 @@ const MAX_PONGS: usize = 16;
 /// blocked then, and the application waits for the error.
 const LEAVE: Duration = Duration::from_millis(100);
 
+/// Time that a blocked write gets after its limit, so that a caller who comes
+/// back late does not judge by its first attempt alone.
+const CHANCE: Duration = Duration::from_millis(10);
+
 /// Limits and timing of a connection.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -152,8 +156,11 @@ pub(crate) struct Chunk {
     messages: u64,
     /// The close frame is the last one.
     closes: bool,
-    /// When the stream was first asked to make the next step.
-    stalled: Option<Instant>,
+    /// When to give up if the stream makes no progress. Kept here, because
+    /// callers that also wait for input drop [`Self::send`] again and again.
+    deadline: Option<Instant>,
+    /// The deadline is the second one.
+    late: bool,
 }
 
 pub(crate) enum Sent {
@@ -188,17 +195,22 @@ impl Chunk {
         let Some(limit) = limit else {
             return Some(self.step(writer).await);
         };
-        let since = *self.stalled.get_or_insert_with(Instant::now);
-        let end = since.checked_add(limit);
-        // A caller that was away until now gives the peer another chance.
-        for _ in 0..2 {
-            if let Ok(result) = timeout_at(end, self.step(writer)).await {
-                self.stalled = None;
+        if self.deadline.is_none() {
+            self.deadline = Instant::now().checked_add(limit);
+        }
+        loop {
+            if let Ok(result) = timeout_at(self.deadline, self.step(writer)).await {
+                self.deadline = None;
+                self.late = false;
                 return Some(result);
             }
-            ritsu::coop::yield_now().await;
+            if self.late {
+                return None;
+            }
+            // A caller that was away until now gives the peer another chance.
+            self.late = true;
+            self.deadline = Instant::now().checked_add(CHANCE);
         }
-        None
     }
 }
 

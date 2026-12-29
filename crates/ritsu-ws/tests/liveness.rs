@@ -474,3 +474,72 @@ fn each_message_has_its_own_time() {
         });
     }
 }
+#[test]
+fn input_does_not_extend_the_time_of_a_blocked_write() {
+    enum Call {
+        Flush,
+        Send,
+        Receive,
+    }
+    // The peer reads nothing. It sends with short pauses or without any.
+    for pause in [Some(Duration::from_millis(5)), None] {
+        for call in [Call::Flush, Call::Send, Call::Receive] {
+            for split in [false, true] {
+                let mut config = quiet();
+                config.send_timeout = Some(4 * SHORT);
+                let (mut peer, mut socket) = server(SMALL, config);
+                let input = async {
+                    loop {
+                        feed(&mut peer, PING).await;
+                        match pause {
+                            Some(pause) => sleep(pause).await,
+                            None => ritsu::coop::yield_now().await,
+                        }
+                    }
+                };
+                let output = async {
+                    let result = if split {
+                        let (mut rx, mut tx) = socket.into_split(End::split);
+                        let send = async {
+                            match call {
+                                Call::Flush => {
+                                    tx.queue(&BIG[..]).unwrap();
+                                    tx.flush().await
+                                }
+                                Call::Send => tx.send(&BIG[..]).await,
+                                Call::Receive => {
+                                    tx.queue(&BIG[..]).unwrap();
+                                    sleep(10 * SHORT).await;
+                                    tx.ready().await
+                                }
+                            }
+                        };
+                        let result = std::cell::RefCell::new(Ok(()));
+                        let send = async { *result.borrow_mut() = send.await };
+                        let receive = async { drop(rx.recv().await) };
+                        race(receive, send).await;
+                        result.into_inner()
+                    } else {
+                        match call {
+                            Call::Flush => {
+                                socket.queue(&BIG[..]).unwrap();
+                                socket.flush().await
+                            }
+                            Call::Send => socket.send(&BIG[..]).await,
+                            Call::Receive => {
+                                socket.queue(&BIG[..]).unwrap();
+                                assert!(timeout(10 * SHORT, socket.recv()).await.is_err());
+                                socket.queue("more")
+                            }
+                        }
+                    };
+                    assert!(matches!(result, Err(Error::SendTimeout)), "{result:?}");
+                };
+                run(async {
+                    let end = timeout(Duration::from_secs(5), race(input, output)).await;
+                    assert!(end.is_ok(), "still waiting");
+                });
+            }
+        }
+    }
+}
