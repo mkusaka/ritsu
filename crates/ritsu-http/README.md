@@ -359,7 +359,9 @@ that limits hold, and that a message survives encoding and parsing. Set
 `PROPTEST_CASES` for more cases than the default 256. Commit a failing case that
 appears in `tests/properties.regressions`.
 
-The targets in [fuzz](../../fuzz) check the same properties under libFuzzer. They
+The targets in [fuzz](../../fuzz) check the same properties under libFuzzer.
+`http_client` sends two requests with redirects to servers with hostile bytes. It checks
+that no response answers another request and that no credential reaches another origin. They
 need `cargo-fuzz` and a nightly compiler:
 
 ```sh
@@ -367,5 +369,5 @@ bash scripts/fuzz.sh 60               # every target for a minute
 bash scripts/fuzz.sh 600 http_request
 ```
 
-An input that made a target fail belongs into `fuzz/corpus`, which
-`tests/corpus.rs` runs with the stable compiler.
+An input that made a target fail belongs into `fuzz/corpus`, which the tests run with
+the stable compiler, for `http_client` in `tests/client_exchanges.rs`.

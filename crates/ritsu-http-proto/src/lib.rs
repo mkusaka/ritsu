@@ -17,6 +17,8 @@ mod framing;
 mod body;
 mod date;
 mod encode;
+/// Only with the feature `unstable-h2`, and not covered by a version.
+#[cfg(feature = "unstable-h2")]
 pub mod h2;
 mod headers;
 mod message;
