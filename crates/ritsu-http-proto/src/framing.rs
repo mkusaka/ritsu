@@ -250,13 +250,13 @@ framing! {
         match length {
             BodyLength::None => (),
             BodyLength::Fixed(n) => {
-                out.extend_from_slice(b"Content-Length: ");
+                out.extend_from_slice("Content-Length: ".as_bytes());
                 write_number(out, n, 10);
-                out.extend_from_slice(b"\r\n");
+                out.extend_from_slice(&[13u8, 10]);
             }
-            BodyLength::Chunked => out.extend_from_slice(b"Transfer-Encoding: chunked\r\n"),
+            BodyLength::Chunked => out.extend_from_slice("Transfer-Encoding: chunked\r\n".as_bytes()),
         }
-        out.extend_from_slice(b"\r\n");
+        out.extend_from_slice(&[13u8, 10]);
     }
 
     // Explicit bytes let the boundary proof inspect both CRLF pairs.

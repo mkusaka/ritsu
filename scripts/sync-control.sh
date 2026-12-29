@@ -342,7 +342,7 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     "$tmp/chunk-prefix"
 fi
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
-cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,field_line,message,parse}.rs "$tmp/http/src/"
+cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
@@ -791,6 +791,19 @@ http_parser_control declared 'boundary(length, next.is_some(), legacy)' 'boundar
 http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
 http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
 http_parser_control collect '*count += 1' '*count += 0' 'assertion failed'
+
+http_parser_control scan 'used += n;' 'used += 0;' 'invariant not satisfied'
+http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
+http_parser_control body 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'take(input, left, max)' 'take(input, left, 0)' 'postcondition not satisfied'
+http_parser_control body 'used + data.len()' 'used' 'postcondition not satisfied'
+http_parser_control extensions 'rest[i + 1..]' 'rest[1..]' 'invariant not satisfied'
+http_parser_control extensions 'quoted(&rest[2..])' 'quoted(&rest[1..])' 'postcondition not satisfied'
+http_parser_control outgoing 'extend_from_slice(start[4])' 'extend_from_slice(start[3])' 'assertion failed'
+http_parser_control outgoing '!valid_value(v)' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'matches_name(name, b"content-length")' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'write_length(out, length);' 'write_length(out, BodyLength::None);' 'postcondition not satisfied'
 
 # HTTP/1 field structure and serialization.
 cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"

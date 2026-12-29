@@ -19,13 +19,16 @@ mod collect;
 mod date;
 mod declared;
 mod encode;
+mod extensions;
 mod field_line;
 pub mod h2;
 mod headers;
 mod message;
+mod outgoing;
 mod packed;
 mod parse;
 mod plain;
+mod scan;
 
 pub use body::{BodyDecoder, BodyEvent, ChunkedDecoder};
 pub use date::http_date;
@@ -42,3 +45,12 @@ pub use message::{
 pub use parse::{
     response_framing, valid_host, Framing, Limits, ParseError, RequestParser, ResponseParser,
 };
+
+impl From<InvalidHeader> for ParseError {
+    fn from(error: InvalidHeader) -> Self {
+        match error {
+            InvalidHeader::Name => Self::InvalidHeaderName,
+            InvalidHeader::Value => Self::InvalidHeaderValue,
+        }
+    }
+}

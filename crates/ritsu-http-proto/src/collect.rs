@@ -15,6 +15,35 @@ verus! {
 pub open spec fn text_value(s: Seq<u8>) -> bool {
     forall|i:int| 0 <= i < s.len() ==> #[trigger] s[i] == 9 || (s[i] >= 32 && s[i] != 127)
 }
+pub open spec fn first(s: Seq<u8>, i: int) -> bool {
+    0 <= i < s.len() && s[i] == 58 && forall|j:int| 0 <= j < i ==> #[trigger] s[j] != 58
+}
+pub open spec fn colon(s: Seq<u8>) -> int {
+    if exists|i:int| first(s,i) { choose|i:int| first(s,i) } else { s.len() as int }
+}
+pub proof fn unique(s: Seq<u8>, i: int)
+    requires first(s,i), ensures colon(s) == i,
+{
+    assert(exists|j:int| first(s,j));
+    assert(first(s,colon(s)));
+    assert(s[i] == 58 && s[colon(s)] == 58);
+}
+pub open spec fn size(s: Seq<u8>) -> int {
+    12 + s.len() - super::packed::discarded(s.skip(colon(s)+1))
+}
+#[verifier::opaque]
+pub open spec fn decision(s: Seq<u8>, count: int, limit: usize) -> Result<(Seq<u8>,Seq<u8>),ParseError> {
+    let i = colon(s);
+    let key = s.take(i);
+    let val = stripped(s.skip(i+1));
+    if s.len() > 0 && (s[0] == 32 || s[0] == 9) { Err(ParseError::ObsoleteFold) }
+    else if i == s.len() { Err(ParseError::InvalidHeaderName) }
+    else if i > 0 && (s[i-1] == 32 || s[i-1] == 9) { Err(ParseError::WhitespaceBeforeColon) }
+    else if count >= limit { Err(ParseError::TooManyHeaders) }
+    else if !token(key) { Err(ParseError::InvalidHeaderName) }
+    else if !text_value(val) || size(s) > u32::MAX { Err(ParseError::InvalidHeaderValue) }
+    else { Ok((key,val)) }
+}
 pub open spec fn parsed(s: Seq<u8>, k: Seq<u8>, v: Seq<u8>) -> bool {
     &&& k.len() < s.len() && s[k.len() as int] == 58
     &&& k == s.take(k.len() as int) && token(k)
@@ -41,6 +70,12 @@ pub(super) fn valid_value(s: &[u8]) -> bool {
 #[cfg_attr(verus_only, verus_spec(out =>
     requires *old(end) + 12 <= old(text).len(), valid(old(text)@.take(*old(end) as int)),
     ensures valid(final(text)@.take(*final(end) as int)),
+        ({ let s = old(text)@.skip(*old(end)+12);
+           let d = decision(s,*old(count) as int,limit);
+           match out {
+               Err(e) => d == Err(e),
+               Ok(k) => d == Ok((k@,stripped(s.skip(k.len()+1)))) && *final(end) == *old(end)+size(s),
+           } }),
         match out {
             Err(_) => *final(end) == *old(end) && final(text)@ == old(text)@ && *final(count) == *old(count),
             Ok(key) => {
@@ -50,11 +85,12 @@ pub(super) fn valid_value(s: &[u8]) -> bool {
                 &&& *final(count) == *old(count) + 1 && *final(count) <= limit
                 &&& *old(end) + 12 <= *final(end) <= old(text).len()
                 &&& final(text).len() == *final(end) + 12
+                &&& final(text)@.skip(*final(end)+12) == Seq::<u8>::empty()
                 &&& fields(final(text)@.take(*final(end) as int)) == fields(old(text)@.take(*old(end) as int)).push((key@, v))
             },
         },
 ))]
-pub(super) fn push<'a>(
+pub(super) fn commit_field<'a>(
     text: &'a mut Vec<u8>,
     end: &mut usize,
     count: &mut usize,
@@ -69,6 +105,7 @@ pub(super) fn push<'a>(
     #[cfg(verus_only)]
     proof! {
         assert(*count == *old(count) + 1);
+        assert(text@.skip(*end+12) =~= Seq::<u8>::empty());
         let entry = text@.subrange(start as int, *end as int);
         let s = old(text)@.skip(start+12);
         let key = s.take(colon as int);
@@ -83,11 +120,12 @@ pub(super) fn push<'a>(
 #[cfg_attr(verus_only, verus_spec(out =>
     requires line.len()+12 <= usize::MAX,
     ensures match out {
-        Err(_) => true,
+        Err(e) => decision(line@,count as int,limit) == Err(e),
         Ok((c, n, p)) => {
             let v = stripped(line@.skip(c+1));
             &&& count < limit && c < line.len() && 12 + c + v.len() <= n <= line.len()+12
             &&& parsed(line@, line@.take(c as int), v)
+            &&& decision(line@,count as int,limit) == Ok((line@.take(c as int),v)) && n == size(line@)
             &&& v == line@.subrange(n-12-v.len(), n-12)
             &&& word(p@,0) == n && word(p@,4) == c && word(p@,8) == v.len()
         },
@@ -98,7 +136,22 @@ fn inspect(
     count: usize,
     limit: usize,
 ) -> Result<(usize, usize, [u8; PREFIX]), ParseError> {
-    let colon = match field_colon(line, count, limit) {
+    let result = field_colon(line, count, limit);
+    #[cfg(verus_only)]
+    proof! {
+        reveal(decision);
+        let s = line@;
+        if result == Err(FieldError::MissingColon) {
+            assert forall|j:int| !first(s,j) by { if first(s,j) { assert(s[j] == 58); } }
+        } else if result != Err(FieldError::Fold) {
+            let i = choose|i:int| 0 <= i < s.len() && #[trigger] s[i] == 58
+                && (forall|j:int| 0 <= j < i ==> #[trigger] s[j] != 58)
+                && result == (if i > 0 && (s[i-1] == 32 || s[i-1] == 9) { Err(FieldError::Space) }
+                    else if count >= limit { Err(FieldError::Limit) } else { Ok(i as usize) });
+            unique(s,i);
+        }
+    }
+    let colon = match result {
         Ok(n) => n,
         Err(FieldError::Fold) => return Err(ParseError::ObsoleteFold),
         Err(FieldError::MissingColon) => return Err(ParseError::InvalidHeaderName),

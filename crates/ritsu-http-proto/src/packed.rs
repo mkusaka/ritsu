@@ -44,6 +44,7 @@ pub open spec fn right(s: Seq<u8>) -> Seq<u8>
     if s.len() > 0 && (s.last() == 32 || s.last() == 9) { right(s.drop_last()) } else { s }
 }
 pub open spec fn stripped(s: Seq<u8>) -> Seq<u8> { right(left(s)) }
+pub open spec fn discarded(s: Seq<u8>) -> int { left(s).len() - stripped(s).len() }
 pub open spec fn lower(b: u8) -> int { if 65 <= b <= 90 { b + 32 } else { b as int } }
 pub open spec fn same(a: Seq<u8>, b: Seq<u8>) -> bool {
     a.len() == b.len() && forall|i:int| 0 <= i < a.len() ==> lower(#[trigger] a[i]) == lower(b[i])
@@ -70,7 +71,7 @@ pub fn is_token(bytes: &[u8]) -> bool {
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-    ensures out.0@ == stripped(bytes@), out.0.len() + out.1 <= bytes.len(),
+    ensures out.0@ == stripped(bytes@), out.1 == discarded(bytes@), out.0.len() + out.1 <= bytes.len(),
         out.0@ == bytes@.subrange(bytes.len() - out.1 - out.0.len(), bytes.len() - out.1),
 ))]
 pub(super) fn trimmed(bytes: &[u8]) -> (&[u8], usize) {
@@ -90,7 +91,8 @@ pub(super) fn trimmed(bytes: &[u8]) -> (&[u8], usize) {
     #[cfg(verus_only)]
     proof! { assert(left(bytes@) =~= bytes@.subrange(i as int, end as int)); }
     #[cfg_attr(verus_only, verus_spec(
-        invariant i <= end <= bytes.len(), stripped(bytes@) == right(bytes@.subrange(i as int, end as int)),
+        invariant i <= end <= bytes.len(), left(bytes@).len() == bytes.len()-i,
+            stripped(bytes@) == right(bytes@.subrange(i as int, end as int)),
         decreases end - i,
     ))]
     while i < end && matches!(bytes[end - 1], b' ' | b'\t') {

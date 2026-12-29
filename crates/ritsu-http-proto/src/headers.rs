@@ -3,9 +3,15 @@ pub use super::packed::is_token;
 pub(crate) use super::packed::trim;
 use super::packed::{matches_name, prefix, Entries, PREFIX};
 use std::fmt;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+#[path = "incoming.rs"]
+mod incoming;
+pub(super) use incoming::Incoming;
 
 /// Why a header field was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum InvalidHeader {
     /// The name is empty or contains a byte outside the token grammar.
     Name,
@@ -29,6 +35,7 @@ impl std::error::Error for InvalidHeader {}
 /// and Set-Cookie, and of names passed to
 /// [mark_sensitive](Self::mark_sensitive). It shows all others.
 #[derive(Clone, Default)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Headers {
     /// Entries in order, each with three lengths in front. A
     /// parser also collects the next line behind them.
@@ -241,99 +248,11 @@ impl Headers {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.raw().map(|(name, value)| (as_text(name), value))
     }
-
-    /// As [iter](Self::iter), without looking at the names.
-    pub(super) fn raw(&self) -> Entries<'_> {
-        Entries(&self.text[..self.end])
-    }
 }
 
 /// Names are tokens, so they are ASCII.
 fn as_text(name: &[u8]) -> &str {
     std::str::from_utf8(name).expect("names are checked when they are added")
-}
-
-/// Collects a received line behind the complete entries. It becomes an entry
-/// where it is. Before the first field, the buffer holds the start line.
-#[derive(Default)]
-pub(super) struct Incoming {
-    headers: Headers,
-    /// Where the current line began.
-    line: usize,
-    fields: usize,
-}
-
-/// Lengths only. The text can hold a credential.
-impl fmt::Debug for Incoming {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Incoming")
-            .field("headers", &self.headers)
-            .field("line", &self.line().len())
-            .finish()
-    }
-}
-
-impl Incoming {
-    /// The buffer for a scanner, and the limit that keeps this line within
-    /// the given one.
-    pub fn target(&mut self, limit: usize) -> (&mut Vec<u8>, usize) {
-        let limit = self.line.saturating_add(limit);
-        (&mut self.headers.text, limit)
-    }
-
-    /// The current line so far.
-    pub fn line(&self) -> &[u8] {
-        &self.headers.text[self.line..]
-    }
-
-    /// True before anything was received.
-    pub fn is_empty(&self) -> bool {
-        self.headers.text.is_empty()
-    }
-
-    /// Prepare for text of this size, with the prefix of each line.
-    pub fn reserve(&mut self, size: usize) {
-        self.headers.text.reserve_exact(size);
-    }
-
-    /// Forget the start line and collect fields.
-    pub fn begin(&mut self) {
-        self.headers.text.clear();
-        self.open();
-    }
-
-    fn open(&mut self) {
-        self.headers.text.extend_from_slice(&[0; PREFIX]);
-        self.line = self.headers.text.len();
-    }
-
-    /// Turn the current line into a field and begin the next one.
-    pub fn push(&mut self, limit: usize) -> Result<&[u8], super::parse::ParseError> {
-        let name = super::collect::push(
-            &mut self.headers.text,
-            &mut self.headers.end,
-            &mut self.fields,
-            limit,
-        )?;
-        self.line = self.headers.end + PREFIX;
-        Ok(name)
-    }
-
-    /// Drop the unused end of the buffer after the last field.
-    pub fn finish(&mut self) {
-        self.headers.text.truncate(self.headers.end);
-        self.line = self.headers.end;
-    }
-
-    pub fn headers(&self) -> &Headers {
-        &self.headers
-    }
-
-    /// Finish and hand over, ready for another head.
-    pub fn take(&mut self) -> Headers {
-        self.finish();
-        std::mem::take(self).headers
-    }
 }
 
 #[cfg(test)]

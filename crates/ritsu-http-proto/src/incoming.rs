@@ -1,0 +1,149 @@
+//! Storage for the head and trailer scanners.
+use super::{fmt, Entries, Headers, PREFIX};
+#[cfg(verus_only)]
+use crate::packed::{fields, valid};
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+impl Headers {
+    /// As [iter](Self::iter), without looking at the names.
+    #[cfg_attr(verus_only, verus_spec(out => requires self.wf(), ensures out.0@ == self.raw_bytes(), valid(out.0@)))]
+    pub(crate) fn raw(&self) -> Entries<'_> {
+        Entries(&self.text[..self.end])
+    }
+}
+
+/// Collects a received line behind the complete entries. It becomes an entry
+/// where it is. Before the first field, the buffer holds the start line.
+#[derive(Default)]
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Incoming {
+    headers: Headers,
+    /// Where the current line began.
+    line: usize,
+    fields: usize,
+}
+
+/// Lengths only. The text can hold a credential.
+impl fmt::Debug for Incoming {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Incoming")
+            .field("headers", &self.headers)
+            .field("line", &self.line().len())
+            .finish()
+    }
+}
+
+#[cfg(verus_only)]
+verus! {
+impl Headers {
+    pub(crate) closed spec fn raw_bytes(&self) -> Seq<u8> { self.text@.take(self.end as int) }
+    pub(crate) closed spec fn wf(&self) -> bool { self.end <= self.text.len() && valid(self.raw_bytes()) }
+}
+impl Incoming {
+    pub(crate) closed spec fn content(&self) -> Seq<u8> { self.headers.text@ }
+    pub(crate) closed spec fn base(&self) -> usize { self.line }
+    pub(crate) closed spec fn records(&self) -> Seq<u8> { self.headers.raw_bytes() }
+    pub(crate) open spec fn entries(&self) -> Seq<(Seq<u8>,Seq<u8>)> { fields(self.records()) }
+    pub(crate) open spec fn partial(&self) -> Seq<u8> { self.content().skip(self.base() as int) }
+    pub(crate) open spec fn committed(&self, after: Self, limit: usize, out: Result<&[u8], crate::parse::ParseError>) -> bool {
+        let d = crate::collect::decision(self.partial(),self.entries().len() as int,limit);
+        match out {
+            Err(e) => d == Err(e),
+            Ok(k) => d.is_ok() && d.unwrap().0 == k@ && after.entries() == self.entries().push(d.unwrap())
+                && after.partial() == Seq::<u8>::empty() && after.base() == self.base()+crate::collect::size(self.partial()),
+        }
+    }
+    pub(crate) closed spec fn count(&self) -> usize { self.fields }
+    pub(crate) closed spec fn packed(&self) -> bool { self.headers.wf() }
+    pub(crate) closed spec fn end(&self) -> usize { self.headers.end }
+    pub(crate) open spec fn wf(&self, started: bool) -> bool {
+        &&& self.packed() && self.base() <= self.content().len()
+        &&& self.count() == self.entries().len()
+        &&& if started { self.base() == self.end() + 12 } else { self.base() == 0 && self.end() == 0 }
+    }
+}
+}
+impl Incoming {
+    /// The buffer for a scanner, and the limit that keeps this line within
+    /// the given one.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.0@ == old(self).content(), final(self).content() == final(out.0)@,
+        out.1 == if old(self).base()+limit <= usize::MAX { (old(self).base()+limit) as usize } else { usize::MAX },
+        final(self).base() == old(self).base(), final(self).count() == old(self).count(),
+        final(out.0)@.len() >= out.0@.len() && final(out.0)@.take(out.0@.len() as int) == out.0@ && old(self).packed() ==> final(self).records() == old(self).records(),
+        forall|started:bool| old(self).wf(started) && final(out.0)@.len() >= out.0@.len() && final(out.0)@.take(out.0@.len() as int) == out.0@ ==> final(self).wf(started)))]
+    pub(crate) fn target(&mut self, limit: usize) -> (&mut Vec<u8>, usize) {
+        #[cfg(verus_only)]
+        proof! {
+            let b = self.headers.text@;
+            let n = self.headers.end as int;
+            assert forall|s:Seq<u8>| n <= b.len() <= s.len() && #[trigger] s.take(b.len() as int) == b implies s.take(n) == b.take(n) by {
+                assert(s.take(n) =~= s.take(b.len() as int).take(n));
+            }
+        }
+        let limit = self.line.saturating_add(limit);
+        (&mut self.headers.text, limit)
+    }
+
+    /// The current line so far.
+    #[cfg_attr(verus_only, verus_spec(out => requires self.base() <= self.content().len(), ensures out@ == self.content().skip(self.base() as int)))]
+    pub(crate) fn line(&self) -> &[u8] {
+        &self.headers.text[self.line..]
+    }
+
+    /// True before anything was received.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.content().len() == 0)))]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.headers.text.is_empty()
+    }
+
+    /// Prepare for text of this size, with the prefix of each line.
+    pub(crate) fn reserve(&mut self, size: usize) {
+        self.headers.text.reserve_exact(size);
+    }
+
+    /// Forget the start line and collect fields.
+    #[cfg_attr(verus_only, verus_spec(requires old(self).wf(false), ensures final(self).wf(true), final(self).content().len() == 12, final(self).base() == 12, final(self).count() == 0,
+        final(self).partial() == Seq::<u8>::empty(), final(self).entries().len() == 0))]
+    pub(crate) fn begin(&mut self) {
+        self.headers.text.clear();
+        self.open();
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ensures final(self).content().len() == old(self).content().len()+12, final(self).line == final(self).content().len(), final(self).fields == old(self).fields, final(self).headers.end == old(self).headers.end))]
+    fn open(&mut self) {
+        self.headers.text.extend_from_slice(&[0; PREFIX]);
+        self.line = self.headers.text.len();
+    }
+
+    /// Turn the current line into a field and begin the next one.
+    #[cfg_attr(verus_only, verus_spec(out => requires old(self).wf(true), ensures final(self).wf(true), old(self).committed(*final(self),limit,out),
+        out.is_ok() ==> final(self).count() == old(self).count() + 1 && final(self).count() <= limit && final(self).base() == final(self).content().len() && final(self).base() <= old(self).content().len()+12))]
+    pub(crate) fn commit_field(&mut self, limit: usize) -> Result<&[u8], crate::parse::ParseError> {
+        let name = crate::collect::commit_field(
+            &mut self.headers.text,
+            &mut self.headers.end,
+            &mut self.fields,
+            limit,
+        )?;
+        self.line = self.headers.end + PREFIX;
+        Ok(name)
+    }
+
+    /// Drop the unused end of the buffer after the last field.
+    #[cfg_attr(verus_only, verus_spec(requires old(self).wf(true), ensures final(self).content() == old(self).records(), final(self).records() == old(self).records(), valid(final(self).records()), final(self).count() == old(self).count(), final(self).content().len() <= old(self).content().len()))]
+    pub(crate) fn finish(&mut self) {
+        self.headers.text.truncate(self.headers.end);
+        self.line = self.headers.end;
+    }
+
+    pub fn headers(&self) -> &Headers {
+        &self.headers
+    }
+
+    /// Finish and hand over, ready for another head.
+    pub(crate) fn take(&mut self) -> Headers {
+        self.finish();
+        std::mem::take(self).headers
+    }
+}

@@ -29,7 +29,7 @@ def check(source):
             raise ValueError(f"review HTTP field projection for {name}")
 
 
-source = compact((proto / "parse.rs").read_text() + (proto / "headers.rs").read_text())
+source = compact((proto / "parse.rs").read_text() + (proto / "incoming.rs").read_text())
 check(source)
 for old, new in [
     ('Entries(&self.text[..self.end])', 'Entries(&self.text[..0])'),
@@ -51,6 +51,8 @@ print("Checked HTTP framing calls and rejected seven mutations.")
 def check_chunk(src):
     expected = """
         let (number, end) = chunk_prefix(line);
+        #[cfg(verus_only)]
+        proof! { prefix_end(line@,end as int,number); }
         let size = number.ok_or(ParseError::InvalidChunkSize)?;
         let extension = &line[end..];
         if !valid_extensions(extension) {
