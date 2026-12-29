@@ -39,6 +39,20 @@ where
 }
 
 #[test]
+fn connect_releases_its_head_after_the_501_flushes_without_a_child() {
+    let (_rt, mut d) = setup();
+    let base = d.budget.used.load(Relaxed);
+    d.wire.io.frame(1, 5, 1, b"\x02\x07CONNECT\x01\x05x:443");
+    let h = Arc::new(hang);
+    for _ in 0..2 {
+        d.turn(&mut cx(), 0, &h).unwrap();
+    }
+    assert!(d.tasks.is_empty());
+    assert!(d.wire.io.frames().contains(&(1, 5, 1, &b"\x08\x03501"[..])));
+    assert_eq!(d.budget.used.load(Relaxed), base);
+}
+
+#[test]
 fn d2_reset_in_same_read_even_across_a_turn() {
     let (_rt, mut d) = setup();
     let h = Arc::new(hang);

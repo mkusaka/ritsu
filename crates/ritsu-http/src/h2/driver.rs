@@ -314,6 +314,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
                             self.wire.controls.push_back(Action::Reset(id, e));
                         }
+                        // Built-in replies (including CONNECT's 501) have no child to wake us.
+                        if s.child.is_none() {
+                            self.live.remove(i);
+                            continue;
+                        }
                         // Keep the abort right and the receipt until return and join.
                         s.finished = true;
                         s.mail.state.lock().unwrap().discard();
