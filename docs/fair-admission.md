@@ -1,5 +1,53 @@
 # Can one busy client take every place?
 
+**Recommendation for `ritsu-http`: keep the shared connection ceiling and
+protocol deadlines. Do not guess an IP quota or a tenant split by default.**
+For services with known tenants, use one persistent task cap per authenticated
+tenant under a server ceiling. In this two-client CPU test that served 1,000
+of 1,000 probes instead of 3, at 0.27% lower flood goodput. It needs no
+new scheduler queue. The prototype is not today's HTTP runtime. Whether to
+expose a key and budget in HTTP, and what to reserve before authentication,
+are owner decisions. No API or default changes here.
+
+## Where the probe disappears
+
+The loss happens **before the first poll**. In [`offer`](../perf/multicore/overload_cpu.rs)
+one dispatcher merges absolute due times (flood first on ties). It sleeps
+until a due time plus 80 µs, then catches up in order. At 10 C, about one
+flood request is due every 5 µs, but a worker returns roughly one place
+every 50 µs. A batch can therefore start with several free places and many
+more requests. The first few flood submissions refill them one at a time.
+A probe later in that same batch sees full. It has no claim on the next
+place. Periodic probes need not sample the average acceptance fraction.
+
+* New checks one runtime [room](../crates/ritsu-core-proto/src/room.rs).
+  The worker can cache units in its part, but a spawn takes one unit,
+  not a block reserved by a client. `State::serve` assigns returns to
+  waiting calls in order; these callers **never join that line**.
+* Present tries the one worker's capacity. Tokio here uses an application
+  semaphore and `try_acquire_owned`, not a limit built into Tokio spawn.
+  No arm retries. `Job::drop` marks an unpolled job busy. Reordering
+  runnable tasks cannot rescue it.
+
+### TCP is exposed, but not to this exact schedule
+
+`test_capacity_cancellation_and_shutdown` in [the socket checks](../perf/multicore/test_overload.py)
+opens real loopback connections sequentially. Hold eight admitted peers
+before their request byte: `A A A A A A A A B` in all three arms. The ninth
+is refused on an established socket **before any return**, without a batched
+CPU dispatcher. These peers are not classified by identity. This demonstrates
+how one sender can occupy all seats, not a TCP loss rate for two clients.
+
+[`ritsu-http::serve_with`](../crates/ritsu-http/src/serve.rs) instead
+acquires a shared permit **before accept**, then waits on `tasks.spawn_wait`.
+Each connection holds the permit through setup, requests and idle time.
+With all 1,024 default places occupied, new arrivals wait in the listen
+backlog, not in a per-client queue. Even a healthy peer can time out there.
+The [defaults](../crates/ritsu-http/src/server.rs) of 10 s for heads,
+60 s idle and 1 MiB per request body do not bound how many connections
+one principal can hold. A handler limit cannot recover a socket still
+outside accept. Do not translate the CPU probe fraction to HTTP errors.
+
 ## Rules fixed before the run
 
 Use the [CPU protocol](overload.md#cpu-protocol-fixed-before-measurement),
@@ -20,3 +68,116 @@ lower loads too. A single run cannot rank runtimes or set an HTTP limit.
 Reproduce with `prototype.yml` on `ubuntu-24.04`, `groups=["overload"]`,
 `hosts=[1]`, `checks=false`, `rounds=1`, `workers=1`, `only=fair`, or use
 `--fair` instead of `--cpu` in the [local instructions](overload.md#reproducing-the-run).
+
+## One free x64 round, 29 December 2026
+
+[Run 52479879937](https://github.com/mkusaka/ritsu/actions/runs/52479879937),
+`19530df1`, EPYC 9V45, server CPU 0, dispatcher CPU 2. All twelve trials
+valid. The same 51,664 iterations took 49.683 / 49.200 / 51.855 / 50.313 µs
+at startup in arm order. Minimum high worker utilization 99.96%; maximum
+dispatcher CPU 7.10%, p99 launch lag 3.33 ms, maximum lag 5.15 ms (bounds).
+
+**Trace.** In new at 10 C the last flood refusal before a gap came at
+7,079,727 ns from high start. The next two submits at 7,199,949 and
+7,200,219 ns succeeded. Eight flood submits from 7,200,379 through
+7,201,571 ns failed, then the probe due at 7,130,000 failed at 7,201,741.
+Two successes in 270 ns are consistent with places accumulating during
+the gap. These are submit starts and final outcomes, not timestamps of
+returns. In scoped the last flood submit at 7,130,111 ns failed but the
+probe at 7,130,211 succeeded. See `submit ns` in the measurement job log.
+
+C and goodput are flood successes/s. Refusal is mean dispatcher wall ns
+through synchronous drop, not CPU time or a reply. Successful p99 is ms
+from schedule, separately for flood and probe. Probe counts are out of
+1,000; p99 of three replies is just the maximum. Recovery is in seconds.
+
+| Arm (C) | Load | Goodput | Busy | Refused ns | Flood p99 | Probe ok / p99 | Recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| new (19997) | 1.2 | 20202.65 | 75867 | 143 | 3.32 | 919 / 3.34 | 2 |
+| new | 2 | 19910.35 | 401673 | 122 | 3.94 | 654 / 3.61 | 3 |
+| new | 10 | 19923.45 | 3600931 | 119 | 3.40 | 3 / 3.33 | 2 |
+| present (19984) | 1.2 | 19518.90 | 89242 | 83 | 3.37 | 969 / 3.38 | 2 |
+| present | 2 | 19618.05 | 406999 | 61 | 3.43 | 614 / 3.44 | 3 |
+| present | 10 | 19727.60 | 3602248 | 58 | 3.49 | 3 / 3.38 | 2 |
+| Tokio (19647) | 1.2 | 20043.85 | 70643 | 75 | 4.69 | 360 / 4.68 | 2 |
+| Tokio | 2 | 19549.55 | 394889 | 52 | 4.86 | 374 / 4.91 | 2 |
+| Tokio | 10 | 19926.85 | 3530863 | 47 | 4.82 | 22 / 4.73 | 5 |
+| scoped (19586) | 1.2 | 19796.15 | 74137 | 85 | 1.72 | 1000 / 1.74 | 2 |
+| scoped | 2 | 19990.25 | 383635 | 60 | 1.96 | 1000 / 2.17 | 2 |
+| scoped | 10 | 19869.45 | 3519811 | 50 | 1.81 | 1000 / 1.98 | 2 |
+
+At 10 C scoped kept 101.45% of its calibration. Against new, flood
+lost 54/s while probes gained 49.85/s. Refusal was 69 ns cheaper here:
+a full scope can return the future before runtime admission. This compares
+two complete paths, not the isolated cost of a lock. Thirty-two places
+still keep one CPU busy; the shorter backlog also reduces successful tails.
+The [earlier run](overload.md#cpu-rehearsal-29-december-2026) saw 6, 3 and
+1 probes through at 10 C. The counts change, not the lack of protection.
+
+## How to apply the cap
+
+In the [prototype](../crates/ritsu-core-proto/src/scope.rs) the outer
+limit is the runtime, **not** a second `Scope` wrapped around the first.
+Use a dedicated runtime or subtract unrelated work from the budget. For
+two authenticated clients, create this once and reuse it across connections:
+
+```rust
+use ritsu_core_proto::{runtime::Builder, scope::{Limits, Scope}};
+let server = Builder::new(1).limit(64).build().unwrap();
+let clients = [0, 1].map(|_| Scope::new(server.spawner(), Limits {
+    tasks: Some(32), ..Limits::default()
+}));
+// For each decoded request, after checking its identity:
+match clients[tenant_index].try_spawn(work) {
+    Ok(task) => task.detach(), // benchmark; retain the handle to join a response
+    Err(rejected) => drop(rejected), // shed; do not retry on the accept loop
+}
+```
+
+The scope takes its place first. On runtime refusal the place comes back.
+On success it remains charged through future destruction, including after
+`detach`. Keep refusal handling cheap and bounded; a returned future was
+never polled. A real server should track completion and cancellation. Do not
+wait on one client's `reserve()` in the only dispatcher. A client scope is
+not a CPU budget, a rate limit or protection against a blocking poll.
+
+**Memory.** With Rust 1.101.0, native arm64 macOS, debug, `proto`, the
+`client_places` test after warm-up counted 640 requested heap bytes in
+four allocations for two empty task-only scopes (`Arc<Limit>` and
+`Arc<Room>` each), plus 24 inline bytes per handle. That is **344 bytes
+per client**, 344 KiB for 1,024, excluding allocator rounding, keys, map,
+tasks, waiters and timers. This is not RSS or an ABI promise. Reproduce
+with `cargo +1.101.0 test --locked --manifest-path perf/baseline/Cargo.toml
+--features proto --bin overload client_places -- --nocapture` in isolation;
+the allocator counter is process-wide, compiled only for tests.
+
+| Key | Where it helps | Where it fails |
+| --- | --- | --- |
+| Connection | Known at accept, bounds fan-out and follows disconnect | Opening more connections buys more shares. HTTP/1 already runs exchanges in sequence. |
+| Peer IP without port | Available before TLS or headers | NAT and proxies combine unrelated peers; rotating addresses split one client. Never trust arbitrary forwarding headers. |
+| Authenticated tenant | Can span connections and addresses | Too late to protect handshake or authentication. Multiple accounts split shares; a shared account combines users. |
+
+Bound the identity table itself. Prefer provisioned tenants, with a separate
+bounded anonymous budget before authentication. Do not evict an active
+entry: recreating its scope doubles its allowance while detached work lives.
+The arithmetic matters: two independent flooding keys at 32 can still fill
+64 and exclude a third. For guaranteed headroom, the sum of caps on all
+other work must leave it. Fixed caps also leave capacity idle for a lone
+client with long waits.
+
+## What other servers count
+
+* [Tower concurrency](https://github.com/tower-rs/tower/blob/52469796236b/tower/src/limit/concurrency/service.rs)
+  acquires a [Tokio semaphore](https://github.com/tokio-rs/tokio/blob/5b726c6fd0b0/tokio/src/sync/semaphore.rs)
+  permit in `poll_ready`; [load shedding](https://github.com/tower-rs/tower/blob/52469796236b/tower/src/load_shed/mod.rs)
+  can reject instead of waiting. A shared semaphore orders waiters, not tenants.
+* [Hyper HTTP/2](https://github.com/hyperium/hyper/blob/d08c097f4f2a/src/proto/h2/server.rs)
+  configures concurrent streams per connection (200 in this revision).
+  [Go net/http](https://github.com/golang/go/blob/96d8ff00c2d6/src/net/http/server.go)
+  starts `go c.serve` per accept. Neither loop groups peers by tenant.
+* [nginx limit_conn](https://github.com/nginx/nginx/blob/a6e4d98bcac5/src/http/modules/ngx_http_limit_conn_module.c)
+  checks configured keys in shared memory at HTTP preaccess and decrements
+  on pool cleanup. This is not a cap on sockets waiting for a first header.
+* [Envoy local rate limiting](https://github.com/envoyproxy/envoy/blob/b94485bc2919/source/extensions/filters/http/local_ratelimit/local_ratelimit.cc)
+  uses descriptors and token buckets with bounded dynamic descriptors.
+  Refill controls arrivals, unlike returning a place on completion.
