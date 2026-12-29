@@ -216,9 +216,33 @@ impl<T: AsFd> Async<T> {
         cx: &mut Context<'_>,
         op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
+        state.stream_blocked = false;
         let op = self.at_home(state.read.is_some(), op);
         self.attempt(&self.interest().readers)
             .poll(&mut state.read, cx, op)
+    }
+
+    // Only stream reads can reuse a previous WouldBlock. Feed it through the
+    // normal failure and listener checks once, after budget and relocation.
+    pub(super) fn poll_stream_read<R>(
+        &self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        mut read: impl FnMut(&T) -> io::Result<R>,
+    ) -> Poll<io::Result<R>> {
+        let mut blocked = state.stream_blocked;
+        let mut reuse = blocked;
+        let result = self.poll_read_with(state, cx, |fd| {
+            if std::mem::take(&mut reuse) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let result = read(fd);
+            // Interrupted can defer with a ticket but without a completed recheck.
+            blocked = matches!(&result, Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+            result
+        });
+        state.stream_blocked = blocked && state.read.is_some();
+        result
     }
 
     /// Like [poll_read_with](Self::poll_read_with), waiting for write readiness.
@@ -658,6 +682,112 @@ mod tests {
             Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof
         ));
         assert_eq!(old.get(), 0);
+    }
+
+    #[test]
+    fn idle_stream_repolls_refresh_without_receiving() {
+        let (a, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let mut state = PollState::new();
+        let old = Arc::new(Count::default());
+        let latest = Arc::new(Count::default());
+        let calls = std::cell::Cell::new(0);
+        let read = |fd: &UnixStream| {
+            calls.set(calls.get() + 1);
+            byte(fd)
+        };
+        let first = Waker::from(old.clone());
+        let mut cx = Context::from_waker(&first);
+        assert!(a.poll_stream_read(&mut state, &mut cx, read).is_pending());
+        assert_eq!(calls.get(), 2);
+        let current = Waker::from(latest.clone());
+        let mut cx = Context::from_waker(&current);
+        for _ in 0..3 {
+            assert!(a.poll_stream_read(&mut state, &mut cx, read).is_pending());
+            assert_eq!(calls.get(), 2);
+        }
+        coop::scoped(|| {
+            for _ in 0..coop::DEFAULT_BUDGET {
+                assert!(coop::poll_checkpoint(&mut cx).is_ready());
+            }
+            assert!(a.poll_stream_read(&mut state, &mut cx, read).is_pending());
+        });
+        assert_eq!(latest.get(), 1);
+        a.interest().readers.notify_guarded();
+        assert_eq!(old.get(), 0);
+        assert_eq!(latest.get(), 2);
+        assert!(a.poll_stream_read(&mut state, &mut cx, read).is_pending());
+        assert_eq!(calls.get(), 4);
+        a.interest().fail(Errno::IO);
+        let result = a.poll_stream_read(&mut state, &mut cx, read);
+        assert!(
+            matches!(result, Poll::Ready(Err(e)) if e.raw_os_error() == Some(Errno::IO.raw_os_error()))
+        );
+        assert!(state.read.is_none());
+        assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn generic_read_always_attempts_and_invalidates_stream_reuse() {
+        let (a, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let mut state = PollState::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(a.poll_stream_read(&mut state, &mut cx, byte).is_pending());
+        let mut called = false;
+        assert!(a
+            .poll_read_with(&mut state, &mut cx, |fd| {
+                called = true;
+                blocked(fd)
+            })
+            .is_pending());
+        assert!(called);
+        assert!(a
+            .poll_stream_read(&mut state, &mut cx, |_| Ok(1))
+            .is_ready());
+    }
+
+    #[test]
+    fn interrupted_stream_recheck_is_not_an_idle_wait() {
+        let (a, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let mut state = PollState::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        coop::scoped(|| {
+            for _ in 1..coop::DEFAULT_BUDGET {
+                assert!(coop::poll_checkpoint(&mut cx).is_ready());
+            }
+            let mut calls = 0;
+            let result = a.poll_stream_read(&mut state, &mut cx, |fd| {
+                calls += 1;
+                if calls == 1 {
+                    blocked(fd)
+                } else {
+                    Err(io::ErrorKind::Interrupted.into())
+                }
+            });
+            assert!(result.is_pending());
+            assert_eq!(calls, 2);
+        });
+        assert!(a
+            .poll_stream_read(&mut state, &mut cx, |_| Ok(1))
+            .is_ready());
+    }
+
+    #[test]
+    fn async_idle_repolls_already_wait_without_receiving() {
+        let (a, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let mut read = std::pin::pin!(a.read_with(|fd| {
+            calls.set(calls.get() + 1);
+            byte(fd)
+        }));
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..4 {
+            assert!(read.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(calls.get(), 2);
+        }
     }
 
     #[test]

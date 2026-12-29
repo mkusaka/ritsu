@@ -185,6 +185,23 @@ fn a_permit_gives_both_places_back_before_it_tells_anybody() {
 }
 
 #[test]
+fn a_join_with_time_does_not_signal_before_the_worker_exits() {
+    let (waker, gate) = blocks();
+    let worker = thread::spawn(move || waker.wake());
+    gate.is_blocked();
+    let (done, result) = mpsc::channel();
+    let joiner = thread::spawn(move || {
+        ritsu_core_proto::closing::join(vec![worker], Some(Instant::now() + LONG));
+        done.send(()).unwrap();
+    });
+    let early = result.recv_timeout(SHORT);
+    drop(gate);
+    joiner.join().unwrap();
+    assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+    result.try_recv().unwrap();
+}
+
+#[test]
 fn a_value_of_the_thread_that_blocks_does_not_hold_a_shutdown() {
     struct Slow(mpsc::Receiver<()>);
     impl Drop for Slow {

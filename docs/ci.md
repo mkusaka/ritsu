@@ -51,7 +51,15 @@ minutes.
   a variable its jobs use `ubuntu-24.04`. If jobs stay queued, delete both,
   cancel the run and start it again. These machines cost money by the second.
 - Measurements, Windows and macOS stay on GitHub's runners, so that results
-  remain comparable with earlier ones.
+  remain comparable with earlier ones. In [prototype.yml](../.github/workflows/prototype.yml),
+  `checks` (tests and Miri) runs on `LONG_RUNNER` in parallel with `counts`
+  on GitHub's `ubuntu-24.04`. Both must pass before using the timings.
+  In [run 52554814218](https://github.com/mkusaka/ritsu/actions/runs/52554814218),
+  bpftrace stopped before it counted on the long runner. Keep bpftrace and
+  perf on GitHub's kernel. Packed jobs containing `counts` (strace and
+  Valgrind) and all Linux suite jobs in audit mode (strace) also use
+  `ubuntu-24.04`. The quick checks, deep checks and fuzzing need none of
+  these tools.
 - Measurements run beside each other, at most three jobs each. Their arms
   alternate on one host, so another run elsewhere does not disturb them.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid

@@ -28,14 +28,17 @@ on:
       - 'crates/ritsu/tests/process.rs'
       - 'crates/ritsu/tests/signal.rs'
       - 'crates/ritsu/tests/sockets.rs'
+      - 'crates/ritsu/tests/split.rs'
       - 'crates/ritsu/tests/stdio.rs'
       - 'crates/ritsu/tests/test_clock.rs'
       - 'crates/ritsu/tests/transfer.rs'
       - 'crates/ritsu/tests/support/**'
+      - 'crates/ritsu-compat/tests/h2_driver.rs'
       - 'crates/ritsu-core-proto/src/driver.rs'
       - 'crates/ritsu-core-proto/src/source.rs'
       - 'crates/ritsu-core-proto/src/sys.rs'
       - 'crates/ritsu-core-proto/src/sys/kqueue.rs'
+      - 'crates/ritsu-core-proto/tests/socket_builder.rs'
 # Finish the current run, then run the newest pending revision.
 concurrency:
   group: macos-${{ github.event_name }}-${{ github.ref }}

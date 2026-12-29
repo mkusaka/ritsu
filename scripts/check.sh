@@ -35,6 +35,8 @@ case "${1:-all}" in
     ;;
   decisions)
     # Reads links in every page
+    python3 scripts/test-audit-tests.py
+    python3 scripts/audit-tests.py
     python3 scripts/test-decisions.py
     python3 scripts/decisions.py
     ;;
@@ -154,10 +156,13 @@ case "${1:-all}" in
     fi
     ;;
   affected)
-    # Run this before each push. It takes seconds unless proofs changed.
+    # Run this before each push. Check selection when a workflow or macOS trigger may change.
+    python3 scripts/test-ci-select.py --changed "${2:-}"
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
     python3 scripts/proof-coverage.py --check
+    python3 scripts/test-audit-tests.py
+    python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
@@ -263,7 +268,7 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,readiness-proof,children-proof,rights-proof,place-proof}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

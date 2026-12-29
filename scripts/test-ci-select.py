@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import runpy
+import sys
 import unittest
 from unittest import mock
 
@@ -342,4 +343,13 @@ class Coverage(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--changed"]:
+        revision = sys.argv[2]
+        changed = runpy.run_path(str(SCRIPT.with_name("run-proofs.py")))["changed"]
+        files = changed(select["ROOT"], "" if revision.startswith("-") else revision)
+        if not any(p.startswith(".github/") or p in ("scripts/ci-select.py", "scripts/test-ci-select.py")
+                   or (Path(p).is_file() and 'target_os = "macos"' in Path(p).read_text(errors="replace"))
+                   for p in files):
+            sys.exit(0)
+        del sys.argv[1:]
     unittest.main()

@@ -18,18 +18,31 @@ use std::{
 #[test]
 fn shutdown_closes_admission_before_waking_waiters() {
     use ritsu::runtime::{SpawnErrorKind, Spawner};
-    struct Retry(Spawner, AtomicBool);
+    use std::{sync::mpsc, time::Duration};
+    const LIMIT: Duration = Duration::from_secs(5);
+    struct Retry(Spawner, AtomicBool, mpsc::Sender<()>);
     impl Wake for Retry {
         fn wake(self: Arc<Self>) {
             let closed =
                 matches!(self.0.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed);
             self.1.store(closed, Ordering::SeqCst);
+            let _ = self.2.send(());
         }
     }
     let rt = ritsu::Runtime::new(1, 1).unwrap();
-    let _full = rt.spawn(std::future::pending::<()>()).unwrap();
+    // Hold the only slot until the admission callback releases this poll.
+    let (release, wait_for_wake) = mpsc::channel();
+    let (started, running) = mpsc::channel();
+    let (done, observed) = mpsc::channel();
+    let _full = rt
+        .spawn(async move {
+            started.send(()).unwrap();
+            done.send(wait_for_wake.recv_timeout(LIMIT)).unwrap();
+        })
+        .unwrap();
+    running.recv_timeout(LIMIT).unwrap();
     let spawner = rt.spawner();
-    let retry = Arc::new(Retry(spawner.clone(), AtomicBool::new(false)));
+    let retry = Arc::new(Retry(spawner.clone(), AtomicBool::new(false), release));
     let waker = Waker::from(retry.clone());
     let mut wait = std::pin::pin!(spawner.spawn_wait(async {}));
     assert!(wait
@@ -37,6 +50,10 @@ fn shutdown_closes_admission_before_waking_waiters() {
         .poll(&mut Context::from_waker(&waker))
         .is_pending());
     drop(rt);
+    observed
+        .try_recv()
+        .unwrap()
+        .expect("wake before joining the worker");
     assert!(retry.1.load(Ordering::SeqCst));
 }
 

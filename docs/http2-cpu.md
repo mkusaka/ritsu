@@ -1,156 +1,115 @@
-# HTTP/2 serial CPU: read reuse adopted, executor change rejected
+# HTTP/2 CPU: empty stream reads
 
-One host was misleading twice. Empty-read reuse saved 3.5% on plain HTTP/2
-and 5.3% on TLS, missing the predeclared 5% on both transports. After seeing
-the results, the integrator proposed adopting it anyway and the owner approved
-that departure from the original rule. The executor's apparent serial CPU
-saving did not repeat.
+**Adopted after review, not a pass of the original rule.** The owner approved
+removing redundant receives after seeing the results. Serial CPU/reply fell
+3.5% plain and 5.3% under TLS. The predeclared prediction and acceptance
+limit was at least 5% on **both**. Plain missed. The reason for the exception
+is the repeatable reduction in calls, lower median CPU in both serial and
+cell 9 workloads and no aggregate guard breach in the repeat. Neither a gain
+on every host nor a complete latency screen follows from these data.
 
-Ritsu made **four more empty receives per plain reply and five more under
-TLS** than Tokio. The difference persisted for all 4,096 replies in aggregate.
-This made polling an already registered socket the first candidate. The [Linux
-pilot](http2-measure.md) measured CPU ratios of 1.236 and 1.254; these macOS
-counts do **not** attribute that time. No runtime change follows from them.
+## What was measured
 
-HPACK is not doing extra protocol work on either arm. The two servers handled
-identical compressed field blocks within each transport. Neither uses Ritsu's
-native [HPACK implementation](http2-design.md#hpack-implementation-boundary).
+The [hyper pilot](http2-measure.md) is context, not the denominator. In the
+`09c6cba2` trace recorded at `4ac30556`, a serial connection had one successful
+socket read then three pending polls per plain reply (four under TLS).
+The first pending poll tried, subscribed and tried again. Each later poll
+tried again even on an output wake. Over 4,096 replies the original Darwin
+trace counted 16,384 / 20,480 empty receives, versus zero for Tokio. This
+counts calls, not CPU time or the cost of the native HTTP/2 implementation.
 
-## One request after warmup
+The Linux comparison used the archived `reads` experiment (`c6d27390`,
+runtime change `784c78f1`) against `4ac30556`, same harness and fixed client,
+locked stable 1.101.0 release, one server worker. Alternate order each round;
+take medians of seven valid within-round candidate/control ratios per host,
+then medians across qualifying hosts. Trace separately from timing. The
+[initial ARM screen](https://github.com/mkusaka/ritsu/actions/runs/52554815671)
+cut empty receives per reply **4 → 2 plain and 5 → 2 TLS**. Serial CPU ratios
+were 0.827 / 0.866, but HTTP/1.1 and echo failed both CPU (1.157 / 1.113)
+and p99 (1.039 / 1.047). That host was not pooled into the repeat.
 
-At `09c6cba2`, stable Rust 1.101.0, locked `perf/receive` dev build, Darwin
-24.6 arm64, one server worker, independent two-worker client, loopback TCP.
-Use [h2bench](../perf/receive/src/bin/h2bench.rs) `server` and `client` as in
-[the replay instructions](http2-measure.md), row `small,1,1,1,0,1`. Warm stream
-1, then count stream 3 between `ready` and `done`, excluding teardown. Require
-one completed 200 with exactly 64 body bytes, clean client exit and live server.
-Compare counts, not elapsed times. Each column is one observed server trace.
+The [four new ARM hosts](https://github.com/mkusaka/ritsu/actions/runs/52556602648)
+used the same limits: primary CPU ≤0.950, other CPU ≤1.030, p99 ≤1.030 and
+goodput ≥0.970 everywhere. The archived `dissect.yml` inputs were
+`group=reads runner=ubuntu-24.04-arm hosts=[1,2,3,4] runtimes=ritsu only=.* rounds=7 workers=1`.
+The measurement workflow is not part of this change.
 
-| Event | Tokio plain | Ritsu plain | Tokio TLS | Ritsu TLS |
+| Workload | Hosts with seven valid pairs | Goodput | CPU/reply | p99 |
 | --- | ---: | ---: | ---: | ---: |
-| Connection spawns (setup only) | 1 | 1 | 1 | 1 |
-| New connection / stream tasks in sample | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 1 |
-| Connection / stream polls | 2 / 1 | 2 / 1 | 2 / 1 | 2 / 1 |
-| Connection / stream waker calls | 2 / 1 | 2 / 1 | 2 / 1 | 2 / 1 |
-| Configured hyper timer sleeps (by construction) | 0 | 0 | 0 | 0 |
-| Reads above TLS: ready / pending | 1 / 3 | 1 / 3 | 1 / 3 | 1 / 3 |
-| Socket read polls: ready / pending | 1 / 3 | 1 / 3 | 1 / 4 | 1 / 4 |
-| Socket `recv`: success / would block | 1 / 0 | 1 / 4 | 1 / 0 | 1 / 5 |
-| Successful receive bytes | 19 | 19 | 41 | 41 |
-| Scalar / vectored write polls above TLS | 0 / 1 | 0 / 1 | 0 / 1 | 0 / 1 |
-| Flush polls above TLS (all ready) | 3 | 3 | 3 | 3 |
-| Socket `writev` calls / bytes | 1 / 89 | 1 / 89 | 1 / 111 | 1 / 111 |
-| Extra Compat payload copies | 0 | 0 | 0 | 0 |
-| Bytes offered uninitialized and initialized by Compat | 0 | 32,387 | 0 | 0 |
+| Serial plain | 4 | 1.022 | **0.965** | 0.980 |
+| Serial TLS | 4 | 1.033 | 0.947 | 0.947 |
+| Cell 9 plain | 4 | 1.000 | 0.883 | 1.000 |
+| Cell 9 TLS | 4 | 1.000 | 0.889 | 0.991 |
+| Cell 10 plain | 3 | 1.000 | 0.977 | 0.997 |
+| Cell 10 TLS | 2 | 1.000 | 0.968 | 1.028 |
+| HTTP/1.1 | 4 | 1.004 | 1.016 | 0.987 |
+| Echo | 4 | 1.003 | 1.023 | 0.978 |
 
-Temporary probes, not part of the timing build:
+Serial CPU host medians ranged from 0.840 to 1.013 plain and 0.794 to
+1.019 TLS. Cell 10 is incomplete: host 4 plain and hosts 3 and 4 TLS had
+six valid pairs, with p99 ratios 1.261, 0.970 and 1.137 respectively.
+Even among complete TLS hosts the p99 ratios were 1.059 and 0.997.
+Do not interpret the aggregate guards as individual guarantees.
 
-- Wrap both `server` spawn futures and the future passed to `Executor::execute`
-  with poll counters and forwarding wakers, retaining the proxy while
-  `will_wake` matches. Count wake calls, not queue insertions or thread wakes.
-  Input wakes the connection; it reads, flushes, submits one stream, reads and
-  flushes again. The stream wakes the connection and itself but finishes on
-  its first poll. The connection polls read again, writes and flushes. See
-  hyper 1.13.1 `src/proto/h2/server.rs:319` and `serve` (fixed windows, no
-  timer or keepalive interval). This does not count clock reads for Date.
-- Forward `AsyncRead` and `AsyncWrite` immediately inside `TokioIo` and, in
-  a second pass, also below `TlsAcceptor`. Preserve `is_write_vectored`.
-  Record buffer capacity, initialized and filled lengths, frame prefixes and
-  poll outcomes. TLS adds a pending socket poll while returning plaintext.
-- Interpose `recv`, `read`, `send` and `writev` in the test server only. Log
-  descriptor, result and errno, preserving errno. Repeat without Rust probes:
-  same socket counts. With only the call logger and the [full first row](../perf/h2.csv)
-  (`small,1,1,4096,0,1`), each arm had 4,105 successful plain receives,
-  4,096 successful TLS receives and 4,096 writes per transport. Darwin errno
-  35 counts were **0 vs 16,384** plain and **0 vs 20,480** TLS (Tokio vs
-  Ritsu). These are library calls, not a trace of all kernel activity. Logging
-  can perturb scheduling. Linux `syscr` alone misses socket receives.
+## Scope of reuse
 
-## What differs
+On epoll and kqueue only, TCP and Unix stream `PollRead` can replay one
+confirmed `WouldBlock` into the [retry loop](../crates/ritsu/src/io/readiness.rs)
+per poll. A retained listener alone is insufficient: interruption can defer
+its recheck. Budget deferral still self-wakes and refreshes; an admitted
+poll still settles placement and checks failure on the blocked path. Either
+the edge selects the refreshed waker or the poll sees selection and retries
+with budget. Until delivery a poll can still return pending with data queued.
+Another reader may drain it first, so selection never implies a successful
+read. EOF and reset are real receive results. Empty buffers still return zero.
 
-**Readiness.** Tokio 1.55.0 `src/io/poll_evented.rs::poll_read_inner` checks
-readiness before reading and clears it after a short TCP read on kqueue and
-epoll. Ritsu's [poll_retry](../crates/ritsu/src/io/readiness.rs) tries the
-operation first. After `WouldBlock` it subscribes and retries to close the
-lost-edge race. That first pending poll costs two calls. Each later pending
-poll with a live listener costs one more, even when only output woke the task.
-Thus 2 + 2 plain and 2 + 3 TLS. Do not simply delete the retry; see
-`data_before_or_after_subscription_is_never_lost` in the same file.
+Use one state per task and descriptor. Generic `poll_read_with` invalidates
+reuse and still invokes a potentially different operation on budgeted polls.
+Writes, fallback and async `read_with` are unchanged; the latter already
+awaits its listener. The extra flag in `PollState` and reliance on eventual
+driver service are costs. The [subscription checks](readiness-loop.md) do
+not prove the new flag invariant or kernel delivery.
 
-**Buffer initialization.** Both arms use `TokioIo<Box<dyn Socket>>`.
-[Compat's Tokio adapter](../crates/ritsu-compat/src/tokio_io.rs) calls
-`initialize_unfilled` and advances in place, not the [hyper adapter's](../crates/ritsu-compat/src/hyper.rs)
-`lend` and `put_slice`. hyper-util 0.1.22 `src/rt/tokio.rs:127` builds a fresh
-uninitialized `ReadBuf` per poll. Plain Compat initializes 8,111 + 3 × 8,092
-bytes for 19 bytes of input, including pending polls. That is logical
-initialization, not measured memory traffic or a steady-state average. Under
-TLS the socket sees already initialized 4,096-byte buffers on both arms.
+## Next experiment, not implemented
 
-**Execution.** `server` spawns the driver once. Per stream, hyper-util
-`src/rt/tokio/executor.rs` calls `tokio::spawn`; [HyperExecutor](../crates/ritsu-compat/src/hyper.rs)
-allocates an ID, reserves and publishes a handle and retires it in `Entry::drop`
-(three task-table lock acquisitions on this path, not three measured futexes).
-Equal poll counts do not imply equal scheduling, allocation or wake costs.
+1. **Remove the post-subscription receive first.** Keep the first real
+   `WouldBlock`. Snapshot a read notification generation before the attempt;
+   publish every edge even with no listeners. Install the waiter and compare
+   under the notification lock. Sleep only on an unchanged generation with
+   the same live registration and no failure. Retry on change, relocation or
+   ambiguity; disable the shortcut on counter exhaustion. An edge dispatched
+   between the miss and subscription otherwise finds nobody. Neither Linux
+   `EPOLLET` nor kqueue `EV_CLEAR` owes a second event for persistent input.
+   Test both orders, cancellation, concurrent drain, EOF, failure and budget
+   deferral, with a negative control omitting the comparison. An extra shared
+   update on busy sockets may cost more than the saved call.
+2. **Defer skipping the first miss after a short read.** Tokio 1.55.0
+   `poll_evented.rs::poll_read_inner` uses readiness state, not just length.
+   A TCP short read can coincide with FIN or urgent data; epoll can combine
+   input with RDHUP/error and kqueue can report bytes with `EV_EOF`. Clearing
+   that last event can hide EOF forever. Unix ancillary data can split a read
+   with bytes still queued. Require a generation-checked readiness latch and
+   sticky terminal/urgent indications before considering ordinary bounded TCP
+   reads only. Never infer drain from TLS plaintext length.
 
-**Headers.** The [lockfile](../perf/receive/Cargo.lock) selects one h2 0.4.21
-encoder and decoder in the same executable. In each direction stream 3 had one
-HEADERS with END_HEADERS, no continuation or trailers. Request block hex:
-`82 86 be 04 85 61 14 8e 8a 3f` (TLS changes `86` to `87` for the scheme).
-Response: `88 be 0f 0d 82 71 af` on all four, then one 64-byte DATA frame.
-The warm connection permits indexed fields, including Date. Date rollover can
-change later blocks; identical samples rule out extra HPACK work here, not
-cache effects or every possible header workload.
+**New core.** [Io::attempt](../crates/ritsu-core-proto/src/source.rs) already
+uses `may_try`, conditional `nothing_left(seen)` and a checked wait. Exclusive
+`poll_io` can trust a positive short TCP transfer below 1 GiB only with
+`trusts_short`; it is not a model for arbitrary closures. [Hand polling](../crates/ritsu-core-proto/src/source/polling.rs)
+tries first and rechecks a fresh subscription because the operation may
+change. For a separate stream-only trial, route a fixed receive through
+`attempt` with the existing multi-reader ticket and checked wait instead of
+the unconditional probes. Preserve budget, broken watches and ticket transfer
+on home change. Do not use the single-waiter path for shared readers. Count
+its own baseline first; do not transfer the two-call estimate to that core.
 
-## Ranked experiments and comparison rules
-
-Predictions below are falsifiable screening thresholds, not measured shares.
-Use unchanged Ritsu as control and unchanged Tokio as reference.
-
-1. **Repeated empty reads:** predict at least 5% lower Ritsu CPU/reply on
-   both transports. First isolate only re-polls: in a benchmark-only TCP read
-   path, after budget admission and checking driver failure, poll an existing
-   read listener with the current waker. If still pending, return pending without a socket attempt. On an edge
-   retire the listener and attempt the read. Keep the first subscribe/retry,
-   failure handling and write path intact. Expect 4 → 2 and 5 → 2 empty calls
-   if Linux reproduces this trace. Unchanged counts invalidate the experiment;
-   a reproducible saving below 5% despite the count drop rejects this size.
-   Do not change generic `poll_read_with`: it promises an attempt on each
-   budgeted poll. A production change needs separate checks for replacement
-   wakers, deferred polls, descriptor migration, failure, EOF and lost edges.
-2. **Task submission and retirement:** predict another 3–10% on both. Compare
-   a benchmark-only direct detached spawn for this fixed-lifetime server,
-   keeping one task per stream and checking admission and completion. Below
-   3% with equal polls rejects that size. Detaching is not a replacement for
-   executor cancellation on drop.
-3. **Zeroing:** predict less than 5% plain and no direct TLS saving. Vary only
-   the plain read offer with a safe cap above the request size; check actual
-   initialization and require unchanged frames, calls and polls. A ≥5% plain
-   gain refutes the estimate. This cannot explain the common TLS penalty.
-
-## Linux ARM repeats
-
-Use stable 1.101.0 locked release builds, one fixed client and alternating
-candidate/control order. Apply the [pilot exclusions](http2-measure.md).
-Take the median of seven valid within-round ratios per host, then the median
-across four new hosts, excluding the initial screen. Limits fixed before the
-executor repeat: serial CPU/reply ≤0.97 on **both** transports; elsewhere
-≤1.03. Everywhere require p99 ≤1.03 and replies/s ≥0.97.
-
-[Executor](https://github.com/mkusaka/ritsu/actions/runs/52556797724)
-(`d31b1fbc` vs `ac55d689`, both with read reuse) tested two registry
-acquisitions instead of three, **not** detached spawn. It kept admission,
-cancellation and completion. The [first host](https://github.com/mkusaka/ritsu/actions/runs/52554819829)
-saved 6–8% (0.943/0.919) but HTTP/1.1 p99 was 1.052. No serial saving
-repeated: host CPU ratios were 1.034/1.007, 0.996/0.995, 1.008/0.998 and
-1.077/1.072. Neither transport met 0.97.
-
-| Repeat | Cell (plain / TLS) | Replies/s | CPU/reply | p99 |
-| --- | --- | --- | --- | --- |
-| Executor | Serial | 0.985 / 0.996 | 1.021 / 1.003 | 1.005 / 1.000 |
-| Executor | 9 | 1.000 / 1.000 | 0.967 / 0.946 | 1.000 / 1.002 |
-| Executor | HTTP/1.1 | 1.003 | 0.996 | 0.976 |
-| Executor | Echo | 0.995 | 1.020 | 1.000 |
-
-Cell 10 had only two complete hosts per transport against a minimum of
-three. Do not rank it. The serial results give no reason to change the
-executor; they do not establish that registry operations are free.
+**Prediction for rank 1:** serial empty receives 2 → 1 on each transport and
+2% less CPU/reply on each. Unchanged counts refute the mechanism; less than
+2% refutes the size. **Adoption limit:** require CPU/reply ≤0.990 on each
+serial transport, ≤1.030 elsewhere, p99 ≤1.030 and goodput ≥0.970 in every
+row, no correctness failures or new exclusions. Compare only rank 1 against
+this reuse change, same eight rows, stable locked builds, fixed client,
+separate traces and untraced alternating pairs as above. Require four complete
+hosts of seven valid pairs per row; report all hosts and exclusions. Missing
+pairs or a client bottleneck are inconclusive. Repeat separately on kqueue
+before enabling it there; never pool platforms or cores.

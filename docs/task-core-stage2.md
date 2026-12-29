@@ -14,9 +14,24 @@ does not repeat them.
 | The others | State on 2026-12-29 |
 | --- | --- |
 | Sockets and timers are served within 20 ms while all workers are blocked | Built in the prototype, and a Linux sample met the limit. Repeat it on the version that replaces. [Design and limits](task-core-blocked.md) |
-| The shutdown is proved | Tests only |
+| The shutdown is proved | Open. [Roll decisions, recount and wake obligations](task-core-shutdown.md) verified; not worker retirement or wake delivery |
+| [Repeat both security audits](#security-at-rehearsal) | Open. No replacement while any row below is open |
 | The [long soak](core-soak.md) has passed | Both 9,000 s runs passed on `5884675d`, before the scheduler changes of 29 December. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
 | Windows, macOS and Linux | The prototype runs on all three. Timers on Windows are [later](platforms.md#the-new-core-on-windows) |
+
+### Security at rehearsal
+
+Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”.
+
+| Required evidence | State |
+| --- | --- |
+| Every named runtime test passes on the moved core, or the audit names its successor and that test passes. The [list of missing counterparts](audit-gaps.txt) is empty | Open |
+| Recheck each verdict that relied on the present core, including code readings and “not applicable”. Resolve open findings | Open |
+| The default connection scope enforces finite resource limits and deadlines. Tests exceed each limit and deadline | Open |
+| Miri passes on the new core itself, including its unsafe task paths | Open |
+| Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | Open |
+
+`python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto` and tests included through its shim, not just another test in the same audit row. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
 
 ## Before it, each step green on main
 
