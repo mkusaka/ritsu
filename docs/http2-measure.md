@@ -21,9 +21,19 @@ replies finish. Upload consumes 1 MiB before replying with 64 bytes. Download
 streams one GiB. Other responses are 64 bytes. Require 200 and exact body sizes.
 
 Void the pair on any error, timeout (120 s per sample), client CPU ≥ 160% of
-one core, or fixed-rate p99 dispatch lag ≥ 5 ms. These screens cannot exclude
+one core, any client thread ≥ 90% of a core, a change of thread population,
+or fixed-rate p99 dispatch lag ≥ 5 ms. These screens cannot exclude
 a serial client bottleneck; confirm saturation with more clients before claiming
 capacity. Report only complete seven-pair cells: medians of within-pair Ritsu /
 Tokio goodput, server CPU/request and scheduled p99. Record p50 and p99.9 and
-Linux process I/O call counts as diagnostics. CPU tick resolution can swamp short
-samples; no CPU ratio with zero ticks. No ranking from incomplete cells.
+Linux process I/O call counts as diagnostics. Sum per-thread `/proc/PID/task/TID/schedstat` runtime deltas; no CPU ratio
+with zero runtime. `syscr` and `syscw` include non-socket reads and writes,
+not epoll or futex calls. They do not by themselves establish causality.
+
+`python3 perf/h2.py --smoke` checks both transports and runtimes without
+printing timing data. To replay one recorded row, start `h2bench tokio CERT 1`
+(or `ritsu`; `native` is reserved). Pass `-` instead of CERT for plain. Read
+the port, then run `h2bench client PORT CERT ROW`. Send a newline after each
+of `ready` and `done`. Retain the entire row as one argument. A future server
+can substitute at the port boundary; the scripts record application operations,
+not frame ordering or malformed wire inputs. No ranking from incomplete cells.
