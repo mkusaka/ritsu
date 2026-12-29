@@ -175,26 +175,88 @@ const BDP: [u8; 8] = [2, 4, 16, 16, 9, 14, 7, 7];
 
 #[test]
 fn bdp_probe_after_each_small_response_chunk() {
-    // Assume each ACK arrives before the next DATA.
-    for gap in [63, 10] {
+    // gRPC-Go v1.75.0: each ACK precedes the next DATA. The sample is
+    // too small for window growth; reads return stream credit at 65535/4.
+    for gap in [63, 10, 1, 0] {
         let mut s = Streams::new(1);
         let key = open(&mut s, 1, true);
-        for i in 0..19 {
+        for i in 0..if gap == 0 { 2048 } else { 2049 } {
             assert_eq!(s.tick(i * gap), Ok(Action::None));
             assert!(s.queue(key, 100) && s.commit(key, 100, false));
             assert_eq!(
                 input(&mut s, 0, 0, Payload::WindowUpdate(100)),
                 Ok(Action::None)
             );
-            let ping = input(&mut s, 0, 0, Payload::Ping(BDP));
-            if gap == 10 && i == 18 {
-                assert_eq!(ping, Err(Error::EnhanceYourCalm));
-            } else {
-                assert_eq!(ping, Ok(Action::Pong(BDP)));
-                s.control_sent();
+            assert_eq!(
+                input(&mut s, 0, 0, Payload::Ping(BDP)),
+                Ok(Action::Pong(BDP)),
+                "probe {} at {gap} ms intervals",
+                i + 1
+            );
+            s.control_sent();
+            if (i + 1) % 164 == 0 {
+                assert_eq!(
+                    input(&mut s, 1, 0, Payload::WindowUpdate(16_400)),
+                    Ok(Action::None)
+                );
             }
         }
+        if gap == 0 {
+            // Two tiny controls per sample; no refill in the same clock tick.
+            assert!(s.queue(key, 100) && s.commit(key, 100, false));
+            assert_eq!(
+                input(&mut s, 0, 0, Payload::WindowUpdate(100)),
+                Err(Error::EnhanceYourCalm)
+            );
+        }
     }
+}
+
+#[test]
+fn bdp_payload_and_grants_cannot_mint_probes() {
+    for (ack, chunks, allowed) in [(0, 0, 16), (0, 3, 17), (1, 3, 16)] {
+        let mut s = Streams::new(1);
+        let key = open(&mut s, 1, true);
+        for _ in 0..chunks {
+            assert!(s.queue(key, 100) && s.commit(key, 100, false));
+        }
+        // Several DATA frames before a probe buy at most one request, never an ACK.
+        for _ in 0..allowed {
+            assert_eq!(
+                input(&mut s, 0, 0, Payload::WindowUpdate(100)),
+                Ok(Action::None)
+            );
+            let action = input(&mut s, 0, ack, Payload::Ping(BDP)).unwrap();
+            if ack == 0 {
+                assert_eq!(action, Action::Pong(BDP));
+                s.control_sent();
+            } else {
+                assert_eq!(action, Action::None);
+            }
+        }
+        assert_eq!(
+            input(&mut s, 0, ack, Payload::Ping(BDP)),
+            Err(Error::EnhanceYourCalm)
+        );
+    }
+}
+
+#[test]
+fn progress_probes_still_reserve_control_slots() {
+    let mut s = Streams::new(1);
+    let key = open(&mut s, 1, true);
+    for _ in 0..128 {
+        assert!(s.queue(key, 1) && s.commit(key, 1, false));
+        assert_eq!(
+            input(&mut s, 0, 0, Payload::Ping([0; 8])),
+            Ok(Action::Pong([0; 8]))
+        );
+    }
+    assert!(s.queue(key, 1) && s.commit(key, 1, false));
+    assert_eq!(
+        input(&mut s, 0, 0, Payload::Ping([0; 8])),
+        Err(Error::EnhanceYourCalm)
+    );
 }
 
 #[test]

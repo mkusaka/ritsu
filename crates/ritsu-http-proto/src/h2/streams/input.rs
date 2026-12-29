@@ -101,7 +101,13 @@ impl Streams {
                 self.awaiting = None;
             }
             Payload::Ping(bytes) => {
-                self.rates.pay(Cost::Ping, self.now)?;
+                // One BDP probe per batch of committed DATA, never banked.
+                let cost = if !end && std::mem::take(&mut self.probe) {
+                    Cost::Tiny
+                } else {
+                    Cost::Ping
+                };
+                self.rates.pay(cost, self.now)?;
                 if !end {
                     self.control()?;
                     return Ok(Action::Pong(bytes));
