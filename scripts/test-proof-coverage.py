@@ -99,11 +99,19 @@ class Workspace(unittest.TestCase):
 
     def test_a_plain_test_clears_no_production_code(self):
         before = Coverage(self.root).gaps()
-        self.write("crates/ritsu/src/helper.rs", "fn push(n: u64) {}")
-        self.write("crates/ritsu/src/other.rs", "fn bare(s: &Mutex<Vec<u64>>) { push(1); s.lock().unwrap().push(1); }")
+        self.write("crates/ritsu/src/helper.rs", "fn submit(n: u64) {}")
+        self.write("crates/ritsu/src/other.rs", "fn bare(s: &Mutex<Vec<u64>>) { submit(1); s.lock().unwrap().push(1); }")
         self.write("crates/ritsu/src/lib.rs", FILES["crates/ritsu/src/lib.rs"] + "mod other;")
         self.write("crates/ritsu/tests/peer.rs", '#[path = "../src/helper.rs"] mod helper;')
         self.assertEqual(Coverage(self.root).gaps(), sorted([*before, "direct  crates/ritsu/src/other.rs bare"]))
+
+    def test_common_names_do_not_clear_unrelated_atomics(self):
+        self.write("crates/ritsu/src/lib.rs", FILES["crates/ritsu/src/lib.rs"] + "mod codec;")
+        self.write("crates/ritsu/src/codec.rs", "fn from() {} fn push() {} fn ready() {}")
+        self.write("crates/ritsu/proofs/codec.rs", '#[path = "../src/codec.rs"] mod codec;')
+        self.write("crates/ritsu/src/driver.rs", FILES["crates/ritsu/src/driver.rs"] +
+            "fn unrelated(a: &AtomicU64) { future::ready(Vec::push(v, u64::from(x))); a.store(1, Release); }")
+        self.assertIn("direct  crates/ritsu/src/driver.rs unrelated", Coverage(self.root).gaps())
 
     def test_latest_definition_wins(self):
         self.write("crates/ritsu/src/other/live_steps.rs", STEPS % ("live_steps", "other"))
