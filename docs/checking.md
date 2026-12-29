@@ -68,6 +68,14 @@ order in the [record](record/checking.md#code-of-the-user-that-stops) was a
 bug. See the [handoff regression](../crates/ritsu-check/tests/cancel_wake.rs)
 and [shutdown exceptions](runtime.md#shutdown-with-a-deadline).
 
+A [rendezvous receive](../crates/ritsu/src/channel/rendezvous.rs) clones the
+polling waker even when an offer is ready. A raw waker can run a destructor
+on **each** clone, not just the last reference. The tests stop that destructor:
+a budget yield must already have released the channel lock, and an accepted
+send must already have received its wake. Worker eviction also calls wakers
+in sequence: a stopped timer cannot delay the preceding reader notification,
+but a stopped reader can delay timers. Neither test assumes parallel callbacks.
+
 ## Does it find faults?
 
 [Failures and counterexamples](record/checking.md#does-it-find-faults)

@@ -824,8 +824,9 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
                 crate::primitives::retire_observer(turn.retired);
                 return Poll::Pending;
             };
+            let result=result.map(|(observer,value)|{wake_committed(observer);value});
             retire_committed(turn.retired);
-            Poll::Ready(result.map(|(observer,value)|{wake_committed(observer);value}))
+            Poll::Ready(result)
         """),
         (rendezvous, "state.readers.unreserved(state.offers.len())==0"),
     ]:

@@ -228,6 +228,7 @@ row itself only when new evidence confirms or refines it.
 | 0194 | 2026-12-29 | Bound HPACK before copying and keep the encoder stateless | adopted | A 4096-byte table holds at most 128 entries. Keeping newest first makes eviction a suffix removal. Static references and raw literals need no encoder rollback on reset. | [HPACK](http2-design.md#hpack-implementation-boundary) |
 | 0195 | 2026-12-29 | Use wire IDs and cumulative consumption offsets for HTTP/2 commands | adopted | At most 100 live entries of 112 bytes each on arm64. No tombstones or generations per slot; delayed consumption cannot return credit twice. | [streams](http2-design.md#stream-transitions-step-5) |
 | 0196 | 2026-12-29 | Keep the request HPACK context inside the HTTP/2 stream machine | adopted | An extra 48 inline bytes per connection on arm64 keeps even refused and late heads in wire order. Only admitted, validated heads reach dispatch. | [request fields](http2-design.md#stream-transitions-step-5) |
+| 0197 | 2026-12-29 | Notify an accepted rendezvous sender before retiring the receiver clone | adopted | With the clone destructor stopped, the sender saw 0 wakes instead of 1. Reorder the two callbacks after unlocking without adding another clone or lock. | [Blocking wakers](checking.md#code-of-the-user-that-stops) |
 
 ## Sources that disagree
 
