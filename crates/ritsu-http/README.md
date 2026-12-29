@@ -124,6 +124,59 @@ the wait for the next request. This needs a stream with its own
 `AsyncRead::read_append`, as sockets and TLS streams have. Other streams get a
 buffer of 8 KiB for each wait.
 
+### Errors at the handler boundary
+
+Name the dependency before `?` turns an elapsed timer into a generic
+application timeout. Convert the job error separately so it keeps its source.
+
+```rust
+use ritsu::{blocking, io::{AsyncRead, AsyncWrite}, time::timeout};
+use ritsu_http::{Error, Exchange, Response, proto::Status};
+use std::time::Duration;
+
+async fn quota<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>) -> Result<(), Error> {
+    let job = blocking::spawn(|| std::env::var("QUOTA"));
+    let value = timeout(Duration::from_secs(1), job).await
+        .map_err(|_| Error::Timeout("quota lookup"))?
+        .map_err(Error::other)?
+        .map_err(Error::other)?;
+    ex.respond(Response::text(Status::OK, value)).await
+}
+```
+
+### Streaming a file in either direction
+
+For a GET, finish the response after EOF. For a PUT, write to a temporary
+file and publish it only after success. `Exchange` has its own methods;
+`Transfer` handles short slice writes without calling `File::write_all(Vec<u8>)`.
+
+```rust
+use ritsu::{fs::File, io::{AsyncRead, AsyncWrite, Transfer}};
+use ritsu_http::{Error, Exchange, proto::{Headers, Status}};
+
+async fn download<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>, mut file: File<'_>)
+    -> Result<(), Error> {
+    ex.start(Status::OK, Headers::new(), None).await?;
+    let mut buf = [0; 8192];
+    loop {
+        let n = AsyncRead::read(&mut file, &mut buf).await?;
+        if n == 0 { break; }
+        ex.write(&buf[..n]).await?;
+    }
+    ex.finish().await
+}
+
+async fn upload<S: AsyncRead + AsyncWrite>(ex: &mut Exchange<S>, file: &mut File<'_>)
+    -> Result<(), Error> {
+    let mut buf = [0; 8192];
+    loop {
+        let n = ex.read(&mut buf).await?;
+        if n == 0 { return Ok(()); }
+        Transfer::new(&buf[..n]).write_all(file).await?;
+    }
+}
+```
+
 ### Facing untrusted clients
 
 **Changed:** a request body used to be unlimited unless the handler called
@@ -213,6 +266,40 @@ of an https origin itself.
   waiting request gives up its place
 - URLs with user information are rejected. Characters outside ASCII must be
   percent-encoded by the caller
+
+### Bounded GET
+
+`get` stops at the head. Give each attempt one second through the last
+body byte (at most 4096 body bytes), and both attempts together 1500 ms
+including backoff. Two counts the initial call and one retry, not two retries.
+A fresh client per attempt has no reused connection to replay on and follows
+no redirects. With a shared pool, a stale-connection replay would count as
+part of the same attempt.
+
+```rust
+use ritsu::time::{Backoff, Retry, timeout};
+use ritsu_http::{Client, ClientConfig, Error, TcpConnector, proto::Status};
+use std::{num::NonZeroU32, time::Duration};
+
+async fn fetch(url: &str) -> Result<Vec<u8>, Error> {
+    let client = Client::new(TcpConnector::new(), ClientConfig::default());
+    let mut response = client.get(url).await?;
+    if response.head().status != Status::OK {
+        return Err(Error::other("expected 200 OK"));
+    }
+    response.read_to_end(4096).await
+}
+
+async fn get(url: &str) -> Result<Vec<u8>, Error> {
+    let delay = Backoff::exponential(Duration::from_millis(25), Duration::from_millis(100));
+    Retry::new(NonZeroU32::new(2).unwrap(), delay)
+        .deadline(Duration::from_millis(1500))
+        .run_if(
+            |e| matches!(e, Error::Timeout(_) | Error::Io(_) | Error::UnexpectedEof),
+            |_| async { timeout(Duration::from_secs(1), fetch(url)).await? },
+        ).await.map_err(Error::other)
+}
+```
 
 ### Sending and receiving on one stream
 
