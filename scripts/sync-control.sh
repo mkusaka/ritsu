@@ -342,8 +342,10 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     rustc +stable --edition 2021 -O perf/src/bin/chunk_prefix.rs -o "$tmp/chunk-prefix"
     "$tmp/chunk-prefix"
 fi
+mkdir -p "$tmp/http/proofs/support"
+cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/support/"
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
-cp crates/ritsu-http-proto/src/plain.rs "$tmp/http/src/"
+cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
@@ -799,7 +801,83 @@ plain_control "s/ | (block\[k\] == b'\\\\n')//" 'invariant not satisfied'
 plain_control "s/ && input\[n\] != b'\\\\r'//" 'invariant not satisfied'
 plain_control 's/if input.len() < room {/if true {/' 'final(bytes).len() <= limit'
 plain_control 's/extend_from_slice(&input\[..n\])/extend_from_slice(\&input[..n \/ 2])/' 'postcondition not satisfied'
-echo 'Rejected four bulk copies that skip a line end, pass the limit or lose bytes.'
+plain_control '/found = found/s/==/!=/1' 'invariant not satisfied'
+plain_control '/found = found/s/==/!=/2' 'invariant not satisfied'
+plain_control 's/while n < len/while n > len/' 'postcondition not satisfied'
+plain_control 's/let room = limit - bytes.len();/return 0; let room = limit - bytes.len();/' 'postcondition not satisfied'
+echo 'Rejected eight bulk copies that skip a line end, give up early, pass the limit or lose bytes.'
+
+# Packed HTTP/1 headers.
+proto=crates/ritsu-http-proto
+cp "$proto/proofs/packed.rs" "$tmp/http/proofs/"
+packed_control() {
+    python3 scripts/mutate.py "$proto/src/packed.rs" "$tmp/http/src/packed.rs" "$1" "$2"
+    if "$verus" "$tmp/http/proofs/packed.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$3" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/1 packed mutation: $1"
+}
+packed_control 'let budget = cap - used;' 'let budget = cap;' 'postcondition not satisfied'
+packed_control 'number(input, 8)' 'number(input, 4)' 'postcondition not satisfied'
+packed_control 'self.0 = &input[n..]' 'self.0 = input' 'postcondition not satisfied'
+packed_control "b'~'" "b':'" 'postcondition not satisfied'
+packed_control 'fold(a[i]) != fold(b[i])' 'a[i] != b[i]' 'postcondition not satisfied'
+packed_control '(n / 256 % 256)' '(n / 512 % 256)' 'postcondition not satisfied'
+
+cp "$proto/src/"{plain,packed}.rs "$tmp/http/src/"
+http_parser_control() {
+    local src=$1 diagnostic=$4
+    python3 scripts/mutate.py "$proto/src/$src.rs" "$tmp/http/src/$src.rs" "$2" "$3"
+    if "$verus" "$tmp/http/proofs/framing.rs" --verify-only-module "$src" >"$tmp/log" 2>&1 ||
+        ! grep -Fq "$diagnostic" "$tmp/log" || ! grep -Fq "$src.rs:" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "$proto/src/$src.rs" "$tmp/http/src/"
+    echo "Rejected HTTP/1 $src mutation: $2"
+}
+http_parser_control declared 'number(item, 10)' 'number(item, 16)' 'postcondition not satisfied'
+http_parser_control declared '!consistent(length, value)' 'false' 'assertion failed'
+http_parser_control declared 'chunked || is_token(item)' 'true' 'postcondition not satisfied'
+http_parser_control declared 'boundary(length, next.is_some(), legacy)' 'boundary(length, false, legacy)' 'postcondition not satisfied'
+http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
+http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
+http_parser_control collect '*count += 1' '*count += 0' 'postcondition not satisfied'
+
+http_parser_control scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
+http_parser_control scan 'used += n;' 'used += 0;' 'assertion failed'
+http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
+http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
+http_parser_control body 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
+http_parser_control body 'take(input, left, max)' 'take(input, left, 0)' 'postcondition not satisfied'
+http_parser_control body 'used + data.len()' 'used' 'postcondition not satisfied'
+http_parser_control extensions 'rest[i + 1..]' 'rest[1..]' 'invariant not satisfied'
+http_parser_control extensions 'quoted(&rest[2..])' 'quoted(&rest[1..])' 'postcondition not satisfied'
+http_parser_control outgoing 'extend_from_slice(start[4])' 'extend_from_slice(start[3])' 'assertion failed'
+http_parser_control outgoing '!valid_value(v)' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'matches_name(name, "content-length".as_bytes())' 'false' 'postcondition not satisfied'
+http_parser_control outgoing 'write_length(out, length);' 'write_length(out, BodyLength::None);' 'postcondition not satisfied'
+
+# HTTP/1 field structure and serialization.
+cp crates/ritsu-http-proto/proofs/field_line.rs "$tmp/http/proofs/"
+field_control() {
+    python3 scripts/mutate.py crates/ritsu-http-proto/src/field_line.rs \
+        "$tmp/http/src/field_line.rs" "$1" "$2"
+    if "$verus" "$tmp/http/proofs/field_line.rs" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+field_control '!line.is_empty()' 'line.len() > 1'
+field_control 'i > 0 && matches!' 'i > 2 && matches!'
+field_control 'fields >= limit' 'fields > limit'
+field_control '[13u8, 10]' '[10u8, 10]'
+field_control 'extend_from_slice(value)' 'extend_from_slice(name)'
+echo 'Rejected five HTTP/1 field mutations.'
 
 # WebSocket: change production rules only, retaining the full parser contract.
 mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs"
