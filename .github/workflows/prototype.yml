@@ -91,7 +91,8 @@ jobs:
       - name: Counts that do not depend on the load
         run: |
           set -o pipefail
-          command -v strace || sudo apt-get install -y strace
+          if ! { command -v strace && command -v valgrind; }; then sudo apt-get update && sudo apt-get install -y strace valgrind; fi
+          python3 perf/local_driver.py | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/baseline.py prototype-counts --runtimes "$RUNTIMES" | tee -a "$GITHUB_STEP_SUMMARY"
           for features in counters counters,lazy-role; do
             echo "Looks at other workers for each second, $features" | tee -a "$GITHUB_STEP_SUMMARY"
