@@ -754,8 +754,10 @@ echo 'Rejected four bulk copies that skip a line end, pass the limit or lose byt
 hpack=crates/ritsu-http-proto
 mkdir -p "$tmp/http/src/h2/hpack"
 cp "$hpack/proofs/hpack.rs" "$tmp/http/proofs/"
+cp "$hpack/src/h2/hpack/"{bounds,bits}.rs "$tmp/http/src/h2/hpack/"
 hpack_control() {
-    local source=$hpack/src/h2/hpack/bounds.rs copy=$tmp/http/src/h2/hpack/bounds.rs
+    local file=${3:-bounds}.rs
+    local source=$hpack/src/h2/hpack/$file copy=$tmp/http/src/h2/hpack/$file
     sed "$1" "$source" >"$copy"
     if cmp -s "$source" "$copy" ||
         "$verus" "$tmp/http/proofs/hpack.rs" >"$tmp/log" 2>&1 ||
@@ -763,6 +765,7 @@ hpack_control() {
         cat "$tmp/log" >&2
         exit 1
     fi
+    cp "$source" "$copy"
 }
 hpack_control 's/index - 62 < count/index - 62 <= count/' 'postcondition not satisfied'
 hpack_control 's/while \*used > room/while *used > room \&\& room != 0/' 'postcondition not satisfied'
@@ -774,7 +777,9 @@ hpack_control 's/evict(entries, used, limit - bytes)/evict(entries, used, 0)/' '
 hpack_control 's/if byte < 128 {/if byte <= 128 {/' 'postcondition not satisfied'
 hpack_control 's/count == 1 \&\& n < \*limit/count == 1 \&\& n <= *limit/' 'postcondition not satisfied'
 hpack_control 's/Some(fixed\[i\])/Some(fixed[0])/' 'postcondition not satisfied'
-echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer and resize errors.'
+hpack_control 's/pending > 7/pending > 8/' 'postcondition not satisfied' bits
+hpack_control 's/node >= 512/node > 512/' 'invariant not satisfied' bits
+echo 'Rejected HPACK index, lookup, accounting, sensitivity, eviction, integer, resize, padding and EOS errors.'
 
 # Swapping the final endpoint roles discards accepted producer payloads.
 sed 's/^    if sending {/    if !sending {/' crates/ritsu/src/channel/group_drop.rs >"$tmp/group_drop.rs"

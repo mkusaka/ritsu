@@ -1,5 +1,7 @@
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
+#[path = "../src/h2/hpack/bits.rs"]
+mod bits;
 #[path = "../src/h2/hpack/bounds.rs"]
 mod bounds;
 use bounds::*;

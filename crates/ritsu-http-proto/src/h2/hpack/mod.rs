@@ -1,5 +1,6 @@
 //! Bounded HPACK for complete field blocks (RFC 7541). No HTTP validation,
 //! framing or I/O. Drive one decoder in wire order, including refused streams.
+mod bits;
 mod bounds;
 #[cfg(test)]
 mod codes;
@@ -11,6 +12,7 @@ mod tests;
 pub use encode::encode;
 mod tables;
 
+pub use bits::Error;
 pub use bounds::Field;
 use bounds::{append, insert, integer, lookup, updates};
 use tables::STATIC;
@@ -31,15 +33,6 @@ impl Block {
             Self::Trailers => 8192,
         }
     }
-}
-
-/// A decode failure is terminal for the connection, even on a refused stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Error {
-    /// Malformed representation or illegal table operation (COMPRESSION_ERROR).
-    Compression,
-    /// The field block exceeds local policy (ENHANCE_YOUR_CALM).
-    Limit,
 }
 
 /// Connection-local decoding context. The advertised table maximum is fixed
