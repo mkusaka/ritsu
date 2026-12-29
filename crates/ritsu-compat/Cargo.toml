@@ -30,7 +30,8 @@ pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ritsu-core-proto = { path = "../ritsu-core-proto" }
 ritsu-http = { path = "../ritsu-http" }
-ritsu-http-proto = { path = "../ritsu-http-proto" }
+# h2_driver includes the experimental wire even with just the hyper feature.
+ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
 ritsu-tls = { path = "../ritsu-tls", features = ["platform-verifier"] }
 ritsu-ws = { path = "../ritsu-ws" }
 # "rt" only to ask whether a runtime exists. No test starts one.
