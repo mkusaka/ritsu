@@ -84,6 +84,7 @@ SUITES = {
     "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
     "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1},
     "uring": {"group": "uring", "builds": ["crates/ritsu"], "minutes": 3.6},
+    "miri-proto": {"group": "miri", "builds": ["crates/ritsu-core-proto"], "minutes": 5.0},
     "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 0.5},
     "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 4.9},
     "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 3.4},

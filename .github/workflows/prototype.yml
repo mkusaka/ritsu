@@ -79,9 +79,7 @@ jobs:
           done
       - run: |
           rustup toolchain install nightly --profile minimal --component miri
-          for model in '' -Zmiri-tree-borrows; do
-            MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto --test task_history --test runtime --test groups --test group_check --test room_check --test scopes --test term_check
-          done
+          bash scripts/check.sh miri-proto
   counts:
     if: inputs.checks
     runs-on: ubuntu-24.04
