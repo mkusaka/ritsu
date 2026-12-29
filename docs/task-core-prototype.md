@@ -1338,5 +1338,10 @@ is more than 1.02 of that before.
 | A spawn from outside | | 0 | 0 | 3.2 ms |
 | A timer | | 1 | 100 | 3.5 ms |
 
-The first case needs the look in every round, and only that one, as the rules say. A test now runs the others with a
-look after an hour.
+Only the first case relies on a patrol. A test runs the others with a look after an hour.
+The 100 sleep limits above are an observation, not a requirement. In `proto` the worker handling
+the timer can call its peer for the event queue before the probe takes its first snapshot.
+If the peer leaves sleep with a patrol due, it can take the child then, without another wait.
+`proto-lazy` skips this handover when the watch is enabled. The probe checks one move per round
+and counts rounds with a patrol (`looks`, not just `limits`) and with a call between snapshots.
+A patrol already in progress can predate the snapshot. These counts do not bound elapsed time.
