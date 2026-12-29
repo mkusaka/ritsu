@@ -1,0 +1,130 @@
+//! The default limits over hours, in virtual time.
+mod common;
+use common::{Script, Step};
+use ritsu::{
+    io::{AsyncRead, Transfer},
+    time::{now, sleep, TestClock},
+    LocalExecutor,
+};
+use ritsu_http::{
+    proto::{Headers, Status},
+    Error, Exchange, Response, ServerConfig, ServerConnection,
+};
+use std::{future::Future, time::Duration};
+
+const HOUR: Duration = Duration::from_secs(3600);
+const GET: &str = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+const KEPT: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+const LAST: &str = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok";
+
+/// The output, the result and the duration of a connection with the defaults.
+fn run<F: Future<Output = Result<(), Error>>>(
+    steps: impl IntoIterator<Item = Step>,
+    handler: impl Fn(Exchange<Script>) -> F,
+) -> (String, Result<(), Error>, Duration) {
+    let (script, output) = Script::new(steps);
+    let connection = ServerConnection::new(script, ServerConfig::default());
+    let (result, time) = TestClock::new().run_until(&LocalExecutor::new(), async {
+        let start = now();
+        let result = connection.run(&handler).await;
+        (result, now() - start)
+    });
+    (output.text(), result, time)
+}
+
+async fn answer(mut exchange: Exchange<Script>) -> Result<(), Error> {
+    exchange.respond(Response::new(Status::OK).body("ok")).await
+}
+
+#[test]
+fn a_connection_that_is_never_idle_ends_with_an_announced_close() {
+    let steps = (0..200).flat_map(|_| [Step::Pause(Duration::from_secs(59)), data(GET)]);
+    let (text, result, time) = run(steps, answer);
+    result.unwrap();
+    // The request after 61 pauses is the last within the hour.
+    assert_eq!(text, KEPT.repeat(61) + LAST);
+    assert!(time < HOUR + Duration::from_secs(60), "{time:?}");
+}
+
+#[test]
+fn a_long_poll_gets_its_whole_answer_after_the_greatest_age() {
+    let (text, result, time) = run([data(GET), data(GET), Step::Stall], |exchange| async {
+        sleep(2 * HOUR).await;
+        answer(exchange).await
+    });
+    result.unwrap();
+    assert_eq!(text, LAST);
+    assert!(time >= 2 * HOUR);
+}
+
+#[test]
+fn a_stream_of_events_continues_beyond_the_greatest_age() {
+    let steps = [data(GET), data(GET), Step::Stall];
+    let (text, result, _) = run(steps, |mut exchange| async move {
+        exchange.start(Status::OK, Headers::new(), None).await?;
+        for _ in 0..4 {
+            sleep(HOUR).await;
+            exchange.write(b"event").await?;
+        }
+        exchange.finish().await
+    });
+    result.unwrap();
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let body = "5\r\nevent\r\n".repeat(4) + "0\r\n\r\n";
+    let first = format!("{head}{body}");
+    let second = first.replace("Transfer", "Connection: close\r\nTransfer");
+    // The first head came too early to announce the end, the second does.
+    assert_eq!(text, first + &second);
+}
+
+#[test]
+fn an_upgraded_connection_has_no_greatest_age() {
+    let offer = "GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n";
+    let steps = [data(offer), Step::Pause(5 * HOUR), data("late")];
+    let (text, result, _) = run(steps, |exchange| async {
+        let fields = [("Connection", "Upgrade"), ("Upgrade", "echo")];
+        let mut stream = exchange.upgrade(Headers::from_pairs(fields)?).await?;
+        let mut piece = [0; 4];
+        let count = stream.read(&mut piece).await?;
+        Ok(Transfer::new(&piece[..count])
+            .write_all(&mut stream)
+            .await?)
+    });
+    result.unwrap();
+    assert!(text.ends_with("\r\n\r\nlate"), "{text}");
+}
+
+/// Send the largest body that the defaults accept at this many bytes a second.
+fn upload(rate: usize) -> (String, Result<(), Error>, Duration) {
+    let size = 1 << 20;
+    let head = format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {size}\r\n\r\n");
+    let body = vec![b'x'; size];
+    let pieces = body.chunks(rate).flat_map(|piece| {
+        let piece = Step::Data(piece.into());
+        [Step::Pause(Duration::from_secs(1)), piece]
+    });
+    run(
+        [data(&head)].into_iter().chain(pieces),
+        |mut exchange| async {
+            exchange.read_to_end(usize::MAX).await?;
+            answer(exchange).await
+        },
+    )
+}
+
+#[test]
+fn the_default_configuration_bounds_the_whole_time_of_a_body() {
+    // Fast enough for the smallest rate, which alone allows 73 minutes.
+    let (text, result, time) = upload(300);
+    assert!(text.starts_with("HTTP/1.1 408 "), "{text} {time:?}");
+    assert!(matches!(result, Err(Error::Timeout(_))));
+    assert!(time < Duration::from_secs(602), "{time:?}");
+    // 16 kbit/s, less than a poor mobile connection.
+    let (text, result, _) = upload(2000);
+    result.unwrap();
+    assert_eq!(text, KEPT);
+}
+
+fn data(text: &str) -> Step {
+    Step::Data(text.into())
+}
