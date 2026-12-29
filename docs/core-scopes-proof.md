@@ -93,9 +93,13 @@ available capacity. Next give the two polls a named future with a linear
 receipt per grant; carry receipts through `Take::leave`, `Place::drop`,
 `spawn_charged`/`no_seat`, `Header` retirement and `Charge::drop`. The room
 lock and stock paths must conserve free, reserved and live units, including
-bytes and blocking jobs. The same unproved callback and task-local boundary
-must supply the inherited limit inside nested `block_on` and across runtimes;
-there is no automatic tree of separately constructed scopes.
+bytes and blocking jobs.
+
+**Open: nesting.** `limit_of` uses a `RefCell` in worker-local `CURRENT` or
+thread-local `BLOCKED`, which the pinned verifier cannot represent directly.
+Next specify the save, install and restore of the limit around each nested
+`block_on`, including unwind, then relate the inherited `Arc` to the same
+term at spawn. There is no automatic tree of separately constructed scopes.
 
 ## Slab: no live slot issued twice
 
@@ -114,6 +118,14 @@ hole or room to grow before inserting. A positive `has_room` suffices. The
 proof does not check that every caller does so, or that a caller cannot use
 a stale index **after** removal and reuse. `iter` and the separate shutdown
 proof's cardinality adapter are not part of this theorem.
+
+## Reproduce
+
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{term,ordered_group,scope_places,slab}.rs scripts/scopes-proof.py`
+with the pinned Verus. `library-proofs` includes the roots and their production
+mutations. For the bounded orders and native paths, run
+`cargo +stable test --locked -p ritsu-core-proto --test term_check --test group_check --test closing_check --test groups --test scopes --test scope_time --test limit --test supervise`
+and `cargo +stable test --locked -p ritsu-core-proto --lib -- scope::tests term::tests driver::tests`.
 
 ## Cases from the pinned implementations
 
