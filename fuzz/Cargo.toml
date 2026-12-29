@@ -21,6 +21,13 @@ ritsu-http-proto = { path = "../crates/ritsu-http-proto" }
 ritsu-ws = { path = "../crates/ritsu-ws" }
 
 [[bin]]
+name = "http_client"
+path = "fuzz_targets/http_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http_server"
 path = "fuzz_targets/http_server.rs"
 test = false

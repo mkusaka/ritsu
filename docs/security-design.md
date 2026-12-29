@@ -76,13 +76,13 @@ Each test failed before the fix, unless the row says otherwise.
 | New core: no test aborted a local task from another thread. No defect, the test passed at once | `a_local_task_aborted_from_another_thread_ends_on_its_worker` |
 | The plan for the new core did not repeat the audits | [Security at rehearsal](task-core-stage2.md#security-at-rehearsal), `scripts/audit-tests.py` |
 | No fuzz target for the server connection and the TLS handshake, one input length for all, HTTP/2 corpora not replayed on stable | `a78dfdd5`, `c8037fdf`, `de7e1388` |
+| No fuzz target for `ClientConnection` and redirects. No defect found | [Target](../fuzz/fuzz_targets/http_client.rs) `http_client`, replayed by [client_exchanges](../crates/ritsu-http/tests/client_exchanges.rs) |
 | The new core ran under Miri only in a workflow started by hand, unlike the review said ("never"). Changes now select it, under both borrow models | `c96adb9f` |
 | CI: two downloads without a digest, one action by tag, free choice of a runner by input | `646b56d5` |
 | CI: a contributor with one merged change could run workflows without approval | Setting changed on 2026-12-30, every outside contributor needs approval for [each run](ci.md) |
 
-Smaller gaps that remain: no fuzz target drives `ClientConnection` or redirects, Miri
-checks `ritsu` itself under tree borrows only, and what the runner providers allow for
-forks cannot be seen from the repository.
+Smaller gaps that remain: Miri checks `ritsu` itself under tree borrows only, and what the
+runner providers allow for forks cannot be seen from the repository.
 
 ## Before the planned features
 

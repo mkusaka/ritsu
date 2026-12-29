@@ -89,7 +89,8 @@ class Table(unittest.TestCase):
         self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
         # The in-memory transport is shared by tests and fuzz targets.
-        self.check(WHOLE | {"fuzz"}, edit=["crates/ritsu-http/tests/common/mod.rs"])
+        for name in ("mod", "client"):
+            self.check(WHOLE | {"fuzz"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
         self.check(WHOLE | {"fuzz"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
