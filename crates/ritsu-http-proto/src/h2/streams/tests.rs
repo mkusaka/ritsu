@@ -345,6 +345,27 @@ fn priority_ids_and_active_bound() {
 }
 
 #[test]
+fn discarded_upload_needs_reset_and_control_capacity() {
+    for controls in [false, true] {
+        let mut s = Streams::new(0);
+        if controls {
+            for _ in 0..128 {
+                s.control().unwrap();
+            }
+        } else {
+            for id in (1..128).step_by(2) {
+                let key = s.open(id, false);
+                s.cancel(key).unwrap();
+                s.control_sent();
+            }
+        }
+        let key = s.open(129, false);
+        s.feed(129, 0, Payload::Data(b"x")).unwrap();
+        assert_eq!(s.discard_data(key), Err(Error::EnhanceYourCalm));
+    }
+}
+
+#[test]
 fn resets_ack_and_control_budgets() {
     for local in [false, true] {
         let mut s = Streams::new(0);
