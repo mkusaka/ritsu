@@ -35,11 +35,11 @@ if ! grep -Fq 'error: postcondition not satisfied' "$tmp/mutant.log" ||
 fi
 echo 'Verus rejected the missing Empty restoration at the take postcondition.'
 
-cp "$root/proofs/exclusive_slot.rs" "$tmp/proofs/"
-sed 's/{(EMPTY,FULL)}/{(FULL,FULL)}/' "$root/src/atomic_slot_steps.rs" >"$tmp/src/atomic_slot_steps.rs"
-if "$verus" "$tmp/proofs/exclusive_slot.rs" >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py "$root/src/transitions.rs" "$tmp/src/transitions.rs" \
+    '_ => Err(value),' 'Slot::Full(_) => { *slot = Slot::Full(value); Ok(()) }, _ => Err(value),'
+if "$verus" "$tmp/proofs/publication.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'final($this).wf()' "$tmp/log"; then
+   ! grep -Fq '*final(slot) == *old(slot) && out == Err::<(), T>(value)' "$tmp/log"; then
     cat "$tmp/log" >&2
     exit 1
 fi
