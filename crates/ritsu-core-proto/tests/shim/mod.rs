@@ -43,6 +43,28 @@ impl Runtime {
     pub fn group<T: Send + 'static>(&self) -> Group<T> {
         Group(self.0.group())
     }
+    pub fn bounded(workers: usize, capacity: usize) -> Result<Self> {
+        Builder::new(workers).limit(capacity).build().map(Self)
+    }
+    pub fn spawner(&self) -> runtime::Spawner {
+        self.0.spawner()
+    }
+    pub fn shutdown_background(self) {
+        self.0.shutdown_background();
+    }
+    pub fn shutdown_timeout(
+        self,
+        limit: std::time::Duration,
+    ) -> std::result::Result<(), runtime::Stuck> {
+        self.0.shutdown(limit)
+    }
+    pub fn shutdown_graceful(
+        self,
+        grace: std::time::Duration,
+        limit: std::time::Duration,
+    ) -> std::result::Result<(), runtime::Stuck> {
+        self.0.shutdown_graceful(grace, limit)
+    }
     pub fn shutdown(self) {
         self.0.shutdown(std::time::Duration::from_secs(60)).unwrap();
     }
