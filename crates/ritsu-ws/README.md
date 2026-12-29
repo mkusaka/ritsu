@@ -162,8 +162,10 @@ nothing and the time stands still. At the default, a message of 16 MiB
 needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
 `max_message`.
 
-A blocked `send` has no limit in total as long as the peer takes some bytes within each
-`send_timeout`. Put `ritsu::time::timeout` around `send` if that matters.
+After `send_timeout` expires, the writer gets one last 10 ms retry window in case the
+application resumed late. An interrupted write or flush does not restart either window.
+A blocked `send` has no limit in total as long as the peer makes progress. Put
+`ritsu::time::timeout` around `send` if that matters.
 
 The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.
