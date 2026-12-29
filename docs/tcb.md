@@ -76,6 +76,22 @@ randomized traces against slices and a table of optional values, including
 partial drains and reacquisition. This samples the assumptions; it cannot
 establish std's implementation or the soundness of the verifier.
 
+### Experimental HTTP/3 field sections
+
+The [receiver proof](../crates/ritsu-http-proto/proofs/h3_fields.rs) is generic
+in two synchronous, deterministic, non-unwinding operations (`Sections`).
+Their results are uninterpreted, not assumed to be successful. The concrete
+`Wire` implementation is checked by review and [tests](../crates/ritsu-http-proto/tests/h3_fields.rs),
+not by the trait contract. `decode` selects the head or trailer budget and
+calls [static QPACK](qpack-proof.md). Its Huffman reader is the verified
+[HPACK bit loop](hpack-proof.md); the concrete tree, wrapper selection and
+error translation are tested. `project` uses the shared token, method, host, target,
+trailer and header checks and constructs the HTTP types, including joining
+Cookie and preserving the declared length and sensitivity. These conversions,
+std collection growth and drops are outside the non-unwinding proof. The
+`h3_request` corpus compares the result to the HTTP/2 receiver on the same
+lists. No clock, transport or user callback runs in the field layer.
+
 ### HTTP/2 vector reservation
 
 [The frame proof](http2-frame-proof.md) supplies a standard-library

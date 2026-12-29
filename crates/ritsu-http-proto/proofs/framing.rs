@@ -8,9 +8,9 @@ fn main() {}
 #[path = "../src/plain.rs"]
 mod plain;
 #[path = "../src/packed.rs"]
-mod packed;
+pub(crate) mod packed;
 #[path = "../src/collect.rs"]
-mod collect;
+pub(crate) mod collect;
 #[path = "../src/declared.rs"]
 mod declared;
 #[path = "../src/field_line.rs"]
@@ -20,7 +20,7 @@ mod headers;
 #[path = "../src/message.rs"]
 mod message;
 #[path = "../src/parse.rs"]
-mod parse;
+pub(crate) mod parse;
 #[path = "../src/scan.rs"]
 mod scan;
 #[path = "../src/extensions.rs"]
@@ -170,7 +170,7 @@ proof fn append_fields(a: Seq<u8>, b: Seq<u8>)
 }
 }
 
-mod checked {
+pub(crate) mod checked {
 use super::*;
 
 macro_rules! framing {
@@ -329,16 +329,19 @@ macro_rules! framing {
             fn accumulate($total:u64,$base:u64,$digit:u64)->(out:Option<u64>)
                 ensures out.is_some()==($total*$base+$digit<=u64::MAX),
                     out.is_some() ==> out.unwrap()==$total*$base+$digit,
+                no_unwind
             $number
 
             fn append_digit($val:u64,$ascii:u8,$r:u64)->(out:Option<u64>)
                 requires $r==10 || $r==16,
                 ensures out==bounded(extend(Some($val as nat),$ascii,$r)),
+                no_unwind
             $digit_step
 
-            pub(super) fn number($digits:&[u8],$radix:u64)->(out:Option<u64>)
+            pub(crate) fn number($digits:&[u8],$radix:u64)->(out:Option<u64>)
                 requires $radix==10 || $radix==16,
                 ensures out==if $digits.len()==0 {None}else{bounded(magnitude($digits@,$radix))},
+                no_unwind
             {
                 let mut $sum=Some(0u64);
                 let mut $pos=0usize;
@@ -423,8 +426,9 @@ macro_rules! framing {
                     else {None},
             $delimiter
 
-            pub(super) fn consistent($previous:Option<u64>,$value:u64)->(ok:bool)
+            pub(crate) fn consistent($previous:Option<u64>,$value:u64)->(ok:bool)
                 ensures ok==($previous.is_none() || $previous==Some($value)),
+                no_unwind
             $same
 
             pub(super) fn boundary($len:Option<u64>,$te:bool,$legacy:bool)->(out:Boundary)
@@ -434,9 +438,10 @@ macro_rules! framing {
                     (out==Boundary::CheckCoding)==($te && $len.is_none() && !$legacy),
             $frame
 
-            pub(super) fn is_text($byte:u8)->(ok:bool)
+            pub(crate) fn is_text($byte:u8)->(ok:bool)
                 ensures ok==($byte==9 || (32<=$byte && $byte!=127)),
                     ok ==> $byte!=10 && $byte!=13,
+                no_unwind
             $text
 
             fn digit_byte($sym:u64)->(c:u8)
@@ -523,26 +528,26 @@ pub(super) open spec fn length_line(l:BodyLength)->Seq<u8> {
 
 // Unlimited mathematical interpretation. Syntax errors and excessive
 // magnitude are distinct here, but both reject the field on the wire.
-pub(super) open spec fn symbol(b:u8)->nat {
+pub(crate) open spec fn symbol(b:u8)->nat {
     if 48<=b<=57 {(b-48) as nat}
     else if 65<=b<=70 {(b-55) as nat}
     else if 97<=b<=102 {(b-87) as nat}
     else {16nat}
 }
 
-pub(super) open spec fn extend(prior:Option<nat>,b:u8,radix:u64)->Option<nat> {
+pub(crate) open spec fn extend(prior:Option<nat>,b:u8,radix:u64)->Option<nat> {
     if prior.is_none() || symbol(b)>=radix {None}
     else {Some(prior.unwrap()*(radix as nat)+symbol(b))}
 }
 
-pub(super) open spec fn magnitude(bytes:Seq<u8>,radix:u64)->Option<nat>
+pub(crate) open spec fn magnitude(bytes:Seq<u8>,radix:u64)->Option<nat>
     decreases bytes.len(),
 {
     if bytes.len()==0 {Some(0nat)}
     else {extend(magnitude(bytes.drop_last(),radix),bytes.last(),radix)}
 }
 
-pub(super) open spec fn bounded(x:Option<nat>)->Option<u64> {
+pub(crate) open spec fn bounded(x:Option<nat>)->Option<u64> {
     if x.is_some() && x.unwrap()<=u64::MAX {Some(x.unwrap() as u64)}
     else {None}
 }
@@ -845,7 +850,7 @@ fn coding_list(tokens:&[(bool,bool)])->(result:Coding)
     state
 }
 
-pub(super) open spec fn field_number(field:Seq<u8>)->Option<u64> {
+pub(crate) open spec fn field_number(field:Seq<u8>)->Option<u64> {
     if field.len()==0 {None} else {bounded(magnitude(field,10))}
 }
 

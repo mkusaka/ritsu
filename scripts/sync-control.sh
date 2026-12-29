@@ -901,7 +901,9 @@ http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
 http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
 http_parser_control collect '*count += 1' '*count += 0' 'postcondition not satisfied'
 
-http_parser_control scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
+# Missing the blank line breaks the suffix invariant before the final postcondition.
+http_parser_control scan 'line.is_empty(),' 'false,' 'invariant not satisfied at end of loop body'
+grep -Fq 'answer == walk(Ok(self.cursor(false)),input@.skip(used as int)' "$tmp/log"
 http_parser_control scan 'used += n;' 'used += 0;' 'assertion failed'
 http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
 http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
@@ -1011,6 +1013,10 @@ ws_codec_control frame 'Some(Event::Message(Message::Binary(data)))' 'Some(Event
 ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
 ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
 echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'
+
+VERUS="$verus" bash scripts/h3-control.sh
+VERUS="$verus" bash scripts/qpack-control.sh
+VERUS="$verus" bash scripts/h3-fields-control.sh
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
