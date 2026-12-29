@@ -278,6 +278,21 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
 }
 
 #[test]
+fn a_pending_cr_is_not_a_complete_leading_blank() {
+    let mut request = RequestParser::new(Limits::default());
+    assert_eq!(request.parse(b"\r").unwrap(), (1, None));
+    assert!(request.is_partial());
+    assert_eq!(request.parse(b"\n").unwrap(), (1, None));
+    assert!(!request.is_partial());
+    assert_eq!(request.parse(b"\r").unwrap(), (1, None));
+    assert!(request.is_partial());
+
+    let mut response = ResponseParser::new(Limits::default());
+    assert_eq!(response.parse(b"\r").unwrap(), (1, None));
+    assert!(response.is_partial());
+}
+
+#[test]
 fn every_split_point_gives_the_same_result() {
     let corpus = valid()
         .into_iter()

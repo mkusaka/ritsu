@@ -89,6 +89,43 @@ must not delay the start of stress and duplex tests.
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
 
+## Parallel I/O controls
+
+On GitHub `ubuntu-24.04` (4 CPUs, 16 GiB), the same round-16 controls took
+**1557 s serial and 280 s parallel**. These are single full Checks samples
+with fresh Verus answers, not a prediction for other runners. The experiment
+changed both scheduling and the scope of individual negative proofs. The
+positive roots did not change. Both runs made 374 verifier calls (367 nonzero,
+7 successful); sorting the `Rejected` lines in the `io-controls` group, without
+removing duplicates, gave the same 303 lines. Some lines cover several edits.
+
+| Run and revision | I/O seconds | Largest verifier tree (MiB) | Job peak (MiB) |
+| --- | ---: | ---: | ---: |
+| [Serial](https://github.com/mkusaka/ritsu/actions/runs/52628291254), `6050e620`, shared with other proofs | 1557 | 745 | 6226 |
+| [Parallel](https://github.com/mkusaka/ritsu/actions/runs/52637580055), `949f6c2b`, dedicated job | 280 | 745 | 2577 |
+
+The longest serial calls were `late_status_control` (14.23 s),
+`false_success_control` (14.13 s) and `skip_live_window_control` (12.23 s).
+By root, framing took 188 s, HTTP/2 frames 161 s and drain batches 128 s.
+The parallel scripts took 248 s for HTTP/1, 203 for ring, 154 for buffer,
+117 for HTTP/2, 103 for sync, 100 for WebSocket, 77 for channel, 60 for
+HPACK and 25 for TLS. They overlap. Later additions to the suite are not
+part of this comparison.
+
+The first trial rejected an ambiguous `payload` selector and a solver limit
+when checking `read_head` alone. At module scope the blank-line mutation
+produced the expected postcondition **and** a resource limit during further
+error search. The suite failed despite identical rejection lines. Keeping
+module scope and raising just that search budget from 10 to 100 let it finish
+in 30.77 s. See [how to repeat a control](checking.md#verifier-controls).
+
+The live job log, step summary and `verus-times.md` artifact give elapsed
+seconds and peak summed RSS per launcher, including Verus and solver children,
+and for the whole suite runner. Samples every 100 ms can miss short peaks and
+count shared pages more than once. Neither sample implicates memory pressure;
+the earlier lost runner left no job log. Proof pools divide available CPUs
+among concurrent suites rather than each claiming all CPUs.
+
 ## Time to a result
 
 **Full Checks met the ten-minute target. Affected Checks missed six minutes.**

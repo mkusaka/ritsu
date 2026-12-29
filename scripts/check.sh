@@ -129,6 +129,8 @@ case "${1:-all}" in
     ;;
   features)
     bash scripts/dependencies.sh
+    # Dev dependencies enable internals, hiding unused test-clock accessors.
+    cargo +stable clippy --locked -p ritsu --lib --features test-clock,signal -- -D warnings
     cargo +stable clippy --locked --workspace --all-features --all-targets -- -D warnings
     # Links in the documentation of the crates for users
     RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo +stable doc --locked --no-deps --all-features \
@@ -277,7 +279,7 @@ case "${1:-all}" in
       scripts/streams-control.sh scripts/channel-control.sh scripts/hpack-control.sh \
       scripts/h3-control.sh scripts/qpack-control.sh scripts/h3-fields-control.sh \
       scripts/timer-control.sh scripts/h2-output-control.sh scripts/blocking-control.sh \
-      scripts/tls-control.sh
+      scripts/ws-session-control.sh scripts/tls-control.sh
     ;;
   storage-controls)
     bash crates/verus-memory/check-controls.sh
