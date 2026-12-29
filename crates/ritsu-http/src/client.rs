@@ -1,4 +1,6 @@
 //! One client connection, used for one request at a time.
+#[path = "client_steps.rs"]
+mod steps;
 use crate::{
     body::{Body, Content},
     duplex::{receive, Upload, Wait},
@@ -15,6 +17,7 @@ use std::{
     io,
     time::{Duration, Instant},
 };
+use steps::{advance, clean, Event, Phase};
 
 /// Informational responses skipped before one final response.
 const MAX_INTERIM: usize = 16;
@@ -72,9 +75,7 @@ pub struct ClientConnection<S> {
     /// Input was the last direction to move while both were active.
     reading: bool,
     body: BodyDecoder,
-    open: bool,
-    /// A request has been sent before.
-    used: bool,
+    phase: Phase,
 }
 
 /// What a request asks of the connection.
@@ -109,8 +110,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             reading: false,
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
-            open: true,
-            used: false,
+            phase: Phase::Fresh,
         }
     }
 
@@ -120,11 +120,13 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     pub fn is_reusable(&self) -> bool {
         // Bytes after a response answer no request. They could otherwise be
         // mistaken for the next response.
-        self.open
-            && self.upload.is_complete()
-            && !self.io.is_unflushed()
-            && self.body.is_done()
-            && self.io.buffered().is_empty()
+        clean(
+            self.phase,
+            self.upload.is_complete(),
+            self.io.is_unflushed(),
+            self.body.is_done(),
+            self.io.buffered().is_empty(),
+        )
     }
 
     /// Keep little memory while nothing is sent or received.
@@ -241,8 +243,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         encode_request(&mut out, method, target, headers, length, connection)
             .map_err(Error::from)?;
         // Restored only by a complete head.
-        self.open = false;
-        self.used = true;
+        self.phase = advance(self.phase, Event::Begin);
         self.upload = Upload::new(out, body);
         let mut received = false;
         let head = match self.next_head(purpose, &mut received).await {
@@ -266,12 +267,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             }
         };
         // A server may answer and close without reading the whole request.
-        self.open = true;
-        let framing = response_framing(method, &head).map_err(|error| {
-            self.open = false;
-            Error::from(error)
-        })?;
-        self.open &= head.wants_keep_alive() && framing != Framing::UntilClose;
+        let framing = response_framing(method, &head).map_err(Error::from)?;
+        let keep = head.wants_keep_alive() && framing != Framing::UntilClose;
+        self.phase = advance(self.phase, Event::Head(keep));
         self.body = BodyDecoder::new(framing, self.config.limits);
         Ok(head)
     }
@@ -330,7 +328,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             return Ok(0);
         }
         let result = self.read_body(dst).await;
-        self.open &= result.is_ok();
+        if result.is_err() {
+            self.phase = advance(self.phase, Event::Fail);
+        }
         result
     }
 
@@ -369,7 +369,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             )),
             Err(error) => Err(error),
         };
-        self.open = false;
+        self.phase = advance(self.phase, Event::Fail);
         result
     }
 
@@ -387,7 +387,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             body.extend_from_slice(&piece[..count]);
             fits = body.len() <= limit;
         }
-        self.open = false;
+        self.phase = advance(self.phase, Event::Fail);
         Err(Error::BodyTooLarge)
     }
 
@@ -399,8 +399,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     /// Refuse a used connection that has since closed or received bytes.
     /// Those bytes would otherwise become the answer to the next request.
     async fn check_idle(&mut self) -> Result<(), Error> {
-        if self.used && self.is_reusable() && self.is_stale().await {
-            self.open = false;
+        if matches!(self.phase, Phase::Answered) && self.is_reusable() && self.is_stale().await {
+            self.phase = advance(self.phase, Event::Fail);
             return Err(Error::InvalidState("the server ended the idle connection"));
         }
         Ok(())
