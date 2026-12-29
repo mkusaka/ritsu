@@ -9,6 +9,8 @@ pub(super) struct Lookout {
     outer: Queue,
     resting: AtomicBool,
     help: AtomicU64,
+    #[cfg(feature = "counters")]
+    requested: [crate::sys::sync::atomic::AtomicU32; 64],
     calls: Mutex<VecDeque<Waker>>,
     ready: Condvar,
 }
@@ -18,6 +20,8 @@ impl Lookout {
             outer: Queue::new()?,
             resting: AtomicBool::new(false),
             help: AtomicU64::new(0),
+            #[cfg(feature = "counters")]
+            requested: std::array::from_fn(|_| crate::sys::sync::atomic::AtomicU32::new(0)),
             calls: Mutex::default(),
             ready: Condvar::new(),
         })
@@ -43,6 +47,12 @@ impl Driver {
             return 0;
         }
         help.fetch_and(!others, SeqCst) & others
+    }
+    // A later scan can refresh a hint. Compare with the latest request,
+    // not a later observation of progress that did not request a steal.
+    #[cfg(feature = "counters")]
+    pub(crate) fn requested_turn(&self, worker: usize) -> u32 {
+        self.lookout.requested[worker].load(Relaxed)
     }
     pub(crate) fn caller(&self) {
         let r = &self.lookout;
@@ -137,6 +147,11 @@ impl Driver {
                     if last.replace(turn) == Some(turn) {
                         stalled |= 1 << i;
                         if waiting {
+                            #[cfg(feature = "counters")]
+                            {
+                                r.requested[i].store(turn, Relaxed);
+                                crate::metrics::requested();
+                            }
                             work |= 1 << i;
                         }
                     }

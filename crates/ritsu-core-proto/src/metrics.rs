@@ -81,6 +81,9 @@ const NAMES: &[&str] = &[
     "after_poll_moves",
     "help_locks",
     "help_moves",
+    "resumed_help_locks",
+    "resumed_help_moves",
+    "help_requests",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -254,9 +257,16 @@ pub(crate) fn search(after_poll: bool, moved: usize) {
         add(69, moved as u64);
     }
 }
-pub(crate) fn help(moved: usize) {
+pub(crate) fn help(moved: usize, resumed: bool) {
     add(70, 1);
     add(71, moved as u64);
+    if resumed {
+        add(72, 1);
+        add(73, moved as u64);
+    }
+}
+pub(crate) fn requested() {
+    add(74, 1);
 }
 
 /// Unstable counters for a dedicated lookout thread, separate from worker polls.
@@ -491,7 +501,10 @@ fn observations() {
             search(false, 3);
             search(true, 2);
             search(true, 0);
-            help(5);
+            requested();
+            requested();
+            help(2, true);
+            help(3, false);
             fetched(0, 8);
             fetched(8, 8);
             for action in [
@@ -529,8 +542,11 @@ fn observations() {
             ("search_locks", 12),
             ("after_poll_locks", 8),
             ("after_poll_moves", 8),
-            ("help_locks", 4),
-            ("help_moves", 20)
+            ("help_locks", 8),
+            ("help_moves", 20),
+            ("resumed_help_locks", 4),
+            ("resumed_help_moves", 8),
+            ("help_requests", 8)
         ]
     );
     #[cfg(all(feature = "metric-times", feature = "test-clock"))]

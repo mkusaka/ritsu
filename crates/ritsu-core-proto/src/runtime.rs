@@ -744,9 +744,13 @@ impl Shared {
             turns += 1;
             let mut help = self.driver.help(me);
             while help != 0 {
-                let _moved = self.steal(me, help.trailing_zeros() as usize);
+                let peer = help.trailing_zeros() as usize;
                 #[cfg(feature = "counters")]
-                crate::metrics::help(_moved);
+                let resumed =
+                    self.driver.requested_turn(peer) != self.workers[peer].turns.load(Relaxed);
+                let _moved = self.steal(me, peer);
+                #[cfg(feature = "counters")]
+                crate::metrics::help(_moved, resumed);
                 help &= help - 1;
             }
             if self.driver.used(me) {
