@@ -12,7 +12,7 @@ roll back a frame. The proof starts at codec events, not at wire bytes.
 | --- | --- | --- | --- |
 | Live IDs odd, distinct and at most `high`; idle targets above it; at most 100 combined | `new`, `find`, `active`, `head`, `retire_idle`, `remove`, `process` | `table`, `pushed`, `swapped` and both indexed scans. Admission is increasing, not physical array order. | Unbounded state or request aliasing |
 | At most one dispatch per ID; no later DATA or command effects on a retired stream | `receive`, `process`, `field_block`, `head`, `data`, `stream_control`, keyed commands | `delivery`, `no_replay` and stale-key postconditions, including cancellation between fragments. A stale discard can still spend connection-wide tiny credit. | Duplicate application effects or cross-request delivery |
-| Receive credit conserved and released once | `data`, `consume`, `grant`, `close`, `remove`, `reject`, `discard_data` | `total`, `payload`, `deletion`, `receipt` and `no_second_release`. Progress by the consumer is not proved. | Memory overcommit or lost credit |
+| Receive credit conserved and released once | `data`, `consume`, `grant`, `close`, `remove`, `reject`, `discard_data` | `exactly_once`, `payload`, `deletion`, `receipt` and `no_second_release`. Progress by the consumer is not proved. | Memory overcommit or lost credit |
 | Queued total equals live sum; at most 1 MiB and 65,536 per stream | `queue`, `writable`, `commit`, `close`, `remove` | `changed` and `swapped` prove both sums on the same vector. Successful end commits debit before possible removal. | Bypassed backpressure or underflow |
 | Send windows equal initial credit plus grants and SETTINGS deltas minus commits | `new`, `head`, `process`, `stream_control`, `apply_settings`, `apply_window`, `commit` | `ledger`, `adjusted`, `settings_result`, `committed` and `rows` check the deltas for every surviving row. Connection range [0, 2³¹−1], stream range [−(2³¹−1), 2³¹−1]. | Excess transmission or blocked responses |
 | Neither GOAWAY cut increases | `stop`, `process`, all intervening calls | `interval` treats the absent local cut as LAST; an installed cut stays installed. | Inconsistent retry boundary |
@@ -38,6 +38,13 @@ pending immediately. Consumption releases only the new prefix; removal
 releases the remaining suffix once to the connection. A grant moves pending
 to free, not back to held. This is accounting, not an eventual-consumption
 claim: unread bytes can stay held until consumption or retirement.
+
+`credit_step` counts charges at the wire and returns at the pending counter,
+adding back only selected connection grants. A DATA error either precedes the
+debit or accounts for the full frame. Starting at `new`, `exactly_once` proves
+at every prefix that cumulative charges equal cumulative returns plus the
+sum of the live unread suffixes. If the table is empty, returns equal charges.
+`interval` prevents a previously returned prefix from re-entering that sum.
 
 SETTINGS adjusts only locally open streams. Completed entries telescope to
 the latest initial window. A failing entry may have changed an exact prefix
@@ -74,10 +81,24 @@ reserve contract](tcb.md#http2-stream-allocation-and-codec-boundaries)),
 monotone milliseconds, unique epochs while commands survive, and the owner
 reserving output, not replaying selections and stopping on connection error.
 
+### Panic checks and the unwind boundary
+
+Verus checks bounds, integer operations and assertions on the executable
+paths, including the control retirement and monotone clock preconditions.
+`no_unwind` additionally verifies lookup, consumption, grants, the control
+counter and scalar credit rules. This stronger signature is **not** proved
+through all library calls. Adding it to `remove` and `append` on the pinned
+Verus revision `fb52791` reports “cannot show this call will not unwind” at
+`swap_remove`, `clear` and `extend_from_slice`. The [pinned vector contracts](https://github.com/verus-lang/verus/blob/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd/std_specs/vec.rs#L175-L213)
+provide functional results and the removal index precondition, not those
+unwind guarantees. The proof does not assume a new unwind axiom. The same
+boundary applies to allocation and the external field callback.
+
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
 and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
-The stream section of `scripts/sync-control.sh` checks 28 production mutations
+The stream section of `scripts/sync-control.sh` checks 30 production mutations
 and three false assertions. The negative cases include a second dispatch for
 trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
-wrong payment, a raised cut and an out-of-range index. The padded cancellation
+wrong payment, a raised cut, a body-only wire debit, control underflow and an
+out-of-range index. The padded cancellation
 test also exercises real fragment growth and a moved sibling.

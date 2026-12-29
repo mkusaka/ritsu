@@ -679,7 +679,7 @@ done
 mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
-    lookup unread queued commit slots stop dispatch late settings payment probe index peer; do
+    lookup unread queued commit slots stop dispatch late settings payment probe index peer wire underflow; do
     file=limits
     diagnostic='postcondition not satisfied'
     case "$rule" in
@@ -711,6 +711,8 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         probe) file=input; old='if !ack && self.probe'; new='if !ack || self.probe'; expected='bucket(cost) ==' ;;
         index) file=machine; old='self.live[i].id, key.connection'; new='self.live[i + 1].id, key.connection'; diagnostic='precondition not satisfied'; expected='self.live[i + 1]' ;;
         peer) file=input; old='self.peer_cut = rules::lower(self.peer_cut, last)'; new='self.peer_cut = LAST'; diagnostic='precondition not satisfied'; expected='b.peer_cut <= a.peer_cut' ;;
+        wire) file=input; old='self.receive, wire, keep'; new='self.receive, keep, keep'; expected='payload(*old(self)' ;;
+        underflow) file=machine; old='self.controls -= 1'; new='self.controls -= 2'; diagnostic='possible arithmetic underflow/overflow'; expected='self.controls -= 2' ;;
     esac
     cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine,input}.rs "$tmp/streams/src/h2/streams/"
     python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/streams/$file.rs" \

@@ -240,11 +240,13 @@ pub closed spec fn granted(a: Streams, b: Streams, key: Option<Key>, n: u32) -> 
 
 pub closed spec fn queued(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> bool {
     &&& command(a,b,k) && flows(a,b,0,0,0,0) && a.probe == b.probe
+    &&& a.receive == b.receive
     &&& if ok { !stale_key(a,k) && b.queued == a.queued + n } else { b == a }
 }
 
 pub closed spec fn committed(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> bool {
     &&& command(a,b,k) && flows(a,b,k.id,0,0,if ok { n as int } else { 0 })
+    &&& a.receive.free == b.receive.free && a.receive.pending <= b.receive.pending
     &&& if ok { !stale_key(a,k) && b.queued + n == a.queued && b.probe == (a.probe || n != 0) }
         else { quiet_table(a,b) && a.probe == b.probe }
 }
@@ -351,6 +353,7 @@ spec fn header(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> bool {
 
 spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> bool {
     &&& a.send == b.send && a.initial == b.initial && a.receive.free == b.receive.free
+    &&& a.receive.pending <= b.receive.pending
     &&& match r {
         Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) => {
             &&& a.high < id == b.high && a.cut.is_none() && k.id == id && k.connection == a.connection
@@ -365,7 +368,8 @@ spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> b
 
 spec fn payload(a: Streams,b: Streams,id: u32,len: usize,body: &[u8],end: bool,r: Result<Action, Error>) -> bool {
     &&& action_slots(a,b,r) && local(a,b,r) && b.probe == a.probe
-    &&& (r.is_ok() ==> b.receive.free + len == a.receive.free)
+    &&& a.receive.pending <= b.receive.pending
+    &&& (b.receive.free + len == a.receive.free || (r.is_err() && b.receive.free == a.receive.free))
     &&& (r.is_ok() && (!present(a.live@,id) || (body.len() == 0 && !end)) ==> paid(a,b,4))
     &&& match r {
         Ok(Action::Data(k,bytes,e)) => k.id == id && k.connection == a.connection && bytes@ == body@ && e == end
@@ -447,6 +451,8 @@ spec fn delivery(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> boo
 spec fn step(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool {
     &&& base(a,b) && action_slots(a,b,r) && delivery(a,b,f,r)
     &&& ledger(a,b,f,r)
+    &&& a.receive.pending <= b.receive.pending
+    &&& (!(f.payload is Data) ==> a.receive.free == b.receive.free)
     &&& (r.is_ok() ==> cost(a,b,f,r))
     &&& (b.probe ==> a.probe)
 }
@@ -690,6 +696,67 @@ proof fn no_replay(states: Seq<Streams>, calls: Seq<Call>, i: int, j: int, id: u
             let k = choose|k: int| 0 <= k < states[j].live.len() && states[j].live@[k].id == id;
             assert(states[j].live@[k].received <= MIB);
         }
+    }
+}
+
+// Count wire charges, not the unpadded slice. Failure before debit is the
+// only exception; a later failure (e.g. no reset slot) still counts the frame.
+spec fn wire(a: Streams, b: Streams, c: Call) -> int {
+    match c {
+        Call::Receive(f,r) if f.payload is Data =>
+            if r.is_err() && a.receive.free == b.receive.free { 0 } else { f.len as int },
+        _ => 0,
+    }
+}
+
+// Measure returns independently at pending, adding back exactly the grant
+// selected from that counter. The initial pending reserve is not a release.
+spec fn returned(a: Streams,b: Streams,c: Call) -> int {
+    b.receive.pending - a.receive.pending + match c {
+        Call::Grant(None,n) => n as int,
+        _ => 0int,
+    }
+}
+
+proof fn credit_step(a: Streams,b: Streams,c: Call)
+    requires valid(a), post(a,b,c),
+    ensures 0 <= returned(a,b,c), 0 <= wire(a,b,c),
+        b.receive.held + returned(a,b,c) == a.receive.held + wire(a,b,c),
+{
+    edge(a,b,c,0,0);
+    match c {
+        Call::Receive(f,r) => {
+            if f.payload is Data {
+                assert(b.receive.free + wire(a,b,c) == a.receive.free);
+            } else { assert(b.receive.free == a.receive.free); }
+        },
+        Call::Grant(k,n) => { if k.is_none() { assert(b.receive.pending == 0 && n == a.receive.pending); } },
+        _ => { assert(b.receive.free == a.receive.free); },
+    }
+}
+
+spec fn cumulative(s: Seq<Streams>, calls: Seq<Call>, n: int, charges: bool) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else {
+        cumulative(s,calls,n-1,charges) + if charges { wire(s[n-1],s[n],calls[n-1]) }
+            else { returned(s[n-1],s[n],calls[n-1]) }
+    }
+}
+
+// At every cut each charged byte is either returned once or still owned by
+// one live unread suffix. In particular, no outstanding debt at retirement.
+proof fn exactly_once(s: Seq<Streams>, calls: Seq<Call>, n: int)
+    requires trace(s,calls), start(s[0],s[0].connection), 0 <= n <= calls.len(),
+    ensures valid(s[n]), 0 <= cumulative(s,calls,n,false) <= cumulative(s,calls,n,true),
+        cumulative(s,calls,n,true) == cumulative(s,calls,n,false) + total(s[n].live@,true),
+        s[n].live.len() == 0 ==> cumulative(s,calls,n,true) == cumulative(s,calls,n,false),
+    decreases n,
+{
+    if n > 0 {
+        exactly_once(s,calls,n-1);
+        credit_step(s[n-1],s[n],calls[n-1]);
+        edge(s[n-1],s[n],calls[n-1],0,0);
     }
 }
 

@@ -23,7 +23,7 @@ pub struct Key {
 #[cfg_attr(verus_only, verus_verify)]
 impl Key {
     /// Wire identifier for output.
-    #[cfg_attr(verus_only, verus_spec(r => ensures r == key_id(self)))]
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == key_id(self) no_unwind))]
     pub fn id(self) -> u32 {
         self.id
     }
@@ -150,7 +150,7 @@ impl Streams {
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(k => ensures k.id == id, k.connection == self.connection))]
+    #[cfg_attr(verus_only, verus_spec(k => ensures k.id == id, k.connection == self.connection no_unwind))]
     fn key(&self, id: u32) -> Key {
         Key {
             connection: self.connection,
@@ -161,6 +161,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => ensures
         r.is_some() == (self.connection == key.connection && present(self.live@, key.id)),
         r.is_some() ==> r.unwrap() < self.live.len() && self.live@[r.unwrap() as int].id == key.id,
+        no_unwind
     ))]
     fn find(&self, key: Key) -> Option<usize> {
         let mut i = 0;
@@ -192,6 +193,7 @@ impl Streams {
         ensures quiet(*old(self), *final(self)), final(self).now == old(self).now,
             final(self).controls == old(self).controls + (if r.is_ok() { 1int } else { 0int }),
             *final(self) == (Streams { controls: final(self).controls, ..*old(self) }),
+        no_unwind
     ))]
     fn control(&mut self) -> Result<(), Error> {
         if self.controls == 128 {
@@ -204,12 +206,11 @@ impl Streams {
     /// Retire exactly one committed control action, not each short write.
     #[cfg_attr(verus_only, verus_spec(requires valid(*old(self)), slots(*old(self)) > 0,
         ensures quiet(*old(self), *final(self)), slots(*final(self)) + 1 == slots(*old(self)),
+        no_unwind
     ))]
     pub fn control_sent(&mut self) {
-        self.controls = self
-            .controls
-            .checked_sub(1)
-            .expect("no outstanding control action");
+        assert!(self.controls != 0, "no outstanding control action");
+        self.controls -= 1;
     }
 
     /// Start the receipt deadline when the codec finishes a local SETTINGS write.
@@ -375,6 +376,7 @@ impl Streams {
     /// Replays, stale commands and reports beyond the delivered prefix do nothing.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures consumed(*old(self), *final(self), key, through, r),
+        no_unwind
     ))]
     pub fn consume(&mut self, key: Key, through: u32) -> u32 {
         let Some(i) = self.find(key) else {
@@ -395,6 +397,7 @@ impl Streams {
     /// Zero means no frame. Reserve output first; never replay a selection.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures granted(*old(self), *final(self), key, r),
+        no_unwind
     ))]
     pub fn grant(&mut self, key: Option<Key>) -> u32 {
         let Some(k) = key else {

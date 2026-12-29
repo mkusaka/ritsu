@@ -160,6 +160,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(cost =>
         ensures bucket(cost) == (if !ack && old(self).probe { 4int } else { 2int }),
             *final(self) == (Streams { probe: ack && old(self).probe, ..*old(self) }),
+        no_unwind
     ))]
     fn ping_cost(&mut self, ack: bool) -> Cost {
         if !ack && self.probe {
@@ -430,6 +431,7 @@ impl Streams {
         r.is_ok() ==> r.unwrap().is_some() == present(self.live@,id),
         r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap() < self.live.len()
             && self.live@[r.unwrap().unwrap() as int].id == id,
+        no_unwind
     ))]
     fn active(&self, id: u32) -> Result<Option<usize>, Error> {
         if id % 2 != 1 || id > self.high {
