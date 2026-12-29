@@ -63,8 +63,9 @@ impl<W> Table<W> {
             Self::Few { waiting, .. } => waiting[side as usize].replace(waiter),
             Self::Many(lines) => {
                 let line = &mut lines[side as usize];
-                let old = line.waiting.pop_front().map(|(_, waiter)| waiter);
-                line.waiting.clear();
+                // Dropping others here would run code of a user under the lock. They stay until
+                // the next edge.
+                let old = line.waiting.pop_back().map(|(_, waiter)| waiter);
                 line.last = line.last.next();
                 line.waiting.push_back((line.last, waiter));
                 old
