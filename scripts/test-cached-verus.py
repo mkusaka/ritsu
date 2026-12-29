@@ -1,5 +1,9 @@
 """Check when a stored answer of the verifier is used, with a fake verifier."""
+from concurrent.futures import ThreadPoolExecutor
 import os
+import runpy
+import threading
+from unittest.mock import patch
 from pathlib import Path
 import shutil
 import subprocess
@@ -61,6 +65,27 @@ class Store(unittest.TestCase):
             self.assertIn(f"checked {path}", result.stdout)
             self.assertIn(f"details in {self.root / path}", result.stderr)
             return result.returncode, self.calls() - before
+
+    def test_concurrent_install(self):
+        install = runpy.run_path(str(self.root / 'scripts/cached-verus.py'))['install']
+        replace = os.replace
+        workers = 8
+        published = threading.Barrier(workers, timeout=30)
+        started = threading.Barrier(workers, timeout=30)
+
+        def publish(source, destination):
+            replace(source, destination)
+            # Hold all installers immediately after rename, before any can chmod.
+            published.wait()
+            try:
+                subprocess.run([self.launcher, 'src/step.rs'], cwd=self.root,
+                               capture_output=True, check=True, timeout=30)
+            finally:
+                started.wait()
+
+        with patch('os.replace', publish), ThreadPoolExecutor(workers) as pool:
+            results = list(pool.map(install, [self.root / 'release/verus'] * workers))
+        self.assertEqual(results, [self.launcher] * workers)
 
     def test_same_input(self):
         self.assertEqual(self.control(), (0, 1))
