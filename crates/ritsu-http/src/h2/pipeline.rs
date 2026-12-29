@@ -106,7 +106,11 @@ fn abandon_or_reset_before_selection_reclaims_accepted_bytes() {
 
 #[test]
 fn dropping_finished_exchange_does_not_abort_handler() {
-    let (rt, mut d) = setup();
+    let rt = Runtime::new(1, 16).unwrap();
+    let server = Arc::new(Server::default());
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    let mut d = Driver::new(io, rt.spawner(), server.clone(), 1).unwrap();
     let gate = Arc::new(ritsu::sync::Notify::new());
     let release = gate.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -129,6 +133,8 @@ fn dropping_finished_exchange_does_not_abort_handler() {
     d.turn(&mut cx(), 0, &h).unwrap();
     assert_eq!(d.budget.output.load(Relaxed), 0);
     assert_eq!(d.budget.used.load(Relaxed), BASE);
+    drop(d);
+    assert_eq!(server.0.load(Relaxed), 0);
 }
 
 #[test]
