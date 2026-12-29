@@ -2742,3 +2742,49 @@ recovery workload separate from these user-space proofs.
   separate ready enum or delegating to the fallible initializer increased
   steady-state cost on both hosts. The protected slow path costs more
   on first initialization. Recheck it separately from repeated reads.
+
+## 2026-12-29 — Two-worker screen and outstanding checks
+
+The per-worker queue is still experimental. The free Linux runs used
+`measure-shard` at `52e5f180`. For each scenario and metric, reject a host
+with fewer than three valid pairs out of five. Exclude closed samples above
+90% client saturation. Require the duplicate shared-core controls to agree
+within 3% on **each** of three hosts. Take the median of within-host median
+paired ratios. The numbers below compare against current Ritsu alone.
+Apply the [replacement rules](task-core.md#conditions-for-replacing-the-present-core)
+separately, including Tokio.
+
+| Run | Scenario/metric pairs passing duplicate check | CPU/reply examples vs current Ritsu |
+| --- | --- | --- |
+| [x64](https://github.com/mkusaka/ritsu/actions/runs/52438932340) | 28/77 | paced-1000 1.057, single-20000 1.076 |
+| [arm64](https://github.com/mkusaka/ritsu/actions/runs/52453911151) | 33/77 | even-paced 1.114, one-worker-paced 1.341 |
+
+Other pairs remain undecided. The [x64 ablations](https://github.com/mkusaka/ritsu/actions/runs/52470164738)
+at `f42ba488` cleared the duplicate check for 8/29 pairs. Removing the lookout
+and delivery threads together (`c576e947`) took CPU/reply to 0.809 of the
+unchanged candidate on even-paced and 0.817 on single-5000. This diagnostic
+loses blocked-worker support. It cannot identify the cost of either thread
+alone. Check [arm64](https://github.com/mkusaka/ritsu/actions/runs/52480928237)
+before drawing conclusions. The Linux blocked-worker test with 1, 2 or 8
+workers reported a worst socket delay of 0.779 ms and timer lateness of
+0.080 ms. These observations do not establish a bound. Miri used scans in
+place of nested epoll. Neither run proves shutdown.
+
+- [HTTP/2 step 5](http2-design.md) through `ae2bea31` passed 39 tests.
+  Verus verified 15 items and rejected three negative controls. This covers
+  scalar transitions. Collections, event order, field validation and timers
+  still rely on tests. The [hyper pilot](http2-measure.md) used the compatibility
+  layer. It did not measure the new protocol code. Repeat the client-limited
+  cases and the multi-connection teardown after the driver fix.
+- `8f828ab9` tests reader notification before a blocking eviction timer.
+  `09ea039a` wakes an accepted sender before retiring the receive waker.
+  The exhausted-budget path already unlocked in the right order. All six
+  rendezvous tests passed. Revisit the remaining [callback orders](mutation-gaps.txt).
+- The 90-minute nightly seeds job stopped during signals, before sim and
+  hostile_shuttle. Meeting took 21m50s, mailboxes 13m02s and endpoints
+  11m22s. The [five-way draft](https://github.com/mkusaka/ritsu/blob/4dc71360/scripts/nightly-seeds.sh)
+  assigns each integration target once. Keep the same first seed and scale
+  across jobs and time all five before adopting it.
+- [Client admission](fair-admission.md) recovered 1,000/1,000 probes from
+  3/1,000 at 0.27% lower flood goodput in the two-client CPU test.
+  HTTP fairness and scaling to more tenants remain unmeasured. The worker reported a separate baseline Clippy warning in `probe.rs`.

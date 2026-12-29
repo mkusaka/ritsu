@@ -41,7 +41,6 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 
 | Work | Waits for | Done when |
 | --- | --- | --- |
-| Single rules of the scheduler taken out, one at a time | The comparison of the new form with two workers | Each rule left has a number or a promise that breaks without it |
 | Paid run with 8 and 12 workers, about $1 | A way to the limit for CPU under a small load | Conditions 1 to 3 are judged by rules fixed before |
 | Proofs of the new form: sleeping, help for a blocked worker, single delivery of events, shutdown | Its rules are settled | On the production code, with wrong rules that are refused. What stays assumed is written down |
 | [Local executor](local-executor-new-core.md) on the new core | The new form on main | A caller can drive its own queue, a blocked poll does not strand its sockets |
@@ -49,8 +48,8 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Names and features as in `ritsu` | The same | The tests of `ritsu` run on the new core without changes to them |
 | Long [soak](core-soak.md) and [overload](overload.md) with 32 cores, about $0.66 | The version that will replace | No leak, no hang, recovery reported |
 | Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
-| Limits for tasks, bytes, jobs and time for each connection by default | The replacement, and the result on fair admission | One client cannot use up the server. The owner decides on the defaults |
-| HTTP/2: driver, and a server that is switched on by hand | Streams and flow control, and the replacement | Steps 6 and 7 of the [design](http2-design.md), then its gate against hyper |
+| Limits for tasks, bytes, jobs and time for each connection by default | The replacement and an owner decision on [fair admission](fair-admission.md) | One client cannot use up the server. The owner decides on the defaults |
+| HTTP/2: driver, and a server that is switched on by hand | The replacement | Steps 6 and 7 of the [design](http2-design.md), then its gate against hyper |
 | Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core
