@@ -82,6 +82,9 @@ transfer of a drained group.
   stock, units in transfer, served and held. Require matched returns, no
   waiter-number reuse, and account for wrapping return counters in the
   double scan. `room_check` and `room_loom` are tests, not this proof.
+  The close-versus-cancellation test drops a served waiter while a second
+  waits. It checks one wake per waiter, settlement by grant or closure,
+  zero units in use after return and no admission through a stopped part.
 
 Allocation, standard collections and locks, compiler atomics, advancing
 clocks, scheduling, kernel waits, and user poll, wake and destructor behavior
