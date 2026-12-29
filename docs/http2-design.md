@@ -409,6 +409,31 @@ is enabled.
 | D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
 | D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at 30 s the machine cancels even this stream; do not extend the 5 min lifetime |
 
+### Loopback acceptance
+
+`cargo +stable test -p ritsu-compat --features hyper --test h2_driver`
+passed on macOS arm64 (27 passed, one ignored listener for h2spec). The
+[test fixture](../crates/ritsu-compat/tests/native/network.rs) runs 15 cases
+on both loopback TCP and ritsu-tls with ALPN `h2`, plus two TLS-only cases.
+It drives the private driver with a simulated clock on Linux and macOS. The
+30 s wall timeout guards each case; it is not a performance assertion.
+
+| Cases | Observed result |
+| --- | --- |
+| D3, D6: zero window | 100 heads of 64 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
+| D4, D5: non-reader | With small socket buffers and credit for a 1 MiB response, pending output does not prevent processing PING, SETTINGS and invalid requests. Close at 128 waiting controls or 30 s without progress |
+| D7: fatal DATA followed by 45,000 bytes | One protocol-error GOAWAY, no answers to the suffix, clean output end. Drain until peer close or the configured limit, including with an open upload (0212) |
+| D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s or 60 s idle. For the preface, SETTINGS timeout wins the tie |
+| D9: tiny frames | At most 32 input frames per turn; 4,096 unknown frames accepted, the next closes |
+| D10: wrong protocol | No HTTP/1.1 fallback or h2c upgrade. With no ALPN the fixture closes without starting the driver |
+| Open upload | Half-close (early close_notify on TLS), abortive TCP close and TLS EOF without close_notify cancel. After local GOAWAY at 1, stream 1 can finish but 3 gets no reply; grace expiry cancels instead |
+
+Every driver run checks zero unjoined tasks and zero remaining server charges.
+These are protocol counters, not process memory or kernel buffer sizes. Exact
+read boundaries, single-byte writes, simultaneous server-budget exhaustion and
+handler schedules remain simulated. The fixture does not enable a server or
+establish a production ALPN or clock policy.
+
 ## HPACK implementation boundary
 
 [The codec](../crates/ritsu-http-proto/src/h2/hpack/mod.rs) takes one complete

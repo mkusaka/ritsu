@@ -3,7 +3,11 @@ use ritsu_http::{Response, ServeConfig};
 #[path = "../../ritsu-http/src/transport/futures.rs"]
 mod transport;
 
+mod common;
+
 mod native {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod network;
     include!("../../ritsu-http/src/h2/mod.rs");
     use super::{Response, ServeConfig};
     use bytes::Bytes;

@@ -346,17 +346,8 @@ fn d1_cancel_both_ways_and_hold_permits_until_join() {
     assert_eq!(starts.load(Relaxed), 127);
 }
 
-#[test]
-fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
+pub(crate) fn full_head() -> Vec<u8> {
     use ritsu_http_proto::h2::hpack::{encode, Block, Field};
-    let rt = Runtime::new(1, 256).unwrap();
-    let server = Arc::new(Server::default());
-    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
-    let h = Arc::new(hang);
-    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
-    d.turn(&mut cx(), 0, &h).unwrap();
-    d.wire.io.frame(4, 1, 0, &[]);
-    let base = server.0.load(Relaxed);
     let mut fields: Vec<_> = [
         (":method", "GET"),
         (":scheme", "http"),
@@ -384,7 +375,20 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
         });
         left -= size;
     }
-    let bytes = encode(Block::Head, &fields).unwrap();
+    encode(Block::Head, &fields).unwrap()
+}
+
+#[test]
+fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let server = Arc::new(Server::default());
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let h = Arc::new(hang);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    let base = server.0.load(Relaxed);
+    let bytes = full_head();
     for i in 0..100 {
         for (j, b) in bytes.chunks(PAGE).enumerate() {
             d.wire.io.frame(
