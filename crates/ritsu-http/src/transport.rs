@@ -172,9 +172,10 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         self.resume(limit).await?;
         if self.unflushed {
             let limit = self.pace.limit(limit);
-            let start = Instant::now();
+            let start = ritsu::time::now();
             let flushed = timeout(limit, self.flush_stream()).await;
-            self.pace.blocked = self.pace.blocked.saturating_add(start.elapsed());
+            let elapsed = ritsu::time::now().saturating_duration_since(start);
+            self.pace.blocked = self.pace.blocked.saturating_add(elapsed);
             flushed.map_err(|_| Error::Timeout("write"))??;
         }
         self.broken = false;

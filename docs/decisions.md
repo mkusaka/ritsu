@@ -281,6 +281,7 @@ row itself only when new evidence confirms or refines it.
 | 0247 | 2026-12-30 | Saturate the prototype's 100-year fallback at the clock limit | adopted | Adding 100 years can itself panic, so only if both additions fail, bisect the remaining range in at most 62 checked additions. | [Code and regression](../crates/ritsu-core-proto/src/time.rs) |
 | 0248 | 2026-12-30 | Count a pending CR as a partial HTTP/1 head | adopted | The scanner holds that 1 byte outside the line buffer. EOF there looked like a clean disconnect. Only a complete 2-byte leading CRLF may be skipped. | [Parser](../crates/ritsu-http-proto/tests/proto.rs), [server](../crates/ritsu-http/tests/server.rs) |
 | 0249 | 2026-12-30 | Lend the TLS sender to one poll outside the mutex | adopted | A synchronous transport wake held the outer lock, blocking reentry from the other half. With 2 halves only 1 waiter is needed. Return the sender before waking that waiter or reporting a concurrent failure. | [Regression](../crates/ritsu-tls/src/stream.rs), [proof boundary](tls-proof.md) |
+| 0250 | 2026-12-30 | Charge HTTP response flushes on the same clock as writes | adopted | Two 20 s flushes on the test clock passed a 30 s grace period because only writes charged virtual time. The system clock remains the default. | [Regression](../crates/ritsu-http/tests/age.rs) |
 
 ## Sources that disagree
 
