@@ -308,9 +308,14 @@ No claim about the HTTP/2 server follows from these checks.
   Require progress for enabled siblings under fair service and writable transport.
 - [Existing fuzz targets](../fuzz/fuzz_targets) `http_request`, `http_response`,
   `http_body`, `http_url` cover H1/URL, not H2. Keep them for shared regressions.
-  Add `h2_frame` (splits/sentinel), `hpack` (RFC 7541 Appendix C, table reuse,
-  round trips), `h2_connection` (bytes mixed with deterministic app/timer events,
-  bounded work and storage). Store minimized failures and run short/long CI jobs.
+  `h2_frame` checks splits and a sentinel; `hpack` checks table reuse and round trips.
+  Run `bash scripts/fuzz.sh 30 h2_connection` to compare whole and split reads
+  through the codec and stream machine. The first byte counts command bytes;
+  the remainder follows a fixed preface and SETTINGS. Commands modulo ten select
+  a frame, consume, stream grant, connection grant, queue, write, cancel, stop,
+  retire control or advance time. Remaining frames run after the commands.
+  The target tracks delivered and queued bytes and outstanding controls. Codec
+  errors must stick; stream errors require the owner to drop the connection.
 - Run pinned h2spec HTTP/2 and HPACK suites on fresh cleartext connections,
   then TLS. Record each discrepancy against 9113: it tests older 7540 rules,
   notably priorities. No blanket exclusions. Replay identical scripted clients
