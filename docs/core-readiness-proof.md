@@ -9,10 +9,10 @@ schedules, native tests and assumptions.
 | Property | Production functions | Evidence and open boundary | What a peer could gain if it fails |
 | --- | --- | --- | --- |
 | No lost readiness after a failed attempt: retry or a covering wake, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: SC report and clear history, registration gate and lock invariant for row counts. `readiness_check` exercises production steps. Open: retry loop and current waker across places. | Leave a request asleep with data queued. |
-| A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
+| A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Proved: short-count bound and sticky closed, urgent and broken indications. Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
 | A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: both row representations, promotion and stale-ticket preservation before long-number exhaustion. Tested by `a_table_is_two_plain_rows`. Open: binding tickets to the right source and side across migration. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Proved: key separation before a full period. Generation boundary tested. Open: slab ownership, lifetime and lookup through delivery. | Interfere with another connection after slot reuse. |
-| Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,edge}`, `Woken::wake` | Proved: `report` forwards both selected batches. Tested: hostile refusal, shutdown, migration. Open: enumerating all sources and running deferred callbacks. | Keep tasks and their resources alive after failure. |
+| Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,report,edge}`, `Woken::wake` | Proved: `report` forwards both selected batches. Tested: hostile refusal, shutdown, migration. Open: enumerating all sources and running deferred callbacks. | Keep tasks and their resources alive after failure. |
 | At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: exact transfer at unlock and ordered sink calls. Tested: order, replacement and panicking drop. Open: actual sink, destructor and callback behavior under driver locks. | Amplify wakes or block the driver by reentry. |
 
 ## Which reports can a clear consume?
@@ -32,6 +32,13 @@ cannot successfully announce either. This is a safety result, not a promise
 that a particular operation runs: a competing reader can drain the socket.
 [Controls](../scripts/readiness-proof.py) include passing today's word instead
 of the attempt's snapshot into the clear and omitting the report increment.
+
+`reported` checks that an edge adds exactly its signs. `sticky` checks that
+no word step loses closure, urgency or refusal, including on counter wrap.
+`short_read` composes the size predicate with `Seen::trusts_short`: only a
+positive partial transfer below 1 GiB and neither closure nor urgency qualifies.
+This says nothing about whether the caller has an eligible stream. A broken
+source is checked separately, before the operation.
 
 ## What leaves the table?
 
@@ -102,3 +109,31 @@ source lock. Delivery now calls `set` under that lock without cloning a source.
 The lock order is fetch, sources, waiter table. A sink there may only move
 wakers into the batch. Neither this call discipline nor a bound on how long
 a worker retains an event follows from the arithmetic.
+
+## Open compositions and next checks
+
+Direct attempts with Verus `0.2026.12.27.fb52791` reached these boundaries.
+The shared mutex and drain contracts do not supply a model of `Waker`.
+
+| Open theorem | Where verification stopped | Next step |
+| --- | --- | --- |
+| Retry or covering wake for a live operation, including a move | `Io::attempt` uses unsupported `OnceLock::get`, `io::Error::kind` and `Waker`. `poll_registered` mutably captures the operation. A competing drain is not evidence that this waiter ran. | Pass the attempt state explicitly into the retry loop. Carry an outstanding report until a retry, later drain or detached wake, and relate that wake to the current task. Include budget deferral and cancellation. |
+| Correct ticket across sources | `Operation::leave` also needs `OnceLock::get`; `place_after` captures `next` mutably, which the closure verifier rejects. Tickets have no source identity. | Give each live `Arc` a stable ghost identity. Carry it with the ticket, prove withdrawal on the old place before registration on a new one, then check `Registration::drop` against that invariant. |
+| No stale source access | `Slab::remove` uses unsupported `mem::replace`; `deliver` and `remove_with` cross a `Waker`-bearing source. The key itself repeats. | Verify the slab free list with swap and an occupied-slot invariant; relate both generation checks to the locked slot. Specify an event lifetime bound or provide a non-reuse design before claiming unconditional isolation. |
+| All waiters see refusal or shutdown | `Io::enter` mutably captures `first`; `Driver::close` collects live `Arc`s containing `Waker`. `report` does not establish that every source was visited. | Return publication status explicitly and prove a prefix invariant over the locked snapshot: each visited source owes its two batches to `Later` or has already delivered them. |
+| One actual waker call per registration outside locks | `Waker` and `Context::waker` have no stock spec. `FnMut` can be called under a contract, but mutable captures such as the push into scratch are unsupported. | Specify the batch sink as an explicit vector parameter. Carry one linear permission per detached entry into the unlocked drain and require release of both guards before `task::call`. Test unwind separately. |
+| The short-transfer shortcut is sound at each caller | `attempt` cannot yet connect the I/O result to the predicate; the kernel does not certify exhaustion for arbitrary streams. | Track actual offered space through `read_append`, TCP eligibility and an explicit syscall result contract. Retain the Unix passed-descriptor and EOF tests. |
+
+Assumptions: Rust ownership and drop behavior, successful allocation, vstd's
+collection contracts, the existing mutex handoff and initialization adapters,
+SeqCst visibility, truthful kernel events and syscall results, and terminating
+callbacks. No clock is used in the word proof; eventual service, advancing
+deadlines where applicable and worker progress are not proved. Loom in
+`readiness_check` runs the production readiness and table code against a
+simulated inbox, not a kernel, migration or an unbounded weak-memory proof.
+
+Run `python3 scripts/run-proofs.py crates/ritsu-core-proto/proofs/readiness.rs`
+and `python3 scripts/readiness-proof.py` with the pinned verifier. The latter
+is part of `library-proofs`. Run `cargo +stable test --locked -p ritsu-core-proto
+--test readiness --test readiness_check --test sockets --test split` for the
+bounded schedules, allocation check and native sockets.

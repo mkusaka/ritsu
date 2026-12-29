@@ -23,7 +23,7 @@ impl Number {
     }
 
     #[cfg_attr(verus_only, verus_spec(out => ensures out == wide(short), out.0@ == short@))]
-    fn from(short: NonZeroU32) -> Self {
+    fn widen(short: NonZeroU32) -> Self {
         #[cfg(verus_only)]
         proof! { broadcast use vstd::std_specs::nonzero::group_nonzero_axioms; assert(short@ != 0); }
         Self(NonZeroU64::new(u64::from(short.get())).unwrap())
@@ -36,7 +36,7 @@ fn next_short(n: NonZeroU32) -> NonZeroU32 {
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out == *old(slot), *final(slot) == value))]
-fn replace<T>(slot: &mut T, mut value: T) -> T {
+fn exchange_waiter<T>(slot: &mut T, mut value: T) -> T {
     std::mem::swap(slot, &mut value);
     value
 }
@@ -88,7 +88,7 @@ impl<W> Line<W> {
         out.last == wide(short), out.waiting@ == inline(wide(short), waiter),
     ))]
     fn promote(short: NonZeroU32, waiter: Option<W>) -> Self {
-        let last = Number::from(short);
+        let last = Number::widen(short);
         let mut waiting = VecDeque::with_capacity(usize::from(waiter.is_some()));
         if let Some(waiter) = waiter {
             waiting.push_back((last, waiter));
@@ -161,7 +161,7 @@ impl<W> Table<W> {
                     if q.len() > 0 { assert(q.drop_last() =~= Seq::empty()); }
                 }
                 *last = next_short(*last);
-                replace(&mut waiting[side as usize], Some(waiter))
+                exchange_waiter(&mut waiting[side as usize], Some(waiter))
             }
             Self::Many(lines) => {
                 let line = &mut lines[side as usize];
@@ -194,7 +194,7 @@ impl<W> Table<W> {
             let next = next_short(*last);
             if slot.is_none() && next.get() < u32::MAX {
                 *last = next;
-                return (Number::from(next), replace(slot, Some(waiter)));
+                return (Number::widen(next), exchange_waiter(slot, Some(waiter)));
             }
             if let Some(own) = number {
                 if slot.is_some() && own.0.get() == u64::from(last.get()) {
@@ -204,7 +204,7 @@ impl<W> Table<W> {
                         assert(found(q, own, 0));
                         assert(q.update(0, (q[0].0, waiter)) =~= seq![(q[0].0, waiter)]);
                     }
-                    return (own, replace(slot, Some(waiter)));
+                    return (own, exchange_waiter(slot, Some(waiter)));
                 }
             }
         }
@@ -218,7 +218,7 @@ impl<W> Table<W> {
         let line = &mut lines[side as usize];
         if let Some(own) = number {
             if let Some(i) = line.position(own) {
-                return (own, Some(replace(&mut line.waiting[i].1, waiter)));
+                return (own, Some(exchange_waiter(&mut line.waiting[i].1, waiter)));
             }
         }
         line.last = line.last.next();
@@ -329,15 +329,15 @@ spec fn inline<W>(last: Number, slot: Option<W>) -> Seq<(Number, W)> {
     match slot { Some(w) => seq![(last, w)], None => Seq::empty() }
 }
 impl Number {
-    pub closed spec fn id(self) -> u64 { self.0@ }
+    pub closed spec fn ticket_id(self) -> u64 { self.0@ }
 }
 pub open spec fn absent<W>(q: Seq<(Number, W)>, n: Number) -> bool {
-    forall|j: int| 0 <= j < q.len() ==> (#[trigger] q[j]).0.id() != n.id()
+    forall|j: int| 0 <= j < q.len() ==> (#[trigger] q[j]).0.ticket_id() != n.ticket_id()
 }
 pub open spec fn found<W>(q: Seq<(Number, W)>, n: Number, i: int) -> bool {
     &&& 0 <= i < q.len()
-    &&& q[i].0.id() == n.id()
-    &&& forall|j: int| 0 <= j < i ==> (#[trigger] q[j]).0.id() != n.id()
+    &&& q[i].0.ticket_id() == n.ticket_id()
+    &&& forall|j: int| 0 <= j < i ==> (#[trigger] q[j]).0.ticket_id() != n.ticket_id()
 }
 impl<W> Table<W> {
     pub closed spec fn high(&self, s: int) -> Number {
@@ -357,22 +357,22 @@ impl<W> Table<W> {
     }
     pub open spec fn alone(&self, before: &Self, s: int, w: W, old: Option<W>) -> bool {
         let q = before.entries(s);
-        let top = before.high(s).id();
+        let top = before.high(s).ticket_id();
         let max = if before is Few { u32::MAX as u64 } else { u64::MAX };
         &&& before is Few ==> q.len() <= 1 && top <= u32::MAX
-        &&& self.high(s).id() == (if top < max { top + 1 } else { top as int })
+        &&& self.high(s).ticket_id() == (if top < max { top + 1 } else { top as int })
         &&& old == (if q.len() == 0 { None } else { Some(q.last().1) })
         &&& self.entries(s) =~= (if q.len() == 0 { q } else { q.drop_last() }).push((self.high(s), w))
     }
     pub open spec fn stored(&self, before: &Self, s: int, ticket: Option<Number>, w: W, out: (Number, Option<W>)) -> bool {
         let q = before.entries(s);
-        let top = before.high(s).id();
+        let top = before.high(s).ticket_id();
         match out.1 {
             None => {
                 &&& ticket is Some ==> absent(q, ticket->0)
                 &&& out.0 == self.high(s)
-                &&& out.0.id() == (if top < u64::MAX { top + 1 } else { top as int })
-                &&& self is Few ==> out.0.id() < u32::MAX
+                &&& out.0.ticket_id() == (if top < u64::MAX { top + 1 } else { top as int })
+                &&& self is Few ==> out.0.ticket_id() < u32::MAX
                 &&& self.entries(s) == q.push((out.0, w))
             },
             Some(v) => {

@@ -74,10 +74,7 @@ pub(crate) struct Place {
     readiness: Arc<Readiness>,
 }
 
-/// Whether a transfer of a TCP stream shows that nothing is left.
-pub(crate) fn is_short(count: usize, asked: usize) -> bool {
-    0 < count && count < asked && count < 1 << 30
-}
+pub(crate) use crate::readiness::is_short;
 
 /// What a source needs to be watched.
 pub trait Watch {

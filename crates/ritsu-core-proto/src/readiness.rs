@@ -70,6 +70,14 @@ pub struct Signs {
     pub broken: bool,
 }
 
+/// Size test for the plain TCP shortcut. The caller must also check `Seen::trusts_short`.
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (0 < count < asked && count < 1073741824)))]
+pub(crate) fn is_short(count: usize, asked: usize) -> bool {
+    #[cfg(verus_only)]
+    proof! { assert(1usize << 30 == 1073741824) by(bit_vector); }
+    0 < count && count < asked && count < 1 << 30
+}
+
 /// The word as an operation saw it before it began.
 #[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,10 +87,17 @@ pub struct Seen(u32);
 impl Seen {
     /// Whether a short transfer means that nothing is left. Not after the end, which came in
     /// the same edge, and not with urgent data.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.bits() & 2 == 0 && self.bits() & 4 == 0)))]
     pub fn trusts_short(self) -> bool {
+        #[cfg(verus_only)]
+        proof! {
+            let w = self.0;
+            assert((w & (2u32 | 4) == 0) == (w & 2 == 0 && w & 4 == 0)) by(bit_vector);
+        }
         self.0 & (CLOSED | URGENT) == 0
     }
     /// Whether nobody watches the source.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.bits() & 16 != 0)))]
     pub fn is_broken(self) -> bool {
         self.0 & BROKEN != 0
     }
@@ -100,7 +115,8 @@ fn has_waiters(word: u32) -> bool {
     word & WAITING != 0
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures ready(out), waits(out) == waits(word), out / 32 == if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }))]
+#[cfg_attr(verus_only, verus_spec(out => ensures ready(out), waits(out) == waits(word), reported(word, out, signs),
+    out / 32 == if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }))]
 fn after_edge(word: u32, signs: Signs) -> u32 {
     let closed = if signs.closed { CLOSED } else { 0 };
     let urgent = if signs.urgent { URGENT } else { 0 };
@@ -146,7 +162,12 @@ enum Step {
     NoWaiter,
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures out is Some ==> acts(step.kind(), word, out->0), step is Edge || step is NoWaiter ==> out is Some, step is Waiter ==> out is Some == !ready(word)))]
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out is Some ==> acts(step.kind(), word, out->0),
+    match step { Step::Edge(signs) => out is Some && reported(word, out->0, signs), _ => true },
+    step is NoWaiter ==> out is Some,
+    step is Waiter ==> out is Some == !ready(word),
+))]
 fn after(word: u32, step: Step) -> Option<u32> {
     match step {
         Step::Edge(signs) => Some(after_edge(word, signs)),
@@ -168,6 +189,9 @@ pub struct Ticket {
 
 #[cfg(verus_only)]
 verus! {
+impl Seen {
+    pub closed spec fn bits(self) -> u32 { self.0 }
+}
 impl Step {
     // Which rule that is.
     spec fn kind(self) -> Kind {
