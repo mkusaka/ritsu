@@ -73,6 +73,30 @@ class Capacity(unittest.TestCase):
                 self.assertEqual(row['counts'], valid)
                 self.assertEqual(row['per_second'], 100)
 
+    def test_capacity_diagnostics(self):
+        options = argparse.Namespace(only='capacity-reuse', runtimes=('tokio',), rounds=1)
+        normal = list(baseline.diagnostic_cases('lone', baseline.LONE))
+        self.assertEqual(normal, [(*baseline.LONE[0], baseline.WINDOW)])
+        with (patch.object(baseline, 'build'), patch.object(baseline, 'build_prototypes'),
+              patch.object(baseline, 'run', return_value='1 copy\n'),
+              patch.object(baseline.defaults, 'cpu_sets', return_value=([0, 1], [2, 3])),
+              patch.object(baseline.defaults, 'Child') as child, patch.object(baseline, 'cpu_time', return_value=0),
+              patch.object(baseline, 'ran', return_value={7: 1}), patch.object(subprocess, 'run'),
+              patch.object(subprocess, 'Popen') as trace, contextlib.redirect_stdout(io.StringIO()) as output):
+            child.return_value.expect.return_value = (['addr'], [['replies', '400', '1', '2']])
+            trace.return_value.returncode = 0
+            trace.return_value.communicate.return_value = ('@calls[7, 45]: 200\n@recv_eagain[7]: 100\n', None)
+            for group in (baseline.threads, baseline.profile):
+                child.reset_mock()
+                group(options)
+                child.assert_called_with([2, 3], measure.CLIENT, 'addr', 1000, 16384, 'capacity-reuse', 1500, 10000, 2)
+            self.assertIn('interval:ms:2500', trace.call_args.args[0][-1])
+            self.assertIn('recv_eagain 1.000', output.getvalue())
+            self.assertIn('copy', output.getvalue())
+            trace.return_value.returncode = 1
+            with self.assertRaisesRegex(RuntimeError, 'missing capacity counts'):
+                baseline.threads(options)
+
     def test_three_hosts_common_rounds_and_control(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
