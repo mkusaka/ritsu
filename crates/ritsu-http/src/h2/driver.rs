@@ -491,6 +491,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
         )?;
         let controls = self.wire.controls.len();
         self.receipts()?;
+        if self.budget.relieved() {
+            for s in &self.live {
+                s.mail.changed.notify_one();
+            }
+        }
         if self.live.is_empty() {
             self.wire.idle.get_or_insert(now);
         }

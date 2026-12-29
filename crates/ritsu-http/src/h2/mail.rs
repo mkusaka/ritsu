@@ -43,6 +43,7 @@ pub(crate) struct Budget {
     pub output: AtomicUsize,
     pub ready: Notify,
     signalled: AtomicBool,
+    starved: AtomicBool,
     #[cfg(test)]
     pub locks: AtomicUsize,
     #[cfg(test)]
@@ -76,6 +77,7 @@ impl Budget {
             output: AtomicUsize::new(0),
             ready: Notify::new(),
             signalled: AtomicBool::new(false),
+            starved: AtomicBool::new(false),
             #[cfg(test)]
             locks: AtomicUsize::new(0),
             #[cfg(test)]
@@ -104,6 +106,23 @@ impl Budget {
         }
         charge.output = output;
         Some(charge)
+    }
+    /// None if the siblings hold all the output. Signal the driver, then wait.
+    fn queue(self: &Arc<Self>, n: usize) -> Result<Option<Charge>, ()> {
+        let mut charge = self.reserve(n, false).ok_or(())?;
+        charge.output = claim(&self.output, n, MIB);
+        if !charge.output {
+            self.starved.store(true, Relaxed);
+            return Ok(None);
+        }
+        Ok(Some(charge))
+    }
+    /// Whether to wake the streams that found the output full. True only with space
+    /// for any piece, so that each round of retries admits one and nobody spins.
+    pub fn relieved(&self) -> bool {
+        self.starved.load(Relaxed)
+            && self.output.load(Relaxed) + PAGE <= MIB
+            && self.starved.swap(false, Relaxed)
     }
 }
 impl Drop for Budget {
@@ -164,25 +183,34 @@ impl Command {
     }
     #[cfg(test)]
     pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
-        Self::piece(b, headers, end, Piece::Copy(data))
+        Self::piece(b, headers, end, &mut Piece::Copy(data))?.ok_or(())
     }
-    fn piece(b: &Arc<Budget>, headers: bool, end: bool, data: Piece<'_>) -> Result<Self, ()> {
-        let len = data.as_ref().len();
+    /// None leaves the data in place while the output is full.
+    fn piece(
+        b: &Arc<Budget>,
+        headers: bool,
+        end: bool,
+        data: &mut Piece<'_>,
+    ) -> Result<Option<Self>, ()> {
+        let len = (*data).as_ref().len();
         // An empty END_STREAM still needs a receipt but retains no payload.
         let charge = if len == 0 {
             None
         } else {
-            Some(b.reserve(len, true).ok_or(())?)
+            let Some(charge) = b.queue(len)? else {
+                return Ok(None);
+            };
+            Some(charge)
         };
-        Ok(Self {
+        Ok(Some(Self {
             headers,
             end,
-            bytes: match data {
+            bytes: match std::mem::replace(data, Piece::Copy(&[])) {
                 Piece::Copy(b) => Cow::Owned(b.to_vec()),
                 Piece::Keep(b) => b,
             },
             _charge: charge,
-        })
+        }))
     }
 }
 pub(super) struct State {
@@ -444,31 +472,38 @@ impl Endpoint {
         }
         Ok(())
     }
-    async fn send_piece(&self, headers: bool, end: bool, data: Piece<'_>) -> Result<(), ()> {
+    async fn send_piece(&self, headers: bool, end: bool, mut data: Piece<'_>) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
         loop {
-            {
+            let starved = {
                 let mut state = self.mail.lock();
                 if !matches!(state.slot, Slot::Empty) {
                     return Err(());
                 }
                 // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
                 let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
-                if state.active + queued + data.as_ref().len() <= 2 * PAGE
-                    && (end || state.queue[1].is_none())
-                {
-                    let command = Command::piece(&self.mail.budget, headers, end, data)?;
-                    state.started |= self.started;
-                    if end {
-                        state.slot.publish(command).map_err(|_| ())?;
-                    } else {
-                        let index = usize::from(state.queue[0].is_some());
-                        state.queue[index] = Some(command);
+                let fits = state.active + queued + data.as_ref().len() <= 2 * PAGE
+                    && (end || state.queue[1].is_none());
+                if fits {
+                    let command = Command::piece(&self.mail.budget, headers, end, &mut data)?;
+                    if let Some(command) = command {
+                        state.started |= self.started;
+                        if end {
+                            state.slot.publish(command).map_err(|_| ())?;
+                        } else {
+                            let index = usize::from(state.queue[0].is_some());
+                            state.queue[index] = Some(command);
+                        }
+                        break;
                     }
-                    break;
                 }
                 state.waiting = true;
+                fits
+            };
+            if starved {
+                // Space may have returned before the mark. The driver looks again.
+                self.mail.signal();
             }
             self.mail.changed.notified().await;
         }

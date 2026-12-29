@@ -171,7 +171,9 @@ The cost is an explicit finish and runtime checks for invalid call order.
   per stream even with trailers. DATA can use 16 KiB, encoded field blocks
   still at most 8 KiB. Tiny writes cannot grow the slot count. The bounded
   wire batch is separate.
-  A full queue waits; shared budget exhaustion can instead fail the send.
+  A full queue waits, and so does a stream that finds the 1 MiB of queued
+  output of its connection in use. The driver wakes it once a page fits.
+  Exhaustion of the connection or server memory budget still fails the send.
   A slow peer sees only an ordered prefix as both windows permit, then
   more on credit. Empty final DATA needs no credit. Read consumption returns
   credit. A blocked stream does not block selection of eligible siblings;

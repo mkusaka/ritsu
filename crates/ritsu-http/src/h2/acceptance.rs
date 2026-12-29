@@ -604,6 +604,86 @@ fn concurrent_growth_cannot_overbook() {
 }
 
 #[test]
+fn hundred_large_replies_wait_for_output_space() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(|mut x: Endpoint| async move {
+        x.respond(
+            Response::new(Status::OK).body(vec![7; 3 * PAGE]),
+            Headers::new(),
+        )
+        .await
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(8, 0, 0, &(8 * MIB as u32).to_be_bytes());
+    for id in (1..200).step_by(2) {
+        d.wire.io.frame(1, 5, id, GET);
+    }
+    let reset = |d: &Driver<Socket>| d.wire.io.frames().iter().any(|f| f.0 == 3);
+    pump(&mut d, &h, |d| {
+        reset(d) || d.budget.output.load(Relaxed) > MIB - PAGE
+    });
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 1, 0, 0]);
+    pump(&mut d, &h, |d| {
+        assert!(!reset(d), "a full connection failed a reply");
+        assert!(d.budget.output.load(Relaxed) <= MIB);
+        d.wire
+            .io
+            .frames()
+            .iter()
+            .filter(|f| f.0 == 0 && f.1 == 1)
+            .count()
+            == 100
+    });
+    let frames = d.wire.io.frames();
+    let bytes: usize = frames.iter().filter(|f| f.0 == 0).map(|f| f.3.len()).sum();
+    assert_eq!(bytes, 300 * PAGE);
+    for _ in 0..100 {
+        join(&rt, &mut d);
+    }
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+}
+
+#[test]
+fn replies_that_found_the_output_full_are_woken_without_a_timer() {
+    let rt = Runtime::new(4, 256).unwrap();
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[0, 4, 0, 1, 0, 0]);
+    io.frame(8, 0, 0, &(8 * MIB as u32).to_be_bytes());
+    for id in (1..200).step_by(2) {
+        io.frame(1, 5, id, GET);
+    }
+    // Slower than the handlers, so that they fill the output.
+    io.write = 4096;
+    let d = Driver::new(io, rt.spawner(), Arc::default(), 1).unwrap();
+    let stop = CancellationToken::new();
+    let (done, finished) = (AtomicUsize::new(0), stop.clone());
+    let h = Arc::new(move |mut x: Endpoint| {
+        let reply = async move {
+            x.respond(
+                Response::new(Status::OK).body(vec![7; 3 * PAGE]),
+                Headers::new(),
+            )
+            .await
+        };
+        // The last admission stops the driver, which then drains every reply.
+        if done.fetch_add(1, Relaxed) == 99 {
+            finished.cancel();
+        }
+        reply
+    });
+    // The clock stands still, so a lost wake stops the connection.
+    let run = d.run(Clock::default(), stop, ServeConfig::default(), h);
+    let task = rt.spawn(run).unwrap();
+    let result = rt
+        .block_on(ritsu::time::timeout(Duration::from_secs(20), task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, (Ok(()), 0));
+}
+
+#[test]
 fn built_in_replies_need_no_output_space() {
     let (rt, mut d) = setup();
     let h = Arc::new(|_x: Endpoint| async { Ok(()) });

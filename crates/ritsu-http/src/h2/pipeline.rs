@@ -54,6 +54,22 @@ fn interim_response_still_needs_a_final_reply_on_return() {
 }
 
 #[test]
+fn output_released_before_the_wait_is_not_missed() {
+    let (_rt, mut d, mut x, _) = replay(0);
+    x.started = true;
+    let full = d.budget.reserve(MIB, true).unwrap();
+    let mut head = std::pin::pin!(x.send(true, false, b"\x88"));
+    assert!(head.as_mut().poll(&mut cx()).is_pending());
+    drop(full);
+    // No other stream is left to start the turn that looks for space.
+    assert!(std::pin::pin!(d.budget.ready.notified())
+        .poll(&mut cx())
+        .is_ready());
+    d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+    assert_eq!(head.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+}
+
+#[test]
 fn accepted_bytes_still_need_a_successful_flush() {
     for fail in [true, false] {
         let (_rt, mut d, mut x, server) = replay(5);

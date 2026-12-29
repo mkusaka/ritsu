@@ -297,6 +297,7 @@ row itself only when new evidence confirms or refines it.
 | 0263 | 2026-12-30 | Batch HTTP/2 receive credit at half windows | adopted | Keep batching in replay (ARM plain upload CPU 1.420 to 1.091 across combined runs), but release early on stalls and discards because closed DATA timed out in two h2spec cases. | [Credit](http2-api.md#bulk-bodies), [selection proof](http2-proof.md#from-single-calls-to-histories), [screen](http2-measure.md#bulk-replay) |
 | 0264 | 2026-12-30 | Read the next 9-byte header separately during bulk uploads | open | Reading 16 KiB first moved 1,047,930 bytes per plain MiB to fit frame tails; align the next full page in the same two polls, at the risk of an extra read for a shorter successor. | [Proposal](http2-api.md#bulk-bodies) |
 | 0265 | 2026-12-30 | Verify WebSocket payload consumption separately from the decoder loop against one byte fold | adopted | The monolithic loop exceeded the solver limit even at `--rlimit 20`; the split proves event and first-error equality at the default limit on four seeds without adding a count to errors. | [WebSocket proofs](websocket-proof.md) |
+| 0266 | 2026-12-30 | Let an HTTP/2 stream wait when its connection has 1 MiB of output queued | adopted | At 32 KiB per stream, 33 large replies filled the limit; the other sends failed, and the 65th reset closed the connection of a correct client. hyper also waits for capacity. | [Contract](http2-api.md#handler-contract), [test](../crates/ritsu-http/src/h2/acceptance.rs) |
 
 ## Sources that disagree
 
