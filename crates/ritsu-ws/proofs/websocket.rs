@@ -1,10 +1,27 @@
 #![feature(proc_macro_hygiene)]
 #[path = "../src/frame/rules.rs"]
 mod rules;
+#[path = "../src/frame/mask.rs"]
+mod mask;
 use vstd::prelude::*;
 fn main() {}
 
 verus! {
+fn inversion(bytes: &mut [u8], key: [u8; 4], offset: usize, out: &mut Vec<u8>)
+    ensures final(bytes)@ == old(bytes)@, final(out)@ == old(out)@ + old(bytes)@,
+{
+    mask::apply_mask(key, offset, bytes);
+    mask::extend_masked(out, mask::turned(key, offset), bytes);
+    mask::apply_mask(key, offset, bytes);
+    assert forall|i: int| 0 <= i < bytes.len() implies #[trigger] bytes@[i] == old(bytes)@[i] by {
+        let x = old(bytes)@[i];
+        let y = key@[(offset + i) % 4];
+        assert((x ^ y) ^ y == x) by(bit_vector);
+    }
+    assert(bytes@ =~= old(bytes)@);
+    assert(out@ =~= old(out)@ + old(bytes)@);
+}
+
 // A peer at the same fragmentation boundary recovers FIN and the opcode.
 fn first_byte(mut sender: rules::Encoder, open: bool, fin: bool, op: rules::Opcode,
               length: usize, masked: bool)

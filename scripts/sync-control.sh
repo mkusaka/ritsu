@@ -754,6 +754,7 @@ echo 'Rejected four bulk copies that skip a line end, pass the limit or lose byt
 # WebSocket: change production rules only, retaining the full parser contract.
 mkdir -p "$tmp/ws/src/frame" "$tmp/ws/proofs"
 cp crates/ritsu-ws/proofs/websocket.rs "$tmp/ws/proofs/"
+cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
 ws_control() {
     python3 scripts/mutate.py crates/ritsu-ws/src/frame/rules.rs "$tmp/ws/src/frame/rules.rs" "$1" "$2"
     if "$verus" "$tmp/ws/proofs/websocket.rs" >"$tmp/log" 2>&1 ||
@@ -789,7 +790,42 @@ ws_control 'length > MAX_CONTROL_PAYLOAD' 'length > 126'
 ws_control 'self.closed = matches!(opcode, Opcode::Close)' 'self.closed = false'
 ws_control 'self.open = !fin' 'self.open = fin'
 ws_control '0x80 } else { 0 } | opcode.bits()' '0x40 } else { 0 } | opcode.bits()'
-echo 'Rejected incorrect WebSocket headers, budgets, payload consumption and encoder transitions.'
+cp crates/ritsu-ws/src/frame/rules.rs "$tmp/ws/src/frame/"
+ws_mask_control() {
+    python3 scripts/mutate.py crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/mask.rs" "$1" "$2"
+    if "$verus" "$tmp/ws/proofs/websocket.rs" --verify-only-module mask >"$tmp/log" 2>&1 ||
+        ! grep -Eq 'invariant not satisfied|assertion failed|postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+}
+ws_mask_control 'offset % 4' 'offset % 3'
+ws_mask_control 'bytes[i] ^= key[i % 4]' 'bytes[i] ^= key[i % 3]'
+ws_mask_control 'xor(tail, key)' 'xor(tail, [0; 4])'
+# The codec root also needs the ordinary message types and checked UTF-8 contracts.
+mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
+cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
+cp crates/ritsu-ws/proofs/codec.rs "$tmp/ws/proofs/"
+cp crates/ritsu-ws/proofs/support/text.rs "$tmp/ws/proofs/support/"
+cp crates/ritsu-ws/src/frame/mask.rs "$tmp/ws/src/frame/"
+cp crates/ritsu-ws/src/{frame,message,utf8}.rs "$tmp/ws/src/"
+ws_codec_control() {
+    local source=crates/ritsu-ws/src/$1.rs dest=$tmp/ws/src/$1.rs
+    python3 scripts/mutate.py "$source" "$dest" "$2" "$3"
+    if "$verus" "$tmp/ws/proofs/codec.rs" --verify-only-module "$1" >"$tmp/log" 2>&1 ||
+        ! grep -Eq 'invariant not satisfied|assertion failed|postcondition not satisfied' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "$source" "$dest"
+}
+ws_codec_control utf8 'self.len == 0' 'self.len == 1'
+ws_codec_control utf8 'self.len = tail.len()' 'self.len = 0'
+ws_codec_control frame 'self.failure = Some(error)' 'self.failure = None'
+ws_codec_control frame 'self.closed = true' 'self.closed = false'
+ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
+ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
+echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto
