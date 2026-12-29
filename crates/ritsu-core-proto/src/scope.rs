@@ -39,6 +39,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod places;
+
 /// How much a [`Scope`] may have at a time. None is no limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
@@ -102,8 +104,7 @@ impl Rest {
         };
         // The references leave the lock before they are used.
         let tasks = time.term.portion(self.last, PORTION);
-        let more = tasks.len() == PORTION;
-        self.last = tasks.last().map(|task| task.0).or(self.last);
+        let more = crate::term::advance(&mut self.last, &tasks, PORTION);
         tasks.into_iter().for_each(|(_, task)| task.abort());
         more
     }
@@ -314,13 +315,10 @@ impl Scope {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        match self.limit.refuses() {
-            None => self
-                .spawner
-                .spawn_charged(future, self.limit.clone())
-                .map_err(Rejected),
-            Some(_) => Err(Rejected(future)),
-        }
+        places::attempt(future, self.limit.refuses(), |future| {
+            self.spawner.spawn_charged(future, self.limit.clone())
+        })
+        .map_err(Rejected)
     }
 
     /// Wait for the place of one task, before its future is built. Dropping the wait leaves the
@@ -336,11 +334,10 @@ impl Scope {
             seat: None,
         };
         let seat = match self.spawner.try_seat() {
-            Some(seat) => seat,
-            None => self.wait_for_seat(&mut place).await?,
+            Some(seat) => Ok(seat),
+            None => self.wait_for_seat(&mut place).await,
         };
-        place.limit = None;
-        Ok(Permit(Some((self.clone(), seat))))
+        places::handoff(&mut place.limit, seat, || self.clone()).map(Permit)
     }
 
     /// The runtime is full. This also ends if the scope does.
@@ -350,10 +347,8 @@ impl Scope {
         poll_fn(|context| {
             // Without a limit there is a place at once.
             let seat = place.seat.as_mut();
-            match seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context)) {
-                Poll::Pending => end.as_mut().poll(context).map(Err),
-                ready => ready,
-            }
+            let polled = seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context));
+            places::select(polled, || end.as_mut().poll(context))
         })
         .await?;
         Ok(self.spawner.taken_seat())
@@ -488,14 +483,14 @@ impl Permit {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (Scope { spawner, limit }, seat) = self.0.take().expect("spawned once");
+        let (Scope { spawner, limit }, seat) = places::take(&mut self.0).expect("spawned once");
         spawner.spawn_seated(future, Some(limit), seat)
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        if let Some((scope, seat)) = self.0.take() {
+        if let Some((scope, seat)) = places::take(&mut self.0) {
             // Both, and then the calls.
             scope.limit.give_back().and(seat.give_back()).run();
         }

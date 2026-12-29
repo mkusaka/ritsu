@@ -56,10 +56,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/task.rs join
-direct  crates/ritsu-core-proto/src/term.rs drop
-direct  crates/ritsu-core-proto/src/term.rs enter
-direct  crates/ritsu-core-proto/src/term.rs leave
-direct  crates/ritsu-core-proto/src/term.rs poll
+direct  crates/ritsu-core-proto/src/term.rs end
 direct  crates/ritsu-core-proto/src/term.rs portion
 direct  crates/ritsu-core-proto/src/timers.rs cancel
 direct  crates/ritsu-core-proto/src/timers.rs publish
