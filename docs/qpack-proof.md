@@ -2,8 +2,8 @@
 
 `ritsu_http_proto::h3::qpack` is behind `unstable-h3`, off by default.
 The [proof root](../crates/ritsu-http-proto/proofs/qpack.rs) loads the production
-section loops and instruction state machine. It does **not** verify the shared
-Huffman implementation or an HTTP/3 connection.
+section loops, instruction state machine and shared HPACK proof. It does
+**not** verify an HTTP/3 connection.
 
 | Property | Production function | State today | If it fails |
 | --- | --- | --- | --- |
@@ -13,7 +13,7 @@ Huffman implementation or an HTTP/3 connection.
 | Decode after successful encode preserves order, bytes and N | `encode`, `decode` | Proved for the same table and budget | A request or response changes in transit |
 | Every split gives identical state and error on each instruction stream | `feed` | Proved and split-tested | Fragments bypass an error or close an innocent connection |
 | All 99 table entries equal RFC 9204 Appendix A | static table | `static_table_matches_rfc_9204_appendix_a` (test) | Peers disagree on field semantics |
-| Huffman expansion and error mapping | HPACK `huffman::decode` | Shared, tested; not proved here | Malformed bits are accepted or exhaust resources |
+| Huffman expansion and error mapping | HPACK `bits::decode` | Reader proved for any tree; concrete paths and mapping tested | Malformed bits are accepted or exhaust resources |
 
 ## Scope and acceptance criteria
 
@@ -69,12 +69,12 @@ expander. `string` passes a slice of at most 8192 stack bytes and checks
 its returned length against the remaining allowance before copying, even
 for an arbitrary result. A test substitutes a claim of `usize::MAX`.
 The public wrappers select the RFC table, HPACK budget and `expand` by review
-and tests. Verus rejects a direct call to HPACK `huffman::decode` as ignored:
-this version has no Verus contract on it. No assumed specification replaces
-it. Termination, one pass over the input bits, panic
-freedom, code tree, padding and exact error mapping inside that boundary
-remain review and test obligations until the shared proof is connected.
-Tests include compressed names and values, EOS, padding and output exhaustion.
+and tests. The expander calls [HPACK's verified bit reader](hpack-proof.md)
+with the same `huffman::TREE`. Every compressed string fits in the 65536-byte
+section, the reader's input limit. The reader proves a bounded scan, including
+EOS, padding and output exhaustion, for any tree. The concrete paths, wrapper
+selection and translation to QPACK errors are tested, not assumed by the section
+proof. Tests include compressed names and values, EOS, padding and exhaustion.
 No clock, I/O, application callback or scheduler runs in the codec.
 
 The RFC transcription and numeric error codes are tested, not axioms of the

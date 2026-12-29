@@ -23,7 +23,7 @@ pub fn decode(kind: Block, input: &[u8]) -> Result<Vec<Field>, Error> {
 }
 
 fn expand(data: &[u8], output: &mut [u8]) -> Result<usize, Error> {
-    hpack::huffman::decode(data, output).map_err(|e| match e {
+    hpack::expand(data, output).map_err(|e| match e {
         hpack::Error::Compression => Error::DecompressionFailed,
         hpack::Error::Limit => Error::Limit,
     })

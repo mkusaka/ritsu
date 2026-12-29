@@ -95,7 +95,10 @@ class Table(unittest.TestCase):
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
-        self.check(WHOLE | STRESS | DEMO | {"duplex", "fuzz"}, edit=["crates/ritsu-tls/src/wire.rs"])
+        tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
+        self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
+        self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
+        self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
@@ -326,6 +329,17 @@ class Coverage(unittest.TestCase):
         files = {path: entry for path, entry in FILES.items() if path != "perf/multicore/spread.py"}
         older = select["Tree"](files, lambda path: (select["ROOT"] / path).read_text(errors="replace"))
         self.assertNotIn("perf/multicore/spread.py", older.inputs("counts"))
+
+    def test_comparison_before_a_suite_was_added(self):
+        def read(path):
+            text = (select["ROOT"] / path).read_text(errors="replace")
+            return text.replace("  miri-proto)", "  older-name)") if path == select["CHECK"] else text
+
+        older = select["Tree"](FILES, read, historical=True)
+        self.assertEqual(older.commands("miri-proto"), "")
+        self.assertNotEqual(older.commands("stable"), "")
+        with self.assertRaisesRegex(ValueError, "miri-proto"):
+            select["Tree"](FILES, read)
 
     def test_helpers_by_hand(self):
         """No suite and no workflow may start a helper that the selection ignores."""

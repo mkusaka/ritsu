@@ -1,7 +1,7 @@
 #![feature(proc_macro_hygiene)]
 #[path = "framing.rs"]
 mod http;
-use http::checked as framing;
+use http::{checked as framing, collect, packed, parse};
 #[path = "../src/h3/fields/length.rs"]
 mod length;
 #[path = "hpack.rs"]

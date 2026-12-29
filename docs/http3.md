@@ -30,8 +30,10 @@ The [field root](../crates/ritsu-http-proto/proofs/h3_fields.rs) checks the
 production receive step, byte loops and decimal agreement for arbitrary
 section results. It binds the exact payload, budget role, validation result,
 length passed to the machine and suffix. It assumes deterministic, non-unwinding
-QPACK decode and typed HTTP projection; see [trust boundaries](tcb.md). The
-latter calls the same method, host, target, header and trailer checks as HTTP/2.
+QPACK decode and typed HTTP projection; see [trust boundaries](tcb.md).
+QPACK uses the [verified HPACK Huffman reader](hpack-proof.md) with the same
+concrete tree. Tree construction and the error translation are tested. The
+projection calls the same method, host, target, header and trailer checks as HTTP/2.
 The `h3_request` target compares these results with real HTTP/2 streams after
 HPACK encoding the same lists. Tests and fuzzing are not proofs.
 

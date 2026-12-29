@@ -30,6 +30,23 @@ logic or generated code. Inspect safety comments on every change.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
 
+- [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
+  may remove plaintext, exactly the returned prefix, and return zero only
+  on authenticated close for a nonempty destination. `process` and `deferred`
+  must report errors faithfully. The poll and stream tests exercise these
+  premises; Verus does not check rustls, the mutex guards or the implementation
+  of the trait. `Records` and `Writer` similarly describe `Batch` under the
+  sender lock. They require FIFO collection, exclusive transfer to the pinned
+  send, conservation across short polls up to permanent failure, and the
+  rustls vectored prefix contract. Cancellation, duplex and failure tests
+  exercise these premises. `Input` requires a bounded poll read with no
+  consumption on Pending or error. `Queue` assumes a nonempty rustls queue
+  drains by a positive prefix into a Vec; `Notify` counts requests, not
+  delivery. The single-byte transfer and repeated shutdown tests cover those
+  calls. Fault reporting assumes `io::ErrorKind` survives conversion to
+  `io::Error`. The unbounded loops prove safety, not termination.
+
+
 ### Standard collections and guards
 
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)
@@ -58,8 +75,9 @@ in two synchronous, deterministic, non-unwinding operations (`Sections`).
 Their results are uninterpreted, not assumed to be successful. The concrete
 `Wire` implementation is checked by review and [tests](../crates/ritsu-http-proto/tests/h3_fields.rs),
 not by the trait contract. `decode` selects the head or trailer budget and
-calls [static QPACK](qpack-proof.md); its allocation and shared HPACK Huffman
-loop remain trusted. `project` uses the shared token, method, host, target,
+calls [static QPACK](qpack-proof.md). Its Huffman reader is the verified
+[HPACK bit loop](hpack-proof.md); the concrete tree, wrapper selection and
+error translation are tested. `project` uses the shared token, method, host, target,
 trailer and header checks and constructs the HTTP types, including joining
 Cookie and preserving the declared length and sensitivity. These conversions,
 std collection growth and drops are outside the non-unwinding proof. The

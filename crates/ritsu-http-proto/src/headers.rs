@@ -1,8 +1,17 @@
 //! Ordered header fields that cannot contain a line break.
+pub use super::packed::is_token;
+pub(crate) use super::packed::trim;
+use super::packed::{matches_name, prefix, Entries, PREFIX};
 use std::fmt;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+#[path = "incoming.rs"]
+mod incoming;
+pub(super) use incoming::Incoming;
 
 /// Why a header field was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
 pub enum InvalidHeader {
     /// The name is empty or contains a byte outside the token grammar.
     Name,
@@ -26,8 +35,9 @@ impl std::error::Error for InvalidHeader {}
 /// and Set-Cookie, and of names passed to
 /// [mark_sensitive](Self::mark_sensitive). It shows all others.
 #[derive(Clone, Default)]
+#[cfg_attr(verus_only, verus_verify)]
 pub struct Headers {
-    /// Entries in order, each with three lengths in front. See [Entry]. A
+    /// Entries in order, each with three lengths in front. A
     /// parser also collects the next line behind them.
     text: Vec<u8>,
     /// Bytes of complete entries.
@@ -36,38 +46,6 @@ pub struct Headers {
     sensitive: Box<[String]>,
 }
 
-/// Three numbers in front of each entry: its whole length, that of the name
-/// and that of the value. The name follows them and the value comes last. A
-/// received line stays where it was read, so its colon lies between the two.
-const PREFIX: usize = 12;
-
-fn prefix(entry: usize, name: usize, value: usize) -> Option<[u8; PREFIX]> {
-    // The first one is the largest.
-    let entry = u32::try_from(entry).ok()?;
-    let mut out = [0; PREFIX];
-    out[..4].copy_from_slice(&entry.to_ne_bytes());
-    out[4..8].copy_from_slice(&(name as u32).to_ne_bytes());
-    out[8..].copy_from_slice(&(value as u32).to_ne_bytes());
-    Some(out)
-}
-
-/// Splits complete entries off the front.
-#[derive(Clone)]
-pub(super) struct Entries<'a>(&'a [u8]);
-impl<'a> Entries<'a> {
-    /// The entry with its prefix, its name and its value.
-    fn split(&mut self) -> Option<(usize, &'a [u8], &'a [u8])> {
-        let (prefix, _) = self.0.split_first_chunk::<PREFIX>()?;
-        let number = |at: usize| {
-            let bytes = [prefix[at], prefix[at + 1], prefix[at + 2], prefix[at + 3]];
-            u32::from_ne_bytes(bytes) as usize
-        };
-        let (entry, rest) = self.0.split_at(number(0));
-        self.0 = rest;
-        let name = &entry[PREFIX..PREFIX + number(4)];
-        Some((entry.len(), name, &entry[entry.len() - number(8)..]))
-    }
-}
 impl<'a> Iterator for Entries<'a> {
     type Item = (&'a [u8], &'a [u8]);
     fn next(&mut self) -> Option<Self::Item> {
@@ -139,7 +117,7 @@ impl Headers {
             return Err(InvalidHeader::Name);
         }
         let value = trim(value.as_ref());
-        if !value.iter().all(|&b| super::framing::is_text(b)) {
+        if !super::collect::valid_value(value) {
             return Err(InvalidHeader::Value);
         }
         let size = PREFIX + name.len() + value.len();
@@ -219,7 +197,7 @@ impl Headers {
         name: &'n str,
     ) -> impl Iterator<Item = &'a [u8]> + use<'a, 'n> {
         self.raw()
-            .filter(move |(other, _)| other.eq_ignore_ascii_case(name.as_bytes()))
+            .filter(move |(other, _)| matches_name(other, name.as_bytes()))
             .map(|(_, value)| value)
     }
 
@@ -270,144 +248,11 @@ impl Headers {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8])> {
         self.raw().map(|(name, value)| (as_text(name), value))
     }
-
-    /// As [iter](Self::iter), without looking at the names.
-    pub(super) fn raw(&self) -> Entries<'_> {
-        Entries(&self.text[..self.end])
-    }
 }
 
 /// Names are tokens, so they are ASCII.
 fn as_text(name: &[u8]) -> &str {
     std::str::from_utf8(name).expect("names are checked when they are added")
-}
-
-/// Collects a received line behind the complete entries. It becomes an entry
-/// where it is. Before the first field, the buffer holds the start line.
-#[derive(Default)]
-pub(super) struct Incoming {
-    headers: Headers,
-    /// Where the current line began.
-    line: usize,
-    fields: usize,
-}
-
-/// Lengths only. The text can hold a credential.
-impl fmt::Debug for Incoming {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Incoming")
-            .field("headers", &self.headers)
-            .field("line", &self.line().len())
-            .finish()
-    }
-}
-
-impl Incoming {
-    /// The buffer for a scanner, and the limit that keeps this line within
-    /// the given one.
-    pub fn target(&mut self, limit: usize) -> (&mut Vec<u8>, usize) {
-        let limit = self.line.saturating_add(limit);
-        (&mut self.headers.text, limit)
-    }
-
-    /// The current line so far.
-    pub fn line(&self) -> &[u8] {
-        &self.headers.text[self.line..]
-    }
-
-    /// True before anything was received.
-    pub fn is_empty(&self) -> bool {
-        self.headers.text.is_empty()
-    }
-
-    /// Prepare for text of this size, with the prefix of each line.
-    pub fn reserve(&mut self, size: usize) {
-        self.headers.text.reserve_exact(size);
-    }
-
-    /// Forget the start line and collect fields.
-    pub fn begin(&mut self) {
-        self.headers.text.clear();
-        self.open();
-    }
-
-    fn open(&mut self) {
-        self.headers.text.extend_from_slice(&[0; PREFIX]);
-        self.line = self.headers.text.len();
-    }
-
-    /// Turn the current line into a field. Its colon is at this position and
-    /// the limit is the largest number of fields.
-    pub fn push(&mut self, colon: usize) -> Result<&[u8], InvalidHeader> {
-        let line = &self.headers.text[self.line..];
-        let (name, value) = (&line[..colon], trim(&line[colon + 1..]));
-        if !is_token(name) {
-            return Err(InvalidHeader::Name);
-        }
-        if !value.iter().all(|&b| super::framing::is_text(b)) {
-            return Err(InvalidHeader::Value);
-        }
-        // Drop the space behind the value, so that it ends the entry.
-        let blank = line[colon + 1..].iter().rev();
-        let blank = blank.take_while(|b| matches!(b, b' ' | b'\t')).count();
-        let blank = if value.is_empty() { 0 } else { blank };
-        let start = self.headers.end;
-        let size = PREFIX + line.len() - blank;
-        let prefix = prefix(size, colon, value.len()).ok_or(InvalidHeader::Value)?;
-        self.headers.text[start..start + PREFIX].copy_from_slice(&prefix);
-        self.headers.text.truncate(start + size);
-        self.headers.end = start + size;
-        self.fields += 1;
-        self.open();
-        Ok(&self.headers.text[start + PREFIX..start + PREFIX + colon])
-    }
-
-    pub fn fields(&self) -> usize {
-        self.fields
-    }
-
-    /// Drop the unused end of the buffer after the last field.
-    pub fn finish(&mut self) {
-        self.headers.text.truncate(self.headers.end);
-        self.line = self.headers.end;
-    }
-
-    pub fn headers(&self) -> &Headers {
-        &self.headers
-    }
-
-    /// Finish and hand over, ready for another head.
-    pub fn take(&mut self) -> Headers {
-        self.finish();
-        std::mem::take(self).headers
-    }
-}
-
-/// Room for a head that begins with this input. An incomplete one grows later.
-pub(super) fn head_size(input: &[u8], max_fields: usize) -> usize {
-    let mut lines = input.split(|&b| b == b'\n');
-    let start = lines.next().map_or(0, <[u8]>::len);
-    let fields = lines.take_while(|line| *line != b"\r").take(max_fields);
-    // One more prefix is open when the empty line arrives.
-    let fields = fields.map(|line| PREFIX + line.len()).sum::<usize>() + PREFIX;
-    start.max(fields)
-}
-
-/// Whether this is a token, the grammar of names of fields, methods and
-/// protocols.
-pub fn is_token(bytes: &[u8]) -> bool {
-    let symbol = |b: &u8| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b);
-    !bytes.is_empty() && bytes.iter().all(symbol)
-}
-
-pub(crate) fn trim(mut bytes: &[u8]) -> &[u8] {
-    while let [b' ' | b'\t', rest @ ..] = bytes {
-        bytes = rest;
-    }
-    while let [rest @ .., b' ' | b'\t'] = bytes {
-        bytes = rest;
-    }
-    bytes
 }
 
 #[cfg(test)]

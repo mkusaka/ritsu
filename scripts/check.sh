@@ -274,6 +274,7 @@ case "${1:-all}" in
     bash scripts/buffer-control.sh
     bash scripts/ring-control.sh
     bash scripts/sync-control.sh
+    bash scripts/tls-control.sh
     ;;
   storage-controls)
     bash crates/verus-memory/check-controls.sh

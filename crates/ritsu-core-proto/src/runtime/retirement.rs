@@ -211,6 +211,24 @@ fn a_drop_does_not_wait_for_a_thread_outside() {
     });
 }
 
+#[test]
+fn an_announced_waker_can_drop_the_runtime_directly() {
+    struct Ends(Mutex<Option<Runtime>>, mpsc::Sender<()>);
+    impl Wake for Ends {
+        fn wake(self: Arc<Self>) {
+            let runtime = self.0.lock().unwrap().take().unwrap();
+            drop(runtime);
+            self.1.send(()).unwrap();
+        }
+    }
+    let runtime = runtime();
+    let spawner = runtime.spawner();
+    let (send, ended) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Ends(Mutex::new(Some(runtime)), send)));
+    spawner.announce([waker].into_iter().collect());
+    ended.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
 struct Schedules(Mutex<Option<Runnable<Header>>>);
 impl Wake for Schedules {
     fn wake(self: Arc<Self>) {
