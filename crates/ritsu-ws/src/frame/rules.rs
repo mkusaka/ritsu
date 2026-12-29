@@ -29,6 +29,7 @@ pub enum Opcode {
     Pong,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Opcode {
     #[cfg_attr(verus_only, verus_spec(r => ensures r == match self {
         Self::Continuation => 0u8, Self::Text => 1u8, Self::Binary => 2u8,
@@ -49,6 +50,105 @@ impl Opcode {
     #[cfg_attr(verus_only, verus_spec(r => ensures r == (self == Self::Close || self == Self::Ping || self == Self::Pong)))]
     pub fn is_control(self) -> bool {
         matches!(self, Self::Close | Self::Ping | Self::Pong)
+    }
+}
+
+/// A frame that must not be sent. Nothing was written.
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EncodeError {
+    /// A control frame must not be fragmented.
+    FragmentedControl,
+    /// A control payload exceeds 125 bytes, or a close reason 123.
+    ControlTooLong,
+    /// A continuation without a message to continue.
+    UnexpectedContinuation,
+    /// A new message before the previous one was finished.
+    UnfinishedMessage,
+    /// Clients need a masking key and servers must not use one.
+    MaskMismatch,
+    /// A close frame was already written.
+    Closed,
+}
+
+/// Writes frames and tracks fragmentation.
+///
+/// Text content is not checked here, since a fragment may end inside a
+/// character. The [`Payload`](crate::Payload) type ensures it for messages.
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Debug)]
+pub struct Encoder {
+    role: Role,
+    open: bool,
+    closed: bool,
+}
+
+#[cfg(verus_only)]
+verus! {
+impl Encoder {
+    pub closed spec fn side(&self) -> Role { self.role }
+    pub closed spec fn fragmented(&self) -> bool { self.open }
+    pub closed spec fn stopped(&self) -> bool { self.closed }
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Encoder {
+    /// `role` is the local side.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.side() == role, !r.fragmented(), !r.stopped()))]
+    pub fn new(role: Role) -> Self {
+        Self {
+            role,
+            open: false,
+            closed: false,
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r =>
+        ensures ({
+            let control = opcode == Opcode::Close || opcode == Opcode::Ping || opcode == Opcode::Pong;
+            &&& final(self).side() == old(self).side()
+            &&& r.is_ok() == (!old(self).stopped() && masked == (old(self).side() == Role::Client) &&
+                (if control { fin && length <= 125 } else { (opcode == Opcode::Continuation) == old(self).fragmented() }))
+            &&& r.is_err() ==> *final(self) == *old(self)
+            &&& r.is_ok() ==> final(self).stopped() == (opcode == Opcode::Close)
+            &&& r.is_ok() ==> final(self).fragmented() == (if control { old(self).fragmented() } else { !fin })
+            &&& r.is_ok() ==> r.unwrap() == ((if fin { 128u8 } else { 0u8 }) | match opcode {
+                Opcode::Continuation => 0u8, Opcode::Text => 1u8, Opcode::Binary => 2u8,
+                Opcode::Close => 8u8, Opcode::Ping => 9u8, Opcode::Pong => 10u8,
+            })
+        }),
+    ))]
+    pub(super) fn begin(
+        &mut self,
+        fin: bool,
+        opcode: Opcode,
+        length: usize,
+        masked: bool,
+    ) -> Result<u8, EncodeError> {
+        if self.closed {
+            return Err(EncodeError::Closed);
+        }
+        if masked != matches!(self.role, Role::Client) {
+            return Err(EncodeError::MaskMismatch);
+        }
+        if opcode.is_control() {
+            if !fin {
+                return Err(EncodeError::FragmentedControl);
+            }
+            if length > MAX_CONTROL_PAYLOAD {
+                return Err(EncodeError::ControlTooLong);
+            }
+            self.closed = matches!(opcode, Opcode::Close);
+        } else {
+            match (matches!(opcode, Opcode::Continuation), self.open) {
+                (true, false) => return Err(EncodeError::UnexpectedContinuation),
+                (false, true) => return Err(EncodeError::UnfinishedMessage),
+                _ => self.open = !fin,
+            }
+        }
+        Ok(if fin { 0x80 } else { 0 } | opcode.bits())
     }
 }
 
@@ -100,7 +200,7 @@ pub enum ProtocolError {
         8 => Opcode::Close, 9 => Opcode::Ping, _ => Opcode::Pong,
     }
 })))]
-fn start(first: u8, open: bool) -> Result<(bool, Opcode), ProtocolError> {
+pub(super) fn start(first: u8, open: bool) -> Result<(bool, Opcode), ProtocolError> {
     let fin = first & 0x80 != 0;
     if first & 0x70 != 0 {
         return Err(ProtocolError::ReservedBits);

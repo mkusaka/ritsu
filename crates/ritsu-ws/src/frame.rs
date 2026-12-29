@@ -8,7 +8,7 @@ use std::fmt;
 
 mod rules;
 use rules::Frame;
-pub use rules::{Opcode, ProtocolError, Role, MAX_CONTROL_PAYLOAD};
+pub use rules::{EncodeError, Encoder, Opcode, ProtocolError, Role, MAX_CONTROL_PAYLOAD};
 
 /// Bounds on what a peer may send. They are checked when a header arrives,
 /// before its payload is stored.
@@ -302,24 +302,6 @@ fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     out.extend(rest.iter().zip(wide).map(|(byte, mask)| byte ^ mask));
 }
 
-/// A frame that must not be sent. Nothing was written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum EncodeError {
-    /// A control frame must not be fragmented.
-    FragmentedControl,
-    /// A control payload exceeds 125 bytes, or a close reason 123.
-    ControlTooLong,
-    /// A continuation without a message to continue.
-    UnexpectedContinuation,
-    /// A new message before the previous one was finished.
-    UnfinishedMessage,
-    /// Clients need a masking key and servers must not use one.
-    MaskMismatch,
-    /// A close frame was already written.
-    Closed,
-}
-
 impl fmt::Display for EncodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -334,27 +316,7 @@ impl fmt::Display for EncodeError {
 }
 impl std::error::Error for EncodeError {}
 
-/// Writes frames and tracks fragmentation.
-///
-/// Text content is not checked here, since a fragment may end inside a
-/// character. The [`Payload`](crate::Payload) type ensures it for messages.
-#[derive(Debug)]
-pub struct Encoder {
-    role: Role,
-    open: bool,
-    closed: bool,
-}
-
 impl Encoder {
-    /// `role` is the local side.
-    pub fn new(role: Role) -> Self {
-        Self {
-            role,
-            open: false,
-            closed: false,
-        }
-    }
-
     /// Append one frame to `out`. A client must pass a fresh unpredictable key
     /// for each frame.
     pub fn encode(
@@ -365,29 +327,9 @@ impl Encoder {
         key: Option<[u8; 4]>,
         out: &mut Vec<u8>,
     ) -> Result<(), EncodeError> {
-        if self.closed {
-            return Err(EncodeError::Closed);
-        }
-        if key.is_some() != (self.role == Role::Client) {
-            return Err(EncodeError::MaskMismatch);
-        }
-        if opcode.is_control() {
-            if !fin {
-                return Err(EncodeError::FragmentedControl);
-            }
-            if payload.len() > MAX_CONTROL_PAYLOAD {
-                return Err(EncodeError::ControlTooLong);
-            }
-            self.closed = opcode == Opcode::Close;
-        } else {
-            match (opcode == Opcode::Continuation, self.open) {
-                (true, false) => return Err(EncodeError::UnexpectedContinuation),
-                (false, true) => return Err(EncodeError::UnfinishedMessage),
-                _ => self.open = !fin,
-            }
-        }
+        let first = self.begin(fin, opcode, payload.len(), key.is_some())?;
         out.reserve(payload.len() + 14);
-        out.push(if fin { 0x80 } else { 0 } | opcode.bits());
+        out.push(first);
         let mask = if key.is_some() { 0x80 } else { 0 };
         let length = payload.len();
         if length < 126 {

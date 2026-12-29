@@ -776,7 +776,14 @@ ws_control 'max_message.saturating_sub(used)' 'max_message'
 ws_control 'h[key_at + 3]' 'h[key_at + 2]'
 ws_control '*size += length' '*size = length'
 ws_control '*received += count' '*received += count / 2'
-echo 'Rejected incorrect WebSocket headers, budgets and payload consumption.'
+ws_control 'closed: false' 'closed: true'
+ws_control 'if self.closed {' 'if false {'
+ws_control 'masked != matches!' 'masked == matches!'
+ws_control 'length > MAX_CONTROL_PAYLOAD' 'length > 126'
+ws_control 'self.closed = matches!(opcode, Opcode::Close)' 'self.closed = false'
+ws_control 'self.open = !fin' 'self.open = fin'
+ws_control '0x80 } else { 0 } | opcode.bits()' '0x40 } else { 0 } | opcode.bits()'
+echo 'Rejected incorrect WebSocket headers, budgets, payload consumption and encoder transitions.'
 
 # HPACK: apply each wrong rule to the production body, not the contract.
 hpack=crates/ritsu-http-proto

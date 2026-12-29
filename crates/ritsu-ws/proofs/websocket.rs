@@ -5,6 +5,22 @@ use vstd::prelude::*;
 fn main() {}
 
 verus! {
+// A peer at the same fragmentation boundary recovers FIN and the opcode.
+fn first_byte(mut sender: rules::Encoder, open: bool, fin: bool, op: rules::Opcode,
+              length: usize, masked: bool)
+    requires open == sender.fragmented(),
+{
+    if let Ok(byte) = sender.begin(fin, op, length, masked) {
+        let code = op.bits();
+        assert(code <= 10);
+        assert(byte == (if fin { 128u8 } else { 0u8 }) | code);
+        assert((byte & 15u8) == code && (byte & 112u8) == 0 && ((byte & 128u8) != 0) == fin) by(bit_vector)
+            requires code <= 10, byte == (if fin { 128u8 } else { 0u8 }) | code;
+        let parsed = rules::start(byte, open);
+        assert(parsed == Ok::<(bool, rules::Opcode), rules::ProtocolError>((fin, op)));
+    }
+}
+
 // Only the consumed prefix belongs to this frame, even when a second
 // frame follows it or the first part already finishes the payload.
 fn split(input: &[u8], cut: usize, received: usize, length: usize)
