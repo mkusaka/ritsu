@@ -36,7 +36,8 @@ logic or generated code. Inspect safety comments on every change.
 supplement vstd, not the runtime. The assumptions are restricted to std:
 
 - Normal consumption or drop of `VecDeque::drain` and `Vec::drain` removes
-  exactly the range. `Extend` appends in iterator order for vectors and
+  exactly the range. The deque iterator is finite: each yielded item
+  decreases its remaining length. `Extend` appends in iterator order for vectors and
   deques. No leaking the cursor, allocation failure or panic in drop.
 - `BTreeMap::first_entry` exposes the least binding under a lawful order.
   `get` borrows its value, `remove_entry` transfers the pair and a resolved

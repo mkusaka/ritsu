@@ -31,7 +31,7 @@ pub struct ExVecDrain<'a,T:'a,A:Allocator>(std::vec::Drain<'a,T,A>);
 pub assume_specification<'a,T,A:Allocator,R:RangeBounds<usize>>[VecDeque::<T,A>::drain::<R>](
     q: &'a mut VecDeque<T,A>, range:R) -> (it:vec_deque::Drain<'a,T,A>)
     requires slice_range_valid(&range, old(q)@.len()),
-    ensures it.obeys_prophetic_iter_laws(), (
+    ensures it.obeys_prophetic_iter_laws(), it.decrease() is Some, (
         it.remaining() == old(q)@.subrange(slice_range_start(&range),slice_range_end(&range,old(q)@.len()))
         && final(q)@ == old(q)@.take(slice_range_start(&range)) + old(q)@.skip(slice_range_end(&range,old(q)@.len()))
     );

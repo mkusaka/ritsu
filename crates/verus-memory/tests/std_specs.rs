@@ -36,7 +36,12 @@ fn drain_extend_and_unlock() {
                 assert!(moved.is_empty());
                 model.extend(expected);
             }
-            _ => assert_eq!(queue.drain(a..b).next(), expected.get(1).copied()),
+            _ => {
+                let mut drain = queue.drain(a..b);
+                assert_eq!(drain.len(), b - a);
+                assert_eq!(drain.next(), expected.get(1).copied());
+                assert_eq!(drain.len(), (b - a).saturating_sub(1));
+            }
         }
         drop(queue);
         assert!(shared.try_lock().unwrap().iter().eq(&model));
