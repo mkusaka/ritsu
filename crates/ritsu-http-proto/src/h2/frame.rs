@@ -122,6 +122,8 @@ impl Header {
             return Err(Error::Protocol);
         }
         match ty {
+            // Without push, neither direction has HEADERS on an even ID.
+            1 if stream % 2 == 0 => return Err(Error::Protocol),
             0..=3 | 5 | 9 if stream == 0 => return Err(Error::Protocol),
             4 | 6 | 7 | 0x10 if stream != 0 => return Err(Error::Protocol),
             _ => (),

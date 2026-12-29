@@ -200,6 +200,26 @@ fn settings(pairs: &[(u16, u32)]) -> Vec<u8> {
 }
 
 #[test]
+fn no_push_headers_before_payload_storage() {
+    let mut c = ready();
+    let packet = wire(1, 4, 2, &[0; 16384]);
+    assert_eq!(c.receive(&packet[..9]), (9, Err(Error::Protocol)));
+    assert_eq!(ready().send(1, 4, 2, &[]), Err(SendError::Invalid));
+}
+
+#[test]
+fn priority_setting_cannot_change_even_within_preface() {
+    for value in [0, 1] {
+        let mut c = start();
+        one(&mut c, &settings(&[(9, value); 2]));
+        assert_eq!(
+            start().receive(&settings(&[(9, value), (9, 1 - value)])).1,
+            Err(Error::Protocol)
+        );
+    }
+}
+
+#[test]
 fn ordered_settings_and_receipts() {
     let mut c = start();
     let pairs = [

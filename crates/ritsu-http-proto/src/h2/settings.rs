@@ -64,6 +64,7 @@ impl Changes<'_> {
 pub(super) fn apply<'a>(peer: &mut Peer, raw: &'a [u8], first: bool) -> Result<Changes<'a>, Error> {
     let changes = Changes { before: *peer, raw };
     let mut next = *peer;
+    let mut fixed = !first;
     for (id, value) in changes.entries() {
         match id {
             1 => next.header_table_size = value,
@@ -75,10 +76,13 @@ pub(super) fn apply<'a>(peer: &mut Peer, raw: &'a [u8], first: bool) -> Result<C
             5 if !(INITIAL..=MAX).contains(&(value as usize)) => return Err(Error::Protocol),
             5 => next.max_frame_size = value as usize,
             6 => next.max_header_list_size = Some(value),
-            9 if !first && next.no_rfc7540_priorities != (value == 1) => {
+            9 if fixed && next.no_rfc7540_priorities != (value == 1) => {
                 return Err(Error::Protocol)
             }
-            9 => next.no_rfc7540_priorities = value == 1,
+            9 => {
+                next.no_rfc7540_priorities = value == 1;
+                fixed = true;
+            }
             _ => (),
         }
     }
