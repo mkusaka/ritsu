@@ -27,7 +27,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use steps::{prepare, redirect, retry, Redirect};
+use steps::{prepare, redirect, retry_body, Redirect};
 
 /// Limits for a [Client]. Start with the defaults so new limits can be added.
 ///
@@ -462,7 +462,7 @@ impl<C: Connect> Client<C> {
             let result = connection.attempt(method, url.target(), &headers, body);
             match result.await {
                 Ok(head) => return Ok(answered(head, pooled)),
-                Err(failed) => match retry(replay, failed.unanswered) {
+                Err(failed) => match retry_body(replay, failed.unanswered) {
                     Some(replay) => body = replay,
                     None => return Err(failed.error),
                 },
