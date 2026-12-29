@@ -1,0 +1,243 @@
+//! Client event replays, not captures. Sources and synthetic loads: docs/http2-design.md.
+use ritsu_http_proto::h2::{
+    frame::{Codec, Frame, Payload, PREFACE},
+    streams::{Action, Error, Key, Streams},
+};
+
+// GET https://a/ and a literal Priority field (not the legacy HEADERS flag).
+const HEAD: &[u8] = b"\x82\x87\x84\x01\x01a\x00\x08priority\x03u=3";
+
+fn input<'a>(
+    s: &mut Streams,
+    stream: u32,
+    flags: u8,
+    payload: Payload<'a>,
+) -> Result<Action<'a>, Error> {
+    let len = match payload {
+        Payload::Headers(b) | Payload::Data(b) => b.len(),
+        Payload::PriorityUpdate(_, b) => 4 + b.len(),
+        Payload::Ping(_) => 8,
+        Payload::Reset(_) | Payload::WindowUpdate(_) => 4,
+        _ => unreachable!(),
+    };
+    s.receive(
+        Frame {
+            stream,
+            flags,
+            payload,
+            len,
+        },
+        true,
+    )
+    .map(|(action, _)| action)
+}
+
+fn open(s: &mut Streams, id: u32, end: bool) -> Key {
+    let head = if end { HEAD } else { b"\x83\x87\x84\x01\x01a" };
+    let Ok(Action::Open(key, ended)) = input(s, id, 4 | u8::from(end), Payload::Headers(head))
+    else {
+        panic!("request {id} did not open");
+    };
+    assert_eq!((key.id(), ended), (id, end));
+    key
+}
+
+#[test]
+fn priority_field_and_update_in_flight_at_goaway() {
+    let mut s = Streams::new(1);
+    let live = open(&mut s, 1, true);
+    assert_eq!(s.stop(), 1);
+    for id in (3..=201).step_by(2) {
+        assert_eq!(
+            input(&mut s, 0, 0, Payload::PriorityUpdate(id, b"u=3")),
+            Ok(Action::None)
+        );
+        assert_eq!(
+            input(&mut s, id, 5, Payload::Headers(HEAD)),
+            Ok(Action::None)
+        );
+    }
+    assert_eq!(s.stop(), 1);
+    assert!(s.commit(live, 0, true));
+}
+
+#[test]
+fn optimistic_requests_before_settings_ack() {
+    let mut s = Streams::new(1);
+    s.settings_written();
+    for id in (1..200).step_by(2) {
+        open(&mut s, id, true);
+    }
+    for id in (201..329).step_by(2) {
+        assert_eq!(
+            input(&mut s, id, 5, Payload::Headers(HEAD)),
+            Ok(Action::Reset(id, Error::Refused))
+        );
+        s.control_sent();
+    }
+    assert_eq!(
+        input(&mut s, 329, 5, Payload::Headers(HEAD)),
+        Err(Error::EnhanceYourCalm)
+    );
+}
+
+#[test]
+fn stop_after_first_optimistic_refusal_preserves_admitted_work() {
+    let mut s = Streams::new(1);
+    s.settings_written();
+    let keys: Vec<_> = (1..200)
+        .step_by(2)
+        .map(|id| open(&mut s, id, true))
+        .collect();
+    assert_eq!(
+        input(&mut s, 201, 5, Payload::Headers(HEAD)),
+        Ok(Action::Reset(201, Error::Refused))
+    );
+    s.control_sent();
+    assert_eq!(s.stop(), 199);
+    for id in (203..=329).step_by(2) {
+        assert_eq!(
+            input(&mut s, id, 5, Payload::Headers(HEAD)),
+            Ok(Action::None)
+        );
+    }
+    for key in keys {
+        assert!(s.commit(key, 0, true));
+    }
+}
+
+#[test]
+fn handler_holds_entire_upload_window() {
+    for release in [false, true] {
+        let mut s = Streams::new(1);
+        let key = open(&mut s, 1, false);
+        assert_eq!(s.grant(None), (1 << 20) - 65_535);
+        for n in [16_384, 16_384, 16_384, 16_383] {
+            let body = &vec![0; n];
+            assert_eq!(
+                input(&mut s, 1, 0, Payload::Data(body)),
+                Ok(Action::Data(key, body, false))
+            );
+        }
+        assert_eq!(s.grant(Some(key)), 0);
+        assert_eq!(s.tick(29_999), Ok(Action::None));
+        if release {
+            assert_eq!(s.consume(key, 65_535), 65_535);
+            assert_eq!(s.grant(Some(key)), 65_535);
+            assert_eq!(
+                input(&mut s, 1, 1, Payload::Data(b"x")),
+                Ok(Action::Data(key, b"x", true))
+            );
+            assert_eq!(s.tick(30_000), Ok(Action::None));
+        } else {
+            assert_eq!(s.tick(30_000), Ok(Action::Reset(1, Error::Cancel)));
+            assert_eq!(s.grant(None), 65_535);
+        }
+    }
+}
+
+#[test]
+fn empty_final_data_after_upload() {
+    let mut s = Streams::new(1);
+    let key = open(&mut s, 1, false);
+    assert_eq!(
+        input(&mut s, 1, 0, Payload::Data(b"abc")),
+        Ok(Action::Data(key, b"abc", false))
+    );
+    assert_eq!(
+        input(&mut s, 1, 1, Payload::Data(&[])),
+        Ok(Action::Data(key, &[], true))
+    );
+    assert!(s.commit(key, 0, true));
+}
+
+#[test]
+fn navigation_cancels_outstanding_requests() {
+    let mut s = Streams::new(1);
+    let keys: Vec<_> = (1..=129)
+        .step_by(2)
+        .map(|id| open(&mut s, id, true))
+        .collect();
+    for key in &keys[..64] {
+        assert_eq!(
+            input(&mut s, key.id(), 0, Payload::Reset(8)),
+            Ok(Action::Cancelled(*key, 8))
+        );
+        assert!(!s.queue(*key, 1));
+    }
+    assert_eq!(
+        input(&mut s, 129, 0, Payload::Reset(8)),
+        Err(Error::EnhanceYourCalm)
+    );
+}
+
+const BDP: [u8; 8] = [2, 4, 16, 16, 9, 14, 7, 7];
+
+#[test]
+fn bdp_probe_after_each_small_response_chunk() {
+    // Assume each ACK arrives before the next DATA.
+    for gap in [63, 10] {
+        let mut s = Streams::new(1);
+        let key = open(&mut s, 1, true);
+        for i in 0..19 {
+            assert_eq!(s.tick(i * gap), Ok(Action::None));
+            assert!(s.queue(key, 100) && s.commit(key, 100, false));
+            assert_eq!(
+                input(&mut s, 0, 0, Payload::WindowUpdate(100)),
+                Ok(Action::None)
+            );
+            let ping = input(&mut s, 0, 0, Payload::Ping(BDP));
+            if gap == 10 && i == 18 {
+                assert_eq!(ping, Err(Error::EnhanceYourCalm));
+            } else {
+                assert_eq!(ping, Ok(Action::Pong(BDP)));
+                s.control_sent();
+            }
+        }
+    }
+}
+
+#[test]
+fn window_growth_on_a_live_download() {
+    let mut s = Streams::new(1);
+    let mut codec = Codec::new();
+    assert!(codec.receive(PREFACE).1.unwrap().is_none());
+    let settings = codec
+        .receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0])
+        .1
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.receive(settings, true).unwrap().0, Action::Ack);
+    s.control_sent();
+    let key = open(&mut s, 1, true);
+    assert!(s.queue(key, 65_536));
+    for _ in 0..3 {
+        assert!(s.commit(key, 16_384, false));
+    }
+    assert_eq!(s.writable(key), 16_383);
+    assert_eq!(
+        input(&mut s, 0, 0, Payload::WindowUpdate(32_769)),
+        Ok(Action::None)
+    );
+    assert_eq!(s.writable(key), 16_383);
+    // INITIAL_WINDOW_SIZE grows from 65,535 to twice a 49,152-byte sample.
+    let settings = codec
+        .receive(&[0, 0, 6, 4, 0, 0, 0, 0, 0, 0, 4, 0, 1, 128, 0])
+        .1
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.receive(settings, true).unwrap().0, Action::Ack);
+    s.control_sent();
+    assert_eq!(s.writable(key), 16_384);
+    assert!(s.commit(key, 16_384, false));
+    assert!(s.queue(key, 32_769));
+    assert!(s.commit(key, 16_384, false) && s.commit(key, 16_384, false));
+    assert_eq!(s.writable(key), 0);
+    for id in [0, 1] {
+        assert_eq!(
+            input(&mut s, id, 0, Payload::WindowUpdate(1)),
+            Ok(Action::None)
+        );
+    }
+    assert!(s.commit(key, 1, true));
+}
