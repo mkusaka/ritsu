@@ -2983,3 +2983,29 @@ they do not prove them. `cargo +stable test --locked -p ritsu-core-proto`
 with `--test runtime --test place --test room_check --test room_loom
 --test call_loom --test runtime_loom` passed 38 tests, including bounded
 Loom schedules. No performance claim.
+
+## 2026-12-30 — Proof lanes, outside research and ARM on another machine
+
+Merged since round 11, each with its own page and controls:
+[HTTP/2 frames](http2-frame-proof.md), [WebSocket headers, limits and
+encoder](websocket-proof.md), [scopes](core-scopes-proof.md) and the
+[locked part of rooms](core-park-proof.md). These are executable proofs of
+the production steps under the assumptions in [the trust list](tcb.md).
+The balance of room units under weak memory is only a bounded model check.
+It found an overflow in `Room::used`, a sampled count, now saturating.
+
+Services got limits by default: one minute of grace for a child of a
+supervisor and 30 seconds for a name lookup (decisions 0234 and 0235).
+
+Five comparisons with other systems and papers kept the present shape:
+[scheduler](research-scheduler.md), [HTTP/2 output](research-http2.md),
+[limits for each connection](research-isolation.md), [I/O](research-io.md),
+[ways to prove](research-verification.md).
+
+Performance observation, not a promise: measurements on ARM now run on the
+machine that `ARM_RUNNER` names. hyper on Tokio itself used 42 µs for each
+small HTTP/2 reply there against 17 µs on the earlier machine, so ratios
+from the two must not be compared.
+
+Next: does a look only when movable work waits bring the new core to the CPU
+of Tokio while help stays below 1 ms?
