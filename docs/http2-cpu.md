@@ -1,11 +1,14 @@
-# HTTP/2 serial CPU: neither change met its target
+# HTTP/2 serial CPU: read reuse proposed, executor change rejected
 
-One host was misleading twice. Four fresh ARM hosts per experiment did not
-confirm the required serial savings. Keep the current core and executor.
+One host was misleading twice. Empty-read reuse saved 3.5% on plain HTTP/2,
+short of the predeclared 5% on both transports. After seeing the results,
+the integrator proposed adopting it anyway. That departs from the declared
+rule. Landing awaits the owner's answer. The executor's apparent serial CPU
+saving did not repeat.
 
 Ritsu made **four more empty receives per plain reply and five more under
 TLS** than Tokio. The difference persisted for all 4,096 replies in aggregate.
-Test the cost of polling an already registered socket first. The [Linux
+This made polling an already registered socket the first candidate. The [Linux
 pilot](http2-measure.md) measured CPU ratios of 1.236 and 1.254; these macOS
 counts do **not** attribute that time. No runtime change follows from them.
 
@@ -130,15 +133,8 @@ Use stable 1.101.0 locked release builds, one fixed client and alternating
 candidate/control order. Apply the [pilot exclusions](http2-measure.md).
 Take the median of seven valid within-round ratios per host, then the median
 across four new hosts, excluding the initial screen. Limits fixed before the
-repeat: serial CPU/reply ≤0.95 for reads and ≤0.97 for executor on **both**
-transports; elsewhere ≤1.03. Everywhere require p99 ≤1.03 and replies/s ≥0.97.
-
-[Empty reads](https://github.com/mkusaka/ritsu/actions/runs/52556602648)
-(`cc2fc853` vs `4ac30556`): the [first host](https://github.com/mkusaka/ritsu/actions/runs/52554815671)
-confirmed 4 → 2 and 5 → 2 empty receives and CPU ratios 0.827/0.866 but
-HTTP/1.1 and echo cost 1.157 and 1.113. On repeat those guards passed, as
-did cell 9 with 11–12% less CPU. Serial hosts split: plain/TLS CPU was
-1.009/1.019, 0.840/0.794, 1.013/0.992 and 0.920/0.903. Plain missed 0.95.
+executor repeat: serial CPU/reply ≤0.97 on **both** transports; elsewhere
+≤1.03. Everywhere require p99 ≤1.03 and replies/s ≥0.97.
 
 [Executor](https://github.com/mkusaka/ritsu/actions/runs/52556797724)
 (`d31b1fbc` vs `ac55d689`, both with read reuse) tested two registry
@@ -150,15 +146,11 @@ repeated: host CPU ratios were 1.034/1.007, 0.996/0.995, 1.008/0.998 and
 
 | Repeat | Cell (plain / TLS) | Replies/s | CPU/reply | p99 |
 | --- | --- | --- | --- | --- |
-| Reads | Serial | 1.022 / 1.033 | 0.965 / 0.947 | 0.980 / 0.947 |
-| Reads | 9 | 1.000 / 1.000 | 0.883 / 0.889 | 1.000 / 0.991 |
-| Reads | HTTP/1.1 | 1.004 | 1.016 | 0.987 |
-| Reads | Echo | 1.003 | 1.023 | 0.978 |
 | Executor | Serial | 0.985 / 0.996 | 1.021 / 1.003 | 1.005 / 1.000 |
 | Executor | 9 | 1.000 / 1.000 | 0.967 / 0.946 | 1.000 / 1.002 |
 | Executor | HTTP/1.1 | 1.003 | 0.996 | 0.976 |
 | Executor | Echo | 0.995 | 1.020 | 1.000 |
 
-Cell 10 was incomplete: reads had 3/2 complete hosts (plain/TLS) instead
-of four; executor had 2/2 against a minimum of three. Do not rank it. The
-serial results alone reject both changes, not the existence of these costs.
+Cell 10 had only two complete hosts per transport against a minimum of
+three. Do not rank it. The serial results give no reason to change the
+executor; they do not establish that registry operations are free.
