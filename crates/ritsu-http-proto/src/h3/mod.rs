@@ -1,13 +1,17 @@
 //! Experimental HTTP/3 framing without transport or QPACK (`unstable-h3`).
 //! Not a complete HTTP implementation. See `docs/http3-proof.md` for limits.
 
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
 pub mod frame;
 pub mod settings;
+pub mod streams;
 pub mod varint;
 
 /// RFC 9114 application error codes. Only `Message` and `Incomplete` are
 /// stream errors here; all other errors terminate the connection.
-#[cfg_attr(verus_only, vstd::prelude::verus_verify)]
+#[cfg_attr(verus_only, verus_verify)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum Error {
@@ -33,10 +37,12 @@ pub enum Error {
     Message = 0x10e,
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Error {
     /// Whether to terminate the connection rather than just the request.
-    #[cfg_attr(verus_only, vstd::prelude::verus_spec(r =>
+    #[cfg_attr(verus_only, verus_spec(r =>
         ensures r == (self != Error::Message && self != Error::Incomplete),
+        no_unwind
     ))]
     pub fn connection(self) -> bool {
         !matches!(self, Self::Message | Self::Incomplete)

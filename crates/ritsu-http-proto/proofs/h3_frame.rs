@@ -3,6 +3,11 @@ use vstd::prelude::*;
 #[path = "../src/h3/mod.rs"]
 pub mod h3;
 use h3::Error;
+#[path = "specs/h3.rs"]
+mod rules;
+pub use rules::*;
+#[path = "specs/h3_trace.rs"]
+mod trace;
 fn main() {}
 
 verus! {

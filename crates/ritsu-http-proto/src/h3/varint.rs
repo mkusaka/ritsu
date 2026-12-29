@@ -13,6 +13,7 @@ pub const MAX: u64 = 4_611_686_018_427_387_903;
     ensures r.is_some() == ready(input@),
         r.is_some() ==> r.unwrap().0 == value(input@) && r.unwrap().0 <= MAX
             && r.unwrap().1@ == tail(input@) && r.unwrap().1.len() < input.len(),
+    no_unwind
 ))]
 pub fn decode(input: &[u8]) -> Option<(u64, &[u8])> {
     if input.is_empty() {
@@ -47,13 +48,14 @@ pub fn decode(input: &[u8]) -> Option<(u64, &[u8])> {
     }
     #[cfg(verus_only)]
     proof! { cap_bound(i as int); }
-    Some((n, &input[i..]))
+    Some((n, input.split_at(i).1))
 }
 
 // At most seven nested calls, each emitting one low byte on return.
 #[cfg_attr(verus_only, verus_spec(
-    requires 1 <= width <= 8, tag <= 3, n < cap(width as int),
+    requires 1 <= width <= 8, tag <= 3, n < cap(width as int), old(out).len() + width <= isize::MAX,
     ensures final(out)@ == old(out)@ + digits(n as int, width as int, tag as int),
+        final(out).len() == old(out).len() + width,
     decreases width,
 ))]
 fn write(out: &mut Vec<u8>, n: u64, width: u8, tag: u8) {
@@ -70,6 +72,7 @@ fn write(out: &mut Vec<u8>, n: u64, width: u8, tag: u8) {
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == (n <= MAX && old(out).len() + 8 <= isize::MAX),
         final(out)@ == if ok { old(out)@ + wire(n) } else { old(out)@ },
+        final(out).len() <= old(out).len() + 8,
 ))]
 pub fn encode(out: &mut Vec<u8>, n: u64) -> bool {
     #[cfg(verus_only)]

@@ -1,6 +1,140 @@
 #![cfg(feature = "unstable-h3")]
+use ritsu_http_proto::h3::streams::{Peer, Request, Stage, Uni};
 use ritsu_http_proto::h3::varint::{decode, encode, MAX};
 use ritsu_http_proto::h3::{frame, settings, Error};
+
+#[test]
+fn unidirectional_types_survive_splits_and_cannot_reopen() {
+    for (ty, role) in [(0, Uni::Control), (2, Uni::Encoder), (3, Uni::Decoder)] {
+        let mut peer = Peer::start();
+        assert_eq!(peer.open(&[64]), Ok(None));
+        assert_eq!(peer.open(&[64, ty, 42]), Ok(Some((role, &[42][..]))));
+        assert_eq!(peer.open(&[ty]), Err(Error::StreamCreation));
+        assert_eq!(peer.open(&[33]), Err(Error::StreamCreation));
+        let mut peer = Peer::start();
+        peer.open(&[ty]).unwrap();
+        assert_eq!(peer.close(role), Err(Error::ClosedCritical));
+        assert_eq!(peer.open(&[ty]), Err(Error::ClosedCritical));
+    }
+    let mut peer = Peer::start();
+    for _ in 0..2 {
+        assert_eq!(peer.open(&[33]), Ok(Some((Uni::Ignore, &[][..]))));
+        assert_eq!(peer.close(Uni::Ignore), Ok(()));
+    }
+    for ty in [3, 0, 2] {
+        assert!(peer.open(&[ty]).is_ok());
+    }
+    assert_eq!(peer.open(&[1]), Err(Error::StreamCreation));
+}
+
+fn control() -> Peer {
+    let mut peer = Peer::start();
+    assert_eq!(peer.open(&[0]), Ok(Some((Uni::Control, &[][..]))));
+    peer
+}
+
+#[test]
+fn control_first_once_drain_and_push_rules() {
+    for t in [0, 1, 33] {
+        assert_eq!(
+            control().control(&[t, 0]).err(),
+            Some(Error::MissingSettings)
+        );
+    }
+    for (bad, err) in [
+        (&[4, 0][..], Error::Unexpected),
+        (&[1, 0], Error::Unexpected),
+        (&[0, 0], Error::Unexpected),
+        (&[5, 0], Error::Unexpected),
+        (&[3, 1, 0], Error::Id),
+        (&[7, 1, 4], Error::Id),
+        (&[13, 1, 2], Error::Id),
+        (&[7, 1, 64], Error::Frame),
+    ] {
+        let mut peer = control();
+        assert!(matches!(peer.control(&[4]), Ok(None)));
+        let mut input = &[
+            4, 0, 33, 0, 7, 1, 5, 7, 1, 3, 7, 1, 3, 13, 1, 0, 13, 1, 3, 13, 1, 3,
+        ][..];
+        while !input.is_empty() {
+            input = peer.control(input).unwrap().unwrap().1;
+        }
+        assert_eq!(peer.control(bad).err(), Some(err));
+        assert_eq!(peer.control(&[33, 0]).err(), Some(err));
+    }
+}
+
+#[test]
+fn request_order_total_and_only_one_delivery() {
+    let mut req = Request::start();
+    let mut input = &[
+        33, 0, 1, 2, 0, 0, 0, 1, 9, 0, 0, 33, 0, 0, 2, 4, 5, 1, 2, 0, 0, 33, 0,
+    ][..];
+    while !input.is_empty() {
+        let len = (req.stage() == Stage::Initial).then_some(3);
+        input = req.receive(input, len).unwrap().unwrap().1;
+    }
+    assert_eq!(req.stage(), Stage::Trailers);
+    assert_eq!(req.finish(input), Ok(true));
+    assert_eq!(req.finish(input), Ok(false));
+    assert_eq!(req.receive(&[1, 0], None).err(), Some(Error::Unexpected));
+    assert_eq!(req.finish(input), Err(Error::Unexpected));
+    for bad in [&[0, 0][..], &[4, 0], &[7, 1, 0], &[3, 1, 0], &[13, 1, 0]] {
+        assert_eq!(
+            Request::start().receive(bad, None).err(),
+            Some(Error::Unexpected)
+        );
+    }
+    for bad in [[0, 0], [1, 0]] {
+        let mut req = Request::start();
+        for _ in 0..2 {
+            req.receive(&[1, 0], None).unwrap();
+        }
+        assert_eq!(req.receive(&bad, None).err(), Some(Error::Unexpected));
+    }
+}
+
+#[test]
+fn length_mismatch_fin_and_error_scope() {
+    assert_eq!(Request::start().finish(&[]), Err(Error::Incomplete));
+    assert_eq!(Request::start().finish(&[1]), Err(Error::Frame));
+    for expected in [0, 1, u64::MAX] {
+        let mut req = Request::start();
+        req.receive(&[1, 0], Some(expected)).unwrap();
+        if expected == 0 {
+            assert_eq!(req.receive(&[0, 1, 8], None).err(), Some(Error::Message));
+        } else if expected == 1 {
+            assert_eq!(req.receive(&[1, 0], None).err(), Some(Error::Message));
+        }
+        assert_eq!(req.finish(&[]), Err(Error::Message));
+    }
+    let mut req = Request::start();
+    req.receive(&[1, 0], None).unwrap();
+    assert_eq!(req.receive(&[1, 0], Some(0)).err(), Some(Error::Message));
+    let mut req = Request::start();
+    req.receive(&[1, 0], None).unwrap();
+    let max = frame::encode(0, &vec![0; 1_048_576]).unwrap();
+    req.receive(&max, None).unwrap();
+    assert_eq!(
+        req.receive(&[0, 1, 0], None).err(),
+        Some(Error::ExcessiveLoad)
+    );
+    for (error, code) in [
+        (Error::StreamCreation, 0x103),
+        (Error::ClosedCritical, 0x104),
+        (Error::Unexpected, 0x105),
+        (Error::Frame, 0x106),
+        (Error::ExcessiveLoad, 0x107),
+        (Error::Id, 0x108),
+        (Error::Settings, 0x109),
+        (Error::MissingSettings, 0x10a),
+        (Error::Incomplete, 0x10d),
+        (Error::Message, 0x10e),
+    ] {
+        assert_eq!(error as u64, code);
+        assert_eq!(error.connection(), code <= 0x10a);
+    }
+}
 
 #[test]
 fn frame_wire_boundaries() {

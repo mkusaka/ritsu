@@ -5,13 +5,21 @@ use crate::*;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+// The verifier's array-repeat helper has no no_unwind contract.
+#[cfg_attr(verus_only, verus_verify)]
+const EMPTY: [u64; 64] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+
 /// Validate all pairs, returning SETTINGS_MAX_FIELD_SECTION_SIZE if present.
 /// At most 64 settings, including unknown ones. No peer-sized allocation.
 #[cfg_attr(verus_only, verus_spec(r =>
     ensures r == settings_result(input@, Seq::empty(), None),
+    no_unwind
 ))]
 pub fn parse(input: &[u8]) -> Result<Option<u64>, Error> {
-    let mut ids = [0u64; 64];
+    let mut ids = EMPTY;
     let mut count = 0;
     let mut limit = None;
     let mut rest = input;
@@ -32,7 +40,7 @@ pub fn parse(input: &[u8]) -> Result<Option<u64>, Error> {
         let Some((n, after_pair)) = varint::decode(after_id) else {
             return Err(Error::Frame);
         };
-        if (2..=5).contains(&id) || duplicate(&ids[..count], id) {
+        if matches!(id, 2..=5) || duplicate(&ids, count, id) {
             return Err(Error::Settings);
         }
         if id == 6 {
@@ -51,15 +59,21 @@ pub fn parse(input: &[u8]) -> Result<Option<u64>, Error> {
     Ok(limit)
 }
 
-#[cfg_attr(verus_only, verus_spec(r => ensures r == ids@.contains(id)))]
-fn duplicate(ids: &[u64], id: u64) -> bool {
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires count <= 64,
+    ensures r == ids@.take(count as int).contains(id),
+    no_unwind
+))]
+fn duplicate(ids: &[u64; 64], count: usize, id: u64) -> bool {
     let mut i = 0;
     #[cfg_attr(verus_only, verus_spec(
-        invariant i <= ids.len(), forall|j:int| 0 <= j < i ==> ids@[j] != id,
-        decreases ids.len() - i,
+        invariant i <= count <= 64, forall|j:int| 0 <= j < i ==> ids@.take(count as int)[j] != id,
+        decreases count - i,
     ))]
-    while i < ids.len() {
+    while i < count {
         if ids[i] == id {
+            #[cfg(verus_only)]
+            proof! { assert(ids@.take(count as int)[i as int] == id); }
             return true;
         }
         i += 1;

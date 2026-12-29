@@ -18,7 +18,7 @@ pub struct Frame<'a> {
     pub parameter: Option<u64>,
 }
 
-#[cfg_attr(verus_only, verus_spec(r => ensures r == header(kind, len as int)))]
+#[cfg_attr(verus_only, verus_spec(r => ensures r == header(kind, len as int), no_unwind))]
 fn check(kind: u64, len: u64) -> Result<(), Error> {
     match kind {
         2 | 5 | 6 | 8 | 9 => Err(Error::Unexpected),
@@ -30,7 +30,7 @@ fn check(kind: u64, len: u64) -> Result<(), Error> {
     }
 }
 
-#[cfg_attr(verus_only, verus_spec(r => ensures r == fields(kind, body@)))]
+#[cfg_attr(verus_only, verus_spec(r => ensures r == fields(kind, body@), no_unwind))]
 fn validate(kind: u64, body: &[u8]) -> Result<Option<u64>, Error> {
     match kind {
         4 => settings::parse(body),
@@ -57,6 +57,7 @@ fn validate(kind: u64, body: &[u8]) -> Result<Option<u64>, Error> {
             &&& f.1@ == input@.skip(input.len() - f.1.len())
             &&& f.0.payload.len() <= 1048576
         }),
+    no_unwind
 ))]
 pub fn decode(input: &[u8]) -> Result<Option<(Frame<'_>, &[u8])>, Error> {
     let Some((kind, after_type)) = varint::decode(input) else {
@@ -65,21 +66,28 @@ pub fn decode(input: &[u8]) -> Result<Option<(Frame<'_>, &[u8])>, Error> {
     let Some((len, rest)) = varint::decode(after_type) else {
         return Ok(None);
     };
-    check(kind, len)?;
+    match check(kind, len) {
+        Ok(()) => (),
+        Err(e) => return Err(e),
+    }
     let n = len as usize;
     if rest.len() < n {
         return Ok(None);
     }
-    let payload = &rest[..n];
-    let parameter = validate(kind, payload)?;
-    let frame = Frame {
-        kind,
-        payload,
-        parameter,
-    };
+    let (payload, tail) = rest.split_at(n);
     #[cfg(verus_only)]
     proof! { assert(rest@.skip(n as int) =~= input@.skip(input.len() - rest.len() + n)); }
-    Ok(Some((frame, &rest[n..])))
+    match validate(kind, payload) {
+        Ok(parameter) => {
+            let frame = Frame {
+                kind,
+                payload,
+                parameter,
+            };
+            Ok(Some((frame, tail)))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// Encode one structurally valid frame, not a stream. HEADERS are opaque
@@ -99,12 +107,10 @@ pub fn encode(kind: u64, body: &[u8]) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     varint::encode(&mut bytes, kind);
     varint::encode(&mut bytes, body.len() as u64);
+    #[cfg(verus_only)]
+    proof! { assert(bytes.len() + body.len() <= 1048592 < isize::MAX); }
     bytes.extend_from_slice(body);
     #[cfg(verus_only)]
-    proof! {
-        integer_roundtrip(kind, Seq::empty());
-        integer_roundtrip(body.len() as u64, Seq::empty());
-        assert(bytes@ =~= emitted(kind,body@));
-    }
+    proof! { assert(bytes@ =~= emitted(kind,body@)); }
     Ok(bytes)
 }
