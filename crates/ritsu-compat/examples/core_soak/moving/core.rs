@@ -24,7 +24,13 @@ pub struct Held(ritsu_core_proto::runtime::Inventory);
 
 impl Core {
     pub fn new(workers: usize, spread: &str) -> Self {
-        assert_eq!(spread, "own", "only sharded delivery remains");
+        match spread {
+            "own" => (),
+            // Existing soak jobs still send these names. Do not attribute
+            // the results to a scheduler that no longer exists.
+            "shortest" | "home" => eprintln!("spread={spread} retired; testing sharded delivery"),
+            _ => panic!("unknown spread"),
+        }
         let builder = Builder::new(workers).limit(LIMIT);
         Self(builder.build().unwrap())
     }
