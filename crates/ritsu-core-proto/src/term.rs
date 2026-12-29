@@ -130,3 +130,37 @@ impl<T> Drop for Over<T> {
         }
     }
 }
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+    use std::{sync::atomic::AtomicUsize, task::Wake};
+
+    #[test]
+    fn replacement_and_withdrawal_release_the_waker_outside_the_lock() {
+        struct Check(Arc<Term<()>>, Arc<AtomicUsize>);
+        impl Wake for Check {
+            fn wake(self: Arc<Self>) {}
+        }
+        impl Drop for Check {
+            fn drop(&mut self) {
+                if self.0.state.try_lock().is_ok() {
+                    self.1.fetch_add(1, SeqCst);
+                }
+            }
+        }
+        let term = Arc::new(Term::default());
+        let released = Arc::new(AtomicUsize::new(0));
+        let mut wait = term.over();
+        for _ in 0..2 {
+            let waker = Waker::from(Arc::new(Check(term.clone(), released.clone())));
+            assert!(Pin::new(&mut wait)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+        }
+        assert_eq!(released.load(SeqCst), 1);
+        drop(wait);
+        assert_eq!(released.load(SeqCst), 2);
+        assert!(term.end().is_empty());
+    }
+}
