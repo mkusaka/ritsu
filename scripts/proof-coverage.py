@@ -272,8 +272,10 @@ class Coverage:
             for event in tree.source(path).events:
                 if event[0] == "include":
                     self.shared.add(Path(os.path.normpath(path.parent / event[3])))
-        for _, files, _ in self.checks.values():
-            self.shared |= set(files)
+        # An ordinary test that loads a file by path checks no shared body.
+        for client, (kind, files, _) in self.checks.items():
+            if kind != "test" or "loom::" in tree.source(client).code:
+                self.shared |= set(files)
         self.shared &= sources
 
         self.clients = defaultdict(lambda: defaultdict(set))
