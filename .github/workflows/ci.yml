@@ -30,15 +30,14 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
   FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && inputs.full }}
 jobs:
-  # The decision and every check that takes seconds. A change that affects nothing ends here.
+  # Both the quick checks and the suite queue can start as soon as we know what to run.
   first:
-    # Short, and everything waits for it. See docs/ci.md.
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 5
     outputs:
       wanted: ${{ steps.decide.outputs.wanted }}
-    env:
-      SIMILARITY: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc
+      quick: ${{ steps.decide.outputs.quick }}
+      label: ${{ steps.decide.outputs.label }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +49,19 @@ jobs:
         run: |
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
+
+  quick:
+    needs: first
+    name: ${{ needs.first.outputs.label }}
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    env:
+      SIMILARITY: 8fa7879ac88e80f2c98c00e331f8ad19aa1a33bc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - id: tool
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -73,7 +85,7 @@ jobs:
       - id: run
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SUITES: ${{ steps.decide.outputs.quick }}
+          SUITES: ${{ needs.first.outputs.quick }}
         run: |
           if [[ $FULL == true ]]; then set -- --full; fi
           read -ra suites <<< "$SUITES"
@@ -95,10 +107,10 @@ jobs:
 
   # The suites of one push at a time. Only the newest push waits, and GitHub ends the others in between
   # before they take a slot. The newest one covers them, because it runs what has not passed yet.
-  # Only the decision of the first job has to succeed, not its quick checks.
+  # Quick checks do not hold up this queue.
   suites:
     needs: first
-    if: ${{ !cancelled() && needs.first.outputs.wanted == 'true' }}
+    if: needs.first.outputs.wanted == 'true'
     concurrency:
       group: suites-${{ github.event_name == 'push' && github.ref || github.run_id }}
     uses: ./.github/workflows/suites.yml

@@ -78,7 +78,8 @@ the delayed key fails the generation check even if the slot recurs. Controls
 repeat a generation, truncate either field or allow an older event.
 
 This is not unconditional non-reuse. At one full period the bit pattern can
-repeat. `deliver` checks a live entry and clones its `Arc` under the source
-lock. `remove_with` decodes only the slot and relies on the caller owning the
-registration. Neither ownership nor a bound on how long a worker retains an
-event follows from the arithmetic.
+repeat. Both `deliver` and `remove_with` check the generation under the
+source lock. Delivery now calls `set` under that lock without cloning a source.
+The lock order is fetch, sources, waiter table. A sink there may only move
+wakers into the batch. Neither this call discipline nor a bound on how long
+a worker retains an event follows from the arithmetic.

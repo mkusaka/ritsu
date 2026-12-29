@@ -21,7 +21,7 @@ does not repeat them.
 
 ### Security at rehearsal
 
-Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”.
+Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”. The [design review](security-design.md#replacement-of-the-task-core) adds three points.
 
 | Required evidence | State |
 | --- | --- |
@@ -31,7 +31,7 @@ Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) 
 | Miri passes on the new core itself, including its unsafe task paths | Open |
 | Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | Open |
 
-`python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto` and tests included through its shim, not just another test in the same audit row. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
+`python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto`, shared tests (including `#[path]` modules) and individually named [rehearsal commands and reasons](audit-rehearsal.md), not just another test in the same audit row. An empty gap list means all cases have a disposition; the execution gate above stays open until rehearsal. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
 
 ## Before it, each step green on main
 

@@ -17,8 +17,8 @@ and [stream contracts](record/io.md#stream-trait-contracts).
 
 `TcpStream::connect_any` starts in list order, normally staggering attempts
 by 250 ms. Failure can start the next attempt sooner. At most eight run at
-once. Each has its own deadline. `connect_host` resolves names first; use an
-outer timeout to include that wait. On success the other sockets close. On
+once. Each has its own deadline. `connect_host` resolves names first, for at
+most 30 seconds; use an outer timeout to include that wait. On success the other sockets close. On
 cancellation all attempts close, but a peer may have seen a connection.
 If all fail, the error is for the last address in the list, not necessarily
 the last to finish. See the [race](../crates/ritsu/src/io/connect.rs),

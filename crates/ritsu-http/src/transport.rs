@@ -68,13 +68,15 @@ pub(crate) struct Stopwatch<'a> {
 }
 impl<'a> Stopwatch<'a> {
     pub fn start(total: &'a mut Duration) -> Self {
-        let start = Instant::now();
+        let start = ritsu::time::now();
         Self { total, start }
     }
 }
 impl Drop for Stopwatch<'_> {
     fn drop(&mut self) {
-        *self.total = self.total.saturating_add(self.start.elapsed());
+        *self.total = self
+            .total
+            .saturating_add(ritsu::time::now().saturating_duration_since(self.start));
     }
 }
 

@@ -30,6 +30,39 @@ logic or generated code. Inspect safety comments on every change.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
 
+### Standard collections and guards
+
+[Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)
+supplement vstd, not the runtime. The assumptions are restricted to std:
+
+- Normal consumption or drop of `VecDeque::drain` and `Vec::drain` removes
+  exactly the range. The deque iterator is finite: each yielded item
+  decreases its remaining length. `Extend` appends in iterator order for vectors and
+  deques. No leaking the cursor, allocation failure or panic in drop.
+- `BTreeMap::first_entry` exposes the least binding under a lawful order.
+  `get` borrows its value, `remove_entry` transfers the pair and a resolved
+  entry left alone retains it. Only these entry operations are specified.
+- A successful `Mutex::lock` gives exclusive access through guard dereference.
+  A client must prove its invariant initially and at each unlock. No claim
+  about poisoned locks, fairness, unwind or guard leakage.
+
+`cargo +stable test --locked -p verus-memory --test std_specs` compares
+randomized traces against slices and a table of optional values, including
+partial drains and reacquisition. This samples the assumptions; it cannot
+establish std's implementation or the soundness of the verifier.
+
+### HTTP/2 vector reservation
+
+[The frame proof](http2-frame-proof.md) supplies a standard-library
+`assume_specification` for `Vec::reserve_exact`, which vstd does not model.
+For one-byte elements and a requested total no greater than `isize::MAX`,
+a successful return preserves vector length and contents. It says nothing
+about capacity, allocation success or timing. The codec uses it only for
+`Vec<u8>`. `full_padding_survives_payload_reservation_and_split` checks the
+stored header across reservation; `frame_storage_and_wire_limits` checks
+outgoing size and `discard_and_rejection_do_not_reserve_payload` checks
+that skipped and rejected frames do not grow storage.
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

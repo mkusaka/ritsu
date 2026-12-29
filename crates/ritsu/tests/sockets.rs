@@ -16,6 +16,11 @@ use std::{
 };
 const LIMIT: Duration = Duration::from_secs(20);
 
+// Linux runs the native comparison in the strict uring suite.
+#[cfg(target_os = "macos")]
+#[path = "cases/io_path.rs"]
+mod io_path;
+
 fn within<T>(future: impl Future<Output = T>) -> T {
     LocalExecutor::new()
         .run_until(timeout(LIMIT, future))

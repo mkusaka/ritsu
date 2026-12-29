@@ -2954,3 +2954,58 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
 
 Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
 without adding more work than one receive costs?
+
+## 2026-12-30 — Runnable ownership and wake obligations
+
+[The queue and seat proofs](core-park-proof.md) cover the runnable multiset
+and delivery obligations from publication under the lock to the chosen ring
+endpoint. They do not prove when the system delivers a signal. With Verus
+0.2026.12.27.fb52791, `python3 scripts/run-proofs.py --fresh` on
+`crates/ritsu-core-proto/proofs/{queue,place,token,watch,room}.rs` verified
+26, 28, 63, 197 and 7 obligations respectively, with no errors. The duty
+proof uses tracked marks; the seat proof checks the shared Rust steps on
+SC words. Source checks pin the calls between them. `bash scripts/check.sh
+affected` passed all ten selected checks. Controls rejected 8 wrong queue
+rules with the optional latest slot, 14 placement rules, 17 seat and
+publication rules, 44 duty rules and 6 room rules.
+
+The room proof establishes ordered grants, exact debits, corresponding
+wake obligations and cancellation refunds under the lock. The combined
+stock invariant remains open. Even for a freshly initialized `AtomicU64`,
+the pinned std contract does not imply that `fetch_or(0, AcqRel)` returns
+the initial value. How can we attach value permissions to the actual
+Acquire/AcqRel operations without changing them to SeqCst?
+
+Stable differential tests in `cargo +stable test --locked -p verus-memory
+--test std_specs` compare drains, extension, guards and minimum entries to
+plain models. These sample the [shared std assumptions](tcb.md#standard-collections-and-guards);
+they do not prove them. `cargo +stable test --locked -p ritsu-core-proto`
+with `--test runtime --test place --test room_check --test room_loom
+--test call_loom --test runtime_loom` passed 38 tests, including bounded
+Loom schedules. No performance claim.
+
+## 2026-12-30 — Proof lanes, outside research and ARM on another machine
+
+Merged since round 11, each with its own page and controls:
+[HTTP/2 frames](http2-frame-proof.md), [WebSocket headers, limits and
+encoder](websocket-proof.md), [scopes](core-scopes-proof.md) and the
+[locked part of rooms](core-park-proof.md). These are executable proofs of
+the production steps under the assumptions in [the trust list](tcb.md).
+The balance of room units under weak memory is only a bounded model check.
+It found an overflow in `Room::used`, a sampled count, now saturating.
+
+Services got limits by default: one minute of grace for a child of a
+supervisor and 30 seconds for a name lookup (decisions 0234 and 0235).
+
+Five comparisons with other systems and papers kept the present shape:
+[scheduler](research-scheduler.md), [HTTP/2 output](research-http2.md),
+[limits for each connection](research-isolation.md), [I/O](research-io.md),
+[ways to prove](research-verification.md).
+
+Performance observation, not a promise: measurements on ARM now run on the
+machine that `ARM_RUNNER` names. hyper on Tokio itself used 42 µs for each
+small HTTP/2 reply there against 17 µs on the earlier machine, so ratios
+from the two must not be compared.
+
+Next: does a look only when movable work waits bring the new core to the CPU
+of Tokio while help stays below 1 ms?

@@ -11,6 +11,7 @@ pub(super) struct Socket {
     read: usize,
     write: usize,
     flush: bool,
+    flushed_bytes: usize,
     /// The peer closes once it has seen the end of the output.
     ended: bool,
     reads: usize,
@@ -23,6 +24,7 @@ impl Default for Socket {
             read: PAGE,
             write: PAGE + 9,
             flush: true,
+            flushed_bytes: 0,
             ended: false,
             reads: 0,
         }
@@ -96,6 +98,7 @@ impl PollWrite for Socket {
     }
     fn poll_flush(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.flush {
+            self.flushed_bytes = self.out.len();
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending

@@ -390,6 +390,50 @@ simulate_stalls!(
 simulate!(the_driver_hides_no_task, (600, 4), CALM, |world, rng| {
     program(&world, rng, &[&DRIVER], false)
 });
+// A socket goes while a worker delivers its write edge, and its read waker is still there. A worker that
+// drops the last reference runs the destructor of that waker, with the wakes of its batch in its hands. If
+// that stops, a task whose event has come waits for it, and if it panics, the worker ends.
+simulate!(
+    a_worker_does_not_drop_the_last_reference_to_a_socket,
+    (600, 8),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(2).build().unwrap();
+        let spawner = runtime.spawner();
+        let clock = Clock::start(&world, move || spawner.state());
+        let gate = Gate::simulated();
+        let waker = gate.waker(Dropped, Stops);
+        let (one, _peer) = world.pair(1);
+        let (other, writer) = world.pair(1);
+        let read = |socket: &Socket| socket.try_read(&mut [0; 1]);
+        let (mut one, other) = (Io::new(one), Io::new(other));
+        let judged = runtime.spawn(async move { other.read_with(read).await.unwrap() });
+        runtime.block_on(poll_fn(|_| {
+            // The registration reports that it can be written.
+            let mut context = Context::from_waker(&waker);
+            let result = one.poll_io(&mut context, Side::Read, None, read);
+            assert!(result.is_pending());
+            Poll::Ready(())
+        }));
+        drop(waker);
+        let goes = thread::spawn(move || drop(one));
+        writer.try_write(&[1]).unwrap();
+        clock.expect("a task goes on while a socket goes");
+        assert_eq!(runtime.block_on(judged), Ok(1));
+        clock.expect("the waker of a socket that is gone is dropped");
+        while gate.inside().is_empty() {
+            thread::yield_now();
+        }
+        let is_worker = |name: &String| name.starts_with("ritsu-proto-");
+        let on_worker = gate.inside().iter().any(is_worker);
+        gate.open();
+        goes.join().unwrap();
+        drop(runtime);
+        clock.stop();
+        // A failure while the workers run would end the process.
+        assert!(!on_worker, "a worker ran the destructor");
+    }
+);
 // The worker that watched the others hands the watch on before it calls a waker. Until 2026-12-29 it
 // did so after that. If a waker stopped it, the others slept without a limit, and nobody helped a
 // task behind a stuck worker.

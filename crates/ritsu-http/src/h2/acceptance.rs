@@ -74,6 +74,72 @@ fn handed_off_endpoint_keeps_its_receipt_after_handler_join() {
 }
 
 #[test]
+fn receipt_trace_matches_flushed_prefix() {
+    use std::task::Poll;
+
+    // END_STREAM | END_HEADERS, stream 1, static HPACK index 9 (:status 204).
+    const FRAME: &[u8] = &[0, 0, 1, 1, 5, 0, 0, 0, 1, 0x89];
+    let (rt, mut d) = setup();
+    d.wire.io.frame(1, 5, 1, GET);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let base = d.wire.io.out.len();
+    assert_eq!(d.wire.io.flushed_bytes, base);
+    let mut x = rx.try_recv().unwrap();
+    let mut response = std::pin::pin!(x.respond(Response::new(Status::NO_CONTENT), Headers::new()));
+    assert!(response.as_mut().poll(&mut cx()).is_pending());
+
+    let mut trace = Vec::new();
+    let turns = [
+        (0, true),
+        (3, true),
+        (0, true),
+        (7, false),
+        (0, false),
+        (0, true),
+    ];
+    for (write, flush) in turns {
+        d.wire.io.write = write;
+        d.wire.io.flush = flush;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let io = &d.wire.io;
+        let receipt = response.as_mut().poll(&mut cx());
+        trace.push((io.out.len() - base, io.flushed_bytes - base, receipt));
+        if receipt.is_ready() {
+            break;
+        }
+    }
+    // One outstanding frame, a greedy socket and one short write per turn.
+    // Predict the receipt from transport inputs, not the driver's sequence numbers.
+    let (mut sent, mut committed) = (0, 0);
+    let expected = turns.map(|(write, flush)| {
+        sent = (sent + write).min(FRAME.len());
+        if flush {
+            committed = sent;
+        }
+        let receipt = if committed == FRAME.len() {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        };
+        (sent, committed, receipt)
+    });
+    eprintln!("(written, flushed, response) = {trace:?}");
+    assert_eq!(&d.wire.io.out[base..], FRAME);
+    assert_eq!(trace, expected);
+    for i in [1, 3] {
+        let mut early = trace.clone();
+        early[i].2 = Poll::Ready(Ok(()));
+        assert_ne!(early, expected);
+    }
+}
+
+#[test]
 fn d2_reset_in_same_read_even_across_a_turn() {
     let (_rt, mut d) = setup();
     let h = Arc::new(hang);

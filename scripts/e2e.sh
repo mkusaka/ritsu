@@ -78,16 +78,27 @@ echo 'Rejected accounting for the same worker exit twice.'
 
 # A buffer-return callback on the drainer cannot await its own retirement.
 sed -e 's|include!("retirement_wait.rs");|include!("'"$PWD"'/crates/ritsu/proofs/retirement_wait.rs");|' \
-    -e 's|include!("../src/exit_steps.rs");|include!("exit_steps.rs");|' \
+    -e 's|../src/exit_steps.rs|exit_steps.rs|' \
     crates/ritsu/proofs/owner_exit.rs >"$tmp/owner_exit.rs"
-sed 's/outstanding!=0/outstanding==0/' crates/ritsu/src/exit_steps.rs >"$tmp/exit_steps.rs"
-if "$verus" "$tmp/owner_exit.rs" --verify-root --verify-function self_wait >"$tmp/log" 2>&1 ||
+python3 scripts/mutate.py crates/ritsu/src/exit_steps.rs "$tmp/exit_steps.rs" \
+    'outstanding != 0' 'outstanding == 0'
+if "$verus" "$tmp/owner_exit.rs" --verify-only-module exit_steps --verify-function self_wait >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'owner || (reaper && outstanding==0)' "$tmp/log"; then
+   ! grep -Fq 'reaper && outstanding > 0 ==> blocked' "$tmp/log"; then
     cat "$tmp/log"
     exit 1
 fi
 echo 'Rejected allowing a live reaper to wait for itself.'
+
+python3 scripts/mutate.py crates/ritsu/src/exit_steps.rs "$tmp/exit_steps.rs" \
+    'waiters.take()' 'None'
+if "$verus" "$tmp/owner_exit.rs" --verify-only-module exit_steps --verify-function exit_signal >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'out == *old(waiters)' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected leaving observers behind on the first exit.'
 
 if "$verus" --cfg forget_thief_control --verify-only-module execution \
    --verify-function preserve crates/verus-async/proofs/fleet.rs >"$tmp/log" 2>&1 ||

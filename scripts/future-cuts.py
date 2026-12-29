@@ -1012,10 +1012,26 @@ def check_classes(elastic, fs):
     """)
     exact(fs, "pub async fn resolve(", """
         let host = host.into();
-        self.job_in(blocking::Class::Resolver, move || {
+        self.look_up(LOOKUP, move || {
             Ok((host.as_str(), port).to_socket_addrs()?.collect())
         })
-        .await?
+        .await
+    """)
+    exact(fs, "async fn look_up<R: Send + 'static>(", """
+        let caller = Arc::new(());
+        let waiting = Arc::downgrade(&caller);
+        let job = self.job_in(blocking::Class::Resolver, move || {
+            if waiting.strong_count() == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            work()
+        });
+        let result = either(job, Timer::system(limit)).await;
+        drop(caller);
+        match result {
+            Either::Left(result) => result?,
+            Either::Right(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
     """)
 
 
