@@ -2837,3 +2837,27 @@ cross-targets. No runtime tests ran on those cross-targets locally.
   The [combined CSV](../perf/task-core-shards.csv) adds run and series labels.
 - The [callback-order results](checking.md#callback-order-results) now include
   the feature run. Both counts describe revisions before the added tests.
+
+## 2026-12-29 — Security audits and split nightly seeds
+
+- **Protocols.** The [protocol audit](security-protocols.md) compared known attacks
+  with the code. It found none that works on the shipped HTTP/1.1, WebSocket and TLS
+  code. Three gaps in the HTTP/2 stream machine are fixed, each with a test that
+  failed before. That machine has no driver, so no server used it.
+- **Runtimes.** The [runtime audit](security-runtime.md) compared 158 advisories and
+  fixes of Tokio, smol, their dependencies and std. Four defects in the prototype of
+  the task core are fixed, each with a test that failed before. The equivalent code
+  of `ritsu` was read and does not have them.
+- **Limits.** Both are comparisons with known problems, not a search for new ones.
+  Many rows rest on reading. Rows for io_uring, epoll and pidfd cite tests that
+  were not run on Linux during the audit.
+- **Nightly seeds.** The five parts [passed](https://github.com/mkusaka/ritsu/actions/runs/52523638709)
+  at scale 20 with the shared first seed 20816000000. Each of the 20 targets ran once.
+  `python3 scripts/test-nightly-seeds.py` checks that for every push.
+
+| Part | queues | meeting | futures | remaining | hostile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Job time | 15m16s | 16m11s | 12m20s | 13m49s | 16m30s |
+
+The next question is whether the scheduled run stays below the limit of 90 minutes
+for each job. One dispatched run cannot show the spread between hosts.
