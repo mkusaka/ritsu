@@ -29,7 +29,6 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 | HTTP/3 as an experiment | Framing and QPACK without a dynamic table exist with proofs, each on a branch. The checks of header fields between them are in work, then the transport | [Comparison](proof-roadmap.md) |
 | Looking outside | Scheduler, HTTP/2 output, limits for each connection, I/O and ways to prove, against other systems and papers, each with a prototype | [Scheduler](research-scheduler.md), [HTTP/2 output](research-http2.md), [limits for each connection](research-isolation.md), [I/O](research-io.md), [ways to prove](research-verification.md) |
 | A socket removed during delivery | On an experimental driver this hid a runnable task. Does the driver on main allow it? | [Replay](https://github.com/mkusaka/ritsu/blob/exp/price-of-help/docs/price-of-help.md) |
-| Time of CI | A full run took 41 minutes, 13 of them waiting for one runner | [Causes](ci.md) |
 
 ## Known problems
 
