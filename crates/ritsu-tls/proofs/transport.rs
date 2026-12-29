@@ -1,3 +1,4 @@
+#![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
 #[path = "../src/stream/steps.rs"]
 mod steps;

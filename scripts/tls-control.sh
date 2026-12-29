@@ -21,6 +21,7 @@ reject() {
 reject 'ReadStep::Return(Err(e))' 'ReadStep::Return(Ok(0))' 'match next' 'error as clean EOF'
 reject 'Some(e)),' 'None),' 'match next' 'lost deferred error'
 reject 'count + n' 'count' 'match next' 'replayed plaintext prefix'
+reject '(Some(Ok(count)), None)' '(Some(Ok(0)), None)' 'match out.0' 'full buffer reported as EOF'
 reject 'let finished = !handshaking;' 'let finished = true;' 'out.0 == !handshaking' 'premature handshake exit'
 reject 'return false;' 'return true;' 'out == !*old(closed)' 'repeated close notification'
 reject 'self.start + count' 'self.end' 'final(self).start == old(self).start + count' 'discarded short-read suffix' window

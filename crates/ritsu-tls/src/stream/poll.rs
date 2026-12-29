@@ -7,7 +7,6 @@ use ritsu::{
     coop::checkpoint,
     io::{PollRead, PollState, PollWrite},
 };
-use steps::{read_step, ReadStep};
 
 /// A checkpoint keeps no progress of its own, so each poll may use a new one.
 fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
@@ -27,28 +26,27 @@ where
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
-        if dst.is_empty() {
-            return Poll::Ready(Ok(0));
+        let (result, deferred) = steps::read(&mut (&mut *self, state, cx), dst);
+        if let Some(error) = deferred {
+            self.deferred = Some(error);
         }
-        // Whatever ends this after some plaintext is found again by the next
-        // read, except an error of the inner stream.
-        let mut count = 0;
-        while count < dst.len() {
-            let next = match self.poll_more(state, cx, &mut dst[count..]) {
-                Poll::Ready(result) => Some(result),
-                Poll::Pending => None,
-            };
-            let (step, deferred) = read_step(count, next);
-            if let Some(error) = deferred {
-                self.deferred = Some(error);
-            }
-            match step {
-                ReadStep::More(total) => count = total,
-                ReadStep::Return(result) => return Poll::Ready(result),
-                ReadStep::Wait => return Poll::Pending,
-            }
+        match result {
+            Some(result) => Poll::Ready(result),
+            None => Poll::Pending,
         }
-        Poll::Ready(Ok(count))
+    }
+}
+
+impl<S: Transport> steps::Source<io::Error>
+    for (&mut TlsReadHalf<S>, &mut PollState, &mut Context<'_>)
+where
+    S::Reader: PollRead,
+{
+    fn next(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
+        match self.0.poll_more(self.1, self.2, dst) {
+            Poll::Ready(result) => Some(result),
+            Poll::Pending => None,
+        }
     }
 }
 

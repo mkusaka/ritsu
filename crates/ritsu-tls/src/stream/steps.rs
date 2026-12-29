@@ -1,8 +1,32 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+verus! {
+// History is the plaintext removed from the session, not ciphertext read ahead.
+pub(super) uninterp spec fn history<S>(source: S) -> Seq<u8>;
+pub(super) uninterp spec fn clean<S>(source: S) -> bool;
+}
+
+/// The boundary of one call to poll_more. Its implementation also runs
+/// checkpoints and drives the record sender, which may wake the other half.
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) enum ReadStep<E> {
+pub(super) trait Source<E>: Sized {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(dst).len() > 0,
+        ensures final(dst).len() == old(dst).len(),
+            match out {
+                Some(Ok(n)) => n <= old(dst).len()
+                    && history(*final(self)) == history(*old(self)) + final(dst)@.take(n as int)
+                    && (n == 0 ==> clean(*final(self))),
+                _ => history(*final(self)) == history(*old(self)),
+            },
+    ))]
+    fn next(&mut self, dst: &mut [u8]) -> Option<Result<usize, E>>;
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+enum ReadStep<E> {
     More(usize),
     Return(Result<usize, E>),
     Wait,
@@ -24,10 +48,7 @@ pub(super) enum ReadStep<E> {
         },
         (out.0 == ReadStep::Return(Ok(0))) == (count == 0 && next == Some(Ok(0))),
 ))]
-pub(super) fn read_step<E>(
-    count: usize,
-    next: Option<Result<usize, E>>,
-) -> (ReadStep<E>, Option<E>) {
+fn read_step<E>(count: usize, next: Option<Result<usize, E>>) -> (ReadStep<E>, Option<E>) {
     match next {
         Some(Ok(0)) => (ReadStep::Return(Ok(count)), None),
         Some(Ok(n)) => (ReadStep::More(count + n), None),
@@ -36,6 +57,39 @@ pub(super) fn read_step<E>(
         None if count > 0 => (ReadStep::Return(Ok(count)), None),
         None => (ReadStep::Wait, None),
     }
+}
+
+/// Poll until the destination is full or a source event stops this read.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures final(dst).len() == old(dst).len(),
+        match out.0 {
+            Some(Ok(n)) => n <= old(dst).len()
+                && history(*final(source)) == history(*old(source)) + final(dst)@.take(n as int)
+                && (n == 0 && old(dst).len() > 0 ==> clean(*final(source)))
+                && (out.1.is_some() ==> n > 0),
+            _ => history(*final(source)) == history(*old(source)) && out.1.is_none(),
+        },
+))]
+pub(super) fn read<E, S: Source<E>>(
+    source: &mut S,
+    dst: &mut [u8],
+) -> (Option<Result<usize, E>>, Option<E>) {
+    let mut count = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant count <= dst.len(), dst.len() == old(dst).len(),
+            history(*source) == history(*old(source)) + dst@.take(count as int),
+        decreases dst.len() - count,
+    ))]
+    while count < dst.len() {
+        let next = source.next(&mut dst[count..]);
+        let (step, deferred) = read_step(count, next);
+        match step {
+            ReadStep::More(total) => count = total,
+            ReadStep::Return(result) => return (Some(result), deferred),
+            ReadStep::Wait => return (None, deferred),
+        }
+    }
+    (Some(Ok(count)), None)
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures *final(closed), out == !*old(closed)))]

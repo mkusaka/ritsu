@@ -30,6 +30,13 @@ logic or generated code. Inspect safety comments on every change.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
 
+- [TLS transport](tls-proof.md): the poll loop is generic over `Source::next`.
+  Its `poll_more` implementation must remove exactly the returned prefix,
+  remove nothing on Pending/error, and return zero only on authenticated
+  close for a nonempty destination. The poll and stream tests exercise these
+  premises; Verus does not check rustls, the mutex guards or the implementation
+  of the trait. No contract is attached to an unchecked production body.
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and
