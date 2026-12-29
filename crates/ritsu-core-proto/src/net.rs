@@ -1,6 +1,6 @@
 //! TCP streams for the measurements.
 use crate::{
-    source::Io,
+    io::Async,
     split::{self, OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf},
 };
 use std::{
@@ -10,14 +10,15 @@ use std::{
 };
 
 /// A listening socket.
-pub struct TcpListener(Io<net::TcpListener>);
+#[derive(Debug)]
+pub struct TcpListener(pub(crate) Async<net::TcpListener>);
 
 impl TcpListener {
     /// Listen on an address.
     pub fn bind(address: SocketAddr) -> io::Result<Self> {
         let listener = net::TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
-        Ok(Self(Io::own(listener)))
+        Ok(Self(Async::own(listener)))
     }
 
     /// Where it listens.
@@ -28,7 +29,7 @@ impl TcpListener {
     /// Wait for the next connection. Any number of tasks can do so at once. It joins the driver at its first use.
     pub async fn accept(&self) -> io::Result<TcpStream> {
         let stream = self.0.read_with(accept).await?;
-        Ok(TcpStream(Io::own(stream)))
+        Ok(TcpStream(Async::own(stream)))
     }
 }
 
@@ -46,14 +47,12 @@ fn accept(listener: &net::TcpListener) -> io::Result<net::TcpStream> {
 }
 
 /// A connected socket.
-pub struct TcpStream(pub(crate) Io<net::TcpStream>);
+pub struct TcpStream(pub(crate) Async<net::TcpStream>);
 
 impl TcpStream {
-    /// Take a stream that was connected elsewhere. The caller can have a duplicate of it, so
-    /// dropping this costs one more system call than for an accepted stream.
-    pub fn from_std(stream: net::TcpStream) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        Ok(Self(Io::new(stream)))
+    /// Connect with the default socket options.
+    pub async fn connect(address: SocketAddr) -> io::Result<Self> {
+        crate::io::SocketBuilder::new().connect(address).await
     }
 
     /// The address of the other end.

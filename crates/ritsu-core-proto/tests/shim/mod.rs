@@ -1,8 +1,18 @@
 //! The names of `ritsu` that its own tests use, for the new core.
 #![allow(dead_code, unused_imports)]
+#[cfg(not(unix))]
+pub use ritsu::io;
 #[cfg(all(target_os = "linux", feature = "uring"))]
 pub use ritsu::uring;
-pub use ritsu::{blocking, files, fs, future, io, stdio, time};
+pub use ritsu::{blocking, files, fs, future, stdio, time};
+#[cfg(unix)]
+pub mod io {
+    pub use ritsu::io::*;
+    pub use ritsu_core_proto::io::{
+        Async, PollState, SocketBuilder, TcpListener, TcpStream, UdpSocket, UnixDatagram,
+        UnixListener, UnixStream,
+    };
+}
 use ritsu_core_proto::{
     group::TaskGroup,
     runtime::{self, Builder},

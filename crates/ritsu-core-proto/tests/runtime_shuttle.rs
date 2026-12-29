@@ -9,7 +9,7 @@ use ritsu_check::{
 use ritsu_core_shuttle::{
     local::spawn_local,
     runtime::{block_on, Builder, Runtime, Spawner, Spread},
-    source::{sleep, Io, Side},
+    source::{sleep, Io, PollState, Side},
     task::{Handle, JoinError},
 };
 use shuttle::{sync::Mutex, thread};
@@ -731,6 +731,67 @@ simulate!(
         drop(idle);
         done.store(true, SeqCst);
         clock.join().unwrap();
+    }
+);
+
+// A state can outlive its source. Race both edges with extraction, shutdown
+// and cancellation, then require a fresh registration to make progress.
+simulate!(
+    poll_state_outlives_the_driver,
+    (60, 10),
+    NOISY,
+    |world, mut_rng| {
+        let mut rng = mut_rng;
+        let first = Builder::new(1).watch(None).build().unwrap();
+        let (socket, peer) = world.pair(1);
+        socket.try_write(b"a").unwrap();
+        let socket = Io::new(socket);
+        let mut old = PollState::new();
+        first.block_on(poll_fn(|cx| {
+            assert!(socket
+                .poll_read_with(&mut old, cx, |s| s.try_read(&mut [0]))
+                .is_pending());
+            assert!(socket
+                .poll_write_with(&mut old, cx, |s| s.try_write(b"b"))
+                .is_pending());
+            Poll::Ready(())
+        }));
+        let edge = thread::spawn(move || {
+            assert_eq!(peer.try_read(&mut [0]).unwrap(), 1);
+            peer.try_write(b"c").unwrap();
+            peer
+        });
+        let close = thread::spawn(move || first.shutdown_background());
+        let socket = if rng.below(2) == 0 {
+            Io::new(socket.into_inner().unwrap())
+        } else {
+            socket
+        };
+        close.join().unwrap();
+        let cancel = thread::spawn(move || drop(old));
+        let next = Builder::new(1).watch(None).build().unwrap();
+        next.block_on(async {
+            let mut state = PollState::new();
+            let mut byte = [0];
+            assert_eq!(
+                poll_fn(|cx| socket.poll_read_with(&mut state, cx, |s| s.try_read(&mut byte)))
+                    .await
+                    .unwrap(),
+                1
+            );
+            assert_eq!(byte, *b"c");
+            assert_eq!(
+                poll_fn(|cx| socket.poll_write_with(&mut state, cx, |s| s.try_write(b"d")))
+                    .await
+                    .unwrap(),
+                1
+            );
+        });
+        let peer = edge.join().unwrap();
+        let mut byte = [0];
+        assert_eq!(peer.try_read(&mut byte).unwrap(), 1);
+        assert_eq!(byte, *b"d");
+        cancel.join().unwrap();
     }
 );
 

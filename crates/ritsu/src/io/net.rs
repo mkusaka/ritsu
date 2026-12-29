@@ -41,13 +41,13 @@ macro_rules! std_socket {
         #[cfg(unix)]
         impl AsFd for $socket {
             fn as_fd(&self) -> BorrowedFd<'_> {
-                self.0.get_ref().as_fd()
+                self.0.as_fd()
             }
         }
         #[cfg(unix)]
         impl AsRawFd for $socket {
             fn as_raw_fd(&self) -> RawFd {
-                self.0.get_ref().as_raw_fd()
+                self.0.as_raw_fd()
             }
         }
 

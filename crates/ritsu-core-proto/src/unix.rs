@@ -5,6 +5,7 @@
 //! that finds nothing.
 use crate::{
     datagram,
+    io::Async,
     source::{sleep, Io},
     split::{self, OwnedReadHalf, OwnedWriteHalf, ReadHalf, WriteHalf},
 };
@@ -29,14 +30,14 @@ use std::{
 const RETRY: Duration = Duration::from_millis(10);
 
 /// A listening socket. Its path stays when it is dropped.
-pub struct UnixListener(Io<net::UnixListener>);
+pub struct UnixListener(pub(crate) Async<net::UnixListener>);
 
 impl UnixListener {
     /// Listen on a new path.
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
         let listener = net::UnixListener::bind(path)?;
         listener.set_nonblocking(true)?;
-        Ok(Self(Io::own(listener)))
+        Ok(Self(Async::own(listener)))
     }
 
     /// Wait for the next connection.
@@ -50,7 +51,7 @@ impl UnixListener {
 }
 
 /// A connected stream.
-pub struct UnixStream(pub(crate) Io<net::UnixStream>);
+pub struct UnixStream(pub(crate) Async<net::UnixStream>);
 
 impl UnixStream {
     /// Connect to a path. Waits while the queue of the listener is full.
@@ -76,18 +77,12 @@ impl UnixStream {
 
     fn own(stream: net::UnixStream) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
-        Ok(Self(Io::own(stream)))
-    }
-
-    /// Take a stream that was connected elsewhere. The caller can have a duplicate of it.
-    pub fn from_std(stream: net::UnixStream) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        Ok(Self(Io::new(stream)))
+        Ok(Self(Async::own(stream)))
     }
 
     /// The source, for other operations such as passing a descriptor.
     pub fn io(&mut self) -> &mut Io<net::UnixStream> {
-        self.0.share()
+        self.0 .0.share()
     }
 
     /// Read what is there, at least one byte unless the stream has ended or the buffer is
@@ -161,7 +156,7 @@ fn stream() -> io::Result<OwnedFd> {
 }
 
 /// A socket for packets, which are neither lost nor joined.
-pub struct UnixDatagram(Io<net::UnixDatagram>);
+pub struct UnixDatagram(pub(crate) Async<net::UnixDatagram>);
 
 impl UnixDatagram {
     /// Listen on a new path.
@@ -182,13 +177,7 @@ impl UnixDatagram {
 
     fn own(socket: net::UnixDatagram) -> io::Result<Self> {
         socket.set_nonblocking(true)?;
-        Ok(Self(Io::own(socket)))
-    }
-
-    /// Take a socket that was made elsewhere. The caller can have a duplicate of it.
-    pub fn from_std(socket: net::UnixDatagram) -> io::Result<Self> {
-        socket.set_nonblocking(true)?;
-        Ok(Self(Io::new(socket)))
+        Ok(Self(Async::own(socket)))
     }
 
     /// Receive a packet and who sent it. What does not fit into the buffer is lost.

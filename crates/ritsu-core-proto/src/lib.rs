@@ -21,7 +21,7 @@ mod future {
 }
 pub mod group;
 #[cfg(all(unix, not(ritsu_model)))]
-mod io;
+pub mod io;
 pub mod local;
 mod marks;
 #[cfg(feature = "counters")]

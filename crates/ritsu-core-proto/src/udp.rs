@@ -1,5 +1,5 @@
 //! UDP sockets. One successful call takes or sends one datagram.
-use crate::{datagram, source::Io};
+use crate::{datagram, io::Async};
 use std::{
     io,
     net::{self, SocketAddr},
@@ -8,16 +8,16 @@ use std::{
 /// A socket for datagrams.
 ///
 /// Any number of tasks can receive and send at once. Each datagram goes to one of them, see
-/// [`Io::read_with`] for the order. Dropping a call that waits loses nothing: a datagram is taken
+/// [`crate::source::Io::read_with`] for the order. Dropping a call that waits loses nothing: a datagram is taken
 /// in the same poll that returns it.
-pub struct UdpSocket(Io<net::UdpSocket>);
+pub struct UdpSocket(pub(crate) Async<net::UdpSocket>);
 
 impl UdpSocket {
     /// Listen on an address.
     pub fn bind(address: SocketAddr) -> io::Result<Self> {
         let socket = net::UdpSocket::bind(address)?;
         socket.set_nonblocking(true)?;
-        Ok(Self(Io::own(socket)))
+        Ok(Self(Async::own(socket)))
     }
 
     /// Where it listens.
