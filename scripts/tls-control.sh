@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/stream" "$tmp/proofs"
 cp crates/ritsu-tls/proofs/{transport,sender_history}.rs "$tmp/proofs/"
 reject() {
-    cp crates/ritsu-tls/src/stream/{steps,window,output,fault,send_slot}.rs "$tmp/src/stream/"
+    cp crates/ritsu-tls/src/stream/{steps,window,output,fault,send_slot,session_steps}.rs "$tmp/src/stream/"
     local file=${5:-steps}.rs
     python3 scripts/mutate.py "crates/ritsu-tls/src/stream/$file" "$tmp/src/stream/$file" "$1" "$2"
     if "$verus" "$tmp/proofs/${6:-transport}.rs" >"$tmp/log" 2>&1 ||
@@ -46,4 +46,9 @@ slot 'let notify = g.lock().fail();' 'let notify = g.lock().fail(); let notify =
 slot $'g.lock().restore(held);\n    g.unlock();' 'g.lock().restore(held);' 'g.broadcast(n)' 'broadcast under lock' 'precondition not satisfied'
 slot 'g.wake(w);' 'let _ = g.lock(); g.wake(w); g.unlock();' 'g.wake(w)' 'wake under lock' 'precondition not satisfied'
 slot $'g.unlock();\n    if let Some(old) = unused {\n        g.retire(old);\n    }' $'if let Some(old) = unused { g.retire(old); }\n    g.unlock();' 'g.retire(old)' 'drop under lock' 'precondition not satisfied'
+slot 'if !failed {' 'if failed {' 'state(*final(g)).notify ==' 'reversed failure forwarding'
+reject 'return (0, true);' 'return (0, false);' 'r.1 == final(failure).is_some()' 'hidden input error' session_steps sender_history
+reject 'if let Some(error) = conn.process()' 'if let Some(error) = None' 'match input::<C,F>' 'ignored packet error' session_steps sender_history
+reject '(None, Some(error))' '(_, Some(error))' 'r == if read.is_some()' 'error before plaintext' session_steps sender_history
+reject 'return Err(error.convert());' 'return Ok(());' 'r == if failure.is_some()' 'write after packet failure' session_steps sender_history
 slot 'let waker = g.duplicate(w);' 'let _ = g.lock(); let waker = g.duplicate(w); g.unlock();' 'g.duplicate(w)' 'clone under lock' 'precondition not satisfied'

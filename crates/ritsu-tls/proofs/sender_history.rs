@@ -2,10 +2,46 @@
 use vstd::prelude::*;
 #[path = "../src/stream/send_slot.rs"]
 mod send_slot;
+#[path = "../src/stream/session_steps.rs"]
+mod session_steps;
+#[path = "../src/stream/window.rs"]
+mod window;
 use send_slot::*;
 fn main() {}
 
 verus! {
+// One induction step from any previous packet history. A writer can acquire
+// the sender between the session unlock and report, so its state is arbitrary.
+fn packet_and_poll<C:session_steps::Packets<F>,F:session_steps::Error<E>,E,G:Gate>(
+    mut conn:C, mut failure:Option<F>, closed:bool, read:Option<Result<usize,E>>,
+    mut window:window::Window, bytes:&[u8], mut gate:G,
+)
+    requires window.start <= window.end <= window::INPUT, bytes.len() == window::INPUT,
+        clean(state(gate)), !locked(gate),
+{
+    let ghost previous = failure;
+    let ghost slot = state(gate);
+    let ghost events = log(gate);
+    let offered = window.input(bytes);
+    let (n, failed) = session_steps::feed(&mut conn,&mut failure,offered);
+    window.consume(n);
+    assert(window::unread(window,bytes@) =~= offered@.skip(n as int));
+    report(&mut gate,failed);
+    let next = session_steps::take(read,&failure);
+    let write = session_steps::writable::<F,E>(&failure,closed);
+    assert(previous.is_some() ==> failed);
+    assert(read.is_some() ==> next == read);
+    if failed {
+        assert(write.is_err());
+        assert(read.is_none() ==> next == Some(Err(write.unwrap_err())));
+        assert(slot.available.is_none() ==> state(gate).notify && log(gate) == events.push(Event::Unlock));
+        assert(slot.available.is_some() ==> log(gate) =~=
+            events.push(Event::Unlock).push(Event::Notify(listeners(slot.available.unwrap()))));
+    } else {
+        assert(next == read && write.is_err() == closed && log(gate) == events);
+    }
+}
+
 // A miss at probe is a stutter. The retry can be arbitrarily late, even
 // after the other side has returned and borrowed the sender again.
 enum Action<W> { Probe, Retry(W), Failure, Return, Cancel }

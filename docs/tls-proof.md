@@ -13,7 +13,7 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
 | Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
 | One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
-| Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch proved; split session propagation tested, open D | Continue a failed exchange |
+| Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
 
 ## Outer sender loan (decision 0267)
@@ -54,16 +54,17 @@ Source counts, not timings. Start idle, no control traffic, no interruption,
 one ready record yielding the requested plaintext, or one nonempty write sent
 in one poll without flush. Count adapter locks as sender + session + fan-out.
 Use an Arc-backed task waker; exclude the transport, executor, rustls and
-internal mutex operations. `759dcead` predates the loan. Decision 0267 and
-this proof have identical counts.
+internal mutex operations. `759dcead` predates the loan. Decision 0267 alone
+added three locks per read (13 total). Returning the failure bit from `feed`
+removes one session reacquisition, leaving two extra.
 
 | Async operation | Locks at `759dcead` | Locks now | Task waker clones, both | Explicit atomics, both |
 | --- | --- | --- | --- | --- |
-| Read | 3 + 7 + 0 = 10 | 6 + 7 + 0 = 13 | 0 | 0 |
+| Read | 3 + 7 + 0 = 10 | 6 + 6 + 0 = 12 | 0 | 0 |
 | Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 1 | 1 store + 4 reference updates |
 
 Read drives `push` before each of two plaintext attempts and at input, plus
-one feed and one failure check. Buffered plaintext alone costs 3 → 4 locks.
+one feed that now also reports failure. Buffered plaintext alone costs 3 → 4 locks.
 Write checks permission, collects three times and accepts once. Register,
 finish and wake-all take three fan-out locks; register clears the wake hint.
 The stored task waker and the fan-out Arc used to construct the inner waker
@@ -170,12 +171,18 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   verify a generic slot before type erasure with a retained byte cursor and
   relate it to the actual `Transfer` and close/flush sequence. Do not remove
   `Send` or replace the retained future with a fresh write on each poll.
-- **D — session failure visibility.** The actual `process_new_packets` error
-  assignment hit unsupported `rustls::Error`, `IoState` and the method itself.
-  The send latch alone does not establish when `feed` wakes a writer or how
-  the next `take` prioritizes plaintext. Next give packet processing a typed
-  success/error event and compose both session checks under the guard. A read
-  error deferred by `poll_read` is consumed once, not a permanent protocol error.
+- **D — session failure visibility.** `packet_and_poll` composes the
+  [session steps](../crates/ritsu-tls/src/stream/session_steps.rs) with
+  `Window::consume` and `report` from arbitrary previous state. Ingest failure
+  consumes zero. Packet rejection consumes the reported prefix. Neither a
+  successful feed nor a later check can clear failure, though another fault
+  may replace its value. The same locked observation decides whether to
+  signal the sender. Only the reader feeds the connection. The next write
+  permission check rejects a failure even after shutdown; a ready reader
+  result takes precedence, but WouldBlock gives the same converted failure.
+  This says nothing about a write already admitted before the failure, or
+  when a notified task runs. A deferred input error is separate and consumed
+  once. The rustls operations and translation to typed events remain trusted.
 - **E — unbounded wake delivery.** The outer loan's requests are proved above.
   For the inner fan-out and unsplit transport, the register/replace probe lacked `Waker`,
   `Mutex::lock` and guard specifications. A guard contract alone cannot prove

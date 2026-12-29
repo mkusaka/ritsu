@@ -18,6 +18,7 @@ use std::{
 mod output;
 mod poll;
 mod send_slot;
+mod session_steps;
 mod steps;
 pub(crate) mod window;
 
@@ -209,45 +210,43 @@ impl steps::Notify for Connection {
     }
 }
 
+impl session_steps::Packets<rustls::Error> for Connection {
+    fn ingest(&mut self, mut bytes: &[u8]) -> Result<usize, rustls::Error> {
+        // A full buffer without a complete message is not latched by rustls.
+        self.read_tls(&mut bytes).map_err(|_| oversized())
+    }
+
+    fn process(&mut self) -> Option<rustls::Error> {
+        self.process_new_packets().err()
+    }
+}
+
+impl session_steps::Error<io::Error> for rustls::Error {
+    fn convert(&self) -> io::Error {
+        tls_error(self.clone())
+    }
+
+    fn closed() -> io::Error {
+        io::Error::new(io::ErrorKind::BrokenPipe, "write after TLS shutdown")
+    }
+}
+
 impl Session {
     /// Plaintext, the end of it, or a failure after it. None needs more input.
     fn take(&mut self, dst: &mut [u8]) -> Option<io::Result<usize>> {
-        match self.conn.reader().read(dst) {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                self.failure.clone().map(|error| Err(tls_error(error)))
-            }
+        let read = match self.conn.reader().read(dst) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => None,
             result => Some(result),
-        }
+        };
+        session_steps::take(read, &self.failure)
     }
 
-    /// Process some ciphertext and return its length. Empty input means EOF.
-    fn feed(&mut self, mut input: &[u8]) -> io::Result<usize> {
-        let count = match self.conn.read_tls(&mut input) {
-            Ok(count) => count,
-            // The buffer is full without a complete message. rustls sends no
-            // alert for this and does not remember it.
-            Err(_) => {
-                self.failure = Some(oversized());
-                return Ok(0);
-            }
-        };
-        if let Err(error) = self.conn.process_new_packets() {
-            self.failure = Some(error);
-        }
-        Ok(count)
+    fn feed(&mut self, input: &[u8]) -> (usize, bool) {
+        session_steps::feed(&mut self.conn, &mut self.failure, input)
     }
 
     fn writable(&self) -> io::Result<()> {
-        if let Some(error) = &self.failure {
-            return Err(tls_error(error.clone()));
-        }
-        if self.closed {
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "write after TLS shutdown",
-            ));
-        }
-        Ok(())
+        session_steps::writable(&self.failure, self.closed)
     }
 }
 
@@ -493,21 +492,18 @@ impl<S: Transport> TlsReadHalf<S> {
             let mut fill = pin!(receiver.fill());
             poll_fn(|cx| shared.poll_input(cx, |cx| fill.as_mut().poll(cx))).await?;
         }
-        self.feed()
+        Ok(self.feed())
     }
 
     /// Give the received ciphertext to rustls and return its length.
-    fn feed(&mut self) -> io::Result<usize> {
+    fn feed(&mut self) -> usize {
         let Self {
             receiver, shared, ..
         } = self;
-        let count = shared.session.lock().unwrap().feed(receiver.input())?;
+        let (count, failed) = shared.session.lock().unwrap().feed(receiver.input());
         receiver.consume(count);
-        if shared.session.lock().unwrap().failure.is_some() {
-            // A blocked write must fail too.
-            send_slot::report(&mut Gate::new(&shared.sender));
-        }
-        Ok(count)
+        send_slot::report(&mut Gate::new(&shared.sender), failed);
+        count
     }
 
     async fn push(&mut self) {
@@ -925,7 +921,7 @@ mod tests {
             shared.push(&mut Context::from_waker(&waker), Side::Read);
         }
         assert_eq!(Arc::strong_count(&cancelled), 1);
-        send_slot::report(&mut Gate::new(&shared.sender));
+        send_slot::report(&mut Gate::new(&shared.sender), true);
         assert_eq!(writer.0.load(Relaxed), 0);
         assert_eq!(current.0.load(Relaxed), 0);
         drop(loan);

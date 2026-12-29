@@ -59,6 +59,13 @@ logic or generated code. Inspect safety comments on every change.
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
+- TLS `Packets` interprets `read_tls` as a bounded count or oversized-input
+  error, then `process_new_packets` as the observed optional protocol error.
+  The adapter must map only WouldBlock to absent plaintext and preserve the
+  reported error on conversion. The session mutex serializes each observation;
+  only the reader feeds it. See `a_protocol_failure_releases_a_blocked_writer`,
+  `an_oversized_client_hello_is_answered_with_an_alert` and
+  `a_corrupt_record_fails_both_peers`.
 
 
 ### WebSocket transport

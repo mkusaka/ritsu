@@ -215,10 +215,14 @@ pub(super) fn release<G: Gate>(g: &mut G, held: &mut Option<G::Sender>) {
 #[cfg_attr(verus_only, verus_spec(requires !locked(*old(g)), clean(state(*old(g))), ensures
     !locked(*final(g)), state(*final(g)).available == state(*old(g)).available,
     state(*final(g)).waiting == state(*old(g)).waiting,
-    state(*final(g)).notify == state(*old(g)).available.is_none(),
-    log(*final(g)) == log(*old(g)).push(Event::Unlock) + delivery(None,
-        if state(*old(g)).available.is_some() { Some(listeners(state(*old(g)).available.unwrap())) } else { None })))]
-pub(super) fn report<G: Gate>(g: &mut G) {
+    state(*final(g)).notify == (state(*old(g)).notify || (failed && state(*old(g)).available.is_none())),
+    log(*final(g)) == if failed { log(*old(g)).push(Event::Unlock) + delivery(None,
+        if state(*old(g)).available.is_some() { Some(listeners(state(*old(g)).available.unwrap())) } else { None })
+    } else { log(*old(g)) }))]
+pub(super) fn report<G: Gate>(g: &mut G, failed: bool) {
+    if !failed {
+        return;
+    }
     let notify = g.lock().fail();
     g.unlock();
     if let Some(n) = notify {
