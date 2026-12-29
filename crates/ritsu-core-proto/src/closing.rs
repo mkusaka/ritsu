@@ -269,8 +269,8 @@ impl<D> Drop for Done<'_, D> {
 #[derive(Default)]
 struct Leaving {
     workers: Vec<usize>,
-    /// Threads that call wakers.
-    calling: usize,
+    /// One entry per batch of wakers. None until its thread starts.
+    calling: Vec<Option<sys::thread::Thread>>,
     /// Threads outside that destroy a task. One can be here twice, from inside of a destructor.
     destroying: Vec<sys::thread::Thread>,
 }
@@ -294,12 +294,26 @@ impl Exits {
         }
         // In a place of its own, because a thread that cannot be started drops what it was given.
         let later = Arc::new(std::sync::Mutex::new(later));
-        self.leaving.lock().unwrap().calling += 1;
+        self.leaving.lock().unwrap().calling.push(None);
         let run = {
             let (exits, later) = (self.clone(), later.clone());
             move || {
-                std::mem::take(&mut *later.lock().unwrap()).run();
-                exits.leaving.lock().unwrap().calling -= 1;
+                let own = sys::thread::current();
+                let id = own.id();
+                {
+                    let mut leaving = exits.leaving.lock().unwrap();
+                    let slot = leaving.calling.iter_mut().find(|one| one.is_none());
+                    *slot.expect("one reservation per batch") = Some(own);
+                }
+                let batch = std::mem::take(&mut *later.lock().unwrap());
+                batch.run();
+                let mut leaving = exits.leaving.lock().unwrap();
+                let at = leaving
+                    .calling
+                    .iter()
+                    .position(|one| one.as_ref().is_some_and(|one| one.id() == id));
+                leaving.calling.swap_remove(at.expect("registered above"));
+                drop(leaving);
                 exits.changed.notify_all();
             }
         };
@@ -357,9 +371,17 @@ impl Exits {
         })
     }
 
-    /// Wait until everybody was called, or for the deadline.
+    /// Wait for the other threads to finish their calls, or for the deadline.
     pub fn calls(&self, deadline: Option<Instant>) {
-        self.wait(deadline, |leaving| (leaving.calling == 0, ()));
+        let own = sys::thread::current().id();
+        self.wait(deadline, |leaving| {
+            // A waker can itself drop the runtime. Its batch cannot finish until it returns.
+            let done = leaving
+                .calling
+                .iter()
+                .all(|one| one.as_ref().is_some_and(|t| t.id() == own));
+            (done, ())
+        });
     }
 
     fn wait<T>(&self, deadline: Option<Instant>, look: impl Fn(&Leaving) -> (bool, T)) -> T {

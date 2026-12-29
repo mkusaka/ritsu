@@ -261,6 +261,7 @@ row itself only when new evidence confirms or refines it.
 | 0227 | 2026-12-30 | A WebSocket message that has begun may take 5 minutes of waiting in receives and blocked sends, by default | adopted | Any byte renews the idle time, so a peer could keep 16 MiB for as long as it liked, while a total limit still lets 16 MiB arrive at 56 KB/s and costs an idle connection 36 bytes (macOS arm64). | [README](../crates/ritsu-ws/README.md#connection), [tests](../crates/ritsu-ws/tests/liveness.rs) |
 | 0228 | 2026-12-30 | `Upgrade::protocol` of ritsu-ws is a method instead of a public field | adopted | A program could write an unchecked string into the field, and its CR and LF reached the response head. | [code](../crates/ritsu-ws/src/handshake.rs) |
 | 0229 | 2026-12-30 | Retry interrupted WebSocket writes and flushes within the current deadline | adopted | An interrupted operation transfers zero bytes but restarted the whole timeout, even after the final 10 ms retry window. | [test and code](../crates/ritsu-ws/src/session.rs) |
+| 0230 | 2026-12-30 | Track the thread of each shutdown notification batch instead of just counting batches | adopted | A waker dropping the runtime waited for its own return; one slot per batch lets the wait omit its own thread without overlooking batches that have not started. | [regression](../crates/ritsu-core-proto/src/runtime/retirement.rs) |
 
 ## Sources that disagree
 

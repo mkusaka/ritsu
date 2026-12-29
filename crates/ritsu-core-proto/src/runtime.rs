@@ -1971,6 +1971,7 @@ impl Runtime {
     ///
     /// - Whoever waited for a place, a timer or a socket of the runtime is told, by another thread. It calls
     ///   one waker after another, so one that blocks for good keeps the news from those behind it.
+    ///   A waker that ends the runtime does not wait for its own thread's notifications.
     /// - The threads of the workers end. Then the destructors of their thread-local values run.
     ///
     /// On a worker of this runtime this neither waits for that worker nor reports it. It ends after
