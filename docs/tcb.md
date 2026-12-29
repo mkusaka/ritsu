@@ -47,6 +47,18 @@ logic or generated code. Inspect safety comments on every change.
   `io::Error`. The unbounded loops prove safety, not termination.
 
 
+### WebSocket transport
+
+The [session clients](websocket-proof.md#session-obligations) assume a
+serialized port slot, normal destructor execution (no leaked leases), and
+no stream effect on cancellation of a pending operation. Successful writes
+report exactly the consumed prefix. `Signals` counts calls after unlock:
+`released` and `residue` broadcast on the corresponding events, and `pending`
+observes work at the new lock acquisition, not necessarily at unlock. Event
+registration, delivery, fair repoll and non-panicking callbacks are trusted.
+`a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
+and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
+
 ### Standard collections and guards
 
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)

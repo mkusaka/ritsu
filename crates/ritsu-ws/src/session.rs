@@ -148,24 +148,9 @@ impl Keys {
     }
 }
 
-/// Frames handed to the stream. They are contiguous, so a partial write is
-/// always continued before anything else is sent.
-#[derive(Default)]
-pub(crate) struct Chunk {
-    bytes: Vec<u8>,
-    sent: usize,
-    /// The stream may still hold written bytes in a buffer of its own.
-    unflushed: bool,
-    /// Messages accepted up to the end of this chunk.
-    messages: u64,
-    /// The close frame is the last one.
-    closes: bool,
-    /// When to give up if the stream makes no progress. Kept here, because
-    /// callers that also wait for input drop [`Self::send`] again and again.
-    deadline: Option<Instant>,
-    /// The deadline is the second one.
-    late: bool,
-}
+#[path = "chunk.rs"]
+mod chunk;
+pub(crate) type Chunk = chunk::Chunk<Instant>;
 
 pub(crate) enum Sent {
     Bytes(usize),
@@ -173,17 +158,13 @@ pub(crate) enum Sent {
 }
 
 impl Chunk {
-    pub(crate) fn is_done(&self) -> bool {
-        self.sent == self.bytes.len() && !self.unflushed
-    }
-
     // Operations of the stream run without a cooperative budget here and
     // wherever this crate limits their time. The first poll then really tries,
     // so an expired deadline is not mistaken for a silent peer. The loops
     // around them have checkpoints.
     async fn step<W: AsyncWrite>(&self, writer: &mut W) -> io::Result<Sent> {
         loop {
-            let result = match &self.bytes[self.sent..] {
+            let result = match self.remaining() {
                 [] => unconstrained(writer.flush()).await.map(|()| Sent::Flushed),
                 rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes),
             };
@@ -244,7 +225,7 @@ fn interruption_does_not_renew_a_stalled_write_or_flush() {
                 unflushed: sent != 0,
                 deadline: Some(Instant::now()),
                 late: true,
-                ..Chunk::default()
+                ..Chunk::empty()
             };
             assert!(chunk.send(&mut Interrupted, Some(CHANCE)).await.is_none());
         }
@@ -463,8 +444,7 @@ impl Outbound {
             self.halt(Stop::Io(error.kind()));
             return Err(error.into());
         }
-        let mut bytes = std::mem::take(&mut chunk.bytes);
-        bytes.clear();
+        let mut bytes = chunk.recycle();
         // Do not keep the memory of an unusually large message.
         if bytes.capacity() > self.write_buffer.saturating_mul(2) {
             bytes = Vec::new();
@@ -487,12 +467,7 @@ impl Outbound {
             self.encode(true, Opcode::Close, &payload, &mut bytes);
         }
         self.in_flight = bytes.len();
-        *chunk = Chunk {
-            bytes,
-            messages: self.accepted,
-            closes,
-            ..Chunk::default()
-        };
+        chunk.install(bytes, self.accepted, closes);
         Ok(true)
     }
 
@@ -505,16 +480,10 @@ impl Outbound {
     ) -> Result<(), Error> {
         let stop = match result {
             Some(Ok(Sent::Flushed)) => {
-                chunk.unflushed = false;
-                self.delivered = chunk.messages;
-                self.close_sent |= chunk.closes;
+                chunk.flushed(&mut self.delivered, &mut self.close_sent);
                 return Ok(());
             }
-            Some(Ok(Sent::Bytes(count)))
-                if (1..=chunk.bytes.len() - chunk.sent).contains(&count) =>
-            {
-                chunk.sent += count;
-                chunk.unflushed = true;
+            Some(Ok(Sent::Bytes(count))) if chunk.advance(count) => {
                 self.in_flight -= count.min(self.in_flight);
                 self.written += count as u64;
                 return Ok(());

@@ -10,6 +10,33 @@
 | No further frames after close | `Decoder::decode`, `Encoder::encode` | Proved for the codec. Session queues and close reply outside this claim | Data crosses shutdown |
 | Opposite roles recover legal messages in all three length forms | `Encoder::encode`, `Decoder::decode` | Proved for final and fragmented text and binary messages with interleaved ping and pong | Peer receives different data |
 
+## Session obligations
+
+| Property | Production functions | Starting evidence | If it fails |
+| --- | --- | --- | --- |
+| Ordered accepted data, exact suffix after every write or cancellation | `Outbound::queue`, `load`, `sent`, `Chunk::step` | Codec proved; cancellation and byte writes tested | A later frame can corrupt a partial frame or replay data |
+| Same payload, oldest displaced only on overflow, bounded reply work | `Outbound::apply`, `load` | Decoder control limit proved; replies tested | A ping flood can exhaust memory or suppress a reply |
+| First close wins, status-only echo, no later data, terminal outcome | `start_close`, `apply`, `halt`, `phase`, `receive` | Codec latch proved; handshake and errors tested | Data crosses shutdown or a connection stays live |
+| One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Single transfer proved; takeover tested | Concurrent writes or a stranded half |
+| A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Interruptions, shutdown and keepalive tested; clock assumed | A peer can retain a connection indefinitely |
+
+### The port and write cursor
+
+[The port client](../crates/ritsu-ws/proofs/port.rs) drives the production
+slot, cursor and notification steps over arbitrary contention, return,
+load, short write and flush sequences. Exactly one of the slot and the two
+holders has the original writer. At every cut `taken + remaining = loaded`;
+return moves the entire cursor without changing either side. Only a drained,
+flushed chunk is recycled. A failed count (zero or too large) cannot advance
+the cursor. A stop may abandon the suffix; it does not retry it.
+
+Return requests a release broadcast, then a residue broadcast if work is
+still visible. The recheck matters: a new holder may already have taken the
+port. This is a proof of requests under [the signal contract](tcb.md#websocket-transport),
+not of Rust drop glue, the lock, listener registration or delivery. The
+[controls](../scripts/ws-session-control.sh) also break release, recheck,
+flush and offset handling. Ordering at load is a separate obligation.
+
 ## Decoder invariant and scope
 
 [The codec root](../crates/ritsu-ws/proofs/codec.rs) loads [frame.rs](../crates/ritsu-ws/src/frame.rs), the message types, mask, UTF-8 and admission code by path. The production `advance` loop starts each iteration with room for another header byte or a payload with bytes remaining. A successful header consumes at least one byte. A payload completed in that same iteration needs no extra trigger, even at length zero. A nonfinal frame may loop without delivering an event; the remaining input strictly decreases. Every returned event consumes a positive prefix, the suffix is unchanged, and a successful call without an event consumes all input.

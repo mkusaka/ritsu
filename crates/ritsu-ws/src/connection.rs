@@ -208,7 +208,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         config.check()?;
         let out = Outbound::new(role, &config);
         let inbound = Inbound::new(role, &config, buffered);
-        Ok(Self::assemble(stream, Chunk::default(), out, inbound, None))
+        Ok(Self::assemble(stream, Chunk::empty(), out, inbound, None))
     }
 
     /// Receive the next message. `None` means that both sides have closed. A
