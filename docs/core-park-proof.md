@@ -131,6 +131,14 @@ also verify the optional slot build; the default root verifies FIFO.
 
 ## Room
 
+### Stock and line obligations before the weak-memory check
+
+| Property | Production cut | Starting evidence | If wrong |
+| --- | --- | --- | --- |
+| Free + low fields + transfers + reservations + held = capacity; `used()` stays in range | `Part::{take,clear}`, `Room::{refill,give_back_at,settle,used}`, `Stock::stop`, `go_on` | Locked debits proved; atomic values tested, not proved. Check the pinned weak RMW contracts first | A caller bypasses a resource limit or drains it permanently |
+| A fitting head has a server, even during cancellation | `Take::{poll,leave}`, `Room::{give_back,settle,serve}` | Locked FIFO proved given valid tickets; stop versus return tested | A client can strand other requests despite available units |
+| Close hands every registered waiter and observer to notification | `Room::close`, `Closed::poll`, `Later::run` | Tested in part; callback progress assumed | Shutdown can leave a client asleep |
+
 [Locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
 new request when closed, when anyone waits or when it does not fit. Each
 iteration removes the minimum key, charges the exact request, records its
