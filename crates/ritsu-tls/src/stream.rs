@@ -16,6 +16,7 @@ use std::{
 };
 
 mod poll;
+pub(crate) mod steps;
 
 /// An established TLS connection over the byte stream `S`.
 ///
@@ -260,8 +261,7 @@ impl<W: AsyncWrite + 'static> Shared<W> {
     fn poll_shutdown(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         {
             let mut session = self.session.lock().unwrap();
-            if !session.closed {
-                session.closed = true;
+            if steps::begin_close(&mut session.closed) {
                 session.conn.send_close_notify();
             }
         }
@@ -299,11 +299,11 @@ pub(crate) async fn handshake<S: Transport>(
     loop {
         let (finished, only_tickets) = {
             let session = shared.session.lock().unwrap();
-            let finished = !session.conn.is_handshaking();
+            let handshaking = session.conn.is_handshaking();
             let server = matches!(session.conn, Connection::Server(_));
             let version = session.conn.protocol_version();
             let tickets = server && version == Some(ProtocolVersion::TLSv1_3);
-            (finished, finished && tickets && session.failure.is_none())
+            steps::handshake_exit(handshaking, tickets, session.failure.is_some())
         };
         if only_tickets {
             // The client may never read them, or may already have sent its

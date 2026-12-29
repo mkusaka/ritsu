@@ -7,6 +7,7 @@ use ritsu::{
     coop::checkpoint,
     io::{PollRead, PollState, PollWrite},
 };
+use steps::{read_step, ReadStep};
 
 /// A checkpoint keeps no progress of its own, so each poll may use a new one.
 fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
@@ -33,16 +34,18 @@ where
         // read, except an error of the inner stream.
         let mut count = 0;
         while count < dst.len() {
-            match self.poll_more(state, cx, &mut dst[count..]) {
-                // The next read finds the end of the input again.
-                Poll::Ready(Ok(0)) => break,
-                Poll::Ready(Ok(more)) => count += more,
-                Poll::Ready(Err(error)) if count > 0 => {
-                    self.deferred = Some(error);
-                    break;
-                }
-                Poll::Pending if count > 0 => break,
-                other => return other,
+            let next = match self.poll_more(state, cx, &mut dst[count..]) {
+                Poll::Ready(result) => Some(result),
+                Poll::Pending => None,
+            };
+            let (step, deferred) = read_step(count, next);
+            if let Some(error) = deferred {
+                self.deferred = Some(error);
+            }
+            match step {
+                ReadStep::More(total) => count = total,
+                ReadStep::Return(result) => return Poll::Ready(result),
+                ReadStep::Wait => return Poll::Pending,
             }
         }
         Poll::Ready(Ok(count))
