@@ -304,26 +304,32 @@ async fn write_once<S: AsyncWrite>(
     parts: &[IoSlice<'_>],
     limit: Duration,
 ) -> Result<usize, Error> {
-    loop {
-        checkpoint().await;
-        let limit = pace.limit(limit);
-        let written = {
-            let _clock = Stopwatch::start(&mut pace.blocked);
-            timeout(limit, stream.write_vectored(parts)).await
-        };
-        return match written {
-            Err(_) => Err(Error::Timeout("write")),
-            Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Ok(Err(e)) => Err(e.into()),
-            Ok(Ok(0)) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-            Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
-                Err(io::Error::from(io::ErrorKind::InvalidData).into())
+    checkpoint().await;
+    let limit = pace.limit(limit);
+    let written = {
+        let _clock = Stopwatch::start(&mut pace.blocked);
+        // An interruption is not progress. Keep the same timer across retries.
+        timeout(limit, async {
+            loop {
+                match stream.write_vectored(parts).await {
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => checkpoint().await,
+                    result => break result,
+                }
             }
-            Ok(Ok(count)) => {
-                pace.sent = crate::server_steps::credit(pace.sent, count as u64);
-                Ok(count)
-            }
-        };
+        })
+        .await
+    };
+    match written {
+        Err(_) => Err(Error::Timeout("write")),
+        Ok(Err(e)) => Err(e.into()),
+        Ok(Ok(0)) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+        Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
+            Err(io::Error::from(io::ErrorKind::InvalidData).into())
+        }
+        Ok(Ok(count)) => {
+            pace.sent = crate::server_steps::credit(pace.sent, count as u64);
+            Ok(count)
+        }
     }
 }
 

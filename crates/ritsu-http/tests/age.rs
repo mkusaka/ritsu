@@ -37,6 +37,37 @@ async fn answer(mut exchange: Exchange<Script>) -> Result<(), Error> {
 }
 
 #[test]
+fn interrupted_writes_do_not_restart_the_progress_timeout() {
+    struct Interrupted(Script, bool);
+    impl AsyncRead for Interrupted {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> std::io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl ritsu::io::AsyncWrite for Interrupted {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> std::io::Result<usize> {
+            sleep(Duration::from_secs(4)).await;
+            if std::mem::take(&mut self.1) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.0.write(src).await
+        }
+    }
+    let (script, output) = Script::text(&GET.repeat(2));
+    let mut config = ServerConfig::default();
+    config.write_timeout = Duration::from_secs(5);
+    config.min_response_rate = None;
+    let connection = ServerConnection::new(Interrupted(script, true), config);
+    let result = TestClock::new().run_until(&LocalExecutor::new(), async {
+        connection
+            .run(&|mut exchange| async move { exchange.respond(Response::new(Status::OK)).await })
+            .await
+    });
+    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+    assert_eq!(output.writes(), 0);
+}
+
+#[test]
 fn a_connection_that_is_never_idle_ends_with_an_announced_close() {
     let steps = (0..200).flat_map(|_| [Step::Pause(Duration::from_secs(59)), data(GET)]);
     let (text, result, time) = run(steps, answer);
