@@ -39,13 +39,13 @@ jobs:
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
 
-  # The affected suites, packed into few jobs
+  # Groups share tools and builds. Counts stays on its own.
   suites:
     needs: decide
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
-    # Keep the whole packed job on GitHub when it needs tracing.
-    runs-on: ${{ (contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04' || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    # Tracing needs GitHub's kernel.
+    runs-on: ${{ (contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04' || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -68,8 +68,9 @@ jobs:
             git checkout -q --detach FETCH_HEAD
             echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
           fi
-      # Two suites that start together must not both install it.
-      - run: rustup toolchain install stable --profile minimal --no-self-update
+      # Bootstrap already installs stable. Counts uses only the pinned compiler.
+      - if: ${{ !contains(matrix.needs, 'nextest') && !contains(matrix.needs, 'verus') && !contains(matrix.needs, 'ohm') && !contains(matrix.needs, 'go') }}
+        run: rustup toolchain install stable --profile minimal --no-self-update
       - if: contains(matrix.needs, 'nextest') || contains(matrix.needs, 'verus') || contains(matrix.needs, 'ohm')
         env:
           WITH_VERUS: ${{ contains(matrix.needs, 'verus') && '1' || '0' }}
@@ -117,7 +118,20 @@ jobs:
       - if: contains(matrix.needs, 'go')
         run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
       - if: contains(matrix.needs, 'go') || inputs.audit
-        run: if ! { command -v strace && command -v valgrind; }; then sudo apt-get update && sudo apt-get install -y strace valgrind; fi
+        run: |
+          tools=(strace)
+          if [[ ${{ contains(matrix.needs, 'go') }} == true ]]; then tools+=(valgrind); fi
+          for tool in "${tools[@]}"; do
+            if ! command -v "$tool"; then
+              # Use the image's package lists unless the mirror has moved on.
+              install=(sudo apt-get install -y --no-install-recommends "${tools[@]}")
+              if ! "${install[@]}"; then
+                sudo apt-get update
+                "${install[@]}"
+              fi
+              break
+            fi
+          done
       # A peer of the tests in ritsu-compat. Not every image has it.
       - if: contains(matrix.suites, 'stable')
         run: if ! command -v nginx; then sudo apt-get update && sudo apt-get install -y nginx-light; fi
@@ -152,7 +166,8 @@ jobs:
             export IRC11_VERUS=$PWD/.tools/weak/source/target-verus/debug/verus
           fi
           read -ra suites <<< "$SUITES"
-          python3 scripts/ci-run.py --red "$@" "${suites[@]}"
+          # Compare user + system seconds with elapsed time before choosing a runner size.
+          time -p python3 scripts/ci-run.py --red "$@" "${suites[@]}"
       # The name of this entry holds the results. See docs/ci.md.
       - if: always() && steps.run.outputs.record != ''
         run: mkdir -p .tools/record && echo "$GITHUB_SHA" > .tools/record/commit
@@ -189,6 +204,9 @@ jobs:
     if: needs.decide.outputs.windows != ''
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      # The scripts read the sources, which are UTF-8.
+      PYTHONUTF8: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

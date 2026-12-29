@@ -112,17 +112,16 @@ fn delayed_dispatch_cannot_wake_a_reused_descriptor() {
     let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
     let held = Arc::new(Readiness::default());
     let old = driver.add(held.clone(), |_, _| Ok(())).unwrap();
-    // Dispatch already owns the old route when the slot changes hands.
+    // Dispatch has the event but no route, so the slot decides when it changes hands meanwhile.
     driver.remove(old);
     let current = Arc::new(Readiness::default());
     let key = driver.add(current.clone(), |_, _| Ok(())).unwrap();
     let (tx, rx) = mpsc::channel();
     assert!(current.wait(Read, &mut None, signal(&tx, 1)));
     let mut batch = Scratch::new(1);
-    batch.ready.push((readable(old), held.clone()));
     batch.events.push(readable(old));
     driver.deliver(&mut batch);
-    assert!(held.may_try(Read).is_some());
+    assert!(held.may_try(Read).is_none());
     assert!(rx.try_recv().is_err());
     batch.events.push(readable(key));
     driver.deliver(&mut batch);

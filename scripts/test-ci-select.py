@@ -242,6 +242,29 @@ class Records(unittest.TestCase):
         self.assertEqual(self.answer([{"key": name, "ref": "refs/heads/main", "created_at": "1"}], {"stable": "another"}), set())
         self.assertEqual(self.answer([], wanted), set())
 
+    def test_only_trusted_full_dispatch_can_cover_a_landing(self):
+        wanted = {"stable": "compiler-one"}
+        push = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a" * 40,
+                "GITHUB_EVENT_NAME": "push"}
+        run = {"id": 42, "head_sha": push["GITHUB_SHA"], "head_repository": {"full_name": "o/r"},
+               "event": "workflow_dispatch", "path": ".github/workflows/ci.yml", "conclusion": "success"}
+        job = {"name": select["full_label"](wanted), "conclusion": "success"}
+
+        def accepted(change=None, marker=None, event="push"):
+            replies = [{"workflow_runs": [run | (change or {})]}, {"jobs": [job | (marker or {})]}]
+            with mock.patch.dict(os.environ, push | {"GITHUB_EVENT_NAME": event}), mock.patch("sys.stdout", io.StringIO()), \
+                    mock.patch.dict(select["landed"].__globals__, ask=mock.Mock(side_effect=replies)):
+                return select["landed"](wanted)
+
+        self.assertTrue(accepted())
+        self.assertFalse(accepted(event="pull_request"))
+        for change in ({"head_repository": {"full_name": "fork/r"}}, {"event": "pull_request"},
+                       {"head_sha": "b" * 40}, {"path": "other.yml"}, {"conclusion": "failure"}):
+            self.assertFalse(accepted(change), change)
+        for marker in ({"name": "quick"}, {"conclusion": "skipped"},
+                       {"name": select["full_label"]({"stable": "compiler-two"})}):
+            self.assertFalse(accepted(marker=marker), marker)
+
     def test_no_answer_means_run(self):
         environment = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t"}
         with mock.patch.dict(os.environ, environment), \
@@ -266,8 +289,21 @@ class Jobs(unittest.TestCase):
             # Suites that share builds or stored answers stay together.
             for job in jobs:
                 for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
-                    self.assertLessEqual({s for s in linux if select["SUITES"][s]["group"] == group}, set(job["suites"].split()))
+                    members = {s for s in linux if select["SUITES"][s]["group"] == group}
+                    if full and group == "demo":
+                        self.assertEqual(len(members.intersection(job["suites"].split())), 1)
+                    else:
+                        self.assertLessEqual(members, set(job["suites"].split()))
         self.assertEqual(select["pack"]([]), [])
+
+    def test_counts_is_alone_and_long_checks_start_first(self):
+        for full in (False, True):
+            for subset in (["counts", "autobahn"], ["features", "counts"], ["counts", "comparison", "ohm"]):
+                jobs = select["pack"](subset, full)
+                self.assertEqual([j["suites"] for j in jobs if "go" in j["needs"]], ["counts"])
+        proofs, = select["pack"](sorted(VERIFIED), True)
+        self.assertEqual(proofs["suites"].split()[:2], ["io-controls", "liveness"])
+        self.assertLessEqual(proofs["minutes"], select["FULL_MINUTES"])
 
     def test_needs(self):
         job, = select["pack"](["weak-even"])
@@ -324,6 +360,14 @@ class Coverage(unittest.TestCase):
                         part = os.path.normpath(os.path.join(os.path.dirname(path), name))
                         if part in FILES:
                             self.assertTrue(any(s.match(part) for s in starts), f"{part} is missing in macos.yml, {path} includes it")
+
+    def test_tracing_and_measurements_stay_on_github(self):
+        workflows = select["ROOT"] / ".github/workflows"
+        suites = (workflows / "suites.yml").read_text()
+        self.assertIn("(contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04'", suites)
+        prototype = (workflows / "prototype.yml").read_text()
+        self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
+        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.

@@ -66,6 +66,18 @@ std collection growth and drops are outside the non-unwinding proof. The
 `h3_request` corpus compares the result to the HTTP/2 receiver on the same
 lists. No clock, transport or user callback runs in the field layer.
 
+### HTTP/2 vector reservation
+
+[The frame proof](http2-frame-proof.md) supplies a standard-library
+`assume_specification` for `Vec::reserve_exact`, which vstd does not model.
+For one-byte elements and a requested total no greater than `isize::MAX`,
+a successful return preserves vector length and contents. It says nothing
+about capacity, allocation success or timing. The codec uses it only for
+`Vec<u8>`. `full_padding_survives_payload_reservation_and_split` checks the
+stored header across reservation; `frame_storage_and_wire_limits` checks
+outgoing size and `discard_and_rejection_do_not_reserve_payload` checks
+that skipped and rejected frames do not grow storage.
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

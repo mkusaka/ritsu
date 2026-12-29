@@ -1012,6 +1012,9 @@ def check_classes(elastic, fs):
     """)
     exact(fs, "pub async fn resolve(", """
         let host = host.into();
+        if let Ok(address) = host.parse::<IpAddr>() {
+            return Ok(vec![(address, port).into()]);
+        }
         self.look_up(LOOKUP, move || {
             Ok((host.as_str(), port).to_socket_addrs()?.collect())
         })
