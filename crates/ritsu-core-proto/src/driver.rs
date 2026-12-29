@@ -131,7 +131,6 @@ pub(crate) struct Scratch {
     capacity: usize,
     raw: Buffer,
     events: Vec<Event>,
-    ready: Vec<(Event, Arc<Readiness>)>,
     wakers: Vec<Waker>,
 }
 impl Scratch {
@@ -141,7 +140,6 @@ impl Scratch {
             capacity: events,
             raw: Queue::buffer(events),
             events: Vec::new(),
-            ready: Vec::new(),
             wakers: Vec::new(),
         }
     }
@@ -179,20 +177,19 @@ impl Driver {
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::metrics::useful();
+            // Under the lock, because a reference of its own could be the last one after it. Then the waker
+            // of the other side would be dropped here, which is code of a user, before the wakes of this
+            // batch. `set` only moves wakers and neither calls nor drops one.
             let sources = self.sources();
             for event in scratch.events.drain(..) {
                 let slot = (event.key & ((1 << SLOT_BITS) - 1)) as u32;
                 match sources.live.get(slot) {
                     Some((number, source, _)) if *number == event.key >> SLOT_BITS => {
-                        scratch.ready.push((event, source.clone()));
+                        source.set(&event, |waker| scratch.wakers.push(waker));
                     }
                     // The source was removed after the kernel reported it.
                     _ => {}
                 }
-            }
-            drop(sources);
-            for (event, source) in scratch.ready.drain(..) {
-                source.set(&event, |waker| scratch.wakers.push(waker));
             }
         }
         let end = |one| self.duty.remove(one);
@@ -454,6 +451,8 @@ impl Driver {
                 .map(|(_, source, _)| source.clone())
                 .collect()
         };
+        // A reference here can be the last one, but `set` leaves no waker behind: it takes those of both
+        // sides, and nobody waits after `closed`.
         let mut wakers = Vec::new();
         self.timers.take_all(&mut wakers);
         for source in sources {
@@ -488,6 +487,33 @@ mod tests {
         assert_ne!(first, next);
         driver.remove(next);
         assert_eq!(driver.count_sources(), 0);
+    }
+
+    /// So whoever drops the last reference to a source after that runs no code of a user.
+    #[test]
+    fn a_closed_driver_leaves_no_waker_in_a_source() {
+        use crate::readiness::Side::{Read, Write};
+        struct Quiet;
+        impl std::task::Wake for Quiet {
+            fn wake(self: Arc<Self>) {}
+        }
+        let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+        let (source, waiter) = (Arc::<Readiness>::default(), Arc::new(Quiet));
+        driver.add(source.clone(), |_, _| Ok(())).unwrap();
+        for side in [Read, Write] {
+            assert!(source.wait_alone(side, waiter.clone().into()));
+            assert!(source.wait(side, &mut None, waiter.clone().into()));
+        }
+        drop(driver.close());
+        for side in [Read, Write] {
+            let seen = source.may_try(side).unwrap();
+            assert!(
+                !seen.trusts_short(),
+                "a short transfer would let it wait again"
+            );
+            assert!(!source.wait_alone(side, waiter.clone().into()));
+        }
+        assert_eq!(Arc::strong_count(&waiter), 1);
     }
 
     #[test]
