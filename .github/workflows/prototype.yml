@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
       groups:
-        description: JSON list of groups out of micro, echo, skew and any
+        description: JSON list of groups out of micro, echo, skew and any. [] for checks alone
         default: '["micro", "echo", "skew"]'
       only:
         description: Regular expression for the scenarios
@@ -30,9 +30,9 @@ on:
       workers:
         description: Worker threads. More than two share the processors with the client, only as an indication
         default: '2'
-# Measurements take turns, so that they do not hold all slots of the account.
+# Measurements take turns, so that they do not hold all slots of the account. Checks alone need no turn.
 concurrency:
-  group: measurements
+  group: ${{ inputs.groups == '[]' && github.run_id || 'measurements' }}
   queue: max
 permissions:
   contents: read
@@ -43,8 +43,8 @@ jobs:
   checks:
     if: inputs.checks
     # No time counts for a version that fails here.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,6 +99,7 @@ jobs:
           done
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
+    if: inputs.groups != '[]'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 180
     strategy:
@@ -141,7 +142,7 @@ jobs:
           if-no-files-found: ignore
   report:
     needs: measure
-    if: always()
+    if: always() && needs.measure.result != 'skipped'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

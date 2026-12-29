@@ -115,6 +115,9 @@ jobs:
         run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
       - if: contains(matrix.needs, 'go') || inputs.audit
         run: if ! { command -v strace && command -v valgrind; }; then sudo apt-get update && sudo apt-get install -y strace valgrind; fi
+      # A peer of the tests in ritsu-compat. Not every image has it.
+      - if: contains(matrix.suites, 'stable')
+        run: if ! command -v nginx; then sudo apt-get update && sudo apt-get install -y nginx-light; fi
       - if: contains(matrix.needs, 'fuzz')
         run: rustup toolchain install nightly --profile minimal
       - if: contains(matrix.needs, 'fuzz')
