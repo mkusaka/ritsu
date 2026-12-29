@@ -44,6 +44,13 @@ minutes.
 - Before suites took turns separately, the first job waited 215 minutes for
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
+- The first job and the decision before the suites take about a minute or less,
+  but they waited up to 14 and 21 minutes for a runner (2026-12-29). The
+  repository variable `SHORT_RUNNER` names a runner outside the shared 40 jobs
+  for these two, now `instabox-medium`. It runs one job at a time and has a
+  daily limit, so suites, fuzzing and measurements stay on GitHub's runners.
+  If a job stays queued there, delete the variable, cancel the run and start it
+  again: both jobs then use `ubuntu-24.04`.
 - Measurements take turns, and each uses at most three jobs at a time.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the paid
   runners of Ubicloud, for [measurements with many workers](multicore.md). It

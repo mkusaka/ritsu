@@ -78,7 +78,7 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
 | Admission, placement and cancellation ([API review](api-review.md), 1–3) | After the replacement; accepted by the owner on 2026-12-29 | Preserve fallible submission with future recovery, retire explicit worker placement in the runtime and hyper adapter together, and keep only `abort_handle` |
 | Limits for tasks, bytes, jobs and time for each connection by default | The replacement and an owner decision on [fair admission](fair-admission.md) | One client cannot use up the server. The owner decides on the defaults |
-| HTTP/2: driver, and a server that is switched on by hand | The replacement | Steps 6 and 7 of the [design](http2-design.md), then its gate against hyper |
+| HTTP/2: a server that is switched on by hand | The replacement. The driver of step 6 exists before it, for tests only, as the owner accepted on 2026-12-29 | Step 7 of the [design](http2-design.md), then its gate against hyper |
 | Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core

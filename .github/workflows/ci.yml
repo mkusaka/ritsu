@@ -32,7 +32,8 @@ env:
 jobs:
   # The decision and every check that takes seconds. A change that affects nothing ends here.
   first:
-    runs-on: ubuntu-24.04
+    # Short, and everything waits for it. See docs/ci.md.
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     outputs:
       wanted: ${{ steps.decide.outputs.wanted }}
