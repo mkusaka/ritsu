@@ -236,7 +236,7 @@ row itself only when new evidence confirms or refines it.
 | 0202 | 2026-12-29 | Serialize lookout rest with delivery and cap overflowing intervals at 100 years | open | In Loom a second worker saw 0 requests before its callback after an early clear, and adding the maximum duration panicked on the scan path. | [model](lookout-light-load.md#reading-the-screen) |
 | 0203 | 2026-12-29 | Stop delivery after popping the last callback without locking again | open | An isolated reply takes 3 pending queue locks; checking emptiness before unlock saves 1 without hiding the rest of a batch from helpers (inferred). | [screen](light-load-cpu.md) |
 | 0204 | 2026-12-30 | Price rescue with a no-helper control, never for service | open | Removing 3 threads cost 0.817 of an older prototype at 5k; repeat to include changes in worker cost. | [rules](price-of-help.md) |
-| 0205 | 2026-12-30 | Inspect movable work once per 700 or 2000 µs and wait 50 ms before rest | open | At 5k/s the older policy returned 0.40 times per reply. Test fewer alarms without dropping retries or idle rest. | [curve](price-of-help.md) |
+| 0205 | 2026-12-30 | Inspect movable work once per 700, 2000 or 5000 µs and wait 50 ms before rest | open | At 5k/s the older policy returned 0.40 times per reply. Test fewer alarms without dropping retries or idle rest. | [curve](price-of-help.md) |
 
 ## Sources that disagree
 
