@@ -321,6 +321,23 @@ fn old_limit_survives_until_ack() {
 }
 
 #[test]
+fn output_priority_requires_five_bytes() {
+    let mut c = ready();
+    for len in [4, 6] {
+        assert_eq!(c.send(2, 0, 1, &[0; 6][..len]), Err(SendError::Invalid));
+    }
+    c.send(2, 0, 1, &[0; 5]).unwrap();
+    assert_eq!(c.pending(), wire(2, 0, 1, &[0; 5]));
+}
+
+#[test]
+fn output_headers_accept_priority() {
+    let mut c = ready();
+    c.send(1, 0x24, 1, &[0; 5]).unwrap();
+    assert_eq!(c.pending(), wire(1, 0x24, 1, &[0; 5]));
+}
+
+#[test]
 fn output_requires_zero_reserved_bits_and_padding() {
     let mut c = ready();
     for (ty, flags, stream, data) in [
