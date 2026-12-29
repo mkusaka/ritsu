@@ -8,6 +8,7 @@ use publication::Queued;
 #[path = "../src/runtime/queue.rs"]
 mod queue;
 use queue::{Queue, one};
+use std::collections::VecDeque;
 fn main() {}
 
 verus! {
@@ -35,6 +36,69 @@ fn no_replay<T,R>(q:&mut Queue<T,R>, Ghost(rest):Ghost<Multiset<T>>, Ghost(held)
     let r = q.pop();
     assert(q.bag().count(held) + one(r).count(held) == old(q).bag().count(held));
     r
+}
+
+// Induction over a runnable's lifetime. Pick any two queues, one local
+// pinned deque, group and hand at each step; all other locations and all
+// completed occurrences are the frame. A new wake is a new occurrence.
+enum Move { Push(bool,bool), Pin, Retry(bool), Steal(usize), Level(usize), Drain(usize),
+            Handoff, Pop, Unpin, Finish }
+
+spec fn inventory<T,R>(a:&Queue<T,R>, b:&Queue<T,R>, pins:&VecDeque<T>, group:&Vec<T>,
+                       hand:Option<T>) -> Multiset<T> {
+    a.bag().add(b.bag()).add(pins@.to_multiset()).add(group@.to_multiset()).add(one(hand))
+}
+
+// out.0 stays in hand; out.1 crosses the poll or retirement boundary
+// and joins the frame permanently. No transition can retrieve it again.
+fn lifetime<T,R>(a:&mut Queue<T,R>, b:&mut Queue<T,R>, pins:&mut VecDeque<T>, group:&mut Vec<T>,
+    hand:Option<T>, action:Move, i:usize, j:usize, Ghost(frame):Ghost<Multiset<T>>, Ghost(t):Ghost<T>)
+    -> (out:(Option<T>,Option<T>,Option<Queued>))
+    requires old(a).size() <= usize::MAX,
+        inventory(old(a),old(b),old(pins),old(group),hand).add(frame).count(t) == 1,
+    ensures inventory(final(a),final(b),final(pins),final(group),out.0).add(one(out.1))
+            =~= inventory(old(a),old(b),old(pins),old(group),hand),
+        inventory(final(a),final(b),final(pins),final(group),out.0).add(frame.add(one(out.1))).count(t) == 1,
+        frame.count(t) == 1 ==> out.1 != Some(t) && out.0 != Some(t),
+        out.1 == Some(t) ==> inventory(final(a),final(b),final(pins),final(group),out.0).count(t) == 0,
+{
+    let ghost before = inventory(a,b,pins,group,hand);
+    let out = match (action,hand) {
+        (Move::Push(pinned,woken),Some(x)) => (None,None,Some(a.enqueue(i,x,pinned,woken))),
+        (Move::Pin,Some(x)) => { queue::push_pinned(pins,x); (None,None,None) },
+        (Move::Retry(pinned),Some(x)) => match retry(a,b,i,j,x,pinned) {
+            Ok(mark) => (None,None,Some(mark)), Err(back) => (Some(back),None,None),
+        },
+        (Move::Steal(n),h) => { transfer(a,b,j,n,true); (h,None,None) },
+        (Move::Level(n),h) => { transfer(a,b,j,n,false); (h,None,None) },
+        (Move::Drain(n),h) => { a.surplus(group,n); (h,None,None) },
+        (Move::Handoff,h) => {
+            let mark = hand_or_keep(a,b,i,j,group);
+            proof { group@.to_multiset_ensures(); }
+            assert(group@.to_multiset() =~= Multiset::empty());
+            (h,None,mark)
+        },
+        (Move::Pop,None) => (a.pop(),None,None),
+        (Move::Unpin,None) => (queue::pop_front(pins),None,None),
+        (Move::Finish,h) => (None,h,None),
+        (_,h) => (h,None,None),
+    };
+    let ghost after = inventory(a,b,pins,group,out.0).add(one(out.1));
+    assert forall|x:T| #[trigger] after.count(x) == before.count(x) by {
+        let qa = old(a).bag(); let qb = old(b).bag(); let g = old(group)@.to_multiset();
+        assert(a.bag().add(b.bag()).add(one(out.0)).count(x) == a.bag().count(x) + b.bag().count(x) + one(out.0).count(x));
+        assert(qa.add(qb).add(g).count(x) == qa.count(x) + qb.count(x) + g.count(x));
+        assert(qa.add(g).count(x) == qa.count(x) + g.count(x));
+        assert(a.bag().add(group@.to_multiset()).count(x) == a.bag().count(x) + group@.to_multiset().count(x));
+        assert(a.bag().add(one(out.0)).count(x) == a.bag().count(x) + one(out.0).count(x));
+        assert(pins@.to_multiset().add(one(out.0)).count(x) == pins@.to_multiset().count(x) + one(out.0).count(x));
+        if hand is Some {
+            assert(qa.add(qb).insert(hand->0).count(x) == qa.count(x)+qb.count(x)+one(hand).count(x));
+        }
+    }
+    assert(after =~= before);
+    assert(inventory(a,b,pins,group,out.0).count(t) + one(out.1).count(t) == before.count(t));
+    out
 }
 
 fn transfer<T,R>(from:&mut Queue<T,R>, to:&mut Queue<T,R>, worker:usize, most:usize, half:bool)
