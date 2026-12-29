@@ -24,9 +24,17 @@ WRONG = [
     ("the only waiter says so and is not stored", "let old = table.put_alone(side, waiter);", "let old = Some(waiter);"),
     ("one of several says so and is not stored", "let (number, old) = table.put(side, number, waiter);", "let (number, old) = (number.unwrap(), Some(waiter));"),
     ("a waiter is stored on the other side", "table.put_alone(side, waiter)", "table.put_alone(if let Side::Read = side { Side::Write } else { Side::Read }, waiter)"),
+    ("trust a transfer at the kernel cap", "count < asked && count < 1 << 30", "count < asked && count <= 1 << 30"),
+    ("ignore refusal", "if signs.broken { BROKEN }", "if false { BROKEN }"),
+    ("ignore a close report", "if signs.closed { CLOSED }", "if false { CLOSED }"),
+    ("trust a short read at urgent data", "self.0 & (CLOSED | URGENT) == 0", "self.0 & CLOSED == 0"),
+    ("test the wrong refusal bit", "self.0 & BROKEN != 0", "self.0 & CLOSED != 0"),
     ("an edge does not make the side ready", "word.wrapping_add(EDGE) | READY | closed", "word.wrapping_add(EDGE) | closed"),
     ("an edge is not counted", "    word.wrapping_add(EDGE) | READY | closed", "    word | READY | closed"),
     ("an edge clears the sign of the waiters", "    word.wrapping_add(EDGE) | READY | closed", "    word.wrapping_add(EDGE) & !WAITING | READY | closed"),
+    ("discard a detached batch after unlock", "self.unlock(table);\n        woken\n", "self.unlock(table);\n        Woken::Nobody\n"),
+    ("deliver the wrong direction", "let batch = self.edge(Side::Read, signs);", "let batch = self.edge(Side::Write, signs);"),
+    ("omit the second half of a close", "        if writable {\n", "        if writable && !readable {\n"),
     ("an edge leaves the waiters", "        let woken = table.take_all(side);\n", "        let woken = Woken::Nobody;\n"),
     ("an edge that saw waiters does not take the lock", "if !before.is_ok_and(has_waiters) {", "if true {"),
     ("an edge takes the waiters of the other side", "table.take_all(side)", "table.take_all(if let Side::Read = side { Side::Write } else { Side::Read })"),
@@ -44,8 +52,37 @@ WRONG = [
         None
     }
 """, "    Some(word & !READY)\n"),
+    ("the CAS uses the current generation instead of the attempt's", "after_nothing_left(word, seen),", "after_nothing_left(word, Seen(word)),"),
     ("nothing left clears the sign of the waiters", "        Some(word & !READY)\n", "        Some(word & !(READY | WAITING))\n"),
     ("without waiters the side is not ready either", "    word & !WAITING\n", "    word & !(WAITING | READY)\n"),
+]
+
+
+STORAGE = [
+    ("issue the reserved short number", "slot.is_none() && next.get() < u32::MAX", "slot.is_none()"),
+    ("reuse a long ticket", "self.0.get().saturating_add(1)", "self.0.get()"),
+    ("reuse a ticket for an unticketed waiter", "*last = next_short(*last);", "let _ = *last;"),
+    ("promote with the other side's number", "Line::promote(last[1], waiting[1].take())", "Line::promote(last[0], waiting[1].take())"),
+    ("discard a waiter on promotion", "Line::promote(last[0], waiting[0].take())", "Line::promote(last[0], None)"),
+    ("replace the first promoted waiter instead of the matching one", "&mut line.waiting[i].1", "&mut line.waiting[0].1"),
+    ("accept a different ticket in the search", "if other.0.get() == number.0.get()", "if other.0.get() != number.0.get()"),
+    ("withdraw an unrelated inline registration", "if u64::from(last[side as usize].get()) == number.0.get()", "if true"),
+    ("withdraw the wrong promoted registration", "line.waiting.remove(at)?", "line.waiting.remove(0)?"),
+    ("drop the single waiter instead of forwarding it", "Self::One(waiter) => {\n                wake(waiter);", "Self::One(waiter) => {\n                drop(waiter);"),
+    ("drop the promoted waiters instead of forwarding them", "                    wake(waiter);", "                    drop(waiter);"),
+    ("reverse the delivery order", "waiters.pop_front().unwrap()", "waiters.pop_back().unwrap()"),
+    ("the inline batch loses its waiter", "Some(waiter) => Woken::One(waiter)", "Some(_) => Woken::Nobody"),
+    ("the promoted batch drains the wrong side", "&mut all, &mut lines[side as usize].waiting", "&mut all, &mut lines[1 - side as usize].waiting"),
+    ("the promoted batch returns empty", "Woken::All(all)", "Woken::Nobody"),
+    ("a promoted singleton looks empty", "waiting.len() == 0", "waiting.len() <= 1"),
+]
+
+
+KEYS = [
+    ("issue a number twice", "(last + 1) % NUMBERS", "last % NUMBERS"),
+    ("pack a smaller generation", "number << SLOT_BITS | u64::from(slot)", "(number & 0xffff) << SLOT_BITS | u64::from(slot)"),
+    ("truncate the slot", "(key & ((1 << SLOT_BITS) - 1)) as u32", "(key & 0xffff) as u32"),
+    ("accept a stale event", "number == key >> SLOT_BITS", "number <= key >> SLOT_BITS"),
 ]
 
 
@@ -63,7 +100,9 @@ def check_locks(text):
 
 def main():
     check_locks((CRATE / "src/readiness.rs").read_text())
-    refuse("crates/ritsu-core-proto", "src/readiness.rs", "proofs/readiness.rs", WRONG)
+    checks = {"src/readiness.rs": WRONG, "src/waiters.rs": STORAGE, "src/source/key.rs": KEYS}
+    for path, controls in checks.items():
+        refuse("crates/ritsu-core-proto", path, "proofs/readiness.rs", controls, also=checks.keys() - {path})
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ use std::{
     io::{self, Read, Write},
     pin::pin,
     sync::{Arc, Mutex},
-    task::{ready, Context, Poll},
+    task::{ready, Context, Poll, Waker},
 };
 
 mod output;
@@ -83,10 +83,48 @@ pub struct TlsWriteHalf<S: Transport> {
     shared: Arc<Shared<S::Writer>>,
 }
 
-/// Lock the sender before the session. Neither lock is held across an await.
 struct Shared<W> {
-    sender: Mutex<Sender<W>>,
+    sender: Mutex<SendSlot<W>>,
     session: Mutex<Session>,
+}
+
+// Only the opposite half can be waiting while a poll owns the sender.
+struct SendSlot<W> {
+    available: Option<Sender<W>>,
+    waiting: Option<Waker>,
+    notify: bool,
+}
+
+impl<W> SendSlot<W> {
+    fn new(sender: Sender<W>) -> Self {
+        Self {
+            available: Some(sender),
+            waiting: None,
+            notify: false,
+        }
+    }
+}
+
+struct Sending<'a, W> {
+    slot: &'a Mutex<SendSlot<W>>,
+    sender: Option<Sender<W>>,
+}
+
+impl<W> Drop for Sending<'_, W> {
+    fn drop(&mut self) {
+        let mut slot = self.slot.lock().unwrap();
+        slot.available = self.sender.take();
+        let waiting = slot.waiting.take();
+        let notify = std::mem::take(&mut slot.notify)
+            .then(|| slot.available.as_ref().unwrap().wakers.clone());
+        drop(slot);
+        if let Some(wakers) = notify {
+            wakers.wake_all();
+        }
+        if let Some(waker) = waiting {
+            waker.wake();
+        }
+    }
 }
 
 struct Session {
@@ -236,6 +274,28 @@ impl<W: AsyncWrite + 'static> output::Writer<io::IoSlice<'_>, io::Error> for Bat
 }
 
 impl<W: AsyncWrite + 'static> Shared<W> {
+    // The transport may synchronously wake a task that polls the other half.
+    fn sending(&self, cx: &Context<'_>) -> Poll<Sending<'_, W>> {
+        // An unused clone must outlive the lock on the successful retry.
+        let waker;
+        let mut slot = self.sender.lock().unwrap();
+        if slot.available.is_none() {
+            drop(slot);
+            waker = cx.waker().clone();
+            slot = self.sender.lock().unwrap();
+            if slot.available.is_none() {
+                let old = slot.waiting.replace(waker);
+                drop(slot);
+                drop(old);
+                return Poll::Pending;
+            }
+        }
+        Poll::Ready(Sending {
+            slot: &self.sender,
+            sender: slot.available.take(),
+        })
+    }
+
     /// Send all queued records. Ready once idle or failed.
     fn poll_records(&self, sender: &mut Sender<W>, cx: &mut Context<'_>, side: Side) -> Poll<()> {
         if output::records(&mut Batch {
@@ -259,12 +319,15 @@ impl<W: AsyncWrite + 'static> Shared<W> {
 
     /// Send what the inner stream takes now, without waiting for the rest.
     fn push(&self, cx: &mut Context<'_>, side: Side) {
-        let _ = self.poll_records(&mut self.sender.lock().unwrap(), cx, side);
+        if let Poll::Ready(mut loan) = self.sending(cx) {
+            let _ = self.poll_records(loan.sender.as_mut().unwrap(), cx, side);
+        }
     }
 
     fn poll_flush(&self, cx: &mut Context<'_>, side: Side) -> Poll<io::Result<()>> {
-        let mut sender = self.sender.lock().unwrap();
-        ready!(self.poll_records(&mut sender, cx, side));
+        let mut loan = ready!(self.sending(cx));
+        let sender = loan.sender.as_mut().unwrap();
+        ready!(self.poll_records(sender, cx, side));
         sender.poll_flush(cx, side)
     }
 
@@ -284,7 +347,14 @@ impl<W: AsyncWrite + 'static> Shared<W> {
         }
         // The read may have asked the send for an unsplit stream. Let it
         // answer in this poll, in case the caller polls only once.
-        if self.sender.lock().unwrap().is_woken() {
+        if self
+            .sender
+            .lock()
+            .unwrap()
+            .available
+            .as_ref()
+            .is_some_and(Sender::is_woken)
+        {
             self.push(cx, Side::Read);
             if let Poll::Ready(result) = fill(cx) {
                 return Poll::Ready(result);
@@ -292,7 +362,7 @@ impl<W: AsyncWrite + 'static> Shared<W> {
         }
         // The peer cannot answer what never reached it. Input that did
         // arrive comes first, since a peer may answer and leave.
-        self.sender.lock().unwrap().check()?;
+        ready!(self.sending(cx)).sender.as_mut().unwrap().check()?;
         Poll::Pending
     }
 
@@ -301,10 +371,10 @@ impl<W: AsyncWrite + 'static> Shared<W> {
         cx: &mut Context<'_>,
         parts: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let mut sender = self.sender.lock().unwrap();
+        let mut loan = ready!(self.sending(cx));
         let mut batch = Batch {
             shared: self,
-            sender: &mut sender,
+            sender: loan.sender.as_mut().unwrap(),
             cx,
             side: Side::Write,
         };
@@ -325,9 +395,10 @@ impl<W: AsyncWrite + 'static> Shared<W> {
 
     fn poll_close(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.poll_shutdown(cx))?;
-        let mut sender = self.sender.lock().unwrap();
+        let mut loan = ready!(self.sending(cx));
+        let sender = loan.sender.as_mut().unwrap();
         // The read half may have queued something in the meantime.
-        ready!(self.poll_records(&mut sender, cx, Side::Write));
+        ready!(self.poll_records(sender, cx, Side::Write));
         sender.poll_close(cx, Side::Write)
     }
 }
@@ -339,7 +410,7 @@ pub(crate) async fn handshake<S: Transport>(
     conn: Connection,
 ) -> io::Result<TlsStream<S>> {
     let shared = Arc::new(Shared {
-        sender: Mutex::new(sender),
+        sender: Mutex::new(SendSlot::new(sender)),
         session: Mutex::new(Session {
             conn,
             failure: None,
@@ -419,7 +490,14 @@ impl<S: Transport> TlsReadHalf<S> {
         receiver.consume(count);
         if shared.session.lock().unwrap().failure.is_some() {
             // A blocked write must fail too.
-            shared.sender.lock().unwrap().wake_all();
+            let mut slot = shared.sender.lock().unwrap();
+            if let Some(sender) = &slot.available {
+                let wakers = sender.wakers.clone();
+                drop(slot);
+                wakers.wake_all();
+            } else {
+                slot.notify = true;
+            }
         }
         Ok(count)
     }
@@ -624,7 +702,16 @@ impl<S: Transport> TlsStream<S> {
     /// ahead. Read until `Ok(0)` before, or a connection cut by an attacker looks
     /// like a complete one.
     pub fn into_inner(self) -> Result<(S::Reader, S::Writer), Box<Self>> {
-        if !self.write.shared.sender.lock().unwrap().is_idle() {
+        if !self
+            .write
+            .shared
+            .sender
+            .lock()
+            .unwrap()
+            .available
+            .as_ref()
+            .is_some_and(Sender::is_idle)
+        {
             return Err(Box::new(self));
         }
         let Self { read, write, facts } = self;
@@ -633,7 +720,7 @@ impl<S: Transport> TlsStream<S> {
         } = read;
         drop(shared);
         let writer = Arc::into_inner(write.shared)
-            .and_then(|shared| shared.sender.into_inner().unwrap().into_inner());
+            .and_then(|shared| shared.sender.into_inner().unwrap().available?.into_inner());
         drop(facts);
         let writer = writer.expect("an idle sender owned by its two halves");
         Ok((receiver.into_inner(), writer))
@@ -654,10 +741,12 @@ impl<S: Transport> fmt::Debug for TlsStream<S> {
             .field("protocol", &self.facts.version)
             .field("unprocessed_input", &self.read.receiver.input().len());
         // Another half may be running. Do not wait for it.
-        if let Ok(sender) = shared.sender.try_lock() {
-            output
-                .field("sending", &!sender.is_idle())
-                .field("send_failed", &sender.failed());
+        if let Ok(slot) = shared.sender.try_lock() {
+            if let Some(sender) = &slot.available {
+                output
+                    .field("sending", &!sender.is_idle())
+                    .field("send_failed", &sender.failed());
+            }
         }
         if let Ok(session) = shared.session.try_lock() {
             output
@@ -758,5 +847,56 @@ impl<S: Transport> AsyncWrite for TlsWriteHalf<S> {
     }
     async fn close_write(&mut self) -> io::Result<()> {
         Self::close_write(self).await
+    }
+}
+
+#[cfg(test)]
+#[cfg(any(feature = "aws-lc-rs", feature = "ring"))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::task::Wake;
+
+    struct Writer;
+    impl AsyncWrite for Writer {
+        async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            ritsu::coop::yield_now().await;
+            Ok(1)
+        }
+    }
+    struct Check(Arc<Shared<Writer>>, AtomicUsize);
+    impl Wake for Check {
+        fn wake(self: Arc<Self>) {
+            assert!(
+                self.0.sender.try_lock().is_ok(),
+                "sender locked during wake"
+            );
+            if self.1.fetch_add(1, Relaxed) == 0 {
+                let waker = Waker::from(self.clone());
+                self.0.push(&mut Context::from_waker(&waker), Side::Read);
+                assert_eq!(self.1.load(Relaxed), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_synchronous_transport_wake_can_reenter_the_other_half() {
+        let config = crate::client_config(rustls::RootCertStore::empty()).unwrap();
+        let client =
+            rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap())
+                .unwrap();
+        let shared = Arc::new(Shared {
+            sender: Mutex::new(SendSlot::new(Sender::new(Writer))),
+            session: Mutex::new(Session {
+                conn: client.into(),
+                failure: None,
+                closed: false,
+            }),
+        });
+        let check = Arc::new(Check(shared.clone(), AtomicUsize::new(0)));
+        let waker = Waker::from(check.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(shared.poll_flush(&mut cx, Side::Write).is_pending());
+        assert_eq!(check.1.load(Relaxed), 2, "reader missed sender return");
     }
 }

@@ -13,7 +13,7 @@ pub(crate) enum Side {
 
 /// Waking one half is not enough, since it may have stopped polling.
 #[derive(Default)]
-pub(super) struct Wakers {
+pub(crate) struct Wakers {
     sides: Mutex<[Option<Waker>; 2]>,
     woken: AtomicBool,
 }
@@ -37,7 +37,7 @@ impl Wakers {
         self.wake_all();
     }
 
-    pub(super) fn wake_all(&self) {
+    pub(crate) fn wake_all(&self) {
         let wakers = std::mem::take(&mut *self.sides.lock().unwrap());
         wakers.into_iter().flatten().for_each(Waker::wake);
     }

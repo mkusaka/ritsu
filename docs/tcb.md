@@ -12,6 +12,8 @@ logic or generated code. Inspect safety comments on every change.
 | macOS [kqueue owner](../crates/ritsu/src/io/kqueue.rs) | A registered descriptor stays open until its filters are deleted. User data is an integer token. | Native tests cover edges, closure, duplicate numbers and drop. The kernel removes filters of a closed descriptor. Edge delivery and rustix are trusted. No proof covers the filter calls. |
 | Linux [ring owner](uring.md) | Single-shot SQEs reference initialized, immobile storage. Data stays live until a terminal witness. The drain NOP has no user pointers. | Slot proofs and synthetic fixtures rely on io-uring, Linux ABI semantics and correct generation mapping. A lost witness can retain storage indefinitely. |
 
+[The disconnected window](blocking-proof.md#recovery-after-disconnection) records the current iterator's observations in ghost state. `None` does not certify an empty kernel queue. The data callback finishes the claimed flight and the drain callback disposes of its pair once. `drain_window_keeps_confirmation_and_dispatches_later_data_first` and `failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan` exercise these Linux adapters.
+
 ## External assumptions
 
 - Rust type checking, standard library synchronization, panic behavior,
@@ -46,6 +48,32 @@ logic or generated code. Inspect safety comments on every change.
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
 
+
+### WebSocket transport
+
+The [session clients](websocket-proof.md#session-obligations) assume a
+serialized port slot, normal destructor execution (no leaked leases), and
+no stream effect on cancellation of a pending operation. Successful writes
+report exactly the consumed prefix. `Signals` counts calls after unlock:
+`released` and `residue` broadcast on the corresponding events, and `pending`
+observes work at the new lock acquisition, not necessarily at unlock. Event
+registration, delivery, fair repoll and non-panicking callbacks are trusted.
+`a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
+and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
+
+The [shutdown and wait client](../crates/ritsu-ws/proofs/support/ws_wait.rs)
+uses integer ticks for `Instant` and `Duration` and an opaque numeric label
+for the I/O kind. It assumes monotonic readings, matching comparisons,
+checked addition for representable deadlines and saturated duration arithmetic.
+It does not establish a platform clock range. `timeout_at` must poll the
+operation first, arm and service its timer on Pending, and not convert an
+interruption into progress. `Stopwatch` must be dropped exactly once. See
+`interruption_does_not_renew_a_stalled_write_or_flush`,
+`ping_and_message_deadlines_do_not_move_the_idle_limit`,
+`invalid_write_counts_stop_without_replaying_the_prefix` and the
+[liveness tests](../crates/ritsu-ws/tests/liveness.rs). Mask-key reservation
+and the system random source are outside Verus; the frame tests check wire
+behavior, not entropy.
 
 ### Standard collections and guards
 
@@ -103,6 +131,37 @@ about capacity, allocation success or timing. The codec uses it only for
 stored header across reservation; `frame_storage_and_wire_limits` checks
 outgoing size and `discard_and_rejection_do_not_reserve_payload` checks
 that skipped and rejected frames do not grow storage.
+
+### HTTP/2 driver replay
+
+[Output](http2-output-proof.md) uses the public codec operations on normal
+return: `Batch` must expose the exact pending prefix, advance by the stated
+count and append the nine-byte header and indicated body (header alone for
+chained DATA). See the [codec proof](http2-frame-proof.md); its adapter and
+reservation preconditions are not verified here. `Payload` borrows immutable
+command bytes. `Transport` accepts exactly the reported prefix of the two
+slices, none on Pending or error, and reports successful local flushes
+truthfully. A terminal transport error precludes replay even if a lower layer
+buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
+`interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
+`receipt_trace_matches_flushed_prefix` exercise these boundaries.
+
+The output ledger counts successful additions and subtractions by this
+owner, not simultaneous observations of three atomics. `Counter` relies on
+`try_update` installing just the successful checked total and `fetch_sub`
+subtracting once on the same account. `concurrent_growth_cannot_overbook`,
+`d3_charge_one_hundred_full_heads_and_refuse_at_both_limits` and
+`split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
+those assumptions. Rust ownership, final Arc release, non-leaked futures,
+normal destructor calls and the bound on retained header capacity are not
+proved by the ledger.
+
+`Flow` records successful `Streams::commit` and nonzero `grant_coalesced`
+operations with their real keys and counts. Its adapter, command flags and
+`Key::id` mapping must be faithful. The driver must supply a live command,
+an admissible length and room for the frame. The split-window, half-window
+and empty-finish replays check examples; the stream contracts below do not
+establish these driver preconditions.
 
 ### HTTP/2 stream allocation and codec boundaries
 

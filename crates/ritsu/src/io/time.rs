@@ -287,12 +287,9 @@ impl Timer {
         let deadline = source.now().checked_add(d);
         Self::with_source(source, deadline)
     }
-    /// Like `after` on the clock of the system, also under a test clock. For a wait on a
-    /// thread, which looks idle to a test clock.
-    pub(crate) fn system(d: Duration) -> Self {
-        let source = Source::system();
-        let deadline = source.now().checked_add(d);
-        Self::with_source(source, deadline)
+    /// Share a system deadline with a worker thread, even under a test clock.
+    pub(crate) fn system_at(deadline: Option<Instant>) -> Self {
+        Self::with_source(Source::system(), deadline)
     }
     /// Fire at an absolute time. Completes on the first poll if it has passed.
     pub fn at(d: Instant) -> Self {

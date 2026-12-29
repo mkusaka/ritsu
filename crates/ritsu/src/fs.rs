@@ -21,7 +21,7 @@ use std::{
     net::{IpAddr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 mod cursor;
@@ -257,16 +257,22 @@ impl FileSystem {
         limit: Duration,
         work: impl FnOnce() -> io::Result<R> + Send + 'static,
     ) -> io::Result<R> {
+        let deadline = Instant::now().checked_add(limit);
         let caller = Arc::new(());
         let waiting = Arc::downgrade(&caller);
         let job = self.job_in(blocking::Class::Resolver, move || {
-            // Nobody wants the answer any more, so leave the thread to the next one.
-            if waiting.strong_count() == 0 {
+            // The caller may not poll the timer before this job starts or finishes.
+            let expired = || deadline.is_some_and(|due| Instant::now() >= due);
+            if waiting.strong_count() == 0 || expired() {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            work()
+            let result = work();
+            if expired() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            result
         });
-        let result = either(job, Timer::system(limit)).await;
+        let result = either(job, Timer::system_at(deadline)).await;
         drop(caller);
         match result {
             Either::Left(result) => result?,
@@ -665,7 +671,11 @@ mod tests {
                 Ok(())
             })
         };
-        let late = look_up(Duration::from_millis(10));
+        // This caller stays alive but is not polled again until the queue drains.
+        let limit = Duration::from_millis(10);
+        let mut stalled = std::pin::pin!(look_up(limit));
+        assert!(stalled.as_mut().poll(&mut cx).is_pending());
+        let late = look_up(limit);
         let late = ex.run_until(timeout(Duration::from_secs(5), late));
         let error = late.expect("it waits for the stuck one").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -680,9 +690,33 @@ mod tests {
 
         release.send(()).unwrap();
         assert!(ex.run_until(stuck).unwrap());
-        // The only thread takes them in order, so it is past the other two after this.
+        // The only thread takes them in order, so it is past the queued jobs after this.
         ex.run_until(look_up(LONG)).unwrap();
         assert_eq!(runs.try_iter().count(), 1);
+        assert_eq!(
+            ex.run_until(stalled).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn a_late_lookup_result_cannot_win_when_the_caller_resumes() {
+        let fs = FileSystem::new(1, 4).unwrap();
+        let lookup = fs.look_up(Duration::from_millis(10), || {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(())
+        });
+        let mut lookup = std::pin::pin!(lookup);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(lookup.as_mut().poll(&mut cx).is_pending());
+        let ex = crate::LocalExecutor::new();
+        // Wait for the same worker to finish the lookup without polling its caller.
+        ex.run_until(fs.look_up(Duration::from_secs(5), || Ok(())))
+            .unwrap();
+        assert_eq!(
+            ex.run_until(lookup).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
     }
 
     /// Waiting for a thread looks idle, and a test clock then jumps to the next deadline.

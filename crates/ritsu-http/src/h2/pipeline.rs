@@ -208,6 +208,43 @@ fn accepted_bytes_still_need_a_successful_flush() {
 }
 
 #[test]
+fn close_between_last_write_and_flush_never_reports_success() {
+    for cause in ["peer", "connection", "cancel", "drop"] {
+        let (_rt, mut d, mut x, server) = replay(5);
+        accept(&mut x);
+        let mut finish = Box::pin(x.send(false, true, &[]));
+        assert!(finish.as_mut().poll(&mut cx()).is_pending());
+        d.wire.io.flush = false;
+        let h = Arc::new(hang);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.wire.pending(), 0);
+        assert_eq!(d.wire.io.frames().last(), Some(&(0, 1, 1, &b""[..])));
+        assert!(finish.as_mut().poll(&mut cx()).is_pending());
+        d.wire.io.flush = true;
+        if cause == "cancel" {
+            drop(finish);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(x.mail.lock().slot.receipt(), Err(()));
+            drop(d);
+        } else {
+            if cause == "peer" {
+                d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes());
+                d.turn(&mut cx(), 0, &h).unwrap();
+                assert_eq!(x.mail.lock().slot.receipt(), Err(()));
+            } else if cause == "connection" {
+                d.wire.io.frame(0, 0, 0, b"x");
+                assert_eq!(d.turn(&mut cx(), 0, &h), Err(Error::Protocol));
+            }
+            drop(d);
+            assert_eq!(finish.as_mut().poll(&mut cx()), Poll::Ready(Err(())));
+            drop(finish);
+        }
+        drop(x);
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
 fn abandon_or_reset_before_selection_reclaims_accepted_bytes() {
     for cause in ["write", "handler", "peer"] {
         let (_rt, mut d, mut x, server) = replay(0);

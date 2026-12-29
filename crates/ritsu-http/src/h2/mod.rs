@@ -10,14 +10,77 @@ use std::{
     task::{Context, Poll},
 };
 
+mod credit;
 pub(crate) mod driver;
+mod ledger;
+mod locked;
 pub(crate) mod mail;
+mod output;
 mod slot;
 #[cfg(test)]
 mod tests;
 
 pub(crate) const PAGE: usize = 16384;
 const FULL: Error = Error::EnhanceYourCalm;
+
+impl output::Payload for mail::Command {
+    fn data(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl credit::Command for mail::Command {
+    fn headers(&self) -> bool {
+        self.headers
+    }
+    fn end(&self) -> bool {
+        self.end
+    }
+}
+
+impl output::Batch for Codec {
+    fn pending(&self) -> &[u8] {
+        self.pending()
+    }
+    fn advance(&mut self, n: usize) -> bool {
+        self.advance(n)
+    }
+    fn encode(&mut self, ty: u8, flags: u8, id: u32, data: &[u8]) {
+        if self.pending().is_empty() {
+            self.send(ty, flags, id, data).expect("reserved output");
+        } else {
+            self.append(ty, flags, id, data).expect("reserved batch");
+        }
+    }
+    fn data_header(&mut self, id: u32, end: bool, len: usize) {
+        self.data_prefix(id, end, len).expect("reserved DATA");
+    }
+}
+
+struct Writer<'a, 'b, S>(&'a mut S, &'a mut PollState, &'a mut Context<'b>);
+impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
+    fn write(&mut self, first: &[u8], second: &[u8]) -> Result<Option<usize>, ()> {
+        use std::io::IoSlice;
+        let result = if second.is_empty() {
+            self.0.poll_write(self.1, self.2, first)
+        } else if first.is_empty() {
+            self.0.poll_write(self.1, self.2, second)
+        } else {
+            self.0
+                .poll_write_vectored(self.1, self.2, &[IoSlice::new(first), IoSlice::new(second)])
+        };
+        match result {
+            Poll::Pending => Ok(None),
+            Poll::Ready(r) => r.map(Some).map_err(|_| ()),
+        }
+    }
+    fn flush(&mut self) -> Result<bool, ()> {
+        match self.0.poll_flush(self.1, self.2) {
+            Poll::Pending => Ok(false),
+            Poll::Ready(r) => r.map(|()| true).map_err(|_| ()),
+        }
+    }
+}
 
 struct Wire<S> {
     io: S,
@@ -149,16 +212,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
     }
 
     fn send(&mut self, ty: u8, flags: u8, id: u32, data: &[u8]) {
-        if self.codec.pending().is_empty() {
-            self.codec
-                .send(ty, flags, id, data)
-                .expect("reserved output");
-        } else {
-            self.codec
-                .append(ty, flags, id, data)
-                .expect("reserved batch");
-        }
-        self.selected += 9 + data.len() as u64;
+        output::send(&mut self.codec, &mut self.selected, ty, flags, id, data);
     }
 
     fn control(&mut self, streams: &mut Streams) -> bool {
@@ -176,52 +230,15 @@ impl<S: PollRead + PollWrite> Wire<S> {
     }
 
     fn pending(&self) -> usize {
-        self.codec.pending().len()
-            + self
-                .payload
-                .as_ref()
-                .map_or(0, |(c, pos)| c.bytes.len() - pos)
+        output::pending(&self.codec, &self.payload)
     }
 
-    fn data(&mut self, id: u32, cmd: mail::Command, offset: usize) {
-        let len = cmd.bytes.len() - offset;
-        self.codec
-            .data_prefix(id, cmd.end, len)
-            .expect("reserved DATA");
-        self.selected += 9 + len as u64;
-        self.payload = Some((cmd, offset));
-    }
-
-    fn attempt(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<usize>> {
-        use std::io::IoSlice;
-        let prefix = self.codec.pending();
-        let result = if let Some((cmd, offset)) = &self.payload {
-            let data = &cmd.bytes[*offset..];
-            if prefix.is_empty() {
-                self.io.poll_write(&mut self.state, cx, data)
-            } else {
-                self.io.poll_write_vectored(
-                    &mut self.state,
-                    cx,
-                    &[IoSlice::new(prefix), IoSlice::new(data)],
-                )
-            }
-        } else {
-            self.io.poll_write(&mut self.state, cx, prefix)
-        };
-        if let Poll::Ready(Ok(n)) = result {
-            let header = n.min(prefix.len());
-            assert!(self.codec.advance(header));
-            if n > header {
-                let (cmd, pos) = self.payload.as_mut().expect("over-reported write");
-                assert!(n - header <= cmd.bytes.len() - *pos);
-                *pos += n - header;
-                if *pos == cmd.bytes.len() {
-                    self.payload = None;
-                }
-            }
-        }
-        result
+    fn attempt(&mut self, cx: &mut Context<'_>) -> Result<Option<usize>, ()> {
+        output::attempt(
+            &mut self.codec,
+            &mut self.payload,
+            &mut Writer(&mut self.io, &mut self.state, cx),
+        )
     }
 
     // One transport attempt. Never retry Pending in a loop or infer progress from readiness.
@@ -231,9 +248,9 @@ impl<S: PollRead + PollWrite> Wire<S> {
         }
         streams.written(0, true);
         match self.attempt(cx) {
-            Poll::Pending => Ok(false),
-            Poll::Ready(Ok(0) | Err(_)) => Err(Error::Cancel),
-            Poll::Ready(Ok(n)) => {
+            Ok(None) => Ok(false),
+            Ok(Some(0)) | Err(()) => Err(Error::Cancel),
+            Ok(Some(n)) => {
                 self.dirty = true;
                 streams.written(n as u32, true);
                 if self.initial && self.pending() == 0 {
@@ -251,18 +268,20 @@ impl<S: PollRead + PollWrite> Wire<S> {
         streams: &mut Streams,
         more: bool,
     ) -> Result<(), Error> {
-        let partial = self.pending() != 0;
-        if self.dirty {
-            match self.io.poll_flush(&mut self.state, cx) {
-                Poll::Pending => return Ok(()),
-                Poll::Ready(Err(_)) => return Err(Error::Cancel),
-                Poll::Ready(Ok(())) => {
-                    self.flushed = self.selected - self.pending() as u64;
-                    self.dirty = false;
-                }
-            }
+        let pending = self.pending();
+        if self.dirty
+            && !output::flush(
+                &mut Writer(&mut self.io, &mut self.state, cx),
+                self.selected,
+                pending,
+                &mut self.flushed,
+                &mut self.dirty,
+            )
+            .map_err(|()| Error::Cancel)?
+        {
+            return Ok(());
         }
-        streams.written(0, partial || more || !self.controls.is_empty());
+        streams.written(0, pending != 0 || more || !self.controls.is_empty());
         Ok(())
     }
 
@@ -303,9 +322,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
         }
         if self.pending() == 0 {
             self.goaway(last, e);
-            let _ = self
-                .io
-                .poll_write(&mut self.state, cx, self.codec.pending());
+            let _ = self.attempt(cx);
             let _ = self.io.poll_flush(&mut self.state, cx);
         }
     }
