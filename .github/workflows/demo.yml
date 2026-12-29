@@ -1,5 +1,5 @@
 name: Demo service
-# A longer load on request. A push runs the suites demo-reactor and demo-worker.
+# A longer load on request. A push runs the suites demo-2 and demo-4.
 on:
   workflow_dispatch:
     inputs:
@@ -30,21 +30,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [reactor, worker]
+        workers: [2, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: bash scripts/check.sh "demo-$DRIVER"
+      - run: bash scripts/check.sh "demo-$WORKERS"
         env:
-          DRIVER: ${{ matrix.driver }}
+          WORKERS: ${{ matrix.workers }}
           RITSU_DEMO_SECONDS: ${{ inputs.seconds }}
           RITSU_DEMO_CLIENTS: ${{ inputs.clients }}
           RITSU_DEMO_RESTARTS: ${{ inputs.restarts }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: demo-${{ matrix.driver }}-${{ github.sha }}
+          name: demo-${{ matrix.workers }}-${{ github.sha }}
           path: .tools/ci-out
           include-hidden-files: true
           retention-days: 14

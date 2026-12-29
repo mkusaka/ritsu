@@ -86,10 +86,6 @@ impl Site {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(stderr.unwrap());
-        // An option given by the test comes first, so this one wins.
-        if let Ok(driver) = std::env::var("RITSU_DEMO_DRIVER") {
-            command.args(["--io-driver", &driver]);
-        }
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
         let stdout = child.stdout.take().unwrap();

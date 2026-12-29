@@ -312,6 +312,7 @@ mod tests {
         assert_eq!(offer.0, Offer::FIRST);
     }
 
+    /// Present core only: `on_worker` charges just the selected queue.
     #[test]
     fn tasks_stay_on_the_chosen_worker() {
         let runtime = ritsu::Runtime::new(2, 8).unwrap();

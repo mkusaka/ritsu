@@ -106,10 +106,20 @@ fn pending_drop_reports_abandonment() {
 fn a_shutdown_that_gives_up_names_the_blocked_future() {
     use std::time::Duration;
     const LIMIT: Duration = Duration::from_secs(60);
-    struct Slow(mpsc::Sender<()>, mpsc::Receiver<()>);
+    fn current_index() -> usize {
+        std::thread::current()
+            .name()
+            .unwrap()
+            .rsplit('-')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+    struct Slow(mpsc::Sender<usize>, mpsc::Receiver<()>);
     impl Drop for Slow {
         fn drop(&mut self) {
-            self.0.send(()).unwrap();
+            self.0.send(current_index()).unwrap();
             self.1.recv_timeout(LIMIT).unwrap();
         }
     }
@@ -117,53 +127,63 @@ fn a_shutdown_that_gives_up_names_the_blocked_future() {
     let spawner = runtime.spawner();
     let (started, wait) = mpsc::channel();
     let (release, gate) = mpsc::channel();
-    let polling = spawner.spawn_on(
-        0,
-        instrument(
-            "request",
-            async move {
-                // A finished child leaves no name behind.
-                instrument("parse", async {}, |_, _| {}).await;
-                let query = async move {
-                    started.send(()).unwrap();
-                    gate.recv_timeout(LIMIT).unwrap();
-                };
-                instrument("query", query, |_, _| {}).await;
-            },
-            |_, _| {},
-        ),
-    );
-    wait.recv_timeout(LIMIT).unwrap();
+    let polling = spawner.spawn(instrument(
+        "request",
+        async move {
+            // A finished child leaves no name behind.
+            instrument("parse", async {}, |_, _| {}).await;
+            let query = async move {
+                started.send(current_index()).unwrap();
+                gate.recv_timeout(LIMIT).unwrap();
+            };
+            instrument("query", query, |_, _| {}).await;
+        },
+        |_, _| {},
+    ));
+    let query = wait.recv_timeout(LIMIT).unwrap();
     let (finish, gate) = mpsc::channel();
     let (started, wait) = mpsc::channel();
     let slow = Slow(started, gate);
-    let dropping = spawner.spawn_on(
-        1,
-        instrument(
-            "session",
-            async move {
-                let _slow = slow;
-                std::future::pending::<()>().await;
-            },
-            |_, _| {},
-        ),
-    );
+    let dropping = spawner.spawn(instrument(
+        "session",
+        async move {
+            let _slow = slow;
+            std::future::pending::<()>().await;
+        },
+        |_, _| {},
+    ));
     let dropping = dropping.unwrap();
     dropping.abort();
-    wait.recv_timeout(LIMIT).unwrap();
+    let session = wait.recv_timeout(LIMIT).unwrap();
     let (block, gate) = mpsc::channel();
     let (started, wait) = mpsc::channel();
-    let anonymous = spawner.spawn_on(2, async move {
+    let anonymous = spawner.spawn(async move {
         started.send(()).unwrap();
         gate.recv_timeout(LIMIT).unwrap();
     });
     wait.recv_timeout(LIMIT).unwrap();
     let error = runtime.shutdown_timeout(Duration::ZERO).unwrap_err();
-    let names: Vec<_> = error.workers().iter().map(|w| w.task_name()).collect();
-    assert_eq!(names, [Some("query"), Some("session"), None]);
+    let mut names = [None; 3];
+    assert_ne!(query, session);
+    names[query] = Some("query");
+    names[session] = Some("session");
+    assert_eq!(error.workers().len(), names.len());
+    let descriptions = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let worker = &error.workers()[index];
+            assert_eq!(worker.index(), index);
+            assert_eq!(worker.task_name(), name);
+            match name {
+                Some(name) => format!("worker {index} in \"{name}\""),
+                None => format!("worker {index}"),
+            }
+        })
+        .collect::<Vec<_>>();
     assert_eq!(
         error.to_string(),
-        "still running after shutdown: worker 0 in \"query\", worker 1 in \"session\", worker 2"
+        format!("still running after shutdown: {}", descriptions.join(", "))
     );
     release.send(()).unwrap();
     finish.send(()).unwrap();

@@ -447,6 +447,7 @@ fn resumed_time_fires_through_the_timer_thread() {
 
 // The clock belongs to no thread, so its timers never wait with a worker.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+/// Present core only: exercise two distinct worker-owned timer queues.
 #[test]
 fn a_test_clock_works_beside_workers_that_own_their_timers() {
     use ritsu::io::IoDriver;

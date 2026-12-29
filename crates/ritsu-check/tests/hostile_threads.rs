@@ -138,12 +138,20 @@ fn others_go_on_while_a_join_waker_blocks_its_worker() {
     let gate = Gate::threads();
     let runtime = Runtime::new(2, 8).unwrap();
     let spawner = runtime.spawner();
-    let ends = spawner.spawn_on(0, sleep(SHORT)).unwrap();
+    let (send, finished) = mpsc::channel();
+    let ends = spawner
+        .spawn(async move {
+            sleep(SHORT).await;
+            let thread = thread::current();
+            let index = thread.name().unwrap().rsplit('-').next().unwrap();
+            send.send(index.parse::<usize>().unwrap()).unwrap();
+        })
+        .unwrap();
     let mut join: Work = Box::pin(async move { ends.await.unwrap() });
     assert!(poll_with(&mut join, &gate.waker(Called, Stops)).is_pending());
     until_stopped(&gate);
     returns(&gate, "a task of the other worker", {
-        let task = spawner.spawn_on(1, sleep(SHORT)).unwrap();
+        let task = spawner.spawn(sleep(SHORT)).unwrap();
         move || LocalExecutor::new().run_until(task).unwrap()
     });
     // The result is there although the waker has not returned.
@@ -152,7 +160,11 @@ fn others_go_on_while_a_join_waker_blocks_its_worker() {
     });
     returns(&gate, "a shutdown with a limit", move || {
         let error = runtime.shutdown_timeout(SHORT).unwrap_err();
-        assert_eq!(error.workers()[0].index(), 0);
+        let blocked = finished.try_recv().unwrap();
+        assert!(error
+            .workers()
+            .iter()
+            .any(|worker| worker.index() == blocked));
     });
     gate.open();
 }

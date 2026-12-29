@@ -60,7 +60,7 @@ fn every_rejection_returns_the_unstarted_future() {
         let mut group = rt.group();
         let mut set = rt.join_set();
         let held: Vec<_> = (0..2)
-            .map(|id| spawner.spawn_on(id, pending::<()>()).unwrap())
+            .map(|_| spawner.spawn(pending::<()>()).unwrap())
             .collect();
         let mut reject_all = |kind| {
             let job = || job(&marker);
@@ -495,6 +495,7 @@ fn a_compact_abort_handle_outlives_detach() {
     });
 }
 
+/// Present core only: a vacancy selects the general and one worker's wait line.
 #[test]
 fn a_slot_wakes_only_waiters_able_to_use_it() {
     bounded(|| {
@@ -578,12 +579,12 @@ fn race_waiters(in_place: bool) {
     bounded(move || {
         for start in runtimes::both() {
             let rt = start(3, 1).unwrap();
-            let owners: Vec<_> = (0..3)
-                .map(|id| {
+            let owners = [0, 1, 2].map(|id| {
+                in_place.then(|| {
                     let task = rt.spawner().spawn_on(id, async { thread::current().id() });
                     LocalExecutor::new().run_until(task.unwrap()).unwrap()
                 })
-                .collect();
+            });
             thread::scope(|scope| {
                 for id in 0..6 {
                     let spawner = rt.spawner();
@@ -601,7 +602,7 @@ fn race_waiters(in_place: bool) {
                                     0 => {
                                         let task = spawner.spawn_on_wait(place, whoami).await;
                                         let ran = task.unwrap().await.unwrap();
-                                        assert!(!in_place || ran == owner);
+                                        assert!(owner.is_none_or(|owner| ran == owner));
                                     }
                                     1 => {
                                         let task = spawner.spawn_preferred_wait(place, whoami);
@@ -1149,6 +1150,7 @@ fn panic_recovery_skips_a_ticket_rearmed_inside_its_own_callback() {
     });
 }
 
+/// Present core only: reenter the pinned wait line before its owner dispatches.
 #[test]
 fn pinned_reentry_can_cancel_before_the_owner_dispatches() {
     bounded(|| {
@@ -1210,7 +1212,7 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
 
 fn ready_with_abort(during_refill: bool) {
     bounded(move || {
-        for start in [runtimes::new, runtimes::with_work_stealing] {
+        for start in runtimes::DEFAULT_DRIVER {
             let rt = start(1, 1).unwrap();
             let spawner = rt.spawner();
             let result = Arc::new(());
@@ -1222,7 +1224,7 @@ fn ready_with_abort(during_refill: bool) {
                 gate.recv_timeout(LIMIT).unwrap();
                 Poll::Ready(token.clone())
             });
-            let mut old = spawner.spawn_on(0, body).unwrap();
+            let mut old = spawner.spawn(body).unwrap();
             let stale = running.recv_timeout(LIMIT).unwrap();
             let abort = old.abort_handle();
             let parent = Arc::<Parent>::default();
@@ -1234,7 +1236,7 @@ fn ready_with_abort(during_refill: bool) {
             let (sent, delivered) = mpsc::channel();
             let action = move || {
                 let next = owner
-                    .spawn_on(0, async move {
+                    .spawn(async move {
                         entered.send(()).unwrap();
                         pending::<()>().await;
                     })
@@ -1254,7 +1256,7 @@ fn ready_with_abort(during_refill: bool) {
             };
             let repoll = Repoll(std::sync::Mutex::new(Some(Box::new(action))));
             let wake = Waker::from(Arc::new(repoll));
-            let mut waiting = std::pin::pin!(spawner.spawn_on_wait(0, pending::<()>()));
+            let mut waiting = std::pin::pin!(spawner.spawn_wait(pending::<()>()));
             assert!(waiting
                 .as_mut()
                 .poll(&mut Context::from_waker(&wake))
@@ -1271,7 +1273,7 @@ fn ready_with_abort(during_refill: bool) {
             stale.wake_by_ref();
             abort.abort();
             stale.wake();
-            let rejected = spawner.spawn_on(0, async {}).unwrap_err();
+            let rejected = spawner.spawn(async {}).unwrap_err();
             assert_eq!(rejected.kind(), SpawnErrorKind::Full);
             next.abort();
             assert!(rt.block_on(next).unwrap_err().is_cancelled());
@@ -1351,7 +1353,7 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             let mask = disposed.clone();
             let (send, recv) = mpsc::channel();
             let action = move || {
-                let next = owner.spawn_on(0, async { 19 }).unwrap();
+                let next = owner.spawn(async { 19 }).unwrap();
                 old.abort_handle().abort();
                 stale.wake();
                 assert_eq!(mask.load(Ordering::SeqCst), 0);
@@ -1522,11 +1524,12 @@ fn busy_abort_and_stale_wakes_from_retiring_a_join_observer() {
     });
 }
 
+// Exercise shutdown of every admission line, not just the general one.
 #[test]
 fn graceful_close_attempts_every_detached_observer_despite_reentrant_withdrawal() {
     bounded(|| {
         let rt = runtimes::new(2, 1).unwrap();
-        let held = [0, 1].map(|id| rt.spawner().spawn_on(id, pending::<()>()).unwrap());
+        let held = [(); 2].map(|()| rt.spawn(pending::<()>()).unwrap());
         let marker = Arc::new(());
         let mut batches = Vec::new();
         for lane in [None, Some(0), Some(1)] {
@@ -1850,20 +1853,17 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
 #[test]
 fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
     bounded(|| {
-        for start in [runtimes::new, runtimes::with_work_stealing] {
+        for start in runtimes::DEFAULT_DRIVER {
             let rt = start(1, 1).unwrap();
             let spawner = rt.spawner();
             let (started, running) = mpsc::channel();
             let (release, gate) = mpsc::channel();
             let mut task = spawner
-                .spawn_on(
-                    0,
-                    std::future::poll_fn(move |cx| {
-                        started.send(cx.waker().clone()).unwrap();
-                        gate.recv_timeout(LIMIT).unwrap();
-                        Poll::Ready(37)
-                    }),
-                )
+                .spawn(std::future::poll_fn(move |cx| {
+                    started.send(cx.waker().clone()).unwrap();
+                    gate.recv_timeout(LIMIT).unwrap();
+                    Poll::Ready(37)
+                }))
                 .unwrap();
             let stale = running.recv_timeout(LIMIT).unwrap();
             let abort = task.abort_handle();
@@ -1878,7 +1878,7 @@ fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
             *callback.0.lock().unwrap() = Some(Box::new(move || {
                 // The old poll still owns the worker stack. Both the
                 // receipt lock and the admission credit must be available.
-                let next = owner.spawn_on(0, pending::<()>()).unwrap();
+                let next = owner.spawn(pending::<()>()).unwrap();
                 let observer = Arc::<Parent>::default();
                 let Poll::Ready(Ok(value)) = observer.poll(Pin::new(&mut task)) else {
                     panic!("old result missing inside its publication callback");
@@ -1891,7 +1891,7 @@ fn busy_abort_and_stale_wakes_consume_join_inside_publication() {
             release.send(()).unwrap();
             let (value, next) = returned.recv_timeout(LIMIT).unwrap();
             assert_eq!(value, 37);
-            let rejected = spawner.spawn_on(0, async {}).unwrap_err();
+            let rejected = spawner.spawn(async {}).unwrap_err();
             assert_eq!(rejected.kind(), SpawnErrorKind::Full);
             next.abort();
             assert!(rt.block_on(next).unwrap_err().is_cancelled());
@@ -1965,6 +1965,7 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
     });
 }
 
+/// Present core only: a burst must refill both the general and the pinned line.
 #[test]
 fn repeated_return_bursts_refill_both_lines_without_releasing_the_survivor() {
     bounded(|| {

@@ -22,6 +22,9 @@ pub fn both() -> impl Iterator<Item = &'static Start> {
     ALL.iter().chain(polling)
 }
 
+/// Exercise both admission paths with the default driver (reactor under Miri).
+pub const DEFAULT_DRIVER: &[Start] = &[new, with_work_stealing];
+
 /// Runtime::new, except under Miri. See [`both`].
 pub fn new(workers: usize, capacity: usize) -> io::Result<Runtime> {
     if cfg!(miri) {

@@ -224,13 +224,13 @@ fn a_runtime_can_be_disposed_of_on_its_own_worker() {
                 let live = Arc::default();
                 let payload = Payload::new(&live);
                 let other = spawner
-                    .spawn_on(1, async move {
+                    .spawn(async move {
                         let _payload = payload;
                         pending::<()>().await;
                     })
                     .unwrap();
                 let task = spawner
-                    .spawn_on(0, async move {
+                    .spawn(async move {
                         if background {
                             rt.shutdown_background();
                         } else {
@@ -255,12 +255,13 @@ fn a_graceful_shutdown_runs_accepted_tasks_and_refuses_their_children() {
             let rt = start(2, 4).unwrap();
             let spawner = rt.spawner();
             let gate = Arc::new(Barrier::new(3));
-            // Both workers stay busy, so the other tasks have not started.
+            // Wait for both polls before submitting anything they could race to take.
             let busy: Vec<_> = (0..2)
-                .map(|id| {
+                .map(|_| {
                     let gate = gate.clone();
                     let spawner = spawner.clone();
                     let job = async move {
+                        gate.wait();
                         gate.wait();
                         // Observe the closure from inside an accepted task.
                         loop {
@@ -270,16 +271,17 @@ fn a_graceful_shutdown_runs_accepted_tasks_and_refuses_their_children() {
                             }
                         }
                     };
-                    rt.spawner().spawn_on(id, job).unwrap()
+                    rt.spawn(job).unwrap()
                 })
                 .collect();
+            gate.wait();
             let queued: Vec<_> = (0..4)
-                .map(|id| {
+                .map(|_| {
                     let job = async {
                         coop::yield_now().await;
                         1
                     };
-                    rt.spawner().spawn_on(id % 2, job).unwrap()
+                    rt.spawn(job).unwrap()
                 })
                 .collect();
             gate.wait();

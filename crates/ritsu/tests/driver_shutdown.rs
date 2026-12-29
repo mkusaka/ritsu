@@ -1,4 +1,4 @@
-//! A worker that shutdown has given up on polls no other task, even if it was
+//! Present core only: a worker that shutdown has given up on polls no other task, even if it was
 //! stuck in a callback of its own driver.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use ritsu::{

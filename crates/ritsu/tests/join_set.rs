@@ -19,10 +19,10 @@ impl Wake for Counter {
 }
 
 fn pools() -> Vec<Runtime> {
-    vec![
-        runtimes::new(2, 8).unwrap(),
-        runtimes::with_work_stealing(2, 8).unwrap(),
-    ]
+    runtimes::DEFAULT_DRIVER
+        .iter()
+        .map(|start| start(2, 8).unwrap())
+        .collect()
 }
 
 #[test]

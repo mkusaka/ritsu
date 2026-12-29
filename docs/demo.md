@@ -57,8 +57,7 @@ RITSU_DEMO_STUCK_RUNS=100 RITSU_DEMO_STUCK_MARGIN_MS=100 cargo +stable test --re
 ```
 
 The [service tests](../crates/ritsu-demo/tests/service.rs) start the binary for
-each feature. The [load test](../crates/ritsu-demo/tests/load.rs) runs once per I/O
-driver.
+each feature. The [load test](../crates/ritsu-demo/tests/load.rs) runs with two and four server workers, using the runtime defaults for scheduling and I/O.
 
 1. Paste clients upload, replace, read and delete over HTTP and HTTPS. A body
    names its own seed and length, so truncation and mixtures are detected even for
@@ -78,10 +77,8 @@ driver.
 | RITSU_DEMO_SECONDS | Length of the main phase, default 5 |
 | RITSU_DEMO_CLIENTS | Paste and chat clients, default 4 each |
 | RITSU_DEMO_RESTARTS | Repetitions of step 7, default 2 |
-| RITSU_DEMO_STEALING | Work stealing of the server |
-| RITSU_DEMO_DRIVER | I/O driver of the server in the service tests |
 
-[CI](ci.md) runs five minutes per driver on Linux. Start the
+[CI](ci.md) runs five minutes per server size on Linux. Start the
 [workflow](../.github/workflows/demo.yml) by hand for a longer run.
 
 ## Friction log
@@ -110,7 +107,7 @@ likely, medium means a workaround was needed, low means an annoyance.
 | Medium | A shutdown has several stages, and each takes a duration fixed in advance. `ServeConfig::grace` is set before the server starts | Fixed shares of one deadline in [server.rs](../crates/ritsu-demo/src/server.rs) | `ServeConfig::abort` now ends the grace period at any time. The runtime still takes durations |
 | Low | `RateLimiter` cannot say whether it is full, which decides if an idle client can be forgotten. `Limited::Queued` has no delay | A timestamp for each client | `available` |
 | Low | `FileSystem` has no file locks and does not say that a directory can be opened and synced, which an atomic replace needs | `std::fs::File::try_lock`, and `open(dir).sync_all()` | Document it, or add `replace` |
-| Low | `IoDriver` cannot be parsed from text, and `RuntimeBuilder` does not reveal its default number of workers | A match and `available_parallelism` | `FromStr` |
+| Low | `RuntimeBuilder` does not reveal its default number of workers | `available_parallelism` | Expose the default |
 
 ### Resolved
 

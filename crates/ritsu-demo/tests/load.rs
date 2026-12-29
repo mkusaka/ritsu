@@ -2,14 +2,14 @@
 //!
 //! RITSU_DEMO_SECONDS sets the length of the main phase, RITSU_DEMO_CLIENTS
 //! the number of paste and chat clients of each kind, RITSU_DEMO_RESTARTS
-//! how often the server is stopped under load. RITSU_DEMO_STEALING turns work stealing on.
+//! how often the server is stopped under load.
 #![cfg(unix)]
 mod common;
 
 use common::{metric, read, Server, Site, Web};
 use ritsu::{
     future::{either, join, Either},
-    io::{AsyncRead, AsyncWrite, IoDriver, SocketBuilder, TcpStream},
+    io::{AsyncRead, AsyncWrite, SocketBuilder, TcpStream},
     runtime::JoinSet,
     stream::unfold,
     sync::CancellationToken,
@@ -671,12 +671,7 @@ fn commands(server: &Server, count: u64, uploads: &[String]) -> HashMap<String, 
     outcomes
 }
 
-fn load(driver: IoDriver) {
-    let name = if driver == IoDriver::Worker {
-        "worker"
-    } else {
-        "reactor"
-    };
+fn load(workers: &str) {
     let seconds = env("RITSU_DEMO_SECONDS", 5);
     let site = Site::new();
     let hook = site.root.join("hook.sh");
@@ -687,11 +682,9 @@ fn load(driver: IoDriver) {
     )
     .unwrap();
     let drain = DRAIN.as_millis().to_string();
-    let mut args = vec![
-        "--io-driver",
-        name,
+    let args = [
         "--workers",
-        "4",
+        workers,
         "--rate",
         "0",
         "--compact-ms",
@@ -711,16 +704,8 @@ fn load(driver: IoDriver) {
         "--drain-ms",
         &drain,
     ];
-    if std::env::var_os("RITSU_DEMO_STEALING").is_some() {
-        args.push("--work-stealing");
-    }
     let mut server = site.start(&args);
-    let runtime = Runtime::builder()
-        .workers(4)
-        .capacity(256)
-        .io_driver(driver)
-        .build()
-        .unwrap();
+    let runtime = Runtime::new(4, 256).unwrap();
     let probe = site.web();
     let (mut model, uploads) = runtime.block_on(async {
         // Fill caches and pools first, then compare against that state.
@@ -730,7 +715,7 @@ fn load(driver: IoDriver) {
         warm.stop.cancel();
         let mut model = finish(tasks).await;
         let base = settle(&probe, &server, &site, None).await;
-        println!("{name}: warm {base:?}");
+        println!("{workers}: warm {base:?}");
 
         let ctl = control(&site, &server);
         let tasks = launch(&runtime, &site, &ctl, 2);
@@ -749,7 +734,7 @@ fn load(driver: IoDriver) {
         let after = settle(&probe, &server, &site, Some(&base)).await;
         let counts = &ctl.counts;
         println!(
-            "{name}: after {after:?}, {} uploads, {} downloads, {} messages, \
+            "{workers}: after {after:?}, {} uploads, {} downloads, {} messages, \
              {} disconnects, {} lags",
             counts.uploads.lock().unwrap().len(),
             counts.downloads.load(SeqCst),
@@ -830,7 +815,7 @@ fn load(driver: IoDriver) {
         };
         runtime.block_on(verify);
         println!(
-            "{name}: stopped after {delay} ms in {took:?}, verified {} names",
+            "{workers}: stopped after {delay} ms in {took:?}, verified {} names",
             model.len()
         );
     }
@@ -840,11 +825,11 @@ fn load(driver: IoDriver) {
 }
 
 #[test]
-fn mixed_load_with_the_reactor_driver() {
-    load(IoDriver::ReactorThread);
+fn mixed_load_with_2_workers() {
+    load("2");
 }
 
 #[test]
-fn mixed_load_with_the_worker_driver() {
-    load(IoDriver::Worker);
+fn mixed_load_with_4_workers() {
+    load("4");
 }

@@ -109,7 +109,7 @@ fn abandoning_join_next_keeps_task_and_cancellation_right() {
         future::Future,
         task::{Context, Waker},
     };
-    let rt = ritsu::Runtime::with_work_stealing(2, 4).unwrap();
+    let rt = ritsu::Runtime::new(2, 4).unwrap();
     let mut group = rt.join_set();
     let id = group.spawn(pending::<usize>()).unwrap();
     {

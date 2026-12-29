@@ -1,6 +1,6 @@
 //! Command line options.
 use crate::store::MAX_UPLOADS;
-use ritsu::{io::IoDriver, Runtime};
+use ritsu::Runtime;
 use std::{net::SocketAddr, num::NonZeroU32, path::PathBuf, str::FromStr, time::Duration};
 
 /// Printed for --help and after a mistake.
@@ -38,8 +38,6 @@ Clients
 Runtime
   --workers N              Default: available parallelism
   --capacity N             Tasks per worker, default 1024
-  --work-stealing          Let idle workers take tasks that have not started
-  --io-driver NAME         worker (default) or reactor
   --drain-ms N             Longest shutdown, default 10000. A request that blocks
                            its thread adds up to 500 ms
 
@@ -89,10 +87,6 @@ pub struct Config {
     pub workers: usize,
     /// Tasks per worker.
     pub capacity: usize,
-    /// Move tasks that have not started.
-    pub stealing: bool,
-    /// Which threads wait for sockets.
-    pub driver: IoDriver,
     /// Longest time from a signal to the exit.
     pub drain: Duration,
     /// Panic in every nth compaction.
@@ -139,8 +133,6 @@ impl Config {
             // capacity check below needs the number.
             workers: std::thread::available_parallelism().map_or(1, usize::from),
             capacity: 1024,
-            stealing: false,
-            driver: IoDriver::default(),
             drain: Duration::from_secs(10),
             chaos: None,
             chaos_routes: false,
@@ -151,10 +143,6 @@ impl Config {
         while let Some(name) = args.next() {
             match &*name {
                 "--help" => return Ok(None),
-                "--work-stealing" => {
-                    config.stealing = true;
-                    continue;
-                }
                 "--chaos-routes" => {
                     config.chaos_routes = true;
                     continue;
@@ -192,13 +180,6 @@ impl Config {
                 "--burst" => config.burst = number(&name, &value)?,
                 "--workers" => config.workers = positive(&name, &value)?,
                 "--capacity" => config.capacity = positive(&name, &value)?,
-                "--io-driver" => {
-                    config.driver = match &*value {
-                        "reactor" => IoDriver::ReactorThread,
-                        "worker" => IoDriver::Worker,
-                        _ => return Err(format!("unknown I/O driver {value:?}")),
-                    }
-                }
                 "--drain-ms" => config.drain = millis()?,
                 "--chaos-compact" => config.chaos = NonZeroU32::new(number(&name, &value)?),
                 _ => return Err(format!("unknown option {name:?}")),
@@ -256,8 +237,6 @@ impl Config {
         Runtime::builder()
             .workers(self.workers)
             .capacity(self.capacity)
-            .work_stealing(self.stealing)
-            .io_driver(self.driver)
             .thread_name("demo")
             .build()
     }
@@ -292,6 +271,9 @@ mod tests {
             "--workers 0",
             "--workers 1 --capacity 300",
             "--io-driver epoll",
+            "--io-driver worker",
+            "--io-driver reactor",
+            "--work-stealing",
             "--nonsense 1",
         ] {
             assert!(parse(line).is_err(), "{line}");
