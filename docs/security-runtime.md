@@ -26,7 +26,8 @@ The entries with the verdict "fixed here" come from four defects. All were in `p
 - The waker of a forgotten waiter was dropped under the lock of its source.
   Commit "Drop no waker under the lock of a source on the new core".
 - Using up all source numbers caused a panic under a lock. Commit "Report used
-  up source numbers as an error on the new core".
+  up source numbers as an error on the new core". The numbers now start again
+  instead ([decision 0219](decisions.md)).
 
 Open:
 
@@ -49,7 +50,7 @@ crates deny `unsafe_code`; the few exceptions are in
 
 | Source | Mechanism | In Ritsu | Verdict |
 | --- | --- | --- | --- |
-| tokio [2021-0072](https://rustsec.org/advisories/RUSTSEC-2021-0072.html) | Abort drops a thread-bound future on the calling thread | `ritsu`: only the owner drops, `abort_idle_task_drops_payload_on_owner_even_when_full` (ritsu/tests/runtime.rs). `proto`: `a_local_future_is_dropped_on_its_worker` (ritsu-core-proto/tests/runtime.rs) for the end of the runtime. `LocalTask` is not `Send`, so no other thread can abort it (ritsu-core-proto/src/local.rs) | covered |
+| tokio [2021-0072](https://rustsec.org/advisories/RUSTSEC-2021-0072.html) | Abort drops a thread-bound future on the calling thread | `ritsu`: only the owner drops, `abort_idle_task_drops_payload_on_owner_even_when_full` (ritsu/tests/runtime.rs). `proto`: `a_local_future_is_dropped_on_its_worker` (ritsu-core-proto/tests/runtime.rs) for the end of the runtime. `LocalTask` is not `Send`, but its abort handle is, and the worker still destroys the future: `a_local_task_aborted_from_another_thread_ends_on_its_worker` (ritsu-core-proto/tests/runtime.rs) | covered |
 | [tokio#3967](https://github.com/tokio-rs/tokio/pull/3967), [tokio#8867](https://github.com/tokio-rs/tokio/pull/8867), [tokio#8868](https://github.com/tokio-rs/tokio/pull/8868), [tokio#8869](https://github.com/tokio-rs/tokio/pull/8869), [tokio#8870](https://github.com/tokio-rs/tokio/pull/8870), [tokio#8880](https://github.com/tokio-rs/tokio/pull/8880), [tokio#8932](https://github.com/tokio-rs/tokio/pull/8932), [async-task#114](https://github.com/smol-rs/async-task/pull/114), [async-task#118](https://github.com/smol-rs/async-task/pull/118), [async-task#119](https://github.com/smol-rs/async-task/pull/119) | A panic in a destructor, a payload or a waker leaves a task half finished | `ritsu`: `notification_and_payload_panics_do_not_kill_worker` (ritsu/tests/blocking.rs), `a_panicking_child_leaves_the_set_usable` (ritsu/tests/future_set.rs). `proto`: ritsu-core-proto/src/task.rs runs user code under `call` and `discard`. See `a_panic_ends_one_task_only`, `the_panic_of_the_poll_is_reported_and_not_that_of_the_destructor` (ritsu-core-proto/tests/runtime.rs) | covered |
 | [async-task#111](https://github.com/smol-rs/async-task/pull/111), [async-task#117](https://github.com/smol-rs/async-task/pull/117), [async-executor#164](https://github.com/smol-rs/async-executor/pull/164) | A task or waker outlives the executor, or a detached task leaks | `a_waker_can_fire_while_and_after_its_executor_is_dropped` (ritsu/tests/executor.rs), `dropping_the_runtime_destroys_every_future_once` (ritsu-core-proto/tests/runtime.rs) | covered |
 | [async-task#108](https://github.com/smol-rs/async-task/pull/108) | A waker is cloned with another vtable, so `will_wake` fails | No hand-written vtable outside of a test. Wakers are `Wake` for `Arc` | not applicable |
@@ -172,6 +173,9 @@ crates deny `unsafe_code`; the few exceptions are in
 - A program can still choose unbounded memory: `channel::unbounded`,
   `Command::output`, or a timer for each peer. Limits for each client are
   [planned](plan.md).
+
+The [design review](security-design.md) lists the defects of `proto` found after this
+comparison, and what a program has to do itself.
 
 ## Repeat the search
 

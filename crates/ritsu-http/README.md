@@ -37,7 +37,7 @@ send `GET http://host/admin` instead of `GET /admin`, and both have the path `/a
 | No path, as in `http://host?a` | `path()` is `/` |
 | Spaces, control bytes, bytes above ASCII or `#` | Answers 400 |
 | `%61`, `%2F`, `%2e%2e` | Nothing. The path stays encoded |
-| `/a/../b`, `/./b` | Nothing on the server. `Url::join` in the client removes such segments, but not encoded ones, and `Url::parse` keeps them |
+| `/a/../b`, `/./b` | Nothing on the server. The client removes such segments in `Url::parse` and `Url::join`, also with `%2e` for a dot |
 | `//b`, `/b/`, `/B` | Nothing. They differ from `/b` |
 
 Proxies and file systems may treat these spellings as equal, so ritsu does not guess.

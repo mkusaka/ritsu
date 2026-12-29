@@ -6,8 +6,8 @@ Checked on 2026-12-29 against public advisories and the security sections of RFC
 
 **No known attack that needs a fix was found in HTTP/1.1, WebSocket or TLS.** The HTTP/2
 state machine had three gaps, now fixed. No shipped server uses it yet, because
-`ritsu-http-proto::h2` has no driver. A later review found two gaps in the time limits
-of WebSocket connections, now fixed.
+`ritsu-http-proto::h2` has no driver. The later [design review](security-design.md) led to two gaps
+in the time limits of WebSocket connections, now fixed.
 
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
@@ -187,6 +187,9 @@ and 0338 to 0343, 0523, 0524) ask for these in a design:
 - hyper and rustls were not attacked. For them the versions and defaults were checked
 - Chunk sizes may have leading zeros, up to 256 bytes per line. They cost bandwidth, and the
   body timeouts count decoded bytes only
+
+The [design review](security-design.md) lists what a program has to do itself, and what to
+settle before HTTP/2 and HTTP/3 are served.
 
 Sources, all read on 2026-12-29:
 
