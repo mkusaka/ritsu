@@ -583,3 +583,53 @@ impl<S: AsyncRead + AsyncWrite> Drop for ClientResponse<S> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context, Wake, Waker};
+
+    #[derive(Default)]
+    struct Flag(std::sync::atomic::AtomicBool);
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn cancellation_passes_on_both_stages_of_admission() {
+        let client = Client::new(
+            TcpConnector::new(),
+            ClientConfig {
+                max_connections: 1,
+                max_connections_per_origin: 1,
+                ..ClientConfig::default()
+            },
+        );
+        let pool = &client.0.pool;
+        let a = Url::parse("http://a/").unwrap();
+        let b = Url::parse("http://b/").unwrap();
+        let mut noop = Context::from_waker(Waker::noop());
+        let held = std::pin::pin!(pool.acquire(a.origin())).poll(&mut noop);
+        assert!(held.is_ready());
+        let mut partial = Box::pin(pool.acquire(b.origin()));
+        assert!(partial.as_mut().poll(&mut noop).is_pending());
+
+        let flag = Arc::new(Flag::default());
+        let waker = Waker::from(flag.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut next = Box::pin(pool.acquire(b.origin()));
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        assert!(!flag.0.load(Ordering::Relaxed));
+        drop(partial); // Release B's origin permit while A still holds the total.
+        assert!(flag.0.swap(false, Ordering::Relaxed));
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert!(flag.0.swap(false, Ordering::Relaxed));
+        drop(next); // Cancel after the total grant but before consuming it.
+        assert!(std::pin::pin!(pool.acquire(b.origin()))
+            .poll(&mut noop)
+            .is_ready());
+    }
+}
