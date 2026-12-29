@@ -380,6 +380,24 @@ fn only_one_executor_moves_the_time() {
 }
 
 #[test]
+fn one_resume_wakes_an_existing_timer_without_a_repoll() {
+    struct Signal(mpsc::Sender<()>);
+    impl Wake for Signal {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    let clock = TestClock::new();
+    let mut timer = clock.enter(|| Timer::after(MS));
+    let (tx, rx) = mpsc::channel();
+    assert!(!poll(&mut timer, &Waker::from(Arc::new(Signal(tx)))));
+    // A second resume or poll could arm the relay and hide a lost wake.
+    clock.resume();
+    rx.recv_timeout(Duration::from_secs(120)).unwrap();
+}
+
+#[test]
 fn resumed_time_fires_through_the_timer_thread() {
     bounded(|| {
         let clock = TestClock::new();
