@@ -204,7 +204,18 @@ struct Worker {
     pinned: AtomicUsize,
 }
 
+/// Deterministic cuts in the simulated worker only.
+#[cfg(ritsu_model = "shuttle")]
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cut {
+    Parking,
+    Delivering,
+    Selected,
+}
+
 pub(crate) struct Shared {
+    #[cfg(ritsu_model = "shuttle")]
+    cut: std::sync::Mutex<Option<(Cut, Arc<shuttle::sync::Barrier>)>>,
     workers: Box<[Worker]>,
     pub(crate) driver: Driver,
     /// The next worker for a task from outside.
@@ -244,6 +255,10 @@ struct Current {
     /// A task of this worker that has ended. Its place in the list is cleared with
     /// the next use of the lock.
     ended: Cell<Option<u32>>,
+    /// Only during a movable task's poll. A nested block_on hides CURRENT.
+    original: RefCell<Option<Waker>>,
+    selecting: Cell<bool>,
+    selected: Cell<Option<Runnable<Header>>>,
     /// The scope of the running task.
     limit: RefCell<Option<std::sync::Arc<Limit>>>,
 }
@@ -270,6 +285,46 @@ fn current() -> Option<Rc<Current>> {
         .try_with(|current| current.borrow().clone())
         .ok()
         .flatten()
+}
+
+/// The closure catches poll panics. A nested Runnable masks the outer task too.
+pub(crate) fn with_original<T>(
+    header: &dyn std::any::Any,
+    waker: &Waker,
+    poll: impl FnOnce() -> T,
+) -> T {
+    let Some(worker) = current() else {
+        return poll();
+    };
+    let original = header
+        .downcast_ref::<Header>()
+        .filter(|h| !h.pinned)
+        .map(|_| {
+            count(Count::OriginalClones, 1);
+            waker.clone()
+        });
+    let previous = worker.original.replace(original);
+    let result = poll();
+    worker.original.replace(previous);
+    result
+}
+
+pub(crate) fn waiter(home: &Home, supplied: &Waker) -> crate::source::Waiter {
+    let original = current()
+        .filter(|worker| Arc::ptr_eq(&worker.home.shared, &home.shared))
+        .and_then(|worker| {
+            worker
+                .original
+                .borrow()
+                .as_ref()
+                .filter(|w| w.will_wake(supplied))
+                .cloned()
+        });
+    // A foreign clone may run arbitrary code. Hold no borrow across it.
+    crate::source::Waiter {
+        direct: original.is_some(),
+        waker: original.unwrap_or_else(|| supplied.clone()),
+    }
 }
 
 /// The scope of the running task. Without one this touches nothing atomic.
@@ -565,6 +620,8 @@ impl Sleeper for Asleep<'_> {
     }
 
     fn has_work(&mut self, _: &mut Me) -> bool {
+        #[cfg(ritsu_model = "shuttle")]
+        self.shared.pause(Cut::Parking);
         self.shared.has_work(self.own.me)
     }
 
@@ -584,11 +641,19 @@ impl Sleeper for Asleep<'_> {
     fn awake(&mut self) {
         self.shared.driver.awake();
         self.shared.measure();
-        self.shared.driver.deliver(self.own.me);
     }
 }
 
 impl Shared {
+    #[cfg(ritsu_model = "shuttle")]
+    fn pause(&self, at: Cut) {
+        let gate = self.cut.lock().unwrap().take_if(|(cut, _)| *cut == at);
+        if let Some((_, gate)) = gate {
+            gate.wait();
+            gate.wait();
+        }
+    }
+
     fn schedule(&self, task: Runnable<Header>) {
         #[cfg(feature = "metric-times")]
         task.header().stamp.publish();
@@ -607,13 +672,26 @@ impl Shared {
             }
             return;
         }
-        let Some(here) = here else {
+        let Some(current) = current else {
             return self.distribute(task);
         };
+        let here = current.home.worker;
         let mut locked = self.workers[here].lock();
         if locked.queue.closed {
             drop(locked);
             return self.distribute(task);
+        }
+        // Equivalent to an uncontested push/pop. A prior pinned or movable
+        // entry, including a remote insertion during park, always goes first.
+        if current.selecting.get()
+            && locked.queue.len() == 0
+            && current.pinned.borrow().is_empty()
+            && self.phase.now() == Stage::Open
+        {
+            locked.queue.pinned_next = !locked.queue.pinned_next;
+            count(Count::Direct, 1);
+            current.selected.set(Some(task));
+            return;
         }
         locked.push_woken(task).by_itself();
         let pile = locked.pile();
@@ -796,7 +874,7 @@ impl Shared {
                             self.offer(Pile::behind(me, left));
                         }
                         self.measure();
-                        self.driver.deliver(me);
+                        self.driver.deliver(me, false);
                     }
                 }
             }
@@ -836,17 +914,43 @@ impl Shared {
                 again = next;
                 break;
             }
-            let Some(task) = next else {
-                if !self.search(place, std::mem::take(&mut after_poll)) {
-                    let mut sleeper = Asleep {
-                        shared: self,
-                        current,
-                        own,
-                    };
-                    self.driver.duty.sleep(place, &mut sleeper, false);
-                    (turns, looked) = (0, sys::time::now());
+            let task = if let Some(task) = next {
+                task
+            } else {
+                if self.search(place, std::mem::take(&mut after_poll)) {
+                    continue;
                 }
-                continue;
+                let mut sleeper = Asleep {
+                    shared: self,
+                    current,
+                    own,
+                };
+                self.driver.duty.sleep(place, &mut sleeper, false);
+                (turns, looked) = (0, sys::time::now());
+                let Some(waker) = self.driver.deliver(me, !cfg!(feature = "wake-slot")) else {
+                    continue;
+                };
+                // Only our own consuming Wake can run here. Never call another
+                // callback, even a destructor, with a selected runnable.
+                #[cfg(ritsu_model = "shuttle")]
+                self.pause(Cut::Delivering);
+                current.selecting.set(true);
+                waker.wake();
+                current.selecting.set(false);
+                let Some(task) = current.selected.take() else {
+                    continue;
+                };
+                #[cfg(ritsu_model = "shuttle")]
+                self.pause(Cut::Selected);
+                if self.phase.now() == Stage::Ending {
+                    again = Some(task);
+                    break;
+                }
+                turn = turn.wrapping_add(1);
+                worker.turns.store(turn, Relaxed);
+                turns = 1;
+                left = 0;
+                task
             };
             after_poll = true;
             self.driver.duty.found(place);
@@ -925,6 +1029,7 @@ impl Shared {
                         own,
                     };
                     self.driver.duty.sleep(place, &mut sleeper, true);
+                    self.driver.deliver(me, false);
                 }
             }
         }
@@ -1020,6 +1125,13 @@ impl Spawner {
     /// The runtime of the current worker.
     pub fn current() -> Option<Self> {
         current().map(|current| Self(current.homes.clone()))
+    }
+
+    #[cfg(ritsu_model = "shuttle")]
+    pub fn pause_once(&self, at: Cut) -> Arc<shuttle::sync::Barrier> {
+        let gate = Arc::new(shuttle::sync::Barrier::new(2));
+        *self.shared().cut.lock().unwrap() = Some((at, gate.clone()));
+        gate
     }
 
     fn shared(&self) -> &Shared {
@@ -1496,6 +1608,8 @@ impl Builder {
         }
         let (duty, places) = Duty::new(self.workers);
         let shared = Arc::new(Shared {
+            #[cfg(ritsu_model = "shuttle")]
+            cut: Default::default(),
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Driver::new(self.workers, duty, self.watch.unwrap_or_default())?,
             turn: AtomicUsize::new(0),
@@ -1582,6 +1696,9 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         home,
         homes,
         ended: Cell::new(None),
+        original: RefCell::default(),
+        selecting: Cell::default(),
+        selected: Cell::default(),
         limit: RefCell::new(None),
     });
     CURRENT.with(|slot| *slot.borrow_mut() = Some(current.clone()));

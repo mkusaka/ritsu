@@ -35,7 +35,7 @@ use std::{
 };
 
 impl Readiness {
-    pub(crate) fn set(&self, event: &Event, mut wake: impl FnMut(Waker)) {
+    pub(crate) fn set(&self, event: &Event, mut wake: impl FnMut(Waiter)) {
         let signs = Signs {
             closed: event.closed,
             urgent: event.urgent,
@@ -56,7 +56,12 @@ impl Readiness {
 
 pub use crate::readiness::Side;
 
-pub(crate) type Readiness = readiness::Readiness<Waker>;
+pub(crate) struct Waiter {
+    pub(crate) waker: Waker,
+    pub(crate) direct: bool,
+}
+
+pub(crate) type Readiness = readiness::Readiness<Waiter>;
 
 /// A source in the driver of a runtime. It is added at the first operation that would block.
 ///
@@ -235,7 +240,9 @@ impl<S: Watch> Io<S> {
                 ..Signs::default()
             };
             for side in [Side::Read, Side::Write] {
-                readiness.edge(side, signs).wake(Waker::wake);
+                readiness
+                    .edge(side, signs)
+                    .wake(|waiter| waiter.waker.wake());
             }
             return Err(error);
         }
@@ -266,8 +273,7 @@ impl<S: Watch> Io<S> {
         is_drained: impl Fn(&usize) -> bool,
         operation: impl FnMut(&S) -> io::Result<usize>,
     ) -> Poll<io::Result<usize>> {
-        let wait =
-            |readiness: &Arc<Readiness>, waker: &Waker| readiness.wait_alone(side, waker.clone());
+        let wait = |readiness: &Arc<Readiness>, waiter| readiness.wait_alone(side, waiter);
         self.poll_until(context, side, wait, operation, is_drained)
     }
 
@@ -281,8 +287,7 @@ impl<S: Watch> Io<S> {
         side: Side,
         operation: impl FnMut(&S) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        let wait =
-            |readiness: &Arc<Readiness>, waker: &Waker| readiness.wait_alone(side, waker.clone());
+        let wait = |readiness: &Arc<Readiness>, waiter| readiness.wait_alone(side, waiter);
         self.poll_until(context, side, wait, operation, |_| false)
     }
 
@@ -312,7 +317,7 @@ impl<S: Watch> Io<S> {
         &self,
         context: &mut Context<'_>,
         side: Side,
-        wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
+        wait: impl FnMut(&Arc<Readiness>, Waiter) -> bool,
         operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
@@ -327,7 +332,7 @@ impl<S: Watch> Io<S> {
         &self,
         waker: &Waker,
         side: Side,
-        mut wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
+        mut wait: impl FnMut(&Arc<Readiness>, Waiter) -> bool,
         mut operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
@@ -349,7 +354,7 @@ impl<S: Watch> Io<S> {
             let place = moved.as_deref().unwrap_or(first);
             let readiness = &place.readiness;
             let Some(seen) = readiness.may_try(side) else {
-                if wait(readiness, waker) {
+                if wait(readiness, runtime::waiter(&place.home, waker)) {
                     return Poll::Pending;
                 }
                 continue;
@@ -440,7 +445,7 @@ impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> 
         let this = &mut *self;
         let (side, io) = (this.side, this.io);
         let (ticket, moved) = (&mut this.ticket, &mut this.moved);
-        let wait = |readiness: &Arc<Readiness>, waker: &Waker| {
+        let wait = |readiness: &Arc<Readiness>, waiter| {
             let first = &io.place.get().expect("it has a place by now").readiness;
             let old = moved.as_ref().unwrap_or(first);
             if !Arc::ptr_eq(old, readiness) {
@@ -449,7 +454,7 @@ impl<S: Watch, R, F: FnMut(&S) -> io::Result<R>> Future for Operation<'_, S, F> 
                 }
                 *moved = Some(readiness.clone());
             }
-            readiness.wait(side, ticket, waker.clone())
+            readiness.wait(side, ticket, waiter)
         };
         let result = ready!(io.poll_until(context, side, wait, &mut this.run, |_| false));
         this.leave();

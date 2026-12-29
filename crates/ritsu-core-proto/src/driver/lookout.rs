@@ -96,7 +96,7 @@ impl Driver {
             if self.is_closed() {
                 return false;
             }
-            calls.extend(pending.drain(..));
+            calls.extend(pending.drain(..).map(|waiter| waiter.waker));
             drop(calls);
             r.ready.notify_all();
         }

@@ -5,7 +5,7 @@ use crate::{
     runtime::{count, lock_counted, Count},
     slab::Slab,
     sleep::Duty,
-    source::{Place, Readiness},
+    source::{Place, Readiness, Waiter},
     sys::{
         self,
         events::{Buffer, Queue},
@@ -49,7 +49,7 @@ struct Shard {
     timers: Timers<()>,
     used: AtomicUsize,
     fetch: Mutex<()>,
-    pending: Mutex<VecDeque<Waker>>,
+    pending: Mutex<VecDeque<Waiter>>,
 }
 
 impl Shard {
@@ -85,6 +85,7 @@ impl Shard {
         );
         #[cfg(feature = "counters")]
         crate::metrics::fetched(scratch.events.len(), scratch.capacity);
+        let mut direct = false;
         scratch.received = !scratch.events.is_empty();
         if scratch.received {
             // Borrow through set: a last Arc dropped here could run a waiter's
@@ -93,7 +94,10 @@ impl Shard {
             for event in scratch.events.drain(..) {
                 if let Some((serial, source)) = sources.live.get((event.key & SLOT_MASK) as u32) {
                     if *serial == event.key >> SLOT_BITS {
-                        source.set(&event, |waker| scratch.wakers.push(waker));
+                        source.set(&event, |waiter| {
+                            direct = waiter.direct;
+                            scratch.wakers.push(waiter.waker);
+                        });
                     }
                 }
             }
@@ -104,10 +108,14 @@ impl Shard {
         });
         scratch.expired = scratch.wakers.len() > before;
         if !scratch.wakers.is_empty() {
-            self.pending
-                .lock()
-                .unwrap()
-                .extend(scratch.wakers.drain(..));
+            let mut pending = self.pending.lock().unwrap();
+            direct &= before == 1 && !scratch.expired && pending.is_empty();
+            pending.extend(
+                scratch
+                    .wakers
+                    .drain(..)
+                    .map(|waker| Waiter { waker, direct }),
+            );
         }
     }
 }
@@ -164,20 +172,22 @@ impl Driver {
     pub(crate) fn used(&self, me: usize) -> bool {
         self.shards[me].used.load(SeqCst) != 0
     }
-    pub(crate) fn deliver(&self, me: usize) {
+    pub(crate) fn deliver(&self, me: usize, mut select: bool) -> Option<Waker> {
         let pending = &self.shards[me].pending;
         loop {
             let mut queue = pending.lock().unwrap();
-            let Some(waker) = queue.pop_front() else {
-                break;
-            };
+            let Waiter { waker, direct } = queue.pop_front()?;
             let last = queue.is_empty();
             drop(queue);
             count(Count::WorkerCallbacks, 1);
+            if select && last && direct {
+                return Some(waker);
+            }
+            select = false;
             crate::task::call(waker);
             // Concurrent batches are drained by the lookout or by shutdown.
             if last {
-                break;
+                return None;
             }
         }
     }
@@ -321,7 +331,14 @@ impl Driver {
         let mut wakers = Vec::new();
         for shard in &self.shards {
             let _gate = shard.fetch.lock().unwrap();
-            wakers.extend(shard.pending.lock().unwrap().drain(..));
+            wakers.extend(
+                shard
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .drain(..)
+                    .map(|waiter| waiter.waker),
+            );
             shard.timers.take_all(&mut wakers);
             let sources: Vec<_> = shard
                 .sources()
@@ -337,7 +354,7 @@ impl Driver {
                     closed: true,
                     urgent: false,
                 };
-                source.set(&event, |waker| wakers.push(waker));
+                source.set(&event, |waiter| wakers.push(waiter.waker));
             }
         }
         wakers.into_iter().collect()

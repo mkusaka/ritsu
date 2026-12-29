@@ -397,6 +397,139 @@ fn removing_a_socket_cannot_hide_a_self_wake() {
     );
 }
 
+// A producer arrives between setting the sleep bit and checking the queue.
+simulate!(a_failed_park_keeps_late_work, (8, 4), CALM, |world, _| {
+    let runtime = Builder::new(1).build().unwrap();
+    let spawner = runtime.spawner();
+    let clock = Clock::start(&world, move || spawner.state());
+    let gate = runtime
+        .spawner()
+        .pause_once(ritsu_core_shuttle::runtime::Cut::Parking);
+    let first = runtime.spawn(async {});
+    gate.wait();
+    let late = runtime.spawn(async { 42 });
+    gate.wait();
+    block_on(first).unwrap();
+    assert_eq!(block_on(late).unwrap(), 42);
+    clock.stop();
+});
+
+struct Forward(std::task::Waker, Gate);
+impl std::task::Wake for Forward {
+    fn wake(self: Arc<Self>) {
+        self.0.wake_by_ref();
+        self.1.pass(Stops);
+    }
+}
+
+simulate!(forward_before_blocking, (12, 4), CALM, |world, _| {
+    let runtime = Builder::new(2).build().unwrap();
+    let spawner = runtime.spawner();
+    let clock = Clock::start(&world, move || spawner.state());
+    let gate = Gate::simulated();
+    let stop = gate.clone();
+    let (socket, peer) = world.pair(2);
+    let mut io = Io::new(socket);
+    let reader = runtime.spawn(async move {
+        let mut first = true;
+        poll_fn(|cx| {
+            let wrapper = Arc::new(Forward(cx.waker().clone(), stop.clone())).into();
+            let result = io.poll_io(&mut Context::from_waker(&wrapper), Side::Read, None, |s| {
+                s.try_read(&mut [0])
+            });
+            if std::mem::take(&mut first) {
+                assert!(result.is_pending());
+                peer.try_write(&[1]).unwrap();
+            }
+            result
+        })
+        .await
+        .unwrap()
+    });
+    clock.expect("the peer claims the forwarded wake before the wrapper returns");
+    assert_eq!(block_on(reader).unwrap(), 1);
+    while gate.inside().is_empty() {
+        thread::yield_now();
+    }
+    gate.open();
+    clock.stop();
+});
+
+#[cfg(not(feature = "wake-slot"))]
+mod handoff {
+    use super::*;
+    use ritsu_core_shuttle::runtime::Cut;
+
+    // One worker, fixed clock: no busy inspection or helper can take the edge.
+    fn read(
+        world: &World,
+        runtime: &Runtime,
+        nested: bool,
+        polled: Arc<AtomicBool>,
+    ) -> ritsu_core_shuttle::task::Handle<()> {
+        let (socket, peer) = world.pair(2);
+        let mut io = Io::new(socket);
+        runtime.spawn(async move {
+            let mut first = true;
+            poll_fn(|cx| {
+                let mut register = || io.poll_io(cx, Side::Read, None, |s| s.try_read(&mut [0]));
+                if std::mem::take(&mut first) {
+                    // Even the genuine outer waker must not opt in from block_on.
+                    let result = if nested {
+                        block_on(async { register() })
+                    } else {
+                        register()
+                    };
+                    assert!(result.is_pending());
+                    peer.try_write(&[1]).unwrap();
+                    return Poll::Pending;
+                }
+                assert!(!polled.swap(true, SeqCst));
+                register()
+            })
+            .await
+            .unwrap();
+        })
+    }
+
+    simulate!(close_or_abort_after_selection, (8, 4), CALM, |world, _| {
+        for close in [false, true] {
+            let runtime = Builder::new(1).watch(None).build().unwrap();
+            let gate = runtime.spawner().pause_once(Cut::Selected);
+            let polled = Arc::new(AtomicBool::new(false));
+            let reader = read(&world, &runtime, false, polled.clone());
+            gate.wait();
+            if close {
+                runtime.spawner().close()
+            } else {
+                reader.abort()
+            }
+            gate.wait();
+            assert!(block_on(reader).unwrap_err().is_cancelled());
+            assert!(!polled.load(SeqCst));
+        }
+    });
+
+    simulate!(older_work_wins_at_delivery, (8, 4), CALM, |world, _| {
+        let runtime = Builder::new(1).watch(None).build().unwrap();
+        let gate = runtime.spawner().pause_once(Cut::Delivering);
+        let polled = Arc::new(AtomicBool::new(false));
+        let reader = read(&world, &runtime, false, polled.clone());
+        gate.wait();
+        let earlier = runtime.spawn(async move { polled.load(SeqCst) });
+        gate.wait();
+        assert!(!block_on(earlier).unwrap());
+        block_on(reader).unwrap();
+    });
+
+    simulate!(nested_executor_cannot_select, (8, 4), CALM, |world, _| {
+        let runtime = Builder::new(1).watch(None).build().unwrap();
+        // Nobody releases this gate. A misclassified wake deadlocks in Shuttle.
+        let _gate = runtime.spawner().pause_once(Cut::Delivering);
+        block_on(read(&world, &runtime, true, Arc::default())).unwrap();
+    });
+}
+
 // Delivery cannot take the lookout away from the other workers.
 simulate!(
     a_waker_does_not_take_the_watch_along,

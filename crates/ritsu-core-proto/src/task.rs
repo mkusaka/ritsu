@@ -469,14 +469,17 @@ where
         let _measurement = crate::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
-        let polled = catch_unwind(AssertUnwindSafe(|| {
+        let poll = || {
             running.with(|stage| match stage {
                 // SAFETY: the future lies in an Arc and is dropped where it is, in `finish` or
                 // with the task.
                 Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(&mut context),
                 _ => broken(),
             })
-        }));
+        };
+        let polled = crate::runtime::with_original(&self.header, &waker, || {
+            catch_unwind(AssertUnwindSafe(poll))
+        });
         #[cfg(feature = "metric-times")]
         crate::metrics::end_turn(_measurement);
         match polled {

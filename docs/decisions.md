@@ -239,6 +239,7 @@ row itself only when new evidence confirms or refines it.
 | 0205 | 2026-12-30 | Inspect movable work once per 700, 2000 or 5000 µs and wait 50 ms before rest | open | At 5k/s the older policy returned 0.40 times per reply. Test fewer alarms without dropping retries or idle rest. | [curve](price-of-help.md) |
 | 0206 | 2026-12-30 | Borrow readiness through edge collection instead of cloning it | adopted | Seed 188 left one self-wake private for 32,000 clock turns when the last source reference dropped under the fetch gate. | [replay](price-of-help.md#socket-removal-during-inspection) |
 | 0207 | 2026-12-30 | Shorten inspections on movable publication | open | Empty inspections can wait 4 ms. Keep retries at 700 µs: the first 2 ms arm took 2.40 times base rescue p99. | [curve](price-of-help.md#result-of-the-first-run) |
+| 0208 | 2026-12-30 | Hand off one trusted readiness wake after sleep | open | Try to save one queue lock and one fast deadline request without letting a blocking callback hide a runnable. Require over 3% CPU savings on both 5k singles. | [trial](direct-handoff.md) |
 
 ## Sources that disagree
 

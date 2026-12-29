@@ -330,6 +330,73 @@ fn shutdown_interrupt_survives_rest_and_wait_entry() {
     });
 }
 
+// The real task word grants a right, not permission to skip Begin or the
+// phase check. A duplicate wake races cancellation while the worker holds it.
+fn after_selection(recheck: bool) {
+    use ritsu_core_loom::{
+        closing::{Phase, Stage},
+        task::{self, Runnable, Schedule},
+    };
+    use std::{future::poll_fn, task::Poll};
+
+    struct Header(Arc<Mutex<Option<Runnable<Header>>>>);
+    impl Schedule for Header {
+        fn schedule(task: Runnable<Self>) {
+            let slot = task.header().0.clone();
+            assert!(slot.lock().unwrap().replace(task).is_none());
+        }
+    }
+    for close in [false, true] {
+        loom::model(move || {
+            let phase = Arc::new(Phase::default());
+            let slot = Arc::new(Mutex::new(None));
+            let saved = Arc::new(Mutex::new(None));
+            let first = saved.clone();
+            let (task, handle) = task::new(
+                poll_fn(move |cx| {
+                    *first.lock().unwrap() = Some(cx.waker().clone());
+                    Poll::<()>::Pending
+                }),
+                Header(slot.clone()),
+            );
+            let reference = task.reference();
+            assert!(task.run().is_none());
+            let waker = saved.lock().unwrap().take().unwrap();
+            waker.wake_by_ref();
+            let selected = slot.lock().unwrap().take().unwrap();
+            let end = phase.clone();
+            let stop = thread::spawn(move || {
+                if close {
+                    end.raise(Stage::Ending)
+                } else {
+                    reference.abort()
+                }
+            });
+            waker.wake();
+            stop.join().unwrap();
+            if recheck && phase.now() == Stage::Ending {
+                drop(selected);
+            } else {
+                assert!(selected.run().is_none());
+            }
+            let repolled = saved.lock().unwrap().take().is_some();
+            assert!(!repolled, "poll after stop");
+            assert!(handle.is_finished() && slot.lock().unwrap().is_none());
+        });
+    }
+}
+
+#[test]
+fn selection_is_not_poll_permission() {
+    after_selection(true);
+}
+
+#[test]
+#[should_panic(expected = "poll after stop")]
+fn missing_shutdown_recheck_polls_after_close() {
+    after_selection(false);
+}
+
 // One searcher consumed the last hint but stopped before taking the queue.
 // Another worker fails to park and publishes behind its next blocking poll.
 // A waiter that sampled empty can reach the alarm lock after the producer's
