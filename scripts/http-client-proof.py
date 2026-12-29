@@ -13,5 +13,15 @@ WRONG = [
     ("ignore stray bytes", "&& empty\n}", "\n}"),
 ]
 
+POOL = [
+    ("allow a downgrade", "if downgrade {", "if false {"),
+    ("forward a body across origins", "if !moved || empty =>", "if true =>"),
+    ("keep a POST on 302", "301 | 302 => post,", "301 | 302 => false,"),
+    ("follow an unknown status", "_ => return Redirect::Stop,", "_ => false,"),
+    ("retry a nonidempotent method", "if idempotent {\n", "if true {\n"),
+    ("retry after a response", "if unanswered {\n", "if true {\n"),
+]
+
 if __name__ == "__main__":
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
+    refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)

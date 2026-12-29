@@ -1,4 +1,6 @@
 //! A client that keeps idle connections for each origin.
+#[path = "pool_steps.rs"]
+mod steps;
 use crate::{
     body::Body,
     client::{ClientConnection, ConnectionConfig},
@@ -23,6 +25,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use steps::{prepare, redirect, retry, Redirect};
 
 /// Limits for a [Client]. Start with the defaults so new limits can be added.
 ///
@@ -395,27 +398,29 @@ impl<C: Connect> Client<C> {
             let code = response.head.status.code();
             let location = response.head.headers.get_str("location");
             let next = location.and_then(|location| url.join(location).ok());
-            let (301 | 302 | 303 | 307 | 308, Some(next)) = (code, next) else {
+            let Some(next) = next else {
                 return Ok(response);
-            };
-            let rewrite = match code {
-                303 => method != Method::Head,
-                301 | 302 => method == Method::Post,
-                _ => false,
             };
             let moved = next.origin() != url.origin();
             let downgrade =
                 url.origin().scheme() == Scheme::Https && next.origin().scheme() == Scheme::Http;
-            body = match replay {
-                _ if downgrade => return Ok(response),
-                _ if rewrite => Body::empty(),
-                Some(body) if !moved || body.is_empty() => body,
-                _ => return Ok(response),
+            body = match redirect(
+                code,
+                method == Method::Head,
+                method == Method::Post,
+                downgrade,
+                moved,
+                replay.as_ref().is_some_and(Body::is_empty),
+                replay,
+            ) {
+                Redirect::Stop => return Ok(response),
+                Redirect::Get => {
+                    method = Method::Get;
+                    headers.retain(|name| !describes_content(name));
+                    Body::empty()
+                }
+                Redirect::Keep(body) => body,
             };
-            if rewrite {
-                method = Method::Get;
-                headers.retain(|name| !describes_content(name));
-            }
             if moved {
                 headers.retain(|name| describes_content(name) || is_preference(name));
             }
@@ -454,12 +459,14 @@ impl<C: Connect> Client<C> {
             if connection.is_stale().await {
                 continue;
             }
-            let replay = body.replay().filter(|_| method.is_idempotent());
+            let replay = prepare(body.replay(), method.is_idempotent());
             let result = connection.attempt(method, url.target(), &headers, body);
-            match (result.await, replay) {
-                (Ok(head), _) => return Ok(answered(head, pooled)),
-                (Err(failed), Some(replay)) if failed.unanswered => body = replay,
-                (Err(failed), _) => return Err(failed.error),
+            match result.await {
+                Ok(head) => return Ok(answered(head, pooled)),
+                Err(failed) => match retry(replay, failed.unanswered) {
+                    Some(replay) => body = replay,
+                    None => return Err(failed.error),
+                },
             }
             break;
         }
