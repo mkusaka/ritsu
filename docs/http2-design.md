@@ -200,6 +200,27 @@ These are ceilings, not eager allocations or bounds on application heap, TLS or
 kernel memory. Test reconnect churn at server saturation and a healthy peer
 beside empty-frame floods; count turns, peak charges and releases after close.
 
+## HPACK implementation boundary
+
+[The codec](../crates/ritsu-http-proto/src/h2/hpack/mod.rs) takes one complete
+block. Give `Decoder::decode` the concatenated fragments in wire order, even
+for refused streams. The caller still has to cap fragments **before** buffering,
+charge retained capacities, enforce deadlines and validate HTTP. A failed
+context cannot be reused. The advertised table size stays at 4096. Store newest
+first: insertion shifts at most 127 other entries, eviction pops the oldest.
+Raw strings borrow input; Huffman strings share one 8192-byte scratch buffer.
+Charge each field before copying it. `encode` preflights the list and emits no
+dynamic references. Preserve `Field::sensitive` when forwarding.
+
+[Verus](../crates/ritsu-http-proto/proofs/hpack.rs) checks production index
+translation, maximal prefix retention on eviction, insertion and decoded list
+accounting against the sum of actual field lengths plus 32, and checked integer
+arithmetic and consumption. The proofs assume the caller supplies matching
+counters and limits; they do not cover representation dispatch, the contents of
+the static and Huffman tables, or the encoder. The tests check all 257 Appendix B
+codes at every bit offset against the RFC bit strings, and Appendix C in order.
+No claim about the HTTP/2 server follows from these checks.
+
 ## Evidence before enabling
 
 - Follow [H1 framing](http-framing.md): prove production transitions in Verus,

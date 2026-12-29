@@ -1,0 +1,224 @@
+//! Shared with proofs/hpack.rs. All sizes include the RFC 7541 §4.1 overhead.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+/// A field before HTTP validation. Octets need not be UTF-8.
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct Field {
+    /// Unvalidated name, including the colon for pseudo-fields.
+    pub name: Vec<u8>,
+    /// Unvalidated value.
+    pub value: Vec<u8>,
+    /// Preserve a never-indexed representation when forwarding this field.
+    pub sensitive: bool,
+}
+
+#[cfg(verus_only)]
+verus! {
+    pub open spec fn cost(f: Field) -> nat {
+        f.name@.len() + f.value@.len() + 32
+    }
+
+    pub open spec fn size(s: Seq<Field>) -> nat
+        decreases s.len(),
+    {
+        if s.len() == 0 { 0 } else { size(s.drop_last()) + cost(s.last()) }
+    }
+}
+
+// Index 62 is the newest dynamic entry. Return offsets in the respective
+// tables, never the one-based wire index.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Slot {
+    Static(usize),
+    Dynamic(usize),
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures match r {
+        Some(Slot::Static(i)) => i < 61 && index == i + 1,
+        Some(Slot::Dynamic(i)) => i < count && index == i + 62,
+        None => index == 0 || index > 61 + count,
+    },
+))]
+pub(super) fn slot(index: usize, count: usize) -> Option<Slot> {
+    if index == 0 {
+        None
+    } else if index <= 61 {
+        Some(Slot::Static(index - 1))
+    } else if index - 62 < count {
+        Some(Slot::Dynamic(index - 62))
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures match r {
+        Some(n) => n == used + name + value + 32 && n <= limit && name + value <= 8192 && count < 100,
+        None => used + name + value + 32 > limit || name + value > 8192 || count >= 100,
+    },
+))]
+pub(super) fn charge(
+    used: usize,
+    count: usize,
+    name: usize,
+    value: usize,
+    limit: usize,
+) -> Option<usize> {
+    if count >= 100 || name > 8192 || value > 8192 - name {
+        return None;
+    }
+    let bytes = name + value + 32;
+    if bytes > limit || used > limit - bytes {
+        None
+    } else {
+        Some(used + bytes)
+    }
+}
+
+// Do not copy even an indexed field until this occurrence has been charged.
+#[cfg_attr(verus_only, verus_spec(ok =>
+    requires *old(used) == size(old(fields)@), *old(used) <= limit, old(fields)@.len() <= 100,
+    ensures
+        *final(used) == size(final(fields)@), *final(used) <= limit, final(fields)@.len() <= 100,
+        ok ==> final(fields)@.len() == old(fields)@.len() + 1 &&
+            *final(used) == *old(used) + name.len() + value.len() + 32 && name.len() + value.len() <= 8192,
+        !ok ==> final(fields)@ == old(fields)@,
+))]
+pub(super) fn append(
+    fields: &mut Vec<Field>,
+    used: &mut usize,
+    limit: usize,
+    name: &[u8],
+    value: &[u8],
+    sensitive: bool,
+) -> bool {
+    let Some(total) = charge(*used, fields.len(), name.len(), value.len(), limit) else {
+        return false;
+    };
+    let mut field = Field {
+        name: Vec::new(),
+        value: Vec::new(),
+        sensitive,
+    };
+    field.name.extend_from_slice(name);
+    field.value.extend_from_slice(value);
+    fields.push(field);
+    *used = total;
+    #[cfg(verus_only)]
+    proof! {
+        assert(fields@.drop_last() =~= old(fields)@);
+        reveal_with_fuel(size, 2);
+    }
+    true
+}
+
+// Pop only the oldest entries. The last pop, if any, was necessary.
+#[cfg_attr(verus_only, verus_spec(
+    requires *old(used) == size(old(entries)@),
+    ensures
+        *final(used) == size(final(entries)@),
+        *final(used) <= room,
+        final(entries)@.len() <= old(entries)@.len(),
+        final(entries)@ == old(entries)@.take(final(entries)@.len() as int),
+        final(entries)@.len() < old(entries)@.len() ==>
+            size(old(entries)@.take(final(entries)@.len() as int + 1)) > room,
+))]
+pub(super) fn evict(entries: &mut Vec<Field>, used: &mut usize, room: usize) {
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            *used == size(entries@),
+            entries@.len() <= old(entries)@.len(),
+            entries@ == old(entries)@.take(entries@.len() as int),
+            entries@.len() < old(entries)@.len() ==>
+                size(old(entries)@.take(entries@.len() as int + 1)) > room,
+        decreases entries@.len(),
+    ))]
+    while *used > room {
+        #[cfg(verus_only)]
+        proof! {
+            reveal_with_fuel(size, 2);
+            assert(entries@.drop_last() =~= old(entries)@.take(entries@.len() - 1));
+        }
+        let last = entries.pop().unwrap();
+        *used -= last.name.len() + last.value.len() + 32;
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(
+    requires *old(used) == size(old(entries)@), cost(*field) <= 8224,
+    ensures
+        *final(used) == size(final(entries)@),
+        *final(used) <= limit,
+        cost(*field) > limit ==> final(entries)@.len() == 0,
+        cost(*field) <= limit ==> final(entries)@.len() > 0 && final(entries)@[0].name@ == field.name@ &&
+            final(entries)@[0].value@ == field.value@ && final(entries)@[0].sensitive == field.sensitive &&
+            final(entries)@.drop_first() == old(entries)@.take(final(entries)@.len() - 1),
+))]
+pub(super) fn insert(entries: &mut Vec<Field>, used: &mut usize, limit: usize, field: &Field) {
+    let bytes = field.name.len() + field.value.len() + 32;
+    if bytes > limit {
+        evict(entries, used, 0);
+        #[cfg(verus_only)]
+        proof! { reveal_with_fuel(size, 2); }
+        return;
+    }
+    evict(entries, used, limit - bytes);
+    let copy = Field {
+        name: field.name.clone(),
+        value: field.value.clone(),
+        sensitive: field.sensitive,
+    };
+    #[cfg(verus_only)]
+    proof! { super::prepend(entries@, copy); }
+    entries.insert(0, copy);
+    *used += bytes;
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures match r {
+        Some(v) => v == n + digit * place,
+        None => n + digit * place > usize::MAX,
+    },
+))]
+fn accumulate(n: usize, digit: u64, place: u64) -> Option<usize> {
+    let part = digit.checked_mul(place)?;
+    if part > usize::MAX as u64 {
+        return None;
+    }
+    n.checked_add(part as usize)
+}
+
+// At most nine base-128 digits after the prefix. Reject arithmetic that
+// would not fit the host even when the caller subsequently checks a limit.
+#[cfg_attr(verus_only, verus_spec(r =>
+    ensures r.is_some() ==> 1 <= r.unwrap().1 <= 10 && r.unwrap().1 <= input.len(),
+))]
+pub(super) fn integer(input: &[u8], mask: u8) -> Option<(usize, usize)> {
+    if input.is_empty() {
+        return None;
+    }
+    let mut n = (input[0] & mask) as usize;
+    let mut i = 1;
+    if n != mask as usize {
+        return Some((n, i));
+    }
+    let mut place = 1u64;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant 1 <= i <= 10, i <= input.len(),
+        decreases 10 - i,
+    ))]
+    while i < 10 && i < input.len() {
+        let byte = input[i];
+        let digit = (byte & 127) as u64;
+        n = accumulate(n, digit, place)?;
+        i += 1;
+        if byte < 128 {
+            return Some((n, i));
+        }
+        place = place.checked_mul(128)?;
+    }
+    None
+}

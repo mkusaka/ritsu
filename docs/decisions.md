@@ -225,6 +225,7 @@ row itself only when new evidence confirms or refines it.
 | 0191 | 2026-12-29 | Pack counts with features and comparison again on pushes | rejected | Replaying five pairs saves a median of zero seconds even at the earlier start. Keeping the counts start loses 349 seconds in total. | [CI](ci.md#time-to-a-result) |
 | 0192 | 2026-12-29 | Allow 8,000 turns of the simulated clock | adopted | With stalls, order 3 of seed 20816008180 completed in 5,045 turns, beyond the old limit of 4,000. | [replay](checking.md#a-whole-scheduler-from-one-seed) |
 | 0193 | 2026-12-29 | Borrow one HTTP/2 frame at a time and commit one output frame at a time | adopted | Checking the 9-byte header before payload storage and retaining one write suffix bounds codec buffering without an event queue. | [HTTP/2](http2-design.md#frame-codec-step-3) |
+| 0194 | 2026-12-29 | Bound HPACK before copying and keep the encoder stateless | adopted | A 4096-byte table holds at most 128 entries. Keeping newest first makes eviction a suffix removal. Static references and raw literals need no encoder rollback on reset. | [HPACK](http2-design.md#hpack-implementation-boundary) |
 
 ## Sources that disagree
 
