@@ -309,6 +309,48 @@ fn a_local_future_is_dropped_on_its_worker() {
     });
 }
 
+/// The handle for that can leave the thread, unlike that of the task.
+#[test]
+fn a_local_task_aborted_from_another_thread_ends_on_its_worker() {
+    struct Report(mpsc::Sender<thread::ThreadId>);
+    impl Drop for Report {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+        }
+    }
+    within(|| {
+        let runtime = runtime(2);
+        let (send, dropped) = mpsc::channel();
+        let (begin, begun) = mpsc::channel();
+        let (end, ended) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                let guard = (Report(send), std::rc::Rc::new(()));
+                let task = spawn_local(async move {
+                    let _guard = guard;
+                    pending::<()>().await
+                });
+                yield_now().await;
+                begin
+                    .send((thread::current().id(), task.abort_handle()))
+                    .unwrap();
+                end.send(task.await).unwrap();
+            })
+            .detach();
+        }))
+        .unwrap();
+        let (worker, abort) = begun.recv().unwrap();
+        assert_ne!(worker, thread::current().id());
+        abort.abort();
+        assert_eq!(ended.recv().unwrap(), Err(JoinError::Cancelled));
+        assert_eq!(dropped.recv().unwrap(), worker);
+        // Too late, so it does nothing.
+        abort.abort();
+        runtime.shutdown(LIMIT).unwrap();
+        assert!(dropped.try_recv().is_err(), "destroyed once");
+    });
+}
+
 #[test]
 fn local_tasks_stay_on_their_worker() {
     within(|| {
