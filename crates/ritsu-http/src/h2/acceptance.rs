@@ -699,6 +699,30 @@ async fn ok(mut x: Endpoint) -> Result<(), ()> {
     x.respond(Response::new(Status::OK), Headers::new()).await
 }
 #[test]
+fn replace_at_100_concurrent_streams_before_join() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(ok);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    for id in (1..200).step_by(2) {
+        d.wire.io.frame(1, 5, id, GET);
+    }
+    for n in 1..=200 {
+        pump(&mut d, &h, |d| {
+            let frames = d.wire.io.frames();
+            assert!(!frames.iter().any(|f| matches!(f.0, 3 | 7)));
+            frames.iter().filter(|f| f.0 == 1 && f.1 == 5).count() >= n
+        });
+        if n <= 100 {
+            d.wire.io.frame(1, 5, 199 + 2 * n as u32, GET);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(d.tasks.len(), 101);
+        }
+        join(&rt, &mut d);
+    }
+}
+
+#[test]
 fn d12_early_success_flushes_before_65_no_error_resets() {
     let (rt, mut d) = setup();
     let h = Arc::new(ok);

@@ -2992,3 +2992,14 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
 
 Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
 without adding more work than one receive costs?
+
+## 2026-12-30 — Replace HTTP/2 streams before child join
+
+`replace_at_100_concurrent_streams_before_join` failed on the first replacement
+(100 children instead of 101). A closed stream's driver record still held its
+receipt. Each false refusal spent one local reset; the 65th in a burst would
+close the connection. Decision 0222 leaves the protocol and budgets unchanged.
+Stable `cargo +stable test --locked -p ritsu-http --features unstable-h2 --lib h2::`
+passed 28 tests, and `-p ritsu-http-proto --lib h2::` passed 41. Native smoke
+and cell 2 completed plain and TLS in debug mode. These are tests, not proofs
+or timings. Next: repeat all seven pairs on four Linux ARM hosts.
