@@ -228,9 +228,9 @@ Test exactly at the limit, one beyond, and refill with a virtual clock.
 | HPACK expansion | 4096-byte dynamic table; 100 fields, 8 KiB per name+value, 64 KiB decoded head, 8 KiB trailers, count name+value+32 per occurrence; 10 octets per integer | Repeat one large indexed field, overflow a length, split Huffman padding. Bound before copy; close on budget rather than skip compressed bytes and reuse context |
 | PING | 16 frames/s including ACKs; no reply to ACK | Echo 8 bytes once per request, then flood ACKs; output stays bounded |
 | SETTINGS | 8 frames/s including ACKs, 32 entries/frame including repeats, 10 s for our ACK | Toggle initial window, send unknown duplicates and withhold ACK. Check ordered changes, one ACK per non-ACK, SETTINGS_TIMEOUT |
-| Tiny control bursts | 4096 empty non-final DATA, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
+| Tiny control bursts | 4096 empty non-final DATA, empty DATA on closed streams, GOAWAY, unknown frames or sub-256-byte window grants/s combined | Flood one-byte grants beside a large download. Bound turns and close on excess without building a queue of DATA frames |
 | Slow windows or TCP | 64 KiB queued response/stream, 1 MiB total, 128 pending control frames. 30 s without write progress or below 240 B/s after 30 s grace | Freeze one stream then trickle single-byte grants; sibling finishes, stalled stream cancels. Freeze connection credit or socket: close within bound |
-| Dependency trees | Zero dependency nodes. 256 priority frames/s; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
+| Dependency trees | Zero dependency nodes. 256 priority frames/s, counting each field block for a closed stream or after `stop` as one; at most 100 active plus idle prioritized IDs combined | Reparent idle IDs, repeat updates, open a previously idle ID. No tree walk; 101st distinct combined ID via update gives PROTOCOL_ERROR |
 
 Send SETTINGS_NO_RFC7540_PRIORITIES=1 in the first SETTINGS, validate its value
 and reject changes. Ignore legacy weights after frame validation. Validate

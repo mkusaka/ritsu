@@ -49,6 +49,10 @@ impl Streams {
                     self.block.start = self.now;
                     self.block.end = end;
                     self.block.trailers = self.find(self.key(id)).is_some();
+                    // Nobody receives this block, but it costs a full decode.
+                    if !self.block.trailers && (id <= self.high || self.cut.is_some()) {
+                        self.rates.pay(Cost::Priority, self.now)?;
+                    }
                     self.block.count = 0;
                     self.block.bytes.clear();
                 } else {
@@ -107,6 +111,7 @@ impl Streams {
                 if last > self.peer_cut {
                     return Err(Error::Protocol);
                 }
+                self.rates.pay(Cost::Tiny, self.now)?;
                 self.peer_cut = rules::lower(self.peer_cut, last);
                 return Ok(Action::GoAway(last, code));
             }
@@ -147,7 +152,7 @@ impl Streams {
                 }
             }
             Payload::Data(body) => {
-                if !end && body.is_empty() {
+                if body.is_empty() && (!end || self.find(self.key(id)).is_none()) {
                     self.rates.pay(Cost::Tiny, self.now)?;
                 }
                 return self.data(id, f.len, body, end);
