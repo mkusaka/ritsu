@@ -87,6 +87,12 @@ class Store(unittest.TestCase):
             results = list(pool.map(install, [self.root / 'release/verus'] * workers))
         self.assertEqual(results, [self.launcher] * workers)
 
+    def test_resource_limit_with_expected_diagnostic_is_not_a_rejection(self):
+        errors = self.root / 'errors'
+        self.control('bad', FAKE_SAYS='postcondition not satisfied; Resource limit (rlimit) exceeded',
+                     RITSU_CONTROL_ERRORS=str(errors))
+        self.assertIn('rlimit', errors.read_text())
+
     def test_same_input(self):
         self.assertEqual(self.control(), (0, 1))
         self.assertEqual(self.control(), (0, 0))
