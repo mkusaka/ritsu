@@ -18,7 +18,7 @@ use std::{
     fs::{self, Metadata, OpenOptions},
     future::Future,
     io::{self, IoSlice, IoSliceMut, Read, Seek, SeekFrom, Write},
-    net::{SocketAddr, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -41,8 +41,8 @@ position_steps!(rust_items);
 /// is closed or the job panicked.
 ///
 /// Dropping an operation's future while it waits for room prevents the
-/// operation. Once queued, it runs regardless. A write, rename or removal can
-/// then still take effect.
+/// operation. Once queued, it runs regardless, except [`resolve`](Self::resolve). A write,
+/// rename or removal can then still take effect.
 ///
 /// Dropping a private service lets its threads finish the queued operations in the
 /// background. Use [`drain`](Self::drain) or [`shutdown`](Self::shutdown) to wait.
@@ -231,7 +231,8 @@ impl FileSystem {
     /// Look up the addresses of a host name with the resolver of the system.
     ///
     /// The shared service uses threads of its own for this. A private one uses its only
-    /// queue, so slow lookups delay file operations. The list can be empty.
+    /// queue, so slow lookups delay file operations. The list can be empty. An IP address
+    /// needs no lookup and does not wait.
     ///
     /// This fails with `TimedOut` after 30 seconds, which include the wait for a thread. Use
     /// a [timeout](crate::time::timeout) for less, and `to_socket_addrs` in
@@ -242,6 +243,9 @@ impl FileSystem {
     /// choose the names, limit how many each can look up at a time.
     pub async fn resolve(&self, host: impl Into<String>, port: u16) -> io::Result<Vec<SocketAddr>> {
         let host = host.into();
+        if let Ok(address) = host.parse::<IpAddr>() {
+            return Ok(vec![(address, port).into()]);
+        }
         self.look_up(LOOKUP, move || {
             Ok((host.as_str(), port).to_socket_addrs()?.collect())
         })
@@ -665,6 +669,11 @@ mod tests {
         let late = ex.run_until(timeout(Duration::from_secs(5), late));
         let error = late.expect("it waits for the stuck one").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        for address in ["127.0.0.1", "::1"] {
+            let literal = ex.run_until(timeout(Duration::from_secs(5), fs.resolve(address, 81)));
+            let found = literal.expect("an address waits for a name").unwrap();
+            assert_eq!(found, [(address.parse::<IpAddr>().unwrap(), 81).into()]);
+        }
         let mut dropped = Box::pin(look_up(LONG));
         assert!(dropped.as_mut().poll(&mut cx).is_pending());
         drop(dropped);
