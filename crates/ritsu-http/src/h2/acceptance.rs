@@ -592,10 +592,18 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         assert!(std::pin::pin!(x.read_chunk()).poll(&mut cx()).is_pending());
         assert_eq!(d.wire.deadline(), 10001);
         d.wire.io.read = 997;
-        for _ in 0..18 {
+        let reads = d.wire.io.reads;
+        // One page, then a separate header and padded payload after a direct read.
+        while !d.wire.io.input.is_empty() {
+            assert!(d.wire.io.reads - reads < PAGE.div_ceil(997) + 2);
             d.turn(&mut cx(), 3, &h).unwrap();
         }
-        assert!(d.wire.io.input.is_empty());
+        if first >= 9 {
+            assert_eq!(
+                d.wire.io.reads - reads,
+                (PAGE + 9 - first).div_ceil(997) + 2
+            );
+        }
         assert_eq!(d.budget.used.load(Relaxed), base + 2 * PAGE);
         let chunk = rt.block_on(x.read_chunk()).unwrap();
         assert_eq!(chunk, data);
