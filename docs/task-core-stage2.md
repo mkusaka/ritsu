@@ -21,7 +21,7 @@ does not repeat them.
 
 ### Security at rehearsal
 
-Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”.
+Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) audits on the replacement candidate. Record the evidence in each row before deleting tests, including those marked “Present core only”. The [design review](security-design.md#replacement-of-the-task-core) adds three points.
 
 | Required evidence | State |
 | --- | --- |
