@@ -10,6 +10,100 @@
 | No further frames after close | `Decoder::decode`, `Encoder::encode` | Proved for the codec. Session queues and close reply outside this claim | Data crosses shutdown |
 | Opposite roles recover legal messages in all three length forms | `Encoder::encode`, `Decoder::decode` | Proved for final and fragmented text and binary messages with interleaved ping and pong | Peer receives different data |
 
+## Session obligations
+
+| Property | Production functions | Current evidence | If it fails |
+| --- | --- | --- | --- |
+| Ordered accepted data, exact suffix after every write or cancellation | `Outbound::queue`, `load`, `sent`, `Chunk::step` | `history` and `interleave` prove byte conservation at cuts; transport cancellation tested | A later frame can corrupt a partial frame or replay data |
+| Same payload, oldest displaced only on overflow, bounded reply work | `Outbound::apply`, `load` | Proved from decoder event through FIFO replacement and encoding while open; service conditional | A ping flood can exhaust memory or suppress a reply |
+| First close wins, status-only echo, no later data, terminal outcome | `start_close`, `apply`, `halt`, `phase`, `receive` | Proved latch, reply and outcome order; termination conditional on serviced cuts | Data crosses shutdown or a connection stays live |
+| One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Arbitrary transfers and wake requests proved; actual drop and wake delivery tested | Concurrent writes or a stranded half |
+| A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
+
+### The port and write cursor
+
+[The port client](../crates/ritsu-ws/proofs/port.rs) drives the production
+slot, cursor and notification steps over arbitrary contention, return,
+load, short write and flush sequences. Exactly one of the slot and the two
+holders has the original writer. At every cut `taken + remaining = loaded`;
+return moves the entire cursor without changing either side. Only a drained,
+flushed chunk is recycled. A failed count (zero or too large) cannot advance
+the cursor. A stop may abandon the suffix; it does not retry it.
+
+Return requests a release broadcast, then a residue broadcast if work is
+still visible. The recheck matters: a new holder may already have taken the
+port. This is a proof of requests under [the signal contract](tcb.md#websocket-transport),
+not of Rust drop glue, the lock, listener registration or delivery. The
+[controls](../scripts/ws-session-control.sh) also break release, recheck,
+flush and offset handling. Ordering at load is a separate obligation.
+
+### Accepted frames and replies
+
+[The session client](../crates/ritsu-ws/proofs/session.rs) runs the
+[production transitions](../crates/ritsu-ws/src/outgoing.rs), including
+`Encoder::encode`, on arbitrary histories. `receive` checks the input
+premise of `apply` directly with `Decoder::decode`. `history` starts with
+empty frames and a flushed chunk. While output is live, scheduled data
+followed by queued data equals all accepted encoded data. At every cut,
+bytes taken by the stream followed by the exact unsent suffix equal the
+concatenation of loaded batches. `Cancel` changes neither. A batch is
+installed only at a flushed boundary. It contains, in order:
+
+1. Each retained ping payload encoded as a pong, oldest first. While open,
+   a seventeenth ping displaces only the oldest. There are at most 16 pops,
+   2,000 live payload bytes and 2,096 encoded reply bytes per batch, including
+   client masks. A previous batch can still be in flight. This bounds work
+   per ping and per drain, not total work for infinite input, deque capacity,
+   copying unrelated queued data or time until a peer reads.
+2. At most one pending keepalive ping, then the entire accepted data queue.
+   Controls can precede queued data, never a partial frame. `append` proves
+   exact split points, opcode, FIN and masking for arbitrary fragment sizes,
+   including the single frame for empty input. `needed` proves the key count
+   by induction without relying on the unsupported `usize::div_ceil`.
+3. The first close, if any. A peer-first close replies with the same code
+   and empty reason or no status at all. The application retains the original.
+   The encoder latch and admission invariant exclude a second close or data
+   after it. New pings are ignored once closing starts. A stop may discard
+   unscheduled frames. These are safety claims, not guaranteed delivery.
+
+The proof assumes successful allocation, valid application close frames,
+representable reservations and counters, the correct role and fresh client
+keys on successful reservation (no keys on the server). The history supplies
+stream completions and cancellation at synchronous boundaries. It does not
+verify system randomness, generated futures or the mutex adapters.
+
+### Shutdown and peer waits
+
+[The service clients](../crates/ritsu-ws/proofs/support/ws_wait.rs) use
+[shutdown](../crates/ritsu-ws/src/shutdown.rs) and
+[waits](../crates/ritsu-ws/src/waits.rs) directly. `orders` checks any
+order of local close, peer close, failure, cancellation, drop and service.
+The first stop sticks. A stopped writer alone does **not** end reads, and
+dropping the sender alone leaves the receiver alive. Dropping the receiver
+halts the writer. The decision and shutdown deadline survive cancellation;
+the result is published only by the step after shutdown of the write side.
+`settle` proves a decreasing rank once the close deadline has passed and
+buffered input has drained: final probe, expiration, shutdown and report.
+The peer-close and protocol-error branches need service of their final
+flush, and the client may wait for server EOF under a retained deadline.
+This is not unconditional termination if a future is never driven again.
+
+`write_wait` preserves the first absolute deadline across cancellation and
+interruption. First expiry allows the documented 10 ms chance, never a
+second one. Only completion clears the slot. `quiet` proves that a ping
+uses the later of the last receive and last ping, does not move the idle
+limit, and that charging continuous waits preserves the message deadline
+until expiration. Idle wins ties. An output retry can bring the next wake
+forward but cannot delay it. Closing preempts keepalive. Disabled limits
+and clock overflow (`checked_add` returns `None`) do not imply finite waits.
+
+**Open:** [clock and transport assumptions](tcb.md#websocket-transport)
+are not a refinement proof for the generated futures. In particular, the
+clients do not prove that every `Link::wait`, blocked-send read-ahead
+slice, handshake, finish or shutdown poll registers its selected timer,
+that every `Changed` is eventually followed by a serviced cut, or that
+cancellation runs both destructors. No new production body is admitted.
+
 ## Decoder invariant and scope
 
 [The codec root](../crates/ritsu-ws/proofs/codec.rs) loads [frame.rs](../crates/ritsu-ws/src/frame.rs), the message types, mask, UTF-8 and admission code by path. The production `advance` loop starts each iteration with room for another header byte or a payload with bytes remaining. A successful header consumes at least one byte. A payload completed in that same iteration needs no extra trigger, even at length zero. A nonfinal frame may loop without delivering an event; the remaining input strictly decreases. Every returned event consumes a positive prefix, the suffix is unchanged, and a successful call without an event consumes all input.
@@ -44,8 +138,9 @@ The second term is zero between fragments and during a control frame. The live c
 ## Reproduction
 
 ```
-python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec}.rs
-cargo +stable test --locked -p ritsu-ws --features http --lib --test frame --test properties --test connection --test corpus --test size
+python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec,port,session}.rs
+bash scripts/ws-session-control.sh
+cargo +stable test --locked -p ritsu-ws --features http --lib --test frame --test properties --test connection --test liveness --test corpus --test size
 cargo +stable test --locked --release -p verus-memory --test checked_utf8
 cargo +stable rustc --locked -p ritsu-ws --release --lib -- --emit=obj=target/ws.o
 objdump -d --demangle target/ws.o

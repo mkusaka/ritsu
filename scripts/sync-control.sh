@@ -1040,6 +1040,7 @@ ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
 ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
 echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'
 
+VERUS="$verus" bash scripts/ws-session-control.sh
 VERUS="$verus" bash scripts/h3-control.sh
 VERUS="$verus" bash scripts/qpack-control.sh
 VERUS="$verus" bash scripts/h3-fields-control.sh

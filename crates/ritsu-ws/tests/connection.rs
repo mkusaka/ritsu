@@ -84,6 +84,17 @@ fn raw_peer(shape: Shape, config: &Config) -> (Peer<End>, WebSocket<End>) {
 }
 
 #[test]
+fn maximum_write_buffer_can_load_a_chunk() {
+    let mut config = Config::default();
+    config.write_buffer = usize::MAX;
+    let (mut client, mut server) = sockets(WIDE, &config);
+    run(async {
+        client.send("x").await.unwrap();
+        assert_eq!(server.recv().await.unwrap(), Some(text("x")));
+    });
+}
+
+#[test]
 fn messages_and_close_over_one_byte_streams() {
     for fragment in [None, NonZeroUsize::new(1), NonZeroUsize::new(3)] {
         let mut config = Config::default();

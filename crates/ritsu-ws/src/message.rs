@@ -88,19 +88,33 @@ impl CloseFrame {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl CloseFrame {
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.status() == self.status(), r.bytes().len() == 0))]
+    pub(crate) fn reply(&self) -> Self {
+        Self {
+            code: self.code,
+            reason: String::new(),
+        }
+    }
+
     /// The status code.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.status()))]
     pub fn code(&self) -> CloseCode {
         self.code
     }
     /// The reason, possibly empty. It is chosen by the peer. Do not trust it.
+    #[cfg_attr(verus_only, verus_spec(r => ensures encode_utf8(r@) == self.bytes()))]
     pub fn reason(&self) -> &str {
         &self.reason
     }
     /// The payload of the close frame.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r@ == seq![(self.status().wire() >> 8) as u8, self.status().wire() as u8] + self.bytes()))]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = self.code.get().to_be_bytes().to_vec();
-        bytes.extend_from_slice(self.reason.as_bytes());
+        let code = self.code.get();
+        let mut bytes = Vec::with_capacity(2);
+        bytes.extend_from_slice(&[(code >> 8) as u8, code as u8]);
+        bytes.extend_from_slice(self.reason().as_bytes());
         bytes
     }
 }
