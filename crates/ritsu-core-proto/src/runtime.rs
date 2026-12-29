@@ -62,8 +62,8 @@ const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
-/// Diagnostic interval for task help. Shard assistance needs two observations.
-const WATCH: Option<Duration> = Some(Duration::from_micros(700));
+/// Shard assistance needs two observations. Published work shortens this.
+const WATCH: Option<Duration> = Some(Duration::from_millis(4));
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
@@ -618,6 +618,7 @@ impl Shared {
         locked.push_woken(task).by_itself();
         let pile = locked.pile();
         drop(locked);
+        self.driver.cover();
         self.offer(pile);
     }
 
@@ -644,6 +645,9 @@ impl Shared {
         let queued = locked.push(task);
         let movable = locked.queue.movable();
         drop(locked);
+        if movable != 0 {
+            self.driver.cover();
+        }
         self.tell(queued, worker, movable);
         Ok(())
     }
@@ -709,6 +713,7 @@ impl Shared {
         own.extend(taken).by_itself();
         let pile = own.pile();
         drop(own);
+        self.driver.cover();
         self.offer(pile);
         moved
     }
@@ -787,6 +792,7 @@ impl Shared {
                             }
                             let left = locked.queue.movable();
                             drop(locked);
+                            self.driver.cover();
                             self.offer(Pile::behind(me, left));
                         }
                         self.measure();
@@ -807,6 +813,7 @@ impl Shared {
             if next.is_none() || again.is_some() {
                 let mut locked = worker.lock();
                 let forgotten = locked.queue.forget(current.ended.take());
+                let requeued = again.is_some();
                 if let Some(task) = again.take() {
                     locked.push(task).by_itself();
                 }
@@ -815,6 +822,9 @@ impl Shared {
                 }
                 left = locked.queue.movable();
                 drop(locked);
+                if requeued && left != 0 {
+                    self.driver.cover();
+                }
                 self.forgotten(forgotten);
             }
             if next.is_none() {
@@ -1264,6 +1274,7 @@ impl Spawner {
         let queued = locked.push(task);
         let (pile, movable) = (locked.pile(), locked.queue.movable());
         drop(locked);
+        shared.driver.cover();
         if here {
             queued.by_itself();
             shared.offer(pile);

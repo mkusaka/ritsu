@@ -159,6 +159,10 @@ pub(crate) fn add(index: usize, by: u64) {
     LOCAL.with(|local| {
         if let Some(block) = local.get() {
             block.add(index, by)
+        } else if index >= 76 {
+            // A remote producer can now re-arm the lookout before any worker runs.
+            let total = &mut REGISTRY.lock().unwrap().retired[index];
+            *total = total.wrapping_add(by);
         }
     });
 }

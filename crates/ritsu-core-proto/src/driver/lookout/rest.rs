@@ -29,7 +29,71 @@ pub(super) fn quiet_enough(now: Instant, quiet: Instant) -> bool {
     now.saturating_duration_since(quiet) >= Duration::from_millis(50)
 }
 
+#[derive(Default)]
+pub(super) struct Deadline {
+    pub(super) scan: Option<Instant>,
+    pub(super) timer: Option<Instant>,
+}
+
+impl Deadline {
+    fn due(&self) -> Option<Instant> {
+        self.scan.into_iter().chain(self.timer).min()
+    }
+}
+
 impl Lookout {
+    // Consume the old deadline BEFORE sampling. A publication after this
+    // point can only shorten the new one, even if the scan sees no work.
+    pub(super) fn begin(&self, now: Instant) -> bool {
+        let mut deadline = self.deadline.lock().unwrap();
+        if deadline.scan.is_none_or(|at| now < at) {
+            return false;
+        }
+        deadline.scan = Some(self.next(now));
+        true
+    }
+
+    pub(super) fn shorten(&self, now: Instant) -> bool {
+        let due = now + self.interval.min(Duration::from_micros(700));
+        let mut deadline = self.deadline.lock().unwrap();
+        if deadline.scan.is_some_and(|at| at <= due) {
+            return false;
+        }
+        deadline.scan = Some(due);
+        true
+    }
+
+    // Called inside the queue's alarm lock on movable-alarm backends.
+    pub(super) fn recheck(&self, timer: Option<Instant>) -> impl Fn() -> Option<Instant> + '_ {
+        move || {
+            let mut deadline = self.deadline.lock().unwrap();
+            deadline.timer = timer;
+            deadline.due()
+        }
+    }
+
+    fn ring(&self) {
+        #[cfg(feature = "counters")]
+        crate::metrics::add(78, 1);
+        if !self.outer.set_alarm(|| self.deadline.lock().unwrap().due()) {
+            self.outer.notify();
+        }
+        #[cfg(feature = "counters")]
+        if self.resting.load(SeqCst) {
+            crate::metrics::add(76, 1);
+        }
+        self.resting.store(false, SeqCst);
+    }
+
+    pub(super) fn publish(&self, now: Instant) {
+        // Serialize through delivery. A second publisher must not return
+        // to a blocking poll on the strength of a request not yet sent.
+        let _gate = self.rearm.lock().unwrap();
+        if self.shorten(now) {
+            self.ring();
+        }
+    }
+
     pub(super) fn request(&self, work: u64) {
         self.help.fetch_or(work, SeqCst);
     }
@@ -53,6 +117,9 @@ impl Lookout {
         let _gate = self.rearm.lock().unwrap();
         self.resting.store(true, SeqCst);
         if still_asleep() {
+            self.deadline.lock().unwrap().scan = None;
+            #[cfg(feature = "counters")]
+            crate::metrics::add(75, 1);
             true
         } else {
             self.resting.store(false, SeqCst);
@@ -66,16 +133,8 @@ impl Lookout {
         }
         let _gate = self.rearm.lock().unwrap();
         if self.resting.load(SeqCst) {
-            #[cfg(feature = "counters")]
-            crate::metrics::add(76, 1);
-            let due = self.next(sys::time::now());
-            #[cfg(feature = "counters")]
-            crate::metrics::add(78, 1);
-            if !self.outer.set_alarm(|| Some(due)) {
-                self.outer.notify();
-            }
-            // A second worker can enter user code as soon as it sees false.
-            self.resting.store(false, SeqCst);
+            self.deadline.lock().unwrap().scan = Some(self.next(sys::time::now()));
+            self.ring();
         }
     }
 

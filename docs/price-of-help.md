@@ -90,6 +90,33 @@ The 5000 µs arm still exceeded the simulated 5 ms help limit on all four
 seeds. Without helpers both the blocked watcher and help tests still fail
 on all four. Neither is a service candidate.
 
+## Result of the first run
+
+Runs 52577304289 (x64) and 52577309748 (ARM), three hosts each, five paired
+rounds, median of host medians. **Direction only, not adoption evidence.**
+These arms predate the socket fix; their checks job failed for that defect.
+
+| CPU/reply as a ratio to the 400 µs base | dup | 700 | 2000 | 5000 | none | Ritsu | Tokio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| x64 single-5000-64 | 0.999 | 0.833 | 0.754 | 0.740 | 0.720 | 0.763 | 0.710 |
+| x64 single-5000 | 0.985 | 0.839 | 0.756 | 0.736 | 0.720 | 0.789 | 0.735 |
+| x64 single-20000-64 | 0.997 | 0.951 | 0.903 | 0.887 | 0.881 | 0.936 | 0.900 |
+| ARM single-5000-64 | 1.001 | 0.890 | 0.878 | 0.862 | 0.845 | 0.887 | 0.837 |
+| ARM single-5000 | 1.015 | 0.921 | 0.862 | 0.876 | 0.856 | 0.886 | 0.869 |
+| ARM single-20000-64 | 0.995 | 0.958 | 0.948 | 0.952 | 0.912 | 0.994 | 0.910 |
+| x64 paced-64 | 0.995 | 1.005 | 0.977 | 0.974 | 0.956 | 0.987 | 1.001 |
+| x64 even-paced | 1.001 | 1.003 | 0.940 | 0.925 | 0.914 | 0.897 | 0.929 |
+
+Rescue p99 on x64 was 843–873 µs at base. At 700, 2000 and 5000 µs it
+was 0.84, 2.40 and 5.9 times base respectively, with similar ratios on ARM.
+Duplicate p99 left [0.97,1.03] on the x64 5k cells: no p99 claim there.
+Duplicate CPU reached 1.04 on x64 20k host 3 and 1.05 on ARM paced host 2.
+
+Without helpers CPU was within about 1–2% of Tokio on both 5k singles on
+both architectures. This suggests testing a 4 ms inspection deadline that
+shortens to 700 µs on each movable publication. Compare that rule alone
+against also bypassing publication for a single trusted readiness wake.
+
 ## Reading the curve
 
 Pair CPU/reply with help p99 at each cadence. Slower scans buying >3% CPU

@@ -11,6 +11,7 @@ pub(super) struct Lookout {
     interval: Duration,
     resting: AtomicBool,
     rearm: Mutex<()>,
+    deadline: Mutex<rest::Deadline>,
     help: AtomicU64,
     #[cfg(feature = "counters")]
     requested: [crate::sys::sync::atomic::AtomicU32; 64],
@@ -24,6 +25,10 @@ impl Lookout {
             outer: Queue::new()?,
             resting: AtomicBool::new(false),
             rearm: Mutex::new(()),
+            deadline: Mutex::new(rest::Deadline {
+                scan: Some(sys::time::now()),
+                timer: None,
+            }),
             help: AtomicU64::new(0),
             #[cfg(feature = "counters")]
             requested: std::array::from_fn(|_| crate::sys::sync::atomic::AtomicU32::new(0)),
@@ -33,6 +38,12 @@ impl Lookout {
     }
 }
 impl Driver {
+    pub(crate) fn cover(&self) {
+        if !self.lookout.interval.is_zero() {
+            count(Count::CoverLocks, 2);
+            self.lookout.publish(sys::time::now());
+        }
+    }
     pub(crate) fn awake(&self) {
         self.lookout.awake();
     }
@@ -111,19 +122,19 @@ impl Driver {
         let mut active = 0;
         let mut scratch = Scratch::new(batch);
         let mut outer = Scratch::new(batch);
-        let mut scan = sys::time::now();
-        let mut quiet = scan;
+        let mut quiet = sys::time::now();
         while !self.is_closed() {
             let now = sys::time::now();
+            let sample = r.begin(now);
             let asleep = self.duty.sleepers();
-            let sample = now >= scan;
             if sample {
                 count(Count::Looks, 1);
-                scan = r.next(now);
+                let mut retry = false;
                 let mut stalled = 0;
                 let mut work = 0;
                 for (i, last) in prior.iter_mut().enumerate() {
                     let current = progress(i);
+                    retry |= current.1;
                     let (stuck, waiting) =
                         last.sample(asleep & (1 << i) == 0, current, &mut quiet, now);
                     if stuck {
@@ -138,6 +149,9 @@ impl Driver {
                         work |= 1 << i;
                     }
                 }
+                if retry {
+                    r.shorten(now);
+                }
                 self.subscribe(active ^ stalled, stalled);
                 active = stalled;
                 if work != 0 {
@@ -149,29 +163,25 @@ impl Driver {
                     }
                 }
             }
-            let mut due = Some(scan);
+            let mut timer = None;
             if sample && asleep == all && rest::quiet_enough(now, quiet) {
                 // The worker clears its bit then tests resting. One of us
                 // sees the other even if it never reached the kernel wait.
                 // A short turn may already have set its sleep bit again.
-                if r.rest(|| {
+                r.rest(|| {
                     self.duty.sleepers() == all
                         && prior
                             .iter()
                             .enumerate()
-                            .all(|(i, last)| progress(i).0 == last.turn)
-                }) {
-                    #[cfg(feature = "counters")]
-                    crate::metrics::add(75, 1);
-                    due = None;
-                }
+                            .all(|(i, last)| progress(i) == (last.turn, false))
+                });
             }
             let mut remaining = active;
             while remaining != 0 {
                 let i = remaining.trailing_zeros() as usize;
                 remaining &= remaining - 1;
                 if self.assist(i, &mut scratch) {
-                    due = due.into_iter().chain(self.shards[i].timers.first()).min();
+                    timer = timer.into_iter().chain(self.shards[i].timers.first()).min();
                 } else {
                     // The owner is back. Its expired timer or readable descriptor
                     // would make every outer wait return before it can run.
@@ -180,8 +190,13 @@ impl Driver {
                 }
             }
             outer.events.clear();
-            r.outer
-                .wait(&mut outer.raw, &mut outer.events, false, || due, None);
+            r.outer.wait(
+                &mut outer.raw,
+                &mut outer.events,
+                false,
+                r.recheck(timer),
+                None,
+            );
             #[cfg(feature = "counters")]
             Action::Wake.record();
         }

@@ -74,6 +74,7 @@ struct Lookout {
     help: sys::sync::atomic::AtomicU64,
     resting: loom::sync::atomic::AtomicBool,
     rearm: Mutex<()>,
+    deadline: Mutex<rest::Deadline>,
     calls: Mutex<()>,
     ready: Condvar,
     outer: Queue,
@@ -327,6 +328,72 @@ fn shutdown_interrupt_survives_rest_and_wait_entry() {
         stop.join().unwrap();
         assert_eq!(r.requests(), 1);
     });
+}
+
+// One searcher consumed the last hint but stopped before taking the queue.
+// Another worker fails to park and publishes behind its next blocking poll.
+// A waiter that sampled empty can reach the alarm lock after the producer's
+// timer has already expired. Replacing it then consumes the unread edge.
+fn late_publication(recheck: bool) {
+    for movable in [true, false] {
+        loom::model(move || {
+            let now = Instant::now();
+            let fast = now + Duration::from_micros(700);
+            let r = Arc::new(Lookout {
+                interval: Duration::from_millis(4),
+                outer: Queue {
+                    movable,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            r.request(1);
+            assert_eq!(r.take(1), 1);
+            r.deadline.lock().unwrap().scan = Some(now);
+            assert!(r.begin(now));
+            let first = r.recheck(None);
+            let empty = first();
+            let producer = r.clone();
+            let worker = thread::spawn(move || {
+                let (duty, mut seats) = duty::Duty::new(1);
+                let mut worker = Worker {
+                    lookout: &producer,
+                    fail: true,
+                    order: Order::Normal,
+                    waits: 0,
+                };
+                duty.sleep(&mut seats[0], &mut worker, false);
+                assert_eq!(worker.waits, 0);
+                producer.publish(now);
+                assert_eq!(producer.requests(), 1);
+            });
+            let armed = r.requests() != 0;
+            let due = if recheck { first() } else { empty };
+            worker.join().unwrap();
+            if armed && movable {
+                assert_eq!(due, Some(fast), "overwrote producer alarm");
+            }
+            assert_eq!(r.recheck(None)(), Some(fast));
+            assert!(!r.begin(fast - Duration::from_nanos(1)));
+            assert!(r.begin(fast));
+            // Retry the unclaimed task; an assisted timer can be earlier still.
+            assert!(r.shorten(fast));
+            let timer = fast + Duration::from_micros(100);
+            assert_eq!(r.recheck(Some(timer))(), Some(timer));
+            assert_eq!(r.recheck(None)(), Some(fast + Duration::from_micros(700)));
+        });
+    }
+}
+
+#[test]
+fn failed_park_and_late_publication_keep_the_earlier_alarm() {
+    late_publication(true);
+}
+
+#[test]
+#[should_panic(expected = "overwrote producer alarm")]
+fn stale_empty_scan_loses_the_producer_alarm() {
+    late_publication(false);
 }
 
 #[test]
