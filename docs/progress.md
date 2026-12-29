@@ -3072,7 +3072,7 @@ replacing the standard UTF-8 and IPv6 parsers?
 `replace_at_100_concurrent_streams_before_join` failed on the first replacement
 (100 children instead of 101). A closed stream's driver record still held its
 receipt. Each false refusal spent one local reset; the 65th in a burst would
-close the connection. Decision 0263 leaves the protocol and budgets unchanged.
+close the connection. Decision 0251 leaves the protocol and budgets unchanged.
 Stable `cargo +stable test --locked -p ritsu-http --features unstable-h2 --lib h2::`
 passed 28 tests, and `-p ritsu-http-proto --lib h2::` passed 41. Native smoke
 and cell 2 completed plain and TLS in debug mode. These are tests, not proofs
@@ -3080,7 +3080,7 @@ or timings. Next: repeat all seven pairs on four Linux ARM hosts.
 
 ## 2026-12-30 — Accept HTTP/2 response pieces before flush
 
-Decision 0265 stays open. Run `cargo +stable test --locked -p ritsu-http
+Decision 0253 stays open. Run `cargo +stable test --locked -p ritsu-http
 --features unstable-h2 --lib pipeline:: -- --nocapture`. With ready writes
 and full credit, a 64-byte reply took one transport write and one handler
 wait instead of three each at `9456fa1d`. A 1 MiB download took 128 writes
@@ -3100,11 +3100,11 @@ In the [100-stream replay](http2-api.md#one-hundred-ready-replies), 61 turns
 still cover admission, output and retirement. Compared with `86147cc6`,
 mailbox locks fell from 7,249 to 1,300, child wakes from 198 to 100 and
 transport writes from 109 to 10. A shared receipt withheld covered ends
-on short writes (decision 0267); each stream now keeps its own terminal byte offset.
+on short writes (decision 0255); each stream now keeps its own terminal byte offset.
 The native cell 2 smoke completed 6,400 replies
 plain and over TLS with the client driver checks enabled. These tests do
 not establish a CPU saving or prove concurrent wake delivery.
-Decision 0266 awaits a repeat without client saturation.
+Decision 0254 awaits a repeat without client saturation.
 
 ## 2026-12-30 — Private HTTP/2 bulk replay
 
