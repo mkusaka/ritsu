@@ -30,6 +30,17 @@ logic or generated code. Inspect safety comments on every change.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
 
+### HTTP/2 stream allocation and codec boundaries
+
+The [stream root](../crates/ritsu-http-proto/proofs/h2_streams.rs) supplies the
+missing std specification for `Vec::reserve_exact`: for the bounded requests
+here (length plus additional at most 65,536), successful allocation preserves
+the element sequence. No capacity or allocator behavior is inferred. See
+`cancel_during_trailers_releases_padded_data_once` (fragment growth and live
+entries) and `priority_ids_and_active_bound` (idle reservation). The frame
+and field adapters supply values, not verified implementations of those
+codecs. See [stream contracts](http2-proof.md).
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

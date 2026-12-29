@@ -120,8 +120,8 @@ impl Rates {
             Cost::Reset => 0int, Cost::Local => 1, Cost::Ping => 2,
             Cost::Settings => 3, Cost::Tiny => 4, Cost::Priority => 5,
         }),
-        forall|i: int| 0 <= i < 6 ==> (if i == cost as int {
-            #[trigger] final(self).0[i].at == now && final(self).0[i].rate == old(self).0[i].rate
+        forall|i: int| #![trigger final(self).0[i]] 0 <= i < 6 ==> (if i == cost as int {
+            final(self).0[i].at == now && final(self).0[i].rate == old(self).0[i].rate
             && final(self).0[i].tokens + (if r.is_ok() { 1000int } else { 0int }) <= 1000 * old(self).0[i].rate
             && final(self).0[i].tokens + (if r.is_ok() { 1000int } else { 0int })
                 <= old(self).0[i].tokens + (now - old(self).0[i].at) * old(self).0[i].rate

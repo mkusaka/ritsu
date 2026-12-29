@@ -191,6 +191,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures quiet(*old(self), *final(self)), final(self).now == old(self).now,
             final(self).controls == old(self).controls + (if r.is_ok() { 1int } else { 0int }),
+            *final(self) == (Streams { controls: final(self).controls, ..*old(self) }),
     ))]
     fn control(&mut self) -> Result<(), Error> {
         if self.controls == 128 {
@@ -225,15 +226,21 @@ impl Streams {
     ))]
     pub fn written(&mut self, bytes: u32, pending: bool) {
         if pending {
-            if self.transport.is_none() {
-                self.transport = Some(Progress::begin(self.now));
-            }
-            if let Some(p) = &mut self.transport {
-                p.record(self.now, bytes);
-            }
+            let mut progress = match self.transport.take() {
+                Some(p) => p,
+                None => Progress::begin(self.now),
+            };
+            #[cfg(verus_only)]
+            proof! { assert(timed(progress, self.now)); }
+            progress.record(self.now, bytes);
+            #[cfg(verus_only)]
+            proof! { assert(timed(progress, self.now)); }
+            self.transport = Some(progress);
         } else {
             self.transport = None;
         }
+        #[cfg(verus_only)]
+        proof! { assert(valid(*self)); assert(rows(*old(self), *self, 0, 0, 0, 0)); }
     }
 
     /// Advance before input or output and on timer expiry. Repeat at the same
@@ -310,10 +317,11 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             r.is_ok() ==> r == Ok(Action::Reset(id, error)) && !present(final(self).live@, id),
+            reset_cost(*old(self), *final(self), r),
     ))]
     fn reject(&mut self, id: u32, error: Error) -> Result<Action<'static>, Error> {
-        if error != Error::NoError {
-            self.rates.pay(Cost::Local, self.now)?;
+        if !matches!(error, Error::NoError) {
+            self.pay(Cost::Local)?;
         }
         self.control()?;
         if let Some(i) = self.find(self.key(id)) {
@@ -322,13 +330,23 @@ impl Streams {
         Ok(Action::Reset(id, error))
     }
 
+    #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
+        ensures valid(*final(self)), *final(self) == (Streams { rates: final(self).rates, ..*old(self) }),
+            r.is_ok() ==> paid(*old(self), *final(self), bucket(cost)),
+            forall|j: int| 0 <= j < 6 && j != bucket(cost) ==> final(self).rates.0[j] == old(self).rates.0[j],
+    ))]
+    fn pay(&mut self, cost: Cost) -> Result<(), Error> {
+        self.rates.pay(cost, self.now)
+    }
+
     /// Report a DATA delivery that could not acquire storage, before the next frame.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             stale_key(*old(self),key) ==> quiet_table(*old(self), *final(self)),
+            r.is_ok() ==> paid(*old(self), *final(self), 4) && local(*old(self), *final(self), r),
     ))]
     pub fn discard_data(&mut self, key: Key) -> Result<Action<'static>, Error> {
-        self.rates.pay(Cost::Tiny, self.now)?;
+        self.pay(Cost::Tiny)?;
         self.cancel(key)
     }
 
@@ -337,6 +355,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             stale_key(*old(self),key) ==> *final(self) == *old(self) && r == Ok(Action::None),
+            reset_cost(*old(self), *final(self), r),
     ))]
     pub fn cancel(&mut self, key: Key) -> Result<Action<'static>, Error> {
         let Some(i) = self.find(key) else {

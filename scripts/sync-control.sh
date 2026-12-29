@@ -679,12 +679,13 @@ done
 mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
-    lookup unread queued commit slots stop; do
+    lookup unread queued commit slots stop dispatch late settings payment probe index peer; do
     file=limits
+    diagnostic='postcondition not satisfied'
     case "$rule" in
         burst) old='Bucket::new(16)'; new='Bucket::new(17)'; expected='s.0[2].rate == 16' ;;
         refill) old='self.tokens -= 1000'; new='self.tokens -= 999'; expected='final(self).tokens +' ;;
-        routing) old='self.0[cost as usize]'; new='self.0[0]'; expected='forall|i: int| 0 <= i < 6 ==> (if i == cost as int' ;;
+        routing) old='self.0[cost as usize]'; new='self.0[0]'; expected='0 <= i < 6 ==> (if i == cost as int' ;;
         progress) old='if n != 0 {'; new='if n == 0 {'; expected='final(self).last ==' ;;
         deadline) old='now - self.last >= 30_000'; new='now - self.last > 30_000'; expected='now - self.last >= 30000' ;;
         padding) file=rules; old='c.pending += wire - body'; new='c.pending += 0'; expected='final(c).pending + body' ;;
@@ -703,12 +704,19 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         commit) file=machine; old='self.live[i].send, n'; new='self.live[i].send, 0'; expected='committed(*old(self)' ;;
         slots) file=machine; old='self.controls == 128'; new='self.controls == 129'; expected='quiet(*old(self)' ;;
         stop) file=machine; old='self.cut = Some(last)'; new='self.cut = Some(LAST)'; expected='cut(*final(self)) == r' ;;
+        dispatch) file=input; old='return Ok(Action::Trailers(key))'; new='return Ok(Action::Open(key, end))'; expected='header(*old(self)' ;;
+        late) file=input; old=$'let Some(i) = index else {\n            return Ok(Action::None)'; new='let Some(i) = index else { return Ok(Action::Data(self.key(id), body, end))'; expected='payload(*old(self)' ;;
+        settings) file=input; old='self.initial = value'; new='self.initial = 0'; expected='adjusted(*old(self)' ;;
+        payment) file=input; old=$'self.pay(Cost::Settings)?;\n                self.awaiting'; new=$'self.pay(Cost::Tiny)?;\n                self.awaiting'; expected='step(*old(self)' ;;
+        probe) file=input; old='if !end && self.probe'; new='if !end || self.probe'; expected='step(*old(self)' ;;
+        index) file=machine; old='self.live[i].id, key.connection'; new='self.live[i + 1].id, key.connection'; diagnostic='precondition not satisfied'; expected='self.live[i + 1]' ;;
+        peer) file=input; old='self.peer_cut = rules::lower(self.peer_cut, last)'; new='self.peer_cut = LAST'; diagnostic='precondition not satisfied'; expected='b.peer_cut <= a.peer_cut' ;;
     esac
-    cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine}.rs "$tmp/streams/src/h2/streams/"
+    cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine,input}.rs "$tmp/streams/src/h2/streams/"
     python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/streams/$file.rs" \
         "$tmp/streams/src/h2/streams/$file.rs" "$old" "$new"
     if "$verus" "$tmp/streams/proofs/h2_streams.rs" >"$tmp/log" 2>&1 ||
-        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+        ! grep -Fq "$diagnostic" "$tmp/log" ||
         ! grep -Fq "$expected" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1

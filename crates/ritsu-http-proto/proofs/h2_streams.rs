@@ -1,13 +1,65 @@
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, allocator_ext)]
 include!("../src/h2/streams/machine.rs");
 
+#[path = "../src/h2/streams/input.rs"]
+mod input;
+use h2::frame::{Frame, Payload};
+use fields::Fields;
+
+// Boundary values, not a parser. The invariant imposes no restriction on
+// the next decoder result, including a protocol or compression failure.
 mod hpack {
-    use vstd::prelude::*;
+    use super::*;
     verus! {
-    pub struct Decoder {}
+    pub struct Decoder { pub next: Result<(Option<Fields>, Option<u64>), Error> }
     impl Decoder {
-        pub fn default() -> Self { Decoder {} }
+        pub fn default() -> Self { Decoder { next: Err(Error::Compression) } }
     }
+    }
+}
+mod fields {
+    use super::*;
+    verus! {
+    #[derive(Clone, Copy)]
+    pub struct Fields {}
+    pub fn decode(d: &mut hpack::Decoder, _bytes: &[u8], _trailers: bool)
+        -> Result<(Option<Fields>, Option<u64>), Error> { d.next }
+    }
+}
+mod h2 {
+    pub mod settings { pub use super::frame::Changes; }
+    pub mod frame {
+        use vstd::prelude::*;
+        verus! {
+        pub enum Error { FrameSize, Other }
+        pub struct Frame<'a> { pub stream: u32, pub flags: u8, pub len: usize, pub payload: Payload<'a> }
+        pub enum Payload<'a> {
+            Data(&'a [u8]), Headers(&'a [u8]), Priority, Reset(u32), Settings(Changes<'a>), SettingsAck,
+            Ping([u8; 8]), GoAway(u32,u32,&'a [u8]), WindowUpdate(u32), Continuation(&'a [u8]),
+            PriorityUpdate(u32,&'a [u8]), Skipped(u8), StreamError(Error),
+        }
+        pub struct Changes<'a> { pub pairs: Vec<(u16,u32)>, pub raw: &'a [u8] }
+        pub struct Entries { pub pairs: Vec<(u16,u32)>, pub pos: usize }
+        impl Changes<'_> {
+            pub fn entries(self) -> (it: Entries) ensures it.pairs@ == self.pairs@, it.pos == 0 {
+                Entries { pairs: self.pairs, pos: 0 }
+            }
+        }
+        impl Entries {
+            pub fn next(&mut self) -> (r: Option<(u16,u32)>)
+                requires old(self).pos <= old(self).pairs.len(),
+                ensures final(self).pairs@ == old(self).pairs@,
+                    r.is_some() == (old(self).pos < old(self).pairs.len()),
+                    r.is_some() ==> r.unwrap() == old(self).pairs@[old(self).pos as int] && final(self).pos == old(self).pos+1,
+                    r.is_none() ==> final(self).pos == old(self).pos,
+            {
+                if self.pos == self.pairs.len() { return None; }
+                let pair = self.pairs[self.pos];
+                self.pos += 1;
+                Some(pair)
+            }
+        }
+        }
     }
 }
 #[path = "../src/h2/streams/rules.rs"]
@@ -18,6 +70,11 @@ use rules::*;
 fn main() {}
 
 verus! {
+// std allocation boundary only. Unlike reserve, reserve_exact is not in vstd.
+pub assume_specification<T, A: std::alloc::Allocator>[Vec::<T,A>::reserve_exact](v: &mut Vec<T,A>, additional: usize)
+    requires old(v).len() + additional <= 65536,
+    ensures final(v)@ == old(v)@;
+
 spec fn present(v: Seq<Stream>, id: u32) -> bool {
     exists|i: int| 0 <= i < v.len() && v[i].id == id
 }
@@ -96,7 +153,11 @@ spec fn base(a: Streams, b: Streams) -> bool {
 spec fn flows(a: Streams, b: Streams, id: u32, received: int, released: int, sent: int) -> bool {
     &&& base(a,b) && b.high == a.high && b.initial == a.initial
     &&& b.send + sent == a.send
-    &&& forall|j: int| #![trigger b.live@[j]] 0 <= j < b.live.len() ==> {
+    &&& rows(a,b,id,received,released,sent)
+}
+
+spec fn rows(a: Streams, b: Streams, id: u32, received: int, released: int, sent: int) -> bool {
+    forall|j: int| #![trigger b.live@[j]] 0 <= j < b.live.len() ==> {
         let y = b.live@[j];
         // A single swap removal can move only the former last row.
         let i = if j < a.live.len() && a.live@[j].id == y.id { j } else { a.live.len()-1 };
@@ -119,7 +180,7 @@ spec fn deletion(a: Streams, b: Streams, i: int) -> bool {
     &&& a.high == b.high && a.peer_cut == b.peer_cut && a.cut == b.cut && a.connection == b.connection
     &&& a.controls == b.controls && a.rates == b.rates && a.probe == b.probe && a.now == b.now
     &&& a.initial == b.initial && a.send == b.send && a.receive.free == b.receive.free
-    &&& b.live.len() + 1 == a.live.len()
+    &&& a.block == b.block && b.live.len() + 1 == a.live.len()
     &&& b.receive.pending == a.receive.pending + a.live@[i].receive.held
     &&& b.queued + a.live@[i].queued == a.queued
     &&& !present(b.live@, a.live@[i].id)
@@ -132,6 +193,7 @@ spec fn closing(a: Streams, b: Streams, i: int, local: bool, remote: bool) -> bo
     &&& a.high == b.high && a.peer_cut == b.peer_cut && a.cut == b.cut && a.connection == b.connection
     &&& a.controls == b.controls && a.rates == b.rates && a.probe == b.probe && a.now == b.now
     &&& a.initial == b.initial && a.send == b.send && a.receive.free == b.receive.free
+    &&& a.block == b.block
     &&& if ends.local && ends.remote { deletion(a,b,i) } else {
         b.live@ == a.live@.update(i, Stream { ends, ..s }) && a.receive == b.receive && a.queued == b.queued
     }
@@ -143,7 +205,7 @@ pub closed spec fn quiet_table(a: Streams, b: Streams) -> bool {
 
 pub closed spec fn passive(a: Streams, b: Streams, r: Result<Action,Error>) -> bool {
     &&& flows(a,b,0,0,0,0) && a.probe == b.probe && b.receive.free == a.receive.free
-    &&& b.receive.pending >= a.receive.pending
+    &&& b.receive.pending >= a.receive.pending && b.block == a.block
     &&& match r {
         Ok(Action::Reset(id,_)) => b.controls == a.controls + 1 && !present(b.live@,id),
         Err(_) | Ok(Action::None) => a.controls == b.controls && quiet_table(a,b),
@@ -186,6 +248,230 @@ pub closed spec fn committed(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -
     &&& if ok { !stale_key(a,k) && b.queued + n == a.queued && b.probe == (a.probe || n != 0) }
         else { quiet_table(a,b) && a.probe == b.probe }
 }
+
+pub closed spec fn codec(f: Frame) -> bool {
+    match f.payload {
+        Payload::Settings(c) => settings_ok(c.pairs@),
+        Payload::WindowUpdate(n) => 0 < n <= LAST,
+        _ => true,
+    }
+}
+
+spec fn settings_ok(p: Seq<(u16,u32)>) -> bool {
+    p.len() <= 32 && forall|i: int| 0 <= i < p.len() && #[trigger] p[i].0 == 4 ==> p[i].1 <= LAST
+}
+
+spec fn window(p: Seq<(u16,u32)>, n: int, initial: u32) -> u32
+    decreases n,
+{
+    if n <= 0 { initial } else if p[n-1].0 == 4 { p[n-1].1 } else { window(p,n-1,initial) }
+}
+
+// Only locally open streams participate. On failure the prefix remains adjusted.
+spec fn adjusted(a: Streams,b: Streams,n: int,value: u32) -> bool {
+    &&& valid(b) && b == (Streams { live: b.live, initial: b.initial, ..a })
+    &&& b.live.len() == a.live.len()
+    &&& forall|j: int| #![trigger b.live@[j]] 0 <= j < a.live.len() ==> {
+        let x = a.live@[j];
+        let y = b.live@[j];
+        &&& y == (Stream { send: y.send, ..x })
+        &&& y.send == x.send + if j < n && !x.ends.local { value - a.initial } else { 0int }
+    }
+}
+
+spec fn settings_result(a: Streams,b: Streams,p: Seq<(u16,u32)>,ok: bool) -> bool {
+    &&& valid(b) && b == (Streams { live: b.live, initial: b.initial, ..a }) && b.live.len() == a.live.len()
+    &&& if ok {
+        b.initial == window(p,p.len() as int,a.initial) && adjusted(a,b,a.live.len() as int,b.initial)
+    } else {
+        exists|k: int, i: int| #![trigger p[k], b.live@[i]]
+            0 <= k < p.len() && p[k].0 == 4 && 0 <= i < a.live.len() && b.initial == window(p,k,a.initial)
+            && forall|j: int| #![trigger b.live@[j]] 0 <= j < a.live.len() ==> {
+                let x = a.live@[j];
+                let y = b.live@[j];
+                &&& y == (Stream { send: y.send, ..x })
+                &&& y.send == x.send + if x.ends.local { 0int } else { (if j < i { p[k].1 } else { b.initial }) - a.initial }
+            }
+    }
+}
+
+proof fn partial_settings(a: Streams, mid: Streams, b: Streams, p: Seq<(u16,u32)>, k: int)
+    requires 0 <= k < p.len(), p[k].0 == 4,
+        adjusted(a,mid,a.live.len() as int,mid.initial), mid.initial == window(p,k,a.initial),
+        b.initial == mid.initial,
+        exists|i: int| 0 <= i < mid.live.len() && adjusted(mid,b,i,p[k].1),
+    ensures settings_result(a,b,p,false),
+{
+    let i = choose|i: int| 0 <= i < mid.live.len() && adjusted(mid,b,i,p[k].1);
+    assert forall|j: int| 0 <= j < a.live.len() implies {
+        let x = a.live@[j];
+        let y = #[trigger] b.live@[j];
+        &&& y == (Stream { send: y.send, ..x })
+        &&& y.send == x.send + if x.ends.local { 0int } else { (if j < i { p[k].1 } else { b.initial }) - a.initial }
+    } by { assert(mid.live@[j].id == a.live@[j].id); }
+    assert(b.live@[i].id == a.live@[i].id);
+}
+
+spec fn action_slots(a: Streams, b: Streams, r: Result<Action, Error>) -> bool {
+    b.controls == a.controls + match r {
+        Ok(Action::Ack) | Ok(Action::Pong(_)) | Ok(Action::Reset(_,_)) => 1int,
+        _ => 0int,
+    }
+}
+
+spec fn bucket(cost: Cost) -> int {
+    match cost {
+        Cost::Reset => 0, Cost::Local => 1, Cost::Ping => 2,
+        Cost::Settings => 3, Cost::Tiny => 4, Cost::Priority => 5,
+    }
+}
+
+pub closed spec fn paid(a: Streams, b: Streams, i: int) -> bool {
+    let x = a.rates.0[i];
+    let y = b.rates.0[i];
+    &&& y.at == a.now && y.rate == x.rate
+    &&& y.tokens + 1000 <= 1000 * x.rate
+    &&& y.tokens + 1000 <= x.tokens + (a.now - x.at) * x.rate
+}
+
+pub closed spec fn reset_cost(a: Streams, b: Streams, r: Result<Action, Error>) -> bool {
+    &&& a.now == b.now && local(a,b,r)
+    &&& forall|i: int| 0 <= i < 6 && i != 1 ==> b.rates.0[i] == a.rates.0[i]
+}
+
+pub closed spec fn local(a: Streams, b: Streams, r: Result<Action, Error>) -> bool {
+    match r { Ok(Action::Reset(_,e)) if e != Error::NoError => paid(a,b,1), _ => true }
+}
+
+spec fn header(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> bool {
+    &&& base(a,b) && action_slots(a,b,r) && reset_cost(a,b,r)
+    &&& a.block == b.block && a.probe == b.probe
+    &&& head_result(a,b,id,r)
+}
+
+spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> bool {
+    &&& a.send == b.send && a.initial == b.initial && a.receive.free == b.receive.free
+    &&& match r {
+        Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) => {
+            &&& a.high < id == b.high && a.cut.is_none() && k.id == id && k.connection == a.connection
+            &&& b.live.len() == a.live.len()+1 && b.live@.drop_last() == a.live@
+            &&& b.live@.last().id == id && b.live@.last().send == a.initial && b.live@.last().received == 0
+        },
+        Ok(Action::Trailers(k)) => k.id == id && present(a.live@,id) && rows(a,b,0,0,0,0),
+        Ok(Action::None) | Err(_) | Ok(Action::Reset(_,_)) => rows(a,b,0,0,0,0),
+        _ => false,
+    }
+}
+
+spec fn payload(a: Streams,b: Streams,id: u32,len: usize,body: &[u8],end: bool,r: Result<Action, Error>) -> bool {
+    &&& action_slots(a,b,r) && local(a,b,r) && b.probe == a.probe
+    &&& (r.is_ok() ==> b.receive.free + len == a.receive.free)
+    &&& (r.is_ok() && (!present(a.live@,id) || (body.len() == 0 && !end)) ==> paid(a,b,4))
+    &&& match r {
+        Ok(Action::Data(k,bytes,e)) => k.id == id && k.connection == a.connection && bytes@ == body@ && e == end
+            && present(a.live@,id) && flows(a,b,id,body.len() as int,0,0),
+        Ok(Action::None) | Err(_) | Ok(Action::Reset(_,_)) => flows(a,b,0,0,0,0),
+        _ => false,
+    }
+}
+
+// A successful frame either spends tokens or consumes the named finite
+// resource (block, stream ID/end, receive window or a large grant).
+spec fn cost(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>) -> bool {
+    let end = f.flags & 1 != 0;
+    &&& local(a,b,r)
+    &&& match f.payload {
+        Payload::Settings(_) | Payload::SettingsAck => paid(a,b,3),
+        Payload::Ping(_) => if !end && a.probe { paid(a,b,4) && !b.probe } else { paid(a,b,2) },
+        Payload::Reset(_) => paid(a,b,0),
+        Payload::GoAway(..) | Payload::Skipped(_) => paid(a,b,4),
+        Payload::Priority | Payload::PriorityUpdate(..) | Payload::StreamError(h2::frame::Error::FrameSize) => paid(a,b,5),
+        Payload::StreamError(_) => paid(a,b,4),
+        Payload::WindowUpdate(n) => n >= 256 || paid(a,b,4),
+        Payload::Data(bytes) => {
+            &&& b.receive.free + f.len == a.receive.free
+            &&& (!present(a.live@,f.stream) || (bytes.len() == 0 && !end)) ==> paid(a,b,4)
+        },
+        Payload::Headers(_) | Payload::Continuation(_) => fragment_cost(a,b,f),
+    }
+}
+
+spec fn fragment_cost(a: Streams, b: Streams, f: Frame) -> bool {
+    match f.payload {
+        Payload::Headers(bytes) => {
+            &&& b.block.count == 0 && b.block.bytes@ == bytes@
+            &&& (f.flags & 32 != 0 || (!present(a.live@,f.stream) && (f.stream <= a.high || a.cut.is_some()))) ==> paid(a,b,5)
+        },
+        Payload::Continuation(bytes) => b.block.count == a.block.count + 1 && b.block.bytes@ == a.block.bytes@ + bytes@,
+        _ => false,
+    }
+}
+
+spec fn window_result(a: Streams,b: Streams,id: u32,n: u32,r: Result<Action,Error>) -> bool {
+    if r == Ok(Action::None) {
+        &&& b.send == a.send + (if id == 0 { n as int } else { 0int })
+        &&& a.initial == b.initial && a.high == b.high && b.live.len() == a.live.len()
+        &&& forall|i: int| #![trigger b.live@[i]] 0 <= i < a.live.len() ==> {
+            let x = a.live@[i];
+            let y = b.live@[i];
+            &&& y == (Stream { send: y.send, ..x })
+            &&& y.send == x.send + (if id == x.id && !x.ends.local { n as int } else { 0int })
+        }
+    } else { flows(a,b,0,0,0,0) }
+}
+
+spec fn ledger(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool {
+    match f.payload {
+        Payload::Headers(_) | Payload::Continuation(_) => head_result(a,b,f.stream,r),
+        Payload::Data(bytes) => payload(a,b,f.stream,f.len,bytes,f.flags & 1 != 0,r),
+        Payload::WindowUpdate(n) => window_result(a,b,f.stream,n,r),
+        Payload::Settings(c) => {
+            let before = Streams { rates: b.rates, controls: b.controls, ..a };
+            if r.is_ok() { settings_result(before,b,c.pairs@,true) }
+            else { flows(a,b,0,0,0,0) || settings_result(before,b,c.pairs@,true) || settings_result(before,b,c.pairs@,false) }
+        },
+        _ => flows(a,b,0,0,0,0),
+    }
+}
+
+spec fn delivery(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool {
+    match r {
+        Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) =>
+            k.connection == a.connection && k.id == f.stream && a.high < k.id == b.high && a.cut.is_none(),
+        Ok(Action::Data(k,_,_)) | Ok(Action::Trailers(k)) =>
+            k.id == f.stream && present(a.live@,k.id),
+        _ => true,
+    }
+}
+
+spec fn step(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool {
+    &&& base(a,b) && action_slots(a,b,r) && delivery(a,b,f,r)
+    &&& ledger(a,b,f,r)
+    &&& (r.is_ok() ==> cost(a,b,f,r))
+    &&& (b.probe ==> a.probe)
+}
+
+pub closed spec fn published(a: Streams,b: Streams,f: Frame,r: Result<(Action,Option<Fields>), Error>) -> bool {
+    step(a,b,f, match r { Ok((action,_)) => Ok(action), Err(e) => Err(e) })
+}
+
+proof fn pushed(a: Streams, b: Streams, id: u32)
+    requires valid(a), a.high < id, b.high == id, a.now == b.now, b.live.len() == a.live.len()+1,
+        b.live@.drop_last() == a.live@, entry(b.live@.last(),id,b.now), b.live@.last().id == id,
+        b.live@.last().receive.held == 0, b.live@.last().queued == 0,
+    ensures table(b.live@,id,b.now), total(b.live@,true) == a.receive.held, total(b.live@,false) == a.queued,
+{
+    assert forall|j: int| 0 <= j < a.live.len() implies b.live@[j] == a.live@[j] && a.live@[j].id < id by {
+        assert(b.live@.drop_last()[j] == b.live@[j]);
+    }
+    assert(b.live@[a.live.len() as int] == b.live@.last());
+}
+
+proof fn connection_change(a: Streams, b: Streams)
+    requires valid(a), b == (Streams { send: b.send, peer_cut: b.peer_cut, ..a }),
+        a.send <= b.send <= LAST, b.peer_cut <= a.peer_cut,
+    ensures valid(b),
+{}
 
 proof fn later(a: Streams, b: Streams)
     requires valid(a), b == (Streams { now: b.now, ..a }), a.now <= b.now,
