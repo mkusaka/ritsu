@@ -203,7 +203,7 @@ impl Bell {
 
     #[cold]
     fn wake(&self) {
-        let wakers = std::mem::take(&mut self.0.lock().unwrap().wakers);
+        let wakers = self.0.lock().unwrap().detach();
         wakers.into_values().for_each(call);
     }
 }
@@ -228,6 +228,11 @@ pub struct Done<'a, D> {
     number: Option<u64>,
 }
 
+#[inline]
+fn observed<D: Rolls>(rolls: &D, at: usize) -> bool {
+    rolls.with(at, |roll| roll.is_done())
+}
+
 impl<D: Rolls> Future for Done<'_, D> {
     type Output = ();
 
@@ -236,17 +241,9 @@ impl<D: Rolls> Future for Done<'_, D> {
         // Code of a user, so before the lock. The old one is dropped after it.
         let waker = context.waker().clone();
         let mut waiting = this.bell.0.lock().unwrap();
-        while this.passed < this.rolls.count() {
-            if this.rolls.with(this.passed, |roll| roll.is_done()) {
-                this.passed += 1;
-                continue;
-            }
+        if !advance(this.rolls, &mut this.passed) {
             // A ring for a later change needs this lock.
-            let number = *this.number.get_or_insert_with(|| {
-                waiting.next += 1;
-                waiting.next
-            });
-            let old = waiting.wakers.insert(number, waker);
+            let old = waiting.register(&mut this.number, waker);
             drop(waiting);
             discard(old);
             return Poll::Pending;

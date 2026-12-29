@@ -115,3 +115,68 @@ impl<T: Clone> Roll<T> {
         Toll(self.is_done())
     }
 }
+
+impl Waiting {
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(previous =>
+        requires old(self).valid(),
+            old(number).is_none() ==> old(self).next < u64::MAX,
+            old(number).is_some() ==> 0 < old(number).unwrap() <= old(self).next,
+        ensures final(self).valid(), final(number).is_some(),
+            final(self).next == old(self).next + (if old(number).is_none() { 1int } else { 0int }),
+            final(number).unwrap() == (if old(number).is_some() { old(number).unwrap() } else { final(self).next }),
+            final(self).wakers@ == old(self).wakers@.insert(final(number).unwrap(), waker),
+            previous == (if old(self).wakers@.contains_key(final(number).unwrap()) {
+                Some(old(self).wakers@[final(number).unwrap()])
+            } else { None }),
+            old(number).is_none() ==> previous.is_none(),
+    ))]
+    fn register(&mut self, number: &mut Option<u64>, waker: Waker) -> Option<Waker> {
+        let id = match *number {
+            Some(id) => id,
+            None => {
+                self.next += 1;
+                *number = Some(self.next);
+                self.next
+            }
+        };
+        self.wakers.insert(id, waker)
+    }
+
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(batch =>
+        requires old(self).valid(),
+        ensures final(self).valid(), final(self).next == old(self).next,
+            batch@ == old(self).wakers@, btree_map_wf(&batch),
+            forall|k: u64| !final(self).wakers@.contains_key(k),
+    ))]
+    fn detach(&mut self) -> BTreeMap<u64, Waker> {
+        let mut batch = BTreeMap::new();
+        std::mem::swap(&mut self.wakers, &mut batch);
+        batch
+    }
+}
+
+/// D resumes at the first roll not yet seen done, still under the bell lock.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(ready =>
+    requires *old(passed) <= rolls.reads()@.len(),
+    ensures *old(passed) <= *final(passed) <= rolls.reads()@.len(),
+        ready == (*final(passed) == rolls.reads()@.len()),
+        !ready ==> !rolls.reads()@[*final(passed) as int],
+        forall|i: int| *old(passed) <= i < *final(passed) ==> rolls.reads()@[i],
+))]
+fn advance<D: Rolls>(rolls: &D, passed: &mut usize) -> bool {
+    #[cfg_attr(verus_only, verus_spec(
+        invariant *old(passed) <= *passed <= rolls.reads()@.len(),
+            forall|i: int| *old(passed) <= i < *passed ==> rolls.reads()@[i],
+        decreases rolls.reads()@.len() - *passed,
+    ))]
+    while *passed < rolls.count() {
+        if !observed(rolls, *passed) {
+            return false;
+        }
+        *passed += 1;
+    }
+    true
+}
