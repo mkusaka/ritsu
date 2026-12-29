@@ -15,6 +15,10 @@ decision. A failure of a quick check does not stop them. They live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 
+Pull request workflows from outside contributors wait for approval on every
+run. Before approving, review changes under `.github/workflows/` first,
+including runner selection, permissions and the scripts the jobs execute.
+
 ## The scarce resource
 
 All repositories of the account share 40 jobs, 5 of them on macOS. A snapshot

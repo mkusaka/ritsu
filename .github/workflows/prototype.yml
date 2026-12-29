@@ -13,6 +13,8 @@ on:
         default: '.*'
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
         default: ubuntu-24.04
       rounds:
         description: Rounds of all runtimes for each scenario
@@ -107,7 +109,7 @@ jobs:
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     if: inputs.groups != '[]'
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
