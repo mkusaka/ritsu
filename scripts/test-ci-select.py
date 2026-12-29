@@ -55,7 +55,7 @@ DEMO = {"demo-2", "demo-4"}
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
 WHOLE = {"stable", "features", "macos"}
 STRESS = {"stress-thread", "stress-worker", "worker-stress"}
-RITSU = {"uring", "comparison", "windows", "counts"} | DEMO | MIRI - {"miri-memory"} | WHOLE | STRESS
+RITSU = {"fuzz", "uring", "comparison", "windows", "counts"} | DEMO | MIRI - {"miri-memory"} | WHOLE | STRESS
 
 
 class Table(unittest.TestCase):
@@ -77,8 +77,8 @@ class Table(unittest.TestCase):
         # These pages are included in the crate documentation, so they hold doc tests.
         # The counts measure the HTTP and WebSocket crates.
         for crate in ("http", "ws"):
-            self.check(WHOLE | STRESS | DEMO | {"counts"}, edit=[f"crates/ritsu-{crate}/README.md"])
-        self.check(WHOLE | STRESS | DEMO, edit=["crates/ritsu-tls/README.md"])
+            self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz"}, edit=[f"crates/ritsu-{crate}/README.md"])
+        self.check(WHOLE | STRESS | DEMO | {"fuzz"}, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
 
@@ -88,21 +88,22 @@ class Table(unittest.TestCase):
         self.check(http, edit=["crates/ritsu-http/src/serve.rs"])
         self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
-        # Only the tests of these crates read it.
+        # The in-memory transport is shared by tests and fuzz targets.
+        self.check(WHOLE | {"fuzz"}, edit=["crates/ritsu-http/tests/common/mod.rs"])
         self.check(WHOLE | {"fuzz"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
-        self.check(WHOLE | STRESS | DEMO | {"duplex"}, edit=["crates/ritsu-tls/src/wire.rs"])
+        self.check(WHOLE | STRESS | DEMO | {"duplex", "fuzz"}, edit=["crates/ritsu-tls/src/wire.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
         # Cargo does not compile the tests of a package for those that depend on it.
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
-            self.check(RITSU - DEMO - {"comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
+            self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
         for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
-            self.check(WHOLE | {"windows"}, edit=[path])
+            self.check(WHOLE | {"windows", "miri-proto"}, edit=[path])
         self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
         self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
@@ -151,7 +152,7 @@ class Table(unittest.TestCase):
                      "scripts/cached-verus.py", "scripts/proof_inputs.py", "Cargo.lock", "Cargo.toml", "perf/Cargo.lock",
                      ".github/workflows/suites.yml", "deny.toml", ".gitignore"):
             self.check(ALL - WATCHING, edit=[path])
-        self.check(ALL - WATCHING | {"fuzz"}, edit=["fuzz/Cargo.lock"])
+        self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
         # What a manifest changes for others is in Cargo.lock.
         self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
         self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm"}, edit=["crates/ritsu-http/Cargo.toml"])
@@ -329,6 +330,13 @@ class Coverage(unittest.TestCase):
         root = select["ROOT"]
         paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
+        for name in ("prototype", "dissect"):
+            workflow = (root / f".github/workflows/{name}.yml").read_text()
+            self.assertIn("type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm]", workflow)
+            # API dispatch must not pass a label through even if it bypasses the menu.
+            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), [
+                "${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}"
+            ])
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
         top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))

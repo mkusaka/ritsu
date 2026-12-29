@@ -24,8 +24,18 @@ for package in "linux-tools-$(uname -r)" linux-tools-generic; do
     [[ -z $perf ]] || sudo ln -sf "$perf" /usr/local/bin/perf
 done
 if ! "$HOME/.cargo/bin/cargo" "+$rust" --version >/dev/null 2>&1; then
-    curl --retry 3 --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o /tmp/rustup.sh
-    sh /tmp/rustup.sh -y --profile minimal --default-toolchain "$rust" --no-modify-path
+    # From rustup-init.sha256 alongside each installer in the Rust archive.
+    case $arch in
+        amd64) sha=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c ;;
+        arm64) sha=e3853c5a252fca15252d07cb23a1bdd9377a8c6f3efa01531109281ae47f841c ;;
+    esac
+    dir=$(mktemp -d)
+    trap 'rm -rf "$dir"' EXIT
+    url="https://static.rust-lang.org/rustup/archive/1.28.2/$(uname -m)-unknown-linux-gnu/rustup-init"
+    curl --retry 3 --proto '=https' --tlsv1.2 -fsSL "$url" -o "$dir/rustup-init"
+    echo "$sha  $dir/rustup-init" | sha256sum --check
+    chmod +x "$dir/rustup-init"
+    "$dir/rustup-init" -y --profile minimal --default-toolchain "$rust" --no-modify-path
 fi
 if [[ ! -x .tools/go/bin/go ]]; then
     mkdir -p .tools

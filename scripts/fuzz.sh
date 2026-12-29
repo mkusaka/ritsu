@@ -15,10 +15,19 @@ for target in "$@"; do cargo +nightly fuzz build "$target"; done
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 fuzz() {
+    local limit
+    case $1 in
+        hpack|http_server|tls_accept) limit=65536 ;;
+        # Both HTTP/2 trace comparisons cap input at 4096 bytes.
+        h2_connection|h2_frame) limit=4096 ;;
+        http_request|http_response|http_body|ws_handshake) limit=16384 ;;
+        http_url|ws_frames|ws_encode) limit=4096 ;;
+        *) echo "Missing input limit for $1" >&2; return 1 ;;
+    esac
     mkdir -p "fuzz/work/$1"
     # A slow input or one that allocates much also fails.
     cargo +nightly fuzz run "$1" "fuzz/work/$1" "fuzz/corpus/$1" -- \
-        -max_total_time="$seconds" -max_len=4096 -timeout=10 \
+        -max_total_time="$seconds" -max_len="$limit" -timeout=10 \
         -print_final_stats=1 >"$logs/$1.log" 2>&1 && touch "$logs/$1.passed"
 }
 for target in "$@"; do

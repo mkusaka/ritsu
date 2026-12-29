@@ -4,7 +4,8 @@
 # written to target/autobahn. Open index.html in either directory for details.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image=${AUTOBAHN_IMAGE:-crossbario/autobahn-testsuite:25.10.1}
+# Docker Hub: https://hub.docker.com/v2/repositories/crossbario/autobahn-testsuite/tags/25.10.1
+image=${AUTOBAHN_IMAGE:-crossbario/autobahn-testsuite@sha256:519915fb568b04c9383f70a1c405ae3ff44ab9e35835b085239c258b6fac3074}
 server_port=${AUTOBAHN_SERVER_PORT:-9001}
 fuzzer_port=${AUTOBAHN_FUZZER_PORT:-9002}
 out=$PWD/target/autobahn
