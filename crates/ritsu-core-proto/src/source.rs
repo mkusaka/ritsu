@@ -30,7 +30,10 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, OnceLock,
+    },
     task::{ready, Context, Poll, Waker},
     time::{Duration, Instant},
 };
@@ -68,10 +71,10 @@ pub(crate) type Readiness = readiness::Readiness<Waker>;
 /// It can outlive its runtime. The next operation that would block then adds it to the runtime
 /// where it is polled.
 pub struct Io<S: Watch> {
-    source: S,
+    source: Option<S>,
     place: OnceLock<Place>,
     /// Whether the file can live on after this, or the descriptor.
-    shared: bool,
+    shared: AtomicBool,
 }
 
 pub(crate) struct Place {
@@ -115,9 +118,9 @@ impl<S: Watch> Io<S> {
     /// The source must not block.
     pub fn new(source: S) -> Self {
         Self {
-            source,
+            source: Some(source),
             place: OnceLock::new(),
-            shared: true,
+            shared: AtomicBool::new(true),
         }
     }
 
@@ -125,20 +128,35 @@ impl<S: Watch> Io<S> {
     #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn own(source: S) -> Self {
         let mut io = Self::new(source);
-        io.shared = false;
+        *io.shared.get_mut() = false;
         io
     }
 
     /// The descriptor is about to be given out.
     #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn share(&mut self) -> &mut Self {
-        self.shared = true;
+        *self.shared.get_mut() = true;
         self
+    }
+
+    /// An AsFd borrower can duplicate the file. Exclusive teardown observes
+    /// every completed borrow, so the flag needs no ordering of its own.
+    #[cfg(all(unix, not(ritsu_model)))]
+    pub(crate) fn expose(&self) -> &S {
+        self.shared.store(true, Relaxed);
+        self.get_ref()
     }
 
     /// The source itself.
     pub fn get_ref(&self) -> &S {
-        &self.source
+        self.source.as_ref().expect("source already taken")
+    }
+
+    /// Stop watching the source before returning it, still nonblocking.
+    pub fn into_inner(mut self) -> io::Result<S> {
+        *self.shared.get_mut() = true;
+        self.unregister();
+        Ok(self.source.take().expect("source already taken"))
     }
 
     fn place(&self) -> io::Result<&Place> {
@@ -178,9 +196,8 @@ impl<S: Watch> Io<S> {
             return;
         }
         let driver = &place.home.shared.driver;
-        // The descriptor is still open here, and is closed right after this.
-        if self.shared {
-            driver.remove_with(place.key, |queue| self.source.forget(queue));
+        if self.shared.load(Relaxed) {
+            driver.remove_with(place.key, |queue| self.get_ref().forget(queue));
         } else {
             driver.remove(place.key);
         }
@@ -227,7 +244,7 @@ impl<S: Watch> Io<S> {
             if !first {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            self.source.watch(queue, key)
+            self.get_ref().watch(queue, key)
         });
         if let (Err(error), true) = (added, first) {
             // Others can wait there already.
@@ -337,7 +354,7 @@ impl<S: Watch> Io<S> {
             // and an event. If not, the kernel reports the present state after the registration,
             // so nothing that comes in between is lost.
             loop {
-                match operation(&self.source) {
+                match operation(self.get_ref()) {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     result => return Poll::Ready(result),
@@ -358,7 +375,7 @@ impl<S: Watch> Io<S> {
             if seen.is_broken() {
                 return Poll::Ready(Err(io::Error::other("the source cannot be watched")));
             }
-            match operation(&self.source) {
+            match operation(self.get_ref()) {
                 Ok(result) => {
                     if is_drained(&result) && seen.trusts_short() {
                         readiness.nothing_left(side, seen);
@@ -383,12 +400,18 @@ impl<S: Watch> Io<S> {
 
 impl<S: Watch + std::fmt::Debug> std::fmt::Debug for Io<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Io").field(&self.source).finish()
+        f.debug_tuple("Io").field(self.get_ref()).finish()
     }
 }
 
 impl<S: Watch> Drop for Io<S> {
     fn drop(&mut self) {
+        self.unregister();
+    }
+}
+
+impl<S: Watch> Io<S> {
+    fn unregister(&mut self) {
         let Some(first) = self.place.take() else {
             return;
         };
@@ -398,6 +421,9 @@ impl<S: Watch> Drop for Io<S> {
         }
     }
 }
+
+mod polling;
+pub use polling::PollState;
 
 /// One of several operations on a source. See [`Io::read_with`].
 #[must_use = "futures do nothing unless polled"]

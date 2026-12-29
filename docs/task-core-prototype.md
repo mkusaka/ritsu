@@ -434,7 +434,21 @@ went to their end without W1, and the first thread waited forever. The simulatio
 | [closing_check.rs](../crates/ritsu-core-proto/tests/closing_check.rs) | The rolls and the bell against a specification: sequences, threads, Loom and Shuttle. Ten wrong rules that were put in are refused |
 | [shutdown_shuttle.rs](../crates/ritsu-core-proto/tests/shutdown_shuttle.rs) | The whole runtime in simulated orders with threads that are held up: accepted tasks run to their end, two threads that shut down, a place of a cancelled task, a scope that ends during the grace, the end in the background |
 | [shutdown.rs](../crates/ritsu-core-proto/tests/shutdown.rs) | The same with real threads, and stuck workers |
-| [blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs) | The next section |
+| [shutdown_compat.rs](../crates/ritsu-core-proto/tests/shutdown_compat.rs) | The cases of `ritsu` for a grace on the caller's own worker and a place whose waker blocks, including background shutdown |
+| [blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs) | [Code of a user can block](#code-of-a-user-can-block) |
+
+### Descriptor waits at shutdown
+
+- Graceful shutdown uses R1–R4, W1, F1/F2 and D. A task waiting for a read, write or connection stays on its roll until it ends. It may finish during D. A descriptor or `PollState` on its own is not a task and cannot prolong D.
+- At the deadline E1/E2 refuse before cancellation. E3 drops the task's future, including a pending connection and its socket. E4 bounds the caller's wait, not the duration of a poll. Background shutdown uses E1/E2 and leaves E3 to the workers without D or E4. Neither form needs another shutdown step.
+- Each [hand-written poll](../crates/ritsu-core-proto/src/source/polling.rs) keeps a ticket and its readiness table per waiting direction, not a runtime. Completion or cancellation leaves only that ticket. A driver close wakes both sides. On migration the old table loses the ticket before the new one gets it. An edge already dispatched may still wake the task.
+- `into_inner` removes the first and all later registrations before handing back the nonblocking descriptor. A borrowed descriptor can be duplicated, so exposing it also opts into explicit kernel removal at drop. A stale state cannot cancel a ticket in a replacement table.
+
+[Shared cases](../crates/ritsu-core-proto/tests/socket_builder.rs) check re-registration, waker replacement, cancellation of both directions and a started connect. `poll_state_outlives_the_driver` in [Shuttle](../crates/ritsu-core-proto/tests/runtime_shuttle.rs) races both edges with extraction, cancellation and background shutdown. These are tests and simulated schedules, not a proof of kernel delivery.
+
+Compare the same scheduler on the base and candidate in CI. Require no extra allocations or bytes in `prototype-counts` (`spawn_join`), no extra system calls per `spawn_on_worker`, and no repeatable instruction increase for `spawn-inside-1`, `yield-1-task` or `ping-pong-1-worker` in `dissect` with `group=instructions`. Also compare `prototype-work` for existing sockets. The task and scheduler paths do not change; the cost of checking that a descriptor is still present needs the CI comparison.
+
+### Earlier checks of the shutdown protocol
 
 Rules that were broken on purpose, 20 in the runtime and ten in the list: each is noticed by a test. Two of them showed that a test was missing or too weak: the
 order at the end of a task, and the wait until everybody was told. That a sleeping worker has to report is noticed only with real threads and not by the simulation.

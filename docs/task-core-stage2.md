@@ -13,7 +13,7 @@ does not repeat them.
 
 | The others | State on 2026-12-29 |
 | --- | --- |
-| Sockets and timers are served within 20 ms while all workers are blocked | Not built. [Design and limits](task-core-blocked.md) |
+| Sockets and timers are served within 20 ms while all workers are blocked | Built in the prototype, and a Linux sample met the limit. Repeat it on the version that replaces. [Design and limits](task-core-blocked.md) |
 | The shutdown is proved | Tests only |
 | The [long soak](core-soak.md) has passed | Both 9,000 s runs passed on `5884675d`, before the scheduler changes of 29 December. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
 | Windows, macOS and Linux | The prototype runs on all three. Timers on Windows are [later](platforms.md#the-new-core-on-windows) |
@@ -26,7 +26,7 @@ None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on
 | --- | --- | --- |
 | 1. Tests that name no worker | Tests use ordinary submission and total counts unless they check a placement API or the present scheduler or driver. [Present-core cases](#what-the-trial-showed) stay beside portable checks. | Run the portable tests through the prototype shim. It currently includes only selected files, not the whole runtime suite. |
 | 2. Callers use what both cores offer | The demo uses the runtime defaults for I/O and stealing. HTTP `serve` already uses `JoinSet::spawn_wait`. Only `HyperExecutor::on_worker` still needs `spawn_on`; it becomes plain `spawn` at replacement. | No other application caller selects a worker or an `IoDriver`. The stress and duplex tests still exercise both drivers, and measuring programs keep their controls. |
-| 3. Missing features in the prototype | A shutdown that lets tasks finish and one that does not wait. Its sockets get `PollState`, `into_inner` and `SocketBuilder` | The tests of `ritsu` for them pass on it |
+| 3. Shutdown and sockets in the prototype | Both shutdown forms already exist. Unix descriptors now have `PollState`, `into_inner` and `SocketBuilder` | Shared [shutdown](../crates/ritsu-core-proto/tests/shutdown_compat.rs) and [socket cases](../crates/ritsu-core-proto/tests/socket_builder.rs) pass through the shim. See [rules and remaining checks](task-core-prototype.md#descriptor-waits-at-shutdown) |
 | 4. **`LocalExecutor`, and a foreign `block_on`. Open** | See [below](#open-a-thread-without-a-runtime) | No operation there is slower than on the present core |
 | 5. Move the files | `ritsu-core-proto/src` goes to `ritsu/src/core`, 9,200 lines. `ritsu` does not name them yet. The old crate stays as a [shell](#what-moves) that compiles them for its tests, Loom and Shuttle | Paths only. No proof, count or test changes |
 | 6. Rehearsal on a branch | The replacement, with all of CI, Windows and macOS, the soak and the baseline through `ritsu`. It is not merged, and it is rebased until the conditions are met | Its list of changed tests is read by somebody else |

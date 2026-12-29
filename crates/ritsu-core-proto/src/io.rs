@@ -1,55 +1,114 @@
-//! What the modules of `ritsu` for signals and child processes need of its driver, on top of the
-//! new one. Those files are compiled here by their paths.
-use crate::source::Io;
+//! Descriptor adapter for the socket, signal and process modules shared with `ritsu`.
+use crate::{datagram, source::Io};
 use rustix::event::{poll, PollFd, PollFlags, Timespec};
-use std::{io, os::fd::AsFd};
+use std::{
+    io,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd},
+};
 
 pub(crate) use crate::base::{AsyncRead, AsyncWrite, Transfer};
+pub use crate::{
+    net::{TcpListener, TcpStream},
+    source::PollState,
+    udp::UdpSocket,
+    unix::{UnixDatagram, UnixListener, UnixStream},
+};
 
-/// `ritsu::io::Async`, as far as it is used. The end of a pipe can go to another child, so the kernel
-/// is told when one is dropped. `Io::new` does that.
+#[path = "../../ritsu/src/io/net.rs"]
+mod options;
+#[path = "../../ritsu/src/io/socket_builder.rs"]
+mod socket_builder;
+pub use socket_builder::SocketBuilder;
+
+/// A nonblocking descriptor watched by the runtime.
 #[derive(Debug)]
-pub(crate) struct Async<T: AsFd>(Io<T>);
+pub struct Async<T: AsFd>(pub(crate) Io<T>);
+
+impl<T: AsFd> AsFd for Async<T> {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.expose().as_fd()
+    }
+}
+impl<T: AsFd> AsRawFd for Async<T> {
+    fn as_raw_fd(&self) -> RawFd {
+        self.as_fd().as_raw_fd()
+    }
+}
+
+impl<T: AsFd> std::ops::Deref for Async<T> {
+    type Target = Io<T>;
+    fn deref(&self) -> &Io<T> {
+        &self.0
+    }
+}
 
 impl<T: AsFd> Async<T> {
-    /// Set the descriptor to nonblocking mode and watch it. Outside of a runtime it is watched
-    /// from its first use on. A kernel that refuses to watch it is an error here only inside of
-    /// a runtime.
-    pub(crate) fn new(source: T) -> io::Result<Self> {
+    /// Set nonblocking mode. Outside a runtime registration waits until first use.
+    pub fn new(source: T) -> io::Result<Self> {
         rustix::io::ioctl_fionbio(&source, true)?;
         let io = Io::new(source);
         io.watch_if_possible()?;
         Ok(Self(io))
     }
 
-    pub(crate) fn get_ref(&self) -> &T {
-        self.0.get_ref()
+    pub(crate) fn own(source: T) -> Self {
+        Self(Io::own(source))
     }
 
-    pub(crate) async fn read_with<R>(
-        &self,
-        operation: impl FnMut(&T) -> io::Result<R>,
-    ) -> io::Result<R> {
-        self.0.read_with(operation).await
+    /// Return the descriptor, still nonblocking, after removing its registrations.
+    pub fn into_inner(self) -> io::Result<T> {
+        self.0.into_inner()
     }
 
-    pub(crate) async fn write_with<R>(
-        &self,
-        operation: impl FnMut(&T) -> io::Result<R>,
-    ) -> io::Result<R> {
-        self.0.write_with(operation).await
-    }
-
-    /// Wait until a read attempt would not block.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) async fn readable(&self) -> io::Result<()> {
-        let check = |source: &T| {
-            let mut entry = [PollFd::new(source, PollFlags::IN)];
-            match poll(&mut entry, Some(&Timespec::default()))? {
-                0 => Err(io::ErrorKind::WouldBlock.into()),
-                _ => Ok(()),
-            }
-        };
-        self.0.read_with(check).await
+        self.read_with(|source| check(source, PollFlags::IN)).await
+    }
+}
+
+include!("../../ritsu/src/io/connection_steps.rs");
+macro_rules! connection_items {
+    ($($item:item)*) => { $($item)* };
+}
+connection_steps!(connection_items);
+
+fn check(source: &impl AsFd, flags: PollFlags) -> io::Result<()> {
+    let mut entry = [PollFd::new(source, flags)];
+    if poll_ready(poll(&mut entry, Some(&Timespec::default()))?) {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+
+impl Async<std::net::TcpStream> {
+    async fn established(fd: OwnedFd) -> io::Result<Self> {
+        let stream = Self::own(fd.into());
+        stream
+            .write_with(|source| check(source, PollFlags::OUT))
+            .await?;
+        let status = stream.get_ref().take_error();
+        connected(stream, status, |s| s.get_ref().peer_addr())
+    }
+}
+
+// SocketBuilder calls this before applying any options.
+mod driver {
+    use rustix::net::{self, AddressFamily, SocketType};
+    use std::{io, os::fd::OwnedFd};
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn socket(domain: AddressFamily, kind: SocketType) -> io::Result<OwnedFd> {
+        let flags = net::SocketFlags::NONBLOCK | net::SocketFlags::CLOEXEC;
+        Ok(net::socket_with(domain, kind, flags, None)?)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(super) fn socket(domain: AddressFamily, kind: SocketType) -> io::Result<OwnedFd> {
+        let fd = net::socket(domain, kind, None)?;
+        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+        net::sockopt::set_socket_nosigpipe(&fd, true)?;
+        rustix::io::ioctl_fionbio(&fd, true)?;
+        Ok(fd)
     }
 }
