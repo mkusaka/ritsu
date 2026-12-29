@@ -2861,3 +2861,68 @@ cross-targets. No runtime tests ran on those cross-targets locally.
 
 The next question is whether the scheduled run stays below the limit of 90 minutes
 for each job. One dispatched run cannot show the spread between hosts.
+
+## 2026-12-29 — HTTP/2 step 6 on a simulated transport
+
+The [driver](../crates/ritsu-http/src/h2/driver.rs) is private and compiled only
+for tests. No public server, protocol selection or default changed. One owner
+polls both directions. It processes at most 32 input frames, two field blocks
+and 32 output frames per turn. A read split across turns delays launch until
+its last reset. A join, not a reset, returns a child slot. An empty join set
+completed immediately; polling that wait again panicked in the one-worker
+short-I/O test. The driver now replaces the wait on wake.
+
+- **Tests:** `cargo +stable test -p ritsu-http --lib h2::` exercises D1–D9 and
+  D11–D14 plus cancellation, panic and shutdown, including 100 full response
+  slots. `cargo +stable test -p ritsu-http-proto --test h2_clients` replays
+  eight client event sequences. These are not interoperability results.
+- **Model:** `cargo +stable test -p ritsu-check --test h2_mailbox` uses the
+  same slot transitions under a Loom mutex. It checks conservation of one
+  command across publication, selection, reset and close. It does not model
+  transport delivery, the notifier or the executor. No new proof.
+- **Limits:** The experiment reserves 5 MiB per connection before receiving,
+  covering credit, page slack and scratch. It charges compacted heads, trailer
+  reserves, encoded blocks and one outstanding command per stream. This is
+  conservative admission accounting, not measured RSS. The response path uses
+  at most 8 KiB per command and waits for flush before the next one. It uses
+  bounded scans, not an optimized ready list. Cleanup assumes terminating
+  polls and reports how many children remain after the wait.
+
+Next: recheck on the replacement task core. D10 and real transport, differential,
+soak and performance gates remain [step 7 work](http2-design.md#independently-landable-steps).
+
+## 2026-12-29 — HTTP/2 in-memory peers and schedules
+
+- `cargo +stable test -p ritsu-compat --features hyper --test h2_driver`
+  runs the private driver against h2 0.4.21. Two 640 KiB echoes share one
+  connection. The released client also checks HEAD, empty DATA, trailers,
+  cancellation, early completion and drain. Two identical byte scripts against
+  both servers agree: a missing method resets stream 1, stream 3 echoes body
+  and trailers with 200, and GOAWAY ends at 3. DATA on stream zero instead
+  ends the connection at 0 without dispatch (RFC 9113 §§6.1, 6.8, 8.1.1).
+- `cargo +stable test -p ritsu-http --lib h2::` includes 48 seeded schedules
+  and a sibling progressing past a zero window. A CONNECT 501 kept its head
+  charge because no endpoint could return it. Release on flush only if no
+  child or endpoint remains: a joined handler can hand its endpoint off.
+
+These are tests, not proofs of fairness or interoperability on a network.
+The raw replay uses the same HPACK decoder to observe both outputs, with
+explicit expected fields. Next: a test listener for pinned h2spec and D10
+before considering real transport.
+
+## 2026-12-29 — HTTP/2 prior knowledge on loopback
+
+`python3 scripts/h2spec.py` on macOS arm64 with the pinned v2.6.0 macOS
+amd64 release: 146 tests, 139 passed, 0 skipped, 7 failed. The stable CI
+suite checks the [case list and reasons](../scripts/h2spec.py) against
+`target/h2spec.xml`, including unexpected passes. Five cases expect errors
+instead of minimal processing on closed streams (including a skipped ID);
+two expect rejection of deprecated self-dependencies. No change to the
+protocol. A five-byte fixture lets the negative-window test run.
+
+The ignored `h2_driver` test serves concurrent loopback connections on Ritsu
+with independent simulated clocks. D10 checks rejection with the fixture
+switched off and no HTTP/1.1 fallback or h2c upgrade when enabled. These
+are default-suite tests, not proofs or a shipped server. They trust the
+pinned tool and its JUnit ordering. Next: repeat on Linux and test ALPN
+selection when a TLS entry point exists.

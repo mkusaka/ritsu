@@ -1,0 +1,176 @@
+use super::{cx, driver::Driver, mail::*, Error, Socket, PAGE};
+use crate::{Response, ServeConfig};
+use ritsu::{coop::yield_now, sim::Clock, sync::CancellationToken, Runtime};
+use ritsu_http_proto::{Headers, Status};
+use std::{
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    },
+    time::Duration,
+};
+
+#[path = "../../../ritsu-check/src/rng.rs"]
+mod rng;
+
+const GET: &[u8] = b"\x82\x86\x84\x01\x01x";
+const N: usize = 12;
+
+#[derive(Default)]
+struct Counts {
+    started: AtomicUsize,
+    ended: AtomicUsize,
+    eof: AtomicUsize,
+}
+struct Guard(Arc<Counts>);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.0.ended.fetch_add(1, Relaxed);
+    }
+}
+
+// Keep the driver and children on one worker. Randomize when the owner gives
+// the children a turn, then use only actual wakes with virtual time frozen.
+async fn schedule(seed: u64, spawner: ritsu::runtime::Spawner) {
+    let mut rng = rng::Rng::new(seed);
+    let clock = Clock::default();
+    let counts = Arc::new(Counts::default());
+    let c = counts.clone();
+    let handler = Arc::new(move |mut x: Endpoint| {
+        c.started.fetch_add(1, Relaxed);
+        let guard = Guard(c.clone());
+        async move {
+            let mut body = Vec::new();
+            let mut buf = [0; 31];
+            loop {
+                let n = x.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&buf[..n]);
+                yield_now().await;
+            }
+            guard.0.eof.fetch_add(1, Relaxed);
+            x.respond(Response::new(Status::OK).body(body), Headers::new())
+                .await
+        }
+    });
+    let server = Arc::new(Server::default());
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    let mut d = Driver::new(&mut io, spawner, server.clone(), seed).unwrap();
+    let budget = d.budget.clone();
+    let base = budget.used.load(Relaxed);
+    let mut expected = vec![None; N];
+    for i in 0..N {
+        d.wire.io.frame(1, 4, 2 * i as u32 + 1, GET);
+    }
+    let mut order: Vec<_> = (0..N).collect();
+    let fatal = rng.chance(25);
+    let drop_owner = !fatal && rng.chance(20);
+    let shutdown = 10 + rng.below(80);
+    for turn in 0..256 {
+        let admitted = d.tasks.len() == N;
+        let socket = &mut d.wire.io;
+        socket.read = if rng.chance(20) { 0 } else { 1 + rng.below(64) };
+        socket.write = if rng.chance(40) { 0 } else { 1 + rng.below(47) };
+        socket.flush = rng.chance(60);
+        if admitted && !order.is_empty() && rng.chance(60) {
+            let i = order.swap_remove(rng.below(order.len()));
+            let id = 2 * i as u32 + 1;
+            let data = vec![id as u8; 1 + rng.below(127)];
+            socket.frame(0, 0, id, &data);
+            if i != 0 && rng.chance(30) {
+                socket.frame(3, 0, id, &8u32.to_be_bytes());
+            } else {
+                socket.frame(0, 1, id, &[]);
+                expected[i] = Some(data);
+            }
+        }
+        clock.advance(rng.below(8) as u64);
+        d.turn(&mut cx(), clock.now(), &handler).unwrap();
+        assert!(d.frames <= 32 && d.wire.controls.len() <= 128);
+        assert!(d.tasks.len() <= N && d.queued_data() <= N * CHUNK);
+        assert!(budget.output.load(Relaxed) <= MIB && budget.used.load(Relaxed) <= 16 * MIB);
+        assert!(d.wire.codec.pending().len() <= PAGE + 9);
+        if rng.chance(50) {
+            yield_now().await;
+        }
+        if turn >= shutdown
+            && order.is_empty()
+            && (!fatal || (d.wire.io.input.is_empty() && d.wire.pos == d.wire.end))
+        {
+            break;
+        }
+    }
+    assert!(order.is_empty());
+    assert_eq!(d.tasks.len(), N);
+    let stop = CancellationToken::new();
+    if fatal {
+        assert!(d.wire.io.input.is_empty() && d.wire.pos == d.wire.end);
+        d.wire.io.frame(0, 0, 0, &[]);
+        d.wire.io.frame(1, 5, 99, GET);
+        d.wire.io.read = 9;
+    } else {
+        d.wire.io.read = PAGE;
+        stop.cancel();
+    }
+    d.wire.io.write = PAGE + 9;
+    d.wire.io.flush = true;
+    let mut run = Box::pin(d.run(clock, stop, ServeConfig::default(), handler));
+    if drop_owner {
+        use std::future::Future;
+        assert!(run.as_mut().poll(&mut cx()).is_pending());
+        drop(run);
+        while budget.used.load(Relaxed) != base {
+            yield_now().await;
+        }
+    } else {
+        let result = run.await;
+        if fatal {
+            assert_eq!(result, (Err(Error::Protocol), 0));
+            assert_eq!(io.input.len(), 9 + GET.len());
+            let frames = io.frames();
+            assert_eq!(frames.last().unwrap().0, 7);
+            assert_eq!(frames.iter().filter(|f| f.0 == 7).count(), 1);
+        } else {
+            assert_eq!(result, (Ok(()), 0));
+            let frames = io.frames();
+            assert_eq!(frames.iter().filter(|f| f.0 == 7).count(), 1);
+            assert_eq!(counts.eof.load(Relaxed), expected.iter().flatten().count());
+            for (i, want) in expected.iter().enumerate() {
+                let mut ends = 0;
+                let mut body = Vec::new();
+                for &(ty, flags, id, b) in &frames {
+                    if id != 2 * i as u32 + 1 || ty == 8 {
+                        continue;
+                    }
+                    assert!(want.is_some() && ends == 0 && ty <= 1);
+                    if ty == 0 {
+                        body.extend_from_slice(b);
+                    }
+                    ends += flags & 1;
+                }
+                assert_eq!(ends, u8::from(want.is_some()));
+                assert_eq!(body, want.as_deref().unwrap_or_default());
+            }
+        }
+    }
+    assert_eq!(counts.started.load(Relaxed), counts.ended.load(Relaxed));
+    assert_eq!(budget.output.load(Relaxed), 0);
+    assert_eq!(budget.used.load(Relaxed), base);
+    drop(budget);
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn seeded_driver_schedules() {
+    let rt = Runtime::new(1, 64).unwrap();
+    for seed in 1..=48 {
+        eprintln!("HTTP/2 schedule seed={seed}");
+        let task = rt.spawn(schedule(seed, rt.spawner())).unwrap();
+        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), task))
+            .unwrap()
+            .unwrap();
+    }
+}

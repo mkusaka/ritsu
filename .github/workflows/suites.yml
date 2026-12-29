@@ -171,6 +171,7 @@ jobs:
           path: |
             .tools/ci-out
             target/autobahn
+            target/h2spec.xml
             fuzz/artifacts
           include-hidden-files: true
           if-no-files-found: ignore
