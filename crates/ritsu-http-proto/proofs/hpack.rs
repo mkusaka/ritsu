@@ -3,7 +3,7 @@ use vstd::prelude::*;
 #[path = "../src/h2/hpack/bits.rs"]
 mod bits;
 #[path = "../src/h2/hpack/bounds.rs"]
-mod bounds;
+pub(crate) mod bounds;
 #[path = "../src/h2/hpack/decode.rs"]
 mod decode;
 #[path = "../src/h2/hpack/encode.rs"]

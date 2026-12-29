@@ -66,6 +66,61 @@ fn receive(input: &[u8], mut h: [u8; 14], mut filled: usize, role: rules::Role,
     }
 }
 
+// Hide the independent admission and round-trip facts from the coupled client.
+fn read(bytes: &[u8], h: &mut [u8;14], filled: &mut usize, role: rules::Role, open: bool,
+        size: &mut usize, limits: (usize,usize)) -> (r: Result<(usize, Option<rules::Frame>), rules::ProtocolError>)
+    requires *old(filled) < 14, *old(size) <= limits.1,
+    ensures ({
+        let p = old(h)@.take(*old(filled) as int);
+        let (n,d) = wire_lemma::scan(p,bytes@,role,open,*old(size),limits);
+        &&& *final(filled) == *old(filled) + n && 0 <= n <= bytes.len()
+        &&& final(h)@.take(*final(filled) as int) == p + bytes@.take(n)
+        &&& *final(size) == wire_lemma::charged(d, *old(size))
+        &&& d == match r { Ok((_, f)) => Ok(f), Err(e) => Err(e) }
+        &&& r.is_ok() ==> r.unwrap().0 == n
+        &&& d == Ok(None::<rules::Frame>) ==> *final(filled) < 14 && n == bytes.len()
+    }),
+{
+    rules::read_header(bytes,h,filled,role,open,size,limits)
+}
+
+// Compare live prefixes and charges, not the unfilled scratch array.
+fn split_header(h: [u8;14], filled: usize, size: usize, role: rules::Role, open: bool,
+                limits: (usize,usize), bytes: &[u8], cut: usize)
+    requires filled < 14, size <= limits.1, cut <= bytes.len(),
+{
+    let (mut u, mut v) = (h,h);
+    let (mut a, mut b) = (filled,filled);
+    let (mut x, mut y) = (size,size);
+    let all = read(bytes,&mut u,&mut a,role,open,&mut x,limits);
+    let first = read(&bytes[..cut],&mut v,&mut b,role,open,&mut y,limits);
+    let divided = match first {
+        Ok((_,None)) => read(&bytes[cut..],&mut v,&mut b,role,open,&mut y,limits),
+        _ => first,
+    };
+    proof {
+        let p = h@.take(filled as int);
+        let l = bytes@.take(cut as int);
+        let r = bytes@.skip(cut as int);
+        assert(l+r =~= bytes@);
+        assert(l =~= bytes@.subrange(0,cut as int));
+        assert(l.take(cut as int) =~= l);
+        wire_lemma::split(p,l,r,role,open,size,limits);
+        assert(a == b && x == y);
+        if a - filled <= cut { assert(bytes@.take(a-filled) =~= l.take(a-filled)); }
+        if a >= filled + cut { assert(p + bytes@.take(a-filled) =~= (p+l) + r.take(a-filled-cut)); }
+        assert(u@.take(a as int) == v@.take(b as int));
+    }
+    match (all, divided) {
+        (Err(e),Err(f)) => assert(e == f),
+        (Ok((n,f)),Ok((k,g))) => {
+            assert(f == g);
+            assert(n == if first == Ok((cut,None::<rules::Frame>)) { cut + k } else { k as int });
+        },
+        _ => assert(false),
+    }
+}
+
 // Only the consumed prefix belongs to this frame, even when a second
 // frame follows it or the first part already finishes the payload.
 fn split(input: &[u8], cut: usize, received: usize, length: usize)

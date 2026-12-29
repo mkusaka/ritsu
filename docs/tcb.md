@@ -76,6 +76,22 @@ randomized traces against slices and a table of optional values, including
 partial drains and reacquisition. This samples the assumptions; it cannot
 establish std's implementation or the soundness of the verifier.
 
+### Experimental HTTP/3 field sections
+
+The [receiver proof](../crates/ritsu-http-proto/proofs/h3_fields.rs) is generic
+in two synchronous, deterministic, non-unwinding operations (`Sections`).
+Their results are uninterpreted, not assumed to be successful. The concrete
+`Wire` implementation is checked by review and [tests](../crates/ritsu-http-proto/tests/h3_fields.rs),
+not by the trait contract. `decode` selects the head or trailer budget and
+calls [static QPACK](qpack-proof.md). Its Huffman reader is the verified
+[HPACK bit loop](hpack-proof.md); the concrete tree, wrapper selection and
+error translation are tested. `project` uses the shared token, method, host, target,
+trailer and header checks and constructs the HTTP types, including joining
+Cookie and preserving the declared length and sensitivity. These conversions,
+std collection growth and drops are outside the non-unwinding proof. The
+`h3_request` corpus compares the result to the HTTP/2 receiver on the same
+lists. No clock, transport or user callback runs in the field layer.
+
 ### HTTP/2 vector reservation
 
 [The frame proof](http2-frame-proof.md) supplies a standard-library
@@ -101,6 +117,17 @@ truthfully. A terminal transport error precludes replay even if a lower layer
 buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
+
+### HTTP/2 stream allocation and codec boundaries
+
+The [stream root](../crates/ritsu-http-proto/proofs/h2_streams.rs) supplies the
+missing std specification for `Vec::reserve_exact`: for the bounded requests
+here (length plus additional at most 65,536), successful allocation preserves
+the element sequence. No capacity or allocator behavior is inferred. See
+`cancel_during_trailers_releases_padded_data_once` (fragment growth and live
+entries) and `priority_ids_and_active_bound` (idle reservation). The frame
+and field adapters supply values, not verified implementations of those
+codecs. See [stream contracts](http2-proof.md).
 
 ### Recent ownership and service boundaries
 

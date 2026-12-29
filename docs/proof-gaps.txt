@@ -80,7 +80,6 @@ direct  crates/ritsu-http/src/pool.rs drop
 direct  crates/ritsu-http/src/pool.rs new
 direct  crates/ritsu-http/src/server.rs collect
 direct  crates/ritsu-stress/src/probe.rs wake
-direct  crates/ritsu-stress/src/socket.rs new
 direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream/loan.rs drop
 direct  crates/ritsu-tls/src/stream/loan.rs drop
@@ -120,6 +119,8 @@ model-only  crates/verus-memory/proofs/partition.rs
 model-only  crates/verus-memory/proofs/strong.rs
 model-only  crates/verus-memory/proofs/tickets.rs
 no-production  crates/ritsu-http/src/h2/locked.rs
+no-production  crates/ritsu-http-proto/src/h3/qpack/exercise.rs
+no-production  crates/ritsu-http-proto/src/h3/qpack/tests.rs
 no-production  crates/ritsu-http/src/h2/mod.rs
 no-production  crates/ritsu-http/src/h2/output.rs
 no-production  crates/ritsu-http/src/h2/slot.rs

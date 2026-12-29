@@ -52,7 +52,7 @@ PROJECTED = {
 SUITES = {
     "liveness": ["scripts/temporal.sh"],
     "runtime-controls": ["scripts/slot-control.sh", "scripts/e2e.sh"],
-    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh", "scripts/tls-control.sh"],
+    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh", "scripts/tls-control.sh", "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh"],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
     "weak-even": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
     "weak-odd": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],

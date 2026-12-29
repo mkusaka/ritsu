@@ -1,7 +1,138 @@
-use crate::rules::network;
+use crate::rules::{network, at, end, length, Frame, Opcode, ProtocolError, Role};
 use vstd::prelude::*;
 
 verus! {
+pub open spec fn first_error(x: u8, open: bool) -> Option<ProtocolError> {
+    let c = x & 15u8;
+    if x & 112u8 != 0 { Some(ProtocolError::ReservedBits) }
+    else if c != 0 && c != 1 && c != 2 && c != 8 && c != 9 && c != 10 { Some(ProtocolError::UnknownOpcode(c)) }
+    else if c >= 8 && x & 128u8 == 0 { Some(ProtocolError::FragmentedControl) }
+    else if c == 0 && !open { Some(ProtocolError::UnexpectedContinuation) }
+    else if (c == 1 || c == 2) && open { Some(ProtocolError::UnfinishedMessage) }
+    else { None }
+}
+
+pub open spec fn control(op: Opcode) -> bool {
+    op == Opcode::Close || op == Opcode::Ping || op == Opcode::Pong
+}
+
+pub open spec fn second_error(x: u8, role: Role, op: Opcode) -> Option<ProtocolError> {
+    if role == Role::Server && x & 128u8 == 0 { Some(ProtocolError::Unmasked) }
+    else if role == Role::Client && x & 128u8 != 0 { Some(ProtocolError::Masked) }
+    else if control(op) && x & 127u8 > 125 { Some(ProtocolError::ControlTooLong) }
+    else { None }
+}
+
+pub open spec fn charge(op: Opcode, size: usize, n: u64) -> int {
+    if control(op) { size as int } else if op == Opcode::Continuation { size + n } else { n as int }
+}
+
+pub open spec fn length_error(short: u8, n: u64, op: Opcode, size: usize, limits: (usize, usize)) -> Option<ProtocolError> {
+    if n >= 9223372036854775808 { Some(ProtocolError::LengthOverflow) }
+    else if (short == 126 && n < 126) || (short == 127 && n < 65536) { Some(ProtocolError::NonMinimalLength) }
+    else if n > usize::MAX || (!control(op) && n > limits.0) { Some(ProtocolError::FrameTooBig) }
+    else if charge(op, size, n) > limits.1 { Some(ProtocolError::MessageTooBig) }
+    else { None }
+}
+
+pub type Decision = Result<Option<Frame>, ProtocolError>;
+
+// A length can fail before the four key bytes arrive. No test reads past h.
+#[verifier::opaque]
+pub(crate) open spec fn decide(h: Seq<u8>, role: Role, open: bool, size: usize, limits: (usize, usize)) -> Decision {
+    let op = match h[0] & 15u8 {
+        0 => Opcode::Continuation, 1 => Opcode::Text, 2 => Opcode::Binary,
+        8 => Opcode::Close, 9 => Opcode::Ping, _ => Opcode::Pong,
+    };
+    if let Some(e) = first_error(h[0], open) { Err(e) }
+    else if h.len() < 2 { Ok(None) }
+    else if let Some(e) = second_error(h[1], role, op) { Err(e) }
+    else if h.len() < at(h) { Ok(None) }
+    else if let Some(e) = length_error(h[1] & 127u8, length(h), op, size, limits) { Err(e) }
+    else if h.len() < end(h, role) { Ok(None) }
+    else {
+        let i = at(h);
+        Ok(Some(Frame { fin: h[0] & 128u8 != 0, opcode: op, length: length(h) as usize, received: 0,
+            key: if role == Role::Server { Some([h[i], h[i+1], h[i+2], h[i+3]]) } else { None } }))
+    }
+}
+
+pub(crate) open spec fn charged(d: Decision, size: usize) -> usize {
+    match d { Ok(Some(f)) => charge(f.opcode, size, f.length as u64) as usize, _ => size }
+}
+
+// Keep the first non-pending result, including its logical byte count on error.
+#[verifier::opaque]
+pub(crate) open spec fn scan(h: Seq<u8>, w: Seq<u8>, role: Role, open: bool, size: usize, limits: (usize, usize)) -> (int, Decision)
+    decreases w.len(),
+{
+    if w.len() == 0 { (0, Ok(None)) } else {
+        let prev = scan(h, w.drop_last(), role, open, size, limits);
+        if prev.1 == Ok(None::<Frame>) { (w.len() as int, decide(h + w, role, open, size, limits)) } else { prev }
+    }
+}
+
+pub(crate) proof fn next(h: Seq<u8>, w: Seq<u8>, n: int, role: Role, open: bool, size: usize, limits: (usize, usize))
+    requires 0 < n <= w.len(), scan(h, w.take(n-1), role, open, size, limits) == (n-1, Ok(None::<Frame>)),
+    ensures ({
+        let d = decide(h + w.take(n), role, open, size, limits);
+        &&& scan(h, w.take(n), role, open, size, limits) == (n, d)
+        &&& d != Ok(None::<Frame>) ==> scan(h, w, role, open, size, limits) == (n, d)
+    }),
+    decreases w.len(),
+{
+    reveal(scan);
+    assert(w.take(n).drop_last() =~= w.take(n-1));
+    if n < w.len() {
+        assert(w.drop_last().take(n-1) =~= w.take(n-1));
+        assert(w.drop_last().take(n) =~= w.take(n));
+        next(h, w.drop_last(), n, role, open, size, limits);
+    } else { assert(w.take(n) =~= w); }
+}
+
+pub(crate) proof fn prefixes(h: Seq<u8>, w: Seq<u8>, role: Role, open: bool, size: usize, limits: (usize, usize))
+    ensures ({
+        let (n,d) = scan(h, w, role, open, size, limits);
+        &&& 0 <= n <= w.len()
+        &&& d == Ok(None::<Frame>) ==> n == w.len()
+        &&& n == 0 ==> d == Ok(None::<Frame>)
+        &&& n > 0 ==> d == decide(h + w.take(n), role, open, size, limits)
+        &&& forall|i: int| 0 < i < n ==> #[trigger] decide(h + w.take(i), role, open, size, limits) == Ok(None::<Frame>)
+    }),
+    decreases w.len(),
+{
+    reveal(scan);
+    if w.len() > 0 {
+        let a = w.drop_last();
+        prefixes(h, a, role, open, size, limits);
+        let (n,d) = scan(h, a, role, open, size, limits);
+        assert(w.take(w.len() as int) =~= w);
+        assert(w.take(n) =~= a.take(n));
+        assert forall|i: int| 0 < i < n implies #[trigger] decide(h + w.take(i), role, open, size, limits) == Ok(None::<Frame>) by {
+            assert(w.take(i) =~= a.take(i));
+        }
+    }
+}
+
+pub(crate) proof fn split(h: Seq<u8>, a: Seq<u8>, b: Seq<u8>, role: Role, open: bool, size: usize, limits: (usize, usize))
+    ensures ({
+        let first = scan(h, a, role, open, size, limits);
+        let (n,d) = scan(h + a, b, role, open, size, limits);
+        scan(h, a+b, role, open, size, limits) == if first.1 == Ok(None::<Frame>) { (a.len()+n,d) } else { first }
+    }),
+    decreases b.len(),
+{
+    reveal(scan);
+    if b.len() == 0 {
+        assert(a+b =~= a);
+        prefixes(h, a, role, open, size, limits);
+    } else {
+        split(h, a, b.drop_last(), role, open, size, limits);
+        assert((a+b).drop_last() =~= a+b.drop_last());
+        assert(h+(a+b) =~= (h+a)+b);
+    }
+}
+
 pub proof fn data_bits(x: u8)
     requires x == 129 || x == 130,
     ensures (x & 112u8) == 0, (x & 128u8) == 128,

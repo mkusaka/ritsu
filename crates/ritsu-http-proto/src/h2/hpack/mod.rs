@@ -1,7 +1,7 @@
 //! Bounded HPACK for complete field blocks (RFC 7541). No HTTP validation,
 //! framing or I/O. Drive one decoder in wire order, including refused streams.
 mod bits;
-mod bounds;
+pub(crate) mod bounds;
 #[cfg(test)]
 mod codes;
 mod decode;
@@ -11,6 +11,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 
+use crate::packed;
 pub use bits::Error;
 #[cfg(test)]
 use bounds::integer;
@@ -23,6 +24,11 @@ use tables::STATIC;
 /// set-cookie. No connection state changes, even if the result is discarded.
 pub fn encode(block: Block, fields: &[Field]) -> Result<Vec<u8>, Error> {
     encode::encode(block, fields, &STATIC)
+}
+
+#[cfg(feature = "unstable-h3")]
+pub(crate) fn expand(input: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+    bits::decode(&huffman::TREE, input, output)
 }
 
 impl Default for Decoder {
