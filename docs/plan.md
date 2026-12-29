@@ -50,7 +50,7 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Long [soak](core-soak.md) and [overload](overload.md) with 32 cores, about $0.66 | The version that will replace | No leak, no hang, recovery reported |
 | Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
 | Limits for tasks, bytes, jobs and time for each connection by default | The replacement, and the result on fair admission | One client cannot use up the server. The owner decides on the defaults |
-| HTTP/2: streams, driver, server that is switched on by hand | Frames and HPACK. The driver also for the replacement | Steps 5 to 7 of the [design](http2-design.md), then its gate against hyper |
+| HTTP/2: driver, and a server that is switched on by hand | Streams and flow control, and the replacement | Steps 6 and 7 of the [design](http2-design.md), then its gate against hyper |
 | Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core
