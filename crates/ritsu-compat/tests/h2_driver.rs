@@ -89,7 +89,8 @@ mod native {
         let mut buf = [0; 8192];
         while x.read(&mut buf).await? != 0 {}
         x.respond(
-            Response::new(Status::OK).body(b"ok".to_vec()),
+            // h2spec 6.9.2 needs at least five DATA bytes to shrink the window.
+            Response::new(Status::OK).body(b"hello".to_vec()),
             Headers::new(),
         )
         .await

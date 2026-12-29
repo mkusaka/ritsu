@@ -1,0 +1,153 @@
+"""Run the pinned default (non-strict) suites against the private driver."""
+import collections
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import select
+import socket
+import subprocess
+import tarfile
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+VERSION = 'v2.6.0'
+SHA256 = {
+    'linux': '157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318',
+    'darwin': '981cb9f90a6f5e36300063022bd4eb7438d3dcf66d63a146a8541359697d1601',
+}
+COUNTS = {'generic': 44, 'http2': 94, 'hpack': 8}
+REPORT = Path('target/h2spec.xml')
+
+# h2spec reports expected events followed by the last observed event in <error>.
+CREDIT = 'WINDOW_UPDATE Frame (length:4, flags:0x00, stream_id:0)'
+EXPECTED = {
+    # RFC 9113 §5.1 permits minimal processing on ALL closed streams instead
+    # of 7540's STREAM_CLOSED. After peer reset, account DATA and decode
+    # HEADERS (RFC 7541 §2.2) without opening another request.
+    'http2/5.1/8': (CREDIT,),
+    # The initial connection window grant can arrive after the handshake.
+    'http2/5.1/9': ('Timeout', CREDIT),
+    # Same choice after both END_STREAMs: return connection credit for DATA
+    # and preserve the compression context for HEADERS, without a reset.
+    'http2/5.1/11': (CREDIT,),
+    'http2/5.1/12': ('Timeout', CREDIT),
+    # §5.1.1 closes skipped IDs immediately. Treat the lower odd ID as
+    # closed (§5.1), not a new stream; only stream 5 gets a response.
+    'http2/5.1.1/2': ('DATA Frame (length:5, flags:0x01, stream_id:5)',),
+    # RFC 9113 §§5.3.2, 6.2–3 and RFC 9218 §2: no RFC 7540 dependency
+    # tree. Ignore self-dependency in HEADERS (reply) and PRIORITY (silent).
+    'http2/5.3.1/1': ('DATA Frame (length:5, flags:0x01, stream_id:1)',),
+    'http2/5.3.1/2': ('Timeout', CREDIT),
+}
+
+
+def check(report, status):
+    counts = collections.Counter()
+    differences = {}
+    for suite in ET.parse(report).getroot():
+        package = suite.attrib['package']
+        for index, case in enumerate(suite.findall('testcase'), 1):
+            counts[package.split('/')[0]] += 1
+            if len(case):
+                issue, = case
+                event = issue.text.splitlines()[-1] if issue.tag == 'error' else issue.tag
+                differences[f'{package}/{index}'] = event
+    unexpected = any(event not in EXPECTED.get(key, ()) for key, event in differences.items())
+    if counts != COUNTS or status != 1 or unexpected or differences.keys() != EXPECTED.keys():
+        raise SystemExit(f'h2spec exit={status}, counts={counts}\nactual={differences}\nexpected={EXPECTED}')
+    print('Matched all seven expected differences; no skips.')
+
+
+def fetch(directory):
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    if machine in ('arm64', 'aarch64') and system == 'linux':
+        print(f'Skipping h2spec {VERSION}: no official Linux arm64 release.')
+        return None
+    if system not in SHA256 or machine not in ('arm64', 'aarch64', 'amd64', 'x86_64'):
+        raise SystemExit('Unsupported h2spec platform')
+    # Apple silicon runs the official macOS amd64 release under Rosetta.
+    url = f'https://github.com/summerwind/h2spec/releases/download/{VERSION}/h2spec_{system}_amd64.tar.gz'
+    archive = directory / 'release.tgz'
+    subprocess.run(['curl', '-fsSL', '--retry', '3', '--max-time', '60', url, '-o', archive], check=True)
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256[system]:
+        raise SystemExit('h2spec archive checksum mismatch')
+    binary = directory / 'h2spec'
+    with tarfile.open(archive) as release:
+        binary.write_bytes(release.extractfile('h2spec').read())
+    binary.chmod(0o700)
+    return binary
+
+
+@contextlib.contextmanager
+def listener(binary, mode):
+    cmd = [binary, '--ignored', '--exact', 'native::h2spec', '--nocapture']
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, env=dict(os.environ, RITSU_TEST_MODE=mode)) as child:
+        try:
+            deadline = time.monotonic() + 10
+            output = b''
+            while select.select([child.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                chunk = os.read(child.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                output += chunk
+                for line in output.split(b'\n')[:-1]:
+                    if line.startswith(b'READY '):
+                        yield int(line.split()[1])
+                        if child.poll() is not None:
+                            raise SystemExit('listener exited early')
+                        return
+            raise SystemExit('listener did not announce readiness')
+        finally:
+            child.kill()
+            child.wait(timeout=5)
+
+
+def reject(port, request, disabled=False):
+    with socket.create_connection(('127.0.0.1', port), timeout=3) as peer:
+        data = bytearray()
+        try:
+            peer.sendall(request)
+            while chunk := peer.recv(4096):
+                data.extend(chunk)
+                if len(data) > 4096:
+                    raise SystemExit('unexpected response to rejected input')
+        except ConnectionResetError:
+            pass
+        # An enabled server may send its SETTINGS and window grant before
+        # reading the bad preface, then GOAWAY. Never ACK, serve or upgrade.
+        while data:
+            size = 9 + int.from_bytes(data[:3], 'big')
+            if disabled or size > len(data) or data[3] not in (4, 7, 8) or data[4]:
+                raise SystemExit(f'unexpected response: {data!r}')
+            del data[:size]
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        tool = fetch(Path(tmp))
+        if tool is None:
+            return
+        cmd = ['cargo', '+stable', 'test', '--locked', '-p', 'ritsu-compat', '--features', 'hyper',
+               '--test', 'h2_driver', '--no-run', '--message-format=json-render-diagnostics']
+        messages = subprocess.check_output(cmd, text=True).splitlines()
+        binary, = [m['executable'] for m in map(json.loads, messages) if m.get('executable')]
+        with listener(binary, 'off') as port:
+            reject(port, b'PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n' + bytes.fromhex('000000040000000000'), True)
+        with listener(binary, 'prior-knowledge') as port:
+            head = b'GET / HTTP/1.1\r\nHost: localhost\r\n'
+            reject(port, head + b'\r\n')
+            reject(port, head + b'Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABk\r\n\r\n')
+            print('D10 cleartext checks passed', flush=True)
+            REPORT.parent.mkdir(exist_ok=True)
+            REPORT.unlink(missing_ok=True)
+            result = subprocess.run([tool, *COUNTS, '-p', str(port), '-j', REPORT], timeout=90)
+            check(REPORT, result.returncode)
+
+
+if __name__ == '__main__':
+    main()

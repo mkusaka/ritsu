@@ -2909,3 +2909,20 @@ These are tests, not proofs of fairness or interoperability on a network.
 The raw replay uses the same HPACK decoder to observe both outputs, with
 explicit expected fields. Next: a test listener for pinned h2spec and D10
 before considering real transport.
+
+## 2026-12-29 — HTTP/2 prior knowledge on loopback
+
+`python3 scripts/h2spec.py` on macOS arm64 with the pinned v2.6.0 macOS
+amd64 release: 146 tests, 139 passed, 0 skipped, 7 failed. The stable CI
+suite checks the [case list and reasons](../scripts/h2spec.py) against
+`target/h2spec.xml`, including unexpected passes. Five cases expect errors
+instead of minimal processing on closed streams (including a skipped ID);
+two expect rejection of deprecated self-dependencies. No change to the
+protocol. A five-byte fixture lets the negative-window test run.
+
+The ignored `h2_driver` test serves concurrent loopback connections on Ritsu
+with independent simulated clocks. D10 checks rejection with the fixture
+switched off and no HTTP/1.1 fallback or h2c upgrade when enabled. These
+are default-suite tests, not proofs or a shipped server. They trust the
+pinned tool and its JUnit ordering. Next: repeat on Linux and test ALPN
+selection when a TLS entry point exists.
