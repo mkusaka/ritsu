@@ -93,6 +93,169 @@ async fn text(socket: &mut WebSocket<TcpStream>) -> Option<String> {
     }
 }
 
+async fn expect_ok(mut stream: TcpStream) {
+    let mut status = [0; 12];
+    stream.read_exact(&mut status).await.unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+    let mut buf = [0; 512];
+    while stream.read(&mut buf).await.unwrap() != 0 {}
+}
+
+#[test]
+fn service_trial() {
+    let site = Site::new();
+    let quota = ritsu::io::TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let mut server = site.start_with_quota(
+        &[
+            "--max-paste-bytes",
+            "131072",
+            "--max-pastes",
+            "2",
+            "--max-connections",
+            "2",
+            "--compact-ms",
+            "50",
+            "--drain-ms",
+            "5000",
+        ],
+        Some(quota.local_addr().unwrap().port()),
+    );
+    let web = site.web();
+    let url = server.url(true, "/pastes/report");
+    let metrics = server.url(true, "/metrics");
+    let tmp = site.data().join("tmp");
+    run(async {
+        let base = loop {
+            let page = send(&web, Method::Get, &metrics, "").await.body;
+            if metric(&page, "demo_janitor_starts_total") > 0 {
+                break page;
+            }
+            sleep(Duration::from_millis(10)).await;
+        };
+        let data = "x".repeat(131072);
+        assert_eq!(
+            send(&web, Method::Put, &url, data.clone()).await.status,
+            201
+        );
+        assert_eq!(
+            send(&web, Method::Put, &url, vec![0; 131073]).await.status,
+            413
+        );
+        let small = server.url(true, "/pastes/small");
+        assert_eq!(send(&web, Method::Put, &small, "ok").await.status, 201);
+        let full = server.url(true, "/pastes/extra");
+        assert_eq!(send(&web, Method::Put, &full, "more").await.status, 507);
+
+        // Stall the first body, not the handshake. Only a new GET can succeed.
+        let accept = || async {
+            let (mut stream, _) = quota.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert!(head.len() < 4096);
+                let mut byte = [0];
+                stream.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            assert!(head.starts_with(b"GET /kv/quota HTTP/1.1\r\n"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n")
+                .await
+                .unwrap();
+            stream
+        };
+        let upstream = async {
+            let _stalled = accept().await;
+            accept().await.write_all(b"500000").await.unwrap();
+        };
+        let summary = server.url(true, "/summary.json");
+        let (answer, ()) = ritsu::join!(send(&web, Method::Get, &summary, ""), upstream);
+        assert_eq!(answer.status, 200);
+        assert_eq!(
+            answer.headers.get_str("content-type"),
+            Some("application/json")
+        );
+        assert_eq!(
+            answer.body,
+            r#"{"count":2,"upper_median_bytes":131072,"quota_bytes":500000}"#
+        );
+        let invalid = async { accept().await.write_all(b"broken").await.unwrap() };
+        let (answer, ()) = ritsu::join!(send(&web, Method::Get, &summary, ""), invalid);
+        assert_eq!(answer.status, 502);
+        assert_eq!(send(&web, Method::Delete, &small, "").await.status, 204);
+
+        let mut a = join(&server, "ann").await;
+        assert_eq!(text(&mut a).await.unwrap(), "here 1 ann");
+        let mut b = join(&server, "bob").await;
+        for socket in [&mut a, &mut b] {
+            assert_eq!(text(socket).await.unwrap(), "here 2 ann bob");
+        }
+        a.send("ready").await.unwrap();
+        for socket in [&mut a, &mut b] {
+            assert_eq!(text(socket).await.unwrap(), "msg 1 ann ready");
+        }
+        // Both plain slots are occupied. The backlog must drain when one frees up.
+        let mut queued = TcpStream::connect(server.http).await.unwrap();
+        queued
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(timeout(Duration::from_millis(100), queued.read(&mut [0]))
+            .await
+            .is_err());
+        b.close(CloseCode::NORMAL).await.unwrap();
+        expect_ok(queued).await;
+        a.close(CloseCode::NORMAL).await.unwrap();
+
+        let partial = || async {
+            let mut stream = TcpStream::connect(server.http).await.unwrap();
+            let request = b"PUT /pastes/report HTTP/1.1\r\nHost: localhost\r\n\
+                            Content-Length: 6\r\nConnection: close\r\n\r\nabc";
+            stream.write_all(request).await.unwrap();
+            while !std::fs::read_dir(&tmp)
+                .unwrap()
+                .any(|file| file.unwrap().metadata().unwrap().len() == 3)
+            {
+                sleep(Duration::from_millis(10)).await;
+            }
+            stream
+        };
+        let slow = partial().await;
+        assert_eq!(send(&web, Method::Get, &url, "").await.body, data);
+        drop(slow);
+        loop {
+            let page = send(&web, Method::Get, &metrics, "").await.body;
+            if metric(&page, "demo_connections") == 1
+                && metric(&page, "demo_active_requests") == 1
+                && metric(&page, "demo_chat_members") == 0
+                && metric(&page, "demo_compactions_total") > 0
+                && metric(&page, "ritsu_tasks") <= metric(&base, "ritsu_tasks")
+                && metric(&page, "process_open_fds") <= metric(&base, "process_open_fds")
+                && std::fs::read_dir(&tmp).unwrap().count() == 0
+            {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(send(&web, Method::Get, &url, "").await.body, data);
+        let mut last = partial().await;
+        server.signal("-TERM");
+        while !read(&server.log).contains("\"message\":\"stopping\"") {
+            sleep(Duration::from_millis(10)).await;
+        }
+        last.write_all(b"def").await.unwrap();
+        expect_ok(last).await;
+    });
+    assert!(
+        server.wait(Duration::from_secs(10)).success(),
+        "{}",
+        read(&server.log)
+    );
+    assert_eq!(std::fs::read_dir(tmp).unwrap().count(), 0);
+    let pastes = site.data().join("pastes");
+    assert_eq!(std::fs::read_dir(&pastes).unwrap().count(), 1);
+    assert_eq!(read(&pastes.join("report")), "abcdef");
+}
+
 #[test]
 fn pastes_over_both_listeners() {
     let site = Site::new();

@@ -156,6 +156,12 @@ impl Store {
         (index.entries.len(), index.bytes)
     }
 
+    /// Snapshot only the sizes so the summary can sort outside the index lock.
+    pub(crate) async fn sizes(&self) -> Vec<u64> {
+        let index = self.index.read().await;
+        index.entries.values().map(|entry| entry.size).collect()
+    }
+
     /// Names and entries in order.
     pub async fn list(&self) -> Vec<(String, Entry)> {
         let index = self.index.read().await;
