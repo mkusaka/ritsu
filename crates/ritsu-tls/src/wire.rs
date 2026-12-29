@@ -113,8 +113,8 @@ pub(crate) use wakers::Wakers;
 enum Slot<W> {
     Idle(W),
     Busy(Pin<Box<dyn Future<Output = Done<W>> + Send>>),
-    /// Only while moving between the other two states.
-    Moving,
+    /// Moving into a send, or permanently unavailable after a panic.
+    Vacant,
 }
 
 #[path = "stream/fault.rs"]
@@ -165,7 +165,19 @@ impl<W: AsyncWrite + 'static> Sender<W> {
         if let Slot::Busy(operation) = &mut self.slot {
             self.wakers.register(side, cx.waker());
             let waker = Waker::from(self.wakers.clone());
-            let mut done = ready!(operation.as_mut().poll(&mut Context::from_waker(&waker)));
+            // A future that unwound cannot be resumed by the other half.
+            let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                operation.as_mut().poll(&mut Context::from_waker(&waker))
+            }));
+            let mut done = match poll {
+                Ok(result) => ready!(result),
+                Err(payload) => {
+                    self.slot = Slot::Vacant;
+                    self.fault = Some(Fault::Reported(io::ErrorKind::BrokenPipe));
+                    self.wakers.finish(side);
+                    std::panic::resume_unwind(payload);
+                }
+            };
             self.slot = Slot::Idle(done.io);
             done.buffer.clear();
             self.buffer = done.buffer;
@@ -206,7 +218,7 @@ impl<W: AsyncWrite + 'static> Sender<W> {
 
     /// Begin an operation. The sender must be idle. Poll it to make progress.
     pub(crate) fn start(&mut self, task: Task) {
-        match std::mem::replace(&mut self.slot, Slot::Moving) {
+        match std::mem::replace(&mut self.slot, Slot::Vacant) {
             Slot::Idle(io) => {
                 self.unflushed = matches!(task, Task::Records);
                 let buffer = std::mem::take(&mut self.buffer);

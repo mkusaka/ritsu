@@ -16,6 +16,20 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch proved; split session propagation tested, open D | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
 
+## Outer sender loan (decision 0267)
+
+| Property | Production functions | Evidence before this work | If wrong, a peer could |
+| --- | --- | --- | --- |
+| One sender, returned even on Pending; extraction only when idle | `sending`, `push`, `Sending::drop`, `into_inner` | Reentry and cancellation tested | Stall both halves or interrupt a record |
+| One opposite waiter; retry after cloning, latest registration wins | `sending`, `Sending::drop` | Reentry tested | Strand a poll after cancellation |
+| Failure during a loan requests one broadcast on return | `TlsReadHalf::feed`, `Sending::drop` | Failure tests, concurrent forwarding unproved | Leave the writer waiting after rejection |
+| No waker clone, retirement or wake inside the sender lock | `sending`, `Sending::drop`, `feed` | Successful reentry tested | Deadlock a synchronous callback |
+
+Count one uncontended async read of one ready record and one write accepted and
+sent in one poll, with an idle sender and no control traffic. Compare adapter
+mutex acquisitions, waker clones and explicit atomic operations to `759dcead`.
+Do not count dependency internals or infer elapsed time from these counts.
+
 ## What the verifier checks
 
 [The root](../crates/ritsu-tls/proofs/transport.rs) imports ordinary Rust from

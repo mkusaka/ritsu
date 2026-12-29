@@ -879,20 +879,67 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_synchronous_transport_wake_can_reenter_the_other_half() {
+    fn shared<W: AsyncWrite + 'static>(writer: W) -> Arc<Shared<W>> {
         let config = crate::client_config(rustls::RootCertStore::empty()).unwrap();
         let client =
             rustls::ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap())
                 .unwrap();
-        let shared = Arc::new(Shared {
-            sender: Mutex::new(SendSlot::new(Sender::new(Writer))),
+        Arc::new(Shared {
+            sender: Mutex::new(SendSlot::new(Sender::new(writer))),
             session: Mutex::new(Session {
                 conn: client.into(),
                 failure: None,
                 closed: false,
             }),
-        });
+        })
+    }
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_panicking_writer_releases_the_reader_and_is_never_polled_again() {
+        struct Panics;
+        impl AsyncWrite for Panics {
+            async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                let mut first = true;
+                poll_fn(|_| {
+                    if std::mem::take(&mut first) {
+                        Poll::Pending
+                    } else {
+                        panic!("inner writer");
+                    }
+                })
+                .await
+            }
+        }
+        let shared = shared(Panics);
+        let reader = Arc::new(Count::default());
+        let waker = Waker::from(reader.clone());
+        shared.push(&mut Context::from_waker(&waker), Side::Read);
+        let mut cx = Context::from_waker(Waker::noop());
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shared.poll_flush(&mut cx, Side::Write)
+        }));
+        assert!(panic.is_err());
+        assert!(shared.sender.try_lock().unwrap().available.is_some());
+        for side in [Side::Read, Side::Write] {
+            assert!(matches!(
+                shared.poll_flush(&mut cx, side),
+                Poll::Ready(Err(_))
+            ));
+        }
+        assert_eq!(reader.0.load(Relaxed), 1);
+    }
+
+    #[test]
+    fn a_synchronous_transport_wake_can_reenter_the_other_half() {
+        let shared = shared(Writer);
         let check = Arc::new(Check(shared.clone(), AtomicUsize::new(0)));
         let waker = Waker::from(check.clone());
         let mut cx = Context::from_waker(&waker);
