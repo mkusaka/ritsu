@@ -2863,3 +2863,14 @@ cross-targets. No runtime tests ran on those cross-targets locally.
 - `cargo +stable test --locked -p ritsu-core-proto --features counters,lazy-role --test counters --test net --test lookout --test blocking_wakers -- --test-threads 1`
   passed 23 tests. Does avoiding the final empty pop save measurable Linux
   CPU without changing wake rates, p99 or rescue latency?
+
+## 2026-12-29 — Lookout handoff at callback entry
+
+- `cargo +stable test --locked -p ritsu-core-proto --test lookout_loom -- --nocapture`
+  reproduced a second worker entering user code before delivery and a
+  `Duration::MAX` overflow at `7092bdd5`. With serialized delivery and
+  checked addition, eight tests pass, including controls for early clear,
+  late re-arm and missing mask recheck. The model uses the production
+  sleep and rest methods, SC mask observations and a persistent queue
+  request. It checks one or two samples, not OS delivery or fairness.
+  Does the slow-path lock affect p99 or rescue latency on Linux?

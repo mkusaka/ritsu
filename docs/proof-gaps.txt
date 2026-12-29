@@ -18,6 +18,7 @@ direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/driver.rs gather
 direct  crates/ritsu-core-proto/src/driver/lookout.rs assist
 direct  crates/ritsu-core-proto/src/driver/lookout.rs help
+direct  crates/ritsu-core-proto/src/driver/lookout/rest.rs rest
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
 direct  crates/ritsu-core-proto/src/metrics.rs turns_in
@@ -122,6 +123,7 @@ model-only  crates/verus-memory/proofs/tickets.rs
 no-production  crates/ritsu-core-proto/src/place.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
+no-proof  crates/ritsu-core-proto/src/driver/lookout/rest.rs
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sleep.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs

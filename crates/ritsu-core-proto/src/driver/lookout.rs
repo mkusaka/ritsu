@@ -4,11 +4,13 @@ use super::*;
 use crate::metrics::Lookout as Action;
 use crate::sys::sync::{atomic::AtomicU64, Condvar};
 use std::time::Duration;
+mod rest;
 
 pub(super) struct Lookout {
     outer: Queue,
     interval: Duration,
     resting: AtomicBool,
+    rearm: Mutex<()>,
     help: AtomicU64,
     #[cfg(feature = "counters")]
     requested: [crate::sys::sync::atomic::AtomicU32; 64],
@@ -21,6 +23,7 @@ impl Lookout {
             interval,
             outer: Queue::new()?,
             resting: AtomicBool::new(false),
+            rearm: Mutex::new(()),
             help: AtomicU64::new(0),
             #[cfg(feature = "counters")]
             requested: std::array::from_fn(|_| crate::sys::sync::atomic::AtomicU32::new(0)),
@@ -28,26 +31,10 @@ impl Lookout {
             ready: Condvar::new(),
         })
     }
-    pub(super) fn stop(&self) {
-        // Pair with the check under the lock in caller.
-        drop(self.calls.lock().unwrap());
-        self.ready.notify_all();
-        self.outer.notify();
-    }
 }
 impl Driver {
     pub(crate) fn awake(&self) {
-        let r = &self.lookout;
-        if r.resting.load(SeqCst) && r.resting.swap(false, SeqCst) {
-            // One alarm covers all turns until the next sample. Queues without
-            // a movable deadline need an interrupt even before the wait starts.
-            #[cfg(feature = "counters")]
-            crate::metrics::add(76, 1);
-            let due = sys::time::now() + r.interval;
-            if !r.outer.set_alarm(|| Some(due)) {
-                r.outer.notify();
-            }
-        }
+        self.lookout.awake();
     }
     pub(crate) fn help(&self, me: usize) -> u64 {
         let help = &self.lookout.help;
@@ -132,7 +119,7 @@ impl Driver {
             let sample = now >= scan;
             if sample {
                 count(Count::Looks, 1);
-                scan = now + r.interval;
+                scan = r.next(now);
                 let mut stalled = 0;
                 let mut work = 0;
                 for (i, last) in prior.iter_mut().enumerate() {
@@ -168,13 +155,10 @@ impl Driver {
             if sample && asleep == all {
                 // The worker clears its bit then tests resting. One of us
                 // sees the other even if it never reached the kernel wait.
-                r.resting.store(true, SeqCst);
-                if self.duty.sleepers() == all {
+                if r.rest(|| self.duty.sleepers() == all) {
                     #[cfg(feature = "counters")]
                     crate::metrics::add(75, 1);
                     due = None;
-                } else {
-                    r.resting.store(false, SeqCst);
                 }
             }
             let mut remaining = active;

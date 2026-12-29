@@ -52,7 +52,7 @@ not additive estimates. A gated null rejects a **material** effect, not all cost
 
 1. **Outer alarm and wake cycles (5–15%).** The old screen counted 0.485
    x64 returns/reply at 5k singles. Use the already implemented rest-only
-   comparison `745f55d2` → `852e4522` in the [scheduler protocol](lookout-light-load.md),
+   comparison `745f55d2` → `544164f4` in the [scheduler protocol](lookout-light-load.md),
    not another no-helper arm. Flat returns or replacement by costly re-arms
    without >3% savings refute the proposed benefit. Compare timerfd calls,
    sleeps and worker versus auxiliary CPU, not re-arm counts alone.
@@ -76,7 +76,7 @@ not additive estimates. A gated null rejects a **material** effect, not all cost
 ## Dispatch and decision
 
 On the measurement tip, use `prototype.yml`: `groups=["lookout"]`,
-`runtimes=ritsu,tokio,proto-lazy+852e4522,proto-lazy+852e4522@h32,proto-lazy`,
+`runtimes=ritsu,tokio,proto-lazy+544164f4,proto-lazy+544164f4@h32,proto-lazy`,
 `only=.*`, `workers=2`, `rounds=5`, `hosts=[1,2,3]`, `window=10000`,
 `checks=true`, `runner=ubuntu-24.04`, then `ubuntu-24.04-arm`. The default
 haul is 32. `perf/baseline.py:94–111` builds archived controls from the
@@ -93,7 +93,7 @@ accept worse p99 against unchanged, lone-child help p99 >1 ms or blocked
 socket/timer callback maxima >20 ms. Keep both references and raw rounds.
 
 Separately use `dissect.yml`: `group=threads`, `only=single-5000-64|single-5000|even-paced`,
-`runtimes=ritsu,tokio,proto-lazy+852e4522,proto-lazy`, `workers=2`,
+`runtimes=ritsu,tokio,proto-lazy+544164f4,proto-lazy`, `workers=2`,
 `rounds=3`, `hosts=[1,2,3]`, same runners in order. `threads` samples the
 middle quarter and divides by replies/4; reject missing traces and treat
 rates as estimates. Thread ranks are by CPU, not identities. Use `group=profile`

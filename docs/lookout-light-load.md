@@ -58,8 +58,13 @@ writes `lookout.csv` for timing, `lookout-counts.md` for the subsequent
 instrumented windows and `rescue.txt` for the release tests. Apply the
 rules above to the raw rows, not the workflow's descriptive summary.
 `client_peak` is the busiest closed client thread's CPU fraction. A
-`lookout_rearms` increment means one successful exchange of the rest flag
-and an alarm request or interrupt, not necessarily a timer system call.
+`lookout_rearms` increment counts an alarm request or interrupt, not
+necessarily a timer system call. The [Loom model](../crates/ritsu-core-proto/tests/lookout_loom.rs)
+found that clearing rest before making the request lets a second worker
+enter user code with no deadline and no request. Serialize rest publication
+and re-arm, keeping rest visible through the request. A worker that sees
+no rest still skips the lock. An interval that overflows the clock falls
+back to 100 years for both the scan and the re-arm.
 No new per-poll write is needed. An all-asleep sample clears subscriptions
 and turn history before rest. An alarm installed before wait entry survives
 because an empty deadline does not cancel an earlier alarm. On queues with
