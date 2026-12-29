@@ -150,6 +150,64 @@ fn input(case: Case) -> Socket {
     wire
 }
 
+// A real socket can become writable again even if the peer never reads.
+struct Gate<S> {
+    io: S,
+    blocked: bool,
+}
+
+impl<S: PollRead> PollRead for Gate<S> {
+    fn poll_read(
+        &mut self,
+        s: &mut PollState,
+        cx: &mut Context<'_>,
+        dst: &mut [u8],
+    ) -> Poll<io::Result<usize>> {
+        self.io.poll_read(s, cx, dst)
+    }
+}
+
+impl<S: PollWrite> PollWrite for Gate<S> {
+    fn poll_write(
+        &mut self,
+        s: &mut PollState,
+        cx: &mut Context<'_>,
+        src: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.blocked {
+            Poll::Pending
+        } else {
+            self.io.poll_write(s, cx, src)
+        }
+    }
+    fn poll_write_vectored(
+        &mut self,
+        s: &mut PollState,
+        cx: &mut Context<'_>,
+        src: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        if self.blocked {
+            Poll::Pending
+        } else {
+            self.io.poll_write_vectored(s, cx, src)
+        }
+    }
+    fn poll_flush(&mut self, s: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.blocked {
+            Poll::Pending
+        } else {
+            self.io.poll_flush(s, cx)
+        }
+    }
+    fn poll_close_write(
+        &mut self,
+        s: &mut PollState,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.io.poll_close_write(s, cx)
+    }
+}
+
 // Stay below each rate limit while a non-reader fills the control queue.
 async fn fill_controls<S, H, F>(
     d: &mut Driver<S>,
@@ -200,6 +258,7 @@ async fn exercise(
     io: impl PollRead + PollWrite,
 ) {
     let server = Arc::<Server>::default();
+    let io = Gate { io, blocked: false };
     let mut d = Driver::new(io, rt.spawner(), server.clone(), 1).unwrap();
     let base = server.0.load(Relaxed);
     let clock = Clock::default();
@@ -327,6 +386,7 @@ async fn exercise(
                 }
                 if case != Queued && !again && (d.wire.dirty || !d.wire.codec.pending().is_empty())
                 {
+                    d.wire.io.blocked = true;
                     break;
                 }
                 ritsu::coop::yield_now().await;
