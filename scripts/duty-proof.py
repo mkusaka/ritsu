@@ -146,15 +146,63 @@ def check_pushes():
     begin = text.index("impl Locked<'_> {")
     end = text.index("\n}\n", begin)
     outside = text[:begin] + text[end:]
-    for adds in ("Queued::at(", "queue.movable.push", "queue.movable.extend", "queue.pinned.push", "queue.latest.replace", "queue.push"):
+    for adds in ("Queued::at(", "queue.movable.push", "queue.movable.extend", "queue.pinned.push", "queue.latest.replace",
+                 "queue.push", "queue.enqueue(", "queue.give(", "queue.keep(", "queue.hand(", "queue.haul("):
         if adds in outside:
             raise SystemExit(f"runtime.rs adds a task outside of Locked: {adds}")
 
 
+def check_delivery():
+    """Pin the glue between the checked steps, including the two system endpoints."""
+    cuts = {
+        "runtime.rs": [
+            "match self.give(start.wrapping_add(offset) % count, task) { Ok(()) => return, Err(back) => task = back, } "
+            "} self.exits.destroy(task);",
+            "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
+            "debug_assert!(!locked.queue.closed); locked.keep(group);",
+            "let taken = locked.queue.take_half(self.haul); locked.has_offer(&self.driver.duty); drop(locked); "
+            "count(Count::Moves, taken.len()); let mut own = self.workers[thief].lock(); own.haul(taken);",
+            "let mut locked = self.workers[worker].lock(); let queued = locked.give(task)?; "
+            "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); Ok(())",
+            "let Some(queued) = locked.hand(group) else { return false; }; count(Count::Pushed, moved); "
+            "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); true",
+            "let queued = queued.after_unlock(locked); if here { queued.by_itself(); shared.offer(pile); } "
+            "else { shared.tell(queued, movable); }",
+            "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
+            "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.driver.wake(call);",
+        ],
+        "marks.rs": [
+            "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",
+            "token::take(&mut &self.seats[me.worker].token)",
+            "sleep::tell(&mut &self.asleep, queued)", "self.set_token(wake.worker)",
+            "sleep::set_token(&mut &self.seats[worker].token, worker)",
+            "sleep::make_bed(&mut &self.seats[me.worker].in_queue, in_queue);",
+            "token::try_park(&mut &self.seats[me.worker].token)",
+            "sleep::find(&self.seats[ring.worker].in_queue, ring)",
+        ],
+        "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
+        "driver.rs": [
+            "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
+            "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
+            "else { self.bells[ring.worker].0.ring(); } }",
+        ],
+    }
+    for file, paths in cuts.items():
+        lines = (CRATE / "src" / file).read_text().splitlines()
+        source = " ".join(" ".join(line.partition("//")[0] for line in lines).split())
+        for path in paths:
+            if source.count(path) != 1:
+                raise SystemExit(f"review the delivery path in {file}: {path}")
+
+
 def main():
     check_pushes()
+    check_delivery()
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
-    refuse("crates/ritsu-core-proto", "src/duty.rs", "proofs/watch.rs", WRONG, "--verify-only-module", "duty")
+    refuse("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs", WRONG,
+           "--verify-only-module", "duty",
+           also=("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",
+                 "verus-memory/proofs/support/std_specs.rs"))
 
 
 if __name__ == "__main__":

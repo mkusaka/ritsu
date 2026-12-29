@@ -488,6 +488,9 @@ impl LocalExecutor {
     }
 
     /// Queue a future without polling it. Each task has a unique signal even when storage is reused.
+    ///
+    /// The number of tasks has no limit. If a client can cause one, take a permit of a
+    /// [`Semaphore`](crate::primitives::Semaphore) first and keep it in the future.
     pub fn spawn_local<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Task<T> {
         let mut registry = self.jobs.borrow_mut();
         let id = registry.reserve();

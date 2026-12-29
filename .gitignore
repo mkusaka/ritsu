@@ -27,3 +27,4 @@ rustc-ice-*.txt
 .tools/
 .envrc.local
 /multicore-results/
+__pycache__/

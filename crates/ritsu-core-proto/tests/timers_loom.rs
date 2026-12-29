@@ -109,6 +109,23 @@ fn no_deadline_is_visible_without_the_count() {
     });
 }
 
+#[test]
+fn cancellation_or_expiration_owns_the_observer_once() {
+    loom::model(|| {
+        let timers = Arc::new(timers::Timers::new(1));
+        let observer = Waker::noop().clone();
+        let alarm = timers.add(Some(0), after(0), observer.clone(), || One).0;
+        let other = timers.clone();
+        let cancel = thread::spawn(move || other.cancel(alarm).is_some());
+        let mut fired = Vec::new();
+        timers.take_due(&mut fired, |_| ());
+        // With one timer, cancellation returns the store's token iff it won.
+        assert_eq!(fired.len() + usize::from(cancel.join().unwrap()), 1);
+        assert!(fired.iter().all(|w| w.will_wake(&observer)));
+        assert!(timers.first().is_none());
+    });
+}
+
 /// One thread fires what is due while another one cancels it.
 #[test]
 fn a_timer_is_fired_or_cancelled_and_leaves_no_count() {

@@ -30,6 +30,9 @@ impl Source {
         // Destructors of other thread locals may still create timers.
         Self(CURRENT.try_with(|c| c.borrow().clone()).unwrap_or(None))
     }
+    pub(super) fn system() -> Self {
+        Self(None)
+    }
     pub(in crate::io) fn now(&self) -> Instant {
         match &self.0 {
             Some(shared) => shared.timeline.lock().unwrap().now(),

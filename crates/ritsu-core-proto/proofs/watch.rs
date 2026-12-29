@@ -34,20 +34,18 @@
 //   duty.rs does not verify if it takes the steps in a wrong order.
 // - scripts/duty-proof.py changes duty.rs to earlier and other wrong rules. All are refused.
 //
-// Replaced here: src/marks.rs. That each of its functions is the operation that its name
-// says is trusted. So is sequential consistency, which it asks for with SeqCst.
+// This root supplies tracked marks. proofs/token.rs checks the production seat and
+// routing steps separately on SC words. Other marks and SeqCst semantics are trusted.
 //
 // **Assumed, and not proved on the production text:**
 //
-// - What runtime.rs does in one step, the contracts of `duty::Sleeper`: a look into the own
-//   queue holds its lock, and after a look at the others or the wakers of events the worker
-//   looks into its queue again. The order of the steps is in duty.rs and is proved. The module
-//   `outside` takes the steps that change something.
+// - The caller selects the matching guard and seat. `outside` checks the locked observation,
+//   publication and debt transfer through duty to the ring endpoint. The order of the steps
+//   of `duty::Sleeper` is checked in duty.rs; patrol and the actual system waits are external.
 // - `wait` returns after a ring at its place. For the bell this is a condition variable or an
 //   event queue, and for the role the event queue of the kernel.
-// - Whoever adds a task gets a `Queued`, whoever takes a bit a `Wake`, whoever sets the token of a
-//   parked worker a `Ring`. Only these pay the debts of 3 and 5. The compiler and Clippy refuse to
-//   ignore one, but `drop` would pass.
+// - Holders eventually pay the debts of 3 and 5. Source checks pin the dispatch calls;
+//   a tracked obligation shows what is owed, not that the responsible thread makes progress.
 // - Whoever changes the movable tasks of a queue makes a `Pile` of their number, with the rule
 //   in marks.rs of when they are spare. An `Empty` exists only while the lock of its queue is
 //   held. That the queue is really empty then is not checked.
@@ -62,7 +60,7 @@
 //
 // A worker that ends, or one in a runtime without a watcher, sleeps as `Pc::Plain`. For it 3
 // holds, but not 1: nobody looks for a long turn on its behalf.
-#![feature(proc_macro_hygiene)]
+#![feature(allocator_ext, proc_macro_hygiene)]
 #![allow(unused_imports, dead_code, unused_variables)]
 use vstd::prelude::*;
 use vstd::atomic::*;
@@ -70,6 +68,13 @@ use vstd::invariant::*;
 use vstd::resource::map::{GhostMapAuth, GhostPointsTo};
 use vstd::resource::Loc;
 use vstd::std_specs::bits::*;
+#[path = "../../verus-memory/proofs/support/std_specs.rs"]
+mod std_specs;
+#[path = "../src/publication.rs"]
+mod publication;
+use publication::Queued;
+#[path = "../src/runtime/queue.rs"]
+mod physical;
 
 
 verus! {
@@ -1020,6 +1025,22 @@ pub proof fn no_wake_is_lost(s: State, w: nat)
     } else {
         assert(s.untold(w));
         let i = choose|i: nat| i < s.made && #[trigger] s.owed[i] == Owed::Tell(w); assert(s.owed[i] == Owed::Tell(w));
+    }
+}
+
+// Compose the two obligations at any cut through the current wait. RingAt
+// for a different bed cannot discharge this wait, even across a timeout.
+pub proof fn covered_wait(s: State, w: nat)
+    requires s.inv(), w < s.n, s.bed[w] is Waits, s.waiting[w],
+    ensures s.in_queue[w] == (s.place[w] == Place::Queue),
+        s.untold(w) || (exists|i:nat| i < s.made && #[trigger] s.owed[i] == Owed::Wake(w)) || s.ringing(w),
+{
+    assert(s.place[w] == Place::Bell || s.place[w] == Place::Queue);
+    no_wake_is_lost(s,w);
+    if s.token[w] { no_ring_is_lost(s,w); }
+    else {
+        let i = choose|i:nat| i < s.made && (#[trigger] s.owed[i] == Owed::Wake(w) || s.owed[i] == Owed::Tell(w));
+        if s.owed[i] == Owed::Tell(w) { assert(s.untold(w)); }
     }
 }
 
@@ -3052,37 +3073,37 @@ impl marks::Marks {
     pub fn new(workers: usize) -> (Self, Vec<marks::Me>) { verus_exec_expr!(Self::make(workers, Ghost(watched))) }
 }
 
-// What runtime.rs does between the steps, for the contracts in `Sleeper` that say more than
-// that nothing changes. **That runtime.rs does this is assumed.**
+// Link the locked cuts to the duty state. The caller supplies the guard of
+// this seat. Other runtime policies, including when to patrol, are external.
 mod outside {
 use super::*;
 use super::marks::*;
+use super::marks::Queued;
+use std::sync::MutexGuard;
+use super::physical::Queue;
 verus! {
 // Look into the own queue under its lock. Then nobody can add a task at that moment.
-fn has_work(marks: &Marks, me: &mut Me) -> (out: bool)
-    requires marks.is_sound(), marks.has(old(me)),
+fn has_work<T,R>(marks: &Marks, me: &mut Me, g:&MutexGuard<Queue<T,R>>) -> (out: bool)
+    requires marks.is_sound(), marks.has(old(me)), std_specs::guarded(g).size() <= usize::MAX,
     ensures final(me).stays(old(me)), final(me).seen() == (if out { old(me).seen() } else { Seen { queue: true, ..old(me).seen() } }),
 {
-    let out;
+    let out = g.len() > 0;
+    if !out { assert(std_specs::guarded(g).size() == 0); }
     open_atomic_invariant!(marks.shared.borrow() => s => {
-        out = lock_and_look(Ghost(s.state@.waiting[me.index as nat]));
         proof {
             bounds(s.state@);
             me.place.borrow().agree(&s.places);
             all_names(s.state@, me.index as nat);
-            if !out { step(&mut s, me.place.borrow_mut(), Step::SeeEmpty); }
+            if !out {
+                // The last removal may have been a steal. Reconcile the
+                // conservative waiting flag only at a real empty cut.
+                step(&mut s, me.place.borrow_mut(), Step::Emptied);
+                step(&mut s, me.place.borrow_mut(), Step::SeeEmpty);
+            }
         }
     });
     out
 }
-// The queue itself is not modelled. This is the lock, as one step.
-#[verifier::external_body]
-#[verifier::atomic]
-fn lock_and_look(Ghost(waiting): Ghost<bool>) -> (out: bool)
-    ensures out == waiting,
-    opens_invariants none
-    no_unwind
-{ unimplemented!() }
 // Tasks of others may come to the own queue.
 fn patrol(marks: &Marks, me: &mut Me)
     requires marks.is_sound(), marks.has(old(me)),
@@ -3099,10 +3120,13 @@ fn patrol(marks: &Marks, me: &mut Me)
     });
 }
 // Add a task to the queue of another worker, under its lock.
-fn push(marks: &Marks, worker: usize) -> (out: Queued)
-    requires marks.is_sound(), worker < marks.workers(),
+fn push<T,R>(marks: &Marks, worker: usize, mut g:MutexGuard<Queue<T,R>>, task:T, pinned:bool) -> (out: Queued)
+    requires marks.is_sound(), worker < marks.workers(), !std_specs::guarded(&g).closed,
+        std_specs::guarded(&g).size() < usize::MAX,
     ensures out.worker == worker, marks.is_owed(worker, out.debt@, Owed::Tell(worker as nat)),
 {
+    let mark = g.enqueue(worker,task,pinned,false);
+    assert(0 < std_specs::guarded(&g).size() <= usize::MAX);
     let tracked mut made = None;
     open_atomic_invariant!(marks.shared.borrow() => s => {
         proof {
@@ -3118,7 +3142,47 @@ fn push(marks: &Marks, worker: usize) -> (out: Queued)
             s.state = Ghost(t);
         }
     });
-    Queued { worker, debt: Tracked(made.tracked_unwrap()) }
+    let ready = mark.after_unlock(g);
+    Queued { worker: ready.worker(), debt: Tracked(made.tracked_unwrap()) }
+}
+
+// Discharge this precise route at the call to notify the queue or ring the
+// bell. DoRing gives no credit to a stale route for a different wait.
+fn ring(marks:&Marks, at:RingAt) -> (out:Option<usize>)
+    requires marks.is_sound(), marks.is_owed(at.worker, at.debt@, Owed::RingAt(at.worker as nat,at.in_queue)),
+    ensures out == if at.in_queue { None } else { Some(at.worker) },
+{
+    let RingAt { worker, in_queue, debt: Tracked(debt) } = at;
+    let tracked mut debt = debt;
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        proof {
+            debt.agree(&s.debts);
+            let ghost i = debt.key();
+            bounds(s.state@);
+            assert(s.debts@.dom().contains(i) && s.state@.owed.dom().contains(i));
+            kept(s.state@,worker as nat,Step::DoRing(i));
+            let ghost t = s.state@.next(worker as nat,Step::DoRing(i));
+            debt.update(&mut s.debts,Owed::Done);
+            assert(s.debts@ =~= t.owed);
+            assert(spots(t) =~= spots(s.state@));
+            s.state = Ghost(t);
+        }
+    });
+    if in_queue { None } else { Some(worker) }
+}
+
+// Each step can be interleaved with any number of workers or timeouts.
+fn publish<T,R>(d:&duty::Duty, marks:&Marks, worker:usize, g:MutexGuard<Queue<T,R>>, task:T, pinned:bool)
+    requires d.is_sound(), d.records() == marks, marks.is_sound(), worker < marks.workers(),
+        !std_specs::guarded(&g).closed, std_specs::guarded(&g).size() < usize::MAX,
+{
+    let queued = push(marks,worker,g,task,pinned);
+    if let Ok(call) = d.tell(queued) {
+        if let Some(at) = d.wake(call) {
+            let endpoint = ring(marks,at);
+            assert(endpoint is Some ==> endpoint->0 == worker);
+        }
+    }
 }
 }
 }

@@ -378,7 +378,14 @@ impl Driver {
     /// the file lives on in a duplicate, its events would wake a worker for nothing.
     pub(crate) fn remove_with(&self, key: u64, forget: impl FnOnce(&Queue)) {
         let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
-        let removed = self.sources().live.remove(slot);
+        let removed = {
+            let mut sources = self.sources();
+            if !matches!(sources.live.get(slot), Some((number, _, _)) if *number == key >> SLOT_BITS)
+            {
+                return;
+            }
+            sources.live.remove(slot)
+        };
         if let Some((_, _, one)) = removed {
             forget(&self.queue);
             self.duty.remove(one);
@@ -468,6 +475,10 @@ impl Driver {
         wakers.into_iter().collect()
     }
 }
+
+#[cfg(all(test, not(ritsu_model)))]
+#[path = "driver_tests.rs"]
+mod driver_tests;
 
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {

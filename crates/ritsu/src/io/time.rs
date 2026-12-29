@@ -77,6 +77,9 @@ impl Source {
     pub(super) fn current() -> Self {
         Self
     }
+    fn system() -> Self {
+        Self
+    }
     pub(super) fn now(&self) -> Instant {
         Instant::now()
     }
@@ -281,6 +284,13 @@ impl Timer {
     /// Fire once this much time has passed from now, not from the first poll.
     pub fn after(d: Duration) -> Self {
         let source = Source::current();
+        let deadline = source.now().checked_add(d);
+        Self::with_source(source, deadline)
+    }
+    /// Like `after` on the clock of the system, also under a test clock. For a wait on a
+    /// thread, which looks idle to a test clock.
+    pub(crate) fn system(d: Duration) -> Self {
+        let source = Source::system();
         let deadline = source.now().checked_add(d);
         Self::with_source(source, deadline)
     }

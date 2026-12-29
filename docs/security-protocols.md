@@ -6,8 +6,6 @@ Checked on 2026-12-29 against public advisories and the security sections of RFC
 
 **The audit found no known attack that needs a fix in HTTP/1.1, WebSocket or TLS.** The HTTP/2
 state machine had three gaps, now fixed. No shipped server uses it yet, because
-**The audit found no known attack that needs a fix in HTTP/1.1, WebSocket or TLS.** The HTTP/2
-state machine had three gaps, now fixed. No shipped server uses it yet, because
 `ritsu-http-proto::h2` has no driver. The later [design review](security-design.md) led to two gaps
 in the time limits of WebSocket connections and one in those of HTTP/1.1 connections, now fixed.
 
