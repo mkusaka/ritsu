@@ -6,6 +6,7 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 verus! {
 // Histories count bytes, including any progress hidden by a pending write.
+pub(super) uninterp spec fn queued<C>(conn: C) -> Seq<u8>;
 pub(super) uninterp spec fn accepted<S>(s: S) -> Seq<u8>;
 pub(super) uninterp spec fn offered<P>(parts: Seq<P>) -> Seq<u8>;
 pub(super) uninterp spec fn collected<S>(s: S) -> Seq<u8>;
@@ -23,6 +24,35 @@ pub(super) open spec fn unchanged<S>(a: S, b: S) -> bool {
     sent(a) == sent(b) && remaining(a) == remaining(b) && collected(a) == collected(b)
     && failed(a) == failed(b) && idle(a) == idle(b) && staged(a) == staged(b) && closed(a) == closed(b)
 }
+}
+
+/// The session lock excludes concurrent production during this drain.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) trait Queue: Sized {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (queued(*self).len() > 0)))]
+    fn wants_write(&self) -> bool;
+
+    #[cfg_attr(verus_only, verus_spec(
+        requires queued(*old(self)).len() > 0,
+        ensures queued(*final(self)).len() < queued(*old(self)).len(),
+            final(buffer)@ + queued(*final(self)) == old(buffer)@ + queued(*old(self)),
+            old(buffer)@.is_prefix_of(final(buffer)@),
+    ))]
+    fn append(&mut self, buffer: &mut Vec<u8>);
+}
+
+#[cfg_attr(verus_only, verus_spec(ensures
+    queued(*final(conn)).len() == 0,
+    final(buffer)@ == old(buffer)@ + queued(*old(conn)),
+))]
+pub(super) fn drain<C: Queue>(conn: &mut C, buffer: &mut Vec<u8>) {
+    #[cfg_attr(verus_only, verus_spec(
+        invariant buffer@ + queued(*conn) == old(buffer)@ + queued(*old(conn)),
+        decreases queued(*conn).len(),
+    ))]
+    while conn.wants_write() {
+        conn.append(buffer);
+    }
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -105,7 +135,7 @@ pub(super) trait Writer<P, E>: Records {
         requires idle(*old(self)), !closed(*old(self)), !failed(*old(self)), remaining(*old(self)).len() == 0,
         ensures unchanged(*old(self), *final(self)),
             match out {
-                Ok(n) => n <= offered(parts@).len() && accepted(*final(self)) == accepted(*old(self)) + offered(parts@).take(n as int),
+                Ok(n) => n <= 64 * 1024 && n <= offered(parts@).len() && accepted(*final(self)) == accepted(*old(self)) + offered(parts@).take(n as int),
                 Err(_) => accepted(*final(self)) == accepted(*old(self)),
             },
     ))]
@@ -121,7 +151,7 @@ pub(super) trait Writer<P, E>: Records {
         match out {
             None => accepted(*final(io)) == accepted(*old(io)),
             Some(Err(_)) => failed(*final(io)) || accepted(*final(io)) == accepted(*old(io)),
-            Some(Ok(n)) => !failed(*final(io)) && n <= offered(parts@).len()
+            Some(Ok(n)) => !failed(*final(io)) && n <= 64 * 1024 && n <= offered(parts@).len()
                 && accepted(*final(io)) == accepted(*old(io)) + offered(parts@).take(n as int),
         },
 ))]

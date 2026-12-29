@@ -128,6 +128,17 @@ pub(crate) fn oversized() -> rustls::Error {
     rustls::Error::InvalidMessage(InvalidMessage::HandshakePayloadTooLarge)
 }
 
+impl output::Queue for Connection {
+    fn wants_write(&self) -> bool {
+        rustls::CommonState::wants_write(self)
+    }
+
+    fn append(&mut self, buffer: &mut Vec<u8>) {
+        // Writing to a vector cannot fail.
+        let _ = self.write_tls(buffer);
+    }
+}
+
 impl steps::Notify for Connection {
     fn notify(&mut self) {
         self.send_close_notify();
@@ -194,10 +205,7 @@ impl<W: AsyncWrite + 'static> output::Records for Batch<'_, '_, W> {
 
     fn collect(&mut self) -> bool {
         let mut session = self.shared.session.lock().unwrap();
-        while session.conn.wants_write() {
-            // Writing to a vector cannot fail.
-            let _ = session.conn.write_tls(&mut self.sender.buffer);
-        }
+        output::drain(&mut session.conn, &mut self.sender.buffer);
         drop(session);
         if self.sender.is_closed() {
             // Such as an alert for invalid input after close_write.
