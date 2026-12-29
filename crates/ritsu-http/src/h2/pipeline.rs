@@ -174,6 +174,118 @@ fn full_stream_waits_while_sibling_finishes_then_expires() {
     assert_eq!(server.0.load(Relaxed), 0);
 }
 
+#[derive(Default)]
+struct Wakes(AtomicUsize);
+impl std::task::Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn hundred_ready_replies() {
+    let rt = Runtime::new(1, 128).unwrap();
+    let server = Arc::new(Server::default());
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    for id in (1..200).step_by(2) {
+        io.frame(1, 5, id, GET);
+    }
+    let mut d = Driver::new(io, rt.spawner(), server.clone(), 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    let mut turns = 0;
+    while d.tasks.len() < 100 {
+        d.turn(&mut cx(), 0, &h).unwrap();
+        turns += 1;
+        assert!(turns <= 50);
+    }
+    for _ in 0..100 {
+        join(&rt, &mut d);
+    }
+    d.wire.io.writes = 0;
+    d.wire.io.out.clear();
+    let driver = Arc::new(Wakes::default());
+    let driver_waker = driver.clone().into();
+    let mut ready = std::pin::pin!(d.budget.ready.notified());
+    assert!(ready
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&driver_waker))
+        .is_pending());
+    let head = block(Some((Status::OK, Some(64))), &Headers::new()).unwrap();
+    let mut children = Vec::new();
+    let mut polls = 0;
+    for mut x in rx.try_iter() {
+        let wake = Arc::new(Wakes::default());
+        let waker = wake.clone().into();
+        let head = &head;
+        let mut reply = Box::pin(async move {
+            assert_eq!(x.read(&mut [0]).await?, 0);
+            x.started = true;
+            x.send(true, false, head).await?;
+            x.send(false, false, &[7; 64]).await?;
+            x.send(false, true, &[]).await
+        });
+        assert!(reply
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending());
+        polls += 1;
+        children.push((reply, wake));
+    }
+    assert_eq!(children.len(), 100);
+    assert_eq!(driver.0.load(Relaxed), 1);
+    assert!(ready.as_mut().poll(&mut cx()).is_ready());
+    let mut wakes = 0;
+    while !children.is_empty() {
+        d.turn(&mut cx(), 0, &h).unwrap();
+        turns += 1;
+        assert!(turns < 100);
+        children.retain_mut(|(reply, wake)| {
+            let count = wake.0.swap(0, Relaxed);
+            if count == 0 {
+                return true;
+            }
+            wakes += count;
+            polls += 1;
+            let waker = wake.clone().into();
+            match reply
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+            {
+                Poll::Pending => true,
+                Poll::Ready(result) => {
+                    result.unwrap();
+                    false
+                }
+            }
+        });
+    }
+    d.turn(&mut cx(), 0, &h).unwrap();
+    turns += 1;
+    let frames = d.wire.io.frames();
+    assert_eq!(frames.len(), 300);
+    for id in (1..200).step_by(2) {
+        let reply: Vec<_> = frames.iter().copied().filter(|f| f.2 == id).collect();
+        assert_eq!(
+            reply,
+            [
+                (1, 4, id, head.as_slice()),
+                (0, 0, id, &[7; 64]),
+                (0, 1, id, &[])
+            ]
+        );
+    }
+    eprintln!("100 replies: writes={} driver_turns={turns} child_polls={polls} child_wakes={wakes} driver_wakes={} driver_signals={} mailbox_locks={} payload_boxes=200", d.wire.io.writes, driver.0.load(Relaxed), d.budget.signals.load(Relaxed), d.budget.locks.load(Relaxed));
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert_eq!(d.budget.used.load(Relaxed), BASE);
+    drop(d);
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
 #[test]
 fn serial_response_counts() {
     for size in [64, MIB] {

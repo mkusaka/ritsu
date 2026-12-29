@@ -48,7 +48,7 @@ struct Stream {
 }
 impl Stream {
     fn load(&mut self, streams: &mut Streams) -> Result<(), Error> {
-        let command = self.mail.state.lock().unwrap().take_command();
+        let command = self.mail.lock().take_command();
         if let Some(cmd) = command {
             if !cmd.headers && !streams.queue(self.key, cmd.bytes.len() as u32) {
                 return Err(FULL);
@@ -178,7 +178,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
                     let s = self.live.iter().find(|s| s.key == key).unwrap();
-                    let mut state = s.mail.state.lock().unwrap();
+                    let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
                         if state.push(&self.budget, b, end).is_err() {
                             drop(state);
@@ -220,8 +220,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
             };
             let task = self.tasks.spawn(async move {
                 if guarded(|| async move { handler(endpoint).await }).await != Some(Ok(())) {
-                    mail.state.lock().unwrap().returned = true;
-                    mail.budget.ready.notify_one();
+                    mail.lock().returned = true;
+                    mail.signal();
                 }
                 key
             });
@@ -254,7 +254,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         while i < self.live.len() {
             let s = &mut self.live[i];
             let key = s.key;
-            let state = s.mail.state.lock().unwrap();
+            let state = s.mail.lock();
             self.streams.consume(key, state.through);
             let returned = s.child.is_none() && state.returned;
             let closed = matches!(state.slot, Slot::Closed)
@@ -373,19 +373,19 @@ impl<S: PollRead + PollWrite> Driver<S> {
             if let Some(seq) = s.receipt {
                 if seq <= self.wire.flushed {
                     s.receipt = None;
-                    s.mail.state.lock().unwrap().slot.flush();
+                    s.mail.lock().slot.flush();
                     s.mail.changed.notify_one();
                     if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
                         self.wire.controls.push_back(Action::Reset(id, e));
                     }
                     // Built-in replies (including CONNECT's 501) have no child to wake us.
-                    if s.child.is_none() && s.mail.state.lock().unwrap().returned {
+                    if s.child.is_none() && s.mail.lock().returned {
                         self.live.remove(i);
                         continue;
                     }
                     // Keep the abort right and the receipt until return and join.
                     s.finished = true;
-                    s.mail.state.lock().unwrap().discard();
+                    s.mail.lock().discard();
                 }
             }
             i += 1;

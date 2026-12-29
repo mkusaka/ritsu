@@ -38,6 +38,10 @@ pub(crate) struct Budget {
     pub used: AtomicUsize,
     pub output: AtomicUsize,
     pub ready: Notify,
+    #[cfg(test)]
+    pub locks: AtomicUsize,
+    #[cfg(test)]
+    pub signals: AtomicUsize,
 }
 impl Budget {
     pub fn new(server: Arc<Server>) -> Option<Arc<Self>> {
@@ -66,6 +70,10 @@ impl Budget {
             used: AtomicUsize::new(bytes),
             output: AtomicUsize::new(0),
             ready: Notify::new(),
+            #[cfg(test)]
+            locks: AtomicUsize::new(0),
+            #[cfg(test)]
+            signals: AtomicUsize::new(0),
         }))
     }
     pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
@@ -240,16 +248,26 @@ impl Mail {
             }),
         })
     }
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        #[cfg(test)]
+        self.budget.locks.fetch_add(1, Relaxed);
+        self.state.lock().unwrap()
+    }
+    pub fn signal(&self) {
+        #[cfg(test)]
+        self.budget.signals.fetch_add(1, Relaxed);
+        self.budget.ready.notify_one();
+    }
     pub fn close(&self) {
         let old = {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.lock();
             s.pages.clear();
             s.trailers = None;
             (s.slot.close(), std::mem::take(&mut s.queue))
         };
         drop(old);
         self.changed.notify_one();
-        self.budget.ready.notify_one();
+        self.signal();
     }
 }
 
@@ -260,7 +278,7 @@ pub(crate) struct Endpoint {
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
-        let mut state = self.mail.state.lock().unwrap();
+        let mut state = self.mail.lock();
         state.returned = true;
         let abandoned = self.started && matches!(state.slot, Slot::Empty);
         drop(state);
@@ -268,7 +286,7 @@ impl Drop for Endpoint {
             self.mail.close();
             return;
         }
-        self.mail.budget.ready.notify_one();
+        self.mail.signal();
     }
 }
 struct Pending<'a>(&'a Mail);
@@ -280,23 +298,23 @@ impl Drop for Pending<'_> {
 impl Endpoint {
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, ()> {
         loop {
-            let n = self.mail.state.lock().unwrap().read(dst)?;
+            let n = self.mail.lock().read(dst)?;
             if let Some(n) = n {
-                self.mail.budget.ready.notify_one();
+                self.mail.signal();
                 return Ok(n);
             }
             self.mail.changed.notified().await;
         }
     }
     pub fn trailers(&self) -> Option<Headers> {
-        self.mail.state.lock().unwrap().trailers.clone()
+        self.mail.lock().trailers.clone()
     }
     pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
         loop {
             {
-                let mut state = self.mail.state.lock().unwrap();
+                let mut state = self.mail.lock();
                 if !matches!(state.slot, Slot::Empty) {
                     return Err(());
                 }
@@ -312,13 +330,13 @@ impl Endpoint {
             }
             self.mail.changed.notified().await;
         }
-        self.mail.budget.ready.notify_one();
+        self.mail.signal();
         if !end {
             std::mem::forget(pending);
             return Ok(());
         }
         loop {
-            if self.mail.state.lock().unwrap().slot.receipt()? {
+            if self.mail.lock().slot.receipt()? {
                 std::mem::forget(pending);
                 return Ok(());
             }

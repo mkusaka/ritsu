@@ -146,6 +146,18 @@ wait for a serial 64-byte streaming reply and fewer than 130 waits for
 and copies, not syscalls or time. Reject on any ordering, deadline, cleanup
 or limit regression. Keep adoption open pending the [native screen](http2-measure.md).
 
+### One hundred ready replies
+
+At `9456fa1d`, [ARM run 52579609012](https://github.com/mkusaka/ritsu/actions/runs/52579609012)
+reported 58–74k native small replies/s plain and 50–65k over TLS on four
+hosts in cell 2. Both hyper arms hit the client CPU exclusion. Their rates
+are lower bounds, not paired comparisons. Test one cohort of 100 streams,
+all ready before selection, with 64 bytes each and full credit. Count driver
+turns, direct child polls, wakes, mailbox locks, payload boxes and transport
+writes. Aim for one write per output turn and one wake per waiting child;
+reject any loss of a receipt, reset, budget, deadline or turn bound. A cohort
+is not the closed-loop benchmark; use the native screen for performance.
+
 ## Connection memory
 
 Criteria before measuring: admit 1,024 simultaneous idle connections of either
