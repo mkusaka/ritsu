@@ -329,3 +329,30 @@ simulate_stalls!(
         }
     }
 );
+
+// After Ok from outside of the runtime no future of an accepted task may be left. Known: the
+// thread that wakes a sleeping task holds its right until it has queued it. No worker sees that,
+// so all of them leave, and the thread destroys the future after the shutdown has returned.
+simulate_stalls!(
+    #[should_panic(expected = "Ok with a future that is still there")]
+    known_a_waker_outside_keeps_a_future_beyond_the_end,
+    (150, 25),
+    CALM,
+    |_, mut rng| {
+        let runtime = builder(&mut rng).build().unwrap();
+        let alive = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Gate::default());
+        let (guard, passed) = (Alive::new(&alive), gate.clone());
+        let task = runtime.spawn(async move {
+            let _guard = guard;
+            passed.passed().await;
+        });
+        let outside = thread::spawn(move || gate.open());
+        runtime.shutdown(Duration::MAX).unwrap();
+        let left = alive.load(SeqCst);
+        outside.join().unwrap();
+        assert!(task.is_finished());
+        assert_eq!(alive.load(SeqCst), 0, "it is destroyed in the end");
+        assert_eq!(left, 0, "Ok with a future that is still there");
+    }
+);
