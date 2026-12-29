@@ -203,9 +203,29 @@ impl State {
         self.pages.clear();
         self.eof = true;
     }
+    pub fn needs_page(&self) -> bool {
+        self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)
+    }
+    pub fn install(
+        &mut self,
+        budget: &Arc<Budget>,
+        buf: &mut Vec<u8>,
+        len: usize,
+        end: bool,
+    ) -> Result<(), ()> {
+        let Some(charge) = budget.reserve(PAGE, false) else {
+            self.pages.clear();
+            return Err(());
+        };
+        let mut page = std::mem::replace(buf, vec![0; PAGE]);
+        page.truncate(len);
+        self.pages.push_back((page, charge));
+        self.eof = end;
+        Ok(())
+    }
     pub fn push(&mut self, budget: &Arc<Budget>, mut bytes: &[u8], end: bool) -> Result<(), ()> {
         while !bytes.is_empty() {
-            if self.pages.back().is_none_or(|(p, _)| p.len() == PAGE) {
+            if self.needs_page() {
                 let Some(charge) = budget.reserve(PAGE, false) else {
                     // Never publish a prefix copied into the previous tail before reset.
                     self.pages.clear();
@@ -351,6 +371,30 @@ impl Endpoint {
                     self.mail.signal();
                 }
                 return Ok(n);
+            }
+            self.mail.changed.notified().await;
+        }
+    }
+    #[cfg(feature = "unstable-h2")]
+    pub async fn read_chunk(&mut self) -> Result<Vec<u8>, ()> {
+        loop {
+            {
+                let mut s = self.mail.lock();
+                if matches!(s.slot, Slot::Closed) {
+                    return Err(());
+                }
+                if let Some((mut page, charge)) = s.pages.pop_front() {
+                    let offset = std::mem::take(&mut s.offset);
+                    s.through += (page.len() - offset) as u32;
+                    drop(charge);
+                    drop(s);
+                    self.mail.signal();
+                    page.drain(..offset);
+                    return Ok(page);
+                }
+                if s.eof {
+                    return Ok(Vec::new());
+                }
             }
             self.mail.changed.notified().await;
         }

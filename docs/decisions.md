@@ -276,6 +276,7 @@ row itself only when new evidence confirms or refines it.
 | 0242 | 2026-12-30 | Size HTTP/2 DATA independently of headers | open | A full-credit MiB needs 64 rather than 128 payload frames at 16 KiB; gate all four command positions together at 32 KiB instead of doubling retention or the 8 KiB header limit. | [Replay](../crates/ritsu-http/src/h2/pipeline.rs) |
 | 0243 | 2026-12-30 | Transfer bounded HTTP/2 response pieces through a vectored write | open | The 1 MiB control copied 2 MiB; move complete DATA suffixes of at least 256 bytes, retaining their charge and tracking the 9-byte prefix separately through short writes. | [Proposal](http2-api.md#bulk-bodies) |
 | 0244 | 2026-12-30 | Share an entire response vector behind each queued slice | rejected | A 1-byte suffix could pin more than the 32 KiB stream allowance after cancellation; move page-sized vectors or static slices instead. | [Proposal](http2-api.md#bulk-bodies) |
+| 0245 | 2026-12-30 | Move HTTP/2 upload pages to the handler | open | The control copied a 1 MiB upload three times; finish large split DATA in the 16 KiB read page and move it under the existing charge without bypassing body limits. | [Proposal](http2-api.md#bulk-bodies) |
 
 ## Sources that disagree
 

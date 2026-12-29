@@ -555,6 +555,51 @@ fn data_pages_expire_or_fail_without_waiting() {
     }
 }
 
+#[cfg(feature = "unstable-h2")]
+#[test]
+fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
+    for first in [5, 9, 10, PAGE] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let mut x = rx.try_recv().unwrap();
+        let base = d.budget.used.load(Relaxed);
+        let page = d.wire.buf.as_ptr();
+        let data: Vec<_> = (0..PAGE).map(|i| i as u8).collect();
+        d.wire.io.frame(0, 0, 1, &data);
+        d.wire.io.frame(0, 9, 1, &[2, 6, 7, 8, 0, 0]);
+        d.wire.io.read = first;
+        d.turn(&mut cx(), 1, &h).unwrap();
+        d.wire.io.read = 0;
+        d.turn(&mut cx(), 2, &h).unwrap();
+        assert!(std::pin::pin!(x.read_chunk()).poll(&mut cx()).is_pending());
+        assert_eq!(d.wire.deadline(), 10001);
+        d.wire.io.read = 997;
+        for _ in 0..18 {
+            d.turn(&mut cx(), 3, &h).unwrap();
+        }
+        assert!(d.wire.io.input.is_empty());
+        assert_eq!(d.budget.used.load(Relaxed), base + 2 * PAGE);
+        let chunk = rt.block_on(x.read_chunk()).unwrap();
+        assert_eq!(chunk, data);
+        if first >= 9 {
+            assert_eq!(chunk.as_ptr(), page);
+        }
+        let mut one = [0];
+        assert_eq!(rt.block_on(x.read(&mut one)), Ok(1));
+        assert_eq!(one, [6]);
+        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [7, 8]);
+        assert!(rt.block_on(x.read_chunk()).unwrap().is_empty());
+        assert_eq!(d.budget.used.load(Relaxed), base);
+    }
+}
+
 #[test]
 fn shared_page_pressure_resets_only_the_upload() {
     let rt = Runtime::new(1, 256).unwrap();

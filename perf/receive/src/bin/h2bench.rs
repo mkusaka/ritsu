@@ -81,22 +81,22 @@ async fn native_reply(mut x: RequestExchange) -> std::result::Result<(), ritsu_h
     let (mut input, mut output) =
         sizes(x.request().path()).ok_or(ritsu_http::Error::InvalidState("bad script"))?;
     x.limit_body(input as u64);
-    if input > 0 {
-        let mut buf = vec![0; 16384];
-        while input > 0 {
-            let n = x.read(&mut buf).await?;
-            if n == 0 {
-                return Err(ritsu_http::Error::InvalidState("short body"));
-            }
-            input -= n;
+    while input > 0 {
+        let n = x.read_chunk().await?.len();
+        if n == 0 {
+            return Err(ritsu_http::Error::InvalidState("short body"));
         }
+        input = input
+            .checked_sub(n)
+            .ok_or(ritsu_http::Error::InvalidState("long body"))?;
     }
     x.read(&mut [0]).await?;
     x.start(Status::OK, Headers::new(), Some(output as u64))
         .await?;
     while output > 0 {
         let n = output.min(CHUNK.len());
-        x.write_owned(std::borrow::Cow::Borrowed(&CHUNK[..n])).await?;
+        x.write_owned(std::borrow::Cow::Borrowed(&CHUNK[..n]))
+            .await?;
         output -= n;
     }
     x.finish().await

@@ -158,6 +158,16 @@ it stops inside either slice. A partial window grant can still copy a prefix;
 the stream keeps the original until the remainder is selected. Only a flush
 through the terminal offset completes the receipt.
 
+`read_chunk()` proposes the reverse transfer. It returns a `Vec<u8>` (empty
+at EOF). The application owns that storage and must bound what it keeps.
+For large unpadded DATA spanning reads, check the whole header at a frame
+boundary, move the initial fragment down once and read the rest directly
+into that page. Charge a replacement before handing off the page. Preserve
+packing when a previous page has room. Split headers, padding and small
+frames still use the incremental codec. A partial `read` before `read_chunk`
+can require compaction. With less than one page of body allowance left,
+use `read` including its one-byte overflow probe.
+
 ### Acceptance experiment
 
 Against one flush per frame, predict one transport write and one handler

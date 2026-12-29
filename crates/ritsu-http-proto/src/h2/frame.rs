@@ -370,6 +370,22 @@ impl Codec {
         )
     }
 
+    /// Recognize unpadded DATA at a frame boundary. Only this shape leaves
+    /// all codec state unchanged. The caller must collect exactly `len` bytes
+    /// after the header before dispatching or resuming `receive`.
+    #[cfg(feature = "unstable-h2")]
+    pub fn data_header(&self, bytes: &[u8]) -> Option<(u32, u8, usize)> {
+        if self.failed.is_some()
+            || self.input.first
+            || (!self.delivered && !self.input.buf.is_empty())
+        {
+            return None;
+        }
+        let h = Header::read(bytes.get(..HEADER)?, self.local_limit).ok()?;
+        h.check(self.input.block).ok()?;
+        (h.ty == 0 && !h.padded()).then_some((h.stream, h.flags, h.len))
+    }
+
     /// Consume the decoder at transport EOF. This checks frame boundaries,
     /// not stream completion or timers for outstanding acknowledgements.
     pub fn finish(self) -> Result<(), Error> {

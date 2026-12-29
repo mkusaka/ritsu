@@ -128,6 +128,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         self.frames = 0;
         // 16 KiB read, two 64 KiB decodes, leaving room for 96 KiB of writes.
         while self.frames < 32 && blocks < 2 {
+            let direct = self.wire.incoming.is_some();
             let Some(f) = self.wire.next(now)? else { break };
             self.frames += 1;
             let complete = matches!(f.payload, Payload::Headers(_) | Payload::Continuation(_))
@@ -189,7 +190,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let s = self.live.iter().find(|s| s.key == key).unwrap();
                     let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
-                        if state.push(&self.budget, b, end).is_err() {
+                        let len = b.len();
+                        let stored = if direct && state.needs_page() {
+                            state.install(&self.budget, &mut self.wire.buf, len, end)
+                        } else {
+                            state.push(&self.budget, b, end)
+                        };
+                        if stored.is_err() {
                             drop(state);
                             if let Action::Reset(id, e) = self.streams.discard_data(key)? {
                                 self.reset(id, e);

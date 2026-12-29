@@ -16,7 +16,7 @@ mod slot;
 #[cfg(test)]
 mod tests;
 
-const PAGE: usize = 16384;
+pub(crate) const PAGE: usize = 16384;
 const FULL: Error = Error::EnhanceYourCalm;
 
 struct Wire<S> {
@@ -24,7 +24,9 @@ struct Wire<S> {
     state: PollState,
     codec: Codec,
     payload: Option<(mail::Command, usize)>,
-    buf: Box<[u8]>,
+    buf: Vec<u8>,
+    // Validated unpadded DATA spanning reads: stream, flags, length, filled.
+    incoming: Option<(u32, u8, usize, usize)>,
     pos: usize,
     end: usize,
     partial: Option<u64>,
@@ -47,7 +49,8 @@ impl<S: PollRead + PollWrite> Wire<S> {
             selected: codec.pending().len() as u64,
             codec,
             payload: None,
-            buf: vec![0; PAGE].into_boxed_slice(),
+            buf: vec![0; PAGE],
+            incoming: None,
             pos: 0,
             end: 0,
             partial: Some(0),
@@ -72,7 +75,11 @@ impl<S: PollRead + PollWrite> Wire<S> {
             return Err(FULL);
         }
         if self.pos == self.end {
-            match self.io.poll_read(&mut self.state, cx, &mut self.buf) {
+            let dst = match self.incoming {
+                Some((_, _, len, filled)) => &mut self.buf[filled..len],
+                None => &mut self.buf[..],
+            };
+            match self.io.poll_read(&mut self.state, cx, dst) {
                 Poll::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(n)) => {
                     self.pos = 0;
@@ -95,7 +102,32 @@ impl<S: PollRead + PollWrite> Wire<S> {
             return Ok(None);
         }
         self.partial.get_or_insert(now);
-        let (n, result) = self.codec.receive(&self.buf[self.pos..self.end]);
+        if let Some((stream, flags, len, filled)) = self.incoming {
+            self.pos = self.end;
+            if filled + self.end < len {
+                self.incoming = Some((stream, flags, len, filled + self.end));
+                return Ok(None);
+            }
+            self.incoming = None;
+            self.partial = None;
+            return Ok(Some(Frame {
+                stream,
+                flags,
+                len,
+                payload: frame::Payload::Data(&self.buf[..len]),
+            }));
+        }
+        let input = &self.buf[self.pos..self.end];
+        if let Some((stream, flags, len)) = self.codec.data_header(input) {
+            if len >= PAGE / 2 && input.len() < len + 9 {
+                let filled = input.len() - 9;
+                self.buf.copy_within(self.pos + 9..self.end, 0);
+                self.incoming = Some((stream, flags, len, filled));
+                self.pos = self.end;
+                return Ok(None);
+            }
+        }
+        let (n, result) = self.codec.receive(input);
         self.pos += n;
         let frame = result.map_err(|e| match e {
             frame::Error::FrameSize => Error::FrameSize,

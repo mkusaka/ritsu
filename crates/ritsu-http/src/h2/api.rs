@@ -179,14 +179,7 @@ impl RequestExchange {
         if dst.is_empty() {
             return Ok(0);
         }
-        if !self.continued
-            && self
-                .request()
-                .content_length
-                .is_some_and(|n| n > self.remaining)
-        {
-            return self.too_large().await;
-        }
+        self.prepare_read().await?;
         let cap = self.remaining.min(dst.len() as u64) as usize;
         let mut probe = [0];
         let buf = if cap == 0 {
@@ -196,13 +189,7 @@ impl RequestExchange {
         };
         let n = match &mut self.side {
             Side::One(x) => x.read(buf).await?,
-            Side::Two(x) => {
-                if !self.continued && !x.started && x.request.headers.contains("expect") {
-                    x.send(true, false, b"\x08\x03100").await.map_err(failed)?;
-                    self.continued = true;
-                }
-                x.read(buf).await.map_err(failed)?
-            }
+            Side::Two(x) => x.read(buf).await.map_err(failed)?,
         };
         self.continued = true;
         if n > cap {
@@ -211,7 +198,42 @@ impl RequestExchange {
         self.remaining -= n as u64;
         Ok(n)
     }
-    async fn too_large(&mut self) -> Result<usize, Error> {
+    /// Take one body chunk. An empty vector means EOF. The caller owns
+    /// returned storage; H2 returns credit as with `read`.
+    pub async fn read_chunk(&mut self) -> Result<Vec<u8>, Error> {
+        if self.remaining >= crate::h2::PAGE as u64 {
+            self.prepare_read().await?;
+            if let Side::Two(x) = &mut self.side {
+                let chunk = x.read_chunk().await.map_err(failed)?;
+                self.remaining -= chunk.len() as u64;
+                self.continued = true;
+                return Ok(chunk);
+            }
+        }
+        let mut chunk = vec![0; crate::h2::PAGE];
+        let n = self.read(&mut chunk).await?;
+        chunk.truncate(n);
+        Ok(chunk)
+    }
+    async fn prepare_read(&mut self) -> Result<(), Error> {
+        if !self.continued {
+            if self
+                .request()
+                .content_length
+                .is_some_and(|n| n > self.remaining)
+            {
+                return self.too_large().await;
+            }
+            if let Side::Two(x) = &mut self.side {
+                if !x.started && x.request.headers.contains("expect") {
+                    x.send(true, false, b"\x08\x03100").await.map_err(failed)?;
+                    self.continued = true;
+                }
+            }
+        }
+        Ok(())
+    }
+    async fn too_large<T>(&mut self) -> Result<T, Error> {
         self.respond(Response::new(Status::CONTENT_TOO_LARGE))
             .await?;
         Err(Error::BodyTooLarge)

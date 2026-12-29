@@ -31,6 +31,26 @@ async fn echo(mut x: RequestExchange) -> Result<(), Error> {
             x.read_to_end(3).await?;
             panic!("accepted excess bytes");
         }
+        "/limited-piece" => {
+            x.limit_body(3);
+            x.read_chunk().await?;
+            panic!("accepted excess bytes");
+        }
+        "/pieces" => {
+            let mut chunks = Vec::new();
+            loop {
+                let chunk = x.read_chunk().await?;
+                if chunk.is_empty() {
+                    break;
+                }
+                chunks.push(chunk);
+            }
+            x.start(Status::OK, headers, Some(1 << 20)).await?;
+            for chunk in chunks {
+                x.write_owned(chunk.into()).await?;
+            }
+            return x.finish().await;
+        }
         "/early" => return x.respond(Response::new(Status::NOT_FOUND)).await,
         "/drain" => x.shutdown_token().cancelled().await,
         "/trailers" | "/echo" => (),
@@ -56,7 +76,11 @@ async fn exercise<S: PollRead + PollWrite + Unpin + 'static>(
     path: &str,
     status: u16,
 ) {
-    let body = Bytes::from(vec![42; 9000]);
+    let body = if path == "pieces" {
+        Bytes::from((0..1 << 20).map(|i| (i % 251) as u8).collect::<Vec<_>>())
+    } else {
+        Bytes::from(vec![42; 9000])
+    };
     let req = Request::post(format!("https://localhost/{path}?a=b"))
         .header("host", "localhost")
         .body(Full::new(body.clone()))
@@ -187,6 +211,8 @@ fn same_service_h2c_and_http11_limits_and_early_reply() {
             for (path, status) in [
                 ("echo", 200),
                 ("limited", 413),
+                ("limited-piece", 413),
+                ("pieces", 200),
                 ("early", 404),
                 ("trailers", 200),
             ] {
@@ -201,7 +227,7 @@ fn same_service_h2c_and_http11_limits_and_early_reply() {
             }
             stop.cancel();
             let report = server.await.unwrap().unwrap();
-            assert_eq!(report.accepted, 4);
+            assert_eq!(report.accepted, 6);
             assert_eq!(report.aborted, 0);
             assert!(report.running.is_empty());
         });
