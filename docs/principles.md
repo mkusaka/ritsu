@@ -35,6 +35,8 @@ A waker, a destructor and a poll can stop for any time. Whatever the thread stil
 A linear right to call user code, which is given up while work is hidden and for good when a worker has ended, makes Verus refuse
 the first two orders in a small model.
 
+A batch of one is not enough to justify a private handoff. A [forwarding waker](research-scheduler.md) can schedule work and then stop **inside the same callback**. Check who owns the code that runs after publication, not just how many callbacks remain.
+
 **Elsewhere.** The marker of V8 has the same limit and says so: [work that is not published](https://github.com/v8/v8/blob/ad1a65ec399380e298e2f84ae6b04e574762cff8/src/heap/base/worklist.h#L59)
 from a local list is invisible to other threads (read).
 
