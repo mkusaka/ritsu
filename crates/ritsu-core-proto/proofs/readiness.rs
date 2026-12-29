@@ -13,8 +13,7 @@
 // - The atomic integer. Each exchange is proved to be a step of the rules below.
 // - The mutex. That only one thread has the lock is assumed, and that it finds what the last one
 //   left behind. `unlock` requires that this is in order.
-// - Insertion and withdrawal use count contracts. Emptiness and detachment use the real
-//   Table; the guard also carries the ghost views of both words.
+// The guard contains the production waiter table and the ghost views of both words.
 //
 // Assumed: sequential consistency, which production asks for with SeqCst. Fewer than 2^27 edges
 // during one operation, because the count starts again then. That whoever gets a `Woken` wakes it: the
@@ -311,13 +310,18 @@ impl<W> Table<W> {
             out.values() == old(self).rows.values(side as int),
             final(self).rows.values(1 - side as int) == old(self).rows.values(1 - side as int),
     { self.rows.take_all(side) }
-    #[verifier::external_body]
-    pub fn remove(&mut self, side: super::readiness::Side, number: Number) -> Option<W>
-        ensures final(self).same_but(old(self), side as int), final(self).row(side as int) <= old(self).row(side as int) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn put_alone(&mut self, side: super::readiness::Side, waiter: W) -> Option<W> ensures final(self).has_stored(old(self), side as int) { unimplemented!() }
-    #[verifier::external_body]
-    pub fn put(&mut self, side: super::readiness::Side, number: Option<Number>, waiter: W) -> (Number, Option<W>) ensures final(self).has_stored(old(self), side as int) { unimplemented!() }
+    pub fn remove(&mut self, side: super::readiness::Side, number: Number) -> (out: Option<W>)
+        ensures final(self).same_but(old(self), side as int), final(self).row(side as int) <= old(self).row(side as int),
+            final(self).rows.removed(&old(self).rows, side as int, number, out),
+    { self.rows.remove(side, number) }
+    pub fn put_alone(&mut self, side: super::readiness::Side, waiter: W) -> (out: Option<W>)
+        ensures final(self).has_stored(old(self), side as int),
+            final(self).rows.alone(&old(self).rows, side as int, waiter, out),
+    { self.rows.put_alone(side, waiter) }
+    pub fn put(&mut self, side: super::readiness::Side, number: Option<Number>, waiter: W) -> (out: (Number, Option<W>))
+        ensures final(self).has_stored(old(self), side as int),
+            final(self).rows.stored(&old(self).rows, side as int, number, waiter, out),
+    { self.rows.put(side, number, waiter) }
 }
 }
 }
@@ -505,6 +509,115 @@ fn delayed_event(number: u64, slot: u32, distance: u64)
 
 #[path = "../src/waiters.rs"]
 mod storage;
+
+mod numbered {
+use super::storage::{absent, found, Number, Table};
+use super::readiness::Side;
+use vstd::prelude::*;
+verus! {
+spec fn ordered<W>(q: Seq<(Number, W)>, high: u64) -> bool {
+    &&& forall|i: int| 0 <= i < q.len() ==> (#[trigger] q[i]).0.id() <= high
+    &&& forall|i: int, j: int| #![trigger q[i], q[j]] 0 <= i < j < q.len() ==> q[i].0.id() < q[j].0.id()
+}
+
+// A ticket from this row that has already left. The reserved short number
+// cannot have been issued while the table is still inline.
+spec fn stale<W>(t: &Table<W>, s: int, n: Number) -> bool {
+    &&& n.id() <= t.high(s).id()
+    &&& *t is Few ==> n.id() < u32::MAX
+    &&& absent(t.entries(s), n)
+}
+
+proof fn erased<W>(q: Seq<(Number, W)>, i: int, high: u64, n: Number)
+    requires ordered(q, high), 0 <= i < q.len(),
+    ensures ordered(q.remove(i), high), absent(q, n) ==> absent(q.remove(i), n),
+        absent(q.remove(i), q[i].0),
+{
+    let r = q.remove(i);
+    assert forall|j: int| 0 <= j < r.len() implies (#[trigger] r[j]).0.id() <= high
+        && r[j].0.id() != q[i].0.id() && (absent(q, n) ==> r[j].0.id() != n.id()) by {
+        if j < i { assert(r[j] == q[j]); } else { assert(r[j] == q[j + 1]); }
+    }
+    assert forall|a: int, b: int| #![trigger r[a], r[b]] 0 <= a < b < r.len() implies r[a].0.id() < r[b].0.id() by {
+        if a < i { assert(r[a] == q[a]); } else { assert(r[a] == q[a + 1]); }
+        if b < i { assert(r[b] == q[b]); } else { assert(r[b] == q[b + 1]); }
+    }
+}
+
+fn initial<W>(first: std::num::NonZeroU32, side: Side) {
+    let t = Table::<W>::empty(first);
+    let ghost s = side as int;
+    assert(ordered(t.entries(s), t.high(s).id()));
+}
+
+// A real ticket becomes stale on detach, including the first long ticket.
+fn issued<W>(t: &mut Table<W>, side: Side, w: W) -> (ticket: Number)
+    requires old(t).high(side as int).id() < u64::MAX,
+    ensures stale(final(t), side as int, ticket),
+        ticket.id() == old(t).high(side as int).id() + 1,
+{
+    let (n, replaced) = t.put(side, None, w);
+    assert(replaced.is_none());
+    let _ = t.take_all(side);
+    n
+}
+
+enum Action<W> { Put(Option<Number>, W), Alone(W), Remove(Number), Edge }
+
+// Induction over arbitrary serialized mutations. The opposite side may
+// promote this row too, but cannot change its entries or high-water mark.
+fn step<W>(t: &mut Table<W>, side: Side, other: Side, n: Number, action: Action<W>)
+    requires side != other,
+        ordered(old(t).entries(side as int), old(t).high(side as int).id()),
+        old(t).high(side as int).id() < u64::MAX,
+    ensures ordered(final(t).entries(side as int), final(t).high(side as int).id()),
+        stale(old(t), side as int, n) ==> stale(final(t), side as int, n),
+        stale(old(t), other as int, n) ==> stale(final(t), other as int, n),
+        final(t).same(old(t), other as int),
+{
+    let ghost s = side as int;
+    let ghost q = t.entries(s);
+    let ghost high = t.high(s).id();
+    match action {
+        Action::Put(ticket, w) => {
+            let (id, replaced) = t.put(side, ticket, w);
+            assert(stale(old(t), s, n) && ticket == Some(n) ==> replaced.is_none() && id.id() > n.id());
+            if replaced.is_some() {
+                let ghost i = choose|i: int| #[trigger] found(q, id, i)
+                    && q[i].1 == replaced.unwrap() && t.entries(s) == q.update(i, (q[i].0, w));
+                assert forall|j: int| 0 <= j < q.len() implies (#[trigger] t.entries(s)[j]).0 == q[j].0 by {
+                    if i == j {}
+                }
+            } else {
+                assert(id.id() > high);
+            }
+        },
+        Action::Alone(w) => {
+            let _ = t.put_alone(side, w);
+            proof {
+                if q.len() > 0 {
+                    erased(q, q.len() - 1, high, n);
+                    assert(q.remove(q.len() - 1) =~= q.drop_last());
+                }
+            }
+        },
+        Action::Remove(id) => {
+            let removed = t.remove(side, id);
+            assert(stale(old(t), s, id) ==> removed.is_none() && t.entries(s) == q);
+            if removed.is_some() {
+                proof {
+                    let i = choose|i: int| #[trigger] found(q, id, i) && q[i].1 == removed.unwrap()
+                        && t.entries(s) == q.remove(i);
+                    erased(q, i, high, n);
+                    assert(stale(t, s, id) || (*t is Few && id.id() >= u32::MAX));
+                }
+            }
+        },
+        Action::Edge => { let _ = t.take_all(side); },
+    }
+}
+}
+}
 
 #[path = "../src/readiness.rs"]
 mod readiness;

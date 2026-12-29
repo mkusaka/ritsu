@@ -51,6 +51,15 @@ WRONG = [
 
 
 STORAGE = [
+    ("issue the reserved short number", "slot.is_none() && next.get() < u32::MAX", "slot.is_none()"),
+    ("reuse a long ticket", "self.0.get().saturating_add(1)", "self.0.get()"),
+    ("reuse a ticket for an unticketed waiter", "*last = next_short(*last);", "let _ = *last;"),
+    ("promote with the other side's number", "Line::promote(last[1], waiting[1].take())", "Line::promote(last[0], waiting[1].take())"),
+    ("discard a waiter on promotion", "Line::promote(last[0], waiting[0].take())", "Line::promote(last[0], None)"),
+    ("replace the first promoted waiter instead of the matching one", "&mut line.waiting[i].1", "&mut line.waiting[0].1"),
+    ("accept a different ticket in the search", "if other.0.get() == number.0.get()", "if other.0.get() != number.0.get()"),
+    ("withdraw an unrelated inline registration", "if u64::from(last[side as usize].get()) == number.0.get()", "if true"),
+    ("withdraw the wrong promoted registration", "line.waiting.remove(at)?", "line.waiting.remove(0)?"),
     ("the inline batch loses its waiter", "Some(waiter) => Woken::One(waiter)", "Some(_) => Woken::Nobody"),
     ("the promoted batch drains the wrong side", "&mut all, &mut lines[side as usize].waiting", "&mut all, &mut lines[1 - side as usize].waiting"),
     ("the promoted batch returns empty", "Woken::All(all)", "Woken::Nobody"),

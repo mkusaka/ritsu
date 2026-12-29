@@ -8,23 +8,37 @@ use std::{
     num::{NonZeroU32, NonZeroU64},
 };
 #[cfg(verus_only)]
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::iter::IteratorSpec};
 
 /// The name of a waiter among those of its side. Never given again.
 #[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Number(NonZeroU64);
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Number {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.0@ == if self.0@ < u64::MAX { self.0@ + 1 } else { self.0@ as int }))]
     fn next(self) -> Self {
-        // Nobody can count to the end.
-        Self(self.0.saturating_add(1))
+        Self(NonZeroU64::new(self.0.get().saturating_add(1)).unwrap())
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == wide(short), out.0@ == short@))]
+    fn from(short: NonZeroU32) -> Self {
+        #[cfg(verus_only)]
+        proof! { broadcast use vstd::std_specs::nonzero::group_nonzero_axioms; assert(short@ != 0); }
+        Self(NonZeroU64::new(u64::from(short.get())).unwrap())
     }
 }
-impl From<NonZeroU32> for Number {
-    fn from(short: NonZeroU32) -> Self {
-        Self(short.into())
-    }
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out@ == if n@ < u32::MAX { n@ + 1 } else { n@ as int }))]
+fn next_short(n: NonZeroU32) -> NonZeroU32 {
+    NonZeroU32::new(n.get().saturating_add(1)).unwrap()
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == *old(slot), *final(slot) == value))]
+fn replace<T>(slot: &mut T, mut value: T) -> T {
+    std::mem::swap(slot, &mut value);
+    value
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -49,7 +63,8 @@ pub enum Table<W> {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<W> Table<W> {
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.values(0).len() == 0, out.values(1).len() == 0))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.values(0).len() == 0, out.values(1).len() == 0,
+        out.entries(0).len() == 0, out.entries(1).len() == 0))]
     pub(crate) fn empty(initial: NonZeroU32) -> Self {
         Self::Few {
             waiting: [None, None],
@@ -67,18 +82,60 @@ impl<W> Table<W> {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
+impl<W> Line<W> {
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        out.last == wide(short), out.waiting@ == inline(wide(short), waiter),
+    ))]
+    fn promote(short: NonZeroU32, waiter: Option<W>) -> Self {
+        let last = Number::from(short);
+        let mut waiting = VecDeque::with_capacity(usize::from(waiter.is_some()));
+        if let Some(waiter) = waiter {
+            waiting.push_back((last, waiter));
+        }
+        Self { last, waiting }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures match out {
+        None => absent(self.waiting@, number),
+        Some(i) => found(self.waiting@, number, i as int),
+    }))]
+    fn position(&self, number: Number) -> Option<usize> {
+        let mut iter = self.waiting.iter();
+        let mut i = 0usize;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant i <= self.waiting@.len() <= usize::MAX,
+                iter.remaining() == self.waiting@.as_ref().skip(i as int),
+                forall|j: int| 0 <= j < i ==> (#[trigger] self.waiting@[j]).0.0@ != number.0@,
+            decreases self.waiting@.len() - i,
+        ))]
+        loop {
+            let (other, _) = iter.next()?;
+            #[cfg(verus_only)]
+            proof! {
+                let q = self.waiting@;
+                assert(*q.as_ref()[i as int] == q[i as int]);
+                assert(iter.remaining() =~= q.as_ref().skip(i + 1));
+            }
+            if other.0.get() == number.0.get() {
+                return Some(i);
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 impl<W> Table<W> {
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        forall|s: int| 0 <= s < 2 ==> (#[trigger] out[s]).waiting@ == old(self).entries(s) && out[s].last == old(self).high(s),
+        match *final(self) { Self::Many(lines) => *lines == *final(out), _ => false },
+    ))]
     fn lines(&mut self) -> &mut [Line<W>; 2] {
         if let Self::Few { waiting, last } = self {
-            let mut line = |side: usize| {
-                let last = Number::from(last[side]);
-                let waiter = waiting[side].take().map(|waiter| (last, waiter));
-                Line {
-                    last,
-                    waiting: waiter.into_iter().collect(),
-                }
-            };
-            *self = Self::Many(Box::new([line(0), line(1)]));
+            let read = Line::promote(last[0], waiting[0].take());
+            let write = Line::promote(last[1], waiting[1].take());
+            *self = Self::Many(Box::new([read, write]));
         }
         match self {
             Self::Many(lines) => lines,
@@ -88,28 +145,44 @@ impl<W> Table<W> {
 
     /// The only waiter of this side. One that is still there belongs to a future that was
     /// forgotten.
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        final(self).alone(old(self), side as int, waiter, out),
+        final(self).values(side as int).len() > 0,
+        final(self).same(old(self), 1 - side as int),
+    ))]
     pub(crate) fn put_alone(&mut self, side: Side, waiter: W) -> Option<W> {
         match self {
             Self::Few { waiting, last } => {
                 // An old ticket must not name this one.
                 let last = &mut last[side as usize];
-                *last = last.saturating_add(1);
-                waiting[side as usize].replace(waiter)
+                #[cfg(verus_only)]
+                proof! {
+                    let q = old(self).entries(side as int);
+                    if q.len() > 0 { assert(q.drop_last() =~= Seq::empty()); }
+                }
+                *last = next_short(*last);
+                replace(&mut waiting[side as usize], Some(waiter))
             }
             Self::Many(lines) => {
                 let line = &mut lines[side as usize];
                 // Dropping others here would run code of a user under the lock. They stay until
                 // the next edge.
-                let old = line.waiting.pop_back().map(|(_, waiter)| waiter);
+                let old = line.waiting.pop_back();
                 line.last = line.last.next();
                 line.waiting.push_back((line.last, waiter));
-                old
+                let (_, replaced) = old?;
+                Some(replaced)
             }
         }
     }
 
     /// Replace the waiter of this number if it is still there. Otherwise add one at the end.
     /// Returns its number and the waiter that it replaces.
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        final(self).stored(old(self), side as int, number, waiter, out),
+        final(self).values(side as int).len() > 0,
+        final(self).same(old(self), 1 - side as int),
+    ))]
     pub(crate) fn put(
         &mut self,
         side: Side,
@@ -118,38 +191,80 @@ impl<W> Table<W> {
     ) -> (Number, Option<W>) {
         if let Self::Few { waiting, last } = self {
             let (slot, last) = (&mut waiting[side as usize], &mut last[side as usize]);
-            let next = last.saturating_add(1);
-            if slot.is_none() && next < NonZeroU32::MAX {
+            let next = next_short(*last);
+            if slot.is_none() && next.get() < u32::MAX {
                 *last = next;
-                return (next.into(), slot.replace(waiter));
+                return (Number::from(next), replace(slot, Some(waiter)));
             }
-            if slot.is_some() && number == Some((*last).into()) {
-                return ((*last).into(), slot.replace(waiter));
+            if let Some(own) = number {
+                if slot.is_some() && own.0.get() == u64::from(last.get()) {
+                    #[cfg(verus_only)]
+                    proof! {
+                        let q = old(self).entries(side as int);
+                        assert(found(q, own, 0));
+                        assert(q.update(0, (q[0].0, waiter)) =~= seq![(q[0].0, waiter)]);
+                    }
+                    return (own, replace(slot, Some(waiter)));
+                }
             }
         }
-        let line = &mut self.lines()[side as usize];
-        let own = line
-            .waiting
-            .iter_mut()
-            .find(|(other, _)| Some(*other) == number);
-        if let Some((number, old)) = own {
-            return (*number, Some(std::mem::replace(old, waiter)));
+        let lines = self.lines();
+        #[cfg(verus_only)]
+        proof! {
+            let s = side as int;
+            assert(lines[s].waiting@ == old(self).entries(s));
+            assert(lines[1 - s].waiting@ == old(self).entries(1 - s));
+        }
+        let line = &mut lines[side as usize];
+        if let Some(own) = number {
+            if let Some(i) = line.position(own) {
+                return (own, Some(replace(&mut line.waiting[i].1, waiter)));
+            }
         }
         line.last = line.last.next();
         line.waiting.push_back((line.last, waiter));
         (line.last, None)
     }
 
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        final(self).removed(old(self), side as int, number, out),
+        final(self).values(side as int).len() <= old(self).values(side as int).len(),
+        final(self).same(old(self), 1 - side as int),
+    ))]
     pub(crate) fn remove(&mut self, side: Side, number: Number) -> Option<W> {
         match self {
-            Self::Few { waiting, last } if Number::from(last[side as usize]) == number => {
-                waiting[side as usize].take()
+            Self::Few { waiting, last } => {
+                if u64::from(last[side as usize].get()) == number.0.get() {
+                    #[cfg(verus_only)]
+                    proof! {
+                        let q = old(self).entries(side as int);
+                        if q.len() != 0 {
+                            assert(found(q, number, 0));
+                            assert(q.remove(0) =~= Seq::empty());
+                        }
+                    }
+                    let taken = waiting[side as usize].take();
+                    #[cfg(verus_only)]
+                    proof! { assert(self.removed(old(self), side as int, number, taken)); }
+                    taken
+                } else {
+                    #[cfg(verus_only)]
+                    proof! { assert(self.removed(old(self), side as int, number, None)); }
+                    None
+                }
             }
-            Self::Few { .. } => None,
             Self::Many(lines) => {
-                let waiting = &mut lines[side as usize].waiting;
-                let at = waiting.iter().position(|(other, _)| *other == number)?;
-                waiting.remove(at).map(|(_, waiter)| waiter)
+                let line = &mut lines[side as usize];
+                let at = line.position(number)?;
+                let (_, waiter) = line.waiting.remove(at)?;
+                #[cfg(verus_only)]
+                proof! {
+                    let q = old(self).entries(side as int);
+                    assert(found(q, number, at as int));
+                    assert(self.entries(side as int) == q.remove(at as int));
+                    assert(self.removed(old(self), side as int, number, Some(waiter)));
+                }
+                Some(waiter)
             }
         }
     }
@@ -158,8 +273,11 @@ impl<W> Table<W> {
 #[cfg_attr(verus_only, verus_verify)]
 impl<W> Table<W> {
     #[cfg_attr(verus_only, verus_spec(out => ensures
-        out.values() == old(self).values(side as int),
+        out.values() =~= old(self).values(side as int),
         final(self).drained(old(self), side as int, out),
+        final(self).entries(side as int).len() == 0,
+        final(self).high(side as int) == old(self).high(side as int),
+        final(self).same(old(self), 1 - side as int),
         final(self).values(side as int).len() == 0,
         final(self).values(1 - side as int) == old(self).values(1 - side as int),
     ))]
@@ -204,7 +322,75 @@ pub type Row<W> = VecDeque<(Number, W)>;
 
 #[cfg(verus_only)]
 verus! {
+spec fn wide(n: NonZeroU32) -> Number {
+    Number(vstd::std_specs::nonzero::nonzero_from_primitive(n@ as u64))
+}
+spec fn inline<W>(last: Number, slot: Option<W>) -> Seq<(Number, W)> {
+    match slot { Some(w) => seq![(last, w)], None => Seq::empty() }
+}
+impl Number {
+    pub closed spec fn id(self) -> u64 { self.0@ }
+}
+pub open spec fn absent<W>(q: Seq<(Number, W)>, n: Number) -> bool {
+    forall|j: int| 0 <= j < q.len() ==> (#[trigger] q[j]).0.id() != n.id()
+}
+pub open spec fn found<W>(q: Seq<(Number, W)>, n: Number, i: int) -> bool {
+    &&& 0 <= i < q.len()
+    &&& q[i].0.id() == n.id()
+    &&& forall|j: int| 0 <= j < i ==> (#[trigger] q[j]).0.id() != n.id()
+}
 impl<W> Table<W> {
+    pub closed spec fn high(&self, s: int) -> Number {
+        match self { Self::Few { last, .. } => wide(last[s]), Self::Many(lines) => lines[s].last }
+    }
+    pub closed spec fn entries(&self, s: int) -> Seq<(Number, W)> {
+        match self {
+            Self::Few { waiting, last } => inline(wide(last[s]), waiting[s]),
+            Self::Many(lines) => lines[s].waiting@,
+        }
+    }
+    pub open spec fn same(&self, before: &Self, s: int) -> bool {
+        &&& *before is Many ==> *self is Many
+        &&& self.high(s) == before.high(s)
+        &&& self.entries(s) == before.entries(s)
+        &&& self.values(s) == before.values(s)
+    }
+    pub open spec fn alone(&self, before: &Self, s: int, w: W, old: Option<W>) -> bool {
+        let q = before.entries(s);
+        let top = before.high(s).id();
+        let max = if before is Few { u32::MAX as u64 } else { u64::MAX };
+        &&& before is Few ==> q.len() <= 1 && top <= u32::MAX
+        &&& self.high(s).id() == (if top < max { top + 1 } else { top as int })
+        &&& old == (if q.len() == 0 { None } else { Some(q.last().1) })
+        &&& self.entries(s) =~= (if q.len() == 0 { q } else { q.drop_last() }).push((self.high(s), w))
+    }
+    pub open spec fn stored(&self, before: &Self, s: int, ticket: Option<Number>, w: W, out: (Number, Option<W>)) -> bool {
+        let q = before.entries(s);
+        let top = before.high(s).id();
+        match out.1 {
+            None => {
+                &&& ticket is Some ==> absent(q, ticket->0)
+                &&& out.0 == self.high(s)
+                &&& out.0.id() == (if top < u64::MAX { top + 1 } else { top as int })
+                &&& self is Few ==> out.0.id() < u32::MAX
+                &&& self.entries(s) == q.push((out.0, w))
+            },
+            Some(v) => {
+                &&& ticket == Some(out.0)
+                &&& self.high(s) == before.high(s)
+                &&& exists|i: int| #[trigger] found(q, out.0, i) && q[i].1 == v
+                    && self.entries(s) == q.update(i, (q[i].0, w))
+            },
+        }
+    }
+    pub open spec fn removed(&self, before: &Self, s: int, n: Number, out: Option<W>) -> bool {
+        let q = before.entries(s);
+        &&& self.high(s) == before.high(s)
+        &&& match out {
+            None => absent(q, n) && self.entries(s) == q,
+            Some(v) => exists|i: int| #[trigger] found(q, n, i) && q[i].1 == v && self.entries(s) == q.remove(i),
+        }
+    }
     pub closed spec fn drained(&self, before: &Self, side: int, batch: Woken<W>) -> bool {
         match (before, self) {
             (Self::Few { last: a, .. }, Self::Few { last: b, .. }) => a == b,
@@ -217,12 +403,7 @@ impl<W> Table<W> {
         }
     }
     pub closed spec fn values(&self, side: int) -> Seq<W> {
-        match self {
-            Self::Few { waiting, .. } => match waiting[side] {
-                Some(w) => seq![w], None => Seq::empty(),
-            },
-            Self::Many(lines) => lines[side].waiting@.map_values(|entry: (Number, W)| entry.1),
-        }
+        self.entries(side).map_values(|entry: (Number, W)| entry.1)
     }
 }
 impl<W> Woken<W> {
@@ -249,6 +430,17 @@ impl<W> Woken<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promotion_keeps_the_inline_waiter_and_an_empty_other_row() {
+        let mut table = Table::default();
+        let (number, _) = table.put(Side::Read, None, 7u32);
+        let lines = table.lines();
+        assert_eq!(lines[0].waiting.front(), Some(&(number, 7)));
+        assert!(lines[1].waiting.is_empty());
+        assert_eq!(lines[0].waiting.capacity(), 1);
+        assert_eq!(lines[1].waiting.capacity(), 0);
+    }
 
     #[test]
     fn a_table_is_two_plain_rows() {

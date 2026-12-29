@@ -10,7 +10,7 @@ schedules, native tests and assumptions.
 | --- | --- | --- | --- |
 | No lost readiness after a failed attempt: retry or a covering wake, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: SC report and clear history, registration gate and lock invariant for row counts. `readiness_check` exercises production steps. Open: retry loop and current waker across places. | Leave a request asleep with data queued. |
 | A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
-| A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: emptiness and whole-row removal in both representations. Tested by `a_table_is_two_plain_rows` and `an_old_number_never_names_a_later_waiter`. Open: concrete storage, freshness and table identity. | Cancel an unrelated wait or divert a wake. |
+| A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: both row representations, promotion and stale-ticket preservation before long-number exhaustion. Tested by `a_table_is_two_plain_rows`. Open: binding tickets to the right source and side across migration. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Proved: key separation before a full period. Generation boundary tested. Open: slab ownership, lifetime and lookup through delivery. | Interfere with another connection after slot reuse. |
 | Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,edge}`, `Woken::wake` | Tested by `a_waker_that_panics_at_a_refused_source_harms_nobody_else` and `sockets_outlive_their_runtimes`. Open: both batches and deferred delivery. | Keep tasks and their resources alive after failure. |
 | At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: settled counts at explicit unlock and no repeat detachment without reinsertion. Tested: order, replacement and panicking drop. Open: individual callback ownership and lock scope. | Amplify wakes or block the driver by reentry. |
@@ -44,12 +44,28 @@ intervening registration. This checks the batches at a fixed cut, **not** an
 atomic two-sided runtime close. Controls discard the inline or promoted
 batch, swap the wrong deque or report a singleton as empty.
 
-The existing count contracts for `put`, `put_alone` and `remove` are still
-assumptions. Direct verification rejected `NonZero::saturating_add`, the
-`Option::IntoIter` used by promotion and `VecDeque::iter_mut` in replacement.
-The terminal iterator in `Woken::wake` also lacks a Verus specification.
-The sequence comparison test includes short-number exhaustion; it cannot
-establish freshness at `u64::MAX`, where `Number::next` saturates.
+`numbered::{initial,issued,step}` checks induction on the compiled mutations.
+Each row is an ordered sequence of numbered values with a high-water mark.
+`lines` promotes **both** rows without changing either sequence or mark.
+`position` relates the remaining deque iterator to the unexamined suffix;
+the prefix contains no match. `put` replaces just the matching position or
+appends with a new number. `put_alone` replaces only the tail, keeping any
+earlier forgotten registrations. `remove` returns just the named entry or
+changes nothing. The opposite row is preserved, even on promotion.
+
+A detached ticket stays absent through every step: it cannot remove anything
+and a new wait using it must append. This assumes the same source and side,
+no long-number exhaustion (`Number::next` saturates at `u64::MAX`) and no
+issued ticket for the reserved inline `u32::MAX`. The last condition follows
+for fresh inline tickets from `stored`; an unticketed wait can reuse the
+sentinel. Controls break promotion, the reserved number, search, replacement,
+withdrawal and both counters. No table operation relies on a count-only stub.
+
+The pinned vstd provides `NonZero::new/get`, integer saturation and the
+immutable deque iterator's `remaining`, but not `NonZero::saturating_add` or
+`VecDeque::iter_mut`. The checked implementation uses those specified forms
+and swaps values in place. Promotion reserves one entry for a populated
+inline row and zero for an empty one, as observed with the previous collect.
 
 ## How long is a driver key distinct?
 
