@@ -1,13 +1,14 @@
 //! Server-side HTTP/2 wire framing. One input event and one committed
 //! output frame at a time. No stream table, clocks, HPACK or transport.
-use super::frame_bytes::{advance, gather, magic, pending, size, take};
+use super::frame_bytes::{advance, gather, magic, pending, size};
 use super::settings::{self, Changes, Peer};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
 /// RFC 9113 §3.4 client connection preface, before the first SETTINGS.
 pub const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-const HEADER: usize = 9;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const HEADER: usize = 9;
 const MASK: u32 = 0x7fff_ffff;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const ACK: u8 = 1;
@@ -131,13 +132,14 @@ impl Header {
     }
 }
 
-struct Input {
-    magic: usize,
-    first: bool,
-    block: Option<u32>,
-    buf: Vec<u8>,
-    current: Option<Header>,
-    skipped: usize,
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Input {
+    pub(super) magic: usize,
+    pub(super) first: bool,
+    pub(super) block: Option<u32>,
+    pub(super) buf: Vec<u8>,
+    pub(super) current: Option<Header>,
+    pub(super) skipped: usize,
 }
 
 impl Input {
@@ -172,31 +174,14 @@ impl Input {
                 return Err(Error::Protocol);
             }
             h.check(self.block)?;
-            if !h.discard() {
+            if !h.discards_payload() {
                 self.buf.reserve_exact(h.len);
             }
             self.current = Some(h);
             input = rest;
             h
         };
-        if header.discard() {
-            let (n, _) = take(input, header.len - self.skipped);
-            self.skipped += n;
-            *used += n;
-            if self.skipped < header.len {
-                return Ok(None);
-            }
-        } else {
-            let end = HEADER + header.len;
-            *used += gather(&mut self.buf, input, end).0;
-            if self.buf.len() < end {
-                return Ok(None);
-            }
-        }
-        self.current = None;
-        self.skipped = 0;
-        self.block = header.next_block();
-        Ok(Some(header))
+        Ok(self.payload(header, input, used))
     }
 }
 

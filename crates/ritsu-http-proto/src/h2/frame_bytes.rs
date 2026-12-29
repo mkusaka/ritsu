@@ -1,5 +1,5 @@
 //! Byte boundaries and frame rules shared with proofs/h2_frame.rs.
-use super::frame::{Error, Header, ACK, END_HEADERS, PADDED, PRIORITY};
+use super::frame::{Error, Header, Input, ACK, END_HEADERS, HEADER, PADDED, PRIORITY};
 use super::settings;
 #[cfg(verus_only)]
 use vstd::prelude::*;
@@ -160,17 +160,16 @@ impl Header {
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(r => ensures r ==
-        if (self.ty == 1 || self.ty == 9) && self.flags & 4 == 0 { Some(self.stream) } else { None },
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.successor(),
     ))]
     pub(super) fn next_block(self) -> Option<u32> {
         (matches!(self.ty, 1 | 9) && self.flags & END_HEADERS == 0).then_some(self.stream)
     }
 
     #[cfg_attr(verus_only, verus_spec(r => ensures
-        r == ((self.ty > 9 && self.ty != 16) || (self.ty == 2 && self.len != 5)),
+        r == self.skips(),
     ))]
-    pub(super) fn discard(self) -> bool {
+    pub(super) fn discards_payload(self) -> bool {
         !matches!(self.ty, 0..=9 | 0x10) || (self.ty == 2 && self.len != 5)
     }
 
@@ -186,5 +185,59 @@ impl Header {
     pub(super) fn content(self, data: &[u8]) -> Result<&[u8], Error> {
         let pad = if self.padded() { data[0] as usize } else { 0 };
         fragment(data, self.prefix(), pad).ok_or(Error::Protocol)
+    }
+}
+
+impl Input {
+    // Both the first and subsequent payload slices take this path.
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires old(self).collecting(header), *old(used) + input.len() <= usize::MAX,
+        ensures ({
+            let left = old(self).remaining(header);
+            let n = if left <= input.len() { left } else { input.len() as int };
+            &&& *final(used) == *old(used) + n
+            &&& final(self).magic == old(self).magic
+            &&& final(self).first == old(self).first
+            &&& final(self).buf.len() <= 9 + header.len
+            &&& final(self).buf@ == if header.skips() { old(self).buf@ }
+                else { old(self).buf@ + input@.take(n) }
+            &&& if left <= input.len() {
+                &&& r == Some(header)
+                &&& final(self).current.is_none()
+                &&& final(self).skipped == 0
+                &&& final(self).block == header.successor()
+                &&& final(self).buf.len() == (if header.skips() { 9int } else { 9 + header.len })
+            } else {
+                &&& r.is_none()
+                &&& final(self).block == old(self).block
+                &&& final(self).collecting(header)
+                &&& final(self).remaining(header) == left - n
+            }
+        }),
+    ))]
+    pub(super) fn payload(
+        &mut self,
+        header: Header,
+        input: &[u8],
+        used: &mut usize,
+    ) -> Option<Header> {
+        if header.discards_payload() {
+            let (n, _) = take(input, header.len - self.skipped);
+            self.skipped += n;
+            *used += n;
+            if self.skipped < header.len {
+                return None;
+            }
+        } else {
+            let end = HEADER + header.len;
+            *used += gather(&mut self.buf, input, end).0;
+            if self.buf.len() < end {
+                return None;
+            }
+        }
+        self.current = None;
+        self.skipped = 0;
+        self.block = header.next_block();
+        Some(header)
     }
 }

@@ -703,6 +703,8 @@ codec_control 'len / 6 > settings::ENTRIES' 'len / 6 >= settings::ENTRIES'
 codec_control 'self.flags & END_HEADERS == 0' 'self.flags & END_HEADERS != 0'
 codec_control 'self.ty == 2 && self.len != 5' 'self.ty == 2 && self.len == 5'
 codec_control 'data[0] as usize } else' '0usize } else'
+codec_control 'self.skipped += n;' 'self.skipped = n;'
+codec_control 'self.block = header.next_block();' 'self.block = None;'
 
 for rule in overread oversize padding replay; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \

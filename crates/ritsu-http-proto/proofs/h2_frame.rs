@@ -9,10 +9,35 @@ mod frame_bytes;
 fn main() {}
 
 verus! {
-use frame::{Error, Header};
+use frame::{Error, Header, Input};
+
+impl Input {
+    spec fn collecting(&self, h: Header) -> bool {
+        &&& self.current == Some(h)
+        &&& h.len <= 16777215
+        &&& h.decision(self.block).is_ok()
+        &&& if h.skips() {
+            self.buf.len() == 9 && self.skipped <= h.len
+        } else {
+            self.skipped == 0 && 9 <= self.buf.len() <= 9 + h.len
+        }
+    }
+
+    spec fn remaining(&self, h: Header) -> int {
+        if h.skips() { h.len - self.skipped } else { 9 + h.len - self.buf.len() }
+    }
+}
 
 
 impl Header {
+    spec fn skips(self) -> bool {
+        (self.ty > 9 && self.ty != 16) || (self.ty == 2 && self.len != 5)
+    }
+
+    spec fn successor(self) -> Option<u32> {
+        if (self.ty == 1 || self.ty == 9) && self.flags & 4 == 0 { Some(self.stream) } else { None }
+    }
+
     spec fn padded_spec(self) -> bool {
         (self.ty == 0 || self.ty == 1 || self.ty == 5) && self.flags & 8 != 0
     }
@@ -48,6 +73,28 @@ impl Header {
         else if t == 5 { Err(Error::Protocol) }
         else { Ok(()) }
     }
+}
+
+// Stop after one event even if the first piece already completes it.
+fn payload_cut(mut whole: Input, mut parts: Input, h: Header, bytes: &[u8], cut: usize)
+    requires whole.collecting(h), parts.collecting(h), cut <= bytes.len(),
+        whole.buf@ == parts.buf@, whole.skipped == parts.skipped,
+        whole.block == parts.block, whole.magic == parts.magic, whole.first == parts.first,
+{
+    let mut used = 0;
+    let mut split_used = 0;
+    let event = whole.payload(h, bytes, &mut used);
+    let first = parts.payload(h, &bytes[..cut], &mut split_used);
+    let split_event = if first.is_some() { first } else {
+        parts.payload(h, &bytes[cut..], &mut split_used)
+    };
+    assert(event == split_event);
+    assert(used == split_used);
+    assert(bytes@.skip(used as int) == bytes@.skip(split_used as int));
+    assert(whole.buf@ =~= parts.buf@);
+    assert(whole.block == parts.block && whole.current == parts.current);
+    assert(whole.skipped == parts.skipped);
+    assert(whole.magic == parts.magic && whole.first == parts.first);
 }
 
 // Applies to both the nine byte header and the complete frame, even
