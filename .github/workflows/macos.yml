@@ -28,6 +28,7 @@ on:
       - 'crates/ritsu/tests/process.rs'
       - 'crates/ritsu/tests/signal.rs'
       - 'crates/ritsu/tests/sockets.rs'
+      - 'crates/ritsu/tests/split.rs'
       - 'crates/ritsu/tests/stdio.rs'
       - 'crates/ritsu/tests/test_clock.rs'
       - 'crates/ritsu/tests/transfer.rs'
