@@ -1,0 +1,104 @@
+# HTTP/2 server stream verification
+
+The [Verus root](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the
+production [table and commands](../crates/ritsu-http-proto/src/h2/streams/machine.rs)
+and [frame dispatcher](../crates/ritsu-http-proto/src/h2/streams/input.rs).
+`Streams::new` establishes `valid`; every mutating operation returns it, even
+on error. `base` relates successive states, including both GOAWAY cuts and the
+high-water mark. A connection error still ends the history: an error need not
+roll back a frame. The proof starts at codec events, not at wire bytes.
+
+| Property | Production steps | Checked evidence and limits | Impact if false |
+| --- | --- | --- | --- |
+| Live IDs odd, distinct and at most `high`; idle targets above it; at most 100 combined | `new`, `find`, `active`, `head`, `retire_idle`, `remove`, `process` | `table`, `pushed`, `swapped` and both indexed scans. Admission is increasing, not physical array order. | Unbounded state or request aliasing |
+| At most one dispatch per ID; no later DATA or command effects on a retired stream | `receive`, `process`, `field_block`, `head`, `data`, `stream_control`, keyed commands | `delivery`, `no_replay` and stale-key postconditions, including cancellation between fragments. A stale discard can still spend connection-wide tiny credit. | Duplicate application effects or cross-request delivery |
+| Receive credit conserved and released once | `data`, `consume`, `grant`, `close`, `remove`, `reject`, `discard_data` | `exactly_once`, `payload`, `deletion`, `receipt` and `no_second_release`. Progress by the consumer is not proved. | Memory overcommit or lost credit |
+| Queued total equals live sum; at most 1 MiB and 65,536 per stream | `queue`, `writable`, `commit`, `close`, `remove` | `changed` and `swapped` prove both sums on the same vector. Successful end commits debit before possible removal. | Bypassed backpressure or underflow |
+| Send windows equal initial credit plus grants and SETTINGS deltas minus commits | `new`, `head`, `process`, `stream_control`, `apply_settings`, `apply_window`, `commit` | `ledger`, `adjusted`, `settings_result`, `committed` and `rows` check the deltas for every surviving row. Connection range [0, 2³¹−1], stream range [−(2³¹−1), 2³¹−1]. | Excess transmission or blocked responses |
+| Neither GOAWAY cut increases | `stop`, `process`, all intervening calls | `interval` treats the absent local cut as LAST; an installed cut stays installed. | Inconsistent retry boundary |
+| Frame costs and control count | `pay`, `process`, `append`, `data`, `reject`, `control`, `control_sent`, `tick` | `cost`, `paid`, `action_slots` and `passive`; at most 128 outstanding. The owner retires one reservation per control. | CPU or control queue exhaustion |
+| One bounded encoded field block | `append`, `field_block`, `tick` | 65,536 bytes and 16 continuations. Appending preserves the exact preceding bytes. Decoded fields and allocator capacity are separate contracts. | Retained memory growth |
+| No bad index, arithmetic overflow or failed assertion on legal calls | All above plus `settings_written`, `written` | Verus checks the production indexing, casts with guards, progress clocks and loop bounds. The caller supplies nondecreasing time and a positive control count to `control_sent`. | Connection or worker failure |
+
+## From single calls to histories
+
+`post` records the actual return contracts, not another implementation of the
+machine. `interval` chains those contracts across an arbitrary number of calls.
+`Open` requires a strictly fresh ID. A retired ID is absent and at or below
+`high`. Even if it was live when HEADERS arrived, the final CONTINUATION must
+look it up again. An absent ID cannot reappear through a swap, a SETTINGS
+update, a new admission or a stale command.
+
+The live held suffix starts after `received − held`. `settled` says a prefix
+has passed this boundary or the stream is retired. It stays settled through
+new DATA, swaps and interleaved calls. Credit is always split between free,
+held and pending, totaling 65,535 per stream and 1 MiB on the connection.
+DATA charges the full wire length, returning padding and discarded bytes to
+pending immediately. Consumption releases only the new prefix; removal
+releases the remaining suffix once to the connection. A grant moves pending
+to free, not back to held. This is accounting, not an eventual-consumption
+claim: unread bytes can stay held until consumption or retirement.
+
+`credit_step` counts charges at the wire and returns at the pending counter,
+adding back only selected connection grants. A DATA error either precedes the
+debit or accounts for the full frame. Starting at `new`, `exactly_once` proves
+at every prefix that cumulative charges equal cumulative returns plus the
+sum of the live unread suffixes. If the table is empty, returns equal charges.
+`interval` prevents a previously returned prefix from re-entering that sum.
+
+SETTINGS adjusts only locally open streams. Completed entries telescope to
+the latest initial window. A failing entry may have changed an exact prefix
+of the vector; the unvisited suffix still reflects the preceding setting.
+The failing adjustment itself does not wrap or change the window.
+
+## Frame budgets
+
+A successful SETTINGS or ACK pays settings; a peer reset pays reset. An error
+reset also pays local (not `NoError`). PING pays ping, except that one request
+after committed nonempty DATA can clear the probe bit and pay tiny instead.
+GOAWAY, skipped frames, grants below 256, late DATA and empty non-final DATA
+pay tiny. Priority signals, bad PRIORITY size and discarded or priority-bearing
+initial HEADERS pay priority. Other stream errors pay tiny. Header fragments
+consume the block limits. DATA consumes wire credit; a zero-byte end can close
+the remote half. Grants of at least 256 are not token-limited, including large
+grants ignored for a retired stream. The driver's turn bound is separate.
+
+`budget` proves `1000 × successful payments ≤ (1000 + elapsed_ms) × rate`
+for arbitrary interleaved payment histories. Reset and local each start at 64,
+ping at 16, settings at 8, tiny at 4096 and priority at 256. Neither the
+payment theorem nor frame routing bounds wall-clock work.
+
+## Boundary and reproduction
+
+The frame adapter represents a validated payload, grants in 1..=2³¹−1 and
+at most 32 ordered settings pairs, including duplicates, with setting 4 at
+most 2³¹−1. The adapter's cursor stands for `Changes::entries`, not validation
+of the raw bytes. The field callback can return any length, fields or error;
+it may mutate the decoder but not the stream table. HPACK decoding, field
+validation, retained decoded storage and codec correspondence are not proved
+here. Trust successful allocation, Rust and vstd (including the [bounded
+reserve contract](tcb.md#http2-stream-allocation-and-codec-boundaries)),
+monotone milliseconds, unique epochs while commands survive, and the owner
+reserving output, not replaying selections and stopping on connection error.
+
+### Panic checks and the unwind boundary
+
+Verus checks bounds, integer operations and assertions on the executable
+paths, including the control retirement and monotone clock preconditions.
+`no_unwind` additionally verifies lookup, consumption, grants, the control
+counter and scalar credit rules. This stronger signature is **not** proved
+through all library calls. Adding it to `remove` and `append` on the pinned
+Verus revision `fb52791` reports “cannot show this call will not unwind” at
+`swap_remove`, `clear` and `extend_from_slice`. The [pinned vector contracts](https://github.com/verus-lang/verus/blob/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd/std_specs/vec.rs#L175-L213)
+provide functional results and the removal index precondition, not those
+unwind guarantees. The proof does not assume a new unwind axiom. The same
+boundary applies to allocation and the external field callback.
+
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
+The stream section of `scripts/sync-control.sh` checks 30 production mutations
+and three false assertions. The negative cases include a second dispatch for
+trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
+wrong payment, a raised cut, a body-only wire debit, control underflow and an
+out-of-range index. The padded cancellation
+test also exercises real fragment growth and a moved sibling.

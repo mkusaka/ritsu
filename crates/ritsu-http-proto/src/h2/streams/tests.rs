@@ -21,7 +21,9 @@ fn event(stream: u32, flags: u8, payload: Payload<'_>) -> Frame<'_> {
 
 impl Streams {
     fn feed<'a>(&mut self, id: u32, flags: u8, payload: Payload<'a>) -> Result<Action<'a>, Error> {
-        self.process(event(id, flags, payload), true, |_, _, _| Ok(None))
+        self.process(event(id, flags, payload), true, &mut None, |_, _, _| {
+            Ok((None, None))
+        })
     }
     fn open(&mut self, id: u32, end: bool) -> Key {
         let key = self.key(id);
@@ -106,10 +108,15 @@ fn goaway_refusal_and_decode_order() {
         if id == 5 {
             assert_eq!(s.stop(), 1);
         }
-        let a = s.process(event(id, 4, Payload::Headers(b"h")), false, |_, _, _| {
-            decoded += 1;
-            Ok(None)
-        });
+        let a = s.process(
+            event(id, 4, Payload::Headers(b"h")),
+            false,
+            &mut None,
+            |_, _, _| {
+                decoded += 1;
+                Ok((None, None))
+            },
+        );
         assert_eq!(
             a,
             Ok(if decoded == 1 {
@@ -134,9 +141,12 @@ fn goaway_refusal_and_decode_order() {
         Err(Error::Protocol)
     );
     assert_eq!(
-        s.process(event(5, 4, Payload::Headers(&[])), true, |_, _, _| Err(
-            Error::Compression
-        )),
+        s.process(
+            event(5, 4, Payload::Headers(&[])),
+            true,
+            &mut None,
+            |_, _, _| Err(Error::Compression)
+        ),
         Err(Error::Compression)
     );
 }
@@ -151,9 +161,12 @@ fn wire_padding_discard_and_replayed_consumption() {
         &[0, 0, 0, 1, 4, 0, 0, 0, 1],
         &[0, 0, 6, 0, 8, 0, 0, 0, 1, 2, 1, 2, 3, 0, 0],
     ] {
-        s.process(c.receive(b).1.unwrap().unwrap(), true, |_, _, _| {
-            Ok(Some(5))
-        })
+        s.process(
+            c.receive(b).1.unwrap().unwrap(),
+            true,
+            &mut None,
+            |_, _, _| Ok((None, Some(5))),
+        )
         .unwrap();
     }
     let k = s.key(1);
@@ -172,6 +185,37 @@ fn wire_padding_discard_and_replayed_consumption() {
     assert_eq!(s.cancel(k), Ok(Action::Reset(1, Error::Cancel)));
     assert_eq!(s.grant(None), 3);
     assert_eq!(s.grant(None), 0);
+}
+
+#[test]
+fn cancel_during_trailers_releases_padded_data_once() {
+    let mut s = Streams::new(3);
+    let key = s.open(1, false);
+    let sibling = s.open(3, false);
+    assert_eq!(s.grant(None), MIB - INITIAL);
+    let mut padded = event(1, 8, Payload::Data(b"abc"));
+    padded.len = 259;
+    assert_eq!(
+        s.receive(padded, true).unwrap().0,
+        Action::Data(key, b"abc", false)
+    );
+    assert_eq!(s.consume(key, 1), 1);
+    assert_eq!(s.feed(1, 1, Payload::Headers(b"prefix")), Ok(Action::None));
+    assert!(s.queue(key, 7));
+    assert_eq!(s.cancel(key), Ok(Action::Reset(1, Error::Cancel)));
+    assert_eq!(s.queued, 0);
+    assert_eq!(s.consume(key, 3), 0);
+    assert_eq!(s.grant(None), 259);
+    assert_eq!(s.grant(None), 0);
+    assert_eq!(
+        s.feed(1, 4, Payload::Continuation(b"suffix")),
+        Ok(Action::None)
+    );
+    assert_eq!(s.block.bytes, b"prefixsuffix");
+    assert_eq!(s.feed(1, 1, Payload::Data(b"late")), Ok(Action::None));
+    assert_eq!(s.grant(None), 4);
+    assert!(!s.commit(key, 0, true));
+    assert!(s.queue(sibling, 1));
 }
 
 #[test]
@@ -342,6 +386,27 @@ fn priority_ids_and_active_bound() {
         Ok(Action::Reset(201, Error::Refused))
     );
     assert_eq!(s.live.len(), 100);
+}
+
+#[test]
+fn discarded_upload_needs_reset_and_control_capacity() {
+    for controls in [false, true] {
+        let mut s = Streams::new(0);
+        if controls {
+            for _ in 0..128 {
+                s.control().unwrap();
+            }
+        } else {
+            for id in (1..128).step_by(2) {
+                let key = s.open(id, false);
+                s.cancel(key).unwrap();
+                s.control_sent();
+            }
+        }
+        let key = s.open(129, false);
+        s.feed(129, 0, Payload::Data(b"x")).unwrap();
+        assert_eq!(s.discard_data(key), Err(Error::EnhanceYourCalm));
+    }
 }
 
 #[test]
