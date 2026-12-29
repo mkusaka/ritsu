@@ -100,18 +100,30 @@ creation, user callbacks or destruction. [Controls](../scripts/queue-proof.py)
 also verify the optional slot build; the default root verifies FIFO.
 
 ## Room
-- **Room.** A serve-loop attempt tracked free units and the equality between
-  removed entries and wakers accumulated. Verus lacks `BTreeMap::first_entry`,
-  `OccupiedEntry::get` and `remove_entry`. Next give the occupied entry a
-  least-key and removal contract. Transfer the request size from free to
-  served at removal, then from served to held or back to free on cancellation.
-  Compose with `try_take` and `refill` using one balance for central free,
-  stock, units in transfer, served and held. Require matched returns, no
-  waiter-number reuse, and account for wrapping return counters in the
-  double scan. `room_check` and `room_loom` are tests, not this proof.
-  The close-versus-cancellation test drops a served waiter while a second
-  waits. It checks one wake per waiter, settlement by grant or closure,
-  zero units in use after return and no admission through a stopped part.
+[Locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
+new request when closed, when anyone waits or when it does not fit. Each
+iteration removes the minimum key, charges the exact request, records its
+reservation and appends its waker. It stops at the first request that does
+not fit. A [history induction](../crates/ritsu-core-proto/proofs/room.rs)
+proves strict key order, correspondence of each output to the original
+binding, disjointness from remaining waiters and the sum of debits. Leaving
+removes a pending waiter or refunds a served ticket before running that
+same loop. It requires the ticket's true size, disjoint sets and space for
+the refund. The proof counts wake obligations, not calls into user code.
+[Six controls](../scripts/room-proof.py) include a missing refund and an
+exact-fit refusal.
+
+**Open: the combined stock and line invariant.** The required sum is free
+plus stock, transfers, served and held. In the pinned vstd, `std_specs/atomic.rs`
+checks legal orderings but does not relate values of load, fetch-add, fetch-or
+or weak CAS to the word. `atomic.rs` supplies value permissions for a different
+wrapper with SeqCst operations. It cannot justify replacing the production
+Acquire/AcqRel operations in a proof. The missing step is a value permission
+for the actual part word at each successful update, including cancellation
+racing stop and restart. Matched returns, ticket freshness, wrap of the
+return count between scans, `Later` execution and delivery at close are not
+proved by the locked result. `room_check`, `room_loom` and the restart test
+exercise these paths; they are not that theorem.
 
 Allocation, standard collections and locks, compiler atomics, advancing
 clocks, scheduling, kernel waits, and user poll, wake and destructor behavior

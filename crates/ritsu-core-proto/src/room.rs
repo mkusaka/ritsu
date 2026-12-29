@@ -44,6 +44,9 @@ use std::{
     task::{ready, Context, Poll, Waker},
 };
 
+#[path = "room/line.rs"]
+mod line;
+
 /// Why a call for units ended without them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoRoom {
@@ -83,27 +86,12 @@ struct State {
 
 impl State {
     fn take(&mut self, units: usize) -> bool {
-        let fits = !self.closed && self.waiting.is_empty() && units <= self.free;
-        if fits {
-            self.free -= units;
-        }
-        fits
+        line::take(&self.waiting, self.closed, &mut self.free, units)
     }
 
     /// Serve the calls at the front that fit. The caller wakes them after the lock.
     fn serve(&mut self) -> Vec<Waker> {
-        let mut wake = Vec::new();
-        while let Some(first) = self.waiting.first_entry() {
-            let units = first.get().0;
-            if units > self.free {
-                break;
-            }
-            self.free -= units;
-            let (number, (_, waker)) = first.remove_entry();
-            self.served.insert(number);
-            wake.push(waker);
-        }
-        wake
+        line::serve(&mut self.waiting, &mut self.served, &mut self.free)
     }
 }
 
@@ -503,12 +491,13 @@ impl Take {
         };
         let mut state = self.room.state.lock().unwrap();
         let stopped = self.room.is_stopped(&state);
-        if state.served.remove(&number) {
-            state.free += self.units;
-        }
-        let old = state.waiting.remove(&number);
-        // Those behind it may fit now.
-        let wake = state.serve();
+        let State {
+            waiting,
+            served,
+            free,
+            ..
+        } = &mut *state;
+        let (wake, old) = line::leave(waiting, served, free, number, self.units);
         self.room.go_on(stopped, &state);
         drop(state);
         (wake.into_iter().collect(), old.map(|(_, waker)| waker))
