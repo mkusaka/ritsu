@@ -157,7 +157,11 @@ fn runtime(n: usize) -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 type Sender = SendRequest<Payload>;
-async fn open(port: u16, tls: Option<&TlsConnector>) -> Result<Sender> {
+async fn open(
+    port: u16,
+    tls: Option<&TlsConnector>,
+    drivers: &mut tokio::task::JoinSet<hyper::Result<()>>,
+) -> Result<Sender> {
     let socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     socket.set_nodelay(true)?;
     let io: Box<dyn Socket> = if let Some(tls) = tls {
@@ -172,7 +176,7 @@ async fn open(port: u16, tls: Option<&TlsConnector>) -> Result<Sender> {
         .initial_connection_window_size((8 * MIB) as u32)
         .handshake(TokioIo::new(io))
         .await?;
-    tokio::spawn(async move { conn.await.unwrap() });
+    drivers.spawn(conn);
     Ok(tx)
 }
 async fn request(tx: &mut Sender, name: &str, tls: bool) -> Result<Incoming> {
@@ -272,10 +276,11 @@ async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
     } else {
         None
     };
+    let mut drivers = tokio::task::JoinSet::new();
     let mut held = Vec::new();
     let mut senders = Vec::new();
     for _ in 0..s.connections {
-        let mut tx = open(port, connector.as_ref()).await?;
+        let mut tx = open(port, connector.as_ref(), &mut drivers).await?;
         check(request(&mut tx, "small", tls).await?, 64).await?;
         if s.name == "mixed" {
             let mut download = request(&mut tx, "download", tls).await?;
@@ -303,6 +308,17 @@ async fn client(port: u16, cert: &str, s: Script) -> Result<()> {
     }
     let elapsed = start.elapsed();
     gate("done")?;
+    // Keep senders alive until every driver has stopped. A finished driver
+    // before cancellation means the connection did not survive the sample.
+    drivers.abort_all();
+    while let Some(result) = drivers.join_next().await {
+        match result {
+            Err(e) if e.is_cancelled() => (),
+            Err(e) => return Err(e.into()),
+            Ok(Err(e)) => return Err(e.into()),
+            Ok(Ok(())) => return Err("early connection shutdown".into()),
+        }
+    }
     lat.sort_unstable();
     lag.sort_unstable();
     let q = |v: &[u128], p: usize| v[(v.len() * p).div_ceil(1000) - 1];
