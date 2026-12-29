@@ -120,7 +120,7 @@ def run(names, arguments, part=0, parts=1):
     kinds = {kind: [] for kind in ("caught", "timeout", "missed", "unviable")}
     outcomes = []
 
-    def judge(name, log_path):
+    def judge(name, log_path, arguments):
         with open(log_path, "w") as log:
             if cargo(["test", "--no-run", *arguments], log, 1800) != 0:
                 return "unviable"
@@ -132,8 +132,16 @@ def run(names, arguments, part=0, parts=1):
             outcomes.append({"summary": "Timeout", "scenario": {"Mutant": {"name": name}}, "log_path": str(log_path.relative_to(OUTPUT))})
         return kind
 
-    if judge("nothing", OUTPUT / "log/baseline.log") != "missed":
-        raise SystemExit("The tests fail without a change, see swaps.out/log/baseline.log")
+    def baseline(arguments, filename):
+        log = OUTPUT / "log" / filename
+        if judge("nothing", log, arguments) != "missed":
+            raise SystemExit(f"The tests fail without a change, see {log}")
+
+    baseline(arguments, "baseline.log")
+    clocks = {
+        ROOT / "crates/ritsu/src/io/test_clock.rs": "ritsu",
+        ROOT / "crates/ritsu-core-proto/src/probe.rs": "ritsu-core-proto",
+    }
     count = 0
     for path in sources(names):
         text = path.read_text()
@@ -144,14 +152,21 @@ def run(names, arguments, part=0, parts=1):
             count += 1
         if not chosen:
             continue
+        # A rebuild alone does not mean that the changed block was compiled. Both
+        # clocks and their panic recovery tests are behind the same feature.
+        tests = arguments
+        clock = clocks.get(path)
+        if clock and clock in arguments:
+            tests = ["--features", f"{clock}/test-clock", *arguments]
+            baseline(tests, f"baseline-{clock}-clock.log")
         # The next change has to be built. If it is not, this system does not use the file.
         with open(OUTPUT / "log/clean.log", "w") as log:
-            cargo(["test", "--no-run", *arguments], log, 1800)
+            cargo(["test", "--no-run", *tests], log, 1800)
         for number, (line, what, changed) in chosen:
             name = f"{path.relative_to(ROOT)}:{line}:1: {what}"
             try:
                 path.write_text(changed)
-                kind = judge(name, OUTPUT / f"log/{path.stem}-{line}-{number}.log")
+                kind = judge(name, OUTPUT / f"log/{path.stem}-{line}-{number}.log", tests)
             finally:
                 path.write_text(text)
             kinds[kind].append(name)

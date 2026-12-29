@@ -441,3 +441,22 @@ impl Drop for AutoAdvanceHold {
         self.0 .0.nudge();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    #[test]
+    fn exhausted_timer_ids_leave_the_clock_usable() {
+        let clock = TestClock::new();
+        let due = clock.now() + Duration::from_secs(1);
+        clock.0.timeline.lock().unwrap().high = u64::MAX;
+        let failed = catch_unwind(AssertUnwindSafe(|| {
+            clock.0.enroll(None, due, Waker::noop());
+        }));
+        assert!(failed.is_err());
+        clock.advance(Duration::from_secs(1));
+        assert_eq!(clock.now(), due);
+    }
+}
