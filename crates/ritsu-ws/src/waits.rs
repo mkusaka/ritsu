@@ -1,0 +1,181 @@
+//! Absolute limits are retained by the connection, not by the driving future.
+use super::{Duration, Instant, Outcome};
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+verus! {
+pub(crate) open spec fn after(t: Instant, d: Option<Duration>) -> Option<Instant> {
+    if d.is_some() && t + d.unwrap() <= u128::MAX { Some((t+d.unwrap()) as u128) } else { None }
+}
+pub(crate) open spec fn min_time(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    if b.is_some() && (a.is_none() || b.unwrap() < a.unwrap()) { b } else { a }
+}
+pub(crate) open spec fn due(at: Option<Instant>, now: Instant) -> bool {
+    at.is_some() && at.unwrap() <= now
+}
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == min_time(a,b)))]
+pub(crate) fn earlier(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(_), None) => a,
+        _ => b,
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == after(start,span)))]
+fn deadline(start: Instant, span: Option<Duration>) -> Option<Instant> {
+    start.checked_add(span?)
+}
+
+// Take the clock sample lazily: resuming a wait needs no new sample.
+#[cfg_attr(verus_only, verus_spec(r => requires call_requires(now,()), ensures
+    r == *final(slot), old(slot).is_some() ==> r == *old(slot),
+    old(slot).is_none() ==> exists|t:Instant| #[trigger] call_ensures(now,(),t) && r == after(t,Some(span)),
+))]
+pub(crate) fn arm<F: FnOnce() -> Instant>(
+    slot: &mut Option<Instant>,
+    span: Duration,
+    now: F,
+) -> Option<Instant> {
+    if slot.is_none() {
+        *slot = now().checked_add(span);
+    }
+    *slot
+}
+
+#[cfg_attr(verus_only, verus_spec(r => requires call_requires(now,()), ensures
+    r == (!completed && !*old(late)),
+    completed ==> final(slot).is_none() && !*final(late),
+    !completed ==> *final(late),
+    !completed && *old(late) ==> *final(slot) == *old(slot),
+    r ==> exists|t:Instant| #[trigger] call_ensures(now,(),t) && *final(slot) == after(t,Some(chance)),
+))]
+pub(crate) fn retry_write<F: FnOnce() -> Instant>(
+    slot: &mut Option<Instant>,
+    late: &mut bool,
+    completed: bool,
+    chance: Duration,
+    now: F,
+) -> bool {
+    if completed {
+        *slot = None;
+        *late = false;
+        return false;
+    }
+    if *late {
+        return false;
+    }
+    *late = true;
+    *slot = now().checked_add(chance);
+    true
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == if unfinished && limit.is_some() {
+    after(now,Some(if waited >= limit.unwrap() { 0 } else { (limit.unwrap()-waited) as u128 }))
+} else { None }))]
+pub(crate) fn message(
+    now: Instant,
+    unfinished: bool,
+    limit: Option<Duration>,
+    waited: Duration,
+) -> Option<Instant> {
+    if !unfinished {
+        return None;
+    }
+    now.checked_add(limit?.saturating_sub(waited))
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == (expired && *old(probed)), *final(probed) == r))]
+pub(crate) fn exhausted(probed: &mut bool, expired: bool) -> bool {
+    if !expired {
+        *probed = false;
+    }
+    *probed
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == if total + elapsed > u128::MAX { u128::MAX } else { (total + elapsed) as u128 }))]
+pub(crate) fn charge(total: Duration, elapsed: Duration) -> Duration {
+    total.saturating_add(elapsed)
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct KeepAlive {
+    pub(crate) received: Instant,
+    pub(crate) interval: Option<Duration>,
+    pub(crate) idle: Option<Duration>,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Wait {
+    pub(crate) wake: Option<Instant>,
+    pub(crate) expired: bool,
+    pub(crate) expiry: Outcome,
+}
+
+#[cfg(verus_only)]
+verus! {
+impl KeepAlive {
+    pub(crate) open spec fn alarm(&self, last: Option<Instant>) -> Option<Instant> {
+        after(if last.is_some() && last.unwrap() > self.received { last.unwrap() } else { self.received }, self.interval)
+    }
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl KeepAlive {
+    /// A closing connection uses only its own deadline, even if unrepresentable.
+    #[cfg_attr(verus_only, verus_spec(r => ensures ({
+        let idle = after(self.received,self.idle);
+        let alarm = self.alarm(*old(last));
+        let send = close.is_none() && due(alarm,now);
+        let limit = if close.is_some() { close.unwrap() } else { min_time(idle,rest) };
+        &&& *final(ping) == (*old(ping) || send)
+        &&& *final(last) == if send { Some(now) } else { *old(last) }
+        &&& r.expired == due(limit,now)
+        &&& r.wake == if close.is_some() { limit } else {
+            min_time(limit,if send { after(now,self.interval) } else { alarm })
+        }
+        &&& r.expiry == if close.is_some() { Outcome::CloseTimeout }
+            else if limit != idle { Outcome::MessageTimeout } else { Outcome::IdleTimeout }
+    })))]
+    pub(crate) fn plan(
+        &self,
+        now: Instant,
+        rest: Option<Instant>,
+        close: Option<Option<Instant>>,
+        last: &mut Option<Instant>,
+        ping: &mut bool,
+    ) -> Wait {
+        if let Some(limit) = close {
+            return Wait {
+                wake: limit,
+                expired: matches!(limit, Some(t) if t <= now),
+                expiry: Outcome::CloseTimeout,
+            };
+        }
+        let quiet = match *last {
+            Some(t) => t.max(self.received),
+            None => self.received,
+        };
+        let mut alarm = deadline(quiet, self.interval);
+        if matches!(alarm, Some(t) if t <= now) {
+            *ping = true;
+            *last = Some(now);
+            alarm = deadline(now, self.interval);
+        }
+        let idle = deadline(self.received, self.idle);
+        let limit = earlier(idle, rest);
+        Wait {
+            wake: earlier(limit, alarm),
+            expired: matches!(limit, Some(t) if t <= now),
+            expiry: if limit == idle {
+                Outcome::IdleTimeout
+            } else {
+                Outcome::MessageTimeout
+            },
+        }
+    }
+}

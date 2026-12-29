@@ -10,7 +10,17 @@ mod message;
 use message::{CloseCode, CloseFrame, Message};
 #[path = "../src/frame.rs"]
 mod frame;
-use frame::rules;
+use frame::{rules, ProtocolError};
+type ErrorKind = u32;
+type Instant = u128;
+type Duration = u128;
+#[path = "../src/shutdown.rs"]
+mod shutdown;
+use shutdown::Outcome;
+#[path = "../src/waits.rs"]
+mod waits;
+#[path = "support/ws_wait.rs"]
+mod service;
 #[path = "support/ws_header.rs"]
 mod wire_lemma;
 #[path = "support/ws_stream.rs"]

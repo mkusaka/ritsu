@@ -14,13 +14,15 @@ use ritsu::{
 use std::{
     collections::VecDeque,
     future::Future,
-    io,
+    io::{self, ErrorKind},
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
 #[path = "outgoing.rs"]
 mod outgoing;
+#[path = "waits.rs"]
+pub(crate) mod waits;
 use outgoing::Frames;
 
 /// Time to close the stream after an end that was not negotiated. Output may be
@@ -187,23 +189,65 @@ impl Chunk {
         let Some(limit) = limit else {
             return Some(self.step(writer).await);
         };
-        if self.deadline.is_none() {
-            self.deadline = Instant::now().checked_add(limit);
-        }
+        waits::arm(&mut self.deadline, limit, Instant::now);
         loop {
-            if let Ok(result) = timeout_at(self.deadline, self.step(writer)).await {
-                self.deadline = None;
-                self.late = false;
-                return Some(result);
+            let result = timeout_at(self.deadline, self.step(writer)).await.ok();
+            // A caller that was away until now gives the peer one more chance.
+            if !waits::retry_write(
+                &mut self.deadline,
+                &mut self.late,
+                result.is_some(),
+                CHANCE,
+                Instant::now,
+            ) {
+                return result;
             }
-            if self.late {
-                return None;
-            }
-            // A caller that was away until now gives the peer another chance.
-            self.late = true;
-            self.deadline = Instant::now().checked_add(CHANCE);
         }
     }
+}
+
+#[test]
+fn invalid_write_counts_stop_without_replaying_the_prefix() {
+    for (count, expected) in [
+        (0, ErrorKind::WriteZero),
+        (usize::MAX, ErrorKind::InvalidData),
+    ] {
+        let mut out = Outbound::new(Role::Server, &Config::default());
+        let mut chunk = Chunk::empty();
+        out.queue("x".into()).unwrap();
+        assert!(out.load(&mut chunk).unwrap());
+        out.sent(&mut chunk, Some(Ok(Sent::Bytes(1)))).unwrap();
+        let result = out.sent(&mut chunk, Some(Ok(Sent::Bytes(count))));
+        assert!(matches!(result, Err(Error::Io(e)) if e.kind() == expected));
+        assert_eq!(chunk.remaining(), b"\x01x");
+        assert!(matches!(out.load(&mut chunk), Err(Error::Io(e)) if e.kind() == expected));
+    }
+}
+
+#[test]
+fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
+    let start = Instant::now();
+    let tick = Duration::from_secs(1);
+    let ka = waits::KeepAlive {
+        received: start,
+        interval: Some(2 * tick),
+        idle: Some(3 * tick),
+    };
+    let mut last = None;
+    let mut ping = false;
+    let now = start + 2 * tick;
+    let rest = waits::message(now, true, Some(3 * tick), 2 * tick);
+    let plan = ka.plan(now, rest, None, &mut last, &mut ping);
+    assert!(ping && !plan.expired);
+    assert_eq!(last, Some(now));
+    assert_eq!(plan.wake, Some(start + 3 * tick));
+    assert!(matches!(plan.expiry, Outcome::IdleTimeout));
+    let mut end = None;
+    waits::arm(&mut end, tick, || start);
+    waits::arm(&mut end, tick, || panic!("rearmed a live deadline"));
+    let closing = ka.plan(now, rest, Some(end), &mut last, &mut ping);
+    assert!(closing.expired && matches!(closing.expiry, Outcome::CloseTimeout));
+    assert_eq!(closing.wake, Some(start + tick));
 }
 
 #[test]
@@ -232,17 +276,10 @@ fn interruption_does_not_renew_a_stalled_write_or_flush() {
     });
 }
 
-/// How a connection ended. Every later receive reports it again.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Outcome {
-    Closed,
-    Protocol(ProtocolError),
-    Eof,
-    Io(io::ErrorKind),
-    CloseTimeout,
-    IdleTimeout,
-    MessageTimeout,
-}
+#[path = "shutdown.rs"]
+mod shutdown;
+pub(crate) use shutdown::Stop;
+use shutdown::{Outcome, Phase, Shutdown};
 
 impl Outcome {
     fn report(self) -> Result<Option<Message>, Error> {
@@ -256,26 +293,6 @@ impl Outcome {
             Self::MessageTimeout => Error::MessageTimeout,
         })
     }
-}
-
-/// Why nothing can be sent any more. The stream may end inside a frame.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Stop {
-    Io(io::ErrorKind),
-    Stalled,
-    CloseTimeout,
-    Ended,
-}
-
-/// What a receive has to do next.
-#[derive(Clone, Copy)]
-enum Phase {
-    Open,
-    Failed(ProtocolError),
-    PeerClosed,
-    /// The outcome is certain. The stream still has to learn of the end.
-    Ending(Outcome),
-    Over(Outcome),
 }
 
 pub(crate) struct Outbound {
@@ -301,13 +318,7 @@ pub(crate) struct Outbound {
     /// Bytes taken by the stream, to detect progress.
     pub(crate) written: u64,
     pub(crate) peer_close: Option<CloseFrame>,
-    peer_closed: bool,
-    failure: Option<ProtocolError>,
-    stop: Option<Stop>,
-    /// Decided, but not reported before the stream was closed for writing.
-    ending: Option<Outcome>,
-    end_deadline: Option<Instant>,
-    outcome: Option<Outcome>,
+    shutdown: Shutdown,
 }
 
 impl Outbound {
@@ -330,12 +341,7 @@ impl Outbound {
             delivered: 0,
             written: 0,
             peer_close: None,
-            peer_closed: false,
-            failure: None,
-            stop: None,
-            ending: None,
-            end_deadline: None,
-            outcome: None,
+            shutdown: Shutdown::new(),
         }
     }
 
@@ -345,11 +351,11 @@ impl Outbound {
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.stop.is_some()
+        self.shutdown.stop.is_some()
     }
 
     fn usable(&self) -> Result<(), Error> {
-        Err(match self.stop {
+        Err(match self.shutdown.stop {
             None => return Ok(()),
             Some(Stop::Io(kind)) => io::Error::from(kind).into(),
             Some(Stop::Stalled) => Error::SendTimeout,
@@ -454,8 +460,7 @@ impl Outbound {
 
     /// Give up on output. The first reason stays.
     pub(crate) fn halt(&mut self, stop: Stop) {
-        if self.stop.is_none() {
-            self.stop = Some(stop);
+        if self.shutdown.halt(stop) {
             self.frames.discard_frames();
             self.in_flight = 0;
         }
@@ -465,21 +470,18 @@ impl Outbound {
     /// same if a receive is dropped and repeated.
     fn end(&mut self, outcome: Outcome) {
         self.halt(Stop::Ended);
-        self.ending = Some(outcome);
         let least = Instant::now().checked_add(LEAVE);
-        // After a proper close, the rest of its time is available.
-        let orderly = matches!(outcome, Outcome::Closed | Outcome::Protocol(_));
-        self.end_deadline = least.max(self.close_deadline.filter(|_| orderly));
+        self.shutdown.decide(outcome, least, self.close_deadline);
     }
 
     /// The limit on output, once either side started to close.
     pub(crate) fn output_deadline(&self) -> Option<Instant> {
-        self.close_deadline.filter(|_| self.stop.is_none())
+        self.close_deadline.filter(|_| !self.stopped())
     }
 
     /// Whether the peer was told about the close, as far as it still listens.
     pub(crate) fn close_result(&self) -> Result<(), Error> {
-        if self.close_sent || matches!(self.ending, Some(Outcome::Closed)) {
+        if self.close_sent || matches!(self.shutdown.ending, Some(Outcome::Closed)) {
             return Ok(());
         }
         self.usable()
@@ -487,32 +489,20 @@ impl Outbound {
 
     /// Only the first call has an effect.
     pub(crate) fn start_close(&mut self, frame: Option<CloseFrame>) {
-        if self.frames.start(frame, self.stop.is_some()) {
+        if self.frames.start(frame, self.stopped()) {
             self.arm_close();
         }
     }
 
     fn arm_close(&mut self) {
-        self.close_deadline = Instant::now().checked_add(self.close_timeout);
-    }
-
-    fn phase(&self) -> Phase {
-        if let (None, Some(outcome)) = (self.outcome, self.ending) {
-            return Phase::Ending(outcome);
-        }
-        match (self.outcome, self.failure) {
-            (Some(outcome), _) => Phase::Over(outcome),
-            (None, Some(error)) => Phase::Failed(error),
-            (None, None) if self.peer_closed => Phase::PeerClosed,
-            _ => Phase::Open,
-        }
+        waits::arm(&mut self.close_deadline, self.close_timeout, Instant::now);
     }
 
     fn apply(&mut self, event: Event) -> Option<Message> {
         let (message, started) = self.frames.apply(
             event,
-            self.stop.is_some(),
-            &mut self.peer_closed,
+            self.stopped(),
+            &mut self.shutdown.peer_closed,
             &mut self.peer_close,
         );
         if started {
@@ -549,9 +539,7 @@ impl Input {
 pub(crate) struct Inbound {
     decoder: Decoder,
     input: Input,
-    last_received: Instant,
-    ping_interval: Option<Duration>,
-    idle_timeout: Option<Duration>,
+    keepalive: waits::KeepAlive,
     message_timeout: Option<Duration>,
     /// How long receives and blocked sends that read waited for the rest of the
     /// current frame or message.
@@ -587,9 +575,11 @@ impl Inbound {
                 start: 0,
                 limit: config.read_buffer,
             },
-            last_received: Instant::now(),
-            ping_interval: config.ping_interval,
-            idle_timeout: config.idle_timeout,
+            keepalive: waits::KeepAlive {
+                received: Instant::now(),
+                interval: config.ping_interval,
+                idle: config.idle_timeout,
+            },
             message_timeout: config.message_timeout,
             waited: Duration::ZERO,
             probed: false,
@@ -613,7 +603,7 @@ impl Inbound {
             Ok(count) if count != self.input.bytes.len() => {
                 self.ended = Some(Outcome::Io(io::ErrorKind::InvalidData));
             }
-            Ok(_) => self.last_received = Instant::now(),
+            Ok(_) => self.keepalive.received = Instant::now(),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => self.ended = Some(Outcome::Io(error.kind())),
         }
@@ -644,7 +634,7 @@ impl Inbound {
     ) -> bool {
         let mut progress = false;
         let mut may_read = true;
-        while self.reads_ahead() && matches!(out.phase(), Phase::Open) {
+        while self.reads_ahead() && matches!(out.shutdown.phase(), Phase::Open) {
             ritsu::coop::checkpoint().await;
             match self.step(out) {
                 Step::Message(message) => {
@@ -699,7 +689,7 @@ impl Inbound {
                 }
             }
             Err(error) => {
-                out.failure = Some(error);
+                out.shutdown.failure = Some(error);
                 out.start_close(Some(error.close_code().into()));
                 Step::Again
             }
@@ -738,8 +728,12 @@ pub(crate) trait Link: Send {
 async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
     let end = link.with_out(|out| {
         let wait = out.role == Role::Client && !out.server_close_timeout.is_zero();
-        if wait && out.eof_deadline.is_none() {
-            out.eof_deadline = Instant::now().checked_add(out.server_close_timeout);
+        if wait {
+            waits::arm(
+                &mut out.eof_deadline,
+                out.server_close_timeout,
+                Instant::now,
+            );
         }
         out.eof_deadline
     });
@@ -763,7 +757,7 @@ pub(crate) async fn receive<L: Link>(
         if let Some(message) = inbound.take() {
             return Ok(Some(message));
         }
-        let outcome = match link.with_out(|out| out.phase()) {
+        let outcome = match link.with_out(|out| out.shutdown.phase()) {
             Phase::Open => match advance(link, inbound).await {
                 Progress::Message(message) => return Ok(Some(message)),
                 Progress::Again => continue,
@@ -772,9 +766,9 @@ pub(crate) async fn receive<L: Link>(
             Phase::Over(outcome) => return outcome.report(),
             Phase::Ending(outcome) => {
                 // Without this a TLS stream looks truncated.
-                let end = link.with_out(|out| out.end_deadline);
+                let end = link.with_out(|out| out.shutdown.end_deadline);
                 let _ = timeout_at(end, link.close_write()).await;
-                link.with_out(|out| out.outcome = Some(outcome));
+                link.with_out(|out| out.shutdown.finished(outcome));
                 continue;
             }
             Phase::Failed(error) => {
@@ -783,20 +777,15 @@ pub(crate) async fn receive<L: Link>(
             }
             Phase::PeerClosed => {
                 link.finish().await;
-                // A peer that closed its stream at once does not need a reply. Of
-                // output that stalled before, the application already knows.
-                let done = link.with_out(|out| {
-                    let failed = matches!(out.stop, Some(Stop::Io(_) | Stop::Stalled));
-                    let done = out.close_sent || failed;
+                let result = link.with_out(|out| {
+                    let result = out.shutdown.peer_result(out.close_sent);
                     out.halt(Stop::Ended);
-                    done
+                    result
                 });
-                if done {
+                if matches!(result, Outcome::Closed) {
                     wait_for_server(link, &mut inbound.input).await;
-                    Outcome::Closed
-                } else {
-                    Outcome::CloseTimeout
                 }
+                result
             }
         };
         link.with_out(|out| out.end(outcome));
@@ -808,7 +797,7 @@ pub(crate) struct Stopwatch<'a>(&'a mut Duration, Instant);
 
 impl Drop for Stopwatch<'_> {
     fn drop(&mut self) {
-        *self.0 = self.0.saturating_add(self.1.elapsed());
+        *self.0 = waits::charge(*self.0, self.1.elapsed());
     }
 }
 
@@ -829,46 +818,30 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         return Progress::End(outcome);
     }
     let now = Instant::now();
-    let last_received = inbound.last_received;
-    let after = |start: Instant, span: Option<Duration>| start.checked_add(span?);
-    // What is left for a message that has begun.
     let unfinished = inbound.unfinished();
-    let left = inbound.message_timeout.filter(|_| unfinished);
-    let rest = after(now, left.map(|span| span.saturating_sub(inbound.waited)));
-    // Keepalive ends when a close starts, which has a deadline of its own.
-    let (limit, ping, expiry) = link.with_out(|out| {
-        if out.frames.closing {
-            return (out.close_deadline, None, Outcome::CloseTimeout);
-        }
-        let quiet = out
-            .last_ping
-            .map_or(last_received, |t| t.max(last_received));
-        let mut ping = after(quiet, inbound.ping_interval);
-        if ping.is_some_and(|due| due <= now) {
-            out.frames.ping = true;
-            out.last_ping = Some(now);
-            ping = after(now, inbound.ping_interval);
-        }
-        let idle = after(last_received, inbound.idle_timeout);
-        match rest {
-            Some(rest) if idle.is_none_or(|idle| rest < idle) => {
-                (Some(rest), ping, Outcome::MessageTimeout)
-            }
-            _ => (idle, ping, Outcome::IdleTimeout),
-        }
+    let rest = waits::message(now, unfinished, inbound.message_timeout, inbound.waited);
+    let waits::Wait {
+        wake,
+        expired,
+        expiry,
+    } = link.with_out(|out| {
+        inbound.keepalive.plan(
+            now,
+            rest,
+            out.frames.closing.then_some(out.close_deadline),
+            &mut out.last_ping,
+            &mut out.frames.ping,
+        )
     });
-    let expired = limit.is_some_and(|limit| limit <= now);
-    if !expired {
-        inbound.probed = false;
-    } else if inbound.probed {
+    if waits::exhausted(&mut inbound.probed, expired) {
         return Progress::End(expiry);
-    } else {
+    }
+    if expired {
         // The application may have been busy until now, so nothing was sent or
         // read in time. Try both once more. More input after that does not
         // extend the limit of a close.
         ritsu::coop::yield_now().await;
     }
-    let wake = limit.into_iter().chain(ping).min();
     let waited = {
         let _clock = unfinished.then(|| Stopwatch(&mut inbound.waited, Instant::now()));
         link.wait(&mut inbound.input, wake).await

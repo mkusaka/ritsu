@@ -59,6 +59,20 @@ registration, delivery, fair repoll and non-panicking callbacks are trusted.
 `a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
 and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
 
+The [shutdown and wait client](../crates/ritsu-ws/proofs/support/ws_wait.rs)
+uses integer ticks for `Instant` and `Duration` and an opaque numeric label
+for the I/O kind. It assumes monotonic readings, matching comparisons,
+checked addition for representable deadlines and saturated duration arithmetic.
+It does not establish a platform clock range. `timeout_at` must poll the
+operation first, arm and service its timer on Pending, and not convert an
+interruption into progress. `Stopwatch` must be dropped exactly once. See
+`interruption_does_not_renew_a_stalled_write_or_flush`,
+`ping_and_message_deadlines_do_not_move_the_idle_limit`,
+`invalid_write_counts_stop_without_replaying_the_prefix` and the
+[liveness tests](../crates/ritsu-ws/tests/liveness.rs). Mask-key reservation
+and the system random source are outside Verus; the frame tests check wire
+behavior, not entropy.
+
 ### Standard collections and guards
 
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)

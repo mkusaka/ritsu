@@ -12,13 +12,13 @@
 
 ## Session obligations
 
-| Property | Production functions | Starting evidence | If it fails |
+| Property | Production functions | Current evidence | If it fails |
 | --- | --- | --- | --- |
-| Ordered accepted data, exact suffix after every write or cancellation | `Outbound::queue`, `load`, `sent`, `Chunk::step` | Codec proved; cancellation and byte writes tested | A later frame can corrupt a partial frame or replay data |
-| Same payload, oldest displaced only on overflow, bounded reply work | `Outbound::apply`, `load` | Decoder control limit proved; replies tested | A ping flood can exhaust memory or suppress a reply |
-| First close wins, status-only echo, no later data, terminal outcome | `start_close`, `apply`, `halt`, `phase`, `receive` | Codec latch proved; handshake and errors tested | Data crosses shutdown or a connection stays live |
-| One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Single transfer proved; takeover tested | Concurrent writes or a stranded half |
-| A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Interruptions, shutdown and keepalive tested; clock assumed | A peer can retain a connection indefinitely |
+| Ordered accepted data, exact suffix after every write or cancellation | `Outbound::queue`, `load`, `sent`, `Chunk::step` | `history` and `interleave` prove byte conservation at cuts; transport cancellation tested | A later frame can corrupt a partial frame or replay data |
+| Same payload, oldest displaced only on overflow, bounded reply work | `Outbound::apply`, `load` | Proved from decoder event through FIFO replacement and encoding while open; service conditional | A ping flood can exhaust memory or suppress a reply |
+| First close wins, status-only echo, no later data, terminal outcome | `start_close`, `apply`, `halt`, `phase`, `receive` | Proved latch, reply and outcome order; termination conditional on serviced cuts | Data crosses shutdown or a connection stays live |
+| One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Arbitrary transfers and wake requests proved; actual drop and wake delivery tested | Concurrent writes or a stranded half |
+| A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
 
 ### The port and write cursor
 
@@ -71,6 +71,38 @@ representable reservations and counters, the correct role and fresh client
 keys on successful reservation (no keys on the server). The history supplies
 stream completions and cancellation at synchronous boundaries. It does not
 verify system randomness, generated futures or the mutex adapters.
+
+### Shutdown and peer waits
+
+[The service clients](../crates/ritsu-ws/proofs/support/ws_wait.rs) use
+[shutdown](../crates/ritsu-ws/src/shutdown.rs) and
+[waits](../crates/ritsu-ws/src/waits.rs) directly. `orders` checks any
+order of local close, peer close, failure, cancellation, drop and service.
+The first stop sticks. A stopped writer alone does **not** end reads, and
+dropping the sender alone leaves the receiver alive. Dropping the receiver
+halts the writer. The decision and shutdown deadline survive cancellation;
+the result is published only by the step after shutdown of the write side.
+`settle` proves a decreasing rank once the close deadline has passed and
+buffered input has drained: final probe, expiration, shutdown and report.
+The peer-close and protocol-error branches need service of their final
+flush, and the client may wait for server EOF under a retained deadline.
+This is not unconditional termination if a future is never driven again.
+
+`write_wait` preserves the first absolute deadline across cancellation and
+interruption. First expiry allows the documented 10 ms chance, never a
+second one. Only completion clears the slot. `quiet` proves that a ping
+uses the later of the last receive and last ping, does not move the idle
+limit, and that charging continuous waits preserves the message deadline
+until expiration. Idle wins ties. An output retry can bring the next wake
+forward but cannot delay it. Closing preempts keepalive. Disabled limits
+and clock overflow (`checked_add` returns `None`) do not imply finite waits.
+
+**Open:** [clock and transport assumptions](tcb.md#websocket-transport)
+are not a refinement proof for the generated futures. In particular, the
+clients do not prove that every `Link::wait`, blocked-send read-ahead
+slice, handshake, finish or shutdown poll registers its selected timer,
+that every `Changed` is eventually followed by a serviced cut, or that
+cancellation runs both destructors. No new production body is admitted.
 
 ## Decoder invariant and scope
 
