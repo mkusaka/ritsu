@@ -15,7 +15,7 @@ but the controlled runs could not settle p99 at 1,000 busy connections.
 | p99 and throughput with 8 and 12 workers | Check client capacity at 16 KiB. Defer the paid run until the CPU gap has a credible remedy. |
 | Sockets and timers within 20 ms when all workers block | The Linux sample met the limit. Repeat after changing the lookout. |
 | Shutdown proof and long soak | The [proof](task-core-shutdown.md) found that a successful shutdown could leave a future to another thread, now fixed. Links to the runtime are tested, not proved. The [earlier soak](core-soak.md) used a different version. |
-| [Security at rehearsal](task-core-stage2.md#security-at-rehearsal) | Counterparts of 31 cited tests that exist only for the present core. |
+| [Security at rehearsal](task-core-stage2.md#security-at-rehearsal) | Every cited test has a counterpart or a [named way to run it](audit-rehearsal.md). Run them on the core that replaces |
 
 See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](plan.md#planned-and-not-started).
 
