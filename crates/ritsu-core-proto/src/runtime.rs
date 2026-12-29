@@ -63,7 +63,7 @@ const LOOK_AT_EVENTS: u32 = 64;
 const MOST_WORKERS: usize = 64;
 const LOOK_AFTER: Duration = Duration::from_micros(50);
 /// Diagnostic interval for task help. Shard assistance needs two observations.
-const WATCH: Option<Duration> = Some(Duration::from_micros(700));
+const WATCH: Option<Duration> = Some(Duration::from_micros(2000));
 /// How often in a row the slot for the latest wake is served first.
 #[cfg(feature = "wake-slot")]
 const STREAK: u8 = 3;
