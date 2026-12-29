@@ -8,11 +8,11 @@ does not break (2) if D saw every roll done, and not local tasks.
 
 | Link | State |
 | --- | --- |
-| F1: a task leaves its roll only after it has retired | Proved, except that the place is that of the same task |
+| F1: a task leaves its roll only after it has retired | Proved that the value it needs comes after retirement. Reviewed: its place is that of the same task, and the runtime uses no other way off a roll |
 | W1: told only after the last pinned retirement | A count goes down only for a retired task. The rest is reviewed and tested |
 | Bell: registration cannot miss a ring | Register, take all and scan are proved. Lock scope and paying are reviewed and tested |
 | E3, E4 for a caller outside | **False** for movable tasks, with a test |
-| D visits every worker | Proved |
+| D visits every worker | Proved for each poll from its cursor. Reviewed and tested: the cursor starts at zero, and each look reads the roll of that worker |
 | An expired grace is no completion | Reviewed and tested. Nothing returns which of the two it was |
 
 Use the [step names](task-core-prototype.md#shutdown). A submission means one
@@ -110,7 +110,9 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    which no run begins. The value has no public constructor and cannot be
    copied, which `rights::only_an_end_retires_a_task_and_only_once` checks
    with programs that must not compile. `Queue::forget`, the only caller of
-   `Roll::leave` in the runtime, consumes one. A slot that `Current::ended`
+   `Roll::leave` in the runtime, consumes one. That both have a single place
+   is checked in the text by
+   `rights::one_place_retires_a_task_and_one_takes_it_off_a_roll`. A slot that `Current::ended`
    holds back is counted too long, never too short.
    **Open:** that the place beside the value is that of the same task. It is
    read from the header in `Header::unlist`, and the verifier sees neither

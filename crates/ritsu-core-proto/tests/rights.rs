@@ -331,6 +331,27 @@ fn no_waker_stays_behind_after_the_end() {
     }
 }
 
+/// Code beside the rights could make the value at the wrong moment, and any code that has a roll could
+/// take a task off it without one. Each has a single place in its file, which the proof or the type covers.
+#[test]
+fn one_place_retires_a_task_and_one_takes_it_off_a_roll() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let count = |file: &str, text: &str| {
+        let all = fs::read_to_string(source.join(file)).unwrap();
+        all.matches(text).count()
+    };
+    // The declaration and its only use.
+    assert_eq!(count("task/rights.rs", "Retired(())"), 2);
+    assert_eq!(count("runtime.rs", "roll.leave("), 1);
+    assert_eq!(
+        count(
+            "runtime.rs",
+            "|Left(place, _retired)| self.roll.leave(place)"
+        ),
+        1
+    );
+}
+
 /// Any code of the crate could call `Owned::new`, because the file with the access is beside
 /// the one with the rights. Only the latter does.
 #[test]
