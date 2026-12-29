@@ -53,3 +53,48 @@ unless separate `lookout-counts.md` probes have ≥98% looks and ≤2% calls.
 Require socket and timer maxima ≤20 ms in `rescue.txt` on the candidate tip.
 That test covers only the tip: rerun on a deadline-only tip before choosing it.
 No paid scaling run or adoption from this screen.
+
+## Dispatch after integration (preserve archive commits)
+
+```sh
+for runner in ubuntu-24.04 ubuntu-24.04-arm; do
+  gh workflow run prototype.yml --ref exp/direct-handoff -f runner="$runner" -f groups='["lookout"]' -f only='.*' \
+    -f runtimes=ritsu,tokio,proto-lazy+d65a1fdb,proto-lazy+d65a1fdb@h32,proto-lazy+c88214fe,proto-lazy+a52aaa0b \
+    -f traffic_control=proto-lazy+0a580979 -f workers=2 -f hosts='[1,2,3]' -f rounds=5 -f window=10000 -f checks=true
+done
+```
+
+## Counts per reply, not timings
+
+C = 700 µs control, D = deadline only, H = both, in dispatch order. On each
+revision, macOS arm64, stable 1.101.0, build the unchanged server with
+`cargo +stable build --locked --release --manifest-path perf/baseline/Cargo.toml --bin server --features proto-lazy,proto-counters`.
+Run `python3 perf/handoff_counts.py`: two workers, 64 sockets, 64-byte echo,
+6,400 checked replies after one per socket. One outstanding at 5k or 20k/s,
+five per ms, or 64 per batch without gaps. Offered rates, not achieved rates.
+Push includes transfers; locks = shared queue / publisher deadline locks.
+Alarm = explicit outer set_alarm calls (interrupt fallback here); wakes =
+worker wait returns / outer returns. Switches = server `pti_csw`. H adds
+one original clone per poll. Direct is selections per reply.
+
+| Load | Arm | Push | Locks | Scans | Alarm | Wakes | Switches | Direct |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 5k | C | 1 | 6.0055 / 0 | .2313 | 0 | 2.0027 / .2313 | 2.5452 | 0 |
+| 5k | D | 1 | 6.0169 / 2 | .2430 | .2428 | 2.0080 / .4858 | 3.0114 | 0 |
+| 5k | H | 0 | 5.0134 / 0 | .0448 | 0 | 2.0067 / .0448 | 2.4764 | 1 |
+| 20k | C | 1 | 5.9808 / 0 | .0628 | 0 | 1.9903 / .0628 | 2.2148 | 0 |
+| 20k | D | 1 | 5.9981 / 2 | .0619 | .0620 | 1.9991 / .1239 | 2.5502 | 0 |
+| 20k | H | 0 | 4.9997 / 0 | .0112 | 0 | 1.9998 / .0112 | 2.5939 | 1 |
+| Five | C | 1.1087 | 4.9200 / 0 | .2139 | 0 | 1.2731 / .2153 | 1.9994 | 0 |
+| Five | D | 1.1172 | 5.1286 / 2.2344 | .1988 | .1989 | 1.3297 / .3977 | 1.6270 | 0 |
+| Five | H | .8058 | 4.8152 / 1.6116 | .1697 | .1691 | 1.3414 / .3387 | 1.5650 | .3002 |
+| Busy | C | 1.1719 | 4.0392 / 0 | .0130 | 0 | .8634 / .0130 | .7183 | 0 |
+| Busy | D | 1.1614 | 4.0211 / 2.2028 | .0127 | .0075 | .8314 / .0202 | .7334 | 0 |
+| Busy | H | .8978 | 3.8302 / 1.6491 | .0108 | .0058 | .8911 / .0166 | .8244 | .2677 |
+
+D did not remove fast scans on singles. H skipped every single enqueue but
+only 30% of burst callbacks. Its extra locks and interrupts could cost more.
+Loom models the task right and alarm recheck; omitting the phase or deadline
+recheck fails. Shuttle tests late injection, forwarding, nesting, FIFO, abort
+and close (188, 189, 724, 20816008180, 190–199). Neither proves scheduler
+progress or OS service; no new executable proof. Roll back to C if rejected.
