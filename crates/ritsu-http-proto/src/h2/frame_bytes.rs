@@ -196,6 +196,8 @@ impl Input {
             let left = old(self).remaining(header);
             let n = if left <= input.len() { left } else { input.len() as int };
             &&& *final(used) == *old(used) + n
+            &&& final(self).scanned(Ok(r), input@.skip(n)) ==
+                crate::body(header, old(self).buf@.skip(9), old(self).skipped as int, input@)
             &&& final(self).magic == old(self).magic
             &&& final(self).first == old(self).first
             &&& final(self).buf.len() <= 9 + header.len
@@ -221,6 +223,8 @@ impl Input {
         input: &[u8],
         used: &mut usize,
     ) -> Option<Header> {
+        #[cfg(verus_only)]
+        proof! { reveal(crate::body); }
         if header.discards_payload() {
             let (n, _) = take(input, header.len - self.skipped);
             self.skipped += n;
@@ -231,6 +235,12 @@ impl Input {
         } else {
             let end = HEADER + header.len;
             *used += gather(&mut self.buf, input, end).0;
+            #[cfg(verus_only)]
+            proof! {
+                let n = *used - *old(used);
+                assert(self.buf@.skip(9) =~= old(self).buf@.skip(9) + input@.take(n));
+                if n == input.len() { assert(input@.take(n) =~= input@); }
+            }
             if self.buf.len() < end {
                 return None;
             }

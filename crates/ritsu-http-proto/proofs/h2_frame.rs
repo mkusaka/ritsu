@@ -1,4 +1,4 @@
-#![feature(proc_macro_hygiene, allocator_api)]
+#![feature(proc_macro_hygiene, allocator_ext)]
 use vstd::prelude::*;
 #[path = "../src/h2/frame.rs"]
 mod frame;
@@ -70,6 +70,7 @@ impl Input {
     }
 
     spec fn collecting(&self, h: Header) -> bool {
+        &&& self.magic == 24
         &&& self.current == Some(h)
         &&& h.len <= 16777215
         &&& h.decision(self.block).is_ok()
@@ -215,6 +216,310 @@ impl Header {
         else if t == 4 && n > 192 { Err(Error::EnhanceYourCalm) }
         else if t == 5 { Err(Error::Protocol) }
         else { Ok(()) }
+    }
+}
+
+// A cursor retains only the information that affects a later receive.
+// Discarding a body retains a count instead of its bytes.
+enum Cursor {
+    Magic(Seq<u8>), Head(Seq<u8>), Body(Header, Seq<u8>, int),
+}
+
+struct Policy { first: bool, block: Option<u32>, limit: usize }
+
+enum Scan {
+    Wait(Cursor), Fault(Error, Seq<u8>), Complete(Header, Seq<u8>, Seq<u8>),
+}
+
+impl Input {
+    spec fn cursor(&self) -> Cursor {
+        if self.magic < 24 { Cursor::Magic(frame::PREFACE@.skip(self.magic as int)) }
+        else if self.current.is_some() {
+            Cursor::Body(self.current.unwrap(), self.buf@.skip(9), self.skipped as int)
+        } else { Cursor::Head(self.buf@) }
+    }
+
+    spec fn policy(&self, limit: usize) -> Policy {
+        Policy { first: self.first, block: self.block, limit }
+    }
+
+    spec fn scanned(&self, result: Result<Option<Header>, Error>, tail: Seq<u8>) -> Scan {
+        match result {
+            Ok(None) => Scan::Wait(self.cursor()),
+            Ok(Some(h)) => Scan::Complete(h, self.buf@.skip(9), tail),
+            Err(e) => Scan::Fault(e, tail),
+        }
+    }
+}
+
+#[verifier::opaque]
+spec fn body(h: Header, buf: Seq<u8>, skipped: int, x: Seq<u8>) -> Scan {
+    let room = if h.skips() { h.len - skipped } else { h.len - buf.len() };
+    if x.len() < room {
+        Scan::Wait(if h.skips() { Cursor::Body(h, buf, skipped + x.len()) }
+            else { Cursor::Body(h, buf + x, skipped) })
+    } else {
+        Scan::Complete(h, if h.skips() { buf } else { buf + x.take(room) }, x.skip(room))
+    }
+}
+
+#[verifier::opaque]
+spec fn admit_header(b: Seq<u8>, p: Policy) -> Result<Header, Error> {
+    match parsed(b, p.limit) {
+        Err(e) => Err(e),
+        Ok(h) => if p.first && (h.ty != 4 || h.flags & 1 != 0) { Err(Error::Protocol) }
+            else if h.decision(p.block).is_err() { Err(h.decision(p.block).unwrap_err()) }
+            else { Ok(h) },
+    }
+}
+
+spec fn head(p: Policy, b: Seq<u8>, x: Seq<u8>) -> Scan {
+    let all = b + x;
+    if all.len() < 9 { Scan::Wait(Cursor::Head(all)) } else {
+        match admit_header(all.take(9), p) {
+            Err(e) => Scan::Fault(e, all.skip(9)),
+            Ok(h) => body(h, Seq::empty(), 0, all.skip(9)),
+        }
+    }
+}
+
+#[verifier::opaque]
+spec fn handshake(p: Policy, m: Seq<u8>, x: Seq<u8>) -> Scan
+    decreases m.len(),
+{
+    if m.len() == 0 { head(p, Seq::empty(), x) }
+    else if x.len() == 0 { Scan::Wait(Cursor::Magic(m)) }
+    else if m[0] != x[0] { Scan::Fault(Error::Preface, x.skip(1)) }
+    else { handshake(p, m.skip(1), x.skip(1)) }
+}
+
+spec fn scan(c: Cursor, p: Policy, x: Seq<u8>) -> Scan {
+    match c {
+        Cursor::Magic(m) => handshake(p, m, x),
+        Cursor::Head(b) => head(p, b, x),
+        Cursor::Body(h, b, k) => body(h, b, k, x),
+    }
+}
+
+proof fn matched(p: Policy, m: Seq<u8>, x: Seq<u8>, n: int, ok: bool)
+    requires 0 <= n <= x.len(), n <= m.len(),
+        ok ==> n == x.len() || n == m.len(),
+        !ok ==> n > 0 && x[n-1] != m[n-1],
+        forall|i: int| 0 <= i < n && (ok || i + 1 < n) ==> #[trigger] x[i] == m[i],
+    ensures handshake(p, m, x) == if !ok { Scan::Fault(Error::Preface, x.skip(n)) }
+        else if n < m.len() { Scan::Wait(Cursor::Magic(m.skip(n))) }
+        else { head(p, Seq::empty(), x.skip(n)) },
+    decreases n,
+{
+    reveal(handshake);
+    if n == 0 { assert(x.skip(0) =~= x); assert(m.skip(0) =~= m); }
+    else if n > 1 || ok {
+        assert(x[0] == m[0]);
+        assert forall|i: int| 0 <= i < n-1 && (ok || i + 1 < n-1) implies #[trigger] x.skip(1)[i] == m.skip(1)[i] by {
+            assert(x[i+1] == m[i+1]);
+        }
+        matched(p, m.skip(1), x.skip(1), n-1, ok);
+        assert(x.skip(1).skip(n-1) =~= x.skip(n));
+        assert(m.skip(1).skip(n-1) =~= m.skip(n));
+    }
+}
+
+spec fn resume(s: Scan, p: Policy, y: Seq<u8>) -> Scan {
+    match s {
+        Scan::Wait(c) => scan(c, p, y),
+        Scan::Fault(e, tail) => Scan::Fault(e, tail + y),
+        Scan::Complete(h, d, tail) => Scan::Complete(h, d, tail + y),
+    }
+}
+
+proof fn body_cut(p: Policy, h: Header, b: Seq<u8>, k: int, x: Seq<u8>, y: Seq<u8>)
+    requires 0 <= k <= h.len, b.len() <= h.len,
+    ensures body(h,b,k,x+y) == resume(body(h,b,k,x),p,y),
+{
+    reveal(body);
+    let n = if h.skips() { h.len - k } else { h.len - b.len() };
+    if x.len() >= n {
+        assert((x+y).take(n) =~= x.take(n));
+        assert((x+y).skip(n) =~= x.skip(n) + y);
+    } else if x.len() + y.len() >= n {
+        assert(b + (x+y).take(n) =~= (b+x) + y.take(n-x.len()));
+        assert((x+y).skip(n) =~= y.skip(n-x.len()));
+    } else { assert(b + (x+y) =~= (b+x)+y); }
+}
+
+proof fn head_cut(p: Policy, b: Seq<u8>, x: Seq<u8>, y: Seq<u8>)
+    ensures head(p,b,x+y) == resume(head(p,b,x),p,y),
+{
+    let a = b+x;
+    assert(b+(x+y) =~= a+y);
+    if a.len() >= 9 {
+        assert((a+y).take(9) =~= a.take(9));
+        assert((a+y).skip(9) =~= a.skip(9)+y);
+        if let Ok(h) = admit_header(a.take(9),p) {
+            body_cut(p,h,Seq::empty(),0,a.skip(9),y);
+        }
+    }
+}
+
+proof fn magic_cut(p: Policy, m: Seq<u8>, x: Seq<u8>, y: Seq<u8>)
+    ensures handshake(p,m,x+y) == resume(handshake(p,m,x),p,y),
+    decreases m.len(),
+{
+    reveal(handshake);
+    if m.len() == 0 { head_cut(p,Seq::empty(),x,y); }
+    else if x.len() == 0 { assert(x+y =~= y); }
+    else {
+        assert((x+y).skip(1) =~= x.skip(1)+y);
+        magic_cut(p,m.skip(1),x.skip(1),y);
+    }
+}
+
+proof fn scan_cut(c: Cursor, p: Policy, x: Seq<u8>, y: Seq<u8>)
+    requires match c { Cursor::Body(h,b,k) => 0 <= k <= h.len && b.len() <= h.len, _ => true },
+    ensures scan(c,p,x+y) == resume(scan(c,p,x),p,y),
+{
+    match c {
+        Cursor::Magic(m) => magic_cut(p,m,x,y),
+        Cursor::Head(b) => head_cut(p,b,x,y),
+        Cursor::Body(h,b,k) => body_cut(p,h,b,k,x,y),
+    }
+}
+
+struct Rx {
+    cursor: Cursor,
+    policy: Policy,
+    peer: Peer,
+    owed: u32,
+    awaiting: Option<usize>,
+    failed: Option<Error>,
+}
+
+type Report = Result<Option<(u32, u8, usize, Event)>, Error>;
+struct Turn { state: Rx, result: Report, tail: Seq<u8> }
+
+spec fn report(r: Result<Option<frame::Frame>, Error>) -> Report {
+    match r {
+        Err(e) => Err(e),
+        Ok(None) => Ok(None),
+        Ok(Some(f)) => Ok(Some((f.stream, f.flags, f.len, observed(f.payload)))),
+    }
+}
+
+spec fn dispatch(s: Rx, a: Scan) -> Turn {
+    match a {
+        Scan::Wait(c) => Turn { state: Rx { cursor: c, ..s }, result: Ok(None), tail: Seq::empty() },
+        Scan::Fault(e, t) => Turn {
+            state: Rx { failed: Some(e), cursor: Cursor::Head(Seq::empty()), ..s },
+            result: Err(e), tail: t,
+        },
+        Scan::Complete(h, d, t) => {
+            let r = decoded(h, d, s.policy.first, s.peer, s.owed, s.awaiting.is_some());
+            let ack = r == Ok(Event::Ack);
+            let settings = r.is_ok() && r.unwrap() is Settings;
+            Turn {
+                state: Rx {
+                    cursor: Cursor::Head(Seq::empty()),
+                    policy: Policy { first: false, block: h.successor(),
+                        limit: if ack { s.awaiting.unwrap() } else { s.policy.limit } },
+                    peer: peer_after(h, d, s.policy.first, s.peer),
+                    owed: if settings { (s.owed + 1) as u32 } else { s.owed },
+                    awaiting: if ack { None } else { s.awaiting },
+                    failed: match r { Err(e) => Some(e), Ok(_) => None },
+                },
+                result: match r {
+                    Err(e) => Err(e), Ok(v) => Ok(Some((h.stream, h.flags, h.len, v))),
+                },
+                tail: t,
+            }
+        },
+    }
+}
+
+spec fn turn(s: Rx, x: Seq<u8>) -> Turn {
+    if s.failed.is_some() { Turn { state: s, result: Err(s.failed.unwrap()), tail: x } }
+    else { dispatch(s, scan(s.cursor, s.policy, x)) }
+}
+
+spec fn feed(a: Turn, y: Seq<u8>) -> Turn {
+    if a.result == Ok(None) { turn(a.state, y) }
+    else { Turn { tail: a.tail + y, ..a } }
+}
+
+spec fn bounded(c: Cursor) -> bool {
+    match c { Cursor::Body(h,b,k) => 0 <= k <= h.len && b.len() <= h.len, _ => true }
+}
+
+// Either stop at the first event (including a connection error) or resume
+// from the exact partial state. Bytes beyond that event belong to the caller.
+proof fn receive_cut(s: Rx, x: Seq<u8>, y: Seq<u8>)
+    requires bounded(s.cursor),
+    ensures turn(s, x+y) == feed(turn(s,x), y),
+{
+    if s.failed.is_none() {
+        scan_cut(s.cursor,s.policy,x,y);
+        match scan(s.cursor,s.policy,x) {
+            Scan::Wait(_) => {}, Scan::Fault(_,_) => {}, Scan::Complete(_,_,_) => {},
+        }
+    }
+}
+
+// At each event the caller may partition the untouched suffix afresh.
+// Fold left over the input pieces, preserving the first event and its tail.
+spec fn joined(pieces: Seq<Seq<u8>>) -> Seq<u8>
+    decreases pieces.len(),
+{
+    if pieces.len() == 0 { Seq::empty() } else { joined(pieces.drop_last()) + pieces.last() }
+}
+
+spec fn partitioned(s: Rx, pieces: Seq<Seq<u8>>) -> Turn
+    decreases pieces.len(),
+{
+    if pieces.len() <= 1 { turn(s, joined(pieces)) }
+    else { feed(partitioned(s, pieces.drop_last()), pieces.last()) }
+}
+
+proof fn partitions(s: Rx, pieces: Seq<Seq<u8>>)
+    requires bounded(s.cursor),
+    ensures partitioned(s, pieces) == turn(s, joined(pieces)),
+    decreases pieces.len(),
+{
+    if pieces.len() > 1 {
+        partitions(s, pieces.drop_last());
+        receive_cut(s, joined(pieces.drop_last()), pieces.last());
+    }
+}
+
+// A trace is a sequence of calls through successive events. On an error or
+// need-more-input result the caller stops. No intervening output actions.
+spec fn trace(s: Rx, x: Seq<u8>, results: Seq<Turn>) -> bool
+    decreases results.len(),
+{
+    results.len() == 0 || (results[0] == turn(s,x) &&
+        (results.len() == 1 || (results[0].result.is_ok() && results[0].result.unwrap().is_some()
+        && trace(results[0].state,results[0].tail,results.skip(1)))))
+}
+
+proof fn same_trace(s: Rx, x: Seq<u8>, schedule: Seq<Seq<Seq<u8>>>, results: Seq<Turn>)
+    requires bounded(s.cursor), schedule.len() == results.len(),
+        forall|i: int| 0 <= i < schedule.len() ==> (
+            joined(#[trigger] schedule[i]) == (if i == 0 { x } else { results[i-1].tail }) &&
+            results[i] == partitioned(if i == 0 { s } else { results[i-1].state }, schedule[i]) &&
+            (i+1 < results.len() ==> results[i].result.is_ok() && results[i].result.unwrap().is_some())),
+    ensures trace(s,x,results),
+    decreases results.len(),
+{
+    if results.len() > 0 {
+        partitions(s,schedule[0]);
+        if results.len() > 1 {
+            assert(bounded(results[0].state.cursor));
+            assert forall|i: int| 0 <= i < schedule.skip(1).len() implies (
+                joined(#[trigger] schedule.skip(1)[i]) == (if i == 0 { results[0].tail } else { results.skip(1)[i-1].tail }) &&
+                results.skip(1)[i] == partitioned(if i == 0 { results[0].state } else { results.skip(1)[i-1].state }, schedule.skip(1)[i]) &&
+                (i+1 < results.skip(1).len() ==> results.skip(1)[i].result.is_ok() && results.skip(1)[i].result.unwrap().is_some())) by {
+                assert(schedule.skip(1)[i] == schedule[i+1]);
+            }
+            same_trace(results[0].state,results[0].tail,schedule.skip(1),results.skip(1));
+        }
     }
 }
 

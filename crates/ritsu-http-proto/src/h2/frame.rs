@@ -187,9 +187,28 @@ pub(super) struct Input {
 
 impl Input {
     #[cfg_attr(verus_only, verus_spec(r =>
+        requires self.buf.len() == 9,
+        ensures r == crate::admit_header(self.buf@, self.policy(limit)),
+            r.is_ok() ==> r.unwrap().decision(self.block).is_ok() && r.unwrap().len <= limit
+                && (!self.first || (r.unwrap().ty == 4 && r.unwrap().flags & 1 == 0)),
+    ))]
+    fn checked_header(&self, limit: usize) -> Result<Header, Error> {
+        #[cfg(verus_only)]
+        proof! { reveal(crate::admit_header); }
+        let h = read_header(&self.buf, limit)?;
+        if self.first && (h.ty != 4 || h.flags & ACK != 0) {
+            return Err(Error::Protocol);
+        }
+        h.check(self.block)?;
+        Ok(h)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r =>
         requires old(self).ready(limit), *old(used) == 0, limit <= 16777215,
         ensures *final(used) <= input.len(), final(self).buf.len() <= 9 + limit,
             final(self).first == old(self).first,
+            final(self).scanned(r, input@.skip(*final(used) as int)) ==
+                crate::scan(old(self).cursor(), old(self).policy(limit), input@),
             r == Ok(None) ==> final(self).ready(limit) && *final(used) == input.len() && final(self).block == old(self).block,
             r.is_err() ==> final(self).block == old(self).block,
             r.is_ok() && r.unwrap().is_some() ==> ({
@@ -208,8 +227,16 @@ impl Input {
         used: &mut usize,
         limit: usize,
     ) -> Result<Option<Header>, Error> {
+        #[cfg(verus_only)]
+        proof_decl! { let ghost offered = input@; }
         if self.magic < PREFACE.len() {
             let (n, valid, rest) = magic(input, &PREFACE[self.magic..]);
+            #[cfg(verus_only)]
+            proof! {
+                assert(old(self).buf@ =~= Seq::<u8>::empty());
+                crate::matched(self.policy(limit), PREFACE@.skip(self.magic as int), input@, n as int, valid);
+                assert(PREFACE@.skip(self.magic as int).skip(n as int) =~= PREFACE@.skip(self.magic + n));
+            }
             *used += n;
             if !valid {
                 return Err(Error::Preface);
@@ -224,15 +251,22 @@ impl Input {
             h
         } else {
             let (n, rest) = gather(&mut self.buf, input, HEADER);
+            #[cfg(verus_only)]
+            proof! {
+                let all = old(self).buf@ + input@;
+                if self.buf.len() == 9 {
+                    assert(self.buf@ =~= all.take(9));
+                    assert(rest@ =~= all.skip(9));
+                    assert(self.buf@.skip(9) =~= Seq::<u8>::empty());
+                } else { assert(self.buf@ =~= all); }
+            }
             *used += n;
             if self.buf.len() < HEADER {
                 return Ok(None);
             }
-            let h = read_header(&self.buf, limit)?;
-            if self.first && (h.ty != 4 || h.flags & ACK != 0) {
-                return Err(Error::Protocol);
-            }
-            h.check(self.block)?;
+            #[cfg(verus_only)]
+            proof! { assert(rest@ =~= offered.skip(*used as int)); }
+            let h = self.checked_header(limit)?;
             if !h.discards_payload() {
                 self.buf.reserve_exact(h.len);
             }
@@ -240,7 +274,18 @@ impl Input {
             input = rest;
             h
         };
-        Ok(self.payload(header, input, used))
+        #[cfg(verus_only)]
+        proof_decl! { let ghost start = *used; }
+        #[cfg(verus_only)]
+        proof! {
+            assert(input@ =~= offered.skip(*used as int));
+            assert(crate::scan(old(self).cursor(), old(self).policy(limit), offered) ==
+                crate::body(header, self.buf@.skip(9), self.skipped as int, input@));
+        }
+        let result = self.payload(header, input, used);
+        #[cfg(verus_only)]
+        proof! { assert(input@.skip(*used - start) =~= offered.skip(*used as int)); }
+        Ok(result)
     }
 }
 
@@ -300,6 +345,8 @@ impl Codec {
         } else { self.input.ready(self.local_limit) }
     }
 
+    pub closed spec fn outgoing_limits(&self) -> Peer { self.peer }
+
     pub closed spec fn has_ack(&self) -> bool { self.awaiting.is_some() }
 
     pub closed spec fn suffix(&self) -> Seq<u8> { self.output@.skip(self.written as int) }
@@ -317,11 +364,15 @@ impl Codec {
         } else { a.sending == self.sending && a.awaiting == self.awaiting && a.local_limit == self.local_limit }
     }
 
+    spec fn eligible(&self, h: Header, d: Seq<u8>) -> bool {
+        &&& self.suffix().len() == 0 && h.len == d.len() && h.len <= self.peer.max_frame_size
+        &&& h.stream <= 2147483647 && h.decision(self.out_block).is_ok() && h.outgoing(d)
+    }
+
     spec fn committed(&self, a: &Self, h: Header, d: Seq<u8>, ok: bool) -> bool {
         &&& !ok ==> *a == *self
         &&& ok ==> ({
-            &&& self.suffix().len() == 0 && h.len == d.len() && h.len <= self.peer.max_frame_size
-            &&& h.stream <= 2147483647 && h.decision(self.out_block).is_ok() && h.outgoing(d)
+            &&& self.eligible(h, d)
             &&& a.written == 0 && a.output@ == h.wire(d) && a.out_block == h.successor()
             &&& a.input == self.input && a.delivered == self.delivered && a.failed == self.failed
             &&& a.peer == self.peer && a.awaiting == self.awaiting && a.local_limit == self.local_limit
@@ -329,7 +380,9 @@ impl Codec {
     }
 
     pub closed spec fn sent(&self, a: &Self, ty: u8, flags: u8, stream: u32, d: Seq<u8>, ok: bool) -> bool {
-        &&& self.committed(a, Header { ty, flags, stream, len: d.len() as usize }, d, ok)
+        let h = Header { ty, flags, stream, len: d.len() as usize };
+        &&& ok == (self.eligible(h, d) && (ty != 4 || (flags == 1 && self.owed > 0)))
+        &&& self.committed(a, h, d, ok)
         &&& a.sending == self.sending
         &&& ok && ty == 4 ==> flags == 1 && d.len() == 0 && self.owed > 0
         &&& self.owed == a.owed + (if ok && ty == 4 { 1int } else { 0 })
@@ -345,6 +398,20 @@ impl Codec {
         if self.failed.is_some() { Err(self.failed.unwrap()) }
         else if !self.input.first && self.input.block.is_none() && (self.delivered || self.input.buf.len() == 0) { Ok(()) }
         else { Err(Error::Truncated) }
+    }
+
+    spec fn rx(&self) -> crate::Rx {
+        crate::Rx {
+            cursor: if self.delivered || self.failed.is_some() { crate::Cursor::Head(Seq::empty()) }
+                    else { self.input.cursor() },
+            policy: self.input.policy(self.local_limit), peer: self.peer, owed: self.owed,
+            awaiting: self.awaiting, failed: self.failed,
+        }
+    }
+
+    pub closed spec fn refines(&self, a: &Self, x: Seq<u8>, r: Result<Option<Frame>, Error>, n: usize) -> bool {
+        &&& crate::bounded(self.rx().cursor)
+        &&& crate::turn(self.rx(), x) == (crate::Turn { state: a.rx(), result: crate::report(r), tail: x.skip(n as int) })
     }
 
     pub closed spec fn received(&self, after: &Self, r: Result<Option<Frame>, Error>, n: usize) -> bool {
@@ -412,6 +479,7 @@ fn initial_codec() -> Codec {
 
 impl Codec {
     /// Current outgoing constraints.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.outgoing_limits()))]
     pub fn peer(&self) -> Peer {
         self.peer
     }
@@ -423,14 +491,23 @@ impl Codec {
         requires old(self).valid(),
         ensures final(self).valid(), r.0 <= input.len(), old(self).received(final(self), r.1, r.0),
             r.1 == Ok(None) ==> r.0 == input.len(),
+            old(self).refines(final(self), input@, r.1, r.0),
     ))]
     pub fn receive(&mut self, input: &[u8]) -> (usize, Result<Option<Frame<'_>>, Error>) {
         if let Some(e) = self.failed {
+            #[cfg(verus_only)]
+            proof! { assert(input@.skip(0) =~= input@); }
             return (0, Err(e));
         }
         if self.delivered {
             self.input.buf.clear();
             self.delivered = false;
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.input.cursor() == old(self).rx().cursor);
+            assert(crate::bounded(old(self).rx().cursor));
+            assert(input@.skip(input.len() as int) =~= Seq::<u8>::empty());
         }
         let mut used = 0;
         let header = match self.input.collect(input, &mut used, self.local_limit) {
@@ -565,6 +642,7 @@ impl Codec {
 
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
         ensures final(self).valid(), old(self).committed(final(self), Header { ty, flags, stream, len: data.len() }, data@, r.is_ok()),
+            r.is_ok() == old(self).eligible(Header { ty, flags, stream, len: data.len() }, data@),
             final(self).owed == old(self).owed, final(self).sending == old(self).sending,
     ))]
     fn commit(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {

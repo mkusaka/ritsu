@@ -692,7 +692,7 @@ codec_control() {
     local file=${3:-frame_bytes}.rs expected=${4:-postcondition not satisfied}
     python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/$file" \
         "$tmp/codec/src/h2/$file" "$1" "$2"
-    if "$verus" "$tmp/codec/proofs/h2_frame.rs" >"$tmp/log" 2>&1 ||
+    if "$verus" "$tmp/codec/proofs/h2_frame.rs" --verify-only-module "${file%.rs}" >"$tmp/log" 2>&1 ||
        ! grep -Fq "$expected" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
@@ -724,6 +724,16 @@ codec_control 'self.output.extend_from_slice(&[ty, flags]);' 'self.output.extend
 codec_control 'if data[i] != 0' 'if data[i] == 0' frame
 codec_control 'self.out_block = h.next_block();' 'self.out_block = None;' frame
 codec_control 'if !advance(&mut self.written, count,' 'if !advance(&mut self.written, 0,' frame 'assertion failed'
+
+codec_control 'if !valid {' 'if valid {' frame
+codec_control 'if self.first && (h.ty != 4' 'if self.first && (h.ty == 4' frame
+codec_control 'flags: header.flags,' 'flags: 0,' frame
+codec_control '0 => 1 | PADDED,' '0 => 1 & PADDED,' frame
+codec_control '1 => 1 | END_HEADERS' '1 => 1 & END_HEADERS' frame
+codec_control 'END_HEADERS | PADDED' 'END_HEADERS & PADDED' frame
+codec_control 'PADDED | PRIORITY,' 'PADDED & PRIORITY,' frame
+codec_control '2 => self.len == 5,' '' frame
+codec_control '2 => self.len == 5,' '2 => self.len != 5,' frame
 
 for rule in overread oversize padding replay; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_frame.rs --cfg "h2_$rule" \
