@@ -114,9 +114,18 @@ enum Slot<W> {
     Moving,
 }
 
-enum Fault {
-    Fresh(io::Error),
-    Reported(io::ErrorKind),
+#[path = "stream/fault.rs"]
+mod fault;
+use fault::Fault;
+
+impl fault::Error<io::ErrorKind> for io::Error {
+    fn kind(&self) -> io::ErrorKind {
+        io::Error::kind(self)
+    }
+
+    fn from_kind(k: io::ErrorKind) -> Self {
+        k.into()
+    }
 }
 
 /// The writer and at most one operation in progress.
@@ -124,7 +133,7 @@ pub(crate) struct Sender<W> {
     slot: Slot<W>,
     /// Output for the next send. Keeps its allocation.
     pub(crate) buffer: Vec<u8>,
-    fault: Option<Fault>,
+    fault: Option<Fault<io::Error, io::ErrorKind>>,
     wakers: Arc<Wakers>,
     unflushed: bool,
     closed: bool,
@@ -194,17 +203,7 @@ impl<W: AsyncWrite + 'static> Sender<W> {
     /// A failed send may have torn a record, so the failure is permanent.
     /// The original error is returned once and its kind afterwards.
     pub(crate) fn check(&mut self) -> io::Result<()> {
-        match self.fault.take() {
-            None => Ok(()),
-            Some(Fault::Fresh(error)) => {
-                self.fault = Some(Fault::Reported(error.kind()));
-                Err(error)
-            }
-            Some(Fault::Reported(kind)) => {
-                self.fault = Some(Fault::Reported(kind));
-                Err(kind.into())
-            }
-        }
+        fault::check(&mut self.fault)
     }
 
     /// Begin an operation. The sender must be idle. Poll it to make progress.

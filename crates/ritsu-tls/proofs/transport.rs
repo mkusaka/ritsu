@@ -2,6 +2,8 @@
 use vstd::prelude::*;
 #[path = "../src/stream/output.rs"]
 mod output;
+#[path = "../src/stream/fault.rs"]
+mod fault;
 #[path = "../src/stream/steps.rs"]
 mod steps;
 #[path = "../src/stream/window.rs"]
@@ -32,6 +34,15 @@ fn next_batch(mut w: Window, bytes: &[u8], n: usize)
     assert(batch@ == bytes@.take(n as int));
     let eof = w.empty();
     assert(eof == (n == 0));
+}
+
+fn both_halves<E: fault::Error<K>, K: Copy>(error: E) {
+    let mut slot = Some(fault::Fault::Fresh(error));
+    let first = fault::check::<E, K>(&mut slot);
+    let second = fault::check::<E, K>(&mut slot);
+    assert(first == Err(error));
+    assert(second.is_err() && fault::kind::<E, K>(second.unwrap_err()) == fault::kind::<E, K>(error));
+    assert(slot.is_some());
 }
 
 fn retry_shutdown(mut closed: bool) {
