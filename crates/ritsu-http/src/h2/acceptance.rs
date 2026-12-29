@@ -73,6 +73,9 @@ fn handed_off_endpoint_keeps_its_receipt_after_handler_join() {
     );
 }
 
+#[path = "pipeline.rs"]
+mod pipeline;
+
 #[test]
 fn receipt_trace_matches_flushed_prefix() {
     use std::task::Poll;
@@ -324,8 +327,13 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
     let (rt, mut d) = setup();
     let ready = Arc::new(AtomicUsize::new(0));
     let started = ready.clone();
+    let gate = Arc::new(ritsu::sync::Notify::new());
+    let release = gate.clone();
+    let (tx, cancelled) = std::sync::mpsc::channel();
     let h = Arc::new(move |mut x: Endpoint| {
         let started = started.clone();
+        let release = release.clone();
+        let tx = tx.clone();
         async move {
             if x.request.target != "/" {
                 return ok(x).await;
@@ -335,11 +343,13 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
             started.store(1, Relaxed);
             assert_eq!(x.read(&mut b).await?, 1);
             assert_eq!(b, [42]);
+            release.notified().await;
             assert!(crate::transport::now(
                 || x.respond(Response::new(Status::OK).body(vec![1]), Headers::new())
             )
             .await
             .is_none());
+            tx.send(()).unwrap();
             hang(x).await
         }
     });
@@ -347,6 +357,10 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
     pump(&mut d, &h, |_| ready.load(Relaxed) == 1);
     d.wire.io.frame(0, 1, 1, &[42]);
     d.wire.io.frame(1, 5, 3, b"\x82\x86\x85\x01\x01x");
+    // Cancel before selection: after a terminal commit the stream can already be retired.
+    d.turn(&mut cx(), 0, &h).unwrap();
+    gate.notify_one();
+    cancelled.recv_timeout(Duration::from_secs(5)).unwrap();
     pump(&mut d, &h, |d| {
         let frames = d.wire.io.frames();
         frames.contains(&(3, 0, 1, &[0, 0, 0, 8][..]))
@@ -484,10 +498,14 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
     d.wire.io.frame(1, 4, 203, GET);
     d.turn(&mut cx(), 0, &h).unwrap();
     drop(hold);
-    let others: Vec<_> = (0..99)
-        .map(|_| Budget::new(server.clone()).unwrap())
+    let others: Vec<_> = (0..32)
+        .map(|_| {
+            let b = Budget::new(server.clone()).unwrap();
+            b.reserve(15 * MIB, false).unwrap()
+        })
         .collect();
-    let last = others[0]
+    let last = Budget::new(server.clone())
+        .unwrap()
         .reserve(512 * MIB - server.0.load(Relaxed), false)
         .unwrap();
     assert_eq!(server.0.load(Relaxed), 512 * MIB);
@@ -498,6 +516,245 @@ fn d3_charge_one_hundred_full_heads_and_refuse_at_both_limits() {
     }
     drop((last, others, d, rt));
     assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn idle_admission_for_each_protocol() {
+    let config = ServeConfig::default();
+    assert!(config.max_connections >= 1024);
+    let mut cases = vec![(1024, 512 * MIB)];
+    if let Some(limit) = MIB.checked_mul(5120) {
+        cases.push((10000, limit));
+    }
+    for (n, limit) in cases {
+        for h2 in [false, true] {
+            let server = Arc::new(Server(Default::default(), limit));
+            let connections: Vec<_> = (0..n)
+                .map(|_| {
+                    if h2 {
+                        Budget::new(server.clone())
+                    } else {
+                        Budget::http1(server.clone(), config.connection.limits)
+                    }
+                    .unwrap()
+                })
+                .collect();
+            let charge = connections[0].used.load(Relaxed);
+            // Match the allocation ceilings in tests/idle_memory.rs.
+            assert_eq!(charge, if h2 { 458752 } else { 226544 });
+            assert_eq!(server.0.load(Relaxed), n * charge);
+            eprintln!("h2={h2}: admitted {n}, charge {charge} bytes each");
+            drop(connections);
+            assert_eq!(server.0.load(Relaxed), 0);
+        }
+    }
+    let mut limits = config.connection.limits;
+    limits.headers = usize::MAX;
+    assert!(Budget::http1(Arc::default(), limits).is_none());
+}
+
+#[test]
+fn empty_finish_needs_no_budget_reference_at_full_output() {
+    let budget = Budget::new(Arc::default()).unwrap();
+    let _full = budget.reserve(MIB, true).unwrap();
+    let refs = Arc::strong_count(&budget);
+    let finish = Command::new(&budget, false, true, &[]).unwrap();
+    assert_eq!(Arc::strong_count(&budget), refs);
+    assert!(Command::new(&budget, false, true, &[1]).is_err());
+    drop(finish);
+    assert_eq!(budget.output.load(Relaxed), MIB);
+}
+
+#[test]
+fn concurrent_growth_cannot_overbook() {
+    use std::sync::Barrier;
+    let server = Arc::new(Server::default());
+    let barrier = Barrier::new(40);
+    std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..40 {
+            let b = Budget::new(server.clone()).unwrap();
+            let gate = &barrier;
+            workers.push(scope.spawn(move || {
+                gate.wait();
+                let mut held = Vec::new();
+                // Stop short of the local limit so only the shared cap can reject a page.
+                for _ in 0..15 * MIB / PAGE {
+                    let Some(charge) = b.reserve(PAGE, false) else {
+                        break;
+                    };
+                    held.push(charge);
+                    assert!(b.used.load(Relaxed) <= 16 * MIB);
+                }
+                (b, held)
+            }));
+        }
+        let held: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+        // No successful allocation was returned, so the final sum is the peak.
+        let pages: usize = held.iter().map(|(_, pages)| pages.len()).sum();
+        assert_eq!(40 * BASE + pages * PAGE, 512 * MIB);
+        assert_eq!(server.0.load(Relaxed), 512 * MIB);
+        eprintln!(
+            "40 connections: peak {} bytes, limit {}",
+            server.0.load(Relaxed),
+            server.1
+        );
+    });
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
+fn discarded_data_after_reset_returns_only_connection_credit() {
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.wire.io.frame(3, 0, 1, &[0; 4]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.out.clear();
+    d.wire.io.frame(0, 8, 1, &[1, 42, 0]);
+    d.turn(&mut cx(), 1, &h).unwrap();
+    assert_eq!(d.wire.io.frames(), [(8, 0, 0, &[0, 0, 0, 3][..])]);
+    assert!(d.tasks.is_empty());
+}
+
+#[test]
+fn data_pages_expire_or_fail_without_waiting() {
+    for full in [false, true] {
+        let (rt, mut d) = setup();
+        let h = Arc::new(hang);
+        d.wire.io.frame(1, 4, 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        let before = d.budget.used.load(Relaxed);
+        let _hold = full.then(|| d.budget.reserve(16 * MIB - before, false).unwrap());
+        d.wire.io.frame(0, 0, 1, b"x");
+        let result = d.turn(&mut cx(), 1, &h);
+        if full {
+            result.unwrap();
+            assert!(d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..])));
+            assert!(d.budget.used.load(Relaxed) <= 16 * MIB);
+            join(&rt, &mut d);
+            drop(_hold);
+            assert_eq!(d.budget.used.load(Relaxed), BASE);
+        } else {
+            result.unwrap();
+            assert_eq!(d.budget.used.load(Relaxed), before + PAGE);
+            d.turn(&mut cx(), 30001, &h).unwrap();
+            join(&rt, &mut d);
+            assert_eq!(d.budget.used.load(Relaxed), BASE);
+        }
+    }
+}
+
+#[test]
+fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
+    for first in [5, 9, 10, PAGE] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let mut x = rx.try_recv().unwrap();
+        let base = d.budget.used.load(Relaxed);
+        let page = d.wire.buf.as_ptr();
+        let data: Vec<_> = (0..PAGE).map(|i| i as u8).collect();
+        d.wire.io.frame(0, 0, 1, &data);
+        d.wire.io.frame(0, 9, 1, &[2, 6, 7, 8, 0, 0]);
+        d.wire.io.read = first;
+        d.turn(&mut cx(), 1, &h).unwrap();
+        d.wire.io.read = 0;
+        d.turn(&mut cx(), 2, &h).unwrap();
+        assert!(std::pin::pin!(x.read_chunk()).poll(&mut cx()).is_pending());
+        assert_eq!(d.wire.deadline(), 10001);
+        d.wire.io.read = 997;
+        let reads = d.wire.io.reads;
+        // One page, then a separate header and padded payload after a direct read.
+        while !d.wire.io.input.is_empty() {
+            assert!(d.wire.io.reads - reads < PAGE.div_ceil(997) + 2);
+            d.turn(&mut cx(), 3, &h).unwrap();
+        }
+        if first >= 9 {
+            assert_eq!(
+                d.wire.io.reads - reads,
+                (PAGE + 9 - first).div_ceil(997) + 2
+            );
+        }
+        assert_eq!(d.budget.used.load(Relaxed), base + 2 * PAGE);
+        let chunk = rt.block_on(x.read_chunk()).unwrap();
+        assert_eq!(chunk, data);
+        if first >= 9 {
+            assert_eq!(chunk.as_ptr(), page);
+        }
+        let mut one = [0];
+        assert_eq!(rt.block_on(x.read(&mut one)), Ok(1));
+        assert_eq!(one, [6]);
+        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [7, 8]);
+        assert!(rt.block_on(x.read_chunk()).unwrap().is_empty());
+        assert_eq!(d.budget.used.load(Relaxed), base);
+    }
+}
+
+#[test]
+fn shared_page_pressure_resets_only_the_upload() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let server = Arc::new(Server(AtomicUsize::new(0), 2 * MIB));
+    let other = Budget::new(server.clone()).unwrap();
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(4, 0, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.wire.io.frame(1, 5, 3, b"\x82\x86\x85\x01\x01x");
+    d.wire.io.frame(0, 0, 1, &[1; PAGE - 128]);
+    pump(&mut d, &h, |d| d.tasks.len() == 2);
+    join(&rt, &mut d);
+    join(&rt, &mut d);
+    let (mut upload, mut sibling) = (rx.try_recv().unwrap(), rx.try_recv().unwrap());
+    if upload.request.target != "/" {
+        std::mem::swap(&mut upload, &mut sibling);
+    }
+    let before = server.0.load(Relaxed);
+    let mut response = std::pin::pin!(sibling.respond(Response::new(Status::OK), Headers::new()));
+    assert!(response.as_mut().poll(&mut cx()).is_pending());
+    let hold = other
+        .reserve(server.1 - server.0.load(Relaxed), false)
+        .unwrap();
+    assert_eq!(server.0.load(Relaxed), server.1);
+    d.wire.io.frame(0, 1, 1, &[2; 129]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert!(server.0.load(Relaxed) <= server.1 - PAGE);
+    drop(hold);
+    assert_eq!(rt.block_on(upload.read(&mut [0])), Err(()));
+    assert_eq!(
+        response.as_mut().poll(&mut cx()),
+        std::task::Poll::Ready(Ok(()))
+    );
+    assert_eq!(server.0.load(Relaxed), before - PAGE);
+    let frames = d.wire.io.frames();
+    assert!(frames.iter().any(|f| f.0 == 1 && f.1 == 5 && f.2 == 3));
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| f.0 == 3 || f.0 == 7)
+            .copied()
+            .collect::<Vec<_>>(),
+        [(3, 0, 1, &[0, 0, 0, 8][..])]
+    );
+    assert!(frames.contains(&(8, 0, 0, &(PAGE as u32 + 1).to_be_bytes()[..])));
+    assert!(!frames.iter().any(|f| f.0 == 8 && f.2 == 1));
+    for _ in 1..4096 {
+        d.wire.io.frame(0, 0, 1, b"x");
+        d.turn(&mut cx(), 0, &h).unwrap();
+    }
+    d.wire.io.frame(0, 0, 1, b"x");
+    assert_eq!(d.turn(&mut cx(), 0, &h), Err(FULL));
 }
 
 #[test]
@@ -600,6 +857,30 @@ async fn ok(mut x: Endpoint) -> Result<(), ()> {
     x.respond(Response::new(Status::OK), Headers::new()).await
 }
 #[test]
+fn replace_at_100_concurrent_streams_before_join() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(ok);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    for id in (1..200).step_by(2) {
+        d.wire.io.frame(1, 5, id, GET);
+    }
+    for n in 1..=200 {
+        pump(&mut d, &h, |d| {
+            let frames = d.wire.io.frames();
+            assert!(!frames.iter().any(|f| matches!(f.0, 3 | 7)));
+            frames.iter().filter(|f| f.0 == 1 && f.1 == 5).count() >= n
+        });
+        if n <= 100 {
+            d.wire.io.frame(1, 5, 199 + 2 * n as u32, GET);
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(d.tasks.len(), 101);
+        }
+        join(&rt, &mut d);
+    }
+}
+
+#[test]
 fn d12_early_success_flushes_before_65_no_error_resets() {
     let (rt, mut d) = setup();
     let h = Arc::new(ok);
@@ -643,6 +924,50 @@ fn d13_one_goaway_before_settings_ack_and_finish_admitted_requests() {
         join(&rt, &mut d);
     }
     assert!(d.tasks.is_empty());
+}
+
+#[test]
+fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .contains(&(8, 0, 0, &((MIB - 65535) as u32).to_be_bytes()[..])));
+    for i in 1..=64 {
+        d.wire.io.out.clear();
+        d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        if i > 1 {
+            assert_eq!(d.wire.incoming, Some((1, u8::from(i == 64), PAGE, 0)));
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert!(d.wire.io.out.is_empty());
+        let mut page = [0; PAGE];
+        assert_eq!(rt.block_on(x.read(&mut page)), Ok(PAGE));
+        assert_eq!(page, [i; PAGE]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let frames = d.wire.io.frames();
+        let conn = i % 32 == 0;
+        let stream = i % 2 == 0 && i < 64;
+        assert_eq!(frames.len(), usize::from(conn) + usize::from(stream));
+        if conn {
+            assert!(frames.contains(&(8, 0, 0, &524288u32.to_be_bytes()[..])));
+        }
+        if stream {
+            assert!(frames.contains(&(8, 0, 1, &32768u32.to_be_bytes()[..])));
+        }
+    }
+    assert_eq!(rt.block_on(x.read(&mut [0])), Ok(0));
 }
 
 #[test]

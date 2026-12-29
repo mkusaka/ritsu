@@ -12,11 +12,14 @@ mod body;
 mod client;
 mod duplex;
 mod error;
-#[cfg(test)]
+#[cfg(any(test, feature = "unstable-h2"))]
 mod h2;
 mod monitor;
 mod pool;
 pub mod proto;
+#[cfg(feature = "unstable-h2")]
+#[path = "h2/api.rs"]
+pub mod requests;
 mod serve;
 mod server;
 mod transport;

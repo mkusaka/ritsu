@@ -393,6 +393,36 @@ impl Streams {
         n
     }
 
+    /// Batch up to half a window, but signal a stall even before the first release.
+    #[cfg_attr(verus_only, verus_spec(r => requires valid(*self),
+        ensures due(*self, key, r),
+        no_unwind
+    ))]
+    pub fn grant_due(&self, key: Option<Key>) -> bool {
+        let (credit, window) = match key {
+            None => (&self.receive, MIB),
+            Some(k) => {
+                let Some(i) = self.find(k) else { return false };
+                (&self.live[i].receive, INITIAL)
+            }
+        };
+        rules::grant_due(credit, window)
+    }
+
+    /// Select a grant only when due or forced by a discard or a draining peer.
+    /// Reserve output first, as for [`Self::grant`].
+    #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
+        ensures coalesced(*old(self), *final(self), key, force, r),
+        no_unwind
+    ))]
+    pub fn grant_coalesced(&mut self, key: Option<Key>, force: bool) -> u32 {
+        if force || self.grant_due(key) {
+            self.grant(key)
+        } else {
+            0
+        }
+    }
+
     /// Irrevocably select a coalesced WINDOW_UPDATE (None for connection).
     /// Zero means no frame. Reserve output first; never replay a selection.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
@@ -460,6 +490,7 @@ impl Streams {
     /// HEADERS). Reserve output first. A failed selection leaves both windows intact.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures committed(*old(self), *final(self), key, n, r),
+            accepted(*old(self), key, n, end, r),
     ))]
     pub fn commit(&mut self, key: Key, n: u32, end: bool) -> bool {
         let Some(i) = self.find(key) else {

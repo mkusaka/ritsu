@@ -228,13 +228,48 @@ pub closed spec fn consumed(a: Streams, b: Streams, k: Key, through: u32, n: u32
     }
 }
 
+pub closed spec fn due(a: Streams, key: Option<Key>, r: bool) -> bool {
+    match key {
+        None => r == (a.receive.free == 0 || 2 * a.receive.pending >= MIB),
+        Some(k) => (stale_key(a,k) ==> !r) && forall|i: int| 0 <= i < a.live.len()
+            && #[trigger] a.live@[i].id == k.id && k.connection == a.connection ==> {
+                let c = a.live@[i].receive;
+                r == (c.free == 0 || 2 * c.pending >= INITIAL)
+            },
+    }
+}
+
+// Each selection is a Grant in the history, or a Quiet step with all credit intact.
+pub closed spec fn coalesced(a: Streams, b: Streams, key: Option<Key>, force: bool, n: u32) -> bool {
+    &&& if force || due(a,key,true) { granted(a,b,key,n) } else { a == b && quiet(a,b) && n == 0 }
+    &&& match key {
+        None => b.receive.pending + n == a.receive.pending && b.receive.free == a.receive.free + n
+            && (a.receive.free == 0 ==> n == a.receive.pending),
+        Some(k) => forall|i: int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == k.id
+            && k.connection == a.connection ==> {
+                let s = a.live@[i];
+                &&& b.live@[i].receive.pending + n == s.receive.pending
+                &&& b.live@[i].receive.free == s.receive.free + n
+                &&& !s.ends.remote && s.receive.free == 0 ==> n == s.receive.pending
+            },
+    }
+}
+
 pub closed spec fn granted(a: Streams, b: Streams, key: Option<Key>, n: u32) -> bool {
     &&& flows(a,b,0,0,0,0) && a.probe == b.probe && a.controls == b.controls && a.rates == b.rates
     &&& match key {
-        None => b.receive.free == a.receive.free + n && n == a.receive.pending && b.receive.pending == 0,
+        None => b.receive.free == a.receive.free + n && n == a.receive.pending && b.receive.pending == 0
+            && a.live@ == b.live@,
         Some(k) => command(a,b,k) && a.receive == b.receive && (stale_key(a,k) ==> n == 0)
-            && forall|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id && k.connection == a.connection ==>
-                b.live@[i].receive.free == a.live@[i].receive.free + n && b.live@[i].receive.pending + n == a.live@[i].receive.pending,
+            && a.live.len() == b.live.len()
+            && forall|i: int| 0 <= i < a.live.len() ==> {
+                let s = #[trigger] a.live@[i];
+                if s.id == k.id && k.connection == a.connection {
+                    &&& n == (if s.ends.remote { 0 } else { s.receive.pending })
+                    &&& b.live@[i].receive.free == s.receive.free + n
+                    &&& b.live@[i].receive.pending + n == s.receive.pending
+                } else { b.live@[i] == s }
+            },
     }
 }
 
@@ -242,6 +277,23 @@ pub closed spec fn queued(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> b
     &&& command(a,b,k) && flows(a,b,0,0,0,0) && a.probe == b.probe
     &&& a.receive == b.receive
     &&& if ok { !stale_key(a,k) && b.queued == a.queued + n } else { b == a }
+    &&& a.live.len() == b.live.len()
+    &&& forall|i: int| 0 <= i < a.live.len() ==> {
+        let s = #[trigger] a.live@[i];
+        if s.id == k.id && k.connection == a.connection {
+            &&& ok == (!s.ends.local && n + s.queued <= 65536 && n + a.queued <= MIB)
+            &&& ok ==> b.live@[i].queued == s.queued + n
+        } else { b.live@[i] == s }
+    }
+}
+
+pub closed spec fn accepted(a: Streams, k: Key, n: u32, end: bool, ok: bool) -> bool {
+    forall|i: int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == k.id && k.connection == a.connection ==> {
+        let s = a.live@[i];
+        ok == (!s.ends.local && n <= 16384 && n <= s.queued
+            && (if end { n == s.queued } else { n != 0 })
+            && (n == 0 || (n <= a.send && n <= s.send)))
+    }
 }
 
 pub closed spec fn committed(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> bool {
@@ -881,6 +933,21 @@ fn round_trip(mut conn: Credit, mut stream: Credit, wire: u32, body: u32, before
     assert(x + body == a.pending + wire + n && y + body == b.pending + wire + n);
 }
 
+#[cfg(h2_withhold)]
+fn withhold(mut s: Streams)
+    requires valid(s), s.receive.free == 0, s.receive.pending == 1,
+{
+    let n = s.grant_coalesced(None, false);
+    assert(n == 0);
+}
+#[cfg(h2_lost_credit)]
+fn lost_credit(mut s: Streams)
+    requires valid(s), s.receive.free > 0, s.receive.pending == 1,
+{
+    let first = s.grant_coalesced(None, false);
+    let next = s.grant_coalesced(None, true);
+    assert(first + next == 0);
+}
 #[cfg(h2_no_padding)]
 fn no_padding() {
     let mut c = Credit { free: 10, held: 0, pending: 0 };

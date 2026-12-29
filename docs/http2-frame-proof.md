@@ -5,7 +5,7 @@
 and [settings fold](../crates/ritsu-http-proto/src/h2/settings.rs). A proved
 step below means a contract on the Rust body, not a parallel implementation.
 `initial_codec` is the body called by `new`. `valid` is its postcondition
-and an invariant of receive, advance, advertise and send.
+and an invariant of receive, advance, advertise, send, append and data_prefix.
 
 | Property | Production functions | Evidence and boundary | Consequence of failure |
 | --- | --- | --- | --- |
@@ -15,6 +15,9 @@ and an invariant of receive, advance, advertise and send.
 | Only same-stream CONTINUATION until END_HEADERS | `check`, `next_block`, `collect`, `commit` | Admission and successor proved. Incomplete input retains the lock; accepted output updates it and rejected output preserves it. | Field blocks can mix streams. |
 | Connection error repeats without consumption | `receive`, `finish` | `received` and `eof` proved. Both collection and decoding latch errors; `Payload::StreamError` is an event, not a connection failure. | Parsing can resume on an ambiguous suffix. |
 | Legal output, whole and in order | `initial_codec`, `send`, `advertise`, `commit`, `valid_output` | Initial bytes proved. `eligible` checks an empty suffix, legal fields and zero padding. `committed` proves exact header and payload bytes. Failure leaves the state unchanged. Stream and flow-control policy are caller obligations. | A peer can receive mixed frames or invalid control fields. |
+| Direct DATA input | `data_header` | `direct` proves exact recognition against `parsed` and `decision` only at a clean boundary after the first SETTINGS, excluding padding. The driver must collect exactly the declared payload before resuming. | A split can consume a successor as body. |
+| Direct DATA output | `data_prefix` | `prefixed` checks stream, block lock and peer limit, exact nine bytes and rejection without change. The driver owns the matching body and must finish it before selecting more output. | A short write can corrupt framing. |
+| Bounded append | `append`, `enqueue`, `encode_frame` | `appended` preserves the old bytes before the exact new frame, updates the block lock and ACK debt, rejects partial writes and local SETTINGS, and caps the batch at 16,384 + 9 bytes. | A batch can lose a receipt or interleave frames. |
 | Pending suffix conserved | `pending`, `advance` | `advanced` proves the exact suffix on success, rejection without change on over-report and no alteration of receive state. | Replay or loss on short writes. |
 | Bounded control work | `check`, `collect`, `decode`, `send` | Proved per call: one event or committed frame, at most 32 SETTINGS entries, no storage of skipped bodies, checked ACK debt. No rate bound without caller budgets. | A peer can monopolize a worker. |
 | SETTINGS values validated and applied in wire order | `settings::apply`, `decode` | Proved for aligned input against `ordered`, including duplicates, first error, no publication on validation failure and exact prior peer and raw bytes for replay. `decode` discharges alignment. External window replay through `Changes::entries` is tested, not proved. | Invalid limits or missed intermediate window changes. |
@@ -65,6 +68,10 @@ from the staged peer. [Controls](../scripts/sync-control.sh) change production
 text, not contracts: lose a priorities setting or earlier discard count, drop
 a lock, change a size bound, ignore padding, swap wire fields, lose a failure,
 miscount an ACK or tighten a limit early. Each checks a proof diagnostic.
+
+The additional direct-path controls admit padded DATA, corrupt the low
+length byte or reject an exactly full batch. They target `direct`, the
+prefix wire assertion and `appended`, respectively.
 
 Each row below names a production edit rejected by `proofs/h2_frame.rs`.
 The `codec_control` calls in `scripts/sync-control.sh` apply one edit at a

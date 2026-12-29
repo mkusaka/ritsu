@@ -188,6 +188,31 @@ fn wire_padding_discard_and_replayed_consumption() {
 }
 
 #[test]
+fn coalescing_keeps_small_releases_until_a_stall_or_forced_grant() {
+    let mut s = Streams::new(3);
+    let k = s.open(1, false);
+    assert_eq!(s.grant_coalesced(None, false), MIB - INITIAL);
+    let chunk = [0; 16_384];
+    for _ in 0..3 {
+        s.feed(1, 0, Payload::Data(&chunk)).unwrap();
+    }
+    assert_eq!(s.consume(k, 1), 1);
+    assert_eq!(s.grant_coalesced(Some(k), false), 0);
+    s.feed(1, 0, Payload::Data(&chunk[..16_383])).unwrap();
+    assert_eq!(s.grant_coalesced(Some(k), false), 1);
+    assert_eq!(s.grant_coalesced(Some(k), false), 0);
+    assert_eq!(s.grant_coalesced(None, false), 0);
+    assert_eq!(s.grant_coalesced(None, true), 1);
+    assert_eq!(s.consume(k, 32_768), 32_767);
+    assert_eq!(s.grant_coalesced(Some(k), false), 0);
+    assert_eq!(s.consume(k, 32_769), 1);
+    assert_eq!(s.grant_coalesced(Some(k), false), 32_768);
+    s.cancel(k).unwrap();
+    assert_eq!(s.grant_coalesced(Some(k), true), 0);
+    assert_eq!(s.grant_coalesced(None, true), INITIAL - 1);
+}
+
+#[test]
 fn cancel_during_trailers_releases_padded_data_once() {
     let mut s = Streams::new(3);
     let key = s.open(1, false);

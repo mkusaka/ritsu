@@ -113,6 +113,14 @@ pub(super) fn release(c: &mut Credit, n: u32) {
     c.pending += n;
 }
 
+#[cfg_attr(verus_only, verus_spec(due =>
+    ensures due == (c.free == 0 || 2 * c.pending >= window),
+    no_unwind
+))]
+pub(super) fn grant_due(c: &Credit, window: u32) -> bool {
+    c.free == 0 || 2 * c.pending as u64 >= window as u64
+}
+
 #[cfg_attr(verus_only, verus_spec(n =>
     requires old(c).free + old(c).held + old(c).pending <= 2147483647,
     ensures n == old(c).pending, final(c).pending == 0,

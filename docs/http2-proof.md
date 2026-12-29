@@ -13,6 +13,7 @@ roll back a frame. The proof starts at codec events, not at wire bytes.
 | Live IDs odd, distinct and at most `high`; idle targets above it; at most 100 combined | `new`, `find`, `active`, `head`, `retire_idle`, `remove`, `process` | `table`, `pushed`, `swapped` and both indexed scans. Admission is increasing, not physical array order. | Unbounded state or request aliasing |
 | At most one dispatch per ID; no later DATA or command effects on a retired stream | `receive`, `process`, `field_block`, `head`, `data`, `stream_control`, keyed commands | `delivery`, `no_replay` and stale-key postconditions, including cancellation between fragments. A stale discard can still spend connection-wide tiny credit. | Duplicate application effects or cross-request delivery |
 | Receive credit conserved and released once | `data`, `consume`, `grant`, `close`, `remove`, `reject`, `discard_data` | `exactly_once`, `payload`, `deletion`, `receipt` and `no_second_release`. Progress by the consumer is not proved. | Memory overcommit or lost credit |
+| Coalescing preserves pending credit and never defers a grant at zero free credit | `grant_due`, `grant_coalesced`, `grant` | `due`, `coalesced` and `granted` cover each selection, not when the driver runs or a peer reads the update. A remotely ended stream cannot send more DATA. | A peer can stall indefinitely |
 | Queued total equals live sum; at most 1 MiB and 65,536 per stream | `queue`, `writable`, `commit`, `close`, `remove` | `changed` and `swapped` prove both sums on the same vector. Successful end commits debit before possible removal. | Bypassed backpressure or underflow |
 | Send windows equal initial credit plus grants and SETTINGS deltas minus commits | `new`, `head`, `process`, `stream_control`, `apply_settings`, `apply_window`, `commit` | `ledger`, `adjusted`, `settings_result`, `committed` and `rows` check the deltas for every surviving row. Connection range [0, 2³¹−1], stream range [−(2³¹−1), 2³¹−1]. | Excess transmission or blocked responses |
 | Neither GOAWAY cut increases | `stop`, `process`, all intervening calls | `interval` treats the absent local cut as LAST; an installed cut stays installed. | Inconsistent retry boundary |
@@ -38,6 +39,18 @@ pending immediately. Consumption releases only the new prefix; removal
 releases the remaining suffix once to the connection. A grant moves pending
 to free, not back to held. This is accounting, not an eventual-consumption
 claim: unread bytes can stay held until consumption or retirement.
+
+A coalesced selection is a `Grant` or a `Quiet` step. Unless forced, it
+waits for at least half the window (32,768 stream or 524,288 connection
+bytes) or zero free credit. Deferral leaves the entire machine unchanged.
+At zero free credit even one pending byte is selected, except on a retired
+or remotely ended stream. A stream grant leaves connection credit and all
+siblings intact; a connection grant leaves every stream intact.
+
+`queued` checks both memory limits and the addressed row before accepting
+bytes. `accepted` requires the exact remaining queue for a terminal commit,
+including an empty end at zero credit. These are logical byte accounts, not
+proofs of the driver's page reservations, mailbox or transport flushes.
 
 `credit_step` counts charges at the wire and returns at the pending counter,
 adding back only selected connection grants. A DATA error either precedes the
@@ -96,8 +109,9 @@ boundary applies to allocation and the external field callback.
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
 and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
-The stream section of `scripts/sync-control.sh` checks 30 production mutations
-and three false assertions. The negative cases include a second dispatch for
+The stream section of `scripts/sync-control.sh` specifies 38 production mutations
+and five false assertions, including withholding the last byte at a stall
+and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
 trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
 wrong payment, a raised cut, a body-only wire debit, control underflow and an
 out-of-range index. The padded cancellation
