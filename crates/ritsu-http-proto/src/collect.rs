@@ -67,6 +67,12 @@ pub(super) fn valid_value(s: &[u8]) -> bool {
     true
 }
 
+// Keep the wire quota independent of the packed byte offsets.
+#[cfg_attr(verus_only, verus_spec(requires *old(count) < usize::MAX, ensures *final(count) == *old(count) + 1))]
+fn count_field(count: &mut usize) {
+    *count += 1;
+}
+
 #[cfg_attr(verus_only, verus_spec(out =>
     requires *old(end) + 12 <= old(text).len(), valid(old(text)@.take(*old(end) as int)),
     ensures valid(final(text)@.take(*final(end) as int)),
@@ -101,10 +107,9 @@ pub(super) fn commit_field<'a>(
     let (colon, size, p) = inspect(line, *count, limit)?;
     install(text, start, size, &p);
     *end = start + size;
-    *count += 1;
+    count_field(count);
     #[cfg(verus_only)]
     proof! {
-        assert(*count == *old(count) + 1);
         assert(text@.skip(*end+12) =~= Seq::<u8>::empty());
         let entry = text@.subrange(start as int, *end as int);
         let s = old(text)@.skip(start+12);

@@ -793,10 +793,10 @@ http_parser_control declared 'chunked || is_token(item)' 'true' 'postcondition n
 http_parser_control declared 'boundary(length, next.is_some(), legacy)' 'boundary(length, false, legacy)' 'postcondition not satisfied'
 http_parser_control declared "s[i] != b','" "s[i] != b';'" 'assertion failed'
 http_parser_control collect '!is_token(key)' 'false' 'assertion failed'
-http_parser_control collect '*count += 1' '*count += 0' 'assertion failed'
+http_parser_control collect '*count += 1' '*count += 0' 'postcondition not satisfied'
 
 http_parser_control scan 'line.is_empty(),' 'false,' 'postcondition not satisfied'
-http_parser_control scan 'used += n;' 'used += 0;' 'invariant not satisfied'
+http_parser_control scan 'used += n;' 'used += 0;' 'assertion failed'
 http_parser_control scan 'self.failure = Some(error)' 'self.failure = None' 'postcondition not satisfied'
 http_parser_control body 'if is_forbidden_trailer(name)' 'if false' 'postcondition not satisfied'
 http_parser_control body 'self.trailer_bytes += 1' 'self.trailer_bytes += 0' 'postcondition not satisfied'
