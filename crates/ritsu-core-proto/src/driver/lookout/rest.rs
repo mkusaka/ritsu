@@ -69,6 +69,8 @@ impl Lookout {
             #[cfg(feature = "counters")]
             crate::metrics::add(76, 1);
             let due = self.next(sys::time::now());
+            #[cfg(feature = "counters")]
+            crate::metrics::add(78, 1);
             if !self.outer.set_alarm(|| Some(due)) {
                 self.outer.notify();
             }

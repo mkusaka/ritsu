@@ -86,6 +86,12 @@ const NAMES: &[&str] = &[
     "help_requests",
     "lookout_rests",
     "lookout_rearms",
+    "queue_entries",
+    "outer_alarm_calls",
+    "worker_callbacks",
+    "direct",
+    "cover_locks",
+    "original_clones",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]

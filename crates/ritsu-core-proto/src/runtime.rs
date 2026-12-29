@@ -106,6 +106,16 @@ pub enum Count {
     PushesContended,
     /// Tasks that a delivery gave to another worker.
     Pushed,
+    /// Tasks inserted in a worker's shared queues, including transfers.
+    QueueEntries = 77,
+    /// Callbacks claimed by workers, not the lookout.
+    WorkerCallbacks = 79,
+    /// Sole readiness wakes selected without insertion.
+    Direct,
+    /// Locks taken to shorten an inspection deadline.
+    CoverLocks,
+    /// Runtime wakers cloned to identify the polling task.
+    OriginalClones,
 }
 
 #[cfg(feature = "counters")]
@@ -398,6 +408,7 @@ impl Locked<'_> {
 
     // Tasks are added to a queue only here.
     fn push(&mut self, task: Runnable<Header>) -> Queued {
+        count(Count::QueueEntries, 1);
         if task.header().pinned {
             self.queue.pinned.push_back(task);
         } else {
@@ -410,6 +421,7 @@ impl Locked<'_> {
     fn push_woken(&mut self, task: Runnable<Header>) -> Queued {
         #[cfg(feature = "wake-slot")]
         if !task.header().pinned {
+            count(Count::QueueEntries, 1);
             if let Some(before) = self.queue.latest.replace(task) {
                 self.queue.movable.push_back(before);
             }
@@ -691,6 +703,7 @@ impl Shared {
         drop(locked);
         let moved = taken.len();
         count(Count::Moves, moved);
+        count(Count::QueueEntries, moved);
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
         own.extend(taken).by_itself();

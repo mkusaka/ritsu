@@ -173,6 +173,7 @@ impl Driver {
             };
             let last = queue.is_empty();
             drop(queue);
+            count(Count::WorkerCallbacks, 1);
             crate::task::call(waker);
             // Concurrent batches are drained by the lookout or by shutdown.
             if last {
