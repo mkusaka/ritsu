@@ -9,6 +9,9 @@ use std::{
     task::{Context, Poll},
 };
 
+mod driver;
+mod mail;
+mod slot;
 mod tests;
 
 const PAGE: usize = 16384;

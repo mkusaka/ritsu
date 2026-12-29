@@ -1,0 +1,332 @@
+use super::{slot::Slot, *};
+use crate::Response;
+use ritsu::sync::Notify;
+use ritsu_http_proto::{
+    encode_last_chunk, encode_response,
+    h2::{
+        hpack::{encode, Block, Field},
+        streams::Request,
+    },
+    BodyLength, Headers, Method, Status,
+};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering::Relaxed},
+    Arc, Mutex,
+};
+
+pub(super) const MIB: usize = 1 << 20;
+// One connection window, two partial pages per stream, plus codec, decode and control scratch.
+const BASE: usize = 5 * MIB;
+pub(super) const HEAD: usize = 256 * 1024;
+pub(super) const CHUNK: usize = 8192;
+#[derive(Default)]
+pub(super) struct Server(pub AtomicUsize);
+impl Server {
+    fn reserve(&self, n: usize) -> bool {
+        self.0
+            .try_update(Relaxed, Relaxed, |used| {
+                (used + n <= 512 * MIB).then_some(used + n)
+            })
+            .is_ok()
+    }
+}
+pub(super) struct Budget {
+    server: Arc<Server>,
+    pub used: AtomicUsize,
+    pub output: AtomicUsize,
+    pub ready: Notify,
+}
+impl Budget {
+    pub fn new(server: Arc<Server>) -> Option<Arc<Self>> {
+        if !server.reserve(BASE) {
+            return None;
+        }
+        Some(Arc::new(Self {
+            server,
+            used: AtomicUsize::new(BASE),
+            output: AtomicUsize::new(0),
+            ready: Notify::new(),
+        }))
+    }
+    pub fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
+        if !self.server.reserve(n) {
+            return None;
+        }
+        let used = self.used.fetch_add(n, Relaxed);
+        let queued = if output {
+            self.output.fetch_add(n, Relaxed)
+        } else {
+            0
+        };
+        let charge = Charge {
+            budget: self.clone(),
+            n,
+            output,
+        };
+        (used + n <= 16 * MIB && queued + n <= MIB).then_some(charge)
+    }
+}
+impl Drop for Budget {
+    fn drop(&mut self) {
+        self.server.0.fetch_sub(BASE, Relaxed);
+    }
+}
+pub(super) struct Charge {
+    budget: Arc<Budget>,
+    n: usize,
+    output: bool,
+}
+impl Charge {
+    fn shrink(&mut self, n: usize) {
+        let delta = self.n - n;
+        self.n = n;
+        self.budget.used.fetch_sub(delta, Relaxed);
+        self.budget.server.0.fetch_sub(delta, Relaxed);
+        if self.output {
+            self.budget.output.fetch_sub(delta, Relaxed);
+        }
+    }
+}
+impl Drop for Charge {
+    fn drop(&mut self) {
+        self.shrink(0)
+    }
+}
+
+pub(super) struct Command {
+    pub headers: bool,
+    pub end: bool,
+    pub bytes: Box<[u8]>,
+    _charge: Charge,
+}
+impl Command {
+    pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
+        let charge = b.reserve(data.len(), true).ok_or(())?;
+        Ok(Self {
+            headers,
+            end,
+            bytes: data.into(),
+            _charge: charge,
+        })
+    }
+}
+pub(super) struct State {
+    pages: VecDeque<Vec<u8>>,
+    offset: usize,
+    pub through: u32,
+    pub eof: bool,
+    pub trailers: Option<Headers>,
+    pub slot: Slot<Command>,
+    pub returned: bool,
+}
+impl State {
+    pub fn discard(&mut self) {
+        self.pages.clear();
+        self.eof = true;
+    }
+    pub fn push(&mut self, mut bytes: &[u8], end: bool) {
+        while !bytes.is_empty() {
+            if self.pages.back().is_none_or(|p| p.len() == PAGE) {
+                self.pages.push_back(Vec::with_capacity(PAGE));
+            }
+            let tail = self.pages.back_mut().unwrap();
+            let n = bytes.len().min(PAGE - tail.len());
+            tail.extend(&bytes[..n]);
+            bytes = &bytes[n..];
+        }
+        self.eof = end;
+    }
+    fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()> {
+        if matches!(self.slot, Slot::Closed) {
+            return Err(());
+        }
+        if dst.is_empty() {
+            return Ok(Some(0));
+        }
+        let Some(page) = self.pages.front() else {
+            return Ok(self.eof.then_some(0));
+        };
+        let n = dst.len().min(page.len() - self.offset);
+        dst[..n].copy_from_slice(&page[self.offset..self.offset + n]);
+        self.offset += n;
+        self.through += n as u32;
+        if self.offset == page.len() {
+            self.pages.pop_front();
+            self.offset = 0;
+        }
+        Ok(Some(n))
+    }
+}
+pub(super) struct Mail {
+    pub state: Mutex<State>,
+    pub changed: Notify,
+    pub budget: Arc<Budget>,
+    _charge: Charge,
+}
+impl Mail {
+    pub fn new(mut charge: Charge, request: Option<&mut Request>, end: bool) -> Arc<Self> {
+        // Compact the header arena. Include the 12-byte entry prefix and allow every
+        // name to have a separately owned sensitivity mark. Reserve trailers up front.
+        let mut retained = 32 * 1024;
+        if let Some(r) = request {
+            r.headers = r.headers.clone();
+            retained += r.target.capacity()
+                + r.scheme.capacity()
+                + r.authority.capacity()
+                + r.method.as_str().len();
+            for (name, value) in r.headers.iter() {
+                retained += 12 + name.len() * 2 + value.len() + size_of::<String>();
+            }
+        }
+        charge.shrink(retained);
+        Arc::new(Self {
+            budget: charge.budget.clone(),
+            _charge: charge,
+            changed: Notify::new(),
+            state: Mutex::new(State {
+                pages: VecDeque::new(),
+                offset: 0,
+                through: 0,
+                eof: end,
+                trailers: None,
+                slot: Slot::Empty,
+                returned: false,
+            }),
+        })
+    }
+    pub fn close(&self) {
+        let old = {
+            let mut s = self.state.lock().unwrap();
+            s.pages.clear();
+            s.trailers = None;
+            s.slot.close()
+        };
+        drop(old);
+        self.changed.notify_one();
+        self.budget.ready.notify_one();
+    }
+}
+
+pub(super) struct Endpoint {
+    pub request: Request,
+    pub mail: Arc<Mail>,
+    pub started: bool,
+}
+impl Drop for Endpoint {
+    fn drop(&mut self) {
+        self.mail.state.lock().unwrap().returned = true;
+        self.mail.budget.ready.notify_one();
+    }
+}
+struct Pending<'a>(&'a Mail);
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.close()
+    }
+}
+impl Endpoint {
+    pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, ()> {
+        loop {
+            let n = self.mail.state.lock().unwrap().read(dst)?;
+            if let Some(n) = n {
+                self.mail.budget.ready.notify_one();
+                return Ok(n);
+            }
+            self.mail.changed.notified().await;
+        }
+    }
+    pub fn trailers(&self) -> Option<Headers> {
+        self.mail.state.lock().unwrap().trailers.clone()
+    }
+    async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
+        let command = Command::new(&self.mail.budget, headers, end, data)?;
+        let published = self.mail.state.lock().unwrap().slot.publish(command);
+        published.map_err(|_| ())?;
+        let pending = Pending(&self.mail);
+        self.mail.budget.ready.notify_one();
+        loop {
+            if self.mail.state.lock().unwrap().slot.receipt()? {
+                std::mem::forget(pending);
+                return Ok(());
+            }
+            self.mail.changed.notified().await;
+        }
+    }
+    pub async fn respond(&mut self, r: Response, trailers: Headers) -> Result<(), ()> {
+        if self.started
+            || r.status.is_informational()
+            || ((r.status.is_bodiless() || r.status == Status::RESET_CONTENT) && !r.body.is_empty())
+        {
+            return Err(());
+        }
+        let head = self.request.method == Method::Head;
+        if (head || r.status.is_bodiless()) && !trailers.is_empty() {
+            return Err(());
+        }
+        let first = block(Some((r.status, r.body.len())), &r.headers)?;
+        let last = block(None, &trailers)?;
+        let body = if head { &[][..] } else { &r.body[..] };
+        self.started = true;
+        self.send(true, body.is_empty() && last.is_empty(), &first)
+            .await?;
+        for (i, chunk) in body.chunks(CHUNK).enumerate() {
+            self.send(
+                false,
+                (i + 1) * CHUNK >= body.len() && last.is_empty(),
+                chunk,
+            )
+            .await?;
+        }
+        if !last.is_empty() {
+            self.send(true, true, &last).await?;
+        }
+        Ok(())
+    }
+}
+
+fn block(status: Option<(Status, usize)>, headers: &Headers) -> Result<Vec<u8>, ()> {
+    let mut fields = vec![];
+    let mut left = CHUNK;
+    for (name, value) in headers.iter() {
+        left = left.checked_sub(name.len() + value.len() + 32).ok_or(())?;
+    }
+    // Reuse exactly the H1 managed and forbidden-name checks, including future changes.
+    let mut scratch = vec![];
+    if let Some((status, len)) = status {
+        encode_response(&mut scratch, status, headers, BodyLength::None, None).map_err(|_| ())?;
+        fields.push(Field {
+            name: b":status".to_vec(),
+            value: status.code().to_string().into_bytes(),
+            sensitive: false,
+        });
+        if !status.is_bodiless() {
+            fields.push(Field {
+                name: b"content-length".to_vec(),
+                value: len.to_string().into_bytes(),
+                sensitive: false,
+            });
+        }
+    } else {
+        encode_last_chunk(&mut scratch, headers).map_err(|_| ())?;
+    }
+    for (name, value) in headers.iter() {
+        fields.push(Field {
+            name: name.to_ascii_lowercase().into_bytes(),
+            value: value.into(),
+            sensitive: true,
+        });
+    }
+    let bytes = encode(
+        if status.is_some() {
+            Block::Head
+        } else {
+            Block::Trailers
+        },
+        &fields,
+    )
+    .map_err(|_| ())?;
+    if bytes.len() > CHUNK {
+        return Err(());
+    }
+    Ok(bytes)
+}
