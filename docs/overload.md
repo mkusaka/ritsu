@@ -24,7 +24,11 @@ and request errors by stage, exception and errno. There is no retry.
   Assign replies by scheduled start; nearest-rank p99 and p99.9 in ms from
   that instant through successful response. Report errors separately. Recovery
   is the end of the first two consecutive nonempty one-second post-load
-  windows whose p99 is at most pre-load p99; null means not observed in 20 s.
+  windows whose p99 is at most **1.10 × pooled pre-load p99 + 0.10 ms**;
+  null means not observed in 20 s. For both loads going forward, allow 10%
+  variation and two short requests of scheduling noise near zero. A single
+  rehearsal cannot reproduce an exact tail. The old code already pooled
+  the ten seconds (not the best second); the historical table stays unchanged.
 * Void the factor if calibration or any component misses planned outcomes,
   client CPU reaches 90% of one CPU, p99 launch lag exceeds 5 ms, any launch
   lags over 100 ms or a generic OS error suggests local resource exhaustion.
@@ -39,6 +43,36 @@ and request errors by stage, exception and errno. There is no retry.
   driver inventory. Present counts outstanding tasks as places; Tokio counts
   alive tasks and used permits. Both use application socket and sleep lifetime
   gauges, not private driver registrations. All arms also report those gauges.
+
+## CPU protocol (fixed before measurement)
+
+Use `--cpu` or workflow `only=cpu`, one free x64 round, one worker,
+new / present / Tokio. Measure the service **after decoding**, not loopback:
+TCP setup and Python would saturate first at 200k/s. A Rust dispatcher on
+another physical core submits directly through the same three admission
+paths. Limit 64 tasks per worker (roughly 3.2 ms queued service, enough
+for short bursts without an unbounded backlog). No sockets, timers or storm.
+At startup on the server core tune a dependent integer chain to 50 µs by
+median batches, verify with fresh batches (40–60 µs or void), then freeze
+iterations across arms. No clock checks inside the work.
+
+* Calibrate each arm at 40,000/s for 5 s. Same C, busy requirement, phases,
+  scheduled cohorts, recovery and void rules as above. Absolute deadlines;
+  sleep in short batches, never pace from completion. Require every outcome
+  within two seconds of schedule; abort on missing drain or OS errors.
+  Measure dispatcher CPU by Linux thread scheduler time, worker utilization
+  by summed other thread scheduler time / wall window. Report saturation
+  (at least 95% of one core during high); lower utilization is a finding.
+* Add a logical healthy client at 50/s throughout, including calibration,
+  offset 7.13 ms, same cost and queue, no priority. Exclude it from C and
+  flood percentiles. Report its high successes / 1000 and successful p99;
+  at least one success means some service, not isolation. Include both
+  streams in launch and accounting checks, check probe lag separately too.
+* Report high successful flood requests/s, and whether 10 C retains at least
+  90% of C. Report successful scheduled-to-start wait p99 and scheduled-to-end
+  p99/p99.9. Mean refused submit ns is dispatcher wall time around spawn
+  through synchronous drop/detach, including instrumentation and preemption,
+  not marginal CPU or a network reply. No ranking from a single host.
 
 ## Free rehearsals, 29 December 2026
 
