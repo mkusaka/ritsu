@@ -1,5 +1,7 @@
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
+#[path = "../src/stream/output.rs"]
+mod output;
 #[path = "../src/stream/steps.rs"]
 mod steps;
 #[path = "../src/stream/window.rs"]

@@ -1,0 +1,144 @@
+//! Poll one batch while the sender is exclusively borrowed. The session may
+//! acquire more control records between two collections.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+verus! {
+// Histories count bytes, including any progress hidden by a pending write.
+pub(super) uninterp spec fn accepted<S>(s: S) -> Seq<u8>;
+pub(super) uninterp spec fn offered<P>(parts: Seq<P>) -> Seq<u8>;
+pub(super) uninterp spec fn collected<S>(s: S) -> Seq<u8>;
+pub(super) uninterp spec fn sent<S>(s: S) -> Seq<u8>;
+pub(super) uninterp spec fn remaining<S>(s: S) -> Seq<u8>;
+pub(super) uninterp spec fn failed<S>(s: S) -> bool;
+pub(super) uninterp spec fn idle<S>(s: S) -> bool;
+pub(super) uninterp spec fn staged<S>(s: S) -> bool;
+pub(super) uninterp spec fn closed<S>(s: S) -> bool;
+
+pub(super) open spec fn intact<S>(s: S) -> bool {
+    !staged(s) && (failed(s) || collected(s) == sent(s) + remaining(s))
+}
+pub(super) open spec fn unchanged<S>(a: S, b: S) -> bool {
+    sent(a) == sent(b) && remaining(a) == remaining(b) && collected(a) == collected(b)
+    && failed(a) == failed(b) && idle(a) == idle(b) && staged(a) == staged(b) && closed(a) == closed(b)
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) trait Records: Sized {
+    #[cfg_attr(verus_only, verus_spec(ready =>
+        requires !staged(*old(self)),
+        ensures !staged(*final(self)), idle(*final(self)) == ready,
+            accepted(*final(self)) == accepted(*old(self)), closed(*final(self)) == closed(*old(self)),
+            collected(*final(self)) == collected(*old(self)),
+            failed(*old(self)) ==> failed(*final(self)), failed(*final(self)) ==> ready,
+            !failed(*final(self)) ==> sent(*final(self)) + remaining(*final(self)) == sent(*old(self)) + remaining(*old(self)),
+            !failed(*final(self)) ==> sent(*old(self)).is_prefix_of(sent(*final(self))),
+            ready ==> remaining(*final(self)).len() == 0,
+    ))]
+    fn poll_idle(&mut self) -> bool;
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == failed(*self)))]
+    fn failed(&self) -> bool;
+
+    #[cfg_attr(verus_only, verus_spec(more =>
+        requires idle(*old(self)), !failed(*old(self)), !staged(*old(self)), remaining(*old(self)).len() == 0,
+        ensures idle(*final(self)), !failed(*final(self)), staged(*final(self)) == more,
+            accepted(*final(self)) == accepted(*old(self)), closed(*final(self)) == closed(*old(self)),
+            sent(*final(self)) == sent(*old(self)),
+            collected(*final(self)) == collected(*old(self)) + remaining(*final(self)),
+            more == (remaining(*final(self)).len() > 0),
+    ))]
+    fn collect(&mut self) -> bool;
+
+    #[cfg_attr(verus_only, verus_spec(
+        requires idle(*old(self)), !failed(*old(self)), staged(*old(self)),
+        ensures !idle(*final(self)), !failed(*final(self)), !staged(*final(self)),
+            accepted(*final(self)) == accepted(*old(self)), closed(*final(self)) == closed(*old(self)),
+            collected(*final(self)) == collected(*old(self)), sent(*final(self)) == sent(*old(self)),
+            remaining(*final(self)) == remaining(*old(self)),
+    ))]
+    fn start(&mut self);
+}
+
+/// Partial correctness: a concurrent reader may keep queuing alerts.
+#[cfg_attr(verus_only, verifier::exec_allows_no_decreases_clause)]
+#[cfg_attr(verus_only, verus_spec(ready =>
+    requires intact(*old(io)),
+    ensures intact(*final(io)), ready == idle(*final(io)),
+        accepted(*final(io)) == accepted(*old(io)), closed(*final(io)) == closed(*old(io)),
+        failed(*old(io)) ==> failed(*final(io)), failed(*final(io)) ==> ready,
+        ready ==> remaining(*final(io)).len() == 0,
+        collected(*old(io)).is_prefix_of(collected(*final(io))),
+        !failed(*final(io)) ==> sent(*old(io)).is_prefix_of(sent(*final(io))),
+))]
+pub(super) fn records<S: Records>(io: &mut S) -> bool {
+    #[cfg_attr(verus_only, verus_spec(invariant
+        intact(*io), accepted(*io) == accepted(*old(io)), closed(*io) == closed(*old(io)),
+        failed(*old(io)) ==> failed(*io), collected(*old(io)).is_prefix_of(collected(*io)),
+        !failed(*io) ==> sent(*old(io)).is_prefix_of(sent(*io)),
+    ))]
+    loop {
+        if !io.poll_idle() {
+            return false;
+        }
+        if io.failed() || !io.collect() {
+            return true;
+        }
+        io.start();
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) trait Writer<P, E>: Records {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.is_ok() ==> !closed(*self)))]
+    fn writable(&self) -> Result<(), E>;
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        unchanged(*old(self), *final(self)), accepted(*final(self)) == accepted(*old(self)),
+        out.is_err() == failed(*old(self)),
+    ))]
+    fn check(&mut self) -> Result<(), E>;
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires idle(*old(self)), !closed(*old(self)), !failed(*old(self)), remaining(*old(self)).len() == 0,
+        ensures unchanged(*old(self), *final(self)),
+            match out {
+                Ok(n) => n <= offered(parts@).len() && accepted(*final(self)) == accepted(*old(self)) + offered(parts@).take(n as int),
+                Err(_) => accepted(*final(self)) == accepted(*old(self)),
+            },
+    ))]
+    fn accept(&mut self, parts: &[P]) -> Result<usize, E>;
+}
+
+/// No path to Pending after acceptance. A synchronous send error can mask
+/// acceptance, but then every subsequent attempt must fail.
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires intact(*old(io)),
+    ensures intact(*final(io)), failed(*old(io)) ==> failed(*final(io)),
+        (closed(*old(io)) || failed(*old(io))) ==> out.is_some() && out.unwrap().is_err() && accepted(*final(io)) == accepted(*old(io)),
+        match out {
+            None => accepted(*final(io)) == accepted(*old(io)),
+            Some(Err(_)) => failed(*final(io)) || accepted(*final(io)) == accepted(*old(io)),
+            Some(Ok(n)) => !failed(*final(io)) && n <= offered(parts@).len()
+                && accepted(*final(io)) == accepted(*old(io)) + offered(parts@).take(n as int),
+        },
+))]
+pub(super) fn write<P, E, S: Writer<P, E>>(io: &mut S, parts: &[P]) -> Option<Result<usize, E>> {
+    if let Err(error) = io.writable() {
+        return Some(Err(error));
+    }
+    if !records(io) {
+        return None;
+    }
+    if let Err(error) = io.check() {
+        return Some(Err(error));
+    }
+    let result = io.accept(parts);
+    let _ = records(io);
+    if let Err(error) = io.check() {
+        return Some(Err(error));
+    }
+    Some(result)
+}

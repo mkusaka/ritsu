@@ -35,7 +35,11 @@ logic or generated code. Inspect safety comments on every change.
   remove nothing on Pending/error, and return zero only on authenticated
   close for a nonempty destination. The poll and stream tests exercise these
   premises; Verus does not check rustls, the mutex guards or the implementation
-  of the trait. No contract is attached to an unchecked production body.
+  of the trait. `Records` and `Writer` similarly describe `Batch` under the
+  sender lock. They require FIFO collection, exclusive transfer to the pinned
+  send, conservation across short polls up to permanent failure, and the
+  rustls vectored prefix contract. Cancellation, duplex and failure tests
+  exercise these premises. The record loop proves safety, not termination.
 
 ### Recent ownership and service boundaries
 

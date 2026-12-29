@@ -15,6 +15,7 @@ use std::{
     task::{ready, Context, Poll},
 };
 
+mod output;
 mod poll;
 mod steps;
 pub(crate) mod window;
@@ -169,28 +170,69 @@ impl Session {
     }
 }
 
+struct Batch<'a, 'cx, W> {
+    shared: &'a Shared<W>,
+    sender: &'a mut Sender<W>,
+    cx: &'a mut Context<'cx>,
+    side: Side,
+}
+
+impl<W: AsyncWrite + 'static> output::Records for Batch<'_, '_, W> {
+    fn poll_idle(&mut self) -> bool {
+        self.sender.poll_idle(self.cx, self.side).is_ready()
+    }
+
+    fn failed(&self) -> bool {
+        self.sender.failed()
+    }
+
+    fn collect(&mut self) -> bool {
+        let mut session = self.shared.session.lock().unwrap();
+        while session.conn.wants_write() {
+            // Writing to a vector cannot fail.
+            let _ = session.conn.write_tls(&mut self.sender.buffer);
+        }
+        drop(session);
+        if self.sender.is_closed() {
+            // Such as an alert for invalid input after close_write.
+            self.sender.buffer.clear();
+        }
+        !self.sender.buffer.is_empty()
+    }
+
+    fn start(&mut self) {
+        self.sender.start(Task::Records);
+    }
+}
+
+impl<W: AsyncWrite + 'static> output::Writer<io::IoSlice<'_>, io::Error> for Batch<'_, '_, W> {
+    fn writable(&self) -> io::Result<()> {
+        self.shared.session.lock().unwrap().writable()
+    }
+
+    fn check(&mut self) -> io::Result<()> {
+        self.sender.check()
+    }
+
+    fn accept(&mut self, parts: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        // Exhausted TLS 1.2 keys fail this and queue close_notify.
+        let mut session = self.shared.session.lock().unwrap();
+        session.conn.writer().write_vectored(parts)
+    }
+}
+
 impl<W: AsyncWrite + 'static> Shared<W> {
     /// Send all queued records. Ready once idle or failed.
     fn poll_records(&self, sender: &mut Sender<W>, cx: &mut Context<'_>, side: Side) -> Poll<()> {
-        loop {
-            ready!(sender.poll_idle(cx, side));
-            if sender.failed() {
-                return Poll::Ready(());
-            }
-            let mut session = self.session.lock().unwrap();
-            while session.conn.wants_write() {
-                // Writing to a vector cannot fail.
-                let _ = session.conn.write_tls(&mut sender.buffer);
-            }
-            drop(session);
-            if sender.is_closed() {
-                // Such as an alert for invalid input after close_write.
-                sender.buffer.clear();
-            }
-            if sender.buffer.is_empty() {
-                return Poll::Ready(());
-            }
-            sender.start(Task::Records);
+        if output::records(&mut Batch {
+            shared: self,
+            sender,
+            cx,
+            side,
+        }) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
         }
     }
 
@@ -246,17 +288,16 @@ impl<W: AsyncWrite + 'static> Shared<W> {
         parts: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let mut sender = self.sender.lock().unwrap();
-        self.session.lock().unwrap().writable()?;
-        ready!(self.poll_records(&mut sender, cx, Side::Write));
-        sender.check()?;
-        // Acceptance and completion coincide. Nothing below suspends.
-        // Exhausted TLS 1.2 keys fail this and queue close_notify.
-        let mut session = self.session.lock().unwrap();
-        let result = session.conn.writer().write_vectored(parts);
-        drop(session);
-        let _ = self.poll_records(&mut sender, cx, Side::Write);
-        sender.check()?;
-        Poll::Ready(result)
+        let mut batch = Batch {
+            shared: self,
+            sender: &mut sender,
+            cx,
+            side: Side::Write,
+        };
+        match output::write(&mut batch, parts) {
+            Some(result) => Poll::Ready(result),
+            None => Poll::Pending,
+        }
     }
 
     fn poll_shutdown(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
