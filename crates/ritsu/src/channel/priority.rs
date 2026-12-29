@@ -267,6 +267,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn budget_is_charged_before_notifying_a_peer() {
+        use crate::coop;
+        use std::{
+            future::Future,
+            sync::mpsc,
+            task::{Context, Wake, Waker},
+        };
+        struct Check(mpsc::Sender<bool>);
+        impl Wake for Check {
+            fn wake(self: Arc<Self>) {
+                let _ = self.0.send(coop::exhausted());
+            }
+        }
+        fn check(wait: impl Future, commit: impl FnOnce()) {
+            let (send, seen) = mpsc::channel();
+            let waker = Waker::from(Arc::new(Check(send)));
+            let mut wait = std::pin::pin!(wait);
+            assert!(wait
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            coop::scoped(|| {
+                for _ in 1..coop::DEFAULT_BUDGET {
+                    coop::spend();
+                }
+                commit();
+            });
+            assert!(seen.try_recv().unwrap());
+        }
+        let (tx, rx) = bounded(1);
+        check(rx.recv(), || tx.send_now(0, (), true).unwrap());
+        check(tx.send(0, ()), || {
+            rx.recv_now(true).unwrap();
+        });
+    }
+
+    #[test]
     fn overtaking_stops_at_the_last_serial_and_retains_the_original_value() {
         let (tx, rx) = bounded(2);
         tx.shared().state.lock().unwrap().next = u64::MAX - 2;

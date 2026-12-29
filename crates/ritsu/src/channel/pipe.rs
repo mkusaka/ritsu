@@ -224,6 +224,32 @@ mod budget_tests {
     }
 
     #[test]
+    fn deferred_empty_read_retires_stale_observer_outside_ring() {
+        use std::{sync::mpsc, task::Wake};
+        struct Probe(Arc<Mutex<Ring>>, mpsc::Sender<bool>);
+        impl Wake for Probe {
+            fn wake(self: Arc<Self>) {
+                // Only retirement is expected on the deferred path.
+                let _ = self.1.send(false);
+            }
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let _ = self.1.send(self.0.try_lock().is_ok());
+            }
+        }
+        let (mut reader, _writer) = pipe(1);
+        let Half(ring) = &reader.0;
+        let (tx, rx) = mpsc::channel();
+        // Model a forgotten pending read without leaking its future. A zero-length
+        // request bypasses Wait even though no writer has claimed this observer.
+        let probe = Arc::new(Probe(ring.clone(), tx));
+        ring.lock().unwrap().observers[0] = Some(Waker::from(probe));
+        deferred(std::pin::pin!(reader.read(&mut [])));
+        assert!(rx.try_recv().unwrap());
+    }
+
+    #[test]
     fn cancellation_after_a_deferred_read_preserves_the_byte() {
         let (mut reader, mut writer) = pipe(1);
         let mut dst = [0];
