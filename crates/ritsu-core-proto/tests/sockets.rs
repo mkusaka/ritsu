@@ -128,6 +128,37 @@ fn a_connection_to_a_path_works_and_a_missing_one_is_an_error() {
     });
 }
 
+/// A write after the peer has gone is an error and not a signal, which would end the process of a
+/// host that does not ignore it. Test programs do, so this looks at the option.
+#[cfg(target_os = "macos")]
+#[test]
+fn no_unix_stream_raises_a_signal() {
+    run(|| async {
+        let place = Place::new("signal");
+        let listener = UnixListener::bind(&place.0).unwrap();
+        let connected = UnixStream::connect(&place.0).await.unwrap();
+        let accepted = listener.accept().await.unwrap();
+        // macOS refuses to set the option once the peer has gone.
+        drop(UnixStream::connect(&place.0).await.unwrap());
+        let left = listener.accept().await.unwrap();
+        let (one, other) = UnixStream::pair().unwrap();
+        let loud: Vec<_> = [
+            ("connected", connected),
+            ("accepted", accepted),
+            ("left", left),
+            ("one", one),
+            ("other", other),
+        ]
+        .into_iter()
+        .filter_map(|(name, mut stream)| {
+            let quiet = rustix::net::sockopt::socket_nosigpipe(stream.io().get_ref());
+            (!quiet.unwrap()).then_some(name)
+        })
+        .collect();
+        assert!(loud.is_empty(), "{loud:?}");
+    });
+}
+
 /// Three parts, of which the second carries a descriptor. All of them arrive before the first
 /// read, so there is one event.
 fn send_parts(sender: &std_unix::UnixStream) {
