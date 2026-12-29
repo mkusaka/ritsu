@@ -62,9 +62,11 @@ the driver running and tasks returning from poll.
 
 ### Borrowed Linux readiness registrations
 
-[epoll](../crates/ritsu/src/io/linux.rs) uses registration tokens. Async
-waits borrow the [edge source](../crates/ritsu/src/io/edge.rs); hand-written
-polls keep an owned listener. [Registration record](record/io.md#borrowed-linux-readiness-registrations).
+[epoll](../crates/ritsu/src/io/linux.rs) uses registration tokens. In the
+[shared readiness code](../crates/ritsu/src/io/readiness.rs), async waits
+borrow a `BorrowedEvent` by default. The `inline-readiness` feature selects
+[another implementation](../crates/ritsu/src/io/edge.rs). Hand-written polls
+keep an owned listener in either case. [Registration record](record/io.md#borrowed-linux-readiness-registrations).
 
 ### Linux readiness registration and loopback cost
 
