@@ -175,7 +175,8 @@ def is_record(path):
 
 class Tree:
     """The files of one commit and which of them each suite reads."""
-    def __init__(self, files, read, words=None, root=ROOT, scanned=None):
+    def __init__(self, files, read, words=None, root=ROOT, scanned=None, *, historical=False):
+        self.historical = historical
         self.files, self.read, self.root = files, read, root
         self.scanned, self.chosen, self.packages = {} if scanned is None else scanned, {}, {}
         # Names used in scripts, by file content, so that trees can share them.
@@ -261,7 +262,12 @@ class Tree:
 
     def commands(self, suite):
         """The part of check.sh that runs a suite."""
-        return re.search(rf"(?ms)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$(.*?)^    ;;$", self.read(CHECK))[1]
+        match = re.search(rf"(?ms)^  (?:[\w-]+\|)*{suite}(?:\|[\w-]+)*\)$(.*?)^    ;;$", self.read(CHECK))
+        if match:
+            return match[1]
+        if self.historical:
+            return ""  # The comparison base may predate this suite.
+        raise ValueError(f"Missing suite in {CHECK}: {suite}")
 
     def command_text(self, suite):
         """What check.sh does for a suite, with the lines that every suite shares."""
@@ -519,7 +525,7 @@ def main(arguments):
         return int(bool(missing) or not count)
     if options.explain:
         files, old = source.files, tree(options.explain)
-        gone = Tree(old, contents(old).get)
+        gone = Tree(old, contents(old).get, historical=True)
         moved = {p for p in files.keys() | old.keys() if files.get(p) != old.get(p)}
         for suite in SUITES:
             reads = source.inputs(suite)

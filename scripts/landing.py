@@ -103,7 +103,7 @@ class Branch:
         base = subprocess.run(["git", "merge-base", base, "HEAD"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
         files, before = tree(), tree(base)
         self.new = Tree(files, lambda path: (ROOT / path).read_text(errors="replace"))
-        self.old = Tree(before, contents(before).get)
+        self.old = Tree(before, contents(before).get, historical=True)
         self.moved = {p for p in files.keys() | before.keys() if files.get(p) != before.get(p)}
         self.compiler = subprocess.run(["rustc", "+stable", "-Vv"], stdout=subprocess.PIPE, text=True, check=True).stdout
 
