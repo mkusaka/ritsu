@@ -707,15 +707,18 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         dispatch) file=input; old='return Ok(Action::Trailers(key))'; new='return Ok(Action::Open(key, end))'; expected='header(*old(self)' ;;
         late) file=input; old=$'let Some(i) = index else {\n            return Ok(Action::None)'; new='let Some(i) = index else { return Ok(Action::Data(self.key(id), body, end))'; expected='payload(*old(self)' ;;
         settings) file=input; old='self.initial = value'; new='self.initial = 0'; expected='adjusted(*old(self)' ;;
-        payment) file=input; old=$'self.pay(Cost::Settings)?;\n                self.awaiting'; new=$'self.pay(Cost::Tiny)?;\n                self.awaiting'; expected='step(*old(self)' ;;
-        probe) file=input; old='if !end && self.probe'; new='if !end || self.probe'; expected='step(*old(self)' ;;
+        payment) file=input; old=$'Payload::SettingsAck => {\n                self.pay(Cost::Settings)'; new=${old/Cost::Settings/Cost::Tiny}; diagnostic='assertion failed'; expected='paid(*old(self), *self, 3)' ;;
+        probe) file=input; old='if !ack && self.probe'; new='if !ack || self.probe'; expected='bucket(cost) ==' ;;
         index) file=machine; old='self.live[i].id, key.connection'; new='self.live[i + 1].id, key.connection'; diagnostic='precondition not satisfied'; expected='self.live[i + 1]' ;;
         peer) file=input; old='self.peer_cut = rules::lower(self.peer_cut, last)'; new='self.peer_cut = LAST'; diagnostic='precondition not satisfied'; expected='b.peer_cut <= a.peer_cut' ;;
     esac
     cp crates/ritsu-http-proto/src/h2/streams/{limits,rules,machine,input}.rs "$tmp/streams/src/h2/streams/"
     python3 scripts/mutate.py "crates/ritsu-http-proto/src/h2/streams/$file.rs" \
         "$tmp/streams/src/h2/streams/$file.rs" "$old" "$new"
-    if "$verus" "$tmp/streams/proofs/h2_streams.rs" >"$tmp/log" 2>&1 ||
+    # Check the module containing the mutation, not all unrelated histories.
+    scope=(--verify-only-module "$file")
+    if [[ $file == machine ]]; then scope=(--verify-root); fi
+    if "$verus" "$tmp/streams/proofs/h2_streams.rs" "${scope[@]}" >"$tmp/log" 2>&1 ||
         ! grep -Fq "$diagnostic" "$tmp/log" ||
         ! grep -Fq "$expected" "$tmp/log"; then
         cat "$tmp/log" >&2

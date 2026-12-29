@@ -1,61 +1,83 @@
-# HTTP/2 server stream proof obligations
+# HTTP/2 server stream verification
 
-The target is one invariant at `Streams::new` and after every legal step,
-including refusals and stale commands. A connection error terminates the
-history: for example, SETTINGS can update a prefix before failing. A stream
-reset does not terminate it. This is **not** yet a proof of `Streams`.
+The [Verus root](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the
+production [table and commands](../crates/ritsu-http-proto/src/h2/streams/machine.rs)
+and [frame dispatcher](../crates/ritsu-http-proto/src/h2/streams/input.rs).
+`Streams::new` establishes `valid`; every mutating operation returns it, even
+on error. `base` relates successive states, including both GOAWAY cuts and the
+high-water mark. A connection error still ends the history: an error need not
+roll back a frame. The proof starts at codec events, not at wire bytes.
 
-| Property | Production steps | Evidence today; obstacle and next step for open claims | Impact if false |
+| Property | Production steps | Checked evidence and limits | Impact if false |
 | --- | --- | --- | --- |
-| At most 100 live plus idle entries; live IDs odd, distinct and increasing in admission order | `new`, `process`, `head`, `remove` | `claim` proved; `priority_ids_and_active_bound` tests the table. Open: `swap_remove` destroys physical order. Prove membership below `high` and uniqueness over indices, with idle targets above `high`, through retain, push and removal. | Unbounded state or request aliasing |
-| No DATA delivery or command effects on retired streams; at most one dispatch per ID | `receive`, `active`, `find`, `head`, `data`, `close`, `cancel`, `discard_data`, `tick` and keyed calls below | `matches`, `finish` proved; `server_states_and_late_frames` tested. Open: scalar retirement does not relate lookup to membership across fragmented heads. Specify `find` over the live vector and prove only a fresh claim can return Open, including after cancellation between fragments. | Duplicate application effects or cross-request delivery |
-| Connection receive total 1 MiB, stream total 65,535; held connection bytes equal sum of live held bytes | `new`, `head`, `data`, `consume`, `grant`, `remove`, `reject` | Credit steps and successful padded round trip proved; discard and replay tested. Open: stream errors charge only the connection and removal releases unread bytes. Prove the sum under deletion, then both branches with held ≤ received. | Memory overcommit or lost credit |
-| Send windows conserve grants minus commits and SETTINGS deltas; connection in [0, 2³¹−1], stream in [−(2³¹−1), 2³¹−1] | `new`, `head`, `process`, `writable`, `commit` | `adjust`, `debit` proved; settings order tested. Open: successive settings apply only to locally open entries. Give the inner loop a prefix invariant and compose with validated initial values and commit. | Excess transmission or blocked responses |
-| Queued total equals live sum, ≤1 MiB and ≤65,536 per stream | `queue`, `commit`, `remove`, `close` | Commit tests and `history`; open: close can delete the modified entry. Prove equal deltas for both counters and subtract exactly the removed summand. | Bypassed backpressure or underflow |
-| Neither GOAWAY boundary increases | `new`, `stop`, `process`, `head` | `lower` proved, refusal tested. Open: two independent fields, one optional. Interpret None as LAST and prove all other writes preserve both cuts. | Inconsistent retry boundary |
-| Work respects separate burst and refill budgets | `Rates::new`, `pay`, `process`, `data`, `discard_data`, `reject` | `budget` proved over production charges; separate bursts and fractional refill tested. Open: a frame is not a charge. Trace `process` branches to costs, including probe pings and NoError exceptions. | CPU or control queue exhaustion |
-| Retained header storage bounded | `process`, `receive`, `fields::decode` | Continuation tests; open: the 65,536-byte block and 16 continuations do not bound decoded ownership by themselves. Prove append bounds, then compose HPACK table and decoded field limits with the owner's outstanding deliveries. | Retained memory growth |
-| No panic, overflow or invalid index; codec output satisfies input contracts | All above plus `control`, `control_sent`, `settings_written`, `written`, `tick` | `Progress::begin`, `record`, `slow` and bucket arithmetic proved; controls and deadlines tested. Open: a control retirement needs a reservation and time subtraction needs ordered timestamps. Track outstanding actions (≤128), bound every timestamp by now and connect frame lengths and setting ranges to codec postconditions. | Connection or worker failure |
+| Live IDs odd, distinct and at most `high`; idle targets above it; at most 100 combined | `new`, `find`, `active`, `head`, `retire_idle`, `remove`, `process` | `table`, `pushed`, `swapped` and both indexed scans. Admission is increasing, not physical array order. | Unbounded state or request aliasing |
+| At most one dispatch per ID; no later DATA or command effects on a retired stream | `receive`, `process`, `field_block`, `head`, `data`, `stream_control`, keyed commands | `delivery`, `no_replay` and stale-key postconditions, including cancellation between fragments. A stale discard can still spend connection-wide tiny credit. | Duplicate application effects or cross-request delivery |
+| Receive credit conserved and released once | `data`, `consume`, `grant`, `close`, `remove`, `reject`, `discard_data` | `total`, `payload`, `deletion`, `receipt` and `no_second_release`. Progress by the consumer is not proved. | Memory overcommit or lost credit |
+| Queued total equals live sum; at most 1 MiB and 65,536 per stream | `queue`, `writable`, `commit`, `close`, `remove` | `changed` and `swapped` prove both sums on the same vector. Successful end commits debit before possible removal. | Bypassed backpressure or underflow |
+| Send windows equal initial credit plus grants and SETTINGS deltas minus commits | `new`, `head`, `process`, `stream_control`, `apply_settings`, `apply_window`, `commit` | `ledger`, `adjusted`, `settings_result`, `committed` and `rows` check the deltas for every surviving row. Connection range [0, 2³¹−1], stream range [−(2³¹−1), 2³¹−1]. | Excess transmission or blocked responses |
+| Neither GOAWAY cut increases | `stop`, `process`, all intervening calls | `interval` treats the absent local cut as LAST; an installed cut stays installed. | Inconsistent retry boundary |
+| Frame costs and control count | `pay`, `process`, `append`, `data`, `reject`, `control`, `control_sent`, `tick` | `cost`, `paid`, `action_slots` and `passive`; at most 128 outstanding. The owner retires one reservation per control. | CPU or control queue exhaustion |
+| One bounded encoded field block | `append`, `field_block`, `tick` | 65,536 bytes and 16 continuations. Appending preserves the exact preceding bytes. Decoded fields and allocator capacity are separate contracts. | Retained memory growth |
+| No bad index, arithmetic overflow or failed assertion on legal calls | All above plus `settings_written`, `written` | Verus checks the production indexing, casts with guards, progress clocks and loop bounds. The caller supplies nondecreasing time and a positive control count to `control_sent`. | Connection or worker failure |
 
-## Second pass: induction boundary
+## From single calls to histories
 
-Check one state predicate on entry and return, including `Err`. Check history
-properties as two-state clauses: admission strictly above the previous high,
-no resurrection below it, exact credit and window deltas, and nonincreasing
-cuts. A terminal SETTINGS failure can leave a prefix adjusted. The frame API
-supplies validated payloads and ordered setting pairs; the field decoder may
-return any length or error. Neither boundary may mutate the live table.
+`post` records the actual return contracts, not another implementation of the
+machine. `interval` chains those contracts across an arbitrary number of calls.
+`Open` requires a strictly fresh ID. A retired ID is absent and at or below
+`high`. Even if it was live when HEADERS arrived, the final CONTINUATION must
+look it up again. An absent ID cannot reappear through a swap, a SETTINGS
+update, a new admission or a stale command.
 
-## What the rate proof covers
+The live held suffix starts after `received − held`. `settled` says a prefix
+has passed this boundary or the stream is retired. It stays settled through
+new DATA, swaps and interleaved calls. Credit is always split between free,
+held and pending, totaling 65,535 per stream and 1 MiB on the connection.
+DATA charges the full wire length, returning padding and discarded bytes to
+pending immediately. Consumption releases only the new prefix; removal
+releases the remaining suffix once to the connection. A grant moves pending
+to free, not back to held. This is accounting, not an eventual-consumption
+claim: unread bytes can stay held until consumption or retirement.
 
-For any bucket of rate `r`, any valid starting table and any sequence of
-nondecreasing timestamps in an interval of `d` milliseconds, `budget` proves
-`1000 × successful charges ≤ (1000 + d) × r`. The first payment can draw on
-a full burst even when the previous timestamp precedes the interval. After
-that, the proof keeps the remaining milli-tokens on the left of the inequality.
-Failed payments and calls to other buckets can interleave arbitrarily.
-`Rates::new` sets peer and local resets to 64 each, ping to 16, settings to 8,
-tiny to 4096 and priority to 256. This bounds payments, not CPU time or all
-PING frames: a probe after committed DATA can spend tiny credit instead.
+SETTINGS adjusts only locally open streams. Completed entries telescope to
+the latest initial window. A failing entry may have changed an exact prefix
+of the vector; the unvisited suffix still reflects the preceding setting.
+The failing adjustment itself does not wrap or change the window.
 
-Run `python3 scripts/run-proofs.py crates/ritsu-http-proto/proofs/h2_streams.rs`.
-The HTTP/2 stream section of `scripts/sync-control.sh` changes production
-rules, including undercharging, misrouting and relaxing a deadline, and
-requires the corresponding postcondition failure.
+## Frame budgets
 
-## Open composition and assumptions
+A successful SETTINGS or ACK pays settings; a peer reset pays reset. An error
+reset also pays local (not `NoError`). PING pays ping, except that one request
+after committed nonempty DATA can clear the probe bit and pay tiny instead.
+GOAWAY, skipped frames, grants below 256, late DATA and empty non-final DATA
+pay tiny. Priority signals, bad PRIORITY size and discarded or priority-bearing
+initial HEADERS pay priority. Other stream errors pay tiny. Header fragments
+consume the block limits. DATA consumes wire credit; a zero-byte end can close
+the remote half. Grants of at least 256 are not token-limited, including large
+grants ignored for a retired stream. The driver's turn bound is separate.
 
-The joint invariant is open. The root does not include `Streams`: its concrete
-decoder and `process` callback cross the HPACK and field validation boundary.
-Start with contracts on the live vector lookup and removal, carrying both sums
-and ID membership together. Then specify decoder outcomes and connect the
-input loop to those contracts, including the early error exits. Neither the
-rate history nor the credit round trip proves those call-site preconditions.
+`budget` proves `1000 × successful payments ≤ (1000 + elapsed_ms) × rate`
+for arbitrary interleaved payment histories. Reset and local each start at 64,
+ping at 16, settings at 8, tiny at 4096 and priority at 256. Neither the
+payment theorem nor frame routing bounds wall-clock work.
 
-`feed` and `open` are test helpers, not extra production transitions. The
-[Verus root](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks only
-included production functions under their contracts. Trust Rust and standard
-collections, successful allocation, monotone milliseconds, unique connection
-epochs while commands survive, and owner/application discipline: reserve
-output, never replay selected actions, retire each control once and stop on
-connection error. Peer input must not be assumed well behaved.
+## Boundary and reproduction
+
+The frame adapter represents a validated payload, grants in 1..=2³¹−1 and
+at most 32 ordered settings pairs, including duplicates, with setting 4 at
+most 2³¹−1. The adapter's cursor stands for `Changes::entries`, not validation
+of the raw bytes. The field callback can return any length, fields or error;
+it may mutate the decoder but not the stream table. HPACK decoding, field
+validation, retained decoded storage and codec correspondence are not proved
+here. Trust successful allocation, Rust and vstd (including the [bounded
+reserve contract](tcb.md#http2-stream-allocation-and-codec-boundaries)),
+monotone milliseconds, unique epochs while commands survive, and the owner
+reserving output, not replaying selections and stopping on connection error.
+
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
+The stream section of `scripts/sync-control.sh` checks 28 production mutations
+and three false assertions. The negative cases include a second dispatch for
+trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
+wrong payment, a raised cut and an out-of-range index. The padded cancellation
+test also exercises real fragment growth and a moved sibling.

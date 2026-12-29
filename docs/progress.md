@@ -2964,3 +2964,14 @@ rejected 15 production mutations and three false claims. `cargo +stable test
 --locked -p ritsu-http-proto --lib h2::streams` passed 22 tests. These do not
 prove every event pays the right bucket. Next: connect lookup and removal to
 [the live table invariant](http2-proof.md) before composing frame processing.
+
+## 2026-12-30 — HTTP/2 stream histories
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
+verified 108 obligations on the production table, frame processing and history
+clients. The stream section of `scripts/sync-control.sh` rejected 28 production
+mutations and three false assertions. `cargo +stable test --locked -p
+ritsu-http-proto --lib h2::streams` passed 23 tests, including cancellation
+between fragments with unread padded DATA. See [scope and assumptions](http2-proof.md).
+Next: connect the frame and field adapters to the codec proofs. No driver
+scheduling or performance claim follows.

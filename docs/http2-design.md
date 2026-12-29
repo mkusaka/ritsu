@@ -287,13 +287,11 @@ two buffers), HPACK heap storage, decoded fields, endpoints and queued payloads.
 at integration. Run `cargo test -p ritsu-http-proto --lib h2::streams` for
 bounded generated histories, rate boundaries, ordered settings and late frames.
 [Verus](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the production
-scalar transitions: monotone ID claims and terminal halves, key matching,
-GOAWAY minimum, signed adjustment, paired send debit, receive charge including
-padding, cumulative release and grant. It also checks progress arithmetic and
-[rate bounds across arbitrary payment histories](http2-proof.md).
-`scripts/sync-control.sh` rejects 15 production mutations and three false
-claims. Table operations, call order, codec coupling, clock discipline, field
-validation and queue accounting remain outside the proof.
+stream table, commands and frame dispatcher. The [stream proof](http2-proof.md)
+links retirement, credit and window accounting, GOAWAY cuts and frame costs to
+those calls. `scripts/sync-control.sh` rejects 28 production mutations and three
+false claims. The codec and field contracts, monotone clock and owner discipline
+remain boundaries.
 The [instrumented frame split comparison](https://github.com/mkusaka/ritsu/actions/runs/52475036502)
 completed 20,173,136 executions in 1,201 seconds, adding 1,347 corpus units.
 This checks split equivalence, not RFC conformance or a coverage percentage.

@@ -57,17 +57,18 @@ impl Streams {
             }
             Payload::SettingsAck => {
                 self.pay(Cost::Settings)?;
+                #[cfg(verus_only)]
+                proof_decl! { let ghost before = *self; }
                 self.awaiting = None;
+                #[cfg(verus_only)]
+                proof! {
+                    connection_change(before, *self);
+                    assert(paid(*old(self), *self, 3));
+                }
                 return Ok(Action::None);
             }
             Payload::Ping(bytes) => {
-                // One BDP probe per batch of committed DATA, never banked.
-                let cost = if !end && self.probe {
-                    self.probe = false;
-                    Cost::Tiny
-                } else {
-                    Cost::Ping
-                };
+                let cost = self.ping_cost(end);
                 self.pay(cost)?;
                 if !end {
                     self.control()?;
@@ -153,6 +154,20 @@ impl Streams {
             assert(cost(*old(self), *self, f, Ok(Action::None)));
         }
         Ok(Action::None)
+    }
+
+    // One BDP probe per batch of committed DATA, never banked.
+    #[cfg_attr(verus_only, verus_spec(cost =>
+        ensures bucket(cost) == (if !ack && old(self).probe { 4int } else { 2int }),
+            *final(self) == (Streams { probe: ack && old(self).probe, ..*old(self) }),
+    ))]
+    fn ping_cost(&mut self, ack: bool) -> Cost {
+        if !ack && self.probe {
+            self.probe = false;
+            Cost::Tiny
+        } else {
+            Cost::Ping
+        }
     }
 
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),

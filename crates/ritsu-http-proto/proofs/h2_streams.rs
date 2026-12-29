@@ -468,8 +468,8 @@ proof fn pushed(a: Streams, b: Streams, id: u32)
 }
 
 proof fn connection_change(a: Streams, b: Streams)
-    requires valid(a), b == (Streams { send: b.send, peer_cut: b.peer_cut, ..a }),
-        a.send <= b.send <= LAST, b.peer_cut <= a.peer_cut,
+    requires valid(a), b == (Streams { send: b.send, peer_cut: b.peer_cut, awaiting: b.awaiting, ..a }),
+        a.send <= b.send <= LAST, b.peer_cut <= a.peer_cut, b.awaiting == a.awaiting || b.awaiting.is_none(),
     ensures valid(b),
 {}
 
@@ -543,6 +543,182 @@ proof fn swapped(a: Streams, b: Streams, i: int)
         assert(w[j] == v[if j == i { v.len()-1 } else { j }]);
         assert(w[k] == v[if k == i { v.len()-1 } else { k }]);
     }
+}
+
+// A history records postconditions of the actual API, not a second transition
+// function. Tick, cancel and discard all return passive; stop, written,
+// settings_written and control_sent all return quiet. Queries do not mutate.
+enum Call<'a> {
+    Receive(Frame<'a>, Result<(Action<'a>,Option<Fields>),Error>),
+    Passive(Result<Action<'a>,Error>),
+    Quiet,
+    Consume(Key,u32,u32),
+    Grant(Option<Key>,u32),
+    Queue(Key,u32,bool),
+    Commit(Key,u32,bool),
+}
+
+spec fn post(a: Streams, b: Streams, call: Call) -> bool {
+    match call {
+        Call::Receive(f,r) => published(a,b,f,r),
+        Call::Passive(r) => passive(a,b,r),
+        Call::Quiet => quiet(a,b),
+        Call::Consume(k,t,n) => consumed(a,b,k,t,n),
+        Call::Grant(k,n) => granted(a,b,k,n),
+        Call::Queue(k,n,ok) => queued(a,b,k,n,ok),
+        Call::Commit(k,n,ok) => committed(a,b,k,n,ok),
+    }
+}
+
+// Offsets are one-based. A removed row has released its entire suffix.
+// Choosing an offset above the body limit expresses permanent absence.
+spec fn settled(a: Streams,id: u32,through: int) -> bool {
+    &&& id <= a.high
+    &&& forall|i: int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == id ==>
+        through <= a.live@[i].received - a.live@[i].receive.held
+}
+
+proof fn carried(a: Streams,b: Streams,id: u32,t: int,target: u32,add: int,release: int,send: int)
+    requires settled(a,id,t), a.high <= b.high, rows(a,b,target,add,release,send), release >= 0,
+    ensures settled(b,id,t),
+{
+    assert forall|j: int| 0 <= j < b.live.len() && #[trigger] b.live@[j].id == id implies
+        t <= b.live@[j].received - b.live@[j].receive.held by {
+        let i = if j < a.live.len() && a.live@[j].id == id { j } else { a.live.len()-1 };
+        assert(0 <= i < a.live.len() && a.live@[i].id == id);
+    }
+}
+
+proof fn settings_kept(a: Streams,b: Streams,p: Seq<(u16,u32)>,ok: bool)
+    requires settings_result(a,b,p,ok),
+    ensures b.high == a.high, b.live.len() == a.live.len(),
+        forall|j: int| 0 <= j < b.live.len() ==> b.live@[j] == (Stream { send: b.live@[j].send, ..a.live@[j] }),
+{
+    if !ok {
+        let (k,i) = choose|k: int, i: int| #![trigger p[k], b.live@[i]]
+            0 <= k < p.len() && p[k].0 == 4 && 0 <= i < a.live.len() && b.initial == window(p,k,a.initial)
+            && forall|j: int| #![trigger b.live@[j]] 0 <= j < a.live.len() ==> {
+                let x = a.live@[j];
+                let y = b.live@[j];
+                &&& y == (Stream { send: y.send, ..x })
+                &&& y.send == x.send + if x.ends.local { 0int } else { (if j < i { p[k].1 } else { b.initial }) - a.initial }
+            };
+    }
+}
+
+proof fn frame_kept(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>,id: u32,t: int)
+    requires step(a,b,f,r), settled(a,id,t),
+    ensures settled(b,id,t),
+{
+    if rows(a,b,0,0,0,0) {
+        carried(a,b,id,t,0,0,0,0);
+    } else {
+        match f.payload {
+            Payload::Data(bytes) => carried(a,b,id,t,f.stream,bytes.len() as int,0,0),
+            Payload::Headers(_) | Payload::Continuation(_) => {
+                assert(b.live@.drop_last() == a.live@);
+                assert forall|j: int| 0 <= j < b.live.len() && #[trigger] b.live@[j].id == id implies
+                    t <= b.live@[j].received - b.live@[j].receive.held by {
+                    if j == b.live.len()-1 { assert(b.live@[j].id > a.high); }
+                    else { assert(b.live@[j] == a.live@[j]); }
+                }
+            },
+            Payload::Settings(c) => {
+                let before = Streams { rates: b.rates, controls: b.controls, ..a };
+                settings_kept(before,b,c.pairs@,settings_result(before,b,c.pairs@,true));
+            },
+            Payload::WindowUpdate(_) => {},
+            _ => {},
+        }
+    }
+}
+
+spec fn opens(c: Call,id: u32) -> bool {
+    match c { Call::Receive(_,Ok((Action::Open(k,_),_))) => k.id == id, _ => false }
+}
+
+spec fn delivers(c: Call,id: u32) -> bool {
+    match c { Call::Receive(_,Ok((Action::Data(k,_,_),_))) => k.id == id, _ => false }
+}
+
+proof fn edge(a: Streams,b: Streams,c: Call,id: u32,t: int)
+    requires valid(a), post(a,b,c),
+    ensures base(a,b), settled(a,id,t) ==> settled(b,id,t),
+        opens(c,id) ==> a.high < id <= b.high, delivers(c,id) ==> present(a.live@,id),
+{
+    if settled(a,id,t) {
+        match c {
+            Call::Receive(f,r) => frame_kept(a,b,f,match r { Ok((act,_)) => Ok(act), Err(e) => Err(e) },id,t),
+            Call::Consume(k,_,n) => carried(a,b,id,t,k.id,0,n as int,0),
+            Call::Commit(k,n,ok) => carried(a,b,id,t,k.id,0,0,if ok { n as int } else { 0 }),
+            _ => carried(a,b,id,t,0,0,0,0),
+        }
+    }
+}
+
+spec fn trace(states: Seq<Streams>, calls: Seq<Call>) -> bool {
+    &&& states.len() == calls.len()+1
+    &&& forall|i: int| 0 <= i < calls.len() ==> valid(states[i]) && post(states[i],states[i+1],#[trigger] calls[i])
+}
+
+proof fn interval(states: Seq<Streams>, calls: Seq<Call>, lo: int, hi: int, id: u32, t: int)
+    requires trace(states,calls), 0 <= lo <= hi <= calls.len(),
+    ensures states[lo].high <= states[hi].high, cut(states[hi]) <= cut(states[lo]),
+        states[hi].peer_cut <= states[lo].peer_cut,
+        settled(states[lo],id,t) ==> settled(states[hi],id,t),
+    decreases hi-lo,
+{
+    if hi > lo {
+        interval(states,calls,lo,hi-1,id,t);
+        edge(states[hi-1],states[hi],calls[hi-1],id,t);
+    }
+}
+
+proof fn no_replay(states: Seq<Streams>, calls: Seq<Call>, i: int, j: int, id: u32)
+    requires trace(states,calls), 0 <= i <= j < calls.len(),
+    ensures i < j && opens(calls[i],id) ==> !opens(calls[j],id),
+        id <= states[i].high && !present(states[i].live@,id) ==>
+            !present(states[j].live@,id) && !delivers(calls[j],id) && !opens(calls[j],id),
+{
+    edge(states[i],states[i+1],calls[i],id,1048577);
+    edge(states[j],states[j+1],calls[j],id,1048577);
+    if i < j { interval(states,calls,i+1,j,id,1048577); }
+    if id <= states[i].high && !present(states[i].live@,id) {
+        assert(settled(states[i],id,1048577));
+        assert(settled(states[j],id,1048577));
+        if present(states[j].live@,id) {
+            let k = choose|k: int| 0 <= k < states[j].live.len() && states[j].live@[k].id == id;
+            assert(states[j].live@[k].received <= MIB);
+        }
+    }
+}
+
+// A nonzero return releases exactly the previously held prefix through t.
+// Later DATA can extend the suffix, but cannot make any of that prefix held.
+proof fn receipt(a: Streams, b: Streams, k: Key, t: u32, n: u32)
+    requires valid(a), consumed(a,b,k,t,n), n > 0,
+    ensures !settled(a,k.id,t as int), settled(b,k.id,t as int),
+        b.receive.pending == a.receive.pending + n,
+{
+    assert(!stale_key(a,k));
+    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id;
+    assert(a.live@[i].received - a.live@[i].receive.held + n == t);
+    assert forall|j: int| 0 <= j < b.live.len() && #[trigger] b.live@[j].id == k.id implies
+        t <= b.live@[j].received - b.live@[j].receive.held by {
+        let p = if j < a.live.len() && a.live@[j].id == k.id { j } else { a.live.len()-1 };
+        assert(0 <= p < a.live.len() && a.live@[p].id == k.id);
+        assert(p == i);
+    }
+}
+
+proof fn no_second_release(states: Seq<Streams>,calls: Seq<Call>,i: int,j: int,k: Key,t: u32,n: u32,m: u32)
+    requires trace(states,calls), 0 <= i < j < calls.len(),
+        calls[i] == Call::Consume(k,t,n), n > 0, calls[j] == Call::Consume(k,t,m),
+    ensures m == 0,
+{
+    receipt(states[i],states[i+1],k,t,n);
+    interval(states,calls,i+1,j,k.id,t as int);
+    if m > 0 { receipt(states[j],states[j+1],k,t,m); }
 }
 
 // Count successful charges to any one bucket, even across failed attempts
