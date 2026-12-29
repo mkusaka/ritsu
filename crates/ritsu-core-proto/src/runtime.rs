@@ -726,8 +726,9 @@ impl Shared {
                 Err(back) => task = back,
             }
         }
-        // All workers have ended. This thread holds the right and destroys the future.
-        drop(task);
+        // All workers have ended. This thread holds the right and destroys the future. A shutdown
+        // waits for that, because the task leaves its roll only then.
+        self.exits.destroy(task);
     }
 
     /// Queue a task at a worker that is not the current one.
@@ -1230,6 +1231,10 @@ impl Shared {
         self.exits.leave(me, self.workers.len(), || {
             self.exits.announce(self.driver.close());
         });
+        // If no thread could be started, the calls ran here and can have ended a task.
+        if let Some(left) = current.ended.take() {
+            drop(current.home.forget(left));
+        }
     }
 
     /// F2, after the lock.
@@ -1647,11 +1652,15 @@ where
     handle
 }
 
-/// Workers that did not end in time. Each is in a poll or a destructor.
+/// What did not end in time.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Stuck {
-    /// Their numbers.
+    /// The numbers of the workers that are left. Each is in a poll or a destructor.
     pub workers: Vec<usize>,
+    /// How many tasks were left, without the [local](crate::local) ones. If no worker is, then threads
+    /// outside of the runtime have them: each has just woken or aborted a task and not gone on, or is
+    /// inside of its destructor. They destroy these tasks once they go on, and poll none.
+    pub tasks: usize,
     /// For each of them the innermost future that it polls or destroys and that was wrapped with
     /// `ritsu::diagnostics::instrument`.
     #[cfg(feature = "diagnostics")]
@@ -1659,8 +1668,9 @@ pub struct Stuck {
 }
 
 impl Stuck {
-    fn new(workers: Vec<usize>, _shared: &Shared) -> Self {
+    fn new(workers: Vec<usize>, tasks: usize, _shared: &Shared) -> Self {
         Self {
+            tasks,
             #[cfg(feature = "diagnostics")]
             task_names: workers.iter().map(|&at| _shared.probe.name(at)).collect(),
             workers,
@@ -1670,6 +1680,9 @@ impl Stuck {
 
 impl std::fmt::Display for Stuck {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.workers.is_empty() {
+            return write!(f, "tasks left to threads outside: {}", self.tasks);
+        }
         f.write_str("still running:")?;
         #[cfg(feature = "diagnostics")]
         let mut names = self.task_names.iter();
@@ -1911,7 +1924,9 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     CURRENT.with(|slot| slot.borrow_mut().take());
 }
 
-/// The threads of a runtime. Dropping it cancels all tasks and waits for the workers.
+/// The threads of a runtime. Dropping it cancels all tasks and waits for the workers, without a limit.
+/// It does not wait for a thread outside that wakes or aborts a task just now, because that one may
+/// never go on. The future is then destroyed there and later. [`Runtime::shutdown`] waits and tells.
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<Option<sys::thread::JoinHandle<()>>>,
@@ -1945,20 +1960,26 @@ impl Runtime {
     /// worker begins no other poll, destroys what it has and ends. Until then the tasks in its
     /// queue stay, and their handles wait.
     ///
-    /// Ok says that all workers have left the runtime and all tasks are gone. This also waits for two
-    /// things that can block, but not longer than `limit`, and it is no error if one is left:
+    /// Ok says that all workers have left the runtime and all tasks are gone. A thread outside that wakes
+    /// or aborts a task just now can be the one that destroys it. This waits for that as well, and the
+    /// error [counts](Stuck::tasks) such tasks if the time is over first.
+    ///
+    /// This also waits for two things that can block, but not longer than `limit`, and it is no error if
+    /// one is left:
     ///
     /// - Whoever waited for a place, a timer or a socket of the runtime is told, by another thread. It calls
     ///   one waker after another, so one that blocks for good keeps the news from those behind it.
     /// - The threads of the workers end. Then the destructors of their thread-local values run.
     ///
     /// On a worker of this runtime this neither waits for that worker nor reports it. It ends after
-    /// the present poll.
+    /// the present poll. Then Ok says only that the other workers have left, because tasks can be in the
+    /// hand of this one. The same holds inside of the destructor of a task that a thread outside
+    /// destroys, which would wait for itself.
     pub fn shutdown(mut self, limit: Duration) -> Result<(), Stuck> {
         // Before anything else, because the first steps call wakers.
         let deadline = deadline(limit);
         self.spawner.shared().close();
-        self.finish(deadline)
+        self.end(deadline)
     }
 
     /// Refuse new tasks, cancel all others and wait for nothing. The workers end by themselves, as
@@ -1991,10 +2012,13 @@ impl Runtime {
         );
         let end = deadline(grace);
         let shared = self.spawner.shared();
-        shared.drain(end);
+        // Inside of a destructor all is cancelled already, and its own task would not end.
+        if !shared.exits.destroys_here() {
+            shared.drain(end);
+        }
         let end = deadline(limit);
         shared.close();
-        self.finish(end)
+        self.end(end)
     }
 
     /// The number of the current thread, if it is a worker of this runtime. Also inside of a `block_on`.
@@ -2006,8 +2030,28 @@ impl Runtime {
         self.threads.iter().position(is_own)
     }
 
-    /// E4: wait for all workers except the current thread.
-    fn finish(&mut self, deadline: Option<Instant>) -> Result<(), Stuck> {
+    /// E4: wait for all workers, and then for the tasks that threads outside have in their hands.
+    fn end(&mut self, deadline: Option<Instant>) -> Result<(), Stuck> {
+        // Either could wait for a task that only this thread can end.
+        let is_inside = self.own_worker().is_some() || self.spawner.shared().exits.destroys_here();
+        let workers = self.finish(deadline);
+        let shared = self.spawner.shared();
+        if workers.is_empty() {
+            if is_inside {
+                return Ok(());
+            }
+            closing::wait(shared, &shared.bell, deadline);
+        }
+        // The wait can end without an answer, so this decides.
+        let tasks = closing::remaining(shared);
+        if workers.is_empty() && tasks == 0 {
+            return Ok(());
+        }
+        Err(Stuck::new(workers, tasks, shared))
+    }
+
+    /// Wait for all workers except the current thread. Returns those that are left at the deadline.
+    fn finish(&mut self, deadline: Option<Instant>) -> Vec<usize> {
         let shared = self.spawner.shared();
         let own = self.own_worker();
         let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own);
@@ -2016,11 +2060,7 @@ impl Runtime {
         let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
         closing::join(ended.filter_map(|(_, thread)| thread).collect(), deadline);
         shared.exits.calls(deadline);
-        if stuck.is_empty() {
-            Ok(())
-        } else {
-            Err(Stuck::new(stuck, self.spawner.shared()))
-        }
+        stuck
     }
 }
 
@@ -2033,7 +2073,7 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         if !self.threads.is_empty() {
             self.spawner.shared().close();
-            let _ = self.finish(None);
+            self.finish(None);
         }
     }
 }

@@ -110,6 +110,12 @@ impl<T: Clone> Roll<T> {
         self.refusing && self.pinned_gone && self.left == 0
     }
 
+    /// How many are listed. Call [`Self::refuse`] first.
+    #[cfg_attr(verus_only, verus_spec(out => requires self.valid(), self.refusing, ensures out == self.size()))]
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
     #[cfg_attr(verus_only, verus_spec(out => requires self.valid(), ensures out.0 == self.complete()))]
     fn toll(&self) -> Toll {
         Toll(self.is_done())
@@ -179,4 +185,23 @@ fn advance<D: Rolls>(rolls: &D, passed: &mut usize) -> bool {
         *passed += 1;
     }
     true
+}
+
+/// E4: how many tasks are listed at all rolls together. After the refusal no task of a user is added,
+/// so none is left once this is zero, although it looks at one roll after another.
+#[cfg_attr(verus_only, verus_spec(left =>
+    ensures left == 0 <==> forall|i: int| 0 <= i < rolls.sizes()@.len() ==> rolls.sizes()@[i] == 0,
+))]
+pub(crate) fn remaining<D: Rolls>(rolls: &D) -> usize {
+    let (mut left, mut at) = (0usize, 0);
+    #[cfg_attr(verus_only, verus_spec(
+        invariant at <= rolls.sizes()@.len(),
+            left == 0 <==> forall|i: int| 0 <= i < at ==> rolls.sizes()@[i] == 0,
+        decreases rolls.sizes()@.len() - at,
+    ))]
+    while at < rolls.count() {
+        left = left.saturating_add(listed(rolls, at));
+        at += 1;
+    }
+    left
 }

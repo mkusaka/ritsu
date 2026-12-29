@@ -233,6 +233,11 @@ fn observed<D: Rolls>(rolls: &D, at: usize) -> bool {
     rolls.with(at, |roll| roll.is_done())
 }
 
+#[inline]
+fn listed<D: Rolls>(rolls: &D, at: usize) -> usize {
+    rolls.with(at, |roll| roll.left())
+}
+
 impl<D: Rolls> Future for Done<'_, D> {
     type Output = ();
 
@@ -266,6 +271,8 @@ struct Leaving {
     workers: Vec<usize>,
     /// Threads that call wakers.
     calling: usize,
+    /// Threads outside that destroy a task. One can be here twice, from inside of a destructor.
+    destroying: Vec<sys::thread::Thread>,
 }
 
 /// Which workers have ended, and who is still called at the end.
@@ -314,6 +321,25 @@ impl Exits {
         leaving.workers.push(worker);
         drop(leaving);
         self.changed.notify_all();
+    }
+
+    /// Drop this on a thread that is no worker. Not under a lock, because it is code of a user.
+    #[cold]
+    pub fn destroy<T>(&self, task: T) {
+        let own = sys::thread::current();
+        self.leaving.lock().unwrap().destroying.push(own.clone());
+        // The end of a task lets no panic out.
+        drop(task);
+        let threads = &mut self.leaving.lock().unwrap().destroying;
+        let at = threads.iter().position(|one| one.id() == own.id());
+        threads.swap_remove(at.expect("only this thread takes it out"));
+    }
+
+    /// Whether the current thread is inside of [`Self::destroy`].
+    pub fn destroys_here(&self) -> bool {
+        let own = sys::thread::current().id();
+        let leaving = self.leaving.lock().unwrap();
+        leaving.destroying.iter().any(|one| one.id() == own)
     }
 
     /// Wait until these workers have left. Returns those that are left at the deadline.
@@ -388,7 +414,8 @@ impl Wake for Alert {
     }
 }
 
-/// Block this thread until every roll is done or this moment has come. Call [`refuse`] first.
+/// Block this thread until every roll is done or this moment has come. Call [`refuse`] first. It does not
+/// say which it was. `remaining` does.
 pub fn wait(rolls: &impl Rolls, bell: &Bell, deadline: Option<Instant>) {
     let alert = Arc::new(Alert::default());
     let waker = Waker::from(alert.clone());

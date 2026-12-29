@@ -1,19 +1,19 @@
 # Shutdown obligations for the prototype
 
-**Known fault: a successful shutdown can leave an accepted movable future
-alive.** A thread outside of the runtime that wakes or aborts a sleeping task
-holds the only right to it until it is queued. All workers can leave
-meanwhile. See (4). It breaks (4), and (2) after the grace has expired. It
-does not break (2) if D saw every roll done, and not local tasks.
+**The caller waits for the tasks, not only for the workers.** A thread
+outside of the runtime that wakes or aborts a sleeping task holds the only
+right to it until it is queued, and all workers can leave meanwhile. Before
+decision 0219 `Ok` could come while that future was still there. See (4).
 
 | Link | State |
 | --- | --- |
 | F1: a task leaves its roll only after it has retired | Proved that the value it needs comes after retirement. Reviewed: its place is that of the same task, and the runtime uses no other way off a roll |
 | W1: told only after the last pinned retirement | A count goes down only for a retired task. The rest is reviewed and tested |
 | Bell: registration cannot miss a ring | Register, take all and scan are proved. Lock scope and paying are reviewed and tested |
-| E3, E4 for a caller outside | **False** for movable tasks, with a test |
+| E4: Ok means that no movable task is listed | The sum over all rolls is proved, for the numbers read. That workers have left, the locks and the wait are reviewed and tested |
+| E4 for a caller on its own worker, or in a destructor of a task that its thread destroys | Exception: Ok means that the other workers have left |
 | D visits every worker | Proved for each poll from its cursor. Reviewed and tested: the cursor starts at zero, and each look reads the roll of that worker |
-| An expired grace is no completion | Reviewed and tested. Nothing returns which of the two it was |
+| An expired wait is no completion | Reviewed and tested. The wait does not say which it was, so E4 counts again |
 
 Use the [step names](task-core-prototype.md#shutdown). A submission means one
 user future, not an internal Sweep. Retirement means the task can no longer
@@ -134,11 +134,12 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    `shutdown_shuttle::a_worker_waits_for_its_local_task_in_the_hand_of_a_waker`.
    Pinned spawn without its check fails `shutdown`.
 
-   **An expired grace is not a ready poll.** `closing::wait` returns unit on
-   either path, so nobody can mistake one for the other. Expiry leaves a
-   pending roll pending, and `shutdown_graceful` always goes on to `close`
-   and `finish`. There is no result to put a contract on. `shutdown` fails
-   if `Ok` is returned without `finish`, or if it ignores a stuck worker.
+   **An expired wait is not a ready poll.** `closing::wait` returns unit on
+   either path, so nobody can mistake one for the other. After the grace
+   `shutdown_graceful` always goes on to `close` and E4. E4 does not trust
+   the end of its own wait either and reads `closing::remaining`. Tests fail
+   if `Ok` is returned without E4, if it ignores a stuck worker, or if it
+   ignores the tasks that are left.
 3. **Proved notification debt.** R2, W1, `end` and successful F1 each
    return a true Toll exactly when the resulting roll is done. An absent
    removal cannot make it done. **Proved for one hold of the bell lock:** for a
@@ -167,39 +168,55 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    so `must_use` warns but cannot force the call, and the contract cannot
    either. `shutdown_shuttle` fails if W1, the exit loop or either form of F2
    keeps its toll. No test notices it for R2 and for `end` in E3, and none can:
-   whoever waits in D has refused all rolls before, so neither can be the
-   change that it waits for. Tests cover neither unbounded histories nor
+   whoever waits in D or E4 has refused all rolls before, and in E4 all have
+   ended too, so neither can be the change that it waits for. Tests cover neither unbounded histories nor
    progress of wakers and the condvar. `closing_check` exercises the bell with sequences,
    threads, Loom and Shuttle.
-4. **False even off-worker, for movable tasks.**
-   `shutdown_shuttle::known_a_waker_outside_keeps_a_future_beyond_the_end`
-   runs the production code and is marked as a known fault. An outside thread
-   wakes a sleeping task: `Task::wake` has the unique runnable but has not
-   queued it. The roll's abort cannot make another one. `Shared::retire`
-   sees empty queues and no pinned tasks, closes the queue and calls
-   `Exits::leave`. `Runtime::finish` misses no exit and returns `Ok`. Only
-   when the outside thread goes on does `Shared::distribute` find every
-   queue closed and drop the runnable, which destroys the future there. It is
-   still destroyed exactly once, but later and on that thread.
+4. **E4: proved sum, reviewed premises.** A runnable can be in the hand of a
+   thread that is not a worker of this runtime: one that wakes, aborts or
+   drops a handle, a worker of another runtime, or once the limit is over the
+   thread that calls the wakers left at the end. The abort by the roll cannot
+   make a second one, `Shared::retire` sees empty queues, and the workers
+   leave. When the thread goes on, `Shared::distribute` finds every queue
+   closed and destroys the future there. By F1 the task is listed until then.
 
-   The holder can be any thread that is not a worker of this runtime: one that
-   wakes, aborts or drops a handle, a worker of another runtime, or
-   once the limit is over the thread that calls the wakers left at the end. Workers are no such holders.
-   By inspection a runnable that `steal`, `level` or `hand_or_keep` moves is in
-   the hand of a worker that has not left, or in a queue that is still open,
-   and its owner empties that queue before it leaves. A worker inside of
-   `block_on` counts as outside but has not left either. So without an
-   outside holder `Ok` implies this obligation. **That is not proved,** and a
-   proof of the present rule is not possible. A local task is safe: its worker
-   waits for the count.
+   So after the workers `Runtime::end` waits with the bell of D until every
+   roll is done, up to the same deadline. **Reviewed:** a worker that has left
+   has ended its roll and told that pinned tasks are gone, so from there on a
+   roll is done exactly when it is empty, and F1 owes the ring for the last
+   removal. It uses no new step on spawn, wake or poll, and does not spin.
+   **Proved:** `closing::remaining` is zero exactly if each number that it
+   read is zero, for any count of rolls, and `Roll::left` is the number of
+   occupied slots. The rolls are read one after another. An empty one stays
+   empty, because `admit` accepts nothing after `end`. A control breaks each
+   of these. **Not proved:** that the numbers come from the roll with that
+   index under its lock, that E3 comes before `Exits::leave`, and that a thread
+   outside ever goes on.
 
-   A repair has to wait for retirement and not only for workers, for example
-   until every roll is empty after they have left. It also has to say what an
-   outside thread that never goes on means at the deadline, because `Stuck`
-   names workers. That changes the steps, so it is not done here.
+   `shutdown_shuttle::a_shutdown_waits_for_a_task_in_the_hand_of_a_waker` was
+   the test of the fault, and
+   `an_expired_grace_waits_for_a_task_in_the_hand_of_a_waker` is the same after
+   a grace of zero. The tests in `runtime::retirement` put a runnable into the
+   hand of a thread outside, without chance:
+
+   - **It does not go on.** At the deadline `Stuck` has no worker and one
+     task. The future is destroyed once the thread goes on, and not polled.
+   - **Its destructor wakes or aborts another task** that no worker can take.
+     That one is destroyed within, and `Ok` comes after both.
+   - **Its destructor ends the runtime.** The task of that destructor is still
+     listed and only this thread can end it. `Exits::destroy` notes the
+     thread, so `shutdown` and `shutdown_graceful` wait for the workers
+     only. The same exception holds on a worker of the runtime
+     (`a_task_can_end_its_own_runtime_without_a_grace`), where tasks can be in
+     its queue and its hand.
+   - **Drop** waits for the workers without a limit, but never for a thread
+     outside. The future can then outlive the runtime until that thread goes on.
+
+   A destructor that waits for another thread that shuts the runtime down
+   without a limit still waits forever, as on a worker. That is a cycle in the
+   program. A local task is safe without E4: its worker waits for the count.
    `shutdown::a_worker_inside_the_destructor_of_a_cancelled_task_is_reported`
-   fails if a worker counts as gone too early. Separately `finish` excludes
-   its own worker by design (`a_task_can_end_its_own_runtime_without_a_grace`).
+   fails if a worker counts as gone too early.
 5. **Open.** By inspection `shutdown_background` calls `close` (E1/E2)
    then clears thread handles without E4. The roll proof covers refusal,
    not the ordering of phase publication, unparking, or eventual E3 service.
@@ -209,9 +226,9 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/closing.rs scripts/closing-proof.py crates/ritsu-core-proto/proofs/task_rights.rs scripts/rights-proof.py`
 with Verus configured. The [negative controls](../scripts/closing-proof.py)
 break admission, sweep accounting, recount, both drain conditions, waiter
-identity, batch transfer, scan coverage, readiness and three sources of the
-last wake. [Those of the rights](../scripts/rights-proof.py) also retire a task
-too early. Run `cargo +stable test --locked -p ritsu-core-proto --lib listed_through_destruction`
+identity, batch transfer, scan coverage, readiness, the sum of E4, work
+after the end and three sources of the last wake. [Those of the rights](../scripts/rights-proof.py) also retire a task
+too early. Run `cargo +stable test --locked -p ritsu-core-proto --lib retirement`
 and `cargo +stable test --locked -p ritsu-core-proto --test rights --test closing_links --test closing_check --test shutdown --test shutdown_compat --test shutdown_shuttle`
 for the checks above. Neither test schedules nor these local contracts close
 the replacement gate.

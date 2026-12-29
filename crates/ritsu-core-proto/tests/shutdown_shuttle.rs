@@ -332,7 +332,7 @@ simulate_stalls!(
 
 /// After Ok from outside of the runtime no future of an accepted task may be left. Here a thread
 /// outside wakes a sleeping task meanwhile, so it holds the only right to it until it has queued it.
-fn woken_from_outside(mut rng: Rng, local: bool) {
+fn woken_from_outside(mut rng: Rng, local: bool, end: fn(Runtime)) {
     let runtime = builder(&mut rng).build().unwrap();
     let alive = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(Gate::default());
@@ -347,21 +347,33 @@ fn woken_from_outside(mut rng: Rng, local: bool) {
         runtime.spawn(work).detach();
     }
     let outside = thread::spawn(move || gate.open());
-    runtime.shutdown(Duration::MAX).unwrap();
+    end(runtime);
     let left = alive.load(SeqCst);
     outside.join().unwrap();
     assert_eq!(alive.load(SeqCst), 0, "it is destroyed in the end");
     assert_eq!(left, 0, "Ok with a future that is still there");
 }
 
-// Known: no worker sees that right, so all of them leave, and the thread destroys the future after
-// the shutdown has returned.
+// No worker sees that right, so all of them can leave first. The shutdown waits for the roll.
 simulate_stalls!(
-    #[should_panic(expected = "Ok with a future that is still there")]
-    known_a_waker_outside_keeps_a_future_beyond_the_end,
+    a_shutdown_waits_for_a_task_in_the_hand_of_a_waker,
     (150, 25),
     CALM,
-    |_, rng| woken_from_outside(rng, false)
+    |_, rng| woken_from_outside(rng, false, |runtime| {
+        runtime.shutdown(Duration::MAX).unwrap();
+    })
+);
+
+// The same after a grace that was too short.
+simulate_stalls!(
+    an_expired_grace_waits_for_a_task_in_the_hand_of_a_waker,
+    (150, 25),
+    CALM,
+    |_, rng| woken_from_outside(rng, false, |runtime| {
+        runtime
+            .shutdown_graceful(Duration::ZERO, Duration::MAX)
+            .unwrap();
+    })
 );
 
 // The worker of a local task counts it, and stays until the right has come back.
@@ -369,5 +381,7 @@ simulate_stalls!(
     a_worker_waits_for_its_local_task_in_the_hand_of_a_waker,
     (150, 25),
     CALM,
-    |_, rng| woken_from_outside(rng, true)
+    |_, rng| woken_from_outside(rng, true, |runtime| {
+        runtime.shutdown(Duration::MAX).unwrap();
+    })
 );
