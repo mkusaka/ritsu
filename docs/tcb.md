@@ -39,8 +39,12 @@ logic or generated code. Inspect safety comments on every change.
   sender lock. They require FIFO collection, exclusive transfer to the pinned
   send, conservation across short polls up to permanent failure, and the
   rustls vectored prefix contract. Cancellation, duplex and failure tests
-  exercise these premises. Fault reporting assumes `io::ErrorKind` survives
-  conversion to `io::Error`. The unbounded loops prove safety, not termination.
+  exercise these premises. `Input` requires a bounded poll read with no
+  consumption on Pending or error. `Queue` assumes a nonempty rustls queue
+  drains by a positive prefix into a Vec; `Notify` counts requests, not
+  delivery. The single-byte transfer and repeated shutdown tests cover those
+  calls. Fault reporting assumes `io::ErrorKind` survives conversion to
+  `io::Error`. The unbounded loops prove safety, not termination.
 
 ### Recent ownership and service boundaries
 
