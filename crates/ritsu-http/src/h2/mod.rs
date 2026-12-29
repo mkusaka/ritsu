@@ -27,6 +27,7 @@ struct Wire<S> {
     buf: Vec<u8>,
     // Validated unpadded DATA spanning reads: stream, flags, length, filled.
     incoming: Option<(u32, u8, usize, usize)>,
+    next_header: bool,
     pos: usize,
     end: usize,
     partial: Option<u64>,
@@ -51,6 +52,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             payload: None,
             buf: vec![0; PAGE],
             incoming: None,
+            next_header: false,
             pos: 0,
             end: 0,
             partial: Some(0),
@@ -77,11 +79,15 @@ impl<S: PollRead + PollWrite> Wire<S> {
         if self.pos == self.end {
             let dst = match self.incoming {
                 Some((_, _, len, filled)) => &mut self.buf[filled..len],
+                // A full DATA frame needs two reads anyway. Split before the body
+                // rather than moving almost a page to fit its last nine bytes.
+                None if self.next_header => &mut self.buf[..9],
                 None => &mut self.buf[..],
             };
             match self.io.poll_read(&mut self.state, cx, dst) {
                 Poll::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(n)) => {
+                    self.next_header = false;
                     self.pos = 0;
                     self.end = n;
                 }
@@ -109,6 +115,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
                 return Ok(None);
             }
             self.incoming = None;
+            self.next_header = flags & 1 == 0;
             self.partial = None;
             return Ok(Some(Frame {
                 stream,

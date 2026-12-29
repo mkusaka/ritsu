@@ -278,6 +278,7 @@ row itself only when new evidence confirms or refines it.
 | 0244 | 2026-12-30 | Share an entire response vector behind each queued slice | rejected | A 1-byte suffix could pin more than the 32 KiB stream allowance after cancellation; move page-sized vectors or static slices instead. | [Proposal](http2-api.md#bulk-bodies) |
 | 0245 | 2026-12-30 | Move HTTP/2 upload pages to the handler | open | The control copied a 1 MiB upload three times; finish large split DATA in the 16 KiB read page and move it under the existing charge without bypassing body limits. | [Proposal](http2-api.md#bulk-bodies) |
 | 0246 | 2026-12-30 | Batch HTTP/2 receive credit at half windows | open | A page-at-a-time MiB can use 31 stream and 2 connection updates instead of one pair per read; permit earlier grants on exhausted credit and storage failure. | [Credit](http2-api.md#bulk-bodies) |
+| 0247 | 2026-12-30 | Read the next 9-byte header separately during bulk uploads | open | Reading 16 KiB first moved 1,047,930 bytes per plain MiB to fit frame tails; align the next full page in the same two polls, at the risk of an extra read for a shorter successor. | [Proposal](http2-api.md#bulk-bodies) |
 
 ## Sources that disagree
 

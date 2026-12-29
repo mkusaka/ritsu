@@ -859,9 +859,11 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
     for i in 1..=64 {
         d.wire.io.out.clear();
         d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
-        for _ in 0..2 {
-            d.turn(&mut cx(), 0, &h).unwrap();
+        d.turn(&mut cx(), 0, &h).unwrap();
+        if i > 1 {
+            assert_eq!(d.wire.incoming, Some((1, u8::from(i == 64), PAGE, 0)));
         }
+        d.turn(&mut cx(), 0, &h).unwrap();
         assert!(d.wire.io.out.is_empty());
         let mut page = [0; PAGE];
         assert_eq!(rt.block_on(x.read(&mut page)), Ok(PAGE));

@@ -162,7 +162,10 @@ through the terminal offset completes the receipt.
 at EOF). The application owns that storage and must bound what it keeps.
 For large unpadded DATA spanning reads, check the whole header at a frame
 boundary, move the initial fragment down once and read the rest directly
-into that page. Charge a replacement before handing off the page. Preserve
+into that page. After a nonfinal split, read the next 9-byte header on its
+own. Another full DATA frame takes two reads either way but now needs no
+move. A shorter successor can cost an extra read. Charge a replacement
+before handing off the page. Preserve
 packing when a previous page has room. Split headers, padding and small
 frames still use the incremental codec. A partial `read` before `read_chunk`
 can require compaction. With less than one page of body allowance left,
