@@ -36,4 +36,37 @@ printing timing data. To replay one recorded row, start `h2bench tokio CERT 1`
 the port, then run `h2bench client PORT CERT ROW`. Send a newline after each
 of `ready` and `done`. Retain the entire row as one argument. A future server
 can substitute at the port boundary; the scripts record application operations,
-not frame ordering or malformed wire inputs. No ranking from incomplete cells.
+not frame ordering or malformed wire inputs.
+
+## First table: one free Arm runner
+
+[Run 52479789646](https://github.com/mkusaka/ritsu/actions/runs/52479789646),
+commit `445ffa09` (temporary dispatch through dissect), [280 raw rows](../perf/h2-52479789646.csv).
+Each entry is the median of seven Ritsu/Tokio ratios; lower is better except
+for replies/s. No native arm. These are observations on one shared host.
+
+| Script | Transport | Replies/s | CPU/reply | p99 | Write calls/reply |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1 serial | plain | 0.907 | 1.236 | 1.040 | 1.000 |
+| 1 serial | TLS | 0.940 | 1.254 | 1.038 | 1.000 |
+| 6 upload | plain | 0.978 | 1.046 | 0.947 | 0.892 |
+| 6 upload | TLS | 0.992 | 1.009 | 1.012 | 1.209 |
+| 9 spaced | plain | 1.000 | 1.199 | 1.004 | 1.000 |
+| 9 spaced | TLS | 1.000 | 1.210 | 0.997 | 1.000 |
+| 10 burst | plain | 1.000 | 0.915 | 0.987 | 0.281 |
+| 10 burst | TLS | 1.000 | 0.875 | 1.004 | 0.281 |
+
+Serial replies cost Ritsu 24–25% more CPU with one write call on each arm.
+The largest count difference is in bursts: 0.281 versus 1 write per reply,
+consistent with batching. Here Ritsu used 8–12% less CPU. The offered rate
+limits both spaced and burst throughput. These counts cannot explain the
+serial gap: measure wakes and scheduler costs next. `syscr` was zero for
+small replies; it is not a count of all socket receives.
+
+Scripts 2–5, 7 and 8 lacked seven clean pairs on either transport. The client
+hit exclusion thresholds; do not rank these cells. The raw `valid` flag is
+the automatic screen only. Also discard **all** 4 and 5 rows: detached client
+connection tasks logged broken pipes around teardown (178 panics), not
+propagated by the original client. The client now cancels and joins drivers
+before dropping senders and fails on early exit. This change was smoke-tested,
+not remeasured. A second client process or host is needed for the busy cells. No ranking from incomplete cells.
