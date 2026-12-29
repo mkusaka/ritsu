@@ -275,6 +275,8 @@ row itself only when new evidence confirms or refines it.
 | 0241 | 2026-12-30 | Isolate counts, schedule long checks first and split Miri, demos and prototype variants | adopted | Full fell from 35.13 to 9.68 minutes and affected from 13.60 to 7.53 with the same 36 and 33 suites and paid time up 11.77% and down 11.65% respectively; the 6.78-minute demo job alone exceeds six. | [Checks](ci.md#time-to-a-result) |
 | 0242 | 2026-12-30 | `FileSystem::resolve` answers an IP address itself | adopted | It waited for a thread behind lookups of names, and failed after 30 seconds if all were stuck. Tokio, hyper-util and async-net also look for an address first. | [code and test](../crates/ritsu/src/fs.rs) |
 | 0243 | 2026-12-30 | `h2` of ritsu-http-proto needs the feature `unstable-h2`, which is off by default | adopted | Nothing shipped uses it, and its state machine leaves rules to a driver that is not public, so a server built on it would lack them. | [design review](security-design.md#http2-server) |
+| 0229 | 2026-12-30 | Retry interrupted WebSocket writes and flushes within the current deadline | adopted | An interrupted operation transfers zero bytes but restarted the whole timeout, even after the final 10 ms retry window. | [test and code](../crates/ritsu-ws/src/session.rs) |
+| 0230 | 2026-12-30 | Track the thread of each shutdown notification batch instead of just counting batches | adopted | A waker dropping the runtime waited for its own return; one slot per batch lets the wait omit its own thread without overlooking batches that have not started. | [regression](../crates/ritsu-core-proto/src/runtime/retirement.rs) |
 
 ## Sources that disagree
 

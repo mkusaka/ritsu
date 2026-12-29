@@ -327,6 +327,17 @@ class Coverage(unittest.TestCase):
         older = select["Tree"](files, lambda path: (select["ROOT"] / path).read_text(errors="replace"))
         self.assertNotIn("perf/multicore/spread.py", older.inputs("counts"))
 
+    def test_comparison_before_a_suite_was_added(self):
+        def read(path):
+            text = (select["ROOT"] / path).read_text(errors="replace")
+            return text.replace("  miri-proto)", "  older-name)") if path == select["CHECK"] else text
+
+        older = select["Tree"](FILES, read, historical=True)
+        self.assertEqual(older.commands("miri-proto"), "")
+        self.assertNotEqual(older.commands("stable"), "")
+        with self.assertRaisesRegex(ValueError, "miri-proto"):
+            select["Tree"](FILES, read)
+
     def test_helpers_by_hand(self):
         """No suite and no workflow may start a helper that the selection ignores."""
         texts = [select["ROOT"] / "scripts/check.sh", *(select["ROOT"] / ".github/workflows").glob("*.yml")]

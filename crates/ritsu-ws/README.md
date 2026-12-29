@@ -156,14 +156,17 @@ replace the oldest.
 sends a byte now and then. Neither progress nor pings between fragments extend it. It
 counts the time in which `recv` waits for input and in which a blocked `send` reads
 ahead, over all calls, also dropped ones. So an application that pauses takes nothing
-from the peer. If the limit passes during a `send`, that fails with `Error::Closed` and
-the next `recv` reports `Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
+from the peer. If a blocked `send` detects expiry, it fails with `Error::Closed`.
+`recv` delivers any complete messages already queued before reporting
+`Error::MessageTimeout`. With a `read_ahead` of zero a `send` reads
 nothing and the time stands still. At the default, a message of 16 MiB
 needs about 56 KB/s. Raise the limit for larger messages or slower peers, or lower
 `max_message`.
 
-A blocked `send` has no limit in total as long as the peer takes some bytes within each
-`send_timeout`. Put `ritsu::time::timeout` around `send` if that matters.
+After `send_timeout` expires, the writer gets one last 10 ms retry window in case the
+application resumed late. An interrupted write or flush does not restart either window.
+A blocked `send` has no limit in total as long as the peer makes progress. Put
+`ritsu::time::timeout` around `send` if that matters.
 
 The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.

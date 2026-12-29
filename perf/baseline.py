@@ -964,7 +964,8 @@ def threads(options):
             for runtime in options.runtimes[turn:] + options.runtimes[:turn]:
                 children = []
                 try:
-                    server = defaults.Child(cpus[0], *program("server", runtime), WORKERS, payload, mode)
+                    own, workers = placed(runtime, cpus[0])
+                    server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
                     children.append(server)
                     address, _ = server.expect("listening")
                     client = load_client(cpus[1], address[0], conns, payload, load, window)
