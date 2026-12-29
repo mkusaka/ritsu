@@ -1,6 +1,7 @@
 # Experimental HTTP/3 server boundary
 
-Keep `unstable-h3` off by default. No transport dependency. The owner decision is
+`unstable-h3` enables `unstable-h2` for its field types and HPACK primitives.
+Both are off by default. No transport dependency. The owner decision is
 whether to prototype an adapter under these limits, not to enable a server.
 
 | Obligation | Production function | Evidence | If wrong a peer could… |

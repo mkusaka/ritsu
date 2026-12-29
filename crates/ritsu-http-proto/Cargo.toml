@@ -7,10 +7,15 @@ publish = false
 description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
 
 [features]
-# Experimental sans-I/O HTTP/3, not a QUIC stack.
-unstable-h3 = []
+# Opens ritsu_http_proto::h2. Experimental, nothing there is covered by a version. It does not
+# enforce all rules that a server needs, so do not build one on it. See docs/security-design.md.
+unstable-h2 = []
+# Experimental HTTP/3 shares HPACK primitives and HTTP/2 field types.
+unstable-h3 = ["unstable-h2"]
 
 [dev-dependencies]
+# Tests reach HTTP/2 without a flag.
+ritsu-http-proto = { path = ".", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The random generator of the tests.

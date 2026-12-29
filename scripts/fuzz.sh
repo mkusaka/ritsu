@@ -15,11 +15,13 @@ for target in "$@"; do cargo +nightly fuzz build "$target"; done
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 fuzz() {
-    local limit
+    # 2 GiB for one allocation is the default of libFuzzer.
+    local limit memory=2048
     case $1 in
         hpack|qpack|http_server|tls_accept) limit=65536 ;;
         # The HTTP/2 and HTTP/3 trace comparisons cap input at 4096 bytes.
         h2_connection|h2_frame|h3_frame|h3_request) limit=4096 ;;
+        http_client) limit=16384 memory=16 ;;
         http_request|http_response|http_body|ws_handshake) limit=16384 ;;
         http_url|ws_frames|ws_encode) limit=4096 ;;
         *) echo "Missing input limit for $1" >&2; return 1 ;;
@@ -27,7 +29,7 @@ fuzz() {
     mkdir -p "fuzz/work/$1"
     # A slow input or one that allocates much also fails.
     cargo +nightly fuzz run "$1" "fuzz/work/$1" "fuzz/corpus/$1" -- \
-        -max_total_time="$seconds" -max_len="$limit" -timeout=10 \
+        -max_total_time="$seconds" -max_len="$limit" -timeout=10 -malloc_limit_mb="$memory" \
         -print_final_stats=1 >"$logs/$1.log" 2>&1 && touch "$logs/$1.passed"
 }
 for target in "$@"; do
