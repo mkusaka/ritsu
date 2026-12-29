@@ -250,6 +250,27 @@ These are ceilings, not eager allocations or bounds on application heap, TLS or
 kernel memory. Test reconnect churn at server saturation and a healthy peer
 beside empty-frame floods; count turns, peak charges and releases after close.
 
+## Driver acceptance tests
+
+The state machine cannot enforce these alone. They come from the
+[audit of known attacks](security-protocols.md). Each needs a test before HTTP/2
+is enabled.
+
+| Test | Attack | Required result |
+| --- | --- | --- |
+| D1 | Open and reset, or provoke a reset, while handlers ignore cancellation | The handler is cancelled, and its task permit returns only after it has ended. Never more than 128 tasks |
+| D2 | Requests and their resets arrive in one read | Buffered resets are handled before handlers start |
+| D3 | 100 streams with 64 KiB of decoded fields each, zero window | Fields count toward the 16 MiB of the connection and the 512 MiB of the server until released. New streams are refused at the limit |
+| D4 | PING, SETTINGS and resets while the client does not read | A control slot is reserved before each read. At most 128 wait, then the connection closes |
+| D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
+| D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
+| D7 | More bytes after a connection error | Nothing more reaches codec or streams. One GOAWAY is tried, then the connection closes |
+| D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s |
+| D9 | One read full of tiny frames or field blocks | At most 64 frames or 256 KiB per turn. Other connections of the worker go on |
+| D10 | Preface without ALPN `h2`, `Upgrade: h2c`, or HTTP/1.1 bytes after ALPN `h2` | No switch and no fallback. Cleartext needs an explicit setting |
+| D11 | A handler answers with connection fields, line breaks or forbidden trailers | Refused as in HTTP/1.1. Request trailers stay apart from the headers |
+| D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
+
 ## HPACK implementation boundary
 
 [The codec](../crates/ritsu-http-proto/src/h2/hpack/mod.rs) takes one complete

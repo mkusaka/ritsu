@@ -32,6 +32,26 @@ loop {
 
 The [loopback test](tests/hyper.rs) has complete client and server code.
 
+## Limits for untrusted clients
+
+This crate passes your hyper builder through and sets no limits. These are the defaults
+of hyper 1.13 and what a public server has to add:
+
+| Resource | Default of hyper | Set |
+| --- | --- | --- |
+| Time for a head, HTTP/1.1 | 30 s, also between requests, but **only with a timer** | `.timer(HyperTimer)` |
+| Size of a head, HTTP/1.1 | About 400 KiB, 100 fields | `max_buf_size` |
+| Size of a body | None | `http_body_util::Limited` |
+| Time for a body, a handler or a slow reader | None | `ritsu::time::timeout` around each |
+| Number of connections, time for a TLS handshake | None | A semaphore before `accept`, `ritsu::time::timeout` |
+| Streams of an HTTP/2 connection | 200 | `max_concurrent_streams` |
+| Fields of an HTTP/2 request | 16 KiB | `max_header_list_size` |
+| Resets of an HTTP/2 connection | 20 waiting, 1024 for errors of the client | Keep them |
+| Silent HTTP/2 connections | Stay open | `.timer(HyperTimer)` and `keep_alive_interval` |
+
+Pings only find a peer that is gone. A client that answers them can still keep an HTTP/2
+connection open without requests, so bound the lifetime of a connection too.
+
 ## Behavior to know
 
 - `Compat` never reads ahead. A cancelled call has transferred nothing, and
