@@ -18,8 +18,8 @@ fuzz() {
     local limit
     case $1 in
         hpack|http_server|tls_accept) limit=65536 ;;
-        # Both HTTP/2 trace comparisons cap input at 4096 bytes.
-        h2_connection|h2_frame) limit=4096 ;;
+        # The HTTP/2 and HTTP/3 trace comparisons cap input at 4096 bytes.
+        h2_connection|h2_frame|h3_frame) limit=4096 ;;
         http_request|http_response|http_body|ws_handshake) limit=16384 ;;
         http_url|ws_frames|ws_encode) limit=4096 ;;
         *) echo "Missing input limit for $1" >&2; return 1 ;;

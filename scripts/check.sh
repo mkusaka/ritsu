@@ -64,6 +64,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable nextest run --locked -p ritsu-core-proto --features counters,diagnostics,test-clock --test counters --test diagnostics --test test_clock
     cargo +stable nextest run --locked -p ritsu-compat --all-features
+    cargo +stable nextest run --locked -p ritsu-http-proto --features unstable-h3 --test h3_frame --test corpus
     python3 scripts/h2spec.py
     # Mixed load on the new core. It ends itself if something hangs. See docs/core-soak.md.
     for spread in shortest home; do
