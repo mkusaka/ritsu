@@ -5,6 +5,7 @@ behavior, use the [specifications](../README.md).
 
 - [Progress, in full](../progress.md). Every entry is historical. The log
   keeps its original path so dated citations and links within it still work.
+- [Task core experiments](../task-core.md) — [queue model](../task-core-queues.md), [p99 measurements](../task-core-tail.md), [per-worker queues](../task-core-shards.md)
 - [Worker placement, shutdown and blocking work](runtime.md)
 - [Driver and backend comparisons](defaults.md)
 - [Worker readiness, migration and timer experiments](driver.md)

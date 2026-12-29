@@ -2,6 +2,8 @@
 
 What is being worked on, open problems and progress: [status](status.md).
 
+For the experimental scheduler, start with the [task core goals, criteria and experiments](task-core.md).
+
 For current behavior, start with the specification:
 
 - [Worker placement, admission and shutdown](runtime.md)

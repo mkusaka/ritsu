@@ -2745,8 +2745,8 @@ recovery workload separate from these user-space proofs.
 
 ## 2026-12-29 — Two-worker screen and outstanding checks
 
-The per-worker queue is still experimental. The free Linux runs used
-`measure-shard` at `52e5f180`. For each scenario and metric, reject a host
+The [per-worker queue experiment](task-core-shards.md) ran on free Linux hosts.
+The x64 screen used `474d7581` and arm64 used `52e5f180`. For each scenario and metric, reject a host
 with fewer than three valid pairs out of five. Exclude closed samples above
 90% client saturation. Require the duplicate shared-core controls to agree
 within 3% on **each** of three hosts. Take the median of within-host median
@@ -2828,3 +2828,12 @@ Nextest marked `ritsu-tls::websocket echo_and_close_over_tls` as leaky on
 the workspace run. The test passed without that marker on an isolated rerun.
 Clippy 1.101.0 also passed for `ritsu` on macOS and the Linux and Windows
 cross-targets. No runtime tests ran on those cross-targets locally.
+
+## 2026-12-29 — Experiment records
+
+- The [task core overview](task-core.md) links the original latency gap to the
+  [per-worker comparison](task-core-shards.md) and [decision 0198](decisions.md#decisions).
+  All four regenerated comparison tables matched the worker files byte for byte.
+  The [combined CSV](../perf/task-core-shards.csv) adds run and series labels.
+- The [callback-order results](checking.md#callback-order-results) now include
+  the feature run. Both counts describe revisions before the added tests.

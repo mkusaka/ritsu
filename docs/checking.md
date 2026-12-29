@@ -91,6 +91,24 @@ survivors fail the [gap check](../scripts/mutation-gaps.py); accepted ones
 need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 [original costs](record/checking.md#mutations-on-a-push).
 
+### Callback order results
+
+The question is whether tests notice a callback running before a state
+change or lock release. Both Linux runs below predate the [14 regression
+tests](progress.md#2026-12-29--callback-order-in-the-present-runtime).
+Each used parts 0–4 and 6 of seven. Timeouts count as detected.
+
+| Run | Viable | Detected | Of which timed out | Survived | Unlisted at `1e88d860` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Default features](https://github.com/mkusaka/ritsu/actions/runs/52471012593) | 145 | 37 | 7 | 108 | 78 |
+| [Inline readiness and test clock](https://github.com/mkusaka/ritsu/actions/runs/52495171096) | 11 | 5 | 3 | 6 | 6 |
+
+The feature run revisited two files already included in the default run.
+Do not add the counts. Both runs failed the inventory check. A surviving
+reordering can be equivalent to the original, so these counts measure test
+sensitivity and cannot establish a defect count. Repeat on the integrated
+revision before claiming a change in coverage.
+
 ### The fault that is none
 
 A test can require an internal wake that the channel contract does not
