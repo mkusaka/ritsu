@@ -67,3 +67,18 @@ pub(super) fn copy_plain(bytes: &mut Vec<u8>, input: &[u8], limit: usize) -> usi
     bytes.extend_from_slice(&input[..n]);
     n
 }
+
+#[cfg(test)]
+mod tests {
+    use super::copy_plain;
+
+    #[test]
+    fn copy_plain_stops_at_the_first_line_break() {
+        let mut bytes = b"old".to_vec();
+        assert_eq!(copy_plain(&mut bytes, b"abc\r\ndef", 11), 3);
+        for &delimiter in b"\r\n" {
+            assert_eq!(copy_plain(&mut bytes, &[delimiter; 8], 14), 0);
+        }
+        assert_eq!(bytes, b"oldabc");
+    }
+}
