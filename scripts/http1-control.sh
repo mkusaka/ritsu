@@ -138,8 +138,13 @@ packed_control bytes '(n / 256 % 256)' '(n / 512 % 256)' 'postcondition not sati
 cp "$proto/src/"{plain,packed}.rs "$tmp/http/src/"
 http_parser_control() {
     local scope=(--verify-only-module "$2")
-    # Isolating read_head exhausts the solver instead of reporting the postcondition.
-    if [[ $1 != read_head ]]; then scope+=(--verify-function "$1"); fi
+    # read_head needs the scan context. The blank-line case also exhausts the
+    # default budget searching for further errors after the required postcondition.
+    if [[ $1 != read_head ]]; then
+        scope+=(--verify-function "$1")
+    elif [[ $3 == 'line.is_empty(),' ]]; then
+        scope+=(--rlimit 100)
+    fi
     shift
     local src=$1 diagnostic=$4
     python3 scripts/mutate.py "$proto/src/$src.rs" "$tmp/http/src/$src.rs" "$2" "$3"
