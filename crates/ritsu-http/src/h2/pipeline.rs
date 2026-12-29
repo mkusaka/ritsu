@@ -445,7 +445,7 @@ fn owned_data_keeps_the_exact_suffix_through_short_writes_and_reset() {
         x.started = true;
         let bytes: Vec<_> = (0..PAGE).map(|n| n as u8).collect();
         let ptr = bytes.as_ptr();
-        let mut end = Box::pin(x.body(Piece::Keep(bytes.into()), true));
+        let mut end = std::pin::pin!(x.body(Piece::Keep(bytes.into()), true));
         assert!(end.as_mut().poll(&mut cx()).is_pending());
         let h = Arc::new(hang);
         let mut sent = 0;
