@@ -40,6 +40,49 @@ and request errors by stage, exception and errno. There is no retry.
   alive tasks and used permits. Both use application socket and sleep lifetime
   gauges, not private driver registrations. All arms also report those gauges.
 
+## Free rehearsals, 29 December 2026
+
+[Two physical cores, x64](https://github.com/mkusaka/ritsu/actions/runs/52424067608)
+and [four, arm64](https://github.com/mkusaka/ritsu/actions/runs/52433398124)
+ran `e289a5ee` before the per-worker event queue replacement. All 18 trials
+were valid. Peak client utilization across windows was 14.8% of one CPU and
+worst p99 launch lag 2.10 ms. **No TCP connection failed**. Every refusal
+was B on an established connection. At 10 C about nine requests in ten were
+turned away; the latency percentiles below are for the rest. The present
+core on x64 missed the strict recovery cutoff once. One round on shared
+hosts with a 50 ms delay does not establish a scheduler ranking.
+
+Within each cell read the three loads in order: **1.2 / 2 / 10**. C is in
+requests/s, tails in ms, recovery in seconds (dash: not observed).
+
+| Host, arm | C | Successful | Busy | p99 | p99.9 | Recovery |
+| --- | ---: | --- | --- | --- | --- | --- |
+| x64 new | 153 | 2944 / 3062 / 3182 | 736 / 3058 / 27418 | 51.26 / 51.26 / 51.31 | 53.38 / 51.88 / 51.37 | 4 / 11 / 3 |
+| x64 present | 153 | 2944 / 3062 / 3183 | 736 / 3058 / 27417 | 51.26 / 51.25 / 51.30 | 51.34 / 51.29 / 54.09 | 11 / 10 / — |
+| x64 Tokio | 151 | 2898 / 3023 / 3112 | 722 / 3017 / 27088 | 52.75 / 52.63 / 52.80 | 52.91 / 53.13 / 52.93 | 7 / 5 / 20 |
+| arm64 new | 316 | 6346 / 6320 / 6382 | 1234 / 6320 / 56818 | 51.16 / 51.15 / 51.28 | 51.18 / 51.18 / 51.32 | 14 / 4 / 6 |
+| arm64 present | 314 | 6293 / 6282 / 6383 | 1247 / 6278 / 56417 | 51.15 / 51.16 / 51.28 | 51.18 / 51.18 / 51.32 | 5 / 4 / 5 |
+| arm64 Tokio | 307 | 6095 / 6191 / 6242 | 1265 / 6089 / 55158 | 52.92 / 52.72 / 53.01 | 53.08 / 52.85 / 53.18 | 2 / 4 / 4 |
+
+All storms were valid. Tasks, places, timers and sources read zero before
+and after; descriptor counts were unchanged. RSS did **not** always return
+exactly, but stayed within the allowance. Each row gives counts for each
+half of the storm, not their sum.
+
+| Host, arm | Deadlines = departures | FDs | Warm / peak / final KiB |
+| --- | ---: | ---: | --- |
+| x64 new | 760 | 7 | 3256 / 3256 / 3256 |
+| x64 present | 760 | 9 | 3208 / 3212 / 3212 |
+| x64 Tokio | 750 | 7 | 3308 / 3308 / 3308 |
+| arm64 new | 1580 | 7 | 2584 / 2592 / 2592 |
+| arm64 present | 1570 | 12 | 2472 / 2472 / 2472 |
+| arm64 Tokio | 1530 | 7 | 2668 / 2676 / 2676 |
+
+The measured revision polled the incomplete read first: an already visible
+EOF could skip timer registration. Departures count clients, not proven timer
+cancellations. The follow-up polls the timer first and adds striped clients
+for the large run; these changes were not used for the tables.
+
 ## Reproducing the run
 
 On Linux with Python 3.11+, from the repository root:
