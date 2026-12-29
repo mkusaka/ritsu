@@ -8,7 +8,8 @@ BASE defaults to origin/main. Each check runs only if a file that it reads has c
 1. The tests, examples and doc examples of the suite stable: of the changed packages first, then of
    those that build on them. Then the Loom tests. All of them have to pass, and the first failure
    ends the run.
-2. The suites that put wrong rules into proofs. They get three minutes together, and what is not
+2. Suites that put wrong rules into proofs must pass when their scripts or named inputs change,
+   or a possible input disappears. The others get three minutes together, and what is not
    finished then is left to CI. All of them are if the machine has too much to do already. The verifier's answers are stored, so the next try gets further.
    Only one branch at a time does this on a machine.
 
@@ -37,7 +38,7 @@ from proof_inputs import shared
 ROOT = Path(__file__).resolve().parents[1]
 STORE = shared(ROOT) / ".tools/landing"
 # These put wrong rules into proofs, which rarely depend on a change of ordinary code.
-HEAVY = ("liveness", "runtime-controls", "io-controls", "weak-even", "weak-odd")
+HEAVY = ("liveness", "runtime-controls", "io-controls", "storage-controls", "weak-even", "weak-odd")
 # Seconds for all of them, with the time that another branch keeps their lock.
 BUDGET = 180
 # They start hundreds of small programs one after another. With more than this many threads for each
@@ -151,6 +152,25 @@ class Branch:
         """The affected suites with wrong rules."""
         return [self.suite(name, *verifiers) for name in HEAVY if self.reads(name)]
 
+    def required(self, name):
+        """Don't defer a control whose own inputs changed, even on a busy host."""
+        if self.new.command_text(name) != self.old.command_text(name):
+            return True
+        # A script can construct a path from variables. On deletion (including
+        # a move), use the full old input set rather than guessing its spelling.
+        if (self.old.inputs(name) - self.new.files.keys()) & self.moved:
+            return True
+        for tree in (self.old, self.new):
+            scripts = tree.called(name)
+            if scripts & self.moved:
+                return True
+            # Include stems for shell lists such as {channel,wait_queue}.rs.
+            names = {part for p in self.moved & tree.inputs(name)
+                     for part in (Path(p).name, Path(p).stem)}
+            if any(names & tree.named(script) for script in scripts):
+                return True
+        return False
+
     def left(self):
         """Affected suites that only CI runs. A push runs the quick ones."""
         rules = self.rules["SUITES"]
@@ -252,7 +272,10 @@ def main(arguments):
     if dirty:
         raise SystemExit(f"Commit first, because the checks read the files of the commit:\n{dirty}")
     branch = Branch(options.base)
-    every = branch.checks()
+    proofs = runpy.run_path(str(ROOT / "scripts/run-proofs.py"))["Checks"]()
+    heavy = branch.heavy(proofs.version(proofs.verus), proofs.weak and proofs.version(proofs.weak) or "none")
+    required = [check for check in heavy if branch.required(check[0])]
+    every = branch.checks() + required
     waiting = [check for check in every if not (STORE / check[2]).is_file()]
     if options.pending:
         print("\n".join(name for name, *_ in waiting) or "Every check that has to pass has passed with these files")
@@ -261,7 +284,6 @@ def main(arguments):
     forget()
     left = branch.left()
     print(f"{len(every)} checks have to pass, and {len(every) - len(waiting)} did with the same files", flush=True)
-    proofs = runpy.run_path(str(ROOT / "scripts/run-proofs.py"))["Checks"]()
     target = ROOT / "target"
     environment = {"CARGO_BUILD_JOBS": "4", "CARGO_INCREMENTAL": "0", **os.environ, "VERUS": proofs.verus,
                    "CARGO_TARGET_DIR": str(target), "RITSU_MEMORY_TARGET_DIR": str(target / "memory")}
@@ -280,17 +302,27 @@ def main(arguments):
 
     # Include compilation on a loaded host. Bound doc tests, examples and Loom
     # too: only nextest has a separate deadline for each individual test.
-    if not all(passed(check, 45 * 60) for check in waiting):
-        return 1
+    lock = None
+    for check in waiting:
+        if check in required and lock is None:
+            lock = alone(time.monotonic() + 45 * 60)
+            if lock is None:
+                raise SystemExit('Timed out waiting for the control suite lock')
+        if check[0].startswith('weak-'):
+            if not proofs.weak:
+                raise SystemExit('Required weak verifier missing, see docs/memory.md')
+            environment['IRC11_VERUS'] = proofs.weak
+        if not passed(check, 45 * 60):
+            return 1
     until = time.monotonic() + BUDGET
-    heavy = [c for c in branch.heavy(proofs.version(proofs.verus), proofs.weak and proofs.version(proofs.weak) or "none")
-             if not (STORE / c[2]).is_file()]
+    heavy = [c for c in heavy if not (STORE / c[2]).is_file()]
     load = os.getloadavg()[0] / (os.cpu_count() or 1)
     if heavy and load > LOAD:
         left += [f"{name} (load {load:.0f} for each processor)" for name, *_ in heavy]
         heavy = []
     asked = time.monotonic()
-    lock = alone(until) if heavy else None
+    if heavy and lock is None:
+        lock = alone(until)
     if heavy:
         print(f"waited {time.monotonic() - asked:.0f} s for the place of the heavy suites", flush=True)
     for check in sorted(heavy, key=lambda c: seconds(c[0])):

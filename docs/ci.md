@@ -130,8 +130,12 @@ python3 scripts/landing.py --pending       # only name what has not passed
   changed packages first and then for those that build on them, and `models`.
   Each runs only if a file that it reads has changed. The files come from the
   same rules as in CI. The first failure ends the run.
-- **What gets three minutes:** the suites that put wrong rules into proofs, so
-  `liveness`, `runtime-controls`, `io-controls`, `weak-even` and `weak-odd`. A
+- **Controls that must pass even under load:** a change to a suite command,
+  a script it calls or an input named by that script requires the suite.
+  Removing or moving any possible input also requires it, because scripts
+  can build paths from variables. This applies to `liveness`, `runtime-controls`,
+  `io-controls`, `storage-controls`, `weak-even` and `weak-odd`.
+- **What gets three minutes:** other affected control suites. A
   change of ordinary code rarely changes what they refuse, and without stored
   answers they take up to 13 minutes each. What is not finished is left to CI,
   and its answers stay for the next try. One branch at a time runs them, and
