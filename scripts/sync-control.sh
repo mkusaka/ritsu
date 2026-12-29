@@ -817,10 +817,11 @@ packed_control() {
         cat "$tmp/log" >&2
         exit 1
     fi
-    echo "Rejected HTTP/1 packed mutation: $1"
+    echo "Rejected HTTP/1 packed mutation: $1 -> $2 ($3)"
 }
 packed_control 'let budget = cap - used;' 'let budget = cap;' 'postcondition not satisfied'
 packed_control 'number(input, 8)' 'number(input, 4)' 'postcondition not satisfied'
+packed_control 'number(input, 8)' 'number(input, 9)' 'precondition not satisfied'
 packed_control 'self.0 = &input[n..]' 'self.0 = input' 'postcondition not satisfied'
 packed_control "b'~'" "b':'" 'postcondition not satisfied'
 packed_control 'fold(a[i]) != fold(b[i])' 'a[i] != b[i]' 'postcondition not satisfied'
