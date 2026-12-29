@@ -1,9 +1,9 @@
-# HTTP/2 serial CPU: read reuse proposed, executor change rejected
+# HTTP/2 serial CPU: read reuse adopted, executor change rejected
 
-One host was misleading twice. Empty-read reuse saved 3.5% on plain HTTP/2,
-short of the predeclared 5% on both transports. After seeing the results,
-the integrator proposed adopting it anyway. That departs from the declared
-rule. Landing awaits the owner's answer. The executor's apparent serial CPU
+One host was misleading twice. Empty-read reuse saved 3.5% on plain HTTP/2
+and 5.3% on TLS, missing the predeclared 5% on both transports. After seeing
+the results, the integrator proposed adopting it anyway and the owner approved
+that departure from the original rule. The executor's apparent serial CPU
 saving did not repeat.
 
 Ritsu made **four more empty receives per plain reply and five more under
