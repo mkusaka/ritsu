@@ -6,14 +6,15 @@ Checked on 2026-12-29 against public advisories and the security sections of RFC
 
 **No known attack that needs a fix was found in HTTP/1.1, WebSocket or TLS.** The HTTP/2
 state machine had three gaps, now fixed. No shipped server uses it yet, because
-`ritsu-http-proto::h2` has no driver.
+`ritsu-http-proto::h2` has no driver. A later review found a WebSocket message without a
+time limit. That is fixed for receives and open for blocked sends.
 
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
 | Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
-| Fixed | 3 | Fixed with this audit. The regression test failed before the fix |
+| Fixed | 4 | Fixed with this audit or a later one. The regression test failed before the fix |
 | Not applicable | 7 | The feature does not exist here |
-| Open | 6 | Left to the application or to the future HTTP/2 driver |
+| Open | 7 | Left to the application or to the future HTTP/2 driver |
 
 **Open items**
 
@@ -22,6 +23,7 @@ state machine had three gaps, now fixed. No shipped server uses it yet, because
 | HTTP/2 driver | Pass the [driver acceptance tests](http2-design.md#driver-acceptance-tests) before HTTP/2 is enabled |
 | One client address can use every connection | Limit connections per address in the application or in front of it. [Limits of ritsu-http](../crates/ritsu-http/README.md) |
 | A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds each wait, not the sum |
+| A slow reader can hold a blocked WebSocket `send` | Put `send` into `ritsu::time::timeout`. `send_timeout` bounds each wait, not the sum, and `message_timeout` applies to receives only |
 | `server_config` of ritsu-tls offers no ALPN | Set `alpn_protocols`, so that a client of another protocol fails the handshake |
 | hyper through ritsu-compat | Set the [limits for untrusted clients](../crates/ritsu-compat/README.md#limits-for-untrusted-clients). hyper has no limit for body size, slow bodies or connections |
 
@@ -76,7 +78,8 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
 | Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
-| An unfinished message kept open with single bytes or pings | Covered | 5 minutes of waiting in receives, not extended by progress. A blocked send does not enforce it. `a_peer_cannot_keep_a_message_unfinished` |
+| An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives, not extended by progress. `a_peer_cannot_keep_a_message_unfinished` |
+| The same during a blocked `send`, held open by slow reading | Open | The message and the output stay as long as the peer takes some bytes |
 | Close that never ends, EOF taken for a close | Covered | `close_is_bounded_and_eof_is_not_a_close` |
 | Slow or large handshakes | Covered | 10 s and 16 KiB. `handshakes_are_bounded`, `rules_beyond_those_of_the_parser` |
 | Pages of other sites, DNS rebinding | Covered | The same host is required by default. DNS rebinding needs `hosts`. `origin_policies`, `known_hosts_stop_dns_rebinding` |
