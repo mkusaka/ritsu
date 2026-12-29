@@ -11,7 +11,7 @@ use vstd::prelude::*;
 verus! {
     #[verifier::opaque]
     pub(super) open spec fn protected(name: Seq<u8>) -> bool {
-        use crate::packed::same;
+        use super::packed::same;
         same(name, b"authorization"@) || same(name, b"proxy-authorization"@) ||
             same(name, b"cookie"@) || same(name, b"set-cookie"@)
     }
@@ -62,7 +62,7 @@ verus! {
 
 #[cfg_attr(verus_only, verus_spec(r => ensures r == protected(name@)))]
 fn protect(name: &[u8]) -> bool {
-    use crate::packed::matches_name;
+    use super::packed::matches_name;
     #[cfg(verus_only)]
     proof! { reveal(protected); }
     matches_name(name, b"authorization")

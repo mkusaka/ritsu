@@ -25,7 +25,7 @@ pub enum Block {
 #[cfg_attr(verus_only, verus_verify)]
 impl Block {
     #[cfg_attr(verus_only, verus_spec(n => ensures n == budget(self)))]
-    pub(super) fn limit(self) -> usize {
+    pub(crate) fn limit(self) -> usize {
         match self {
             Self::Head => 65536,
             Self::Trailers => 8192,

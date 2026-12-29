@@ -429,16 +429,18 @@ impl<T> Head<T> {
             used += n;
             #[cfg(verus_only)]
             proof! {
-                let cap = l.head_bytes-prev.total;
-                let b = rest.take(if rest.len() < cap { rest.len() as int } else { cap });
-                assert(limit == width(prev,l));
-                scanned(prev,full,b,l,skip,f);
-                assert(b.take(n as int) =~= rest.take(n as int));
+                let current = Cursor { line:WireLine { step, ..self.cursor(false).line }, ..self.cursor(false) };
+                assert(walk(Ok(prev),rest.take(n as int),l,skip,f) == finish_line(current,l,skip,f)
+                    && (step == LineStep::Complete ==> !self.cr)) by {
+                    let cap = l.head_bytes-prev.total;
+                    let b = rest.take(if rest.len() < cap { rest.len() as int } else { cap });
+                    assert(limit == width(prev,l));
+                    scanned(prev,full,b,l,skip,f);
+                    assert(b.take(n as int) =~= rest.take(n as int));
+                }
                 assert(rest.take(n as int)+rest.skip(n as int) =~= rest);
                 assert(rest.skip(n as int) =~= input@.skip(used as int));
                 split_head(Ok(prev),rest.take(n as int),rest.skip(n as int),l,skip,f);
-                let current = Cursor { line:WireLine { step, ..self.cursor(false).line }, ..self.cursor(false) };
-                assert(walk(Ok(prev),rest.take(n as int),l,skip,f) == finish_line(current,l,skip,f));
                 split_head(finish_line(current,l,skip,f),Seq::empty(),rest.skip(n as int),l,skip,f);
             }
             if !interpret(step, error)? {

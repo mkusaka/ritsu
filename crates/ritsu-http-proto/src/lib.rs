@@ -24,6 +24,8 @@ mod field_line;
 /// Only with the feature `unstable-h2`, and not covered by a version.
 #[cfg(feature = "unstable-h2")]
 pub mod h2;
+#[cfg(feature = "unstable-h3")]
+pub mod h3;
 mod headers;
 mod message;
 mod outgoing;

@@ -4,7 +4,7 @@ use vstd::prelude::*;
 
 /// Entry size, name length and value length, each a u32.
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) const PREFIX: usize = 12;
+pub(crate) const PREFIX: usize = 12;
 
 #[cfg(verus_only)]
 verus! {
@@ -187,7 +187,7 @@ fn number(input: &[u8], at: usize) -> usize {
 /// Splits complete entries off the front.
 #[derive(Clone, Copy)]
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) struct Entries<'a>(pub(super) &'a [u8]);
+pub(crate) struct Entries<'a>(pub(crate) &'a [u8]);
 impl<'a> Entries<'a> {
     #[cfg_attr(verus_only, verus_spec(out =>
         requires valid(old(self).0@),

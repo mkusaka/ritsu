@@ -17,7 +17,7 @@ libfuzzer-sys = "0.4"
 ritsu = { path = "../crates/ritsu" }
 ritsu-tls = { path = "../crates/ritsu-tls" }
 ritsu-http = { path = "../crates/ritsu-http" }
-ritsu-http-proto = { path = "../crates/ritsu-http-proto", features = ["unstable-h2"] }
+ritsu-http-proto = { path = "../crates/ritsu-http-proto", features = ["unstable-h2", "unstable-h3"] }
 ritsu-ws = { path = "../crates/ritsu-ws" }
 
 [[bin]]
@@ -54,6 +54,20 @@ bench = false
 [[bin]]
 name = "h2_frame"
 path = "fuzz_targets/h2_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h3_frame"
+path = "fuzz_targets/h3_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h3_request"
+path = "fuzz_targets/h3_request.rs"
 test = false
 doc = false
 bench = false
@@ -103,6 +117,13 @@ bench = false
 [[bin]]
 name = "ws_handshake"
 path = "fuzz_targets/ws_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "qpack"
+path = "fuzz_targets/qpack.rs"
 test = false
 doc = false
 bench = false
