@@ -37,7 +37,8 @@ fn stolen_poll(finish: Finish) {
 
 /// A task on whatever worker is free beside a blocked one.
 fn any_poll(finish: Finish) {
-    controlled_transfer(runtimes::BESIDE_BLOCKED(2, 4).unwrap(), finish, false);
+    // The blocker fills its queue, so the next submission can still make progress.
+    controlled_transfer(runtimes::new(2, 1).unwrap(), finish, false);
 }
 
 fn controlled_transfer(rt: Runtime, finish: Finish, stolen: bool) {
@@ -185,6 +186,9 @@ fn controlled_transfer(rt: Runtime, finish: Finish, stolen: bool) {
     let next = async { thread::current().id() };
     let next = if stolen {
         spawner.spawn_on(1, next).unwrap()
+    } else if matches!(finish, Finish::Withdraw | Finish::AbortThenWithdraw) {
+        // Without a join, the destructor can signal before the slot is returned.
+        ex.run_until(spawner.spawn_wait(next)).unwrap()
     } else {
         spawner.spawn(next).unwrap()
     };
@@ -776,7 +780,12 @@ fn poll_and_drop_in_place(stolen: bool) {
     }
 
     for ready in [false, true] {
-        let rt = runtimes::BESIDE_BLOCKED(2, 2).unwrap();
+        let start = if stolen {
+            runtimes::with_work_stealing
+        } else {
+            runtimes::new
+        };
+        let rt = start(2, 2).unwrap();
         let spawner = rt.spawner();
         let block = |id| {
             let (entered, started) = mpsc::channel();
@@ -851,11 +860,17 @@ fn poll_and_drop_in_place(stolen: bool) {
         abort.abort();
         let status = visits.try_recv().err();
         assert_eq!(status, Some(mpsc::TryRecvError::Disconnected));
+        // An unrestricted replacement may be queued behind the blocker.
+        if !stolen {
+            resume_home.send(()).unwrap();
+        }
         for replacement in refill {
             replacement.abort();
             assert!(rt.block_on(replacement).unwrap_err().is_cancelled());
         }
-        resume_home.send(()).unwrap();
+        if stolen {
+            resume_home.send(()).unwrap();
+        }
         rt.block_on(home).unwrap();
     }
 }

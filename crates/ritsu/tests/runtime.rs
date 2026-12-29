@@ -278,7 +278,7 @@ fn cancellation_before_claim_skips_user_poll() {
 }
 
 #[test]
-fn concurrent_movable_submissions_survive_repeated_rescans() {
+fn concurrent_submissions_survive_repeated_rescans() {
     submit_from_four_threads(false);
 }
 

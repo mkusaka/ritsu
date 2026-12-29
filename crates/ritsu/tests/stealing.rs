@@ -1,4 +1,4 @@
-//! Work stealing under contention, saturation and shutdown.
+//! Contention, saturation and shutdown with and without work stealing.
 #[path = "support/runtimes.rs"]
 mod runtimes;
 use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor};
@@ -60,11 +60,21 @@ impl Drop for Probe {
     }
 }
 
+#[test]
+fn racing_submit_and_close_destroy_every_payload_once() {
+    race_close(false);
+}
+
 /// Present core only: race transfers from a single queue against closure.
 #[test]
 fn racing_submit_close_and_steal_destroy_every_payload_once() {
+    race_close(true);
+}
+
+fn race_close(steal: bool) {
     for capacity in [9, 200] {
-        let rt = start(3, capacity).unwrap();
+        let build = if steal { start } else { runtimes::new };
+        let rt = build(3, capacity).unwrap();
         let drops = Arc::new(AtomicUsize::new(0));
         let gate = Arc::new(Barrier::new(5));
         let n = if cfg!(miri) { 4 } else { 512 };
@@ -80,10 +90,16 @@ fn racing_submit_close_and_steal_destroy_every_payload_once() {
                             gate.wait();
                         }
                         let marker = Probe(count.clone());
-                        if let Ok(job) = pool.spawn_preferred(0, async move {
+                        let body = async move {
                             pending::<()>().await;
                             drop(marker);
-                        }) {
+                        };
+                        let task = if steal {
+                            pool.spawn_preferred(0, body)
+                        } else {
+                            pool.spawn(body)
+                        };
+                        if let Ok(job) = task {
                             if i % 2 == 0 {
                                 job.abort();
                             }
@@ -418,10 +434,18 @@ fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
 }
 
-/// Present core only: a steal can hide the last free slot during submission.
 #[test]
 fn a_full_group_returns_results_in_submission_order() {
-    let rt = start(4, 64).unwrap();
+    full_group(runtimes::new(4, 64).unwrap());
+}
+
+/// Present core only: a steal can hide the last free slot during submission.
+#[test]
+fn a_full_group_returns_results_in_submission_order_despite_steals() {
+    full_group(start(4, 64).unwrap());
+}
+
+fn full_group(rt: ritsu::Runtime) {
     let ex = LocalExecutor::new();
     let mut jobs = rt.group();
     let (ready, wakes) = mpsc::channel();
