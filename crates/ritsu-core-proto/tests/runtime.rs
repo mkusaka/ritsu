@@ -282,6 +282,34 @@ fn _handles_are_send(runtime: &Runtime) {
 }
 
 #[test]
+fn a_local_future_is_dropped_on_its_worker() {
+    struct Report(mpsc::Sender<thread::ThreadId>);
+    impl Drop for Report {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+        }
+    }
+    within(|| {
+        let runtime = runtime(2);
+        let (send, ids) = mpsc::channel();
+        let parent = runtime.spawn(async move {
+            let (guard, begun) = (Report(send.clone()), send);
+            spawn_local(async move {
+                let _guard = guard;
+                begun.send(thread::current().id()).unwrap();
+                pending::<()>().await
+            })
+            .detach();
+        });
+        block_on(parent).unwrap();
+        let worker = ids.recv().unwrap();
+        // From this thread, which is no worker.
+        drop(runtime);
+        assert_eq!(ids.recv().unwrap(), worker);
+    });
+}
+
+#[test]
 fn local_tasks_stay_on_their_worker() {
     within(|| {
         let runtime = runtime(3);

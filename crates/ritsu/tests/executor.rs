@@ -111,6 +111,36 @@ fn shutdown_resolves_outstanding_handle() {
 }
 
 #[test]
+fn a_waker_can_fire_while_and_after_its_executor_is_dropped() {
+    for _ in 0..if cfg!(miri) { 4 } else { 200 } {
+        let ex = LocalExecutor::new();
+        let (tx, rx) = mpsc::channel();
+        let shared = std::sync::Arc::new(());
+        let kept = shared.clone();
+        let task = ex.spawn_local(poll_fn(move |cx| {
+            let _ = &kept;
+            tx.send(cx.waker().clone()).unwrap();
+            Poll::<()>::Pending
+        }));
+        assert!(ex.tick());
+        let waker = rx.recv().unwrap();
+        let start = std::sync::Barrier::new(2);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                waker.wake_by_ref();
+            });
+            start.wait();
+            drop(ex);
+        });
+        // The waker keeps neither the future nor the task alive.
+        assert_eq!(std::sync::Arc::strong_count(&shared), 1);
+        waker.wake();
+        assert_eq!(LocalExecutor::new().run_until(task), Err(Cancelled));
+    }
+}
+
+#[test]
 fn panic_retires_task_and_executor_remains_usable() {
     let ex = LocalExecutor::new();
     let mut task = ex.spawn_local(async { panic!("task failed") });
