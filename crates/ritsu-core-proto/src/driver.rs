@@ -29,7 +29,10 @@ use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
 
 pub(crate) use crate::timers::Alarm;
 use crate::{
-    source::{Place, Readiness},
+    source::{
+        key::{self, SLOT_BITS},
+        Place, Readiness,
+    },
     timers::Timers,
 };
 
@@ -99,15 +102,11 @@ impl Bell {
 
 struct Sources {
     live: Slab<(u64, Arc<Readiness>, Use)>,
-    /// The number of the last one. A number comes again after [`NUMBERS`] others. So a stale key
+    /// The number of the last one. A number comes again after [`key::NUMBERS`] others. So a stale key
     /// reaches a new source only if a worker kept its event for that long. That costs operations
     /// a try for nothing.
     next: u64,
 }
-
-const SLOT_BITS: u32 = 24;
-/// Without the last one, which would make the key of the bell in the last slot.
-const NUMBERS: u64 = (1 << (64 - SLOT_BITS)) - 1;
 
 /// Neighbours on one cache line would slow each other down.
 #[repr(align(128))]
@@ -182,9 +181,9 @@ impl Driver {
             // batch. `set` only moves wakers and neither calls nor drops one.
             let sources = self.sources();
             for event in scratch.events.drain(..) {
-                let slot = (event.key & ((1 << SLOT_BITS) - 1)) as u32;
+                let slot = key::slot(event.key);
                 match sources.live.get(slot) {
-                    Some((number, source, _)) if *number == event.key >> SLOT_BITS => {
+                    Some((number, source, _)) if key::matches(event.key, *number) => {
                         source.set(&event, |waker| scratch.wakers.push(waker));
                     }
                     // The source was removed after the kernel reported it.
@@ -351,7 +350,7 @@ impl Driver {
         if self.closed.load(SeqCst) {
             return Err(io::Error::other("the runtime has ended"));
         }
-        let number = (sources.next + 1) % NUMBERS;
+        let number = key::next(sources.next);
         if !sources.live.has_room(limit) {
             return Err(io::Error::other("too many sources"));
         }
@@ -359,7 +358,7 @@ impl Driver {
         let (one, by) = self.duty.add();
         let slot = sources.live.insert((number, readiness, one));
         drop(sources);
-        let key = number << SLOT_BITS | u64::from(slot);
+        let key = key::encode(number, slot);
         let registered = register(&self.queue, key);
         if registered.is_err() {
             self.remove(key);
@@ -377,10 +376,10 @@ impl Driver {
     /// kernel finds an entry by the descriptor and the open file, so it cannot be deleted later. If
     /// the file lives on in a duplicate, its events would wake a worker for nothing.
     pub(crate) fn remove_with(&self, key: u64, forget: impl FnOnce(&Queue)) {
-        let slot = (key & ((1 << SLOT_BITS) - 1)) as u32;
+        let slot = key::slot(key);
         let removed = {
             let mut sources = self.sources();
-            if !matches!(sources.live.get(slot), Some((number, _, _)) if *number == key >> SLOT_BITS)
+            if !matches!(sources.live.get(slot), Some((number, _, _)) if key::matches(key, *number))
             {
                 return;
             }

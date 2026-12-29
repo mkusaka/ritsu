@@ -70,6 +70,14 @@ pub struct Signs {
     pub broken: bool,
 }
 
+/// Size test for the plain TCP shortcut. The caller must also check `Seen::trusts_short`.
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (0 < count < asked && count < 1073741824)))]
+pub(crate) fn is_short(count: usize, asked: usize) -> bool {
+    #[cfg(verus_only)]
+    proof! { assert(1usize << 30 == 1073741824) by(bit_vector); }
+    0 < count && count < asked && count < 1 << 30
+}
+
 /// The word as an operation saw it before it began.
 #[cfg_attr(verus_only, verus_verify)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,10 +87,17 @@ pub struct Seen(u32);
 impl Seen {
     /// Whether a short transfer means that nothing is left. Not after the end, which came in
     /// the same edge, and not with urgent data.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.bits() & 2 == 0 && self.bits() & 4 == 0)))]
     pub fn trusts_short(self) -> bool {
+        #[cfg(verus_only)]
+        proof! {
+            let w = self.0;
+            assert((w & (2u32 | 4) == 0) == (w & 2 == 0 && w & 4 == 0)) by(bit_vector);
+        }
         self.0 & (CLOSED | URGENT) == 0
     }
     /// Whether nobody watches the source.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.bits() & 16 != 0)))]
     pub fn is_broken(self) -> bool {
         self.0 & BROKEN != 0
     }
@@ -100,7 +115,8 @@ fn has_waiters(word: u32) -> bool {
     word & WAITING != 0
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures ready(out), waits(out) == waits(word), out / 32 == if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }))]
+#[cfg_attr(verus_only, verus_spec(out => ensures ready(out), waits(out) == waits(word), reported(word, out, signs),
+    out / 32 == if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }))]
 fn after_edge(word: u32, signs: Signs) -> u32 {
     let closed = if signs.closed { CLOSED } else { 0 };
     let urgent = if signs.urgent { URGENT } else { 0 };
@@ -110,7 +126,7 @@ fn after_edge(word: u32, signs: Signs) -> u32 {
     word.wrapping_add(EDGE) | READY | closed | urgent | broken
 }
 
-/// None if an edge came after `seen`. A waiter that came or went does not matter.
+/// None if an edge came after `seen` (fewer than 2^27 edges). Waiter changes do not matter.
 #[cfg_attr(verus_only, verus_spec(out => ensures out == if word / 32 == seen.0 / 32 { Some(word & !1) } else { None::<u32> }))]
 fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
     if word / EDGE == seen.0 / EDGE {
@@ -146,7 +162,12 @@ enum Step {
     NoWaiter,
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures out is Some ==> acts(step.kind(), word, out->0), step is Edge || step is NoWaiter ==> out is Some, step is Waiter ==> out is Some == !ready(word)))]
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out is Some ==> acts(step.kind(), word, out->0),
+    match step { Step::Edge(signs) => out is Some && reported(word, out->0, signs), _ => true },
+    step is NoWaiter ==> out is Some,
+    step is Waiter ==> out is Some == !ready(word),
+))]
 fn after(word: u32, step: Step) -> Option<u32> {
     match step {
         Step::Edge(signs) => Some(after_edge(word, signs)),
@@ -168,12 +189,15 @@ pub struct Ticket {
 
 #[cfg(verus_only)]
 verus! {
+impl Seen {
+    pub closed spec fn bits(self) -> u32 { self.0 }
+}
 impl Step {
     // Which rule that is.
     spec fn kind(self) -> Kind {
         match self {
             Step::Edge(_) => Kind::Edge,
-            Step::NothingLeft(_) => Kind::NothingLeft,
+            Step::NothingLeft(seen) => Kind::NothingLeft(seen.0),
             Step::Waiter => Kind::Waiter,
             Step::NoWaiter => Kind::NoWaiter,
         }
@@ -265,6 +289,7 @@ impl<W> Readiness<W> {
     #[cfg_attr(verus_only, verus_spec(
         requires self.is_sound(), old(table).is_whole(self.k(Side::Read), self.k(Side::Write)), old(table).may_settle(side as int),
         ensures final(table).is_whole(self.k(Side::Read), self.k(Side::Write)), final(table).is_settled(),
+            final(table).rows == old(table).rows,
     ))]
     fn settle(&self, side: Side, table: &mut MutexGuard<'_, Table<W>>) {
         if table.is_empty(side) {
@@ -279,7 +304,11 @@ impl<W> Readiness<W> {
     }
 
     /// The kernel reported something. Change the word, then take the waiters under the lock.
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(batch): Tracked<&mut Ghost<Batch<W>>>
+        requires self.is_sound(),
+        ensures final(batch)@ == Some((side, signs, out.values())),
+    ))]
     pub fn edge(&self, side: Side, signs: Signs) -> Woken<W> {
         #[cfg(verus_only)]
         proof_decl! { let tracked mut hand = Hand::empty(); }
@@ -289,16 +318,58 @@ impl<W> Readiness<W> {
         if !before.is_ok_and(has_waiters) {
             // Otherwise it owes a look under the lock.
             #[cfg(verus_only)]
-            proof! { assert(hand.edge is None); }
+            proof! { assert(hand.edge is None); *batch = Ghost(Some((side, signs, Seq::empty()))); }
             return Woken::Nobody;
         }
         let mut table = self.lock();
         #[cfg(verus_only)]
-        proof! { table.edge_has_come(side as int, hand); }
+        proof! {
+            *batch = Ghost(Some((side, signs, table.rows.values(side as int))));
+            table.edge_has_come(side as int, hand);
+        }
         let woken = table.take_all(side);
         self.settle(side, &mut table);
         self.unlock(table);
         woken
+    }
+
+    /// Transfer each selected row in order. Under the source lock the sink must only collect.
+    #[cfg_attr(verus_only, verus_spec(
+        with Tracked(read): Tracked<&mut Ghost<Batch<W>>>, Tracked(write): Tracked<&mut Ghost<Batch<W>>>, Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
+        requires self.is_sound(), forall|f: F, w: W| f.requires((w,)),
+        ensures final(sent)@ == old(sent)@ + contents(final(read)@) + contents(final(write)@),
+            final(read)@ == (if readable { Some((Side::Read, signs, contents(final(read)@))) } else { None }),
+            final(write)@ == (if writable { Some((Side::Write, Signs { urgent: false, ..signs }, contents(final(write)@))) } else { None }),
+    ))]
+    pub(crate) fn report<F: FnMut(W)>(
+        &self,
+        readable: bool,
+        writable: bool,
+        signs: Signs,
+        mut wake: F,
+    ) {
+        #[cfg(verus_only)]
+        proof! { *read = Ghost(None); *write = Ghost(None); }
+        if readable {
+            #[cfg(verus_only)]
+            proof_with! { Tracked(read) }
+            let batch = self.edge(Side::Read, signs);
+            #[cfg(verus_only)]
+            proof_with! { Tracked(sent) }
+            batch.wake(&mut wake);
+        }
+        if writable {
+            let signs = Signs {
+                urgent: false,
+                ..signs
+            };
+            #[cfg(verus_only)]
+            proof_with! { Tracked(write) }
+            let batch = self.edge(Side::Write, signs);
+            #[cfg(verus_only)]
+            proof_with! { Tracked(sent) }
+            batch.wake(wake);
+        }
     }
 
     /// Whether an operation may run.
@@ -313,7 +384,8 @@ impl<W> Readiness<W> {
     }
 
     /// An operation that would block, or a short transfer, has shown that nothing is left. An
-    /// edge that came after `seen` is kept.
+    /// edge that came after `seen` is kept, provided the snapshot belongs to this side of this
+    /// source and fewer than 2^27 reports separate the snapshot and the clear.
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn nothing_left(&self, side: Side, seen: Seen) {
         #[cfg(verus_only)]
