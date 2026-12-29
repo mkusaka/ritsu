@@ -37,3 +37,22 @@ as test-only; `no-production` records that distinction.
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`,
 `bash scripts/h2-output-control.sh` and `cargo +stable test --locked -p
 ritsu-http --lib h2::`. The control script changes production bodies only.
+
+## Terminal command
+
+[Locked queue](../crates/ritsu-http/src/h2/locked.rs) contracts place the
+terminal command after all earlier pieces. Each successful dequeue removes
+just the first command. Close returns all remaining owners, empties the
+queue and leaves the [slot](../crates/ritsu-http/src/h2/slot.rs) closed even
+on a late flush. `take_covered` consumes the driver's end offset once, only
+at or below the flush frontier. `abandon` checks close before selection;
+`settle` checks any number of transport polls after selection, with a close
+before or during settlement and forced teardown at the final cut. It proves
+success implies coverage and that the driver cannot claim the end again.
+
+`receipt` observes the slot, not a consuming read. The single waiting future
+must return once or be dropped. The proof clients do not establish that the
+async driver supplies the right stream's end, calls close on every exit or
+reacquires the same state after a notification. `close_between_last_write_and_flush_never_reports_success`
+checks reset after protocol retirement, connection error, pending send drop
+and driver drop. The Loom test covers one locked race, not the driver loop.

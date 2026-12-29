@@ -190,12 +190,7 @@ pub(super) struct State {
 }
 impl State {
     pub fn take_command(&mut self) -> (Option<Command>, bool) {
-        let next = if self.queue[0].is_some() {
-            let next = self.queue[1].take();
-            std::mem::replace(&mut self.queue[0], next)
-        } else {
-            self.slot.take()
-        };
+        let next = locked::dequeue(&mut self.queue, &mut self.slot);
         self.active = next.as_ref().map_or(0, |c| c.bytes.len());
         (next, std::mem::take(&mut self.waiting))
     }
@@ -331,7 +326,8 @@ impl Mail {
             let mut s = self.lock();
             s.pages.clear();
             s.trailers = None;
-            (s.slot.close(), std::mem::take(&mut s.queue))
+            let State { queue, slot, .. } = &mut *s;
+            locked::close(queue, slot)
         };
         drop(old);
         self.changed.notify_one();
@@ -447,12 +443,8 @@ impl Endpoint {
                     && (end || state.queue[1].is_none())
                 {
                     let command = Command::piece(&self.mail.budget, headers, end, data)?;
-                    if end {
-                        state.slot.publish(command).map_err(|_| ())?;
-                    } else {
-                        let index = usize::from(state.queue[0].is_some());
-                        state.queue[index] = Some(command);
-                    }
+                    let State { queue, slot, .. } = &mut *state;
+                    locked::enqueue(queue, slot, command, end).map_err(|_| ())?;
                     break;
                 }
                 state.waiting = true;

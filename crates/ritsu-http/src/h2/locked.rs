@@ -1,0 +1,80 @@
+//! The terminal slot follows both nonfinal commands in FIFO order.
+use super::slot::Slot;
+#[cfg(verus_only)]
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+verus! {
+pub(super) open spec fn packed<T>(q: [Option<T>; 2]) -> bool {
+    q[1].is_some() ==> q[0].is_some()
+}
+pub(super) open spec fn one<T>(o: Option<T>) -> Seq<T> {
+    match o { Some(t) => seq![t], None => Seq::empty() }
+}
+pub(super) open spec fn waiting<T>(q: [Option<T>; 2], s: Slot<T>) -> Seq<T> {
+    one(q[0]) + one(q[1]) + match s { Slot::Ready(t) => seq![t], _ => Seq::empty() }
+}
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires packed(*old(q)), *old(s) == Slot::Empty, end || old(q)[1].is_none(),
+    ensures r.is_ok(), packed(*final(q)),
+        waiting(*final(q), *final(s)) == waiting(*old(q), *old(s)).push(cmd),
+        if end { *final(q) == *old(q) && *final(s) == Slot::Ready(cmd) } else { *final(s) == Slot::Empty },
+))]
+pub(super) fn enqueue<T>(
+    q: &mut [Option<T>; 2],
+    s: &mut Slot<T>,
+    cmd: T,
+    end: bool,
+) -> Result<(), T> {
+    if end {
+        s.publish(cmd)
+    } else {
+        let index = if q[0].is_some() { 1 } else { 0 };
+        q[index] = Some(cmd);
+        Ok(())
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires packed(*old(q)),
+    ensures packed(*final(q)),
+        waiting(*old(q), *old(s)) == one(r) + waiting(*final(q), *final(s)),
+        r.is_none() == (waiting(*old(q), *old(s)).len() == 0),
+        *final(s) == if old(q)[0].is_none() && *old(s) is Ready { Slot::Sending } else { *old(s) },
+))]
+pub(super) fn dequeue<T>(q: &mut [Option<T>; 2], s: &mut Slot<T>) -> Option<T> {
+    if q[0].is_some() {
+        let mut next = q[1].take();
+        std::mem::swap(&mut q[0], &mut next);
+        next
+    } else {
+        s.take()
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    *final(s) == Slot::Closed, final(q)[0].is_none(), final(q)[1].is_none(),
+    r == (*old(s), *old(q)), waiting(*final(q), *final(s)).len() == 0,
+))]
+pub(super) fn close<T>(q: &mut [Option<T>; 2], s: &mut Slot<T>) -> (Slot<T>, [Option<T>; 2]) {
+    let mut old = [None, None];
+    std::mem::swap(q, &mut old);
+    (s.close(), old)
+}
+
+// Driver-owned: claim a covered end before taking the mailbox lock.
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r == (old(end).is_some() && old(end).unwrap() <= flushed),
+    *final(end) == if r { None } else { *old(end) },
+))]
+pub(super) fn take_covered(end: &mut Option<u64>, flushed: u64) -> bool {
+    if let Some(n) = *end {
+        if n <= flushed {
+            *end = None;
+            return true;
+        }
+    }
+    false
+}

@@ -420,27 +420,24 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut i = 0;
         while i < self.live.len() {
             let s = &mut self.live[i];
-            if let Some(end) = s.receipt {
-                if end <= self.wire.flushed {
-                    s.receipt = None;
-                    let returned = {
-                        let mut state = s.mail.lock();
-                        state.slot.flush();
-                        state.discard();
-                        state.returned
-                    };
-                    s.mail.changed.notify_one();
-                    if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
-                        self.wire.controls.push_back(Action::Reset(id, e));
-                    }
-                    // Built-in replies (including CONNECT's 501) have no child to wake us.
-                    if s.child.is_none() && returned {
-                        self.live.remove(i);
-                        continue;
-                    }
-                    // Keep the abort right and the receipt until return and join.
-                    s.finished = true;
+            if locked::take_covered(&mut s.receipt, self.wire.flushed) {
+                let returned = {
+                    let mut state = s.mail.lock();
+                    state.slot.flush();
+                    state.discard();
+                    state.returned
+                };
+                s.mail.changed.notify_one();
+                if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
+                    self.wire.controls.push_back(Action::Reset(id, e));
                 }
+                // Built-in replies (including CONNECT's 501) have no child to wake us.
+                if s.child.is_none() && returned {
+                    self.live.remove(i);
+                    continue;
+                }
+                // Keep the abort right and the receipt until return and join.
+                s.finished = true;
             }
             i += 1;
         }

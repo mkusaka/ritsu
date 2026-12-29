@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/proofs" "$tmp/src/h2"
 cp "$root" "$tmp/proofs/"
 src=crates/ritsu-http/src/h2
-cp "$src/output.rs" "$tmp/src/h2/"
+cp "$src"/{output,locked,slot}.rs "$tmp/src/h2/"
 reject() {
     local copy=$tmp/src/h2/$1.rs
     python3 scripts/mutate.py "$src/$1.rs" "$copy" "$2" "$3"
@@ -27,3 +27,10 @@ reject output '*p = Some((cmd, offset));' '*p = None;' 'valid(*final(c), *final(
 reject output '*pos += n - header;' '*pos += 0;' 'assert(remaining(*c, *p)' 'assertion failed'
 reject output 'c.advance(header)' 'c.advance(0)' 'assert(remaining(*c, *p)' 'assertion failed'
 reject output '*flushed = selected - pending as u64;' '*flushed = selected;' '*final(flushed) == covered'
+reject locked 'if n <= flushed' 'if n >= flushed' 'r == (old(end).is_some()'
+reject locked '*end = None;' '*end = Some(n);' '*final(end) == if r'
+reject locked 'q[index] = Some(cmd);' 'q[0] = Some(cmd);' 'waiting(*final(q), *final(s)) == waiting'
+reject locked 'let mut next = q[1].take();' 'let mut next = None;' 'packed(*final(q))'
+reject slot 'Self::Flushed => Ok(true)' 'Self::Flushed | Self::Sending => Ok(true)' 'r == Ok(true)'
+reject slot 'let mut old = Self::Closed;' 'let mut old = Self::Empty;' '*final(self) == Self::Closed'
+reject slot 'if matches!(self, Self::Sending)' 'if !matches!(self, Self::Empty)' '*final(self) == if *old(self)'

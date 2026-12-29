@@ -119,6 +119,7 @@ model-only  crates/verus-memory/proofs/box_queue.rs
 model-only  crates/verus-memory/proofs/partition.rs
 model-only  crates/verus-memory/proofs/strong.rs
 model-only  crates/verus-memory/proofs/tickets.rs
+no-production  crates/ritsu-http/src/h2/locked.rs
 no-production  crates/ritsu-http/src/h2/mod.rs
 no-production  crates/ritsu-http/src/h2/output.rs
 no-production  crates/ritsu-http/src/h2/slot.rs
@@ -129,7 +130,6 @@ no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs
-no-proof  crates/ritsu-http/src/h2/slot.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
 no-proof  crates/ritsu/src/future/shared.rs
