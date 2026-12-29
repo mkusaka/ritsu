@@ -2,6 +2,8 @@
 
 What is being worked on, open problems and progress: [status](status.md).
 
+For 1.0 proof targets, current evidence and the HTTP/3 choice, see the [proof roadmap](proof-roadmap.md).
+
 For the experimental scheduler, start with the [task core goals, criteria and experiments](task-core.md).
 
 For current behavior, start with the specification:
