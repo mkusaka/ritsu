@@ -10,6 +10,16 @@
 | Close is terminal for data in both directions | `advance`, `Encoder::encode`, `Outbound::apply`, `load` | Proved: encoder rejects every later frame. Open: decoder and session ordering | Data crosses a shutdown boundary |
 | Legal output and decode after encode returns the message | `Encoder::encode`, `Decoder::decode` | Proved: structural admission and first-byte round trip. Open: full wire round trip; tested on generated messages | Peer rejects output or receives different data |
 
+## Whole-machine obligations
+
+| Property | Production path | Starting evidence | If it fails |
+| --- | --- | --- | --- |
+| Held message bytes plus outstanding data payload equal the live charge; control bytes stay separate | `Decoder::advance`, `finish` | Counters proved, storage tested | A peer bypasses a limit |
+| Splitting preserves events, first error and consumption, including empty frames and terminal calls | `decode`, `advance` | Window proved, traces tested; `Err` has no count | One input has two interpretations |
+| Bytewise XOR at arbitrary phase, append and inverse | `turned`, `apply_mask`, `extend_masked` | Tested | A peer changes bytes across a split |
+| Accept exactly complete UTF-8 at FIN, reject impossible prefixes immediately | `Utf8::push`, `is_complete`, `parse_close` | Tested; checked conversion needs a std contract | Invalid text is delivered |
+| Opposite roles recover legal messages in all three length forms; close is terminal | `Encoder::encode`, `Decoder::decode` | First byte and sender admission proved, wire tested | Messages change or follow shutdown |
+
 ## What Verus checks
 
 The [root](../crates/ritsu-ws/proofs/websocket.rs) loads the [production rules](../crates/ritsu-ws/src/frame/rules.rs) directly. `header` takes a 1–14 byte prefix in a fixed array and a prior size within the message limit. Pending means another byte fits. Success requires a legal first byte for the supplied open state, correct mask side and key bytes, enough input, and a minimal big-endian length with bit 63 clear. Control frames are final and at most 125 bytes, independent of data limits. Data admission checks the frame limit and charges exactly the new length or the continuation sum without overflow. Errors and pending prefixes leave the charge unchanged. This is a safety result, not proof of earliest error or acceptance of every valid header.
