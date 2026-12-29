@@ -1,5 +1,7 @@
 //! The only place that names the task and spawn error types of ritsu. Adjust
 //! it when those types change. The suites use the types below.
+//! Present core only: the stress matrix checks both drivers, stealing and
+//! saturation of individual queues. Keep those controls out of applications.
 
 use ritsu::blocking::{Pool, Rejected, RejectedKind};
 use ritsu::channel::oneshot;

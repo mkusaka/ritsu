@@ -82,7 +82,7 @@ async fn exercise(rt: &Runtime) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    let rt = Runtime::with_work_stealing(4, 32)?;
+    let rt = Runtime::new(4, 32)?;
     let result = LocalExecutor::new().run_until(timeout(Duration::from_secs(10), exercise(&rt)));
     rt.shutdown();
     result.map_err(|_| io::ErrorKind::TimedOut)??;

@@ -13,7 +13,7 @@ use std::{io, pin::pin, time::Duration};
 const JOBS: u32 = 100;
 
 fn main() -> io::Result<()> {
-    let rt = Runtime::with_work_stealing(2, 16)?;
+    let rt = Runtime::new(2, 16)?;
     let stop = CancellationToken::new();
     let (jobs, queue) = channel::unbounded::<u32>();
     let (done, finished) = channel::unbounded::<u32>();

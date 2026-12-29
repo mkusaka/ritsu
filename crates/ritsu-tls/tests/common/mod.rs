@@ -22,7 +22,7 @@ use std::{
 
 /// Only a hang reaches this. The bound is generous for loaded machines.
 pub fn run<T>(future: impl Future<Output = T>) -> T {
-    // Set by the stress workflow to cover both ways of waiting for sockets.
+    // Present core only: scripts/duplex.sh exercises both ways of waiting for sockets.
     let executor = match std::env::var("RITSU_TEST_IO_DRIVER").as_deref() {
         Ok("worker") => LocalExecutor::with_io_driver(ritsu::io::IoDriver::Worker),
         _ => LocalExecutor::new(),

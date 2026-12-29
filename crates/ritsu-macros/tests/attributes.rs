@@ -40,11 +40,15 @@ async fn parallel() -> usize {
     // The root future may hold non-Send values.
     let total = Rc::new(Cell::new(0));
     let runtime = ritsu::runtime::Spawner::current().unwrap();
-    for worker in 0..2 {
-        let task = runtime.spawn_on(worker, async move { worker + 1 });
+    for value in 1..=2 {
+        let task = runtime.spawn(async move { value });
         total.set(total.get() + task.unwrap().await.unwrap());
     }
-    assert!(runtime.spawn_on(2, async {}).is_err());
+    // The macro must pass exactly two workers to the builder (1024 slots each).
+    let _held: Vec<_> = (0..2 * 1024)
+        .map(|_| runtime.spawn(std::future::pending::<()>()).unwrap())
+        .collect();
+    assert!(runtime.spawn(async {}).unwrap_err().is_full());
     total.get()
 }
 
