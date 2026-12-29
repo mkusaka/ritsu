@@ -7,7 +7,7 @@ verus! {
 type Observation = (bool,bool,usize,bool);
 
 spec fn denied(o:Observation)->bool {
-    o.0 || (o.1 && o.2>0)
+    self_wait(o.0, o.1, o.2)
 }
 
 // Count inner polls until rejection, readiness, or the end of the trace.

@@ -6,9 +6,31 @@ layer looks like this. [Trusted boundaries](tcb.md) lists what stays assumed.
 ## Before you start
 
 Decide whether the claim can be proved with the current tools, and write the
-decision down. Unwinding, kernel behavior and user callbacks cannot. For
-those, name the assumption and add a test. A proof that reaches no production
-source has low priority.
+decision down. For recovery during unwinding, kernel behavior and arbitrary
+user callbacks, name the assumption and add a test. A proof that reaches no
+production source has low priority.
+
+## Choosing a feature for a production proof
+
+| File I/O obligation | Production function | Before | If wrong |
+| --- | --- | --- | --- |
+| Block the inner poll on the owner or its live reaper | `self_wait` | Proved through a macro; the trace repeats the rule | A callback can deadlock shutdown |
+| Publish once and detach exactly the old observers | `exit_signal` | Proved through a macro, tested with Loom | A second result can hide a failure or strand a listener |
+| A recovery scan cannot wrap the count or forget queued backup work | `next_scan` | One step proved through a macro; saturation tested | Repeated failures can misreport the recovery history |
+
+On [Verus 0.2026.12.27.fb52791](../scripts/bootstrap.sh):
+
+- For a pure rule, put `verus_verify(dual_spec, open)` above `verus_spec`.
+  [self_wait](../crates/ritsu/src/exit_steps.rs) uses `returns` to link the
+  call to the generated spec. The [drain trace](../crates/ritsu/proofs/drain_poll.rs)
+  uses the same name. Keep independent policy clauses: a wrong body changes
+  its generated spec too. Use `old` and `final` instead for mutable arguments.
+- Use `no_unwind` to rule out unwinding from a step. Use `opens_invariants none`
+  to forbid opening invariants. Neither proves cleanup on panic.
+- For a history, try vstd before writing recursive lemmas. [scan_history](../crates/ritsu/proofs/retirement_delivery.rs)
+  uses `lemma_filter_len_push` and `lemma_seq_contains_after_push` to count
+  scans up to saturation and remember any backup across status-only updates.
+  It checks the production step, not the lock, kernel or callback delivery.
 
 ## Connect the proof to production code
 
@@ -118,6 +140,7 @@ expected message. Use `scripts/mutate.py` to break the body. It leaves the
 contract alone and fails if the text has moved. A control must check the
 message, because a parse error also fails.
 
-No proof uses `assume`, `admit`, `external_body` or `assume_specification`.
-Keep it that way, or list the assumption in tcb.md.
-Say what is still trusted in the same commit.
+Do not use `assume`, `admit` or `external_body` for production logic.
+Check vstd and existing declarations before adding `assume_specification`:
+it adds trust, not a proof of the external implementation. Record any new
+boundary and its test in [tcb.md](tcb.md) in the same commit.
