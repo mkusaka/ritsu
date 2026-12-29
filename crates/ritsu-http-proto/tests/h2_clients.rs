@@ -1,6 +1,7 @@
 //! Client event replays, not captures. Sources and synthetic loads: docs/http2-design.md.
 use ritsu_http_proto::h2::{
     frame::{Codec, Frame, Payload, PREFACE},
+    hpack::{self, Block, Field},
     streams::{Action, Error, Key, Streams},
 };
 
@@ -14,7 +15,7 @@ fn input<'a>(
     payload: Payload<'a>,
 ) -> Result<Action<'a>, Error> {
     let len = match payload {
-        Payload::Headers(b) | Payload::Data(b) => b.len(),
+        Payload::Headers(b) | Payload::Continuation(b) | Payload::Data(b) => b.len(),
         Payload::PriorityUpdate(_, b) => 4 + b.len(),
         Payload::Ping(_) => 8,
         Payload::Reset(_) | Payload::WindowUpdate(_) => 4,
@@ -40,6 +41,58 @@ fn open(s: &mut Streams, id: u32, end: bool) -> Key {
     };
     assert_eq!((key.id(), ended), (id, end));
     key
+}
+
+#[test]
+fn hpack_integer_boundaries() {
+    // RFC 7541 §5.1: a full seven-bit prefix needs a zero remainder.
+    let field = Field {
+        name: b":authority".to_vec(),
+        value: vec![b'a'; 127],
+        sensitive: false,
+    };
+    let bytes = hpack::encode(Block::Head, &[field]).unwrap();
+    assert_eq!(&bytes[..3], &[1, 127, 0]);
+
+    // A table size of 31 + 2^32 must not truncate to 31 on a 32-bit host.
+    let update = [0x3f, 0x80, 0x80, 0x80, 0x80, 0x10];
+    assert!(matches!(
+        hpack::Decoder::default().decode(Block::Head, &update),
+        Err(hpack::Error::Compression)
+    ));
+}
+
+#[test]
+fn malformed_authorities_reset_only_the_stream() {
+    for head in [
+        &b"\x82\x87\x84\x01\x04:443"[..], // GET with an empty host
+        b"\x02\x07CONNECT\x01\x04www1",   // A final digit alone is not a port.
+    ] {
+        assert_eq!(
+            input(&mut Streams::new(1), 1, 5, Payload::Headers(head)),
+            Ok(Action::Reset(1, Error::Protocol)),
+            "{head:?}"
+        );
+    }
+}
+
+#[test]
+fn invalid_header_block_stream_ids_are_connection_errors() {
+    let mut s = Streams::new(1);
+    assert_eq!(
+        input(&mut s, 2, 0, Payload::Headers(HEAD)),
+        Err(Error::Protocol)
+    );
+
+    let mut s = Streams::new(1);
+    assert_eq!(
+        input(&mut s, 1, 0, Payload::Headers(HEAD)),
+        Ok(Action::None)
+    );
+    assert_eq!(
+        input(&mut s, 3, 4, Payload::Continuation(&[])),
+        Err(Error::Protocol)
+    );
 }
 
 #[test]

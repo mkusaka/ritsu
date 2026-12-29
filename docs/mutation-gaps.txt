@@ -1,4 +1,9 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
+accepted  crates/ritsu-http-proto/src/h2/hpack/bounds.rs  replace > with == in accumulate  if part > usize::MAX as u64 {  On 64-bit hosts the largest digit contribution is 127 * 128^8, below usize::MAX. On 32-bit hosts hpack_integer_boundaries checks that a table size of 31 + 2^32 cannot wrap to 31
+same  crates/ritsu-http-proto/src/h2/hpack/bounds.rs  replace > with >= in accumulate  if part > usize::MAX as u64 {  A digit contributes at most 127 in the first place and a multiple of 128 thereafter, never the odd usize::MAX
+same  crates/ritsu-http-proto/src/h2/hpack/encode.rs  replace | with ^ in encode  out.push(0x80 | (i + 1) as u8);  Static indices 1 through 61 have bit 7 clear (RFC 7541 Appendix A)
+same  crates/ritsu-http-proto/src/h2/hpack/encode.rs  replace | with ^ in prefix  out.push(tag | n as u8);  The only nonzero tag is 0x10 with a four-bit prefix, and n is below 15 in that branch
+same  crates/ritsu-http-proto/src/h2/hpack/encode.rs  replace | with ^ in prefix  out.push(tag | mask);  The tag and mask pairs (0, 127), (0, 15) and (16, 15) share no set bits
 accepted  crates/ritsu/src/channel/fair.rs  replace || with && in FairQueue::grantable  None => closed || self.unreserved(available) > 0,  Matters only if the budget is spent and a unit appears between two locks of one poll. The call then takes one unit more than its budget
 accepted  crates/ritsu/src/channel/fair.rs  replace > with < in FairQueue::grantable  None => closed || self.unreserved(available) > 0,  As above
 accepted  crates/ritsu-http-proto/src/headers.rs  replace <impl fmt::Debug for Incoming>::fmt -> fmt::Result with Ok(Default::default())  f.debug_struct("Incoming")  Lengths for debugging, inside a decoder
