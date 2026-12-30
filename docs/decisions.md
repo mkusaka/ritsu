@@ -416,6 +416,7 @@ row itself only when new evidence confirms or refines it.
 | 0382 | 2026-12-31 | Add project Verus libraries for properties shown missing by defects | adopted | A small shared rule can prevent the same missing assertion from recurring in several local proofs. | [Proof libraries](proof-guide.md#using-independent-tools) |
 | 0383 | 2026-12-31 | Pair bounded work with useful progress | adopted | Doing nothing meets a work bound and retrying without limit can meet a progress example, so neither property is enough alone. | [Proof author rules](proof-guide.md#before-you-start) |
 | 0384 | 2026-12-31 | Test hostile peers and callbacks first | adopted | Six of ten recently reviewed defects needed hostile peer or callback behavior to expose the failure. | [Test priority](proof-guide.md#using-independent-tools) |
+| 0385 | 2026-12-31 | Let a movable FIFO head pass once after a slow poll | rejected | The three-host ARM64 duplicate fell to 0.86 of control, leaving the predicted 10% busy-worker gain unconfirmed, and the one-long-in-200 workload showed no consistent improvement. | [Short-pass screen](mixed-task-sizes.md#arm64-short-pass-screen) |
 
 ## Sources that disagree
 
