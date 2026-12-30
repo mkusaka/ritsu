@@ -383,22 +383,28 @@ impl<S: Watch> Io<S> {
         context: &mut Context<'_>,
         side: Side,
         wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
-        operation: impl FnMut(&S) -> io::Result<R>,
+        mut operation: impl FnMut(&S) -> io::Result<R>,
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
         ready!(budget::poll_available(context));
-        let result = ready!(self.attempt(context.waker(), side, wait, operation, is_drained));
+        let result = ready!(self.attempt(
+            context.waker(),
+            side,
+            wait,
+            (&mut operation, |op, source| op(source)),
+            is_drained
+        ));
         budget::spend();
         Poll::Ready(result)
     }
 
     /// `is_drained` says of a result that the next attempt would block.
-    fn attempt<R>(
+    fn attempt<R, F>(
         &self,
         waker: &Waker,
         side: Side,
         mut wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
-        mut operation: impl FnMut(&S) -> io::Result<R>,
+        (operation, run): (&mut F, impl Fn(&mut F, &S) -> io::Result<R>),
         is_drained: impl Fn(&R) -> bool,
     ) -> Poll<io::Result<R>> {
         if self.place.get().is_none() {
@@ -406,7 +412,7 @@ impl<S: Watch> Io<S> {
             // and an event. If not, the kernel reports the present state after the registration,
             // so nothing that comes in between is lost.
             loop {
-                match operation(self.get_ref()) {
+                match run(operation, self.get_ref()) {
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     result => return Poll::Ready(result),
@@ -431,7 +437,7 @@ impl<S: Watch> Io<S> {
             if seen.is_broken() {
                 return Poll::Ready(Err(io::Error::other("the source cannot be watched")));
             }
-            match operation(self.get_ref()) {
+            match run(operation, self.get_ref()) {
                 Ok(result) => {
                     if is_drained(&result) && seen.trusts_short() {
                         readiness.nothing_left(side, seen);

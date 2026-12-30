@@ -111,6 +111,12 @@ def main():
 
     for path, controls in checks.items():
         reject(path, controls)
+    refused = "proof! { *store = Ghost(None); }\n        let Some(mut table) = self.enter(side) else {"
+    reject("src/readiness.rs", [
+        ("lose the ticket on refusal", refused, refused + " *ticket = None;"),
+        ("append instead of replacing a live ticket", "table.put(side, number, waiter)", "table.put(side, None, waiter)"),
+        ("return a ticket for the opposite row", "Some(Ticket { side, number })", "Some(Ticket { side: Side::Write, number })"),
+    ], "--verify-only-module", "readiness", "--verify-function", "*wait")
     reject("src/source/key.rs", [
         ("skip the worker key after a later promotion", "!worker && promoted", "promoted"),
         ("withdraw a promoted first key twice", "!worker && promoted", "false"),

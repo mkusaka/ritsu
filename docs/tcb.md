@@ -198,6 +198,22 @@ about the distribution or uniqueness of addresses is needed. The
 entries and the original index used for errors. Allocation by the proof
 client uses vstd's Vec contracts; production ordering has no Vec.
 
+### New core attempt boundary
+
+The [ticketed store](core-readiness-proof.md#one-report-without-a-retry)
+adds no trusted verifier declaration. The loop still relies on kernel watch
+installation reporting existing readiness and later edges (`sockets`),
+SeqCst word operations and mutex handoff (`readiness_check`), and stable
+Arc identities through `OnceLock` and the locked moves map. Promotion must
+reuse the same readiness and retire the private key once; `place_after`
+must publish a unique successor per old key. A stale relaxed promotion flag
+must recheck under the map lock. See `promotion_withdraws_the_private_key_and_keeps_the_other_reader`,
+`promotion_after_shutdown_still_unregisters_the_worker_key`,
+`sockets_outlive_their_runtimes` and `removal_during_delivery`. These tests
+do not verify the map, atomic visibility, source lifetime or callback service.
+`attempt_tests` injects reports and distinguishes two wake targets; it does
+not assume that another reader's clear wakes the current one.
+
 ### Waker identity is not a call receipt
 
 The only new external body is [request](../crates/ritsu-core-proto/src/task/requests.rs):

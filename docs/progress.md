@@ -3472,3 +3472,15 @@ refreshed readers sharing a panicking target. `cargo +stable test --locked --man
 passed four bounded races. Neither proves implicit destruction, callback
 containment or repoll. Can the journal track overdue identities through a
 same-ticket retry without treating physical space as admission?
+
+## 2026-12-30 — One report before a new wait
+
+`python3 scripts/run-proofs.py crates/ritsu-core-proto/proofs/readiness.rs`
+checks the exact ticketed store at unlock; `python3 scripts/readiness-proof.py`
+rejects losing a refused ticket, ignoring a live one or returning the wrong
+side. `cargo +stable test --locked -p ritsu-core-proto --lib attempt_tests`
+replays [one intervening clear](core-readiness-proof.md#one-report-without-a-retry)
+with and without promotion. The per-report assertion fails, not a proof
+of stranded data. Kernel delivery, atomics and the moves map remain
+[boundaries](tcb.md#new-core-attempt-boundary). How should an operation
+retain retry debt after another reader clears readiness?
