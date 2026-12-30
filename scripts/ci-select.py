@@ -40,6 +40,7 @@ GROUPS = {
     "quick": (4, ""),
     # One group, because these suites share the stored answers of the verifier.
     "proofs": (3, "verus weak"),
+    "compiled-memory": (1, ""),
     "miri": (4, "miri"),
     "cargo": (1, "nextest"),
     # Apart from stable, which is the longest job of most pushes.
@@ -64,6 +65,8 @@ ALONE_IN_FULL = ("demo",)
 # rarely finds anything. Its listed files decide, and the daily complete run covers the rest. minutes are
 # the work without the setup of a job. fresh are the minutes if no answer of the verifier is reused.
 # Linux estimates based on Checks 52577215511. See docs/ci.md for parallel suites.
+ATOMIC_SOURCES = ("crates/ritsu/src", "crates/ritsu-core-proto/src")
+ATOMIC_REVIEW = "docs/atomic-accesses.md"
 SUITES = {
     "selection": {"group": "quick", "always": True},
     "coverage": {"group": "quick", "always": True},
@@ -106,6 +109,11 @@ SUITES = {
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
     "ohm": {"group": "ohm", "manifests": True, "minutes": 2.5},
+    "atomic-cuts": {"group": "compiled-memory", "sources": ATOMIC_SOURCES,
+                    "scripts": [ATOMIC_REVIEW, "scripts/checkers/install-herd.sh"], "minutes": 0.5},
+    "genmc": {"group": "compiled-memory", "sources": (*ATOMIC_SOURCES, "crates/verus-async/src", "crates/verus-memory/src"),
+              "scripts": [ATOMIC_REVIEW, "scripts/checkers/genmc.rs", ".github/actions/genmc/action.yml"], "minutes": 0.5},
+    "weak-loom": {"group": "compiled-memory", "builds": ["crates/ritsu-core-proto", "crates/ritsu/loom"], "minutes": 1},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "scripts": ["perf/queue_choice.csv"], "minutes": 6},
 }
@@ -306,7 +314,8 @@ class Tree:
             if watches := rule.get("watches"):
                 self.chosen[suite] = scripts | {p for p in self.files if p.startswith(tuple(watches)) and not is_record(p)}
                 return self.chosen[suite]
-            found = (self.files.keys() - self.assigned) | scripts
+            found = (self.files.keys() - self.assigned) | scripts | {
+                p for p in self.under(*rule.get("sources", ())) if p.endswith(".rs")}
             members = [p[:-len("/Cargo.toml")] for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)]
             for folder in rule.get("builds", []):
                 found |= self.built(members if folder == WORKSPACE else [folder], rule.get("without", ()))
@@ -473,6 +482,9 @@ def pack(suites, full=False):
 
     packs = []
     for group, names in groups.items():
+        if group == "compiled-memory":
+            dedicated.extend({"suites": name, "needs": group, "minutes": minutes(name)} for name in names)
+            continue
         if full and group in ALONE_IN_FULL:
             packs.extend((minutes(name), group, [name]) for name in names)
             continue

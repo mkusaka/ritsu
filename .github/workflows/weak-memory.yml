@@ -6,21 +6,6 @@ permissions:
   contents: read
 
 jobs:
-  litmus:
-    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: python3 scripts/checkers/atomics.py
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y ocaml libgmp-dev pkg-config
-          bash scripts/bootstrap.sh --herd
-          rustup target add --toolchain stable aarch64-unknown-linux-gnu
-          python3 scripts/checkers/herd.py
-      - run: |
-          cargo +stable test --locked -p ritsu-core-proto --test publication_loom
-          cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test native_sync oneshot
   miri:
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
@@ -34,6 +19,8 @@ jobs:
       BORROWS: ${{ matrix.borrows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri,rust-src --no-self-update
           cargo miri setup

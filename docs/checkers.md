@@ -5,10 +5,11 @@ schedule and fragmented WebSocket comparison in the existing `stable` suite,
 the notification proof and its negative control in `weak-even`, and Kani on
 Sundays in [Deep checks](../.github/workflows/deep-checks.yml). The adaptive
 lookout comparison is manual: the two revisions are not ancestors of every
-checkout. No new tool, download or test suite in `check.sh affected`.
-An installed weak verifier can check the changed root there as usual.
-Run [Weak memory](../.github/workflows/weak-memory.yml) separately for the
-[atomic access review](atomic-accesses.md), compiled litmus tests and native
+checkout. `check.sh affected` does not provision these tools. An installed weak
+verifier can check the changed root there as usual. [Checks](../.github/workflows/ci.yml)
+selects the [atomic access review](atomic-accesses.md), compiled herd7 cuts,
+GenMC, and the two Loom targets by input hash and runs them all on a full run.
+[Weak memory](../.github/workflows/weak-memory.yml) remains manual for native
 Miri samples. Independent checks of the same property are welcome. The
 historical ranking below is not a reason to exclude overlapping tools.
 
@@ -133,7 +134,7 @@ Kani, is **not** a proof beyond the stated domain.
 | [Shuttle 0.9.12](https://github.com/awslabs/shuttle/tree/v0.9.12) (Dec) | Sampled schedules or finite DFS, SC | Seeds, steps, runnable threads, substituted synchronization | Both model builds, hostile and stalled workers. Not a weak-memory check; add the idle cut. |
 | [Kani 0.69.0](https://github.com/model-checking/kani/releases/tag/kani-0.69.0) (Dec) | Bounded symbolic Rust/CBMC, machine-width arithmetic and pointer checks; sequential here | Harness inputs, loop unwinding, recursion and allocation; require unwinding checks | New weekly native cell; not arbitrary Rust aliasing or the scheduler. |
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
-| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir), manual only. No unbounded retry or service claim. |
+| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir) in Checks; upstream CTest stays manual. No unbounded retry or service claim. |
 | [herd7 7.58](https://github.com/herd/herdtools7/releases/tag/7.58) (pinned) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | [Release cuts](#compiled-memory-checks) on ARM64 and x86-64, including negative controls. |
 | [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | Existing verus-tla is neither. Consider a cyclic starvation witness before a protocol rewrite, not a parallel production spec. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
@@ -209,7 +210,7 @@ synchronization and omits that write for deterministic rejection. The
 slot, observer and mutex critical sections under Loom, not a fabricated
 atomic flag. One send and one poll must give a value or a detached wake;
 the control drops the wake. Neither checks delivery by the OS. See the
-workflow for exact filters, four seeds and both Miri borrow models. The
+manual workflow for exact filters, four seeds and both Miri borrow models. The
 counter and completion samples run once per model. Miri is sampled evidence,
 not exhaustive weak-memory exploration.
 
@@ -299,11 +300,10 @@ for model in park seat oneshot sites; do python3 scripts/checkers/genmc.py "$mod
 ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
 ```
 
-The `.ll` input bypasses GenMC's experimental Cargo builder. The manual
-[workflow](../.github/workflows/genmc.yml) needs the owner to publish that
-exact commit first. It caches the executable by architecture, LLVM version
-and commit, and times build and checks separately. `upstream=true` rebuilds
-on both LLVM 22 and 23 and runs all registered tests. **Not a green upstream
+The `.ll` input bypasses GenMC's experimental Cargo builder. Checks uses the
+fork at `mkusaka/genmc`. The [manual upstream workflow](../.github/workflows/genmc.yml)
+rebuilds on both LLVM 22 and 23 without the executable cache and runs all
+registered tests. **Not a green upstream
 suite:** the release registers `run-parallel` but does not ship
 `scripts/run-parallel.sh`. Also, `MODELS=rc11 scripts/fast-driver.sh` in the
 fork found no safety violation for `spin-fmutex` but counted 6,189 complete
@@ -313,6 +313,22 @@ input difference, not its cause or the validity of the extra paths. Restore the 
 driver and compare that case's transformed IR and spin-loop annotations with
 LLVM 22 before trusting the port. Do not drop the test or change the expected
 counts to fit. No hosted timing yet.
+
+## Compiled memory in Checks
+
+`atomic-cuts`, `genmc` and `weak-loom` are separate jobs on `SHORT_RUNNER`.
+The first two follow the runtime sources and atomic inventory; GenMC also
+follows the sources of its included library operations. Loom follows the
+Cargo inputs for both test targets and their included sources. The full
+run ignores recorded passes but can still restore tools. A cache miss
+builds the tool, and a setup or check failure fails the job.
+
+The herd7 cache holds just the simulator and its CAT models. The key includes
+the runner architecture and the installer hash, which covers the herdtools7
+7.58 source checksum. The GenMC executable key includes the fork commit,
+architecture, installed LLVM version and build recipe. LLVM packages are
+still installed to match the executable. The jobs log builds and checks
+separately. Miri and upstream CTest are not part of these jobs.
 
 ## What remains worth checking
 

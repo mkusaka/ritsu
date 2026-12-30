@@ -1,0 +1,55 @@
+name: Pinned GenMC
+description: Install matching LLVM and build or restore the pinned GenMC executable
+inputs:
+  llvm:
+    description: LLVM major version
+    required: true
+  upstream:
+    description: Build upstream tests rather than use the executable cache
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install matching LLVM
+      id: llvm
+      shell: bash
+      env:
+        LLVM: ${{ inputs.llvm }}
+      run: |
+        case "$LLVM" in 22|23) ;; *) exit 1 ;; esac
+        curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm.asc
+        echo '8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  llvm.asc' | sha256sum -c -
+        sudo install -m644 llvm.asc /etc/apt/keyrings/llvm.asc
+        echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM main" | sudo tee /etc/apt/sources.list.d/llvm.list
+        sudo apt-get update
+        sudo apt-get install -y "llvm-$LLVM-dev" "clang-$LLVM" g++-14 libffi-dev libedit-dev zlib1g-dev bc
+        echo "version=$(llvm-config-"$LLVM" --version)" >> "$GITHUB_OUTPUT"
+    - id: revision
+      shell: bash
+      run: echo 'sha=4cc698df8b2cf497049a5772588f03d663159fcd' >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.upstream != 'true'
+      id: cache
+      with:
+        path: .tools/genmc/RelWithDebInfo/bin/genmc
+        key: genmc-noble-${{ runner.arch }}-${{ steps.llvm.outputs.version }}-${{ steps.revision.outputs.sha }}-${{ hashFiles('.github/actions/genmc/action.yml') }}
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      if: steps.cache.outputs.cache-hit != 'true'
+      with:
+        repository: mkusaka/genmc
+        ref: ${{ steps.revision.outputs.sha }}
+        path: .tools/genmc
+        persist-credentials: false
+    - name: Build the pinned LLVM frontend
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: .tools/genmc
+      env:
+        LLVM: ${{ inputs.llvm }}
+        REV: ${{ steps.revision.outputs.sha }}
+        BUILD_TESTS: ${{ inputs.upstream == 'true' && 'ON' || 'OFF' }}
+      run: |
+        test "$(git rev-parse HEAD)" = "$REV"
+        cmake -S . -B RelWithDebInfo -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
+          -DCMAKE_PREFIX_PATH="/usr/lib/llvm-$LLVM" -DBUILD_TESTS="$BUILD_TESTS"
+        time -p cmake --build RelWithDebInfo -j2
