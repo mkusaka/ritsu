@@ -1,5 +1,5 @@
-//! The worker watcher still owns help with tasks. Only an entire stalled
-//! runtime needs this thread, which never takes a worker seat.
+//! Rescue stalled runtimes without taking a worker seat. Optionally also
+//! ask a sleeper to help with unattended events or movable tasks.
 use super::{
     arming::{Action, State},
     *,
@@ -88,6 +88,19 @@ impl Shared {
                     first = true;
                     start = Instant::now();
                     continue;
+                }
+                Action::Wait if lookout_watches(self.watch) && gate.sleepers < now.len() => {
+                    drop(gate);
+                    self.driver.attend(None);
+                    // Publish even if a peer was awake at the sample but is about to sleep.
+                    for worker in &self.workers {
+                        let movable = worker.movable.load(Relaxed);
+                        if movable != 0 && !self.driver.duty.is_asleep(worker.number) {
+                            // The thief rechecks even a stale offer under the queue lock.
+                            self.offer(Pile::behind(worker.number, movable));
+                        }
+                    }
+                    gate = state.lock().unwrap();
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));

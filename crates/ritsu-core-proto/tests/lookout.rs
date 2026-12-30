@@ -110,6 +110,29 @@ cases!(one, 1);
 cases!(two, 2);
 cases!(eight, 8);
 
+// The worker leaving the event queue blocks before it can return to it.
+#[cfg(unix)]
+#[test]
+fn a_sleeper_takes_over_an_existing_socket() {
+    let runtime = Builder::new(2).build().unwrap();
+    let (send, wait) = mpsc::channel();
+    let task = runtime.spawn(async move {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        send.send(listener.local_addr().unwrap()).unwrap();
+        let _first = listener.accept().await.unwrap();
+        foreign_block_on(listener.accept(), || {
+            send.send(listener.local_addr().unwrap()).unwrap()
+        })
+        .0
+        .unwrap();
+    });
+    let address = wait.recv_timeout(LIMIT).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let _first = TcpStream::connect(address).unwrap();
+    let _second = TcpStream::connect(wait.recv_timeout(LIMIT).unwrap()).unwrap();
+    runtime.block_on(task).unwrap();
+}
+
 #[test]
 fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
     let runtime = Builder::new(1).watch(None).build().unwrap();

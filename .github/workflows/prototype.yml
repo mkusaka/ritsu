@@ -69,6 +69,9 @@ jobs:
           for variant in counters counters,lazy-role; do
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "$variant" --test net --test counters -- --test-threads 1
           done
+      - name: Lookout watch on real threads
+        if: matrix.variant == 'wake-slot' && contains(inputs.runtimes, 'proto-lazy-watch')
+        run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features counters,lazy-role,lookout-watch --test counters --test runtime --test net --test lookout --test blocking_wakers
       - name: Repeat the tests with real threads and sockets on busy CPUs
         if: matrix.variant != 'wake-slot'
         shell: bash

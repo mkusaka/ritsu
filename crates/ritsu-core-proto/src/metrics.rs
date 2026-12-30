@@ -78,6 +78,7 @@ const NAMES: &[&str] = &[
     "fetch_role_miss",
     "lookout_locks",
     "lookout_signals",
+    "limited_sleeps",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -219,6 +220,10 @@ pub(crate) enum Wake {
 pub(crate) fn sleep(event: bool, timer: bool, limited: bool) {
     #[cfg(feature = "metric-times")]
     timing::pause();
+    // sleep_look excludes event waits with a patrol deadline.
+    if limited {
+        add(69, 1);
+    }
     if let Some(last) = LAST.take() {
         add(35 + last as usize, 1);
     }
@@ -461,7 +466,7 @@ fn observations() {
                 wake(reason);
                 sleep(false, false, false);
             }
-            sleep(true, false, false);
+            sleep(true, false, true);
             sleep(true, true, false);
             sleep(false, false, true);
             fetched(0, 8);
@@ -491,6 +496,7 @@ fn observations() {
     assert_eq!(all[24], ("sleep_event", 4));
     assert_eq!(all[25], ("sleep_timer", 4));
     assert_eq!(all[27], ("sleep_look", 4));
+    assert_eq!(all[69], ("limited_sleeps", 8));
     assert!(all[28..47].iter().all(|pair| pair.1 == 4));
     assert_eq!(all[63], ("fetches", 8));
     assert_eq!(all[64], ("fetch_empty", 4));

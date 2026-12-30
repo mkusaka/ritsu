@@ -76,8 +76,14 @@ pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
 const WATCH: Duration = Duration::from_millis(1);
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back
 /// soon. If more than one task became ready, the spare ones call a sleeper, which ends up
-/// in the queue. If the worker stays away, a sleeper whose limit ends takes the role.
+/// in the queue. Otherwise a patrol deadline or the optional lookout covers the role.
 const LAZY_ROLE: bool = cfg!(feature = "lazy-role");
+
+// Models have no lookout. Preserve explicit test intervals and watch(None).
+fn lookout_watches(watch: Option<Duration>) -> bool {
+    cfg!(all(feature = "lookout-watch", not(ritsu_model))) && watch == Some(WATCH)
+}
+
 /// See `Builder::spread`.
 const SPREAD: Spread = if cfg!(feature = "spread-home") {
     Spread::Home
@@ -1099,7 +1105,10 @@ impl Shared {
                     self.driver.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
-                    if looked >= own.patrol {
+                    if lookout_watches(self.watch) {
+                        // Only a continuously busy worker still needs its own patrol.
+                        own.patrol = later(looked, WATCH);
+                    } else if looked >= own.patrol {
                         self.patrol(own, looked, true);
                     }
                 }
@@ -1738,7 +1747,8 @@ impl Builder {
     }
 
     /// How often a worker looks at the others, 1 ms by default. Tests use None, so that it
-    /// cannot hide a lost wake.
+    /// cannot hide a lost wake. With `lookout-watch`, the default interval delegates
+    /// sleeping workers' checks to the 10 ms lookout.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;
         self
@@ -1795,7 +1805,10 @@ impl Builder {
         if let Some(problem) = problem {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
-        let (duty, places) = Duty::new(self.workers, self.watch.is_some());
+        let (duty, places) = Duty::new(
+            self.workers,
+            self.watch.is_some() && !lookout_watches(self.watch),
+        );
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Arc::new(Driver::new(self.workers, duty)?),

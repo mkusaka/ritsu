@@ -16,6 +16,7 @@ doctest = false
 wake-slot = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
+lookout-watch = []
 # The tasks of a batch of events go to the shortest queues, or to a home for each task.
 spread-shortest = []
 spread-home = []

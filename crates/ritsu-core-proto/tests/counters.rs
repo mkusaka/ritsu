@@ -6,7 +6,7 @@
 #![cfg(all(feature = "counters", not(miri)))]
 use ritsu_core_proto::{
     net::TcpListener,
-    runtime::{counts, Builder, Spread},
+    runtime::{counts, Builder, Spawner, Spread},
     source::sleep,
     unix::UnixStream,
 };
@@ -94,14 +94,15 @@ fn an_idle_runtime_with_a_socket_rests() {
         let _client = TcpStream::connect(address.recv().unwrap()).unwrap();
         let looks = || count("looks");
         thread::sleep(Duration::from_millis(300));
-        let before = (looks(), count("lookout_wakes"));
+        let before = (looks(), count("lookout_wakes"), count("sleeps"));
         assert_eq!(lookouts(), 1);
         thread::sleep(Duration::from_secs(1));
-        let after = (looks(), count("lookout_wakes"));
+        let after = (looks(), count("lookout_wakes"), count("sleeps"));
         println!(
-            "idle second: worker looks {}, lookout wakes {}",
+            "idle second: worker looks {}, lookout wakes {}, worker re-parks {}",
             after.0 - before.0,
-            after.1 - before.1
+            after.1 - before.1,
+            after.2 - before.2
         );
         assert_eq!(after, before, "nobody looks while all sleep");
         drop(runtime);
@@ -110,44 +111,79 @@ fn an_idle_runtime_with_a_socket_rests() {
 }
 
 #[test]
-fn socket_reply_counts_after_idle() {
+fn a_sleeping_peer_runs_the_only_child_of_a_blocked_parent() {
     alone(|| {
         let runtime = Builder::new(2).build().unwrap();
-        let (send, address) = mpsc::channel();
-        let server = runtime.spawn(async move {
-            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-            send.send(listener.local_addr().unwrap()).unwrap();
-            let mut stream = listener.accept().await.unwrap();
-            for _ in 0..1000 {
-                let mut byte = [0];
-                assert_eq!(stream.read(&mut byte).await.unwrap(), 1);
-                stream.write_all(&byte).await.unwrap();
-            }
-        });
-        let mut client = TcpStream::connect(address.recv().unwrap()).unwrap();
         thread::sleep(Duration::from_millis(300));
-        let before = counts();
-        for i in 0..1000 {
-            client.write_all(&[i as u8]).unwrap();
-            let mut byte = [0];
-            client.read_exact(&mut byte).unwrap();
-            assert_eq!(byte, [i as u8]);
+        let before = count("limited_sleeps");
+        runtime
+            .block_on(runtime.spawn(async {
+                let (send, wait) = mpsc::channel();
+                Spawner::current()
+                    .unwrap()
+                    .spawn(async move { send.send(()).unwrap() })
+                    .detach();
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            }))
+            .unwrap();
+        if cfg!(feature = "lookout-watch") {
+            assert_eq!(count("limited_sleeps"), before);
         }
-        runtime.block_on(server).unwrap();
-        for ((name, start), (_, end)) in before.into_iter().zip(counts()) {
-            if matches!(
-                name,
-                "locks"
-                    | "sleeps"
-                    | "polls"
-                    | "lookout_wakes"
-                    | "lookout_locks"
-                    | "lookout_signals"
-                    | "fetches"
-            ) {
-                println!("{name}: {} per 1000 socket replies", end - start);
-                if name == "lookout_signals" {
-                    assert!(end > start, "first departure did not end rest");
+    });
+}
+
+#[test]
+fn socket_reply_counts_after_idle() {
+    alone(|| {
+        for (load, batch) in [("serial", 1), ("paced", 1), ("busy", 100)] {
+            let runtime = Builder::new(2).build().unwrap();
+            let (send, address) = mpsc::channel();
+            let server = runtime.spawn(async move {
+                let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+                send.send(listener.local_addr().unwrap()).unwrap();
+                let mut stream = listener.accept().await.unwrap();
+                for _ in 0..1000 {
+                    let mut byte = [0];
+                    assert_eq!(stream.read(&mut byte).await.unwrap(), 1);
+                    stream.write_all(&byte).await.unwrap();
+                }
+            });
+            let mut client = TcpStream::connect(address.recv().unwrap()).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            let before = counts();
+            let mut bytes = vec![0; batch];
+            for i in 0..1000 / batch {
+                if load == "paced" {
+                    thread::sleep(Duration::from_micros(200));
+                }
+                bytes.fill(i as u8);
+                client.write_all(&bytes).unwrap();
+                bytes.fill(0);
+                client.read_exact(&mut bytes).unwrap();
+                assert!(bytes.iter().all(|&byte| byte == i as u8));
+            }
+            runtime.block_on(server).unwrap();
+            for ((name, start), (_, end)) in before.into_iter().zip(counts()) {
+                if matches!(
+                    name,
+                    "locks"
+                        | "looks"
+                        | "limited_sleeps"
+                        | "limits"
+                        | "sleeps"
+                        | "polls"
+                        | "lookout_wakes"
+                        | "lookout_locks"
+                        | "lookout_signals"
+                        | "fetches"
+                ) {
+                    println!("{load} {name}: {} per 1000 socket replies", end - start);
+                    if cfg!(feature = "lookout-watch") && name == "limited_sleeps" {
+                        assert_eq!(end, start);
+                    }
+                    if name == "lookout_signals" {
+                        assert!(end > start, "first departure did not end rest");
+                    }
                 }
             }
         }

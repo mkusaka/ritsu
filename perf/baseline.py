@@ -59,6 +59,7 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # plus sign takes the prototype of that commit, as in proto-lazy+9f616ee3@w1, beside the present one.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot")}
+PROTOTYPES["proto-lazy-watch"] = "proto-lazy,ritsu-core-proto/lookout-watch"
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -680,7 +681,11 @@ def prototype_counts(options):
         rows += [("rescue/rounds with a patrol, %", name, 100 * looked / rounds),
                  ("rescue/rounds with a call, %", name, 100 * called / rounds)]
         # A patrol can start just before the snapshot, or a call can be for other work.
-        if looked < 0.98 * rounds or called > 0.02 * rounds:
+        if name.partition("@")[0] == "proto-lazy-watch" and look == 1000:
+            if called < 0.98 * rounds or looked > 0.02 * rounds:
+                raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {called} saw a call "
+                                 f"and {looked} saw a patrol. Expected at least 98% and at most 2% respectively.")
+        elif looked < 0.98 * rounds or called > 0.02 * rounds:
             raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {looked} saw a patrol "
                              f"and {called} saw a call. Expected at least 98% and at most 2% respectively.")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
@@ -784,6 +789,8 @@ def prototype_scaling(options):
     print("\n| Work | Runtime | Workers | Per operation |\n| --- | --- | ---: | --- |")
     for name in names:
         features = "counters" + (",lazy-role" if name.startswith("proto-lazy") else "")
+        if name.partition("@")[0] == "proto-lazy-watch":
+            features += ",lookout-watch"
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "-p", "ritsu-core-proto", "--features", features,
             "--example", "scaling", cwd=ROOT.parent)
         for work, times in (("spawn", 20_000), ("spawn-everywhere", 64_000), ("message", 20_000), ("wake", 500)):
