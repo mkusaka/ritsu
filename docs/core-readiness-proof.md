@@ -114,9 +114,18 @@ period if necessary. For every positive distance below 2^40 − 1 allocations,
 the delayed key fails the generation check even if the slot recurs. Controls
 repeat a generation, truncate either field or allow an older event.
 
-This is not unconditional non-reuse. At one full period the bit pattern can
-repeat. Both `deliver` and `remove_with` check the generation under the
-source lock. Delivery now calls `set` under that lock without cloning a source.
+**First alias, proved on the key functions.** At exactly that distance the
+same slot **passes**. Change `delayed_event` to `ensures !accepted` and the
+readiness root fails `postcondition not satisfied` at `key::matches(event,
+live)`. A worker can already have the event in scratch before withdrawal;
+forgetting a descriptor cannot recall that copy. Count driver allocations,
+not reuses of that descriptor. Neither descriptor identity nor a second
+watch adds a discriminator. This is a conditional collision, not a native
+replay of a full period. Unbounded isolation needs non-reuse while any
+copy survives, or a proved bound on event age.
+
+Both `Driver::collect` and `remove_with` check the generation under the
+source lock. Collection calls `set` under that lock without cloning a source.
 The lock order here is sources, then waiter table. A sink there may only
 move wakers into the batch. Neither this call discipline nor a bound on how
 long a worker retains an event follows from the arithmetic.
@@ -154,6 +163,39 @@ still precedes it. These are tests, not a proof of scheduling or a bound
 on callbacks. The [`edge_calls` proof](../crates/ritsu-core-proto/proofs/readiness.rs)
 covers the [rows and drain](#what-happens-under-the-source-lock), not these
 lifetimes.
+
+### Extraction is not driver close
+
+**Counterexample.** `Io::into_inner` calls `unregister`, not `Driver::close`.
+`remove_with` removes the slab entry, forgets the watch and retires duty.
+It does not report either row. One pending `PollState` read survives
+extraction. Even with a write edge collected just before removal, draining
+that batch does not wake the reader. A diagnostic read edge on the old
+readiness still wakes it. The negative test `removal_with_live_registration`
+requires the specific missing-wake failure; `removal_after_read_detachment`
+selects read instead and the detached wake reaches the original target.
+Both register the same descriptor again before draining, check the new
+reader stays asleep, then wake it separately. These are injected `edge`
+cuts, not kernel traces. Run `cargo +stable test --locked -p ritsu-core-proto
+--lib removal_ -- --nocapture`. A wake-all contract would require a decision
+about extraction versus cancellation; promotion also removes a watch **but
+keeps** the readiness. Do not turn every withdrawal into a close.
+
+**Lifetime, tested not proved.** Before lookup a queued event has a key,
+not a source borrow. During collection the slab guard excludes removal.
+After detachment the batch owns wakers. Close separately clones live Arcs.
+`Registration::at` pins the old readiness (not the descriptor); `Operation`
+borrows the original `Io` or holds the moved Arc. In both replays a weak
+reference upgrades after extraction but not after dropping the state.
+Insert `drop(state.read.take());` before the first upgrade and the read
+case fails `old.upgrade().is_some()`. This tests the last owner at one cut.
+
+Even `fn live<T>(at: &Arc<T>) -> (n: usize) ensures n > 0 {
+Arc::strong_count(at) }` in `verus!` fails with `strong_count ... is not
+supported` on the pinned verifier. A count observation alone would not
+prove the history. Missing are allocation identity and a live borrow or
+owner through each slab guard, migration and implicit drop, including the
+last release. No count axiom was added.
 
 ## Observed empty
 

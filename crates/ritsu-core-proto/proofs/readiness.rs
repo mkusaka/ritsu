@@ -572,10 +572,10 @@ fn short_read(seen: readiness::Seen, count: usize, asked: usize) {
         && seen.bits() & 2 == 0 && seen.bits() & 4 == 0);
 }
 
-// A worker can hold an event over arbitrary slot reuse. Even if the slot is
-// the same, no later registration within one generation period matches.
-fn delayed_event(number: u64, slot: u32, distance: u64)
-    requires number < key::NUMBERS, slot < 0x100_0000, 0 < distance < key::NUMBERS,
+// Exact first alias for a delayed event when the same slot is occupied again.
+fn delayed_event(number: u64, slot: u32, distance: u64) -> (accepted: bool)
+    requires number < key::NUMBERS, slot < 0x100_0000, 0 < distance <= key::NUMBERS,
+    ensures accepted == (distance == key::NUMBERS),
 {
     let event = key::encode(number, slot);
     let decoded = key::slot(event);
@@ -584,15 +584,14 @@ fn delayed_event(number: u64, slot: u32, distance: u64)
     let mut live = number;
     let mut i = 0u64;
     while i < distance
-        invariant i <= distance < key::NUMBERS, number < key::NUMBERS, live < key::NUMBERS,
+        invariant i <= distance <= key::NUMBERS, number < key::NUMBERS, live < key::NUMBERS,
             live == (if number + i < key::NUMBERS { number + i } else { number + i - key::NUMBERS }),
         decreases distance - i,
     {
         live = key::next(live);
         i += 1;
     }
-    let accepted = key::matches(event, live);
-    assert(!accepted);
+    key::matches(event, live)
 }
 }
 

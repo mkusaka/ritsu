@@ -54,6 +54,51 @@ fn compete(io: &Io<UnixStream>) {
     assert!(at.may_try(Side::Read).is_none());
 }
 
+// A detached batch owns its wakers, not the source. The opposite row stays put.
+fn remove_after_edge(side: Side) {
+    let (fd, _peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    LocalExecutor::new().run_until(async {
+        let io = Io::new(fd);
+        let mut state = PollState::new();
+        let target = Arc::<Target>::default();
+        let waker = Waker::from(target.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(io.poll_read_with(&mut state, &mut cx, blocked).is_pending());
+        let old = Arc::downgrade(&io.place().unwrap().readiness);
+        let batch = io.place().unwrap().readiness.edge(side, Signs::default());
+        let next = Io::new(io.into_inner().unwrap());
+        let other = Arc::<Target>::default();
+        let mut reader = next.read_with(blocked);
+        pending(&mut reader, &other);
+        assert!(old.upgrade().is_some());
+        batch.wake(Waker::wake);
+        assert!(!other.0.load(Relaxed));
+        let woke = target.0.load(Relaxed);
+        if !woke {
+            // Confirm that the original ticket still has a reachable waiter.
+            report(&old.upgrade().unwrap());
+            assert!(target.0.load(Relaxed));
+        }
+        drop(state);
+        assert!(old.upgrade().is_none());
+        report(&next.place().unwrap().readiness);
+        assert!(other.0.load(Relaxed));
+        assert!(woke, "removal left the read waiter asleep");
+    });
+}
+
+#[test]
+fn removal_after_read_detachment() {
+    remove_after_edge(Side::Read);
+}
+
+#[test]
+#[should_panic(expected = "removal left the read waiter asleep")]
+fn removal_with_live_registration() {
+    remove_after_edge(Side::Write);
+}
+
 #[test]
 fn cold_attempt() {
     let (fd, _peer) = UnixStream::pair().unwrap();
