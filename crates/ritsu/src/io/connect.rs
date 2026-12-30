@@ -327,6 +327,50 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_other_family_second_trades_one_deadline_for_another() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let dial = |prefix: u16, promote: bool, family_down: bool, budget: u32| {
+            let mut list: Vec<SocketAddr> = (1..=prefix)
+                .map(|port| (Ipv6Addr::LOCALHOST, port).into())
+                .collect();
+            list.insert(
+                if promote { 1 } else { list.len() },
+                (Ipv4Addr::LOCALHOST, 1).into(),
+            );
+            let open = |addr: SocketAddr| async move {
+                if addr.is_ipv6() && (family_down || addr.port() == 1) {
+                    pending::<()>().await;
+                }
+                let delay = if !family_down && addr.is_ipv4() {
+                    200
+                } else {
+                    10
+                };
+                Timer::after(delay * MS).await;
+                Ok(addr)
+            };
+            let clock = TestClock::new();
+            let start = clock.now();
+            let race = first_connected(&list, 5000 * MS, open);
+            let result = clock.run_until(&LocalExecutor::new(), async {
+                timeout_at(start + budget * MS, race).await
+            });
+            assert!(!clock.advance_to_next());
+            result
+                .ok()
+                .map(|winner| (winner.unwrap().is_ipv4(), clock.now() - start))
+        };
+        for (prefix, elapsed) in [(1, 260), (4, 1010), (8, 5010)] {
+            assert_eq!(dial(prefix, false, true, 10000), Some((true, elapsed * MS)));
+        }
+        assert_eq!(dial(16, false, true, 10000), None);
+        assert_eq!(dial(4, false, true, 400), None);
+        assert_eq!(dial(4, true, true, 400), Some((true, 260 * MS)));
+        assert_eq!(dial(4, false, false, 400), Some((false, 260 * MS)));
+        assert_eq!(dial(4, true, false, 400), None);
+    }
+
+    #[test]
     fn cancellation_and_out_of_order_errors() {
         check(&[Silent, Silent, Silent], Some(400 * MS));
         check(&[Silent, Refuses(1)], None);
