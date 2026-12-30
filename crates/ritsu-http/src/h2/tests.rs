@@ -25,6 +25,7 @@ pub(super) struct Socket {
     writes: usize,
     vectors: usize,
     fail_write: bool,
+    write_zero: bool,
     interrupt: bool,
     fail_flush: bool,
 }
@@ -43,6 +44,7 @@ impl Default for Socket {
             writes: 0,
             vectors: 0,
             fail_write: false,
+            write_zero: false,
             interrupt: false,
             fail_flush: false,
         }
@@ -109,6 +111,9 @@ impl PollWrite for Socket {
         if self.fail_write {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
+        if self.write_zero {
+            return Poll::Ready(Ok(0));
+        }
         if self.write == 0 {
             return Poll::Pending;
         }
@@ -124,6 +129,9 @@ impl PollWrite for Socket {
     ) -> Poll<io::Result<usize>> {
         self.vectors += 1;
         let mut n = std::task::ready!(self.poll_write(s, c, &v[0]))?;
+        if self.write_zero {
+            return Poll::Ready(Ok(0));
+        }
         for part in &v[1..] {
             let take = part.len().min(self.write - n);
             self.out.extend_from_slice(&part[..take]);
@@ -172,6 +180,20 @@ fn connection_limit_applies_at_admission_and_on_growth() {
     limits.start_line += 1;
     assert!(Budget::http1(server.clone(), limits).is_none());
     assert_eq!(server.0.load(Relaxed), 16 * MIB);
+}
+
+#[test]
+fn a_zero_write_ends_the_connection_without_retry() {
+    let mut w = Wire::new(Socket {
+        write_zero: true,
+        ..Socket::default()
+    });
+    assert!(matches!(
+        w.write(&mut cx(), &mut Streams::new(1)),
+        Err(Error::Cancel)
+    ));
+    assert_eq!(w.io.writes, 1);
+    assert!(w.io.out.is_empty());
 }
 
 #[test]
