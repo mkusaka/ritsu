@@ -79,12 +79,12 @@ fn unread_upload_is_an_error_after_the_response_not_an_end() {
         // Only a body that was read to its end has one.
         let lost = more || unread;
         assert_eq!(
-            rt.block_on(x.read(&mut [0; 8])),
-            if lost { Err(()) } else { Ok(0) }
+            std::pin::pin!(x.read(&mut [0; 8])).poll(&mut cx()),
+            Poll::Ready(if lost { Err(()) } else { Ok(0) })
         );
         assert_eq!(
-            rt.block_on(x.read_chunk()),
-            if lost { Err(()) } else { Ok(vec![]) }
+            std::pin::pin!(x.read_chunk()).poll(&mut cx()),
+            Poll::Ready(if lost { Err(()) } else { Ok(vec![]) })
         );
     }
 }

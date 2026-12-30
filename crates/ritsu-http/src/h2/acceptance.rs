@@ -419,15 +419,24 @@ fn d1_cancel_both_ways_and_hold_permits_until_join() {
     for n in 0..127 {
         let id = 2 * n + 1;
         d.wire.io.frame(1, 4, id, GET);
-        pump(&mut d, &h, |_| starts.load(Relaxed) == n as usize + 1);
+        if n == 126 {
+            // The last permit is still a pending request during this read.
+            d.wire.io.frame(1, 4, 255, GET);
+        }
+        pump(&mut d, &h, |d| {
+            assert_eq!(d.tasks.len(), n as usize + 1);
+            starts.load(Relaxed) == n as usize + 1
+        });
         d.wire.io.frame(if n < 64 { 3 } else { 8 }, 0, id, &[0; 4]);
         d.turn(&mut cx(), 0, &h).unwrap();
         assert_eq!(d.tasks.len(), n as usize + 1);
     }
-    d.wire.io.frame(1, 4, 255, GET);
-    d.turn(&mut cx(), 0, &h).unwrap();
-    assert_eq!(d.tasks.len() + 1, 128);
     assert!(d.wire.io.frames().contains(&(3, 0, 255, &[0, 0, 0, 7][..])));
+    // Refill the reset allowance before testing the unjoined tasks alone.
+    d.wire.io.frame(1, 4, 257, GET);
+    d.turn(&mut cx(), 1000, &h).unwrap();
+    assert_eq!(d.tasks.len(), 127);
+    assert!(d.wire.io.frames().contains(&(3, 0, 257, &[0, 0, 0, 7][..])));
     for n in 1..=127 {
         join(&rt, &mut d);
         assert!(ends.load(Relaxed) >= n);
@@ -786,22 +795,24 @@ fn discarded_data_after_reset_returns_only_connection_credit() {
 
 #[test]
 fn data_pages_expire_or_fail_without_waiting() {
-    for full in [false, true] {
+    for remaining in [None, Some(PAGE - 1), Some(0)] {
         let (rt, mut d) = setup();
         let h = Arc::new(hang);
         d.wire.io.frame(1, 4, 1, GET);
         d.turn(&mut cx(), 0, &h).unwrap();
         d.wire.io.frame(4, 1, 0, &[]);
         let before = d.budget.used.load(Relaxed);
-        let _hold = full.then(|| d.budget.reserve(16 * MIB - before, false).unwrap());
+        // Even a one-byte payload needs a whole page.
+        let hold = remaining.map(|left| d.budget.reserve(16 * MIB - before - left, false).unwrap());
         d.wire.io.frame(0, 0, 1, b"x");
         let result = d.turn(&mut cx(), 1, &h);
-        if full {
+        if hold.is_some() {
             result.unwrap();
             assert!(d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..])));
+            assert!(d.wire.io.frames().contains(&(8, 0, 0, &[0, 0, 0, 1][..])));
             assert!(d.budget.used.load(Relaxed) <= 16 * MIB);
             join(&rt, &mut d);
-            drop(_hold);
+            drop(hold);
             assert_eq!(d.budget.used.load(Relaxed), BASE);
         } else {
             result.unwrap();
