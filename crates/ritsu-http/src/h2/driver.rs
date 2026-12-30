@@ -34,18 +34,7 @@ impl Millis for ritsu::sim::Clock {
     }
 }
 
-struct Stream {
-    key: Key,
-    mail: Arc<Mail>,
-    request: Option<Request>,
-    child: Option<AbortHandle>,
-    command: Option<Command>,
-    offset: usize,
-    receipt: Option<u64>,
-    finished: bool,
-    draining: bool,
-    expires: u64,
-}
+type Stream = routes::Row<Arc<Mail>, Request, AbortHandle, Command>;
 impl Stream {
     fn select<S>(
         &mut self,
@@ -82,10 +71,15 @@ impl Stream {
         Ok(())
     }
 }
-impl Drop for Stream {
+impl<M: routes::Shutdown<H>, R, H, C> Drop for routes::Row<M, R, H, C> {
     fn drop(&mut self) {
-        self.mail.close();
-        if let Some(handle) = self.child.take() {
+        self.mail.shutdown(&mut self.child);
+    }
+}
+impl routes::Shutdown<AbortHandle> for Arc<Mail> {
+    fn shutdown(&self, child: &mut Option<AbortHandle>) {
+        self.close();
+        if let Some(handle) = child.take() {
             handle.abort();
         }
     }
@@ -161,7 +155,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         if error == Error::Refused && (self.wire.initial || self.wire.codec.awaiting_ack()) {
             self.stop();
         }
-        self.live.retain(|s| s.key.id() != id);
+        routes::reset_row(&mut self.live, id, false);
         self.wire.controls.push_back(Action::Reset(id, error));
     }
     fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
@@ -199,10 +193,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let data = matches!(f.payload, Payload::Data(_));
             let (action, fields) = self.streams.receive(f, charge.is_some())?;
             match action {
-                Action::None if reset.is_some() => {
+                Action::None if let Some(id) = reset => {
                     // The protocol can retire the ID at selection, before the terminal flush.
-                    self.live
-                        .retain(|s| Some(s.key.id()) != reset || s.receipt.is_none());
+                    routes::reset_row(&mut self.live, id, true);
                 }
                 // A closed stream has no reader to trigger a later release.
                 Action::None if data => self.return_credit = true,
@@ -220,22 +213,26 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         matches!(action, Action::Open(_, true)),
                     );
                     let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
-                    self.live.push_back(Stream {
-                        key,
-                        mail,
-                        request,
-                        child: None,
-                        command,
-                        offset: 0,
-                        receipt: None,
-                        finished: false,
-                        draining: false,
-                        expires: now + 300000,
-                    });
+                    routes::admit(
+                        &mut self.live,
+                        Stream {
+                            key,
+                            mail,
+                            request,
+                            child: None,
+                            command,
+                            offset: 0,
+                            receipt: None,
+                            finished: false,
+                            draining: false,
+                            expires: now + 300000,
+                        },
+                    );
                     self.wire.idle = None;
                 }
                 Action::Data(key, _, _) | Action::Trailers(key) => {
-                    let s = self.live.iter_mut().find(|s| s.key == key).unwrap();
+                    let i = routes::keyed(&self.live, key).unwrap();
+                    let s = &mut self.live[i];
                     let mut state = s.mail.lock();
                     if let Action::Data(_, b, end) = action {
                         // After a stall, flush both releases until the peer resumes (D14).
@@ -261,7 +258,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     drop(state);
                     s.mail.changed.notify_one();
                 }
-                Action::Cancelled(key, _) => self.live.retain(|s| s.key != key),
+                Action::Cancelled(key, _) => {
+                    if let Some(i) = routes::keyed(&self.live, key) {
+                        routes::retire_row(&mut self.live, i);
+                    }
+                }
                 Action::Reset(id, e) => self.reset(id, e),
             }
         }
@@ -312,7 +313,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
         Ok(())
     }
     pub(super) fn joined(&mut self, key: Key) {
-        if let Some(s) = self.live.iter_mut().find(|s| s.key == key) {
+        if let Some(i) = routes::keyed(&self.live, key) {
+            let s = &mut self.live[i];
             s.child = None;
             s.mail.revisit();
         }
@@ -356,7 +358,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 if let Action::Reset(id, e) = self.streams.cancel(key)? {
                     self.wire.controls.push_back(Action::Reset(id, e));
                 }
-                self.live.remove(i);
+                routes::retire_row(&mut self.live, i);
             } else {
                 i += 1;
             }
@@ -469,12 +471,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
         }
         for (id, len, resume) in [first, second].into_iter().flatten() {
-            let Some(s) = self.live.iter_mut().find(|s| s.key.id() == id) else {
+            let whole = resume.is_none();
+            let Some(i) = routes::written(&mut self.live, id, resume) else {
                 continue;
             };
-            if let Some(cmd) = resume {
-                s.command = Some(cmd);
-            } else {
+            if whole {
+                let s = &mut self.live[i];
                 let (next, waiting) = s.mail.lock().written(len, s.receipt.is_some());
                 s.load(&mut self.streams, (next, false))?;
                 if waiting {
@@ -489,20 +491,20 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut i = 0;
         while i < self.live.len() {
             let s = &mut self.live[i];
-            if locked::take_covered(&mut s.receipt, self.wire.flushed) {
+            if let Some(mail) = routes::claim(s, self.wire.flushed) {
                 let returned = {
-                    let mut state = s.mail.lock();
+                    let mut state = mail.lock();
                     state.slot.flush();
                     state.discard();
                     state.returned
                 };
-                s.mail.changed.notify_one();
+                mail.changed.notify_one();
                 if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
                     self.wire.controls.push_back(Action::Reset(id, e));
                 }
                 // Built-in replies (including CONNECT's 501) have no child to wake us.
                 if s.child.is_none() && returned {
-                    self.live.remove(i);
+                    routes::retire_row(&mut self.live, i);
                     continue;
                 }
                 // Keep the abort right and the receipt until return and join.
@@ -738,7 +740,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
         };
         timer.set(None);
-        self.live.clear();
+        routes::teardown(&mut self.live);
         self.tasks.abort_all();
         // A peer that has left, or a scope that has run out of time, gets no more of it.
         if result != Err(Error::Cancel) {

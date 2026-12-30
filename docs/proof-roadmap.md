@@ -12,7 +12,7 @@ that the linked proof or test cannot close.
 1. **Keep credentials on origin — [`follow`](http-client-proof.md).** The [permit history](http-client-proof.md#redirect-fields) connects Location bytes to the filtered request. Connect response lookup and request serialization to the same history.
 2. **Keep responses with their borrower — [`check_idle`](http-client-proof.md).** The [permit](http-client-proof.md#one-poll-input-check) requires empty buffers and Pending from the `now` callback. Connect `fill` to that poll through `pin!`, `Pin::as_mut`, `poll_fn` and the tested budget scope.
 3. **Stop shared memory exhaustion — [`Budget::reserve` and `Charge::drop`](http2-output-proof.md#budget-lifetime).** The per-address step preserves the cap and live sum. Connect each Relaxed RMW to that step and each implicit destructor call to its unique live slot. Neither the std atomic contracts nor scope exit currently supplies that link.
-4. **Prevent false success after reset — [`Endpoint::send_piece`](http2-output-proof.md#terminal-command).** The checked guard transfers the same authority, and the first relock after close fails under the [same-mailbox await assumption](tcb.md#http2-driver-replay). Connect that transfer to std guard drop and async resumption, then check driver dispatch and teardown across stream reuse.
+4. **Prevent false success after reset — [`Endpoint::send_piece`](http2-output-proof.md#terminal-command).** The checked guard transfers the same authority, and the first relock after close fails under the [same-mailbox await assumption](tcb.md#http2-driver-replay). [Driver histories](http2-output-proof.md#driver-row-reuse) check dispatch, retirement and teardown across row reuse. Connect the checked transfers to implicit guard and row destruction and async resumption.
 5. **Prevent a lost network wake — [`Io::attempt`](core-readiness-proof.md).** `poll_registered` mutably captures the operation, and a competing drain need not wake this task. First pass attempt state explicitly and carry each outstanding report to retry or a covering wake for the current registration, including migration.
 
 **Shared wake boundary:** the [one-line request](tcb.md#waker-identity-is-not-a-call-receipt)
@@ -57,7 +57,7 @@ cover cancellation, failure and shutdown, not just the successful transition.
 
 | Part | Proved | Tested, assumed or open |
 | --- | --- | --- |
-| [HTTP/2 driver](http2-output-proof.md) | Short writes preserve the suffix; one terminal command succeeds only after a covering local flush. | Transport prefix assumed; async key pairing and retirement open. |
+| [HTTP/2 driver](http2-output-proof.md) | Dispatch survives row reuse; terminal success requires a local flush covering the issuing row's end. | Transport prefix, Arc identity, async call sites and implicit Drop assumed. |
 | [HTTP/2 mailbox](http2-output-proof.md#terminal-command) | Locked FIFO, close and receipt steps preserve closure or coverage under one authority. | Loom covers one slot race, not relock or wake delivery. |
 | [Present core](worker-induction.md) | Worker induction and [vacancy projections](vacancy-proof.md) cover admission, retry and close batches. | [FIFO progress](temporal.md) is conditional model evidence; full dispatch linkage open. |
 | [New core](core-park-proof.md) | SC seat steps, locked FIFO debits, [receiver and restart decisions](core-scopes-proof.md) and [shutdown projections](shutdown-proof.md) checked. | Stock races tested; unbounded conservation, callback delivery and payload identity open. |

@@ -349,6 +349,7 @@ row itself only when new evidence confirms or refines it.
 | 0315 | 2026-12-30 | Pass HTTP/1 loop permits by value and consume the handler error before awaiting conclusion | adopted | The checked transitions need no runtime log, and the sample connection future was 1504 bytes against 1520 before and 1536 with a separate success flag. | [Loop and layout](http-server-proof.md#across-requests) |
 | 0316 | 2026-12-30 | Own the byte or text callback in the HTTP/1 compactor | adopted | A second closure borrowing `FnMut` cannot be verified, while two variants let one in-place pass check both adapters without changing the public bound. | [Selection](http-client-proof.md#from-retain-to-compact) |
 | 0317 | 2026-12-30 | Carry the URL and fields through single-use redirect steps | adopted | One zero-byte ticket per exchange and one byte resolver for absolute, network and relative references prevent advancing with unfiltered fields without storing a history. | [Redirect fields](http-client-proof.md#redirect-fields) |
+| 0318 | 2026-12-30 | Retire HTTP/2 driver rows by checked index and drain from the front | adopted | Distinct live IDs permit one removal per reset and preserve the existing deque and allocation count; nine controls check dispatch through teardown and receipt. | [Driver row reuse](http2-output-proof.md#driver-row-reuse) |
 
 ## Sources that disagree
 

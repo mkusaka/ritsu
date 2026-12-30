@@ -8,10 +8,11 @@ tmp=$(mktemp -d .tools/h2-output.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 ln -s "$PWD/crates/ritsu-http-proto" "$tmp/ritsu-http-proto"
 work=$tmp/driver
-mkdir -p "$work/proofs" "$work/src/h2"
+mkdir -p "$work/proofs/support" "$work/src/h2"
 cp "$root" "$work/proofs/"
+cp "$(dirname "$root")/support/h2_routes.rs" "$work/proofs/support/"
 src=crates/ritsu-http/src/h2
-cp "$src"/{output,locked,slot,ledger,credit,settlement}.rs "$work/src/h2/"
+cp "$src"/{output,locked,slot,ledger,credit,settlement,routes}.rs "$work/src/h2/"
 reject() {
     local copy=$work/src/h2/$1.rs
     local routine=()
@@ -27,6 +28,15 @@ reject() {
     if [[ -n ${6:-} ]]; then grep -F -e 'postcondition not satisfied' -e "$4" "$tmp/log"; fi
     echo "Rejected HTTP/2 output rule: $3"
 }
+reject routes 'return Some(i);' 'return Some(0);' 'key_id(live@[i.unwrap() as int].key) == id' '' find
+reject routes 'live[i].command = cmd;' 'live[0].command = cmd;' 'final(live)@ == old(live)@.update' '' written
+reject routes 'live[i].key == key' 'live[i].key.id() == key.id()' 'live@[r.unwrap() as int].key == key' '' keyed
+reject routes 'live.push_back(row);' 'live.push_front(row);' 'old(live)@.push(row)' '' admit
+reject routes 'live.remove(i)' 'live.remove(0)' 'old(live)@[i as int]' '' retire_row
+reject routes 'pending && live[i].receipt.is_none()' 'pending' 'r == Some(old(live)@[j])' '' reset_row
+reject routes 'live.pop_front()' 'live.pop_back()' 'Some(old(live)@[0])' '' exit
+reject routes 'exit(live)' 'if live.len() == 1 { None } else { exit(live) }' 'ensures live@.len() == 0' 'loop invariant not satisfied' teardown
+reject routes 'locked::take_covered(&mut row.receipt, flushed)' 'locked::take_covered(&mut row.receipt, u64::MAX)' 'old(row).receipt.unwrap() <= flushed' '' claim
 reject slot 'Self::Closed => Err(())' 'Self::Closed => Ok(true)' 'r == Ok(true)' '' receipt
 reject locked 'if n <= flushed' 'if n.saturating_sub(1) <= flushed' 'r == (old(end).is_some()' '' take_covered
 reject locked 'std::mem::swap(&mut q[0], &mut next);' 'if next.is_none() { std::mem::swap(&mut q[0], &mut next); }' 'waiting(*old(q), *old(s)) == one(r)' '' dequeue

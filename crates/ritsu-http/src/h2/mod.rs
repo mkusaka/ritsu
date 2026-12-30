@@ -16,6 +16,7 @@ mod ledger;
 mod locked;
 pub(crate) mod mail;
 mod output;
+mod routes;
 mod settlement;
 mod slot;
 #[cfg(test)]

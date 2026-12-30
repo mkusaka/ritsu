@@ -112,8 +112,8 @@ The [same-mailbox await assumption](tcb.md#http2-driver-replay) connects that
 transfer to `MutexGuard` and the suspended future. The [std contract](../crates/verus-memory/proofs/support/std_specs.rs)
 alone gives `protects`, not the identity of the returned resource. Notification
 is not evidence of progress or coverage. `receipt` is nonconsuming; callback
-delivery, one return or drop, correct driver dispatch and close on every exit
-are not proved here.
+delivery and implicit destruction still require the adapter. The [driver
+history](#driver-row-reuse) checks dispatch and which owners leave the deque.
 
 `seeded_terminal_relock_after_reset_close_or_exit` exercises 36 schedules:
 reset, close or driver exit while queued, after a short write, after acceptance
@@ -122,6 +122,42 @@ After retirement it keeps the old future through a successor's successful
 send in the same driver storage. A reset after a published flush need not
 retract it. The four focused controls reject success on Closed, coverage a
 byte early, dequeue of a successor and loss of the terminal borrow on Pending.
+
+## Driver row reuse
+
+The driver can still owe a receipt after the protocol has retired the ID.
+[Production routes](../crates/ritsu-http/src/h2/routes.rs) operate on the
+same `VecDeque` and row fields as `Driver`. `receive` in the [history
+proof](../crates/ritsu-http/proofs/support/h2_routes.rs) calls `Streams::receive`:
+both admissions exceed the previous protocol high-water mark, including
+IDs retained only by the driver. No second table or generation is needed.
+
+`follow` watches any one admitted row over arbitrary finite sequences of
+fresh admissions, rotations, indexed removals, full-key cancellations,
+resets and exit. A reset for a protocol-retired ID removes the driver row
+only while a receipt is outstanding. `tracks` retains the row or its unique
+removal, not its position. Lookup by ID fails after removal even if later
+admissions reuse the index. `keyed` additionally compares the epoch.
+`completed` connects `output::finish` to `written`: a late split owner cannot
+replace another row's command. `teardown` removes the original sequence in
+order down to the empty deque. Rust runs the destructors, not Verus.
+
+`terminal_command` runs one history while queued, looks up the issuing key,
+and passes the row's own fields to selection. `terminal_grant` also accepts
+an arbitrary earlier command prefix and an occupied batch if the final
+fragment fits. A second history follows the selected end. Removal on either
+side runs `locked::close` and checks the sender's first relock. Otherwise
+`settle` checks short polls, cancellation and a publication race: `claim`
+returns only that mailbox and only once the flush covers that end. Success
+requires the ticket's bytes through its last frame, not a sibling's flush.
+The proof composes serialized cuts; it does not verify async lowering, the
+transport or that Rust calls Drop. See the [assumptions](tcb.md#http2-driver-replay).
+
+Run the output root and control script above. Nine route controls change the
+ID lookup, split destination, epoch check, insertion order, removal index,
+pending reset, exit order, final removal and covering flush. The coverage
+scanner reports `routes.rs` as `no-production` for the same feature gate as
+`output.rs`; the replay crate compiles both.
 
 ## Paired ownership
 
