@@ -15,6 +15,16 @@ pub use crate::{
     stream::simulated::from_sim_interval,
 };
 
+pub use crate::executor::LocalPoller;
+
+/// Reuse the local task queue with another event loop and its sticky interrupt.
+pub fn local_executor(
+    poller: impl LocalPoller + 'static,
+    interrupt: std::task::Waker,
+) -> crate::LocalExecutor {
+    crate::LocalExecutor::external(poller, interrupt)
+}
+
 /// The budget of [`crate::coop`] for a scheduler and for operations of its own.
 pub mod budget {
     use std::task::{Context, Poll};

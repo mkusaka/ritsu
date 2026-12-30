@@ -3362,3 +3362,9 @@ close fails under the [same-mailbox await contract](tcb.md#http2-driver-replay).
 including 36 reset, close and exit schedules. `driver_poll_counts` still
 reported 3 and 104 polls. Can the std mutex contract carry the checked
 resource through implicit guard drop without an async adapter assumption?
+
+## 2026-12-30 — Local waits on the prototype core
+
+The [local executor](local-executor-new-core.md) drives sockets and timers on the caller without a worker. Before promotion an idle or busy former owner stranded a read. `cargo +stable test --locked -p ritsu-core-proto --test local_executor --test local_park` passes all three handoffs including drop, nested and foreign waits, busy timer service and a Loom model of publication against a sticky interrupt. `--lib promotion_withdraws` checks the old key is gone with a second reader. These are tests, not an extension of the readiness or timer proofs; progress assumes kernel service and returning callbacks.
+
+`--test task_cost local_wait_costs -- --nocapture` counted 32, 0, 0 owner allocations per 32 warmed spawns, timers and socket waits in both arms. Process call counts on macOS fell for both waits; see the [method and remaining cases](local-executor-new-core.md#counts-against-localexecutornew). No speed claim. How should another thread help a blocked private owner without adding a wake to every wait?

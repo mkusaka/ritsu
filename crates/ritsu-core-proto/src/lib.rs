@@ -19,10 +19,14 @@ mod future {
     //! The names that the files of `ritsu` use, see `io`.
     pub(crate) use crate::base::{race, try_join};
 }
+#[cfg(not(ritsu_model))]
+mod executor;
 pub mod group;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod io;
 pub mod local;
+#[cfg(not(ritsu_model))]
+pub use executor::LocalExecutor;
 mod marks;
 #[cfg(feature = "counters")]
 pub mod metrics;
@@ -57,16 +61,3 @@ pub mod udp;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod unix;
 mod waiters;
-
-/// For the unit tests of the files of `ritsu`.
-#[cfg(all(test, unix, not(ritsu_model)))]
-struct LocalExecutor(runtime::Runtime);
-#[cfg(all(test, unix, not(ritsu_model)))]
-impl LocalExecutor {
-    fn new() -> Self {
-        Self(runtime::Builder::new(1).build().unwrap())
-    }
-    fn run_until<F: std::future::Future>(&self, future: F) -> F::Output {
-        self.0.block_on(future)
-    }
-}

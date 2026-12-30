@@ -38,3 +38,8 @@ pub(crate) use ritsu::{
     internal::test_clock::{current as current_test_clock, drive, Others},
     time::Timer,
 };
+#[cfg(not(ritsu_model))]
+pub(crate) use ritsu::{
+    internal::{local_executor, LocalPoller},
+    LocalExecutor, Task,
+};

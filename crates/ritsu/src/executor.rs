@@ -36,6 +36,25 @@ pub(crate) use notify_steps::after_release;
 mod root_probe;
 use root_probe::{announce, recheck, spin_allowance, OwnerWait};
 
+/// The owner side of a private event queue for the experimental core.
+pub trait LocalPoller {
+    /// Wait for events or a sticky interrupt, then deliver the batch.
+    fn park(&mut self);
+    /// Check for events during busy dispatch. Return whether callbacks could run.
+    #[cfg(feature = "internals")]
+    fn turn(&mut self) -> bool;
+}
+
+impl LocalPoller for Poller {
+    fn park(&mut self) {
+        Poller::park(self)
+    }
+    #[cfg(feature = "internals")]
+    fn turn(&mut self) -> bool {
+        Poller::turn(self)
+    }
+}
+
 enum Dispatch {
     Root,
     Task(Arc<Signal>),
@@ -55,6 +74,8 @@ struct Queue {
     announced: AtomicBool,
     // Set if the owner sleeps in its own readiness queue.
     parker: Option<Arc<Parker>>,
+    #[cfg(feature = "internals")]
+    external: Option<Waker>,
     #[cfg(all(test, target_os = "linux"))]
     interrupt: Option<Waker>,
 }
@@ -87,6 +108,10 @@ impl Queue {
             root.wake_by_ref();
             return;
         }
+        #[cfg(feature = "internals")]
+        if let Some(waker) = &self.external {
+            return waker.wake_by_ref();
+        }
         if let Some(parker) = &self.parker {
             return parker.unpark();
         }
@@ -99,7 +124,12 @@ impl Queue {
         }
     }
 
-    fn wait(&self, budget: u16, misses: &mut u16, mut poller: Option<&mut Poller>) -> Dispatch {
+    fn wait<P: LocalPoller + ?Sized>(
+        &self,
+        budget: u16,
+        misses: &mut u16,
+        poller: &mut Option<&mut P>,
+    ) -> Dispatch {
         let mut checked = false;
         let mut ready = self.ready.lock().unwrap();
         loop {
@@ -136,7 +166,7 @@ impl Queue {
                         }
                     }
                     ready.mode = OwnerWait::Parked;
-                    ready = match poller.as_deref_mut() {
+                    ready = match poller {
                         // A publisher that sees Parked from here on leaves
                         // a notification, which ends or prevents the sleep.
                         Some(poller) => {
@@ -435,6 +465,8 @@ pub struct LocalExecutor {
     recycler: Rc<Recycler>,
     driving: Cell<bool>,
     poller: Option<RefCell<Poller>>,
+    #[cfg(feature = "internals")]
+    external: Option<RefCell<Box<dyn LocalPoller>>>,
 }
 
 impl LocalExecutor {
@@ -473,6 +505,18 @@ impl LocalExecutor {
     /// Whether [`Self::run_until`] waits for sockets on the calling thread.
     pub fn polls_io(&self) -> bool {
         self.poller.is_some()
+    }
+
+    #[cfg(feature = "internals")]
+    pub(crate) fn external(poller: impl LocalPoller + 'static, interrupt: Waker) -> Self {
+        Self {
+            queue: Arc::new(Queue {
+                external: Some(interrupt),
+                ..Queue::default()
+            }),
+            external: Some(RefCell::new(Box::new(poller))),
+            ..Self::default()
+        }
     }
 
     // The private Linux fixture only drives this queue via tick().
@@ -626,12 +670,21 @@ impl LocalExecutor {
         let mut poller = self.poller.as_ref().map(RefCell::borrow_mut);
         // Released after the root future, also on unwind.
         let _attending = attend(poller.as_deref());
+        #[cfg(not(feature = "internals"))]
+        let mut poller = poller.as_deref_mut();
+        #[cfg(feature = "internals")]
+        let mut external = self.external.as_ref().map(RefCell::borrow_mut);
+        #[cfg(feature = "internals")]
+        let mut poller = match external.as_deref_mut() {
+            Some(other) => Some(other.as_mut()),
+            None => poller.as_deref_mut().map(|p| p as &mut dyn LocalPoller),
+        };
         let waker = Waker::from(self.queue.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = std::pin::pin!(future);
         self.queue.wake_by_ref();
         loop {
-            let next = self.queue.wait(budget, &mut misses, poller.as_deref_mut());
+            let next = self.queue.wait(budget, &mut misses, &mut poller);
             let mut look = || poller.as_mut().is_some_and(|poller| poller.turn());
             match next {
                 Dispatch::Task(signal) => self.dispatch(signal, || {
