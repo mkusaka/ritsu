@@ -196,6 +196,42 @@ pub(crate) fn pair<R, W>(
     (receiver, Sender(shared))
 }
 
+#[test]
+fn split_conversions_can_inspect_the_other_half() {
+    use crate::{frame::Role, Config};
+    struct Sink;
+    impl AsyncWrite for Sink {
+        async fn write<'a>(&'a mut self, bytes: &'a [u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+    }
+    impl AsyncRead for Sink {
+        async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+    struct Inspect<'a>(&'a Shared<Sink>);
+    impl From<Inspect<'_>> for Payload<'static> {
+        fn from(value: Inspect<'_>) -> Self {
+            assert!(value.0.state.try_lock().is_ok());
+            Payload::Text("ok")
+        }
+    }
+    impl From<Inspect<'_>> for Option<CloseFrame> {
+        fn from(value: Inspect<'_>) -> Self {
+            assert!(value.0.state.try_lock().is_ok());
+            None
+        }
+    }
+    let socket = WebSocket::new(Sink, Role::Server, Config::default(), vec![]).unwrap();
+    let (mut rx, mut tx) = socket.into_split(|_| (Sink, Sink));
+    tx.queue(Inspect(&rx.link.shared)).unwrap();
+    rx.start_close(Inspect(&tx.0));
+    ritsu::LocalExecutor::new()
+        .run_until(tx.close(Inspect(&rx.link.shared)))
+        .unwrap();
+}
+
 struct Half<R, W> {
     reader: R,
     shared: Owner<W>,
@@ -323,7 +359,8 @@ impl<R: AsyncRead, W: AsyncWrite> Receiver<R, W> {
     /// Queue a close frame after all accepted messages. See
     /// [`WebSocket::start_close`](crate::WebSocket::start_close).
     pub fn start_close(&mut self, frame: impl Into<Option<CloseFrame>>) {
-        self.link.shared.with(|out| out.start_close(frame.into()));
+        let frame = frame.into();
+        self.link.shared.with(|out| out.start_close(frame));
     }
 
     /// Close and wait for the peer, discarding remaining messages. See
@@ -367,7 +404,8 @@ impl<W: AsyncWrite> Sender<W> {
     /// error, not at all. A pending receive starts to send it, otherwise it
     /// waits for [`flush`](Self::flush).
     pub fn queue<'a>(&mut self, message: impl Into<Payload<'a>>) -> Result<(), Error> {
-        self.0.lock().out.queue(message.into())?;
+        let payload = message.into();
+        self.0.lock().out.queue(payload)?;
         self.0.residue.notify_all();
         Ok(())
     }
@@ -391,7 +429,8 @@ impl<W: AsyncWrite> Sender<W> {
     /// observes the end of the closing handshake. Dropping the future does not
     /// revoke the close.
     pub async fn close(&mut self, frame: impl Into<Option<CloseFrame>>) -> Result<(), Error> {
-        self.0.with(|out| out.start_close(frame.into()));
+        let frame = frame.into();
+        self.0.with(|out| out.start_close(frame));
         self.0.residue.notify_all();
         let _ = self.0.flush().await;
         self.0.lock().out.close_result()
