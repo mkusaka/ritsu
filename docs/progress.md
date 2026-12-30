@@ -3729,3 +3729,18 @@ holder. Repeat with another grant: the retry never gets a wake, even if all
 holders finish promptly. The mixed test instead drops the grant with no
 successor queued. Counting debits and bounding callback chains do not prove
 progress. How can both lines get turns without reserving a seat for a retry?
+
+## Five first programs
+
+2026-12-30 — Five external path consumers exercised loopback chat with
+SIGINT, JSON with two connection slots and a timed blocking job, 50 HTTPS
+paths with eight active requests, a bidirectional split WebSocket relay and
+a cancelled file copy. The first HTTPS client implemented `Connect` by hand:
+default rustdoc hid the `ritsu-tls` feature. The same fixture passed with
+`HttpsConnector` and `future::buffered`. These are smoke tests, not proofs
+or throughput measurements. The TLS fixture trusted a local test root.
+
+Recheck the [examples](coming-from-tokio.md#first-programs) with
+`cargo +stable test --locked --doc -p ritsu -p ritsu-http -p ritsu-tls -p ritsu-ws --features ritsu/signal,ritsu-tls/http`
+(93 passed on macOS). Should the owned write keep the short name? See the
+[ranked proposals](api-review.md#five-first-programs-ranked-proposals).

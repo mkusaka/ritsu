@@ -20,6 +20,22 @@ No accepted change remains outside the core migration. At `ff09a852` all 18 defi
 
 Three smaller findings below are closed. `Limited` now propagates through `?` with the retry delay intact (0332). `ClientResponse` supports `unwrap_err` even for a stream without `Debug`; only the numeric status prints (0333). The [upgrade example](../crates/ritsu-ws/src/http.rs) maps the configured public scheme explicitly (0334). Cancelling `Client::get` cannot retract a request. For a pooled response, cancelling `read` loses nothing, but `read_to_end` discards its accumulated bytes; `finish_request` can resume.
 
+## Five first programs: ranked proposals
+
+**Decide 1 and 2 before 1.0.** Both change existing call sites. The rest
+can wait. These are proposals, not decisions or working replacements. Rank
+reflects the cost of a mistake first, then repeated caller code. See the
+[first programs](coming-from-tokio.md#first-programs) for today's recipes.
+
+| Rank and task | Before | Proposed after | Recommendation |
+| --- | --- | --- | --- |
+| 1. Copy: distinguish owned and borrowed writes | `file.write_all(bytes).await?;` or `Transfer::new(&buf[..n]).write_all(&mut file).await?;` | `file.write_all_owned(bytes).await?;` or `file.write_all(&buf[..n]).await?;` | Decide the inherent name before freeze. Renaming breaks callers; a trait method alone can be hidden by the owned method. Preserve the option to resume a `Transfer` and warn that cancelling a write cannot roll it back. |
+| 2. JSON: distinguish an application timeout from a protocol timeout | `Error::Timeout("metadata")` | `Error::Timeout(Phase::Application("metadata"))` | Decide the phase enum below before freeze. Keep dependency labels; changing string matches later breaks error handling. A handler that wants a JSON 504 must still send it. |
+| 3. JSON: avoid repeated header construction | `Response::new(status).header("content-type", "application/json")?.body(bytes)` | `Response::json_bytes(status, bytes)` | Additive; consider only for already encoded bytes. It would neither validate JSON nor add a serializer dependency. |
+| 4. Relay: specialize the common TCP split | `socket.into_split(TcpStream::into_split)` | `socket.into_tcp_split()` | Defer. One shorter call does not justify a method per transport. Keep the explicit splitter for TLS and custom streams. |
+| 5. HTTPS: bound a batch | `if jobs.len() == 8 { jobs.join_next().await; }` plus spawn and final drain | `buffered(requests, 8.try_into().unwrap()).await` | Already available. Prefer it for a finite batch when retaining results is acceptable. Keep status checks and body consumption inside each future. No HTTP-specific scheduler. |
+| 6. Chat: keep a signal across accepts | `let mut stop = std::pin::pin!(signal::ctrl_c());` then `result = &mut stop` | `let mut stop = signal::Termination::new()?;` then `result = stop.recv()` | Already available if SIGTERM should also stop the server. Keep Ctrl-C alone for SIGINT only. No new shutdown helper. |
+
 ## Owner choices
 
 These are recommendations, not accepted changes. Costs are inferred from callers and signatures.
