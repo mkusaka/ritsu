@@ -2,6 +2,8 @@
 mod check;
 mod join;
 mod length;
+#[cfg(test)]
+mod tests;
 
 use super::{
     frame,

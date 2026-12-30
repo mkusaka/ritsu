@@ -268,3 +268,30 @@ pub(super) fn head_size(input: &[u8], max_fields: usize, used: usize, cap: usize
         estimate
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_words_use_all_four_bytes() {
+        let max = u32::MAX as usize;
+        let p = prefix(max, 0x0102_0304, 0x0001_0000).unwrap();
+        assert_eq!(number(&p, 0), max);
+        assert_eq!(number(&p, 4), 0x0102_0304);
+        assert_eq!(number(&p, 8), 0x0001_0000);
+        if let Some(n) = max.checked_add(1) {
+            assert_eq!(prefix(n, 1, 0), None);
+        }
+        let empty = prefix(PREFIX, 0, 0).unwrap();
+        assert_eq!(Entries(&empty).split(), Some((PREFIX, &[][..], &[][..])));
+    }
+
+    #[test]
+    fn head_estimate_stops_at_the_remaining_byte_or_field_budget() {
+        let input = b"GET / HTTP/1.1\r\na: b\r\nc: d\r\n";
+        assert_eq!(head_size(input, 2, 12, 26), 14);
+        assert_eq!(head_size(input, 1, 0, input.len()), 2 * PREFIX + 5);
+        assert_eq!(head_size(input, 3, 0, input.len()), 4 * PREFIX + 10);
+    }
+}

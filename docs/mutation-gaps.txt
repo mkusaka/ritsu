@@ -1,4 +1,10 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
+same  crates/ritsu-http-proto/src/packed.rs  replace % with + in bytes  (n / 256 % 256) as u8,  After division by 256 the u32 quotient has at most 24 bits. Adding 256 cannot overflow and casting to u8 keeps exactly the remainder
+same  crates/ritsu-http-proto/src/packed.rs  replace % with + in bytes  (n / 65536 % 256) as u8,  After division by 65536 the u32 quotient has at most 16 bits. Adding 256 cannot overflow and casting to u8 keeps exactly the remainder
+same  crates/ritsu-http-proto/src/packed.rs  replace < with <= in head_size  let end = if input.len() < budget {  When the branches differ both bounds are equal
+same  crates/ritsu-http-proto/src/packed.rs  replace > with >= in head_size  let estimate = if start > size { start } else { size };  At equality the start line and field estimates have the same size
+same  crates/ritsu-http-proto/src/packed.rs  replace > with >= in head_size  if estimate > isize::MAX as usize {  At equality returning the clamp or the estimate gives isize::MAX either way
+same  crates/ritsu-http-proto/src/h3/qpack/stream.rs  replace < with <= in section  && i < 11  From offset 2 the ninth digit has shift 56. A continuation fails and a final digit returns success or failure, so the loop never retests at offset 11
 same  crates/ritsu-http-proto/src/plain.rs  replace < with <= in copy_plain  let len = if input.len() < room {  Only equality changes branches, and both yield the same byte count then
 same  crates/ritsu-http-proto/src/plain.rs  replace | with ^ in copy_plain  found = found | (block[k] == b'\r') | (block[k] == b'\n');  XOR binds more tightly than OR, so only the two comparisons are XORed. One byte cannot be both CR and LF, and found remains sticky
 same  crates/ritsu-http-proto/src/h2/frame.rs  replace | with ^ in Header::valid_output  0 => 1 | PADDED,  DATA flags 1 and 8 have no common bits, so XOR and OR both allow exactly 0x09

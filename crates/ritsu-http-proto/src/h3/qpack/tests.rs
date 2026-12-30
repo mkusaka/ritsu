@@ -162,6 +162,58 @@ proptest::proptest! {
 }
 
 #[test]
+fn indexed_and_literal_lines_spend_only_their_room() {
+    // Static index 1 is :path /, five bytes for the name and one for the value.
+    for (wire, size) in [
+        (&[192][..], 10),
+        (&[193], 6),
+        (&[81, 0], 5),
+        (&[33, b'x', 1, b'y'], 2),
+    ] {
+        let read = |room| line::line(&table::STATIC, wire, room, &expand);
+        assert!(read(size).unwrap().1.is_empty());
+        assert_eq!(read(size - 1).err(), Some(Error::Limit));
+        assert_eq!(read(0).err(), Some(Error::Limit));
+    }
+    // Two empty fields spend exactly 64 bytes; the last Huffman string gets no scratch.
+    decode::decode(&table::STATIC, 64, &[0, 0, 32, 0, 32, 128], &|_, out| {
+        assert!(out.is_empty());
+        Ok(0)
+    })
+    .unwrap();
+    let wire = [0, 0, 32, 0];
+    for limit in [31, 32] {
+        let result = decode::decode(&table::STATIC, limit, &wire, &expand);
+        assert_eq!(result.is_ok(), limit == 32);
+    }
+    assert_eq!(
+        decode(Head, &[0; 65536]).err(),
+        Some(Error::DecompressionFailed)
+    );
+}
+
+#[test]
+fn integer_prefix_and_continuation_boundaries() {
+    assert!(decode(Head, &[0, 0]).unwrap().is_empty());
+    for (n, expected) in [
+        (7, &[39, 0][..]),
+        (135, &[39, 128, 1]),
+        (392, &[39, 129, 3]),
+    ] {
+        let mut wire = Vec::new();
+        number::emit(&mut wire, 32, 7, n);
+        assert_eq!(wire, expected);
+        assert_eq!(number::number(&wire, 32, 7), Some((n, wire.len())));
+    }
+    assert_eq!(number::number(&[32], 32, 7), Some((0, 1)));
+    assert_eq!(number::number(&[40, 0], 32, 7), None);
+    let mut overlong = [128; 11];
+    overlong[0] = 39;
+    overlong[10] = 0;
+    assert_eq!(number::number(&overlong, 32, 7), None);
+}
+
+#[test]
 fn zero_capacity_instructions_at_every_split() {
     let enc = Instructions::encoder();
     let dec = Instructions::decoder();

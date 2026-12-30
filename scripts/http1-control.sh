@@ -132,6 +132,7 @@ packed_control() {
     echo "Rejected HTTP/1 packed mutation: $1 -> $2 ($3)"
 }
 packed_control head_size 'let budget = cap - used;' 'let budget = cap;' 'postcondition not satisfied'
+packed_control head_size 'estimate > isize::MAX' 'estimate == isize::MAX' 'postcondition not satisfied'
 packed_control split 'number(input, 8)' 'number(input, 4)' 'postcondition not satisfied'
 packed_control split 'number(input, 8)' 'number(input, 9)' 'precondition not satisfied'
 packed_control split 'self.0 = &input[n..]' 'self.0 = input' 'postcondition not satisfied'
