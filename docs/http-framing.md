@@ -456,3 +456,20 @@ With the same stable release assembly command above, the bulk loop handles
 reads the destination nor tests capacity inside the loop. One odd block
 uses the same operations outside the loop. This predicts less memory
 traffic, not a CPU result. Repeat the four-case gate without changing it.
+
+[Run 52646901835](https://github.com/mkusaka/ritsu/actions/runs/52646901835)
+at `179e05df`, same comparison and 12 rounds, hosts 1–4:
+
+| Case | 1 | 2 | 3 | 4 | Median CPU |
+| --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.1183/0.9989 | 1.1455/0.9982 | 1.0845/1.0033 | 1.0876/0.9960 | 1.1029 |
+| WS 4 KiB | 1.0070/0.9980 | 1.0145/1.0010 | 1.0717/0.9992 | 1.0310/0.9977 | 1.0228 |
+| WS 1 MiB | 0.9814/0.9847 | 1.0153/0.9810 | 1.0038/1.0006 | 0.9961/0.9983 | 0.9999 |
+| Chunked | 0.9753/1.0058 | 0.9695/0.9967 | 0.8919/0.9860 | 0.8957/1.0077 | 0.9326 |
+
+125 B fails everywhere despite 1238 → 1228 instructions on host 1. The
+13 tail pushes each check capacity and publish length in x86_64 assembly.
+Test a verified 16-byte stack buffer to replace them with one bounded copy.
+This cannot directly fix aligned 4 KiB (2980 → 3205 instructions; median
+passes but only two hosts ≤1.03). 1 MiB passes despite 362628 → 460493
+instructions. Instruction count alone predicts neither result.

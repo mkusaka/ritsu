@@ -101,19 +101,28 @@ fn append_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
 #[cfg_attr(verus_only, verus_spec(ensures final(out)@ == old(out)@ + masked(bytes@, key, 0)))]
 pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     out.reserve(bytes.len());
-    let mut i = bytes.len() - bytes.len() % 16;
-    append_blocks(out, key, &bytes[..i]);
+    let n = bytes.len() % 16;
+    let start = bytes.len() - n;
+    append_blocks(out, key, &bytes[..start]);
     #[cfg(verus_only)]
-    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(i as int)); }
-    #[cfg_attr(verus_only, verus_spec(
-        invariant i <= bytes.len(), out@ == old(out)@ + masked(bytes@, key, 0).take(i as int),
-        decreases bytes.len() - i,
-    ))]
-    while i < bytes.len() {
-        out.push(bytes[i] ^ key[i % 4]);
-        i += 1;
+    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(start as int)); }
+    if n != 0 {
+        // Stage the remainder so Vec checks capacity once, not once per byte.
+        let rest = &bytes[start..];
+        let mut tail = [0u8; 16];
+        let mut i = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant i <= n, n < 16, rest.len() == n,
+                forall|j: int| 0 <= j < i ==> #[trigger] tail@[j] == rest@[j] ^ key@[j % 4],
+            decreases n - i,
+        ))]
+        while i < n {
+            tail[i] = rest[i] ^ key[i % 4];
+            i += 1;
+        }
         #[cfg(verus_only)]
-        proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(i as int)); }
+        proof! { assert(tail@.take(n as int) =~= masked(bytes@, key, 0).skip(start as int)); }
+        out.extend_from_slice(&tail[..n]);
     }
     #[cfg(verus_only)]
     proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }

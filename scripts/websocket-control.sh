@@ -67,7 +67,7 @@ ws_mask_control turned 'offset % 4' 'offset % 3'
 ws_mask_control xor 'bytes[i] ^= key[i % 4]' 'bytes[i] ^= key[i % 3]'
 ws_mask_control blocks 'xor(&mut bytes[i..], phase)' 'xor(&mut bytes[i..], [0; 4])'
 ws_mask_control extend_masked 'append_blocks(out, key,' 'append_blocks(out, [0; 4],'
-ws_mask_control extend_masked 'out.push(bytes[i] ^ key[i % 4])' 'out.push(bytes[i])'
+ws_mask_control extend_masked 'tail[i] = rest[i] ^ key[i % 4]' 'tail[i] = rest[i]'
 # The codec root also needs the ordinary message types and checked UTF-8 contracts.
 mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"

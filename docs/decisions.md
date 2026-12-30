@@ -313,6 +313,7 @@ row itself only when new evidence confirms or refines it.
 | 0279 | 2026-12-30 | Let HTTP/2 follow the body, write, rate and idle limits of `ServerConfig` | adopted | The fixed 1 MiB, 30 s and 60 s ignored the settings of the application, and an upload over 1 MiB got a reset instead of 413. The 300 s stream lifetime and the 10 s frame deadline stay fixed, because no HTTP/1.1 field means the same. | [Limits](http2-api.md#limits-that-applications-meet), [test](../crates/ritsu-compat/tests/requests.rs) |
 | 0280 | 2026-12-30 | Close an HTTP/2 connection once it is empty after any GOAWAY, not only on shutdown | adopted | After refusing early requests the driver admitted nothing more but kept the connection until the client left or 60 s passed. | [Flow](http2-design.md#two-layers-one-owner-of-wire-order), [test](../crates/ritsu-http/src/h2/acceptance.rs) |
 | 0281 | 2026-12-30 | Fuse WebSocket append with a trusted whole-block iterator | open | Two passes cost 44.8% extra CPU at 1 MiB. The iterator handles 32 bytes per branch on both targets without a capacity check. Verus lacks iterator contracts; keep the split, XOR and tail verified. | [Trial](http-framing.md#mask-and-chunk-follow-up-obligations), [trust](tcb.md#websocket-mask-append) |
+| 0282 | 2026-12-30 | Stage the masked remainder before appending | open | At 125 B the 13 tail pushes each checked capacity and the CPU ratio was 1.1029. Try one bounded copy without changing the aligned path or adding trust. | [Trial](http-framing.md#mask-and-chunk-follow-up-obligations) |
 
 ## Sources that disagree
 
