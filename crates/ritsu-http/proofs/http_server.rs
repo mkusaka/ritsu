@@ -23,7 +23,8 @@ fn deadline(c: &ServerConfig, waited: Duration, rate: Duration, begin: Duration,
 {
     let limit = wait::body(c, rate, waited);
     let elapsed = now - begin;
-    let charged = waited.saturating_add(elapsed);
+    let mut charged = waited;
+    wait::charge(&mut charged, elapsed);
     let next = wait::body(c, rate, charged);
     assert(next <= limit);
     assert(waited + elapsed >= c.body_total_timeout || waited + elapsed >= rate ==> next == 0);
@@ -119,6 +120,7 @@ enum Call<'a> {
     InterimFlush(bool),
     Conclude { outcome: Option<Result<(), ()>>, gone: bool, unflushed: bool },
     Decode(Option<u64>, bool),
+    DrainTimeout,
 }
 
 enum Cursor {
@@ -181,7 +183,11 @@ fn connection(calls: &[Call], budget: u64, config: &ServerConfig) -> (counts: (u
         match (next, call) {
             (Cursor::Head(permit), Call::Admit { connect, unknown, head: h, expect: e, persistent }) => {
                 let idle = wait::idle(&permit, config);
-                let (limit, parsed) = wait::scan(permit, config);
+                let (limit, scan) = wait::scan(permit, config);
+                let parsed = match wait::scanned(scan, Ok::<_, ()>(Ok(Some(i))), ()) {
+                    Ok(Some((id, parsed))) => { assert(id == i); parsed },
+                    _ => { assert(false); break; },
+                };
                 assert(idle == config.idle_timeout && limit == config.header_timeout);
                 let active = match wait::dispatch(parsed, connect, unknown) {
                     Ok(active) => active, Err(_) => break,
@@ -284,9 +290,14 @@ fn connection(calls: &[Call], budget: u64, config: &ServerConfig) -> (counts: (u
                 };
                 // A clean return can supply the missing finish, including
                 // the terminal chunk on a successful flush.
-                if clean.is_some() && !matches!(sending, Sending::NotStarted) {
-                    if sending.finish().is_err() { break; }
-                    sending = Sending::Complete;
+                match wait::ending(sending, &clean, &mut keep) {
+                    wait::Ending::Refuse => { assert(!keep && finals + 1 == admitted); break; },
+                    wait::Ending::Finish => {
+                        assert(finals == admitted && clean.is_some());
+                        if sending.finish().is_err() { break; }
+                        sending = Sending::Complete;
+                    },
+                    wait::Ending::Leave => { assert(clean.is_none()); },
                 }
                 match wait::conclude(clean, sending, gone, broken, unflushed, keep, budget) {
                     wait::After::Drain(drain, left) => {
@@ -299,6 +310,13 @@ fn connection(calls: &[Call], budget: u64, config: &ServerConfig) -> (counts: (u
                     },
                     _ => break,
                 }
+            },
+            (Cursor::Draining(permit, _), Call::DrainTimeout) => {
+                let done = wait::drained::<(), ()>(Err(())).unwrap();
+                assert(!done);
+                let next = wait::resume(permit, done, false);
+                assert(next.is_none());
+                break;
             },
             (Cursor::Draining(permit, left), Call::Decode(data, shutdown)) => {
                 next = match drain(left, data) {

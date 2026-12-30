@@ -149,6 +149,25 @@ input cursor. `exchange_drop_requires_a_clean_finish_before_another_handler`,
 No assumption of panic-free user code, or guarantee of recovery from a
 second panic during unwind, is implied.
 
+At the [server cuts](http-server-proof.md#dropping-a-suspended-connection),
+trust the compiler to preserve the same pinned child and live locals on
+Pending, resume once per poll at that child, and on cancellation run live
+destructors once without continuing the loop. In particular `Request::drop`
+must decrement the same monitor, `Stopwatch::drop` must supply the elapsed
+sample to `charge`, and dropping a timer must release its registration.
+The `u128` proof of `charge` uses a larger saturation point than `Duration`;
+both are monotone and reach every representable limit on overflow. Assume
+zero for default duration. `drop_after_each_poll` and
+`cancelling_collection_releases_the_request_but_not_an_outstanding_loan`
+check observable cleanup, not driver slot reclamation. The separate runtime
+test `cancelling_or_resetting_timers_releases_every_registration` exercises
+registration removal. The test-clock tests
+`cancelling_a_read_does_not_refund_elapsed_body_time`,
+`interrupted_writes_do_not_restart_the_progress_timeout` and
+`flushes_share_the_response_rate_budget_with_writes` exercise timer wiring.
+`failing_and_panicking_handlers_only_end_their_connection` checks unwind
+capture. The loop cannot revoke a retained exchange or an upgraded stream.
+
 ### HTTP idle probe
 
 The [idle decision](http-client-proof.md#one-poll-input-check) trusts `now` to poll

@@ -1,0 +1,206 @@
+//! Replay each prefix with a fresh connection. Each stream operation suspends once.
+mod common;
+use common::{within, Script, Step};
+use ritsu::{
+    coop::yield_now,
+    io::{AsyncRead, AsyncWrite},
+};
+use ritsu_http::{
+    proto::{Headers, Status},
+    Error, Exchange, Monitor, Response, ServerConfig, ServerConnection,
+};
+use std::{
+    cell::RefCell,
+    future::{poll_fn, Future},
+    io,
+    task::Poll,
+};
+
+struct Paused(Script);
+
+impl AsyncRead for Paused {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        yield_now().await;
+        self.0.read(dst).await
+    }
+}
+
+impl AsyncWrite for Paused {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        yield_now().await;
+        self.0.write(src).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        yield_now().await;
+        Ok(())
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        yield_now().await;
+        Ok(())
+    }
+}
+
+const LAST: &str = "GET /last HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n";
+
+async fn handle(mut exchange: Exchange<Paused>) -> Result<(), Error> {
+    yield_now().await;
+    match exchange.request().target.as_str() {
+        "/read" => {
+            assert_eq!(exchange.read_to_end(8).await?, b"ab");
+            exchange.start(Status::OK, Headers::new(), None).await?;
+            exchange.write(b"answer").await
+        }
+        "/upgrade" => {
+            drop(
+                exchange
+                    .upgrade(Headers::from_pairs([("Upgrade", "echo")])?)
+                    .await?,
+            );
+            Ok(())
+        }
+        "/fail" => panic!("handler failed"),
+        "/large" => {
+            exchange
+                .start(Status::OK, Headers::new(), Some(9000))
+                .await?;
+            exchange.write(&[b'x'; 9000]).await?;
+            exchange.finish().await
+        }
+        "/last" | "/drain" => exchange.respond(Response::new(Status::OK).body("ok")).await,
+        _ => panic!("unexpected request"),
+    }
+}
+
+fn replay(input: &[&str], requests: u64, statuses: &[&str], fails: bool) {
+    for polls in 0..100 {
+        let (mut script, output) = Script::new(input.iter().map(|s| Step::Data((*s).into())));
+        script.write_size = 4096;
+        let monitor = Monitor::new();
+        let connection =
+            ServerConnection::new(Paused(script), ServerConfig::default()).monitor(monitor.clone());
+        let (result, stats, before) = within(async {
+            let mut future = Box::pin(connection.run(&handle));
+            let mut result = Poll::Pending;
+            for _ in 0..polls {
+                result = poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await;
+                if result.is_ready() {
+                    break;
+                }
+            }
+            let snapshot = (result, monitor.stats(), output.bytes());
+            drop(future);
+            snapshot
+        });
+        assert!(output.sole_owner());
+        assert_eq!(monitor.stats().requests, 0);
+        assert_eq!(monitor.stats().total_requests, stats.total_requests);
+        assert_eq!(output.bytes(), before);
+        let text = output.text();
+        let seen: Vec<_> = text.split("HTTP/1.1 ").skip(1).map(|s| &s[..3]).collect();
+        assert!(statuses.starts_with(&seen), "{polls}: {text}");
+        assert!(stats.total_requests <= requests);
+        if stats.total_requests == 2 {
+            assert!(
+                text.contains("\r\n\r\nok") || text.contains("\r\n0\r\n\r\n"),
+                "{text}"
+            );
+        }
+        if let Poll::Ready(result) = result {
+            assert_eq!(result.is_err(), fails, "{result:?}");
+            assert_eq!(stats.total_requests, requests);
+            assert_eq!(seen, statuses);
+            assert!(polls > 1);
+            return;
+        }
+    }
+    panic!("connection never completed: {input:?}");
+}
+
+#[test]
+fn drop_after_each_poll() {
+    replay(
+        &[
+            "POST /read HTTP/1.1\r\n",
+            "Host: h\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n",
+            "a",
+            "b",
+            LAST,
+        ],
+        2,
+        &["100", "200", "200"],
+        false,
+    );
+    replay(
+        &[
+            "POST /drain HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "1\r\na\r\n0\r\n",
+            &format!("\r\n{LAST}"),
+        ],
+        2,
+        &["200", "200"],
+        false,
+    );
+    replay(
+        &[
+            "GET /upgrade HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n",
+            LAST,
+        ],
+        1,
+        &["101"],
+        false,
+    );
+    replay(
+        &["GET /fail HTTP/1.1\r\nHost: h\r\n\r\n", LAST],
+        1,
+        &["500"],
+        true,
+    );
+    replay(
+        &["GET / HTTP/1.1\r\nHost: h\r\nExpect: other\r\nContent-Length: 1\r\n\r\n"],
+        0,
+        &["417"],
+        true,
+    );
+    replay(&["GET / HTTP/1.1\r\nBad Header\r\n\r\n"], 0, &["400"], true);
+    replay(
+        &["GET /large HTTP/1.1\r\nHost: h\r\n\r\n"],
+        1,
+        &["200"],
+        false,
+    );
+    replay(
+        &[
+            "POST /drain HTTP/1.1\r\nHost: h\r\nContent-Length: 999\r\n\r\n",
+            LAST,
+        ],
+        1,
+        &["200"],
+        false,
+    );
+    replay(&[], 0, &[], false);
+}
+
+#[test]
+fn cancelling_collection_releases_the_request_but_not_an_outstanding_loan() {
+    let (script, output) = Script::text(LAST);
+    let monitor = Monitor::new();
+    let loan = RefCell::new(None);
+    let retain = |exchange| {
+        loan.replace(Some(exchange));
+        std::future::ready(Ok(()))
+    };
+    let connection =
+        ServerConnection::new(script, ServerConfig::default()).monitor(monitor.clone());
+    let mut future = Box::pin(connection.run(&retain));
+    within(poll_fn(|cx| {
+        assert!(future.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }));
+    assert_eq!(monitor.stats().requests, 1);
+    drop(future);
+    assert_eq!(monitor.stats().requests, 0);
+    assert!(!output.sole_owner());
+    drop(loan.take().unwrap());
+    assert!(output.sole_owner());
+    assert!(output.bytes().is_empty());
+}

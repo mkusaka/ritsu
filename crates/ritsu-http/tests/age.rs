@@ -37,6 +37,31 @@ async fn answer(mut exchange: Exchange<Script>) -> Result<(), Error> {
 }
 
 #[test]
+fn cancelling_a_read_does_not_refund_elapsed_body_time() {
+    let (script, _) = Script::new([
+        data("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n"),
+        Step::Stall,
+    ]);
+    let mut config = ServerConfig::default();
+    config.body_total_timeout = Duration::from_secs(5);
+    config.min_body_rate = None;
+    let connection = ServerConnection::new(script, config);
+    let handler = |mut exchange: Exchange<Script>| async move {
+        let start = now();
+        let mut byte = [0];
+        let first = ritsu::time::timeout(Duration::from_secs(2), exchange.read(&mut byte)).await;
+        assert!(first.is_err());
+        let second = exchange.read(&mut byte).await;
+        assert!(matches!(second, Err(Error::Timeout("body"))));
+        assert_eq!(now() - start, Duration::from_secs(5));
+        Ok(())
+    };
+    TestClock::new()
+        .run_until(&LocalExecutor::new(), connection.run(&handler))
+        .unwrap();
+}
+
+#[test]
 fn interrupted_writes_do_not_restart_the_progress_timeout() {
     struct Interrupted(Script, bool);
     impl AsyncRead for Interrupted {
