@@ -379,7 +379,7 @@ run, and macOS is not covered. Missing evidence means normal selection.
 ### Current fuzz targets
 
 The 12 targets in the December 29 timing sample were the set at the time.
-Today, when a push selects `fuzz`, it runs all 17 targets, not just those
+Today, when a push selects `fuzz`, it runs all 18 targets, not just those
 whose files changed. The daily and manual long runs use [Fuzzing](../.github/workflows/fuzz.yml),
 not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
 so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
@@ -402,6 +402,7 @@ The last two columns are the default time budgets per target, not measured times
 | QPACK | `qpack` | Field bounds and round-trip; split instructions yield the same state | 60 s | 20 min |
 | TLS ClientHello acceptance | `tls_accept` | Whole and 127-byte reads agree on acceptance | 60 s | 20 min |
 | WebSocket handshake | `ws_handshake` | Split reads agree for both roles; accepted headers meet upgrade constraints | 60 s | 20 min |
+| WebSocket session | `ws_session` | An echoing connection over split reads and short writes delivers the messages of the reference decoder. Its output is legal, echoes and pongs keep their order, and the close frame and the result match who closed first or what was wrong. A [stable test](../crates/ritsu-ws/tests/fuzz_session.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |
 | WebSocket frame encoder | `ws_encode` | Rejection preserves output length; reference decoding checks message count | 60 s | 20 min |
 

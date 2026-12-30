@@ -23,7 +23,7 @@ fuzz() {
         h2_connection|h2_driver|h2_frame|h3_frame|h3_request) limit=4096 ;;
         http_client) limit=16384 memory=16 ;;
         http_request|http_response|http_body|ws_handshake) limit=16384 ;;
-        http_url|ws_frames|ws_encode) limit=4096 ;;
+        http_url|ws_frames|ws_encode|ws_session) limit=4096 ;;
         *) echo "Missing input limit for $1" >&2; return 1 ;;
     esac
     mkdir -p "fuzz/work/$1"
