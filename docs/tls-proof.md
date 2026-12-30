@@ -83,8 +83,26 @@ the lock. For either side, the borrowed slot's final value determines that
 side's entry and leaves the other side intact. The step takes a present
 stream only when entitled. Otherwise it installs the new waiter and takes
 the holder for notification. Both paths return the displaced waiter. The
-[proof](../crates/ritsu-tls/proofs/split_wake.rs) does not check selection of
-the side by the caller, locking, callbacks after unlock or either destructor.
+[proof](../crates/ritsu-tls/proofs/split_wake.rs) also checks five locked
+steps in the same production module:
+
+- `Turn::drop` takes its own waiter; only cancelling the entitled turn
+  clears the turn and detaches the opposite waiter for notification.
+- `Loan::drop` returns the exact stream, empties the loan and holder slots,
+  and detaches only the opposite waiter. It reserves that side iff a wake
+  was detached. The prior home slot, normally empty, is retired outside
+  the lock along with the old holder.
+- `next_read` returns Ready iff the sampled read epoch differs, otherwise
+  stores the new paused writer. `wanted` returns Ready iff the opposite
+  waiter is present, otherwise stores the new holder. Both return the
+  unused or displaced waker; no old callback runs inside the exchange.
+- `read_done` advances the epoch modulo 2^64 and detaches exactly the
+  paused writer. Epoch equality does not distinguish 2^64 reads at once.
+
+The five steps cannot unwind or open invariants. The proof does not check
+selection of the side by the caller, taking the right lock, implicit Drop,
+callback order after unlock, poisoning or eventual wake delivery. The
+[controls](../scripts/gapclose-control.py) change the executable steps.
 
 ## Outer sender loan (decision 0267)
 

@@ -85,6 +85,44 @@ Actual signal delivery and progress of the worker are outside the proof.
 An offer is withdrawn only after the matching locked observation of zero
 movable work; clearing the offer bit does not itself prove the queue empty.
 
+### Scheduler mark transitions
+
+[The production SC steps](../crates/ritsu-core-proto/src/mark_steps.rs)
+run in the [word client](../crates/ritsu-core-proto/proofs/scheduler_marks.rs).
+The role and watcher claim only a zero word and encode the worker plus one;
+a failed claim preserves the incumbent. Ending writes zero. The proof
+client issues the one matching release right on a successful claim and
+consumes it when ending. `watch.rs` checks that the duty caller reaches
+that end only from the corresponding place. The runtime does not store
+proof tokens. It relies on native SeqCst operations and on the field and
+worker connections checked in [duty-proof.py](../scripts/duty-proof.py).
+
+`clear_asleep` and `stay_awake` clear only their own sleeper bit. `set_deep`
+and `clear_deep` set or clear only their own deep bit. `aim`, `stop_search`
+and `clear_searching` change only the designated search bit. `count` and
+`uncount` change the limited count by one; `try_uncount` requires a positive
+expected count and subtracts only on a match, otherwise returning the
+observed count unchanged. `add` and `remove` change the source/timer count
+by one. The unconditional arithmetic is exact modulo pointer width; the
+duty invariant and distinct caller credits supply the non-wrap conditions.
+`set_resting` writes the encoded owner, `clear_resting` clears it, and
+`take_resting` clears it and decodes exactly the prior owner, or returns
+None for zero. [Controls](../scripts/gapclose-control.py) cover every
+shared operation, including setting or clearing unrelated worker bits.
+These claims do not prove delivery after a mark or acquisition fairness.
+
+### Foreign-thread park token
+
+[The locked token](../crates/ritsu-core-proto/src/park_token.rs) keeps a
+wake posted before `park`; only false-to-true requests a condition-variable
+ring. A true check consumes it once and returns; false goes back to waiting.
+[Meter](../crates/ritsu-core-proto/proofs/foreign_park.rs) bounds the prefix
+of checks by one plus condition-variable returns, counting spurious returns
+as well. Progress is conditional: the first check after a posted wake
+consumes it (one parker); the mutex and condition variable must let that
+check run. This is not a bound on external false wakes, time, poisoning or
+OS delivery. The controls break storage, the ring decision, and consumption.
+
 ### Timer registrations and the role
 
 `Duty::park` takes the role before `try_park` and keeps it through token
@@ -313,17 +351,39 @@ This does not yet attach issuance to `serve` or follow the receipt through
 cancellation. Keep the set history for FIFO order and refunds.
 
 `refill_credit` debits the smaller of the free count and batch, reserving
-one for the caller. Verus checks that adding the remainder preserves every
-high bit **if the sum fits in 31 bits**, not that concurrent updates meet
-that premise or that the AcqRel operation observes any particular word.
+one for the caller. A batch ceiling of 32 for a large room is not a low-field
+bound: callers can miss before taking the room lock, and units also return
+without it. Two deterministic regression cuts set the low 31 bits to full
+while keeping the accounts balanced. A further return previously reported
+2,147,483,648 used units instead of zero; a delayed refill reported
+2,147,483,649 instead of one.
 
-The low 31 bits of a part hold stock. A test batch large enough to set
-the stop bit broke accounting, even with a single caller. Halving the
-maximum was not enough: three callers can miss before any refill takes
-the lock. `Room::with_batch` now uses the production ceiling of 32 when
-capacity alone does not bound the low field. The automatic batch and the
-room's capacity are unchanged. The tests exercise these two cases, not
-unbounded concurrent refills or returns.
+[The guarded credit](../crates/ritsu-core-proto/src/room/stock_word.rs)
+now uses the checked word as its CAS expectation. A failed comparison,
+stop bit, or unrepresentable credit transfers nothing to the part. Return
+then settles the unit under the room lock; refill restores the unplaced
+batch remainder and still grants the caller's one unit. The
+[proof](../crates/ritsu-core-proto/proofs/stock_credit.rs) lets the successful
+load and the later comparison see arbitrary different words and checks
+that only a fitting credit commits, isolates the stop bit, and checks the
+return stamp modulo 2^32. Retrying or clearing other fields is not part of
+that theorem. The verifier assumes the single native atomic operations;
+it does not establish AcqRel publication, FIFO liveness, or the two-pass
+scan's separate no-wrap premise. Tests reach both overflow cuts without
+allocating billions of tasks. No latency or throughput was measured.
+
+The same root applies Meter to loop cuts pinned by the adapter check:
+
+| Loop | Bound and conditional progress |
+| --- | --- |
+| Part update | One attempt plus strong-CAS failures with an intervening differing observation; a stable word finishes on the next attempt or declines without CAS. |
+| Stock empty check | At most two complete passes plus invalidating passes; each pass has a finite part count and one collection pass. After changes cease it finds stock or two equal empty samples. The latter proves emptiness only with the no-wrap and observation premises. |
+| Direct multi-unit take | Each collection either reduces the remaining unit deficit by at least one or returns zero and stops. At most the initial deficit many collections; this excludes work inside an individual stock scan. |
+| Callback refund | At most one callback attempt plus subsequently handed out tickets. Each pop removes one obligation, including a failed callback. Draining needs terminating callbacks and finitely many additional grants. |
+
+The wrapper text ties these projections to the actual branches but does not
+turn kernel waits, changing native observations or arbitrary user code into
+a theorem of bounded elapsed time. Waiting-free progress is not claimed.
 
 ### Retry admission
 
@@ -396,10 +456,11 @@ can drop the last old waker, whose destructor returns the seat to a new waker
 that panics. `Scope::reserve` looks at its seat again for that reason. A
 caller that combines an admission itself gets no such guarantee.
 
-**Stock hit counts, not timings.** On stable 1.101.0, arm64 macOS, both
-`df213da7` and the handoff build take 33 instructions for `try_take_at`
-(one acquire load and one successful CAS) and 25 for `give_back_at` (one
-fetch-add). No lock, allocation or additional instruction. Build the default
+**Historical stock hit counts, not timings.** Before guarded credits, on
+stable 1.101.0, arm64 macOS, both `df213da7` and that handoff build took
+33 instructions for `try_take_at` (one acquire load and one successful
+CAS) and 25 for `give_back_at` (one fetch-add). These counts are not
+measurements of the current load/CAS return path. Build the default
 release library, compile single-call Rust wrappers taking `&Room, usize`
 with `rustc +stable -O --emit asm`, and count through the first return,
 including `Room::stock` and `Part::take` from `otool -tvV` on the rlib.
@@ -419,7 +480,9 @@ no such permission argument on the production std calls.
 
 Even with a wrapper, the [pinned weak CAS](https://github.com/verus-lang/verus/blob/d2b273e8d5831a607c144597d57e885f8050d34a/source/vstd/atomic_weak.rs#L898-L925)
 passes `current` (the expected operand), not `v` from `Err(v)`, to
-`update_fail`. `Part::change` retries with `v`. Save as `retry.rs` and run
+`update_fail`. `Part::change` now uses strong CAS and retries with the
+returned `v`. The weak-wrapper contract probe is still relevant to any
+refinement using the pinned weak CAS. Save as `retry.rs` and run
 `"$IRC11_VERUS" retry.rs` with the weak build:
 
 ```rust
