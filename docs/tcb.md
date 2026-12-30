@@ -144,7 +144,10 @@ second panic during unwind, is implied.
 ### HTTP idle probe
 
 The [idle decision](http-client-proof.md#one-poll-input-check) trusts `now` to poll
-`fill` once under `unconstrained`, mapping only Pending to `None`. The runtime
+`fill` once under `unconstrained` and deliver that poll to `once`. The
+mapping from `Poll` to the ready callback result is checked. We trust
+`poll_fn` to return it and the adapter to use the permit immediately on
+the same stream. The runtime
 installs `with_budget(None, ...)`, so `append_some` cannot defer at its Ritsu
 checkpoint. A budgeted poll would lose this distinction: `Option` carries no
 reason for Pending. Pinning, budget scope and restoration, cancellation-safe

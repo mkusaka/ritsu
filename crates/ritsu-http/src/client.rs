@@ -147,20 +147,21 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         headers: &Headers,
         body: impl Into<Body>,
     ) -> Result<ResponseHead, Error> {
-        self.check_idle().await?;
-        self.attempt(method, target, headers, body.into())
+        let idle = self.check_idle().await?;
+        self.attempt(idle, method, target, headers, body.into())
             .await
             .map_err(|failed| failed.error)
     }
 
     pub(crate) async fn attempt(
         &mut self,
+        idle: Option<steps::Idle>,
         method: &Method,
         target: &str,
         headers: &Headers,
         body: Body,
     ) -> Result<ResponseHead, Failed> {
-        self.transact(Purpose::Exchange, method, target, headers, body)
+        self.transact(idle, Purpose::Exchange, method, target, headers, body)
             .await
     }
 
@@ -194,9 +195,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         target: &str,
         headers: &Headers,
     ) -> Result<Upgrade<S>, Error> {
-        self.check_idle().await?;
+        let idle = self.check_idle().await?;
         let head = self
-            .transact(purpose, method, target, headers, Body::empty())
+            .transact(idle, purpose, method, target, headers, Body::empty())
             .await
             .map_err(|failed| failed.error)?;
         let accepted = match purpose {
@@ -220,13 +221,14 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
 
     async fn transact(
         &mut self,
+        idle: Option<steps::Idle>,
         purpose: Purpose,
         method: &Method,
         target: &str,
         headers: &Headers,
         body: Body,
     ) -> Result<ResponseHead, Failed> {
-        if !self.is_reusable() {
+        if !steps::ready(self.phase, self.is_reusable(), idle) {
             return Err(Error::InvalidState("the connection cannot be reused").into());
         }
         if *method == Method::Connect && purpose != Purpose::Tunnel {
@@ -394,20 +396,18 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
 
     /// Refuse a used connection that has since closed or received bytes.
     /// Those bytes would otherwise become the answer to the next request.
-    async fn check_idle(&mut self) -> Result<(), Error> {
-        if matches!(self.phase, Phase::Answered) && self.is_reusable() && self.is_stale().await {
+    pub(crate) async fn check_idle(&mut self) -> Result<Option<steps::Idle>, Error> {
+        let reusable = self.is_reusable();
+        if !matches!(self.phase, Phase::Answered) || !reusable {
+            return Ok(None);
+        }
+        let read = now(|| self.io.fill()).await;
+        let idle = steps::observe(self.phase, reusable, self.io.buffered().is_empty(), read);
+        if idle.is_none() {
             self.phase = advance(self.phase, Event::Fail);
             return Err(Error::InvalidState("the server ended the idle connection"));
         }
-        Ok(())
-    }
-
-    /// Check an idle connection without waiting. Any input is a close, an
-    /// error or data that belongs to no request. A spent poll budget does not
-    /// pass for silence.
-    pub(crate) async fn is_stale(&mut self) -> bool {
-        let read = now(|| self.io.fill()).await;
-        steps::stale(self.io.buffered().is_empty(), read)
+        Ok(idle)
     }
 }
 
