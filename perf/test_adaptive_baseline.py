@@ -77,5 +77,38 @@ class JoinedScreen(unittest.TestCase):
                 free_depth(root)
 
 
+class HoldProbe(unittest.TestCase):
+    def test_arms_are_separate_builds_not_runtime_environment(self):
+        with patch.object(baseline, "run") as run:
+            baseline.build_prototypes(baseline.HOLD_ARMS, counters=True)
+        settings = [(call.args[-1], call.kwargs["env"]["RITSU_TRIAL_LOOKOUT_HOLD"])
+                    for call in run.call_args_list]
+        self.assertEqual(settings, [(baseline.built(arm, True), hold)
+                                    for arm, hold in baseline.HOLD_ARMS.items()])
+        for arm in baseline.HOLD_ARMS:
+            self.assertEqual(baseline.program("probe", arm)[-1], "proto")
+
+    def test_rest_cell_includes_the_late_child_in_its_tail(self):
+        text = ("seed,rest,9000,0\ncounts,rest,90,1,3,2,0.2\n"
+                "attempt,rest,40,40100,1400,0\nattempt,rest,80,81000,4600,1\n")
+        row = baseline.hold_rows("blocked-worker-rest", text, 2, 0, False)
+        self.assertEqual(row, {"rest_p50_us": 1400, "rest_p99_us": 4600,
+                               "rest_p999_us": 4600, "rest_max_us": 4600, "rest_missed": 1, "rest_seed_us": 9000})
+        self.assertEqual(baseline.hold_rows("blocked-worker-rest", text, 2, 0, True),
+                         {"rest_looks_per_second": 90, "rest_finds": 1, "rest_retries": 3, "rest_rests": 2})
+        with self.assertRaises(baseline.defaults.Failure):
+            baseline.hold_rows("blocked-worker-rest", text.replace(",3,2,", ",3,0,"), 2, 0, True)
+        with self.assertRaises(baseline.defaults.Failure):
+            baseline.hold_rows("blocked-worker-rest", text.rsplit("attempt", 1)[0], 2, 0, False)
+
+    def test_rare_cost_and_find_rate_are_checked_separately(self):
+        text = "counts,rare,190,20,20,0,20.0\nrare,20,0\n"
+        self.assertEqual(baseline.hold_rows("lookout-rare", text, 20, 0.01, False),
+                         {"cpu_us_per_second": 500, "missed": 0})
+        self.assertEqual(baseline.hold_rows("lookout-rare", text, 20, 0, True)["rare_finds"], 20)
+        with self.assertRaises(baseline.defaults.Failure):
+            baseline.hold_rows("lookout-rare", text.replace(",20,20,", ",5,20,"), 20, 0, True)
+
+
 if __name__ == "__main__":
     unittest.main()

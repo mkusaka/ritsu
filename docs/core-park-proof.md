@@ -136,12 +136,15 @@ number of workers in range and any legal next step:
   startup or rest is only a baseline for I/O collection.
 * With `adaptive-lookout`, a mixed sample with an observed awake owner and
   movable work cannot enter rest. If the turn matches, it requests help and
-  refreshes the fast budget; otherwise the next look is due after one fast
-  interval. The executable witness takes both samples, including the
-  slow-to-fast confirmation, and finds a persistent observed stall within
-  two fast intervals or one slow and one fast interval. A quiet sample can
-  demote the last fast tick but still has a finite next wait and does not
-  suppress all-awake I/O collection at equal turns.
+  refreshes the selected fast budget. A changed turn consumes the current
+  tick; outside the hold it can request one fast confirmation, not chain
+  confirmations on successive fast ticks. The witness takes both samples
+  and finds a persistent observed stall within two fast intervals in the
+  hold or at most one slow plus one fast interval at any cadence. A quiet
+  sample can demote the last fast tick without suppressing all-awake I/O
+  collection at equal turns. After an indefinite wait the elapsed time
+  can only reduce the remaining hold; first departure still requests the
+  wake and the first rearm sample is fast even if no hold survives.
 
 [Controls](../scripts/lookout-control.sh) break the production contracts.
 [Separate Loom and Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)

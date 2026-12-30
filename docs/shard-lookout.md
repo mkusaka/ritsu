@@ -110,10 +110,11 @@ apply here too.
 | ARM64 stress load | 8 workers | 12 workers |
 | --- | ---: | ---: |
 | Single acceptor starts all 1,000 tasks on worker zero | 492.2 µs p99 | 332.0 µs p99 |
-| Worker zero repeatedly stops for 2 ms every 10 ms | 493.6 µs p99 | 332.4 µs p99 |
-| Worker zero stops for the rest of the window | 2,004 µs p99; worst rescued edge 10.77 ms | 1,039 µs p99; worst rescued edge 10.66 ms |
+| Worker zero repeatedly stops for 2 ms every 10 ms | 527.6 µs p99 | 333.6 µs p99 |
+| Worker zero stops for the rest of the window | 2,005 µs p99; worst rescued edge 2.04 ms | 1,042 µs p99; worst rescued edge 9.45 ms |
 
-Those rows are raw stress runs, not corrected busy projections. A single
+Those rows are raw stress runs with hold 100 and three sampled clock phases,
+not corrected busy projections or worst-phase bounds. A single
 acceptor does not put all sockets on one shard: rotation keeps the steady
 state balanced after startup steals. It does not bound the startup burst.
 A 2 ms stop can disappear almost entirely at process p99 while losing
@@ -129,7 +130,8 @@ vector to match, whereas the join needs to recognize one stopped shard among
 busy workers. A later prototype must verify that cut as well as sleep/rearm,
 registration identity through movement and re-registration, delivery rights,
 timers, callback isolation and shutdown. The [adaptive screen](adaptive-lookout.md)
-is only evidence about the shared control. The eight-look constant is unchanged.
+is only evidence about the shared control. The join uses the [100-look hold](lookout-hold.md)
+with bounded confirmation and aged rest; the shared default stays at eight.
 
 At 5,000 singles/s, one launch every 200 µs leaves ample ordinary owner
 service time between arrivals. The diagnostic latency anchors are about
@@ -155,7 +157,10 @@ existing readiness keys and task wake/offer rights. The lookout does a
 nonblocking fetch on each individually stalled shard, excluding that owner's
 park interval under the existing gate. A changed observer with a live shard
 can request one fast confirmation; changing turns cannot keep re-requesting
-confirmation every tick with no find. Do not change the eight-quiet-look hold.
+confirmation every tick with no find. The remainder ages in rest without a
+timer. The joined hold is 100, while the same executable's shared control
+uses eight. This comparison evaluates the combined change, not ownership
+in isolation. The separate hold trial compares the clock without shards.
 
 The light bill loses per-worker peer patrols, separate bell allocations,
 role CAS, timer-store scans across workers and batch-placement scratch. A
@@ -163,7 +168,9 @@ native descriptor reservation shared by the queues is still needed **on
 registration/removal**, not per reply: each kernel queue alone accepts the
 same descriptor independently. Ordinary reply CPU still includes owner
 queue wait/return, readiness delivery, a park-gate entry and exit, occasional
-lookout rearm and normal runnable publication. Attribute those costs with
+lookout rearm and normal runnable publication. One modeled find/s costs
+190.9 looks/s at hold 100 versus 108.1 at hold 8; the quiet-load CPU
+extrapolation above does not charge that rare-find case. Attribute costs with
 unpaired count runs, not by subtracting unrelated CPU measurements. On
 custom watchers without descriptor identity the runtime cannot check
 cross-queue native aliases; callers must not register the same source twice.
@@ -205,12 +212,13 @@ breach before judging. The series covers active 0–6 ms gaps, not arbitrary
 recurrence or rest. Keep counters out of latency windows. A correctness
 failure, unsupported service claim, or failed calibration keeps paid closed.
 
-Verify `LONG_RUNNER` and `ARM_RUNNER` are unset or free before the integrator
-runs these commands. No workflow was dispatched in this lane.
+Verify `LONG_RUNNER` is unset or free before the integrator runs these
+commands. `github-arm64` selects the free hosted runner directly, bypassing
+`ARM_RUNNER`. No workflow was dispatched in this lane.
 
 ```sh
 ref=exp/own-queues-adaptive  # published by the integrator
-for runner in ubuntu-24.04 ubuntu-24.04-arm; do
+for runner in ubuntu-24.04 github-arm64; do
   gh workflow run prototype.yml --ref "$ref" -f runner="$runner" \
     -f groups='["any"]' -f hosts='[1,2,3]' -f rounds=8 -f workers=2 -f window=10000 -f checks=true \
     -f runtimes='ritsu,tokio,proto-lazy,proto-lazy-adaptive,proto-lazy-adaptive@w2,proto-lazy-shards' \

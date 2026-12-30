@@ -12,9 +12,9 @@ on:
         description: Regular expression for the scenarios
         default: '.*'
       runner:
-        description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
+        description: x64, ARM64 using ARM_RUNNER if set, or GitHub-hosted ARM64 regardless of ARM_RUNNER
         type: choice
-        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        options: [ubuntu-24.04, ubuntu-24.04-arm, github-arm64]
         default: ubuntu-24.04
       rounds:
         description: Rounds of all runtimes for each scenario
@@ -140,7 +140,7 @@ jobs:
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     if: inputs.groups != '[]'
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -176,11 +176,17 @@ jobs:
           sudo sysctl -w net.ipv4.ip_local_port_range='10000 65535' net.ipv4.tcp_max_tw_buckets=2000
           python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --runtimes "$RUNTIMES" --only "$ONLY" --workers "$WORKERS" --window "$WINDOW" --out results
       - name: Adaptive service and settled idle on this architecture
-        if: inputs.checks && matrix.host == 1 && matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-adaptive')
+        if: matrix.host == 1 && matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive-h') || (inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')))
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
-        run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
+        shell: bash
+        run: |
+          for hold in 8 16 100; do
+            if [[ $hold != 8 && ",$RUNTIMES," != *,proto-lazy-adaptive-h"$hold",* ]]; then continue; fi
+            echo "Service and settled idle: hold $hold"
+            RITSU_TRIAL_LOOKOUT_HOLD=$hold cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
+          done
       - name: Joined socket, timer and idle checks on this architecture
         if: inputs.checks && matrix.host == 1 && matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-shards')
         env:

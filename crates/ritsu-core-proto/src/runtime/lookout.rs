@@ -6,6 +6,17 @@ use super::{
 };
 use crate::sys::sync::{atomic::AtomicU64, Condvar};
 
+// Only the baseline builder sets this at compile time; no runtime knob.
+const FAST_LOOKS: u8 = match option_env!("RITSU_TRIAL_LOOKOUT_HOLD") {
+    None => 8,
+    Some(value) => match value.as_bytes() {
+        b"8" => 8,
+        b"16" => 16,
+        b"100" => 100,
+        _ => panic!("lookout trial hold must be 8, 16 or 100"),
+    },
+};
+
 pub(super) struct Lookout {
     state: Mutex<State>,
     bell: Condvar,
@@ -83,8 +94,8 @@ impl Shared {
         let mut now = before.clone();
         let mut first = true;
         let mut cadence = Cadence::slow();
-        let mut confirmation = false;
         let owned = self.owns_events();
+        let hold = if owned { 100 } else { FAST_LOOKS };
         let adaptive = lookout_watches(self.watch);
         let mut gate = state.lock().unwrap();
         let mut start = Instant::now();
@@ -107,21 +118,27 @@ impl Shared {
                 *turn = worker.turns.load(Relaxed);
             }
             let action = gate.look(&before, &now);
+            #[cfg(feature = "counters")]
+            if action != Action::Stop {
+                crate::metrics::Lookout::Look.record();
+            }
             let mut help = 0u64;
             let mut retry = false;
             let mut found_io = false;
             match action {
                 Action::Stop => return,
                 Action::Rest => {
+                    #[cfg(feature = "counters")]
+                    crate::metrics::Lookout::Rest.record();
+                    cadence.sampled(false, false, hold);
                     while gate.resting {
                         gate = bell.wait(gate).unwrap();
                         #[cfg(feature = "counters")]
                         crate::metrics::Lookout::Wake.record();
                     }
-                    // The next look is a new baseline, not a missed tick.
+                    // Age the remaining hold on departure; no timer runs in rest.
+                    cadence.after_rest(start.elapsed().as_millis().min(u8::MAX.into()) as u8);
                     first = true;
-                    confirmation = false;
-                    cadence = Cadence::slow();
                     std::mem::swap(&mut before, &mut now);
                     start = Instant::now();
                     continue;
@@ -136,7 +153,7 @@ impl Shared {
                         let used = driver.duty.is_used();
                         let movable = self.workers[w].movable.load(Relaxed) != 0;
                         if first || before[w] != now[w] {
-                            retry |= !confirmation && (used || movable);
+                            retry |= used || movable;
                             continue;
                         }
                         if movable {
@@ -162,7 +179,6 @@ impl Shared {
                         task::deliver(wakers);
                     }
                     gate = state.lock().unwrap();
-                    confirmation = retry;
                 }
                 Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {
                     let asleep = self.driver.duty.sleepers();
@@ -197,7 +213,17 @@ impl Shared {
                 _ => {}
             }
             std::mem::swap(&mut before, &mut now);
-            cadence.sampled(help != 0 || found_io, retry);
+            let found = help != 0 || found_io;
+            #[cfg(feature = "counters")]
+            {
+                if found {
+                    crate::metrics::Lookout::Find.record();
+                }
+                if retry {
+                    crate::metrics::Lookout::Retry.record();
+                }
+            }
+            cadence.sampled(found, retry, hold);
             first = false;
         }
     }

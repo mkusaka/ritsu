@@ -1,0 +1,191 @@
+//! Virtual schedules using the actual gate and clock, not threads or wall time.
+#[path = "../crates/ritsu-core-proto/src/runtime/arming.rs"]
+mod arming;
+use arming::{waiting_work, Action, Cadence, State, Work};
+
+// Mirror Shared::patrol for one busy helper followed by consecutive blocked
+// peers. Stop at the first changed or unseen turn. Ignore queue service time.
+fn busy(blocked: usize, events: bool) -> Vec<usize> {
+    let mut seen = vec![false; blocked];
+    let mut decisions = vec![0; blocked];
+    let mut due = 1000;
+    for turn in 1..=128 {
+        let now = turn * 100;
+        if (events || turn % 32 == 0) && now >= due {
+            due = now + 1000;
+            for peer in 0..blocked {
+                if !seen[peer] {
+                    seen[peer] = true;
+                    break;
+                }
+                if decisions[peer] == 0 {
+                    decisions[peer] = now;
+                }
+            }
+        }
+    }
+    decisions
+}
+
+fn workers() {
+    for sleepers in [1, 7] {
+        for resume in [0, 50] {
+            let mut gate = State::new();
+            let mut clock = Cadence::slow();
+            for _ in 0..sleepers {
+                gate.enter();
+            }
+            let before = vec![0; sleepers + 1];
+            let mut now = before.clone();
+            now[0] = 1;
+            let first = clock.millis(false).max(resume);
+            assert_eq!(gate.look(&before, &now), Action::Wait);
+            assert_eq!(waiting_work(0, 1, true), Work::Retry);
+            clock.sampled(false, true, 8);
+            let help = first + clock.millis(false);
+            assert_eq!(gate.look(&now, &now), Action::Wait);
+            assert_eq!(waiting_work(1, 1, true), Work::Help);
+            assert_eq!(help, if resume == 0 { 11 } else { 51 });
+            println!("2. sleepers={sleepers} CPU resumes at {resume} ms: help at {help} ms");
+        }
+    }
+    // A blocks just after zero, B just after the slow sample. Assume C
+    // steals immediately and is asleep again by the next sample.
+    let mut gate = State::new();
+    gate.enter();
+    let mut clock = Cadence::slow();
+    let mut before = [0; 3];
+    let mut at = 0;
+    let mut helps = vec![];
+    for now in [[1, 0, 0], [1, 1, 0], [1, 1, 0]] {
+        at += clock.millis(false);
+        assert_eq!(gate.look(&before, &now), Action::Wait);
+        let mut retry = false;
+        let mut found = false;
+        for i in 0..2 {
+            let pending = now[i] != 0 && !helps.iter().any(|&(w, _)| w == i);
+            match waiting_work(before[i], now[i], pending) {
+                Work::Help => {
+                    helps.push((i, at));
+                    found = true;
+                }
+                Work::Retry => retry = true,
+                Work::None => (),
+            }
+        }
+        clock.sampled(found, retry, 8);
+        before = now;
+    }
+    assert_eq!(helps, [(0, 11), (1, 12)]);
+    println!("2. staggered decisions (worker, ms) {helps:?}");
+    for n in [1, 2, 8] {
+        let mut gate = State::new();
+        let now = vec![1; n];
+        assert_eq!(gate.look(&vec![0; n], &now), Action::Wait);
+        assert_eq!(gate.look(&now, &now), Action::Collect);
+        println!("2. all {n} blocked: no thief, I/O collect on sample two (changed then equal)");
+    }
+    for events in [true, false] {
+        let help = busy(2, events);
+        assert_eq!(help, if events { [2000, 3000] } else { [6400, 9600] });
+        println!("2. one busy helper: events={events}, first and second peer us {help:?}");
+    }
+}
+
+fn turns() {
+    // Just before each look the owner pops its singleton and that poll
+    // queues its own successor. Same availability, different child each time.
+    for hold in [8, 16, 100] {
+        let mut clock = Cadence::slow();
+        let mut at = 0;
+        for turn in 1..=64 {
+            at += clock.millis(false);
+            assert_eq!(waiting_work(turn - 1, turn, true), Work::Retry);
+            clock.sampled(false, true, hold);
+            assert_eq!(clock.left, 0);
+        }
+        assert_eq!(at, 352);
+        assert_eq!(waiting_work(64, 64, true), Work::Help);
+        assert_eq!(at + clock.millis(false), 362);
+        println!("3. hold={hold}: 64 retries, 0 finds by {at} ms (old: 73 ms); freeze last turn: help at 362 ms");
+    }
+}
+
+fn park(hold: u8) {
+    // Both workers park just after a tick. Put leave or stop at each cut
+    // around the two quiet samples, including the demotion boundary.
+    let mut cases = 0;
+    for left in 0..=hold {
+        for cut in 0..=2 {
+            for stop in [false, true] {
+                let mut gate = State::new();
+                let mut clock = Cadence {
+                    left,
+                    confirming: false,
+                };
+                gate.enter();
+                gate.enter();
+                let mut elapsed = 0;
+                for i in 0..cut {
+                    elapsed += clock.millis(false);
+                    let action = gate.look(&[1, 1], &[1, 1]);
+                    if i == 0 {
+                        assert_eq!(action, Action::Wait);
+                        clock.sampled(false, false, hold);
+                    } else {
+                        assert_eq!(action, Action::Rest);
+                        assert_eq!(
+                            elapsed,
+                            match left {
+                                0 => 20,
+                                1 => 11,
+                                _ => 2,
+                            }
+                        );
+                    }
+                }
+                if stop {
+                    gate.stop();
+                    assert!(!gate.resting);
+                    assert_eq!(gate.look(&[1, 1], &[1, 1]), Action::Stop);
+                } else {
+                    assert_eq!(gate.leave(), cut == 2);
+                    assert!(!gate.resting && !gate.quiet);
+                    assert_eq!(gate.look(&[1, 1], &[2, 1]), Action::Wait);
+                    if cut == 2 {
+                        clock.sampled(false, false, hold);
+                        for elapsed in [3, 25, 100] {
+                            let mut resumed = Cadence {
+                                left: clock.left,
+                                confirming: clock.confirming,
+                            };
+                            resumed.after_rest(elapsed);
+                            assert_eq!(resumed.millis(true), 1);
+                            resumed.sampled(false, false, hold);
+                            let wait = resumed.millis(false);
+                            assert_eq!(waiting_work(2, 3, true), Work::Retry);
+                            resumed.sampled(false, true, hold);
+                            assert_eq!(waiting_work(3, 3, true), Work::Help);
+                            let delay = wait + resumed.millis(false);
+                            assert_eq!(delay, if left > 3 + elapsed { 2 } else { 11 });
+                            if left == hold {
+                                println!("4. hold={hold}, rest={elapsed} ms (no looks): stall after empty rearm waits {delay} ms");
+                            }
+                        }
+                    }
+                }
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, (u32::from(hold) + 1) * 6);
+    println!("4. hold={hold}: {cases} gate cuts, rest in 2/11/20 ms, leave signals iff resting, stop wins");
+}
+
+fn main() {
+    workers();
+    turns();
+    for hold in [8, 16, 100] {
+        park(hold);
+    }
+}

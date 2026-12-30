@@ -97,14 +97,16 @@ fn an_idle_runtime_with_a_socket_rests() {
         let _client = TcpStream::connect(address.recv().unwrap()).unwrap();
         let looks = || count("looks");
         thread::sleep(Duration::from_millis(300));
-        let before = (looks(), count("lookout_wakes"));
+        let idle = || (looks(), count("lookout_wakes"), count("lookout_looks"));
+        let before = idle();
         assert_eq!(lookouts(), 1);
         thread::sleep(Duration::from_secs(1));
-        let after = (looks(), count("lookout_wakes"));
+        let after = idle();
         println!(
-            "idle second: worker looks {}, lookout wakes {}",
+            "idle second: worker looks {}, lookout wakes {}, lookout looks {}",
             after.0 - before.0,
-            after.1 - before.1
+            after.1 - before.1,
+            after.2 - before.2
         );
         assert_eq!(after, before, "nobody looks while all sleep");
         drop(runtime);

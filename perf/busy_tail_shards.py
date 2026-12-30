@@ -9,6 +9,7 @@ from statistics import fmean, median
 
 
 SEEDS = (1, 2, 3)
+SHARD_HOLD = 100
 PREVIOUS = 'proto-lazy+9969686a'
 WORKLOADS = ('closed-1000-64', 'closed-5000-64', 'single-5000-64', 'single-5000')
 FIXTURE = Path(__file__).with_name('busy-tail-shards.csv')
@@ -86,7 +87,7 @@ def simulate(workers, seed, budget, connections=1000, case='busy'):
     sample, notice = [], []
     completed = set()
     replies, moves = 0, 0
-    last_turn, fast = None, 0
+    last_turn, fast, confirming = None, 0, False
     arrival, publish, rescue_publish, service, after_fetch, check = range(6)
 
     def schedule(t, kind, value=0, payload=None):
@@ -135,16 +136,15 @@ def simulate(workers, seed, budget, connections=1000, case='busy'):
             if kind == rescue_publish and t < blocked_until:
                 help_stopped(t)
         elif kind == check:
-            if turns[0] == last_turn and t < blocked_until and (ready[0] or local[0]):
+            changed = turns[0] != last_turn
+            found = not changed and t < blocked_until and bool(ready[0] or local[0])
+            if found:
                 collect(t, 0, rescue=True)
                 help_stopped(t)
-                fast = 8
-            elif t < blocked_until and (ready[0] or local[0]):
-                fast = 8  # Work beside a changed turn: confirm before helping.
-            elif fast:
-                fast -= 1
+            fast = SHARD_HOLD if found else max(0, fast - 1)
+            confirming = not found and changed and fast == 0 and not confirming
             last_turn = turns[0]
-            schedule(t + (1000 if fast else 10000), check)
+            schedule(t + (1000 if fast or confirming else 10000), check)
         else:
             w = item
             if stopped and w == 0 and t >= next_stop:

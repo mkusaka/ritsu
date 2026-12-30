@@ -4,7 +4,7 @@
 use vstd::prelude::*;
 #[path = "../src/runtime/arming.rs"]
 mod arming;
-use arming::{waiting_work, Action, Cadence, State, Work, FAST_LOOKS, FAST_MS, SLOW_MS};
+use arming::{waiting_work, Action, Cadence, State, Work, FAST_MS, SLOW_MS};
 fn main() {}
 
 verus! {
@@ -55,9 +55,9 @@ fn advance(s: &mut State, before: &[u32], now: &[u32], step: Step,
 }
 
 // Under the gate, a mixed sample cannot rest. The caller supplies an awake
-// worker with a nonempty movable hint. Either this look helps, or the next is
-// due at the short interval, including when the previous hold just expired.
-fn mixed_sample(s: &mut State, clock: &mut Cadence, before: &[u32], now: &[u32], worker: usize)
+// worker with a nonempty movable hint. A retry can take the short interval
+// at demotion, but cannot chain another short interval outside a hold.
+fn mixed_sample(s: &mut State, clock: &mut Cadence, before: &[u32], now: &[u32], worker: usize, hold: u8)
     -> (helped: bool)
     requires
         covered(old(s), now.len(), false, false), !old(s).resting, !old(s).stopped,
@@ -66,36 +66,37 @@ fn mixed_sample(s: &mut State, clock: &mut Cadence, before: &[u32], now: &[u32],
         covered(final(s), now.len(), false, false), !final(s).resting, !final(s).stopped,
         final(s).sleepers == old(s).sleepers,
         helped == (before@[worker as int] == now@[worker as int]),
-        helped ==> final(clock).left == FAST_LOOKS,
-        final(clock).left > 0,
+        helped ==> final(clock).left == hold && !final(clock).confirming,
+        !helped ==> final(clock).left == if old(clock).left > 0 { old(clock).left - 1 } else { 0 },
+        !helped ==> final(clock).confirming == (final(clock).left == 0 && !old(clock).confirming),
 {
     let action = s.look(before, now);
     assert(action is Wait);
     let work = waiting_work(before[worker], now[worker], true);
     let helped = match work { Work::Help => true, _ => false };
-    clock.sampled(helped, !helped);
+    clock.sampled(helped, !helped, hold);
     helped
 }
 
 // This composes actual production steps, independent of the initial cadence.
 // 'stable' is the next observation at the same turn, not a fairness axiom.
-fn lasting_work(s: &mut State, clock: &mut Cadence, before: &[u32], stable: &[u32], worker: usize)
+fn lasting_work(s: &mut State, clock: &mut Cadence, before: &[u32], stable: &[u32], worker: usize, hold: u8)
     -> (budget: u64)
     requires
         covered(old(s), stable.len(), false, false), !old(s).resting, !old(s).stopped,
         0 < old(s).sleepers < stable.len(), before.len() == stable.len(), worker < stable.len(),
     ensures
         covered(final(s), stable.len(), false, false), !final(s).resting,
-        final(clock).left == FAST_LOOKS,
+        final(clock).left == hold,
         0 < budget <= SLOW_MS + FAST_MS,
-        old(clock).left > 0 ==> budget <= 2 * FAST_MS,
+        old(clock).left > 0 && !old(clock).confirming ==> budget <= 2 * FAST_MS,
 {
     let due = clock.millis(false);
-    if mixed_sample(s, clock, before, stable, worker) {
+    if mixed_sample(s, clock, before, stable, worker, hold) {
         return due;
     }
     let retry_due = clock.millis(false);
-    let helped = mixed_sample(s, clock, stable, stable, worker);
+    let helped = mixed_sample(s, clock, stable, stable, worker, hold);
     assert(helped);
     due + retry_due
 }
@@ -109,10 +110,36 @@ fn quiet_sample(s: &mut State, clock: &mut Cadence, now: &[u32]) -> (due: u64)
         covered(final(s), now.len(), false, false), !final(s).resting,
         final(s).sleepers == old(s).sleepers, final(clock).left == 0, due == SLOW_MS,
 {
-    clock.sampled(false, false);
+    clock.sampled(false, false, 0);
     let due = clock.millis(false);
     let action = s.look(now, now);
     assert((action is Collect) == (s.sleepers == 0));
     due
+}
+
+fn retry_only(clock: &mut Cadence, hold: u8) -> (due: u64)
+    requires old(clock).left == 0, !old(clock).confirming,
+    ensures final(clock).left == 0, !final(clock).confirming, due == FAST_MS + SLOW_MS,
+{
+    clock.sampled(false, true, hold);
+    let fast = clock.millis(false);
+    clock.sampled(false, true, hold);
+    fast + clock.millis(false)
+}
+
+// Aging is done only after the rest wait. It cannot change the gate or
+// suppress the unconditional fast rearm baseline.
+fn rearm(s: &mut State, clock: &mut Cadence, elapsed: u8, hold: u8) -> (signal: bool)
+    requires old(s).resting, old(s).sleepers > 0,
+    ensures signal, !final(s).resting, final(s).stopped == old(s).stopped,
+        final(clock).left <= old(clock).left, !final(clock).confirming,
+        elapsed >= old(clock).left ==> final(clock).left == 0,
+{
+    clock.sampled(false, false, hold);
+    let signal = s.leave();
+    clock.after_rest(elapsed);
+    let due = clock.millis(true);
+    assert(due == FAST_MS);
+    signal
 }
 }

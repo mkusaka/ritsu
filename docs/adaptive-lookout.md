@@ -1,6 +1,6 @@
 # Can one adaptive clock cover sleeping workers?
 
-Keep the unchanged new-core prototype (`proto-lazy`) as the control; the shipped core (`ritsu`) and Tokio are the CPU references. Try one lookout behind `adaptive-lookout` at the default watch interval, with no new public knob or shared reply-path state. Decide only after both architectures pass the screen below. No timing has been run for this trial.
+Keep the unchanged new-core prototype (`proto-lazy`) as the control; the shipped core (`ritsu`) and Tokio are the CPU references. Try one lookout behind `adaptive-lookout` at the default watch interval, with no new public knob or shared reply-path state. Decide only after both architectures pass the screen below. No timing has been run for this trial. This page records the original screen; the [hold follow-up](lookout-hold.md) adds longer active and rest-separated gaps and revises the trial cadence.
 
 The fixed 10 ms clock saved 29–31% CPU/reply at 5,000 singles/s on x64, but blocked-worker p99 was 62.65× control on x64 and 13.74× on ARM64 (5.7 ms absolute). See [decision 0342's screen](research-light-load.md#one-lookout-clock-for-sleeping-workers) and the [700/2,000/5,000 µs curve trial](https://github.com/mkusaka/ritsu/blob/exp/price-of-help/docs/price-of-help.md). The lookout and watch history contains fixed intervals, idle disarming, and a proposal to arm from the enqueue/role-change paths, but no prior trial that switches cadence after a sampled find. The fixed trial's branch-local decision 0326 is the singleton-offer and event-role trial [at f2f178de](https://github.com/mkusaka/ritsu/blob/f2f178de/docs/decisions.md); current 0326 records an unrelated HTTP/2 change and must stay intact.
 
@@ -20,6 +20,8 @@ The first lasting stall after quiet gets a help check within roughly one 10 ms s
 Keep the existing gate, rest rearm, and all-awake I/O rescue. Only the lookout owns the cadence. Entering indefinite rest clears the fast hold; the first departure gets a fast baseline as before. A single observation of waiting work next to a changed turn calls for a fast confirmation, not evidence that the turn is blocked. A matching turn beside waiting work issues an ordinary offer and call. A stale hint cannot grant a poll: the thief rechecks under the queue lock. The mixed-worker sample also calls a sleeper for an unclaimed event role; it does not by itself count as finding a blocked poll.
 
 ## Replay and the choice of 1 ms
+
+The [follow-up schedules](lookout-schedules.md) show where this series shape stops predicting help, including 15 ms periods and rest between stalls. They do not change the screen above.
 
 Run `python3 perf/lookout_replay.py`. It replays workload shapes, not measured latency traces: the 50 ms gap from the legacy blocked-worker traffic cell, the old rescue probe's 0–6 ms gaps plus one tick of phase slack, and 5,000 single replies/s with no queued child behind a blocked poll. The clock is virtual. With one through seven fast quiet looks there is a phase that falls back to a 10 ms sample in the series. Eight is the first hold that covers the replay: isolated maximum 11 ms, series maximum 2 ms (one fast tick per sample), and 100 looks per active no-find second. A settled idle second has no samples. These are model observations, not service measurements.
 

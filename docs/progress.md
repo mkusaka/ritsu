@@ -3862,3 +3862,21 @@ without that residual give 492.3/331.9. The transfer uses one qualified
 [join trial](shard-lookout.md) open for a feature-gated prototype and a free
 166/250-connection screen. No new timing or joined proof claim. Does a
 qualified same-depth calibration clear both paid-run ceilings?
+
+## Lookout hold trial
+
+2026-12-31 — [Criteria, replay and free-runner commands](lookout-hold.md).
+The trial arms use fixed holds of 8, 16 and 100. Only a confirmed find
+refreshes the hold. A short rest can carry an unexpired remainder, aged on
+wake without an idle timer. The gate proof checks the executable transitions
+with arbitrary hold and elapsed values; the Loom/Shuttle schedules race
+departures at demotion for each arm. Native service and idle tests are
+separate from those models. Run `python3 perf/lookout_replay.py` for virtual
+sample counts, not CPU or service times. A short Mac smoke exercised the
+active-gap and rest-separated probes; it is not a performance result.
+Does hold 100 meet the 3 ms p99 and the 5% rare-find CPU budget on both
+Linux architectures?
+
+The [joined arm](shard-lookout.md) uses the 100-look hold with the same
+aged-rest and bounded-confirmation rules. The shared hold-8 control remains
+selectable in the same build. The joined park and event rights remain open.

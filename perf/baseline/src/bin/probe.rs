@@ -276,7 +276,8 @@ mod on_proto {
                 let _ = before;
             }
             let pause = if work == "rescue-first" {
-                50
+                // Expire even the longest trial hold before rearming.
+                125
             } else {
                 round as u64 % 7
             };
@@ -307,6 +308,109 @@ mod on_proto {
             at(0.99),
             at(0.999)
         );
+    }
+
+    fn lookout_marks() -> [u64; 4] {
+        #[cfg(feature = "proto-counters")]
+        {
+            let counts = ritsu_core_proto::runtime::counts();
+            [
+                "lookout_looks",
+                "lookout_finds",
+                "lookout_retries",
+                "lookout_rests",
+            ]
+            .map(|name| counts.iter().find(|part| part.0 == name).unwrap().1)
+        }
+        #[cfg(not(feature = "proto-counters"))]
+        [0; 4]
+    }
+
+    async fn bounded_stall(millis: u64) -> (u128, bool) {
+        use std::time::Instant;
+        let start = Instant::now();
+        let child = Spawner::current().unwrap().spawn(async { Instant::now() });
+        thread::sleep(Duration::from_millis(millis));
+        let end = Instant::now();
+        let ran = child.await.unwrap();
+        (ran.duration_since(start).as_micros(), ran >= end)
+    }
+
+    fn report_lookout(label: &str, since: std::time::Instant, before: [u64; 4]) {
+        let elapsed = since.elapsed().as_secs_f64();
+        let after = lookout_marks();
+        let [looks, finds, retries, rests] = std::array::from_fn(|i| after[i] - before[i]);
+        println!(
+            "counts,{label},{:.3},{finds},{retries},{rests},{elapsed:.6}",
+            looks as f64 / elapsed
+        );
+    }
+
+    async fn hold_gaps(work: &str, count: usize) {
+        use std::time::Instant;
+        let mut seed = 1u32;
+        let resting = work == "rescue-rest";
+        let cohorts: &[&str] = if resting {
+            &["rest"]
+        } else {
+            &["short", "long"]
+        };
+        for &label in cohorts {
+            // Start each cohort with a lasting stall; log it outside the
+            // percentiles so the first slow confirmation cannot hide recurrence.
+            let (wait, missed) = bounded_stall(15).await;
+            println!("seed,{label},{wait},{}", u8::from(missed));
+            ritsu::coop::yield_now().await;
+            let mut attempts = Vec::with_capacity(count);
+            let before = lookout_marks();
+            let since = Instant::now();
+            for round in 0..count {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let gap = if resting {
+                    25 + seed as u64 % 76
+                } else if label == "long" {
+                    9 + seed as u64 % 92
+                } else {
+                    9 + round as u64 % 22
+                };
+                let gap_start = Instant::now();
+                if resting {
+                    sleep(Duration::from_millis(gap)).await;
+                    // Sweep the phase after the first fast baseline, too.
+                    thread::sleep(Duration::from_micros(100 * (round as u64 % 120)));
+                } else {
+                    // Keep an owner in a running poll; the other worker can sleep and help.
+                    compute(gap as usize);
+                }
+                ritsu::coop::yield_now().await;
+                let actual_gap = gap_start.elapsed().as_micros();
+                let (wait, missed) = bounded_stall(4).await;
+                attempts.push((gap, actual_gap, wait, missed));
+            }
+            report_lookout(label, since, before);
+            for (gap, actual_gap, wait, missed) in attempts {
+                println!(
+                    "attempt,{label},{gap},{actual_gap},{wait},{}",
+                    u8::from(missed)
+                );
+            }
+        }
+    }
+
+    async fn rare_finds(seconds: usize) {
+        use std::time::Instant;
+        let since = Instant::now();
+        let before = lookout_marks();
+        let mut missed = 0;
+        for tick in 1..=500 * seconds {
+            let due = since + Duration::from_millis(2 * tick as u64);
+            sleep(due.saturating_duration_since(Instant::now())).await;
+            if tick % 500 == 250 {
+                missed += usize::from(bounded_stall(15).await.1);
+            }
+        }
+        report_lookout("rare", since, before);
+        println!("rare,{seconds},{missed}");
     }
 
     /// A socket wakes a task that then blocks for 10 ms. Just after it began, others send a
@@ -402,6 +506,18 @@ mod on_proto {
                 let work = work.to_owned();
                 runtime
                     .block_on(runtime.spawn(async move { rescue(&work, count).await }))
+                    .unwrap();
+            }
+            "rescue-active" | "rescue-rest" | "rescue-rare" => {
+                let work = work.to_owned();
+                runtime
+                    .block_on(runtime.spawn(async move {
+                        if work == "rescue-rare" {
+                            rare_finds(count).await;
+                        } else {
+                            hold_gaps(&work, count).await;
+                        }
+                    }))
                     .unwrap();
             }
             // Calls while one worker computes and the other is idle, for each ms.

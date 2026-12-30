@@ -196,15 +196,23 @@ def check_delivery():
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
             "gate = bell.wait_timeout(gate, left).unwrap().0;",
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
-            "let mut help = 0u64; let mut retry = false; let mut found_io = false; match action { Action::Stop => return, "
-            "Action::Rest => { while gate.resting { gate = bell.wait(gate).unwrap();",
-            "first = true; confirmation = false; cadence = Cadence::slow(); std::mem::swap(&mut before, &mut now); "
-            "start = Instant::now(); continue;",
+            '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
+            "let mut help = 0u64; let mut retry = false; let mut found_io = false; "
+            "match action { Action::Stop => return, Action::Rest => { "
+            '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
+            "cadence.sampled(false, false, hold); while gate.resting { gate = bell.wait(gate).unwrap();",
+            'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
+            "cadence.after_rest(start.elapsed().as_millis().min(u8::MAX.into()) as u8); first = true; "
+            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue;",
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
             "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
-            "std::mem::swap(&mut before, &mut now); cadence.sampled(help != 0 || found_io, retry); first = false;",
+            "let hold = if owned { 100 } else { FAST_LOOKS };",
+            'std::mem::swap(&mut before, &mut now); let found = help != 0 || found_io; #[cfg(feature = "counters")] { '
+            "if found { crate::metrics::Lookout::Find.record(); } "
+            "if retry { crate::metrics::Lookout::Retry.record(); } } "
+            "cadence.sampled(found, retry, hold); first = false;",
             "Action::Wait | Action::Collect if owned => { let asleep = parked_owners.load(Relaxed);",
             "if asleep & bit != 0 { continue; }",
             "if used { let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); driver.rescue(batch); } } drop(gate);",
