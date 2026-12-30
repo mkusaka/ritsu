@@ -263,6 +263,39 @@ a fresh effect tied to each actual invocation. The one-line wrapper can take
 the erased argument that std cannot. `task::call` itself must prove the
 append; replacing its invocation with a drop fails the postcondition.
 
+### Channel and lock adapters
+
+[History cuts](record/primitives.md#channel-and-lock-histories) assume the
+same lock and ticket identity throughout, fresh registrations, faithful
+observer clones and the actual overdue count. `selected_writer_losing_a_race_keeps_its_place`
+checks reservation recovery. The FIFO close client projects each detached
+`into_values()` by ordered extraction and uses the existing `requests::call`
+for the normal payload of each wake. It assumes one such call per iterator
+item, not callback return or progress. `channel_close_finishes_notifying_peers_after_callback_panic`
+and `close_keeps_the_detached_observer_of_a_cancelled_sender` exercise that
+boundary. A reply assumes one use per live end, with terminal repolls
+outside that session (`oneshot_callback_can_finish_the_receiver_before_returning_or_panicking`).
+
+Mutex and RwLock prove selection, not the destruction of the guard, the
+inline-first representation of `Admitted` or invocation after unlock.
+`guard_restores_mutations_before_failed_notification_and_cancellation` and
+`refreshed_readers_sharing_a_target_each_receive_a_request` exercise this:
+the latter reenters, panics and still sees two requests to the same target.
+[Bounded models](../crates/ritsu/loom/tests/observer_history.rs) run locked
+steps with model guards and a caught `Wake` panic, not production unwinding.
+
+In addition to the three [scope-exit, unlock and catch stops](#semaphore-dispatch),
+these minimal bodies inside `verus!` fail on `IntoValues` and `reserve_exact`
+respectively, even with `std_specs` from the FIFO root:
+
+```rust
+fn values(m:std::collections::BTreeMap<u128,u8>) { let _=m.into_values(); }
+fn batch(v:&mut Vec<u8>) { v.reserve_exact(1); }
+```
+
+No new trusted body. Connecting the wrappers needs consuming iterator
+contracts, the inline batch refinement, and cleanup and unwind semantics.
+
 ### Semaphore dispatch
 
 The [history proof](record/primitives.md#semaphore-grant-histories) uses

@@ -21,6 +21,11 @@ selected. A shared handle does not establish that the previous call is dead.
 Closing wakes both sides. Writers fail; readers can drain the remaining
 values without respecting reservations.
 
+[Close and try-send histories](record/primitives.md#channel-and-lock-histories)
+count registrations, not distinct tasks. Close requests each observer still
+in the two maps once. A retry already selected is not there, even if its
+callback has not run. Last receiver drop can discard the undrained suffix.
+
 ## One waiting sender after another
 
 Popping from a full queue starts a writer wake chain. A writer that waited

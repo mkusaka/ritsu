@@ -3462,3 +3462,13 @@ The [warm replay](http2-measure.md#warm-download-replay) counted 34 instead
 of 66 writes per MiB plain and below TLS. The serial small and 100-ready
 controls did not grow. Does the native screen show a CPU gain without a
 p99 cost, and which Linux syscall counts change?
+
+## 2026-12-30 — Channel and lock histories
+
+Run `python3 scripts/run-proofs.py crates/ritsu/proofs/{fifo_requests,reply_history,handoff_history,rwlock}.rs`
+and `bash scripts/history-control.sh` for the [serialized histories](record/primitives.md#channel-and-lock-histories).
+`cargo +stable test --locked -p ritsu --test reader_requests` exercised two
+refreshed readers sharing a panicking target. `cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test observer_history`
+passed four bounded races. Neither proves implicit destruction, callback
+containment or repoll. Can the journal track overdue identities through a
+same-ticket retry without treating physical space as admission?

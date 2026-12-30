@@ -59,7 +59,7 @@ SUITES = {
         "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh",
         "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh",
         "scripts/timer-control.sh", "scripts/h2-output-control.sh", "scripts/h2-refunds-control.sh",
-        "scripts/blocking-control.sh",
+        "scripts/blocking-control.sh", "scripts/history-control.sh",
         "scripts/ws-session-control.sh", "scripts/tls-control.sh", "scripts/tls-send-control.sh",
     ],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
