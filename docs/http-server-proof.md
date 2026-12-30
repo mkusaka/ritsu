@@ -18,11 +18,12 @@ reads and writes alternate through `Exchange` on the shared transport.
 
 `run_staged` starts with one `Head` permit outside its loop. The
 [production transitions](../crates/ritsu-http/src/server_wait.rs) spend it
-on a scan. Only a parsed head can be dispatched. Only a successful handler
+on a scan. A skipped empty line can return it without admission.
+Only a parsed head can be dispatched. Only a successful handler
 that returned the core can supply `Clean`. Refusal, handler failure and
 transfer cannot supply it. A complete flushed persistent response with
-that permit can enter `Drain`. Only drain through End without observed
-shutdown gives back `Head`. The permits have private fields, no `Copy` or
+that permit can enter `Drain`. After admission, only drain through End
+without observed shutdown gives back `Head`. The permits have private fields, no `Copy` or
 `Clone` and zero payload bytes. The async code passes them by value; it
 stores no list of prior requests.
 
@@ -92,7 +93,7 @@ then destroys precisely these locals.
 | Pending operation | State and gate on resumption | Wait |
 | --- | --- | --- |
 | `next_head`: first fill vs shutdown | `Head` borrowed. `arrival` distinguishes positive input, EOF/error and a lost race. `now` probes once and cannot itself suspend the connection. | Idle; none for the probe |
-| Scan, including every header refill | `Scanning` cannot dispatch. Only `scanned` on a successful present head returns `Parsed` with that head. | One header timeout |
+| Scan, including every header refill | `Scanning` cannot dispatch. A successful scan returns `Parsed` with the head or `Head` after a skipped line. Errors and expiry return neither. | One header timeout |
 | `guarded` handler; `collect` waiting for settlement | `Handler` and the monitor request guard stay with the loop. No `Clean` on panic, error or transfer. An external borrower may still hold the core. | No handler or settlement timer |
 | Interim `resume`, body `read_body` and refills | Permission already consumed; a cancelled inner read can resume unsent bytes. `charge` adds elapsed body time on stopwatch drop. | Paced write and flush, then piece capped by total and rate |
 | `start`, raw or chunk writes, response, switch, explicit or automatic finish | `begin_send` sets poison before the first checkpoint. Short writes, interruption retries, checkpoints and flush cannot clear it; only successful `end_send` can. A switch transfers only after output. | Progress remainder capped by rate; flush has its own paced wait. Cooperative checkpoints have no peer timer. |
@@ -180,6 +181,17 @@ checks call counts on both copying paths and across vectored writes.
 for idle and consumes it for the header scan. `connection` checks these
 budgets, the write budget at send and the drain budget on entry to drain.
 A buffered head skips the idle timer.
+
+`SplitBlank` checks the transition back to `Head` without changing admission
+or response counts. With no head, `refill` keeps a partial scan under the
+same deadline. Once the parser reports no partial input either, `scanned`
+returns the idle permit. The adapter must supply those observations and
+stop refilling at that cut. The `split_empty_line` tests in `age` use a
+virtual clock: CR, one second, LF, then twenty seconds idle used to give
+408 instead of a second 200. They also check shutdown at two seconds,
+400 for CR followed directly by a request, and the ten-second header
+limit for a stalled CR or a partial request in the LF read.
+
 For body reads the result is the largest nonnegative wait allowed by the
 piece limit and the remaining total and rate credit, zero when exhausted.
 `deadline` checks any monotone pair of samples: charging their difference
