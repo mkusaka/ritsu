@@ -74,7 +74,7 @@ class RecoveryReport(unittest.TestCase):
     def test_descriptor_exhaustion(self):
         parse = runpy.run_path(str(pathlib.Path(__file__).with_name("fault-report.py")))["pressure_report"]
         log = ("descriptor pressure checked requests=300 elapsed_ms=62000 "
-               "worst_ms=241 peak_idle_fd=4 before=(4, 2) after=(4, 2)")
+               "worst_ms=241 peak_idle_fd=4 before=(4, 0) after=(4, 0)")
         self.assertIn("300 recoveries", parse(log, 60))
         mixed = "mixed waves=75 reaper_lost=75 reaper_delayed=75 local_lost=75 local_delayed=75\n"
         self.assertIn("75 waves", parse(mixed + log, 60, mixed=True))
@@ -98,18 +98,18 @@ class RecoveryReport(unittest.TestCase):
             log.replace("241", "0"),
             log.replace("241", "62001"),
             log.replace("idle_fd=4", "idle_fd=5"),
-            log.replace("after=(4, 2)", "after=(4, 3)"),
-            log.replace("after=(4, 2)", "after=(5, 2)"),
+            log.replace("after=(4, 0)", "after=(4, 1)"),
+            log.replace("after=(4, 0)", "after=(5, 0)"),
         ):
             with self.subTest(log=bad), self.assertRaises(ValueError):
                 parse(bad, 60)
 
     def test_mixed_paths(self):
         parse = runpy.run_path(str(pathlib.Path(__file__).with_name("fault-report.py")))["report"]
-        log = """fault_progress waves=256 worst_ms=241 resources=(9, 3)
+        log = """fault_progress waves=256 worst_ms=241 resources=(9, 0)
 wave_ms p50=205 p95=211 p99=215 overflow=0
 fault_max_ms lost=240 lost_denied=230 delayed=106 delayed_denied=110 delayed_requests=600
-double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 2) after=(6, 2)
+double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 0) after=(6, 0)
 """
         self.assertIn("300 six-lane waves", parse(log, 60))
         short = (log.split("\n", 1)[1].replace("waves=300", "waves=255")
@@ -120,7 +120,7 @@ double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 2) 
             log + log,
             log.replace("62000", "59000"),
             log.replace("waves=256", "waves=257"),
-            log.replace("resources=(9, 3)", "resources=(0, 3)"),
+            log.replace("resources=(9, 0)", "resources=(0, 0)"),
             log.replace("worst_ms=241 resources", "worst_ms=242 resources"),
             log.replace("overflow=0", "overflow=4").replace("worst_ms=241 elapsed", "worst_ms=10000 elapsed"),
             log.replace("600", "599"),
@@ -128,7 +128,7 @@ double_loss waves=300 requests=1200 worst_ms=241 elapsed_ms=62000 before=(6, 2) 
             log.replace("p95=211", "p95=220"),
             log.replace("overflow=0", "overflow=2"),
             log.replace("lost=240", "lost=242"),
-            log.replace("after=(6, 2)", "after=(6, 3)"),
+            log.replace("after=(6, 0)", "after=(6, 1)"),
         ):
             with self.subTest(log=bad), self.assertRaises(ValueError):
                 parse(bad, 60)
