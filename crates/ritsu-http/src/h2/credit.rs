@@ -13,10 +13,10 @@ pub(super) open spec fn left<P>(p: P, pos: usize) -> int {
     if headers(p) { 0 } else { bytes(p).len() - pos }
 }
 
-pub(super) open spec fn fits<P>(p: P, pos: usize, n: usize, pending: nat) -> bool {
+pub(super) open spec fn fits<P>(p: P, n: usize, pending: nat, parts: Chain<P>) -> bool {
     &&& n > 0 || (terminal(p) && bytes(p).len() == 0)
-    &&& pending + n <= 16384
-    &&& !headers(p) && pos + n == bytes(p).len() && n >= 256 ==> pending == 0
+    &&& parts.second.is_none()
+    &&& (!headers(p) && n >= 256) || (empty(parts) && pending + n <= 16384)
 }
 
 pub(super) open spec fn frame<P>(p: P, pos: usize, k: Key, n: usize) -> Seq<u8> {
@@ -36,13 +36,15 @@ pub(super) trait Command: Payload {
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
-    requires old(c).entry(), old(cmd).is_some(), old(p).is_none(), valid(*old(c), *old(p)),
+    requires old(c).entry(), old(cmd).is_some(), valid(*old(c), *old(p)),
         streams::valid(*old(s)), streams::suffix(*old(s),key,left(old(cmd).unwrap(),*old(pos))),
         *old(pos) <= bytes(old(cmd).unwrap()).len() <= 16384,
         headers(old(cmd).unwrap()) ==> *old(pos) == 0,
         *old(selected) + 9 + bytes(old(cmd).unwrap()).len() - *old(pos) <= u64::MAX,
     ensures valid(*final(c), *final(p)), streams::valid(*final(s)), final(c).debt() == old(c).debt(),
-        final(p).is_none() ==> final(c).entry(),
+        final(c).entry(),
+        *final(receipt) == if r == Some(true) { Some(*final(selected)) } else { *old(receipt) },
+        old(p).first.is_some() ==> final(p).first == old(p).first,
         r.is_none() ==> *final(s) == *old(s) && *final(cmd) == *old(cmd) && *final(pos) == *old(pos)
             && *final(c) == *old(c) && *final(p) == *old(p) && *final(selected) == *old(selected),
         r.is_some() ==> ({
@@ -58,18 +60,24 @@ pub(super) trait Command: Payload {
                 streams::committed(*old(s),*final(s),key,debit,true) && streams::progress(*old(s),*final(s),key,debit,end)
             } else { *final(s) == *old(s) }
             &&& !end ==> streams::suffix(*final(s),key,bytes(a).len() - *old(pos) - n)
-            &&& remaining(*final(c), *final(p)) == prefix(*old(c)) + frame(a, *old(pos), key, n)
-            &&& *final(selected) - remaining(*final(c), *final(p)).len() == *old(selected) - prefix(*old(c)).len()
-            &&& *final(cmd) == if done { None } else { Some(a) }
+            &&& remaining(*final(c), *final(p)) == remaining(*old(c), *old(p)) + frame(a, *old(pos), key, n)
+            &&& *final(selected) - remaining(*final(c), *final(p)).len() == *old(selected) - remaining(*old(c), *old(p)).len()
+            &&& *final(cmd) == if done || (!headers(a) && n >= 256) { None } else { Some(a) }
+            &&& if !headers(a) && n >= 256 {
+                let slot = if old(p).first.is_some() { final(p).second } else { final(p).first };
+                &&& slot.is_some() && slot.unwrap().cmd == a && slot.unwrap().id == streams::key_id(key)
+                &&& slot.unwrap().pos == *old(pos) && slot.unwrap().end == *old(pos) + n
+            } else { *final(p) == *old(p) }
             &&& *final(pos) == if done { 0 } else { *old(pos) + n }
         }),
         ({
             let a = old(cmd).unwrap();
             let n = if headers(a) { bytes(a).len() as usize } else { streams::allowance(*old(s),key) };
-            &&& r.is_some() == (fits(a,*old(pos),n,prefix(*old(c)).len()) && (!gather || *old(pos) + n == bytes(a).len()))
+            &&& r.is_some() == (fits(a,n,prefix(*old(c)).len(),*old(p)) && (!gather || *old(pos) + n == bytes(a).len()))
             &&& r.is_some() ==> *final(selected) == *old(selected) + 9 + n
         }),
 ))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn select<P: Command>(
     c: &mut Batch,
     p: &mut Chain<P>,
@@ -77,7 +85,8 @@ pub(super) fn select<P: Command>(
     s: &mut Streams,
     (key, gather): (Key, bool),
     cmd: &mut Option<P>,
-    (pos, receipt): (&mut usize, &mut Option<u64>),
+    pos: &mut usize,
+    receipt: &mut Option<u64>,
 ) -> Option<bool> {
     let current = cmd.as_ref().unwrap();
     let headers = current.headers();
@@ -118,6 +127,10 @@ pub(super) fn select<P: Command>(
         #[cfg(verus_only)]
         proof! { crate::response_shape(ty, flags, id, bytes(*current).subrange(*pos as int, *pos + n)); }
         send(c, selected, ty, flags, id, &current.data()[*pos..*pos + n]);
+    }
+    #[cfg(verus_only)]
+    proof! {
+        assert(remaining(*c,*p) =~= remaining(*old(c),*old(p)) + frame(old(cmd).unwrap(), *old(pos), key, n));
     }
     if done {
         *cmd = None;

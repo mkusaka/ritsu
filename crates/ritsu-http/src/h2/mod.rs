@@ -41,20 +41,15 @@ impl credit::Command for mail::Command {
 
 struct Writer<'a, 'b, S>(&'a mut S, &'a mut PollState, &'a mut Context<'b>);
 impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
-    fn write(
-        &mut self,
-        prefix: &[u8],
-        first: (&[u8], &[u8]),
-        second: (&[u8], &[u8]),
-    ) -> Result<Option<usize>, ()> {
+    fn write(&mut self, v: [&[u8]; 5]) -> Result<Option<usize>, ()> {
         use std::io::IoSlice;
-        let result = if first.1.is_empty() && second.1.is_empty() {
-            self.0.poll_write(self.1, self.2, prefix)
+        let result = if v[2].is_empty() && v[4].is_empty() {
+            self.0.poll_write(self.1, self.2, v[0])
         } else {
             // A scalar-only adapter may write just the first nonempty slice.
             let mut parts = [IoSlice::new(&[]); 5];
             let mut n = 0;
-            for bytes in [prefix, first.0, first.1, second.0, second.1] {
+            for bytes in v {
                 if !bytes.is_empty() {
                     parts[n] = IoSlice::new(bytes);
                     n += 1;

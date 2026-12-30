@@ -11,7 +11,7 @@ work=$tmp/driver
 mkdir -p "$work/proofs" "$work/src/h2"
 cp "$root" "$work/proofs/"
 src=crates/ritsu-http/src/h2
-cp "$src"/{output,locked,slot,ledger,credit}.rs "$work/src/h2/"
+cp "$src"/{output,locked,slot,ledger,credit,settlement}.rs "$work/src/h2/"
 reject() {
     local copy=$work/src/h2/$1.rs
     local routine=()
@@ -31,14 +31,24 @@ reject slot 'Self::Closed => Err(())' 'Self::Closed => Ok(true)' 'r == Ok(true)'
 reject locked 'if n <= flushed' 'if n.saturating_sub(1) <= flushed' 'r == (old(end).is_some()' '' take_covered
 reject locked 'std::mem::swap(&mut q[0], &mut next);' 'if next.is_none() { std::mem::swap(&mut q[0], &mut next); }' 'waiting(*old(q), *old(s)) == one(r)' '' dequeue
 reject locked 'Ok(false) => Ok(Some(mail))' 'Ok(false) => Ok(None)' 'r == Ok(None)' '' finish
+reject output 'n += b.cmd.data().len();' 'n += b.end - b.pos;' 'ensures n <= 32768' '' held
+reject locked 'active + length(&q[0])' 'length(&q[0])' 'ensures r == (active +' '' room
+reject locked '*active = held + length(&next);' '*active = length(&next);' '*final(active) == held +' '' activate
 reject output '9 + data.len() as u64' '8 + data.len() as u64' '*final(selected) == *old(selected) + 9 + data.len()'
 reject output 'pending(c, p) == 0' 'pending(c, p) <= 1' 'ok == (remaining(*c,*p).len() == 0)'
-reject output 'p.is_none() && pending(c, p) <= limit' 'pending(c, p) <= limit' 'ok == (p.is_none()'
+reject output 'p.first.is_none() && p.second.is_none() && pending(c, p) <= limit' 'pending(c, p) <= limit' 'ok == (empty(*p)' '' gather
 reject output 'if c.pending().is_empty()' 'if !c.pending().is_empty()' 'reserved output' 'precondition not satisfied'
-reject output 'c.data_prefix(id, end, len)' 'c.data_prefix(id, !end, len)' 'remaining(*final(c), *final(p)) == header'
-reject output '*p = Some((cmd, offset));' '*p = None;' 'valid(*final(c), *final(p))'
-reject output '*pos += n - header;' '*pos += 0;' 'assert(remaining(*c, *p)' 'assertion failed'
-reject output 'c.advance(header)' 'c.advance(0)' 'assert(remaining(*c, *p)' 'assertion failed'
+reject output 'if end { 1 } else { 0 }' 'if end { 0 } else { 1 }' 'a.head@ == header' '' data
+reject output 'p.first = Some(part);' 'p.first = None;' 'assert(tail(p.first)' 'assertion failed' data
+reject output 'a.pos += n - h;' 'if a.pos + n - h == a.end { a.pos += n - h; }' 'assert(tail(*part)' 'assertion failed' advance
+reject output 'c.advance(header)' 'c.advance(0)' 'assert(remaining(*c,*p)' 'assertion failed' attempt
+reject output '[prefix, h1, a, h2, b]' '[prefix, h1, b, h2, a]' 'assert(accepted(*io)' 'assertion failed' attempt
+reject output 'a.sent += h;' 'a.sent = 9;' 'assert(tail(*part)' 'assertion failed' advance
+reject output 'done.second = advance(&mut p.second, n - header - first);' 'done.second = advance(&mut p.second, n - header - first); if first > 0 && n - header == first { if let Some(b) = p.second.as_mut() { b.sent = 9; } }' 'assert(remaining(*c,*p)' 'assertion failed' attempt
+reject output 'if a.pos == a.end' 'if a.pos + 1 >= a.end' 'assert(transfer(*old(part)' 'assertion failed' advance
+reject output 'if a.end == n' 'if a.end <= n' 'r.unwrap().1 ==' '' finish
+# Use the batch end when the next command is a 256-byte DATA frame.
+reject credit '*receipt = Some(*selected);' '*receipt = Some(selected.saturating_add(265));' '*final(receipt) ==' '' select
 reject output '*flushed = selected - pending as u64;' '*flushed = selected;' '*final(flushed) == covered'
 reject locked 'if n <= flushed' 'if n >= flushed' 'r == (old(end).is_some()'
 reject locked '*end = None;' '*end = Some(n);' '*final(end) == if r'

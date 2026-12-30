@@ -16,7 +16,9 @@ mod slot;
 mod locked;
 #[path = "../src/h2/ledger.rs"]
 mod ledger;
-use ledger::{Amount, Counter, net};
+#[path = "../src/h2/settlement.rs"]
+mod settlement;
+use ledger::{Amount, Counter, net, refunds};
 use slot::Slot;
 use output::*;
 fn main() {}
@@ -47,7 +49,7 @@ proof fn grant_shape(id: u32, n: u32)
 
 // Induction at an arbitrary poll cut. No assumption that either slice
 // finished, or that the previous flush reached the previous write.
-fn poll<P: output::Payload, W: Transport>(c: &mut Batch, p: &mut Option<(P, usize)>, io: &mut W,
+fn poll<P: output::Payload, W: Transport>(c: &mut Batch, p: &mut Chain<P>, io: &mut W,
     selected: u64, flushed: &mut u64, mut dirty: bool, try_flush: bool) -> bool
     requires valid(*old(c), *old(p)),
         selected == accepted(*old(io)).len() + remaining(*old(c), *old(p)).len(),
@@ -61,7 +63,7 @@ fn poll<P: output::Payload, W: Transport>(c: &mut Batch, p: &mut Option<(P, usiz
         *final(flushed) > *old(flushed) ==> try_flush && *final(flushed) == accepted(*final(io)).len(),
 {
     if pending(c, p) != 0 {
-        match attempt(c, p, io) {
+        match attempt(c, p, io).0 {
             Err(()) | Ok(Some(0)) => return false,
             Ok(Some(_)) => dirty = true,
             Ok(None) => (),
@@ -70,11 +72,53 @@ fn poll<P: output::Payload, W: Transport>(c: &mut Batch, p: &mut Option<(P, usiz
     !try_flush || !dirty || flush(io, selected, pending(c, p), flushed, &mut dirty).is_ok()
 }
 
+// Track either slot through one arbitrary poll. The other owner's contribution
+// stays in the starting balance. A split grant moves the ticket back to the
+// stream, so a later selection can continue with that same charge.
+spec fn owns<P>(p: Option<Part<P>>, charge: Option<Amount>) -> bool {
+    charge.is_some() == p.is_some() && (p.is_some() ==> charge.unwrap().output &&
+        charge.unwrap().n == bytes(p.unwrap().cmd).len())
+}
+
+fn refund_cut<P: output::Payload, W: Transport, A: Counter>(c: &mut Batch, p: &mut Chain<P>, io: &mut W,
+    second: bool, charge: &mut Option<Amount>, server: &mut A, used: &mut A, queued: &mut A) -> (resume: Option<P>)
+    requires valid(*old(c),*old(p)),
+        owns(if second { old(p).second } else { old(p).first }, *old(charge)),
+        ({ let n = if old(charge).is_some() { old(charge).unwrap().n as int } else { 0 };
+           n <= net(*old(server)) && n <= net(*old(used)) && n <= net(*old(queued)) }),
+    ensures valid(*final(c),*final(p)),
+        ({
+            let a = if second { old(p).second } else { old(p).first };
+            let b = if second { final(p).second } else { final(p).first };
+            let end = accepted(*old(io)).len() + prefix(*old(c)).len() + tail(old(p).first).len()
+                + if second { tail(old(p).second).len() as int } else { 0 };
+            let crossed = a.is_some() && end <= accepted(*final(io)).len();
+            let pay = crossed && a.unwrap().end == bytes(a.unwrap().cmd).len();
+            let n = old(charge).unwrap().n;
+            &&& b.is_some() == (a.is_some() && !crossed)
+            &&& resume == if crossed && !pay { Some(a.unwrap().cmd) } else { None }
+            &&& *final(charge) == if pay { None } else { *old(charge) }
+            &&& resume.is_none() ==> owns(b,*final(charge))
+            &&& refunds(*final(server)) == if pay { refunds(*old(server)).push(n) } else { refunds(*old(server)) }
+            &&& refunds(*final(used)) == if pay { refunds(*old(used)).push(n) } else { refunds(*old(used)) }
+            &&& refunds(*final(queued)) == if pay { refunds(*old(queued)).push(n) } else { refunds(*old(queued)) }
+        }),
+{
+    let (_, done) = attempt(c,p,io);
+    let slot = if second { done.second } else { done.first };
+    let Some((_,_,rest)) = output::finish(slot) else { return None; };
+    if rest.is_none() {
+        let mut amount = charge.take().unwrap();
+        settlement::refund(server, used, queued, &mut amount);
+    }
+    rest
+}
+
 // At a driver cut, fuel counts remaining selection opportunities, not writes.
 // A turn spends at most 32, plus one final GOAWAY on failure.
-spec fn positions<P,W>(c: Batch,p: Option<(P,usize)>,io: W,selected: u64,flushed: u64,
+spec fn positions<P,W>(c: Batch,p: Chain<P>,io: W,selected: u64,flushed: u64,
     collecting: bool, fuel: int) -> bool {
-    &&& valid(c,p) && (collecting && p.is_none() ==> c.entry())
+    &&& valid(c,p) && (collecting ==> c.entry())
     &&& selected == accepted(io).len() + remaining(c,p).len()
     &&& flushed == covered(io) <= accepted(io).len()
     &&& 0 <= fuel && selected + 16393 * fuel <= u64::MAX
@@ -86,13 +130,13 @@ fn preface_positions<P,W: Transport>(io: &W, turns: u64)
 {
     let c = Codec::new();
     let selected = c.pending().len() as u64;
-    assert(positions::<P,W>(c,None,*io,selected,0,false,32*turns+1));
+    assert(positions::<P,W>(c,Chain {first: None, second: None},*io,selected,0,false,32*turns+1));
     assert(c.debt() == 0);
 }
 
 // A read can interrupt a partial write. A successfully decoded SETTINGS
 // adds precisely one ACK obligation, even with an outgoing suffix.
-fn input_cut<P,W>(c: &mut Batch,p: &Option<(P,usize)>,io: &W,input: &[u8],selected: u64,
+fn input_cut<P,W>(c: &mut Batch,p: &Chain<P>,io: &W,input: &[u8],selected: u64,
     flushed: u64,collecting: bool, fuel: u64) -> (r: Result<bool,()> )
     requires positions(*old(c),*p,*io,selected,flushed,collecting,fuel as int),
     ensures positions(*final(c),*p,*io,selected,flushed,collecting,fuel as int),
@@ -125,7 +169,7 @@ proof fn fragment<P>(item: P,k: Key,pos: usize,n: usize,prior: Seq<u8>,frame: Se
 
 // This induction step includes the production gates, not just the append.
 // A transport attempt ends collection; only an empty suffix reopens it.
-fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,usize)>,io: &mut W,
+fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Chain<P>,io: &mut W,
     s: &mut Streams,selected: &mut u64,flushed: &mut u64,collecting: bool,fuel: u64,
     event: Option<Choice<P>>) -> (more: bool)
     requires positions(*old(c),*old(p),*old(io),*old(selected),*old(flushed),collecting,fuel as int),
@@ -148,9 +192,11 @@ fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,us
         return false;
     };
     if collecting {
-        if !gather(c,p,16384 - 8192) { return false; }
+        if !gather(c,p,16384 - 8192) {
+            if p.first.is_none() || !matches!(action, Choice::Reply(..)) { return false; }
+        }
     } else if !begin(c,p) { return false; }
-    assert(c.entry() && p.is_none() && prefix(*c).len() <= 8192);
+    assert(c.entry());
     assert(*selected + 16393 <= u64::MAX);
     assert(1u8 & !1u8 == 0 && 0u8 & !0u8 == 0 && 1u8 & 1u8 == 1) by(bit_vector);
     match action {
@@ -158,14 +204,16 @@ fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,us
             let mut cmd = Some(a);
             let ghost start = pos;
             let ghost before = *selected;
-            let choice = credit::select(c,p,selected,s,(k,false),&mut cmd,&mut pos);
+            let mut receipt = None;
+            let choice = credit::select(c,p,selected,s,(k,false),&mut cmd,&mut pos,&mut receipt);
             proof {
                 if choice.is_some() {
                     let n = (*selected - before - 9) as usize;
                     let prior = bytes(a).take(start as int);
                     let frame = credit::frame(a,start,k,n);
                     fragment(a,k,start,n,prior,frame);
-                    assert(remaining(*c,*p) == prefix(*old(c)) + frame);
+                    assert(remaining(*c,*p) == remaining(*old(c),*old(p)) + frame);
+                    assert(choice == Some(true) ==> receipt == Some(*selected) && *selected == before + frame.len());
                     assert(choice == Some(true) ==> prior + frame.skip(9) == bytes(a));
                     assert(cmd.is_some() ==> prior + frame.skip(9) == bytes(a).take(pos as int));
                 }
@@ -178,6 +226,32 @@ fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,us
         Choice::GoAway(b) => send(c,selected,7,0,0,&b),
     }
     true
+}
+
+// The first terminal selection has already installed its end. Append a
+// second one on a different live row, then try a short write and a flush.
+fn paired_receipts<P: credit::Command,W: Transport>(mut c: Batch, mut p: Chain<P>, io: &mut W,
+    first: u64, mut flushed: u64, streams: &mut Streams, key: Key, item: P) -> (r: (bool,bool))
+    requires valid(c,p), c.entry(), p.first.is_some(), p.second.is_none(),
+        p.first.unwrap().id != streams::key_id(key),
+        first == accepted(*old(io)).len() + remaining(c,p).len(), first + 16393 <= u64::MAX,
+        flushed == covered(*old(io)) <= accepted(*old(io)).len(),
+        streams::valid(*old(streams)), streams::suffix(*old(streams),key,bytes(item).len() as int),
+        256 <= bytes(item).len() <= 16384, !credit::headers(item), credit::terminal(item),
+        streams::allowance(*old(streams),key) == bytes(item).len(),
+    ensures r.0 == (first <= covered(*final(io))),
+        r.1 == (first + 9 + bytes(item).len() <= covered(*final(io))),
+        r.1 ==> r.0,
+{
+    let mut a = Some(first);
+    let mut b = None;
+    let mut pos = 0;
+    let mut cmd = Some(item);
+    let mut selected = first;
+    let choice = credit::select(&mut c,&mut p,&mut selected,streams,(key,false),&mut cmd,&mut pos,&mut b);
+    assert(choice == Some(true) && b == Some(selected));
+    let _ = poll(&mut c,&mut p,io,selected,&mut flushed,true,true);
+    (locked::take_covered(&mut a,flushed),locked::take_covered(&mut b,flushed))
 }
 
 // Each mailbox has its own authority. Keep the first resolution even if
@@ -372,7 +446,7 @@ fn late_close<T>(q: &mut [Option<T>;2],s: &mut Slot<T>,k: Key,end: u64,Tracked(h
 // Arbitrary polls after selection. A close can precede publication under
 // the lock, even after the driver claimed the byte offset. At the final
 // cut force teardown rather than assume a stalled transport makes progress.
-fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Option<(P, usize)>, io: &mut W,
+fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Chain<P>, io: &mut W,
     selected: u64, mut flushed: u64, end: u64, key: Key, initial: Slot<T>, turns: usize,
     close_at: usize, race: bool,Tracked(journal): Tracked<Journal>,Tracked(guard): Tracked<History>,
     Tracked(ticket): Tracked<&Ticket>) -> (success: bool)
@@ -481,9 +555,10 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
     let tracked (journal,guard) = acquire(waiting,key,slot,&ticket);
     let mut cmd = locked::dequeue(&mut q, &mut slot);
     assert(cmd == Some(item));
-    let mut payload = None;
+    let mut payload = Chain { first: None, second: None };
     let mut pos = 0;
-    let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,false), &mut cmd, &mut pos);
+    let mut receipt = None;
+    let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,false), &mut cmd, &mut pos, &mut receipt);
     assert(choice == Some(true) && cmd.is_none());
     proof {
         let frame = credit::frame(item,0,key,n);
@@ -491,7 +566,7 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
         fragment(item,key,0,n,Seq::empty(),frame);
         assert(frame.skip(9) =~= ticket.value()->Command_1);
     }
-    let ok = settle(c, payload, io, selected, flushed, selected, *mail, slot, turns, close_at, race,
+    let ok = settle(c, payload, io, selected, flushed, receipt.unwrap(), *mail, slot, turns, close_at, race,
         Tracked(journal),Tracked(guard),Tracked(&ticket));
     ledger::shrink(server, used, queued, &mut charge, 0);
     ok

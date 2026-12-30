@@ -60,17 +60,9 @@ impl Stream {
             streams,
             (self.key, gather),
             &mut self.command,
-            (&mut self.offset, &mut self.receipt),
+            &mut self.offset,
+            &mut self.receipt,
         )
-    }
-
-    fn held(&self, p: &output::Chain<Command>) -> usize {
-        [&p.first, &p.second]
-            .into_iter()
-            .flatten()
-            .filter(|a| a.id == self.key.id())
-            .map(|a| a.cmd.bytes.len())
-            .sum()
     }
 
     fn load(
@@ -355,7 +347,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 && s.offset == 0
                 && s.receipt.is_none()
                 && !s.finished;
-            let next = load.then(|| state.take_command(s.held(&self.wire.payload)));
+            let next = load.then(|| state.take_command(output::held(&self.wire.payload, key.id())));
             drop(state);
             if let Some(next) = next {
                 s.load(&mut self.streams, next)?;
@@ -423,7 +415,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 // Rotate after at most head, piece and finish even if a producer refills.
                 let stop = remaining.saturating_sub(2);
                 while !terminal {
-                    let next = s.mail.lock().take_command(s.held(&self.wire.payload));
+                    let next = s
+                        .mail
+                        .lock()
+                        .take_command(output::held(&self.wire.payload, key.id()));
                     s.load(&mut self.streams, next)?;
                     let Some(next) = &s.command else { break };
                     let len = next.bytes.len() as u32;
@@ -463,28 +458,24 @@ impl<S: PollRead + PollWrite> Driver<S> {
         }
     }
 
-    fn written(&mut self, mut done: output::Chain<Command>) -> Result<(), Error> {
+    fn written(&mut self, done: output::Chain<Command>) -> Result<(), Error> {
+        let mut first = output::finish(done.first);
+        let mut second = output::finish(done.second);
         // Both pages completed in one call: return their space under one lock.
-        let mut extra = 0;
-        if let (Some(a), Some(b)) = (&done.first, &done.second) {
-            if a.id == b.id && b.end == b.cmd.bytes.len() {
-                extra = a.cmd.bytes.len();
-                done.first = None;
+        if let (Some((a, n, None)), Some((b, m, None))) = (&first, &mut second) {
+            if a == b {
+                *m += n;
+                first = None;
             }
         }
-        for a in [done.first, done.second].into_iter().flatten() {
-            let Some(s) = self.live.iter_mut().find(|s| s.key.id() == a.id) else {
+        for (id, len, resume) in [first, second].into_iter().flatten() {
+            let Some(s) = self.live.iter_mut().find(|s| s.key.id() == id) else {
                 continue;
             };
-            if a.end < a.cmd.bytes.len() {
-                // Only a window prefix was committed; return the original owner.
-                debug_assert_eq!(s.offset, a.end);
-                s.command = Some(a.cmd);
+            if let Some(cmd) = resume {
+                s.command = Some(cmd);
             } else {
-                let len = a.cmd.bytes.len() + extra;
-                let terminal = a.cmd.end;
-                drop(a.cmd);
-                let (next, waiting) = s.mail.lock().written(len, terminal);
+                let (next, waiting) = s.mail.lock().written(len, s.receipt.is_some());
                 s.load(&mut self.streams, (next, false))?;
                 if waiting {
                     s.mail.changed.notify_one();

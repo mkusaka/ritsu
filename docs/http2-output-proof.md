@@ -27,11 +27,16 @@ do not infer callback delivery or progress from a safety proof.
 
 [Production steps](../crates/ritsu-http/src/h2/output.rs) and the
 [proof root](../crates/ritsu-http/proofs/h2_output.rs) use the invariant
-`selection = accepted ++ codec.pending ++ owned[offset..]` on byte sequences.
-Each selection extends the right side and the absolute count by the same
-amount. `attempt` offers the two slices in order and proves that the new suffix
-is the old suffix minus exactly the returned prefix, including zero progress.
-It retains the owned command until the last payload byte. `poll` composes this
+`selection = accepted ++ codec.pending ++ tail(first) ++ tail(second)`.
+An absent slot contributes nothing. Each other tail is the remaining header
+followed by the owned command range `[pos,end)`. `data` proves all nine
+header bytes against `wire_header` and preserves an earlier slot. Each
+selection extends the sequence and the absolute count by the same amount.
+`attempt` offers exactly these five slices (at most 49,179 bytes) and
+proves that the new suffix is the old suffix minus exactly the reported
+prefix, including zero progress. `split` applies twice, once between
+frames and once inside the first segment. The second slot stays in place
+even when the first is gone. `poll` composes this
 with `flush`: the successful frontier is monotone and never above accepted.
 The final best-effort GOAWAY now also advances by its actual short count;
 there is still one write attempt and no retry on terminal error.
@@ -41,7 +46,8 @@ check the nine encoded bytes, not an uninterpreted header. `begin` requires
 an empty suffix; `gather` runs only during collection before a write, with
 no chained body and at most 8,192 bytes pending. `batch_cut` proves this
 permits a first send or an append, never an append to local SETTINGS or a
-partial write. `input_cut` preserves the output across reads and adds one
+partial write. Once a payload is present only another large DATA selection
+can extend the batch and a full pair rejects every append. `input_cut` preserves the output across reads and adds one
 ACK debt per decoded SETTINGS. An ACK selection requires and spends one.
 The control queue must match that debt and supply legal IDs and payloads.
 
@@ -69,6 +75,11 @@ at or below the flush frontier. `abandon` checks close before selection;
 `settle` checks any number of transport polls after selection, with a close
 before or during settlement and forced teardown at the final cut. It proves
 success implies coverage and that the driver cannot claim the end again.
+`select` writes the receipt at the command's own end. `paired_receipts`
+keeps one such offset while selecting another terminal command and polling
+the transport. It checks both calls of `take_covered`: a flush between the
+ends releases just the first, regardless of how much of the second header
+has been accepted.
 
 `publish_cut` records the first resolution under a per-mailbox ghost map
 authority, keyed by the stream including its connection epoch. A persistent
@@ -107,6 +118,26 @@ After retirement it keeps the old future through a successor's successful
 send in the same driver storage. A reset after a published flush need not
 retract it. The four focused controls reject success on Closed, coverage a
 byte early, dequeue of a successor and loss of the terminal borrow on Pending.
+
+## Paired ownership
+
+`held` counts the full allocation of each command on this stream, not the
+selected range. `room` checks a proposed send with the terminal slot empty.
+`enqueue` increases storage by the exact command length. Given the live
+held count within active, `activate` replaces the previous active count
+with held plus the dequeued command, preserving the 32 KiB bound across
+queue, terminal slot and active pieces. Slots in the wire are not extra
+queue capacity.
+
+For each slot, `advance` transfers exactly its original owner on the cut
+that covers its last selected byte. Before then it retains that owner;
+afterwards the slot is empty, so no later poll can transfer it again.
+`finish` returns a partial grant's owner to the stream. `refund_cut`
+chooses either slot, calls `attempt` and `finish`, and applies the
+production `settlement::refund` step on whole-command completion. Its
+postcondition compares all three refund histories with the absolute byte
+cut. The ticket is removed exactly on payment. This is an induction step,
+not a proof of Rust invoking the destructor. See the [adapter contract](tcb.md#http2-driver-replay).
 
 ## Budget lifetime
 
@@ -198,8 +229,8 @@ The [stream proof](http2-proof.md) now supplies the actual `Streams` and
 row. `suffix_step` preserves it and local openness on surviving keys through
 input (including SETTINGS), time, cancellation, grants and other keys' calls.
 `writable` returns the exact minimum of that suffix, 16,384 and both windows
-clamped at zero. `select` calls it directly; gathering requires the full
-piece. The checked assertion follows from the live command invariant, not
+clamped at zero. `select` calls it directly; the small-command fast path requires a full
+piece, while each paired frame may use a window prefix. The checked assertion follows from the live command invariant, not
 an assumed successful commit. A partial commit restores that invariant.
 The async caller still has to pair a live key with its own command and
 remove it on retirement. No proof here covers dispatch fairness,
@@ -207,8 +238,8 @@ clock progress, application callbacks, allocation failure or unwind.
 
 ## Replay evidence
 
-`pipeline::` still counts one write and one wait for 64 bytes, 66 writes
-(64 vectored) and 33 waits for 1 MiB, and 10 writes, 61 turns, 100 child
+`pipeline::` counts one write and one wait for 64 bytes, 34 writes
+(33 vectored) and 33 waits for 1 MiB, and 10 writes, 61 turns, 100 child
 wakes and 1,300 mailbox locks for 100 replies. These are test observations,
 not timings. The output root runs in `library-proofs`; `io-controls` calls
 [the negative controls](../scripts/h2-output-control.sh) in `io-controls`.

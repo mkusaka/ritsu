@@ -179,8 +179,7 @@ pub(super) struct State {
 }
 impl State {
     pub fn take_command(&mut self, held: usize) -> (Option<Command>, bool) {
-        let next = locked::dequeue(&mut self.queue, &mut self.slot);
-        self.active = held + next.as_ref().map_or(0, |c| c.bytes.len());
+        let next = locked::activate(&mut self.queue, &mut self.slot, &mut self.active, held);
         (next, held == 0 && std::mem::take(&mut self.waiting))
     }
     pub fn written(&mut self, len: usize, terminal: bool) -> (Option<Command>, bool) {
@@ -439,9 +438,7 @@ impl Endpoint {
                     return Err(());
                 }
                 // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
-                let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
-                let fits = state.active + queued + data.as_ref().len() <= 2 * PAGE
-                    && (end || state.queue[1].is_none());
+                let fits = locked::room(&state.queue, state.active, data.as_ref().len(), end);
                 if fits {
                     let command = Command::piece(&self.mail.budget, headers, end, &mut data)?;
                     if let Some(command) = command {
