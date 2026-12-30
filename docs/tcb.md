@@ -156,11 +156,12 @@ that skipped and rejected frames do not grow storage.
 
 ### HTTP/2 driver replay
 
-[Output](http2-output-proof.md) uses the public codec operations on normal
-return: `Batch` must expose the exact pending prefix, advance by the stated
-count and append the nine-byte header and indicated body (header alone for
-chained DATA). See the [codec proof](http2-frame-proof.md); its adapter and
-reservation preconditions are not verified here. `Payload` borrows immutable
+[Output](http2-output-proof.md) includes the [codec proof](http2-frame-proof.md)
+and the stream root. Their combined `reserve_exact` contract is the union
+of the two std cases, not an assumption about the adapter. Driver cuts
+require the stated lifetime byte budget, control IDs, matching ACK debt
+and key-to-command association. The async loop and callbacks are outside
+that induction. `Payload` borrows immutable
 command bytes. `Transport` accepts exactly the reported prefix of the two
 slices, none on Pending or error, and reports successful local flushes
 truthfully. A terminal transport error precludes replay even if a lower layer
@@ -178,12 +179,10 @@ those assumptions. Rust ownership, final Arc release, non-leaked futures,
 normal destructor calls and the bound on retained header capacity are not
 proved by the ledger.
 
-`Flow` records successful `Streams::commit` and nonzero `grant_coalesced`
-operations with their real keys and counts. Its adapter, command flags and
-`Key::id` mapping must be faithful. The driver must supply a live command,
-an admissible length and room for the frame. The split-window, half-window
-and empty-finish replays check examples; the stream contracts below do not
-establish these driver preconditions.
+Selection calls `Streams::{writable,commit,grant_coalesced}` and `Key::id`
+directly in the output root. The driver must supply the live key paired
+with the current queued suffix, faithful command flags and room for the
+frame. The split-window, half-window and empty-finish replays check examples.
 
 ### HTTP/2 stream allocation and codec boundaries
 

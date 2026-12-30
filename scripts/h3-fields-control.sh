@@ -6,16 +6,19 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 http=crates/ritsu-http-proto
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-cp -R "$http/src" "$http/proofs" "$tmp/"
+# framing.rs reads steps of the server, so keep the place of both crates.
+mkdir -p "$tmp/ritsu-http-proto"
+cp -R "$http/src" "$http/proofs" "$tmp/ritsu-http-proto/"
+ln -s "$PWD/crates/ritsu-http" "$tmp/ritsu-http"
 reject() {
     local src=src/h3/fields/$1.rs
-    python3 scripts/mutate.py "$http/$src" "$tmp/$src" "$2" "$3"
-    if "$verus" "$tmp/proofs/h3_fields.rs" --verify-only-module "$1" >"$tmp/log" 2>&1 ||
+    python3 scripts/mutate.py "$http/$src" "$tmp/ritsu-http-proto/$src" "$2" "$3"
+    if "$verus" "$tmp/ritsu-http-proto/proofs/h3_fields.rs" --verify-only-module "$1" >"$tmp/log" 2>&1 ||
         ! grep -Fq "${4:-postcondition not satisfied}" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
-    cp "$http/$src" "$tmp/$src"
+    cp "$http/$src" "$tmp/ritsu-http-proto/$src"
     echo "Rejected HTTP/3 $1: $2 -> $3"
 }
 reject length 'framing::number(digits, 10)' 'framing::number(digits, 16)'

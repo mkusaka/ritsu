@@ -14,6 +14,15 @@ and their composition in Verus. The transport must accept exactly the reported
 prefix and nothing on Pending or error. Test the real async and drop paths;
 do not infer callback delivery or progress from a safety proof.
 
+## Driver link obligations
+
+| Property | Functions | Starting evidence | If wrong |
+| --- | --- | --- | --- |
+| A live queued suffix admits exactly the selected debit | `writable`, `commit`, `credit::select` | Separate proofs; trait assumed | A peer can stall a sibling or trigger a failed assertion |
+| Legal append and bounded positions survive short writes | `Codec`, `Batch`, `attempt` | Adapter tested | A peer can induce duplicate bytes or false receipts |
+| One release per shared reservation | `Counter`, `Charge::drop`, `read_chunk` | Local ledger proved; atomics tested | Shared capacity can be exhausted or overbooked |
+| Closed or covered survives unlocking | `Slot`, `send_piece` | Locked steps proved; race tested | A reset can yield false success or strand a sender |
+
 ## Ordered prefix
 
 [Production steps](../crates/ritsu-http/src/h2/output.rs) and the
@@ -27,10 +36,21 @@ with `flush`: the successful frontier is monotone and never above accepted.
 The final best-effort GOAWAY now also advances by its actual short count;
 there is still one write attempt and no retry on terminal error.
 
-This is conditional on the [adapter contracts](tcb.md#http2-driver-replay),
-room in the u64 lifetime count and legal selections. The driver loop's
-admission of each batch, exclusion of appends after partial progress and the
-codec adapter are not proved by `poll`. The replay manifest compiles these
+`Batch` is the concrete `Codec`. The [shared frame contracts](../crates/ritsu-http-proto/proofs/support/h2_frame.rs)
+check the nine encoded bytes, not an uninterpreted header. `begin` requires
+an empty suffix; `gather` runs only during collection before a write, with
+no chained body and at most 8,192 bytes pending. `batch_cut` proves this
+permits a first send or an append, never an append to local SETTINGS or a
+partial write. `input_cut` preserves the output across reads and adds one
+ACK debt per decoded SETTINGS. An ACK selection requires and spends one.
+The control queue must match that debt and supply legal IDs and payloads.
+
+`positions` starts at the 21-byte preface. It maintains the selected and
+flushed frontiers and reserves 16,393 bytes per remaining selection, not
+per write. A trace of T turns fits when `21 + 16393 * (32*T + 1) <= u64::MAX`;
+the extra frame allows a final GOAWAY. This is an induction over driver
+cuts under the [transport contract](tcb.md#http2-driver-replay), not a
+lifetime limit enforced by the async loop or a proof about infinite traffic. The replay manifest compiles these
 same sources, but the coverage scanner treats `cfg(any(test, feature = ...))`
 as test-only; `no-production` records that distinction.
 
@@ -49,6 +69,21 @@ at or below the flush frontier. `abandon` checks close before selection;
 `settle` checks any number of transport polls after selection, with a close
 before or during settlement and forced teardown at the final cut. It proves
 success implies coverage and that the driver cannot claim the end again.
+
+`publish_cut` records the first resolution under a per-mailbox ghost map
+authority, keyed by the stream including its connection epoch. A persistent
+point records either closure or the end and covering frontier. `recheck`
+agrees that point with the authority at a later observation: no more
+Pending, and success requires coverage. `late_close` preserves the fact but
+makes the read fail. `settle` now uses these operations at the final cut.
+
+The remaining missing specification is on the real guard. After installing
+a persistent closed point, unlocking, awaiting and locking the same mutex
+again, the [std contract](../crates/verus-memory/proofs/support/std_specs.rs)
+provides `protects` but neither the client invariant nor equality of the
+new authority ID with the point's ID. Even a single successful relock after
+close cannot prove `receipt().is_err()`. A guard protocol must transfer the
+same tracked authority on acquire and require restoration on release.
 
 `receipt` observes the slot, not a consuming read. The single waiting future
 must return once or be dropped. The proof clients do not establish that the
@@ -72,12 +107,28 @@ that step before constructing the Arc owner. The counter order is unchanged.
 
 `account` runs arbitrary reservation and shrink sequences, maintains the
 sum of live amounts and returns them in reverse order. `handover` follows
-one full charge through page replacement, truncation and removal. `teardown`
+one full charge through page replacement, truncation and the production
+`ledger::take`. A partial read changes the offset, not the amount. The
+reader receives the original charge, removes just that page, and cannot
+get it again. Explicit shrink to zero records one full refund. The split
+page replay checks the budget before and after each actual drop, including
+while the user still holds both returned vectors. `teardown`
 shows zero queued bytes, just the base while the budget exists, and zero
 server contribution after the base release. These are per-owner results
 under the [counter contract](tcb.md#http2-driver-replay), not an atomic
 snapshot or a proof of destructor execution on every path. In particular,
 a handed-off endpoint can outlive an empty driver. It still owns charges.
+
+On the pinned [std atomic specs](https://github.com/verus-lang/verus/blob/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd/std_specs/atomic.rs),
+`try_update` is unsupported. Even with no competitor, `AtomicUsize::new(1)`
+then `fetch_sub(1, Relaxed)` cannot prove the returned value was 1. A
+successful weak CAS cannot prove its return equals the expected operand.
+`PAtomicUsize` and the `atomic_with_ghost!` invariant wrapper use SeqCst,
+not the production ordering. A per-address Relaxed RMW specification must
+link each success to one update, each retry to none and each refund to a
+live contribution. Separately, `drop(charge)` is unsupported; even a
+checked `Drop` body on a borrowed counter does not give its caller the
+post-drop value at scope exit. No assumption was added to bridge either gap.
 
 ## Credit and composition
 
@@ -94,11 +145,16 @@ for that key and amount. Short writes do not borrow the stream machine.
 chained payload. Success implies the transport accepted precisely the old
 prefix plus this frame and flushed through its end. The client checks a
 single command under the adapter contracts, not general driver execution.
-The [stream proof](http2-proof.md) checks queue and window effects, but
-`writable` promises only the frame cap and zero on stale keys. The driver
-needs a bound by the exact queued suffix and both positive windows to
-prove that its commit cannot fail. A rejected commit still stops at the
-driver's existing invariant check. No proof here covers dispatch fairness,
+The [stream proof](http2-proof.md) now supplies the actual `Streams` and
+`Key` to this root. `loaded` establishes the queued length from an empty
+row. `suffix_step` preserves it and local openness on surviving keys through
+input (including SETTINGS), time, cancellation, grants and other keys' calls.
+`writable` returns the exact minimum of that suffix, 16,384 and both windows
+clamped at zero. `select` calls it directly; gathering requires the full
+piece. The checked assertion follows from the live command invariant, not
+an assumed successful commit. A partial commit restores that invariant.
+The async caller still has to pair a live key with its own command and
+remove it on retirement. No proof here covers dispatch fairness,
 clock progress, application callbacks, allocation failure or unwind.
 
 ## Replay evidence

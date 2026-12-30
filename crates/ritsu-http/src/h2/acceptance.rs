@@ -780,6 +780,7 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         }
         assert_eq!(d.budget.used.load(Relaxed), base + 2 * PAGE);
         let chunk = rt.block_on(x.read_chunk()).unwrap();
+        assert_eq!(d.budget.used.load(Relaxed), base + PAGE);
         assert_eq!(chunk, data);
         if first >= 9 {
             assert_eq!(chunk.as_ptr(), page);
@@ -787,7 +788,11 @@ fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
         let mut one = [0];
         assert_eq!(rt.block_on(x.read(&mut one)), Ok(1));
         assert_eq!(one, [6]);
-        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [7, 8]);
+        assert_eq!(d.budget.used.load(Relaxed), base + PAGE);
+        let tail = rt.block_on(x.read_chunk()).unwrap();
+        assert_eq!(tail, [7, 8]);
+        assert_eq!(d.budget.used.load(Relaxed), base);
+        drop((chunk, tail));
         assert!(rt.block_on(x.read_chunk()).unwrap().is_empty());
         assert_eq!(d.budget.used.load(Relaxed), base);
     }

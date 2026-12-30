@@ -34,18 +34,6 @@ impl Millis for ritsu::sim::Clock {
     }
 }
 
-impl credit::Flow<Key> for Streams {
-    fn stream(key: Key) -> u32 {
-        key.id()
-    }
-    fn commit(&mut self, key: Key, n: u32, end: bool) -> bool {
-        self.commit(key, n, end)
-    }
-    fn grant(&mut self, key: Option<Key>, force: bool) -> u32 {
-        self.grant_coalesced(key, force)
-    }
-}
-
 struct Stream {
     key: Key,
     mail: Arc<Mail>,
@@ -59,17 +47,21 @@ struct Stream {
     expires: u64,
 }
 impl Stream {
-    fn select<S>(&mut self, wire: &mut Wire<S>, streams: &mut Streams, n: usize) -> Option<bool> {
+    fn select<S>(
+        &mut self,
+        wire: &mut Wire<S>,
+        streams: &mut Streams,
+        gather: bool,
+    ) -> Option<bool> {
         credit::select(
             &mut wire.codec,
             &mut wire.payload,
             &mut wire.selected,
             streams,
-            (self.key, n),
+            (self.key, gather),
             &mut self.command,
             &mut self.offset,
         )
-        .expect("reserved stream credit")
     }
 
     fn load(
@@ -384,13 +376,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
             ) {
                 return Ok(true);
             }
-            let Some(cmd) = &s.command else { continue };
-            let n = if cmd.headers {
-                cmd.bytes.len()
-            } else {
-                self.streams.writable(key) as usize
-            };
-            let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, n) else {
+            if s.command.is_none() {
+                continue;
+            }
+            let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, false) else {
                 continue;
             };
             if s.command.is_none() {
@@ -404,13 +393,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     if *remaining == stop
                         || next.headers
                         || len >= 256
-                        || len > self.streams.writable(key)
                         || self.wire.payload.is_some()
                     {
                         break;
                     }
-                    let Some(end) = s.select(&mut self.wire, &mut self.streams, len as usize)
-                    else {
+                    let Some(end) = s.select(&mut self.wire, &mut self.streams, true) else {
                         break;
                     };
                     terminal = end;
@@ -474,7 +461,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut bytes = 0;
         let mut remaining = 32;
         while remaining != 0 {
-            if self.wire.pending() == 0 {
+            if output::begin(&self.wire.codec, &self.wire.payload) {
                 if !self.select(&mut remaining)? {
                     break;
                 }
@@ -482,8 +469,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 while remaining != 0
                     && self.live.len() > 1
                     && self.wire.controls.is_empty()
-                    && self.wire.payload.is_none()
-                    && self.wire.pending() <= PAGE - CHUNK
+                    && output::gather(&self.wire.codec, &self.wire.payload, PAGE - CHUNK)
                 {
                     if !self.select(&mut remaining)? {
                         break;

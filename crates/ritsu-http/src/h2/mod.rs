@@ -2,7 +2,7 @@
 use ritsu::io::{PollRead, PollState, PollWrite};
 use ritsu_http_proto::h2::{
     frame::{self, Codec, Frame},
-    streams::{Action, Error, Streams},
+    streams::{Action, Error, Key, Streams},
 };
 use std::{
     collections::VecDeque,
@@ -35,25 +35,6 @@ impl credit::Command for mail::Command {
     }
     fn end(&self) -> bool {
         self.end
-    }
-}
-
-impl output::Batch for Codec {
-    fn pending(&self) -> &[u8] {
-        self.pending()
-    }
-    fn advance(&mut self, n: usize) -> bool {
-        self.advance(n)
-    }
-    fn encode(&mut self, ty: u8, flags: u8, id: u32, data: &[u8]) {
-        if self.pending().is_empty() {
-            self.send(ty, flags, id, data).expect("reserved output");
-        } else {
-            self.append(ty, flags, id, data).expect("reserved batch");
-        }
-    }
-    fn data_header(&mut self, id: u32, end: bool, len: usize) {
-        self.data_prefix(id, end, len).expect("reserved DATA");
     }
 }
 

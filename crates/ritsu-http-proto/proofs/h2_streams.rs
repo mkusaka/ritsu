@@ -26,7 +26,7 @@ mod fields {
         -> Result<(Option<Fields>, Option<u64>), Error> { d.next }
     }
 }
-mod h2 {
+pub(crate) mod h2 {
     pub mod settings { pub use super::frame::Changes; }
     pub mod frame {
         use vstd::prelude::*;
@@ -72,7 +72,8 @@ fn main() {}
 verus! {
 // std allocation boundary only. Unlike reserve, reserve_exact is not in vstd.
 pub assume_specification<T, A: std::alloc::Allocator>[Vec::<T,A>::reserve_exact](v: &mut Vec<T,A>, additional: usize)
-    requires old(v).len() + additional <= 65536,
+    requires old(v).len() + additional <= 65536 ||
+        (std::mem::size_of::<T>() == 1 && old(v).len() + additional <= isize::MAX),
     ensures final(v)@ == old(v)@;
 
 spec fn present(v: Seq<Stream>, id: u32) -> bool {
@@ -150,7 +151,22 @@ spec fn base(a: Streams, b: Streams) -> bool {
 
 // Every surviving row has a predecessor with the stated ledger deltas.
 // A disappeared row is terminal; its held suffix is returned by deletion.
+// Only a queue or commit may change the output of a surviving key.
+spec fn kept(a: Streams, b: Streams, except: u32) -> bool {
+    forall|j: int| #![trigger b.live@[j]] 0 <= j < b.live.len() && b.live@[j].id != except ==> {
+        let y = b.live@[j];
+        let i = if j < a.live.len() && a.live@[j].id == y.id { j } else { a.live.len()-1 };
+        &&& 0 <= i < a.live.len()
+        &&& a.live@[i].id == y.id
+        &&& a.live@[i].queued == y.queued && a.live@[i].ends.local == y.ends.local
+    }
+}
+
 spec fn flows(a: Streams, b: Streams, id: u32, received: int, released: int, sent: int) -> bool {
+    deltas(a,b,id,received,released,sent) && kept(a,b,0)
+}
+
+spec fn deltas(a: Streams, b: Streams, id: u32, received: int, released: int, sent: int) -> bool {
     &&& base(a,b) && b.high == a.high && b.initial == a.initial
     &&& b.send + sent == a.send
     &&& rows(a,b,id,received,released,sent)
@@ -274,7 +290,7 @@ pub closed spec fn granted(a: Streams, b: Streams, key: Option<Key>, n: u32) -> 
 }
 
 pub closed spec fn queued(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> bool {
-    &&& command(a,b,k) && flows(a,b,0,0,0,0) && a.probe == b.probe
+    &&& command(a,b,k) && deltas(a,b,0,0,0,0) && kept(a,b,k.id) && a.probe == b.probe
     &&& a.receive == b.receive
     &&& if ok { !stale_key(a,k) && b.queued == a.queued + n } else { b == a }
     &&& a.live.len() == b.live.len()
@@ -282,7 +298,7 @@ pub closed spec fn queued(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> b
         let s = #[trigger] a.live@[i];
         if s.id == k.id && k.connection == a.connection {
             &&& ok == (!s.ends.local && n + s.queued <= 65536 && n + a.queued <= MIB)
-            &&& ok ==> b.live@[i].queued == s.queued + n
+            &&& ok ==> b.live@[i].queued == s.queued + n && b.live@[i].id == k.id && !b.live@[i].ends.local
         } else { b.live@[i] == s }
     }
 }
@@ -297,10 +313,99 @@ pub closed spec fn accepted(a: Streams, k: Key, n: u32, end: bool, ok: bool) -> 
 }
 
 pub closed spec fn committed(a: Streams, b: Streams, k: Key, n: u32, ok: bool) -> bool {
-    &&& command(a,b,k) && flows(a,b,k.id,0,0,if ok { n as int } else { 0 })
+    &&& command(a,b,k) && deltas(a,b,k.id,0,0,if ok { n as int } else { 0 }) && kept(a,b,k.id)
     &&& a.receive.free == b.receive.free && a.receive.pending <= b.receive.pending
     &&& if ok { !stale_key(a,k) && b.queued + n == a.queued && b.probe == (a.probe || n != 0) }
         else { quiet_table(a,b) && a.probe == b.probe }
+}
+
+pub closed spec fn suffix(s: Streams, k: Key, left: int) -> bool {
+    k.connection == s.connection && exists|i: int| 0 <= i < s.live.len() &&
+        s.live@[i].id == k.id && !s.live@[i].ends.local && s.live@[i].queued == left
+}
+
+spec fn minimum(s: Streams, x: Stream) -> int {
+    let window = if s.send < x.send { s.send as int } else { x.send as int };
+    let cap = if x.queued < 16384 { x.queued as int } else { 16384int };
+    if window < 0 { 0 } else if window < cap { window } else { cap }
+}
+
+pub closed spec fn writable_count(s: Streams, k: Key, n: int) -> bool {
+    &&& stale_key(s,k) ==> n == 0
+    &&& forall|i: int| 0 <= i < s.live.len() && #[trigger] s.live@[i].id == k.id && s.connection == k.connection
+        ==> n == minimum(s,s.live@[i])
+}
+
+pub closed spec fn allowance(s: Streams, k: Key) -> usize {
+    if stale_key(s,k) { 0 } else {
+        let i = choose|i: int| 0 <= i < s.live.len() && s.live@[i].id == k.id;
+        minimum(s,s.live@[i]) as usize
+    }
+}
+
+pub closed spec fn room(s: Streams, k: Key, n: int) -> bool {
+    forall|i: int| 0 <= i < s.live.len() && #[trigger] s.live@[i].id == k.id ==> n <= minimum(s,s.live@[i])
+}
+
+pub closed spec fn progress(a: Streams,b: Streams,k: Key,n: u32,end: bool) -> bool {
+    if end { stale_key(b,k) || forall|j: int| 0 <= j < b.live.len() && #[trigger] b.live@[j].id == k.id ==> b.live@[j].ends.local }
+    else { forall|i: int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == k.id ==>
+        i < b.live.len() && b.live@[i].id == k.id && !b.live@[i].ends.local && b.live@[i].queued + n == a.live@[i].queued }
+}
+
+pub proof fn header_room(a: Streams,k: Key)
+    requires valid(a), suffix(a,k,0),
+    ensures 0 < key_id(k) <= 2147483647, key_id(k) % 2 == 1, room(a,k,0),
+{}
+
+pub proof fn loaded(a: Streams,b: Streams,k: Key,n: u32)
+    requires valid(a), suffix(a,k,0), queued(a,b,k,n,true),
+    ensures valid(b), suffix(b,k,n as int),
+{
+    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id && !a.live@[i].ends.local && a.live@[i].queued == 0;
+    assert(b.live@[i].queued == n);
+}
+
+pub proof fn grant_bounds(a: Streams,b: Streams,k: Option<Key>,force: bool,n: u32)
+    requires valid(a), coalesced(a,b,k,force,n),
+    ensures valid(b), n <= 2147483647, n > 0 && k.is_some() ==> 0 < key_id(k.unwrap()) <= 2147483647,
+{
+    if n > 0 && k.is_some() {
+        let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.unwrap().id;
+        assert(n <= a.live@[i].receive.pending);
+    }
+}
+
+pub proof fn selection(a: Streams,k: Key,left: int,n: int)
+    requires valid(a), suffix(a,k,left), writable_count(a,k,n),
+    ensures 0 < key_id(k) <= 2147483647, 0 <= n <= left, room(a,k,n), allowance(a,k) == n,
+{
+    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id;
+    assert(n == minimum(a,a.live@[i]));
+}
+
+pub proof fn debit(a: Streams,b: Streams,k: Key,left: int,n: u32,end: bool,ok: bool)
+    requires valid(a), suffix(a,k,left), room(a,k,n as int), n > 0 || end, end ==> n == left,
+        committed(a,b,k,n,ok), accepted(a,k,n,end,ok), ok ==> progress(a,b,k,n,end),
+    ensures ok, valid(b), !end ==> suffix(b,k,left-n),
+{
+    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id && !a.live@[i].ends.local && a.live@[i].queued == left;
+    assert(n <= minimum(a,a.live@[i]));
+    assert(ok);
+    if !end { assert(b.live@[i].queued == left-n); }
+}
+
+fn select_suffix(s: &mut Streams, key: Key, left: u32, terminal: bool)
+    requires valid(*old(s)), suffix(*old(s),key,left as int),
+{
+    let n = s.writable(key);
+    proof { selection(*s,key,left as int,n as int); }
+    let end = terminal && n == left;
+    if n != 0 || end {
+        let ok = s.commit(key,n,end);
+        proof { debit(*old(s),*s,key,left as int,n,end,ok); }
+        assert(ok && (end || suffix(*s,key,left-n)));
+    }
 }
 
 pub closed spec fn codec(f: Frame) -> bool {
@@ -405,12 +510,14 @@ spec fn header(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> bool {
 
 spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> bool {
     &&& a.send == b.send && a.initial == b.initial && a.receive.free == b.receive.free
+    &&& match r { Ok(Action::Open(..)) | Ok(Action::NotImplemented(_)) => true, _ => kept(a,b,0) }
     &&& a.receive.pending <= b.receive.pending
     &&& match r {
         Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) => {
             &&& a.high < id == b.high && a.cut.is_none() && k.id == id && k.connection == a.connection
             &&& b.live.len() == a.live.len()+1 && b.live@.drop_last() == a.live@
             &&& b.live@.last().id == id && b.live@.last().send == a.initial && b.live@.last().received == 0
+            &&& b.live@.last().queued == 0 && !b.live@.last().ends.local
         },
         Ok(Action::Trailers(k)) => k.id == id && present(a.live@,id) && rows(a,b,0,0,0,0),
         Ok(Action::None) | Err(_) | Ok(Action::Reset(_,_)) => rows(a,b,0,0,0,0),
@@ -580,6 +687,15 @@ proof fn changed(a: Streams, b: Streams, i: int)
     assert forall|j: int| 0 <= j < a.live.len() implies #[trigger] b.live@[j].id == a.live@[j].id by {}
 }
 
+proof fn adjusted_row(a: Streams, b: Streams, i: int)
+    requires valid(a), 0 <= i < a.live.len(), b.live.len() == a.live.len(),
+        b == (Streams { live: b.live, ..a }),
+        forall|j: int| 0 <= j < a.live.len() && j != i ==> b.live@[j] == a.live@[j],
+        b.live@[i] == (Stream { send: b.live@[i].send, ..a.live@[i] }),
+        -2147483647 <= b.live@[i].send <= 2147483647,
+    ensures valid(b),
+{ changed(a,b,i); }
+
 proof fn swapped(a: Streams, b: Streams, i: int)
     requires valid(a), 0 <= i < a.live.len(), b.live.len()+1 == a.live.len(),
         forall|j: int| 0 <= j < b.live.len() ==> b.live@[j] == a.live@[if j == i { a.live.len()-1 } else { j }],
@@ -689,6 +805,39 @@ proof fn frame_kept(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>,id: u
             _ => {},
         }
     }
+}
+
+// Resets may remove a row. Never transfer its suffix to a replacement.
+proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
+    requires valid(a), post(a,b,c), suffix(a,k,left),
+        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_) => other != k, _ => true },
+    ensures stale_key(b,k) || suffix(b,k,left),
+{
+    if stale_key(b,k) { return; }
+    let j = choose|j: int| 0 <= j < b.live.len() && b.live@[j].id == k.id;
+    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id && !a.live@[i].ends.local && a.live@[i].queued == left;
+    if let Call::Receive(f,r) = c {
+        match f.payload {
+            Payload::Settings(ch) => {
+                if !kept(a,b,0) {
+                    let before = Streams { rates: b.rates, controls: b.controls, ..a };
+                    settings_kept(before,b,ch.pairs@,settings_result(before,b,ch.pairs@,true));
+                }
+            },
+            Payload::Headers(_) | Payload::Continuation(_) => {
+                if !kept(a,b,0) {
+                    assert(b.live@.last().id > a.high);
+                    assert(b.live@.drop_last()[i] == a.live@[i]);
+                    assert(b.live@[i] == a.live@[i]);
+                }
+            },
+            _ => {},
+        }
+    }
+    let prev = if j < a.live.len() && a.live@[j].id == k.id { j } else { a.live.len()-1 };
+    assert(a.live@[prev].id == k.id);
+    assert(prev == i);
+    assert(b.live@[j].queued == left && !b.live@[j].ends.local);
 }
 
 spec fn opens(c: Call,id: u32) -> bool {
@@ -944,9 +1093,12 @@ fn withhold(mut s: Streams)
 fn lost_credit(mut s: Streams)
     requires valid(s), s.receive.free > 0, s.receive.pending == 1,
 {
-    let first = s.grant_coalesced(None, false);
+    let _ = s.grant_coalesced(None, false);
+    let ghost pending = s.receive.pending;
+    // The deferred octet comes back, so the last claim must fail.
     let next = s.grant_coalesced(None, true);
-    assert(first + next == 0);
+    assert(next == pending);
+    assert(next == 0);
 }
 #[cfg(h2_no_padding)]
 fn no_padding() {

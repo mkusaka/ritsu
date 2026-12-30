@@ -6,14 +6,16 @@ root=${1:-crates/ritsu-http/proofs/h2_output.rs}
 verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d .tools/h2-output.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/proofs" "$tmp/src/h2"
-cp "$root" "$tmp/proofs/"
+ln -s "$PWD/crates/ritsu-http-proto" "$tmp/ritsu-http-proto"
+work=$tmp/driver
+mkdir -p "$work/proofs" "$work/src/h2"
+cp "$root" "$work/proofs/"
 src=crates/ritsu-http/src/h2
-cp "$src"/{output,locked,slot,ledger,credit}.rs "$tmp/src/h2/"
+cp "$src"/{output,locked,slot,ledger,credit}.rs "$work/src/h2/"
 reject() {
-    local copy=$tmp/src/h2/$1.rs
+    local copy=$work/src/h2/$1.rs
     python3 scripts/mutate.py "$src/$1.rs" "$copy" "$2" "$3"
-    if "$verus" "$tmp/proofs/h2_output.rs" >"$tmp/log" 2>&1 ||
+    if "$verus" "$work/proofs/h2_output.rs" --verify-only-module "$1" --triggers-mode silent >"$tmp/log" 2>&1 ||
        ! grep -Fq "${5:-postcondition not satisfied}" "$tmp/log" ||
        ! grep -Fq "$4" "$tmp/log"; then
         cat "$tmp/log" >&2
@@ -23,6 +25,10 @@ reject() {
     echo "Rejected HTTP/2 output rule: $3"
 }
 reject output '9 + data.len() as u64' '8 + data.len() as u64' '*final(selected) == *old(selected) + 9 + data.len()'
+reject output 'pending(c, p) == 0' 'pending(c, p) <= 1' 'ok == (remaining(*c,*p).len() == 0)'
+reject output 'p.is_none() && pending(c, p) <= limit' 'pending(c, p) <= limit' 'ok == (p.is_none()'
+reject output 'if c.pending().is_empty()' 'if !c.pending().is_empty()' 'reserved output' 'precondition not satisfied'
+reject output 'c.data_prefix(id, end, len)' 'c.data_prefix(id, !end, len)' 'remaining(*final(c), *final(p)) == header'
 reject output '*p = Some((cmd, offset));' '*p = None;' 'valid(*final(c), *final(p))'
 reject output '*pos += n - header;' '*pos += 0;' 'assert(remaining(*c, *p)' 'assertion failed'
 reject output 'c.advance(header)' 'c.advance(0)' 'assert(remaining(*c, *p)' 'assertion failed'
@@ -32,6 +38,7 @@ reject locked '*end = None;' '*end = Some(n);' '*final(end) == if r'
 reject locked 'q[index] = Some(cmd);' 'q[0] = Some(cmd);' 'waiting(*final(q), *final(s)) == waiting'
 reject locked 'let mut next = q[1].take();' 'let mut next = None;' 'packed(*final(q))'
 reject slot 'Self::Flushed => Ok(true)' 'Self::Flushed | Self::Sending => Ok(true)' 'r == Ok(true)'
+reject slot 'Self::Flushed => Ok(true)' 'Self::Flushed => Ok(false)' 'r == Ok(true)'
 reject slot 'let mut old = Self::Closed;' 'let mut old = Self::Empty;' '*final(self) == Self::Closed'
 reject slot 'if matches!(self, Self::Sending)' 'if !matches!(self, Self::Empty)' '*final(self) == if *old(self)'
 reject ledger 'if total <= limit' 'if total < limit' 'r.is_some() == (used + n <= limit)'
@@ -41,10 +48,13 @@ reject ledger 'shrink(server, used, queued, &mut amount, 0);' 'amount.n = 0;' 't
 reject ledger 'return Err(Full::Output);' 'return Err(Full::Memory);' 'Err(Full::Memory) => charges'
 reject ledger 'queued.release(delta);' 'queued.release(0);' 'refunds(*final(queued))'
 reject ledger 'amount.n = n;' 'amount.n = 0;' 'final(amount).n == n'
+reject ledger 'pages.pop_front()?;' 'pages.pop_front()?; let _ = pages.pop_front();' 'let (page,charge,start) = r.unwrap()'
 reject ledger 'pages.push_back((replacement, charge));' 'pages.push_front((replacement, charge));' 'final(pages)@.drop_last()'
-reject credit '(!headers || end) &&' '!headers &&' 'debits::<S,K>(*final(s)) == match r'
-reject credit 's.commit(key, if headers { 0 } else { n as u32 }, end)' 's.commit(key, 0, end)' 'debits::<S,K>(*final(s)) == match r'
-reject credit 'let id = S::stream(key);' 'let _ = s.commit(key, 0, true); let id = S::stream(key);' 'debits::<S,K>(*final(s)) == match r'
-reject credit '*pos += n;' '*pos += 0;' '*final(pos) == if final(cmd)'
-reject credit 'if n == 0 {' 'if n <= 1 {' 'let last = grants::<S,K>(*final(s)).last()'
-reject credit 'send(c, selected, 8, 0, stream, &increment);' 'send(c, selected, 8, 0, 0, &increment);' 'let last = grants::<S,K>(*final(s)).last()'
+reject credit 'if !headers || end {' 'if !headers {' 'r.is_some() ==> ({'
+reject credit 's.commit(key, if headers { 0 } else { n as u32 }, end)' 's.commit(key, 0, end)' 'streams::debit(' 'precondition not satisfied'
+reject credit 'let id = key.id();' 'let _ = s.commit(key, 0, true); let id = key.id();' 'r.is_some() ==> ({'
+reject credit '*pos += n;' '*pos += 0;' 'r.is_some() ==> ({'
+reject credit 'if n == 0 {' 'if n <= 1 {' 'if sent {'
+reject credit 'send(c, selected, 8, 0, stream, &increment);' 'send(c, selected, 8, 0, 0, &increment);' 'if sent {'
+reject credit 's.writable(key) as usize' '0usize' 'streams::selection(' 'precondition not satisfied'
+reject credit 'if (gather && !done)' 'if false' 'r.is_some() ==> ({'

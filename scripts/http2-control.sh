@@ -6,8 +6,9 @@ mkdir -p .tools
 tmp=$(mktemp -d .tools/http2.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir -p "$tmp/codec/proofs" "$tmp/codec/src/h2"
+mkdir -p "$tmp/codec/proofs/support" "$tmp/codec/src/h2"
 cp crates/ritsu-http-proto/proofs/h2_frame.rs "$tmp/codec/proofs/"
+cp crates/ritsu-http-proto/proofs/support/h2_frame.rs "$tmp/codec/proofs/support/"
 cp crates/ritsu-http-proto/src/h2/{frame,frame_bytes,settings}.rs "$tmp/codec/src/h2/"
 codec_control() {
     local routine=$1

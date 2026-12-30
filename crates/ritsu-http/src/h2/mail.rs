@@ -423,9 +423,13 @@ impl Endpoint {
                 if s.lost || matches!(s.slot, Slot::Closed) {
                     return Err(());
                 }
-                if let Some((mut page, charge)) = s.pages.pop_front() {
-                    let offset = std::mem::take(&mut s.offset);
-                    s.through += (page.len() - offset) as u32;
+                let State {
+                    pages,
+                    offset,
+                    through,
+                    ..
+                } = &mut *s;
+                if let Some((mut page, charge, offset)) = ledger::take(pages, offset, through) {
                     drop(charge);
                     drop(s);
                     self.mail.signal();
