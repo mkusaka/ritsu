@@ -396,6 +396,8 @@ row itself only when new evidence confirms or refines it.
 | 0362 | 2026-12-31 | Keep HTTP client response reads failed after their body prefix is lost | adopted | A failed read of `abcdef` could discard `abc` and report `def` as a complete body; a failed next request could expose old trailers. Later reads of the damaged response fail, while a limit rejected before taking bytes can be retried. | [Client tests](../crates/ritsu-http/tests/client.rs) |
 | 0363 | 2026-12-31 | Trim the TLS receive window to 17 KiB | open | Both cores saved 1024 bytes at the same 95 busy allocation calls, but fragmentation and tail latency remain unmeasured across hosts. | [Idle connections](connection-memory.md) |
 | 0364 | 2026-12-31 | Set nonblocking mode in Linux TCP accept4 | adopted | Calls per accept fell from 12.56 to 10.26. Credit only the 2 eliminated fcntl calls: the same flags are set at creation without changing placement or wakes. No time was measured. | [Accept flags](io.md#linux-tcp-accept-flags) |
+| 0365 | 2026-12-31 | Lend TLS input from worker storage | rejected | A generic suspended read can pin the loan and a short rustls take can retain a suffix of the 18 KiB offer, requiring private storage or another copy. | [Alternatives](tls-idle.md#alternatives) |
+| 0366 | 2026-12-31 | Start established TLS input at 256 bytes, release empty handshake output and box server setup | open | The idle screen passed at 11954 and 10514 bytes with 90 allocation calls over 15 warm pairs in both arms, but after large records 58802 and 57362 bytes remained and Linux CPU and p99 are open. | [Counts](tls-idle.md#counts) |
 
 ## Sources that disagree
 

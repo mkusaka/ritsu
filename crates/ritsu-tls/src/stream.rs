@@ -502,6 +502,16 @@ pub(crate) async fn handshake<S: Transport>(
             ));
         }
     };
+    #[cfg(ritsu_tls_idle)]
+    {
+        read.receiver.resize(true);
+        let mut slot = complete.shared().sender.lock().unwrap();
+        if let Some(sender) = &mut slot.available {
+            if sender.buffer.is_empty() {
+                sender.buffer = Vec::new();
+            }
+        }
+    }
     let facts = Facts::new(&complete.shared().session.lock().unwrap().conn);
     Ok(TlsStream {
         read,

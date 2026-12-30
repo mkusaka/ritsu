@@ -53,7 +53,7 @@ mod meter {
 #[cfg(not(counts))]
 mod meter {
     pub fn start() -> usize {
-        // Linux x86-64 CLOCK_PROCESS_CPUTIME_ID, including system time.
+        // Linux x86-64 and arm64 CLOCK_PROCESS_CPUTIME_ID, including system time.
         unsafe extern "C" {
             fn clock_gettime(id: i32, ts: *mut [i64; 2]) -> i32;
         }
@@ -192,7 +192,7 @@ async fn tls(size: usize, n: usize) {
 async fn roundtrip(case: &str, n: usize) {
     let (request, reply) = match case {
         "small" => (125, 125),
-        "16k" => (125, 16384),
+        "16k" | "fragmented" => (125, 16384),
         "download" => (125, 1 << 20),
         "upload" => (1 << 20, 125),
         _ => panic!("unknown TLS case"),
@@ -201,7 +201,15 @@ async fn roundtrip(case: &str, n: usize) {
     let connector = Connector::new(Arc::new(ca.client()));
     let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
     // Each entire flight must fit before the other end starts reading.
-    let (a, b) = pipe(2 << 20, SMOOTH, SMOOTH);
+    let script = if case == "fragmented" {
+        common::Script {
+            chunk: 193,
+            ..SMOOTH
+        }
+    } else {
+        SMOOTH
+    };
+    let (a, b) = pipe(2 << 20, script, script);
     #[cfg(counts)]
     let taps = [a.outgoing(), b.outgoing()];
     let (mut client, mut server) =
@@ -214,10 +222,16 @@ async fn roundtrip(case: &str, n: usize) {
     let mut response = vec![0; reply.len()];
     #[cfg(not(counts))]
     let mut latency = Vec::with_capacity(n);
+    #[cfg(pipe_counts)]
+    let mut warm_reads = 0;
     let mut copies = 0;
     let mut begin = 0;
     for i in 0..=n {
         if i == 1 {
+            #[cfg(pipe_counts)]
+            {
+                warm_reads = taps[0].reads() + taps[1].reads();
+            }
             begin = meter::start();
         }
         #[cfg(not(counts))]
@@ -245,6 +259,11 @@ async fn roundtrip(case: &str, n: usize) {
         }
     }
     meter::finish(begin, n, copies);
+    #[cfg(pipe_counts)]
+    println!(
+        "pipe reads: {}",
+        taps[0].reads() + taps[1].reads() - warm_reads
+    );
     #[cfg(not(counts))]
     println!(
         "{}",

@@ -3883,3 +3883,15 @@ optional whole-workspace demo repeat now run the prototype with nextest,
 which starts a fresh process for each test. The rest of the workspace still
 uses Cargo's test harness. This is test isolation, not a runtime change or a
 proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.
+
+## Private TLS input after setup
+
+2026-12-31 — [Counts, scripts and limits](tls-idle.md). The `ritsu_tls_idle`
+experiment cut the idle census from 36,401 / 34,929 to 11,954 / 10,514
+requested bytes, not a cap after bulk traffic. Both arms took 90 allocation
+calls over the final 15 pairs. Four TLS proof roots passed, including the
+replacement decision and suffix under bounded read contracts. All 68 targeted
+TLS tests passed in each arm, including cancellation with TLS 1.2 and 1.3.
+This is not a proof of inner I/O or a timing result. Keep the default. Does
+the paired Linux screen pass, and is the extra setup work worth the saving
+for connections that have not promoted?

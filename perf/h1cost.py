@@ -14,7 +14,7 @@ CASES = {'get': 500000, 'pipeline': 62500, 'chunked': 250000, 'body': 8192,
          'tls-125': 50000, 'tls-16384': 8192}
 TLS_BEFORE = '835c8ec0fad0482405c0b13e76d45cbeb0b574440d56e64ace944fad64d18d76'
 TLS = {'roundtrip-small': 50000, 'roundtrip-16k': 8192,
-       'roundtrip-download': 1024, 'roundtrip-upload': 1024}
+       'roundtrip-download': 1024, 'roundtrip-upload': 1024, 'roundtrip-fragmented': 8192}
 
 
 def extract(src, rev, *paths):
@@ -23,8 +23,11 @@ def extract(src, rev, *paths):
         assert archive.wait() == 0
 
 
-def build(root, rev, counts):
-    src = root / rev
+def build(root, rev, counts, idle_arm=None):
+    src = root / (rev + '-idle' if idle_arm == 'after' else rev)
+    env = os.environ.copy()
+    if idle_arm == 'after':
+        env['RUSTFLAGS'] = env.get('RUSTFLAGS', '') + ' --cfg ritsu_tls_idle'
     src.mkdir()
     extract(src, 'HEAD' if rev == TLS_BEFORE else rev)
     if rev == TLS_BEFORE:
@@ -35,12 +38,16 @@ def build(root, rev, counts):
     target = src / 'target'
     cargo = ['cargo', '+' + os.getenv('BASELINE_RUST', 'stable')]
     args = ['--locked', '--release', '-p', 'ritsu-tls', '--example', 'h1cost', '--target-dir', target]
-    flags = ['--', '--check-cfg=cfg(counts)'] + (['--cfg=counts'] if counts else [])
+    flags = ['--', '--check-cfg=cfg(counts,pipe_counts)']
     if counts:
-        sp.run(cargo + ['clippy', *args, *flags, '-Dwarnings'], cwd=src, check=True)
+        flags.append('--cfg=counts')
+        # Older archives have no read counter on the pipe.
+        if idle_arm:
+            flags.append('--cfg=pipe_counts')
+        sp.run(cargo + ['clippy', *args, *flags, '-Dwarnings'], cwd=src, env=env, check=True)
         sp.run(cargo + ['clippy', *args, '--target', 'x86_64-unknown-linux-gnu',
-                        *flags[:2], '-Dwarnings'], cwd=src, check=True)
-    sp.run(cargo + ['rustc', *args, *flags], cwd=src, check=True)
+                        *flags[:2], '-Dwarnings'], cwd=src, env=env, check=True)
+    sp.run(cargo + ['rustc', *args, *flags], cwd=src, env=env, check=True)
     return target / 'release/examples/h1cost'
 
 
@@ -58,11 +65,13 @@ def instructions(binary, case, n, out):
     return (total(2*n) - total(n)) / (n * (8 if case == 'pipeline' else 1))
 
 
-def compare(root, rounds, revisions, cases):
-    print('Revisions', revisions, flush=True)
-    if rounds and (os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ARCH') != 'X64'):
-        raise RuntimeError('CPU measurements require x64 Actions')
-    bins = {arm: build(root, rev, not rounds) for arm, rev in revisions.items()}
+def compare(root, rounds, revisions, cases, idle=False):
+    print('Revisions', revisions, 'after: --cfg ritsu_tls_idle' if idle else '', flush=True)
+    arches = ('X64', 'ARM64') if idle else ('X64',)
+    if rounds and (os.getenv('GITHUB_ACTIONS') != 'true' or os.getenv('RUNNER_ARCH') not in arches):
+        raise RuntimeError(f'CPU measurements require Actions on {arches}')
+    bins = {arm: build(root, rev, not rounds, arm if idle else None)
+            for arm, rev in revisions.items()}
     bins['copy'] = shutil.copy(bins['before'], root / 'copy')
     for case in cases:
         iterations = TLS[case] if case in TLS else CASES[case]
@@ -70,8 +79,10 @@ def compare(root, rounds, revisions, cases):
         for arm in revisions:
             binary = bins[arm]
             if not rounds:
-                values = sp.check_output([binary, case, str(n)], text=True).strip()
-                print(case, arm, 'ops alloc realloc copied:', values, flush=True)
+                # Separate a one-off cost following the warm-up from work per exchange.
+                for count in ([1, n, 2*n] if idle else [n]):
+                    values = sp.check_output([binary, case, str(count)], text=True).strip()
+                    print(case, arm, 'ops alloc realloc copied:', values.replace('\n', ' '), flush=True)
             if case not in TLS and shutil.which('valgrind'):
                 print(case, arm, 'Ir/op:', instructions(binary, case, n, root / 'out'), flush=True)
         if not rounds:
@@ -98,9 +109,14 @@ def compare(root, rounds, revisions, cases):
 def main(rounds=0, only=None):
     Path('target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=Path('target').resolve()) as tmp:
-        if only == 'tls':
+        if only in ('tls', 'tls-idle'):
             head = sp.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
-            return compare(Path(tmp), rounds, {'before': TLS_BEFORE, 'after': head}, TLS)
+            if only == 'tls-idle':
+                if os.getenv('CARGO_ENCODED_RUSTFLAGS') or 'ritsu_tls_idle' in os.getenv('RUSTFLAGS', ''):
+                    raise RuntimeError('Use a clean control; the driver sets the candidate cfg')
+                return compare(Path(tmp), rounds, {'before': head, 'after': head}, TLS, idle=True)
+            cases = [case for case in TLS if case != 'roundtrip-fragmented']
+            return compare(Path(tmp), rounds, {'before': TLS_BEFORE, 'after': head}, cases)
         if only != 'followup':
             return compare(Path(tmp), rounds, REVS, CASES)
         compare(Path(tmp), rounds, dict(REVS, after='HEAD'), ['ws-125', 'ws-4096', 'ws-1048576', 'chunked'])

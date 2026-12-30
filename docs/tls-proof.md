@@ -298,6 +298,12 @@ not a second implementation. No new allocation, syscall or public API is needed.
   full length, partitions the old slice into consumed prefix and exact suffix.
   The proof needs the input length and rustls count bounds, not a guessed
   record size. The empty result of a refill signals transport EOF, not TLS EOF.
+  For the [idle experiment](tls-idle.md), the poll bound is the actual offer
+  (1 through 18,432), not its maximum. `publication_window` proves that even
+  arbitrary new storage contributes no input; `short_input` checks promotion
+  exactly on draining a full short offer. `async_feed` and `packet_and_poll`
+  check the same suffix after `replacement`. The call sites, vector allocation,
+  disposal of empty output storage and the inner I/O contract remain trusted.
 - **Read.** `more` loops over checkpoints, queued sends, plaintext, a deferred
   error and more ciphertext. Only `take` may advance plaintext history. The
   outer `read` invariant equates the history increment to `dst[..count]` and

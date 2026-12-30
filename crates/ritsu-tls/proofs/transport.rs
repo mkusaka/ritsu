@@ -38,8 +38,9 @@ fn publication<S>(shared: S, _other: S, handshaking: bool, tickets: bool, failed
 // An arbitrary cut, including zero progress, leaves exactly the suffix.
 // The same invariant permits another cut until and only until refill.
 fn short_input(mut w: Window, bytes: &[u8], used: usize)
-    requires bytes.len() == INPUT, w.start <= w.end <= INPUT, used <= w.end - w.start,
+    requires 0 < bytes.len() <= INPUT, w.start <= w.end <= bytes.len(), used <= w.end - w.start,
 {
+    let ghost full = w.end == bytes.len();
     let before = w.input(bytes);
     let prefix = &before[..used];
     w.consume(used);
@@ -47,10 +48,28 @@ fn short_input(mut w: Window, bytes: &[u8], used: usize)
     assert(before@ =~= prefix@ + rest@);
     let drained = w.empty();
     assert(drained == (used == before.len()));
+    let change = w.replacement(bytes.len(), false);
+    assert(change.is_some() == (drained && bytes.len() < INPUT && full));
+    let after = w.input(bytes);
+    assert(before@ =~= prefix@ + after@);
+}
+
+// A new allocation can contain arbitrary bytes: none may become input.
+fn publication_window(mut w: Window, bytes: &[u8], small: &[u8])
+    requires w.start <= w.end <= bytes.len() == INPUT, small.len() == 256,
+{
+    let before = w.input(bytes);
+    let change = w.replacement(bytes.len(), true);
+    assert(change.is_some() == (before.len() == 0));
+    let after = match change {
+        Some(n) => { assert(n == small.len()); w.input(small) },
+        None => w.input(bytes),
+    };
+    assert(before@ =~= after@);
 }
 
 fn next_batch(mut w: Window, bytes: &[u8], n: usize)
-    requires w.start == w.end, bytes.len() == INPUT, n <= INPUT,
+    requires w.start == w.end, 0 < bytes.len() <= INPUT, n <= bytes.len(),
 {
     w.refill(n);
     let batch = w.input(bytes);

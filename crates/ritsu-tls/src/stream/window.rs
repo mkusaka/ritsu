@@ -13,10 +13,10 @@ pub(crate) open spec fn unread(w: Window, bytes: Seq<u8>) -> Seq<u8> {
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) trait Input<E>: Sized {
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(bytes).len() == INPUT,
-        ensures final(bytes).len() == INPUT,
+        requires 0 < old(bytes).len() <= INPUT,
+        ensures final(bytes).len() == old(bytes).len(),
             match out {
-                Poll::Ready(Ok(n)) => n <= INPUT && received(*final(self)) == received(*old(self)) + final(bytes)@.take(n as int),
+                Poll::Ready(Ok(n)) => n <= final(bytes).len() && received(*final(self)) == received(*old(self)) + final(bytes)@.take(n as int),
                 _ => received(*final(self)) == received(*old(self)),
             },
     ))]
@@ -34,6 +34,24 @@ pub(crate) struct Window {
 }
 
 impl Window {
+    // Downsize only at publication. A full application read restores the
+    // large offer permanently, but only once rustls has taken the suffix.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).start <= old(self).end <= len <= INPUT, len > 0,
+        ensures match out {
+            Some(n) => old(self).start == old(self).end && final(self).start == 0 && final(self).end == 0
+                && 0 < n <= INPUT && (if publishing { n == 256 } else { n == INPUT && old(self).end == len && len < INPUT }),
+            None => *final(self) == *old(self) && (old(self).start < old(self).end || (!publishing && (len == INPUT || old(self).end < len))),
+        },
+    ))]
+    pub(crate) fn replacement(&mut self, len: usize, publishing: bool) -> Option<usize> {
+        if !self.empty() || (!publishing && (len == INPUT || self.end < len)) {
+            return None;
+        }
+        self.refill(0);
+        Some(if publishing { 256 } else { INPUT })
+    }
+
     /// Constructing the read future does not poll it. A nonempty window
     /// bypasses the read altogether; no await separates success and refill.
     #[cfg_attr(verus_only, verus_spec(out =>
@@ -58,8 +76,8 @@ impl Window {
     }
 
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(self).start <= old(self).end <= INPUT, old(bytes).len() == INPUT,
-        ensures final(bytes).len() == INPUT, final(self).start <= final(self).end <= INPUT,
+        requires old(self).start <= old(self).end <= old(bytes).len(), 0 < old(bytes).len() <= INPUT,
+        ensures final(bytes).len() == old(bytes).len(), final(self).start <= final(self).end <= final(bytes).len(),
             unread(*final(self), final(bytes)@) == unread(*old(self), old(bytes)@)
                 + received(*final(reader)).skip(received(*old(reader)).len() as int),
             received(*old(reader)).is_prefix_of(received(*final(reader))),

@@ -72,6 +72,15 @@ impl<R: AsyncRead> Receiver<R> {
 
     pub(crate) fn consume(&mut self, count: usize) {
         self.window.consume(count);
+        if cfg!(ritsu_tls_idle) {
+            self.resize(false);
+        }
+    }
+
+    pub(crate) fn resize(&mut self, publishing: bool) {
+        if let Some(len) = self.window.replacement(self.input.len(), publishing) {
+            self.input = vec![0; len];
+        }
     }
 }
 

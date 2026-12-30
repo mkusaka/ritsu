@@ -3,7 +3,8 @@
 **Keep 18 KiB for now.** The 17 KiB TLS window passed the allocation screen
 on both cores. It saves 1,024 bytes per connection but has not passed the
 multi-host latency screen. The larger question is why the adapter needs a
-second input window alongside rustls at all.
+second input window alongside rustls at all. The [follow-up](tls-idle.md)
+explains the transport read savings and tests a shorter private window.
 
 ## Live bytes / allocations for one more server connection
 

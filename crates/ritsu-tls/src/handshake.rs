@@ -84,8 +84,18 @@ impl Acceptor {
     /// interface.
     pub async fn accept<S: Transport>(&self, stream: S) -> io::Result<TlsStream<S>> {
         refuse_early_data(&self.config)?;
-        let accepting = Accepting::read(stream).await?;
-        accepting.accept(self.config.clone()).await
+        #[cfg(not(ritsu_tls_idle))]
+        {
+            let accepting = Accepting::read(stream).await?;
+            accepting.accept(self.config.clone()).await
+        }
+        // Keep setup-only state out of the long-lived application future.
+        #[cfg(ritsu_tls_idle)]
+        Box::pin(async {
+            let accepting = Accepting::read(stream).await?;
+            accepting.accept(self.config.clone()).await
+        })
+        .await
     }
 }
 
