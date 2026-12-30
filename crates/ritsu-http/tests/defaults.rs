@@ -8,13 +8,49 @@ fn status_and_date_boundaries() {
         http_date(UNIX_EPOCH - Duration::from_secs(1)),
         http_date(UNIX_EPOCH)
     );
-    for code in [100, 599] {
+    for code in 100..=599 {
+        assert_eq!(
+            Status::from_static(code).is_bodiless(),
+            matches!(code, 100..=199 | 204 | 304)
+        );
         assert_eq!(Some(Status::from_static(code)), Status::new(code));
     }
     for code in [0, 99, 600, u16::MAX] {
         assert!(Status::new(code).is_none());
         assert!(std::panic::catch_unwind(|| Status::from_static(code)).is_err());
     }
+}
+
+#[test]
+fn tokens_are_case_insensitive_but_not_substrings() {
+    let mut fields = ritsu_http::proto::Headers::new();
+    fields.append("Connection", "keep-alive").unwrap();
+    fields.append("connection", "foo, Upgrade").unwrap();
+    assert!(fields.has_token("CONNECTION", "UPGRADE"));
+    assert!(!fields.has_token("connection", "grade"));
+}
+
+#[test]
+fn a_named_origin_uses_only_the_supplied_resolver() {
+    use ritsu::{fs::FileSystem, LocalExecutor};
+    use ritsu_http::{Connect, TcpConnector, Url};
+    use std::{io::ErrorKind, sync::Arc};
+
+    LocalExecutor::new().run_until(async {
+        let url = Url::parse("http://example.invalid/").unwrap();
+        let plain = TcpConnector::new();
+        assert_eq!(
+            plain.connect(url.origin()).await.err().unwrap().kind(),
+            ErrorKind::Unsupported
+        );
+        let fs = Arc::new(FileSystem::new(1, 1).unwrap());
+        fs.drain().await.unwrap();
+        let configured = TcpConnector::with_resolver(fs);
+        assert_eq!(
+            configured.connect(url.origin()).await.err().unwrap().kind(),
+            ErrorKind::BrokenPipe
+        );
+    });
 }
 
 #[test]

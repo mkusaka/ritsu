@@ -196,7 +196,8 @@ impl Status {
         self.0 < 200
     }
 
-    /// True if a response with this code never has a body.
+    /// True if the status alone ends HTTP/1.1 framing at the headers
+    /// (1xx, 204 or 304). A 205 still needs framing for its empty content.
     pub fn is_bodiless(self) -> bool {
         self.is_informational() || matches!(self.0, 204 | 304)
     }
