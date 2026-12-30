@@ -97,6 +97,33 @@ impl Wake for Bell {
     }
 }
 
+#[test]
+fn wakes_place_waiters_before_dropping_detached_output() {
+    struct Place(Arc<Bell>);
+    impl Schedule for Place {
+        fn schedule(_: Runnable<Self>) {
+            unreachable!()
+        }
+        fn finished(&self, _: Retired) -> Later {
+            std::iter::once(Waker::from(self.0.clone())).collect()
+        }
+    }
+    struct Snapshot(Arc<Bell>, Arc<AtomicUsize>);
+    impl Drop for Snapshot {
+        fn drop(&mut self) {
+            let Snapshot(bell, seen) = self;
+            seen.store(bell.0.load(Relaxed), Relaxed);
+        }
+    }
+    let bell = Arc::new(Bell::default());
+    let seen = Arc::new(AtomicUsize::new(0));
+    let output = Snapshot(bell.clone(), seen.clone());
+    let (task, handle) = task::new(async move { output }, Place(bell));
+    handle.detach();
+    assert!(task.run().is_none());
+    assert_eq!(seen.load(Relaxed), 1);
+}
+
 struct Header(Arc<World>);
 impl Schedule for Header {
     fn schedule(task: Runnable<Self>) {

@@ -726,6 +726,20 @@ mod lease_tests {
     use super::*;
 
     #[test]
+    fn mutex_claim_reuses_the_observer_then_redeems_the_grant() {
+        let mut queue = RegisteredTickets::default();
+        let (mut slot, mut reserved, mut ticket) = (None, false, None);
+        queue.poll_lock(&mut slot, &mut reserved, &mut ticket, Waker::noop().clone());
+        let prior = queue.claim_lock(&mut slot, &mut reserved, &mut ticket).1;
+        assert!(prior.is_some());
+        slot = Some(42);
+        queue.select_lock(&mut reserved).unwrap();
+        let value = queue.claim_lock(&mut slot, &mut reserved, &mut ticket).0;
+        assert_eq!(value, Some(42));
+        assert!(!reserved && ticket.is_none());
+    }
+
+    #[test]
     fn budget_recheck_tracks_only_credits_taken_from_the_free_pool() {
         // A release can race the waker clone between the two locks of poll_grant.
         // Compare the decision at the second lock with the actual credit transfer.
