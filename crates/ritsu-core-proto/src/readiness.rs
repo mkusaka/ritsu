@@ -110,6 +110,17 @@ fn is_ready(word: u32) -> bool {
     word & READY != 0
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    (out is Some) == ready(word), out is Some ==> out->0.bits() == word,
+))]
+pub(crate) fn snapshot(word: u32) -> Option<Seen> {
+    if is_ready(word) {
+        Some(Seen(word))
+    } else {
+        None
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out => ensures out == waits(word)))]
 fn has_waiters(word: u32) -> bool {
     word & WAITING != 0
@@ -117,7 +128,7 @@ fn has_waiters(word: u32) -> bool {
 
 #[cfg_attr(verus_only, verus_spec(out => ensures ready(out), waits(out) == waits(word), reported(word, out, signs),
     out / 32 == if word / 32 == 0x7ff_ffff { 0 } else { word / 32 + 1 }))]
-fn after_edge(word: u32, signs: Signs) -> u32 {
+pub(crate) fn after_edge(word: u32, signs: Signs) -> u32 {
     let closed = if signs.closed { CLOSED } else { 0 };
     let urgent = if signs.urgent { URGENT } else { 0 };
     let broken = if signs.broken { BROKEN } else { 0 };
@@ -127,8 +138,8 @@ fn after_edge(word: u32, signs: Signs) -> u32 {
 }
 
 /// None if an edge came after `seen` (fewer than 2^27 edges). Waiter changes do not matter.
-#[cfg_attr(verus_only, verus_spec(out => ensures out == if word / 32 == seen.0 / 32 { Some(word & !1) } else { None::<u32> }))]
-fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
+#[cfg_attr(verus_only, verus_spec(out => ensures out == if word / 32 == seen.bits() / 32 { Some(word & !1) } else { None::<u32> }))]
+pub(crate) fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
     if word / EDGE == seen.0 / EDGE {
         Some(word & !READY)
     } else {
@@ -138,7 +149,7 @@ fn after_nothing_left(word: u32, seen: Seen) -> Option<u32> {
 
 /// None if nobody has to wait.
 #[cfg_attr(verus_only, verus_spec(out => ensures out == if ready(word) { None::<u32> } else { Some(word | 8) }))]
-fn with_waiter(word: u32) -> Option<u32> {
+pub(crate) fn with_waiter(word: u32) -> Option<u32> {
     if is_ready(word) {
         None
     } else {
@@ -165,6 +176,7 @@ enum Step {
 #[cfg_attr(verus_only, verus_spec(out => ensures
     out is Some ==> acts(step.kind(), word, out->0),
     match step { Step::Edge(signs) => out is Some && reported(word, out->0, signs), _ => true },
+    match step { Step::NothingLeft(s) => (out is Some) == (word / 32 == s.bits() / 32), _ => true },
     step is NoWaiter ==> out is Some,
     step is Waiter ==> out is Some == !ready(word),
 ))]
@@ -276,7 +288,8 @@ impl<W> Readiness<W> {
         requires self.is_sound(), old(hand).may(step.kind(), self.k(side)),
         ensures match out {
             Ok(before) => final(hand).did(step.kind(), self.k(side), *old(hand), before),
-            Err(_) => *final(hand) == *old(hand) && !(step is Edge) && !(step is NoWaiter),
+            Err(now) => *final(hand) == *old(hand) && !(step is Edge) && !(step is NoWaiter)
+                && match step { Step::NothingLeft(s) => now / 32 != s.bits() / 32, _ => true },
         },
     ))]
     fn change(&self, side: Side, step: Step) -> Result<u32, u32> {
@@ -403,12 +416,7 @@ impl<W> Readiness<W> {
     /// Whether an operation may run.
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn may_try(&self, side: Side) -> Option<Seen> {
-        let word = self.read(side);
-        if is_ready(word) {
-            Some(Seen(word))
-        } else {
-            None
-        }
+        snapshot(self.read(side))
     }
 
     /// An operation that would block, or a short transfer, has shown that nothing is left. An
@@ -421,6 +429,13 @@ impl<W> Readiness<W> {
         #[cfg(verus_only)]
         proof_with! { Tracked(&mut hand) }
         let _changed = self.change(side, Step::NothingLeft(seen));
+        #[cfg(verus_only)]
+        proof! {
+            match _changed {
+                Ok(word) => assert(word / 32 == seen.bits() / 32),
+                Err(word) => assert(word / 32 != seen.bits() / 32),
+            }
+        }
     }
 
     /// Wait as the only operation of a side, without a ticket. Returns whether it has to. The

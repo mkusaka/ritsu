@@ -220,6 +220,26 @@ impl UnixDatagram {
     }
 }
 
+#[test]
+fn receiver_pressure_is_not_a_sender_drain() {
+    use crate::LocalExecutor;
+    use std::task::{Context, Waker};
+
+    let (sender, peer) = net::UnixDatagram::pair().unwrap();
+    sender.set_nonblocking(true).unwrap();
+    let socket = Io::new(sender);
+    LocalExecutor::new().run_until(async {
+        // Inject the receiver-specific error without filling the sender.
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut sending = pin!(retry(&socket, |_| Err(Errno::NOBUFS.into())));
+        assert!(sending.as_mut().poll(&mut cx).is_pending());
+        let mut next = socket.write_with(|fd| fd.send(b"x"));
+        assert!(Pin::new(&mut next).poll(&mut cx).is_pending());
+        assert_eq!(socket.get_ref().send(b"x").unwrap(), 1);
+        assert_eq!(peer.recv(&mut [0]).unwrap(), 1);
+    });
+}
+
 /// Send, and try again after a while also without an event. A full queue belongs to the
 /// receiver, and the sender may hear nothing when there is room again.
 async fn retry(

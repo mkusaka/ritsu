@@ -74,6 +74,8 @@ pub ghost struct Half {
     pub word: u32, pub view: View, pub edges: Set<nat>, pub made: nat,
     // Unlike made, the serial counts reports even when nobody was waiting.
     pub laps: nat, pub drained: nat,
+    // Snapshot supplied to the last successful clear since the last report.
+    pub clear: Option<u32>,
 }
 
 pub ghost enum Kind { Edge, NothingLeft(u32), Waiter, NoWaiter }
@@ -92,6 +94,7 @@ impl Half {
     pub open spec fn serial(self) -> nat { self.laps * 0x800_0000 + (self.word / 32) as nat }
     pub open spec fn inv(self) -> bool {
         &&& self.drained <= self.serial()
+        &&& !ready(self.word) && self.serial() > 0 ==> self.clear is Some && self.clear->0 / 32 == self.word / 32
         &&& ready(self.word) == (self.drained < self.serial())
         &&& self.view.work is Settled ==> (waits(self.word) <==> self.view.row > 0)
         &&& !(self.view.work is Settled) ==> waits(self.word)
@@ -112,10 +115,10 @@ impl Half {
             Kind::Edge => {
                 let laps = if self.word / 32 == 0x7ff_ffff { self.laps + 1 } else { self.laps };
                 if waits(self.word) {
-                    Half { word, laps, edges: self.edges.insert(self.made), made: self.made + 1, ..self }
-                } else { Half { word, laps, ..self } }
+                    Half { word, laps, clear: None, edges: self.edges.insert(self.made), made: self.made + 1, ..self }
+                } else { Half { word, laps, clear: None, ..self } }
             },
-            Kind::NothingLeft(_) => Half { word, drained: self.serial(), ..self },
+            Kind::NothingLeft(seen) => Half { word, drained: self.serial(), clear: Some(seen), ..self },
             Kind::Waiter => Half { word, view: View { work: Work::Open, ..self.view }, ..self },
             Kind::NoWaiter => Half { word, view: View { row: 0, work: Work::Settled }, ..self },
         }
@@ -135,6 +138,21 @@ pub proof fn no_waiter_misses_an_edge(h: Half)
     ensures waits(h.word), ready(h.word) ==> exists|e: nat| h.edges.contains(e),
 {
 }
+// For every position of a settled row without an outstanding edge, the
+// clearing attempt's snapshot (if from this history) postdates the report.
+pub proof fn quiet_row(h: Half)
+    requires h.inv(), h.view.work is Settled, h.view.row > 0, h.edges == Set::<nat>::empty(), h.serial() > 0,
+    ensures h.clear is Some, h.drained == h.serial(),
+        forall|start: Half| h.clear == Some(start.word) && #[trigger] start.serial() <= h.serial() < start.serial() + 0x800_0000
+            ==> start.serial() == h.serial(),
+{
+    no_waiter_misses_an_edge(h);
+    assert forall|start: Half| h.clear == Some(start.word) && #[trigger] start.serial() <= h.serial() < start.serial() + 0x800_0000
+        implies start.serial() == h.serial() by {
+        if start.serial() < h.serial() { assert(start.laps < h.laps); }
+    }
+}
+
 // At the CAS, a newer report excludes a clear from this snapshot even across zero.
 // If nobody has drained since the snapshot, registration cannot succeed either.
 pub proof fn newer_report(snapshot: Half, now: Half, next: u32)
@@ -206,7 +224,7 @@ impl Hand {
     pub open spec fn did(self, kind: Kind, k: Ids, before: Hand, word: u32) -> bool {
         match kind {
             Kind::Edge => self.view == before.view && if waits(word) { self.edge is Some && self.edge->0.id() == k.edges } else { self.edge == before.edge },
-            Kind::NothingLeft(_) => self == before,
+            Kind::NothingLeft(seen) => self == before && seen / 32 == word / 32,
             Kind::Waiter => self.edge == before.edge && self.has(k) && self.view->0@ == (View { row: before.view->0@.row, work: Work::Open }),
             Kind::NoWaiter => self.edge == before.edge && self.has(k) && self.view->0@ == (View { row: 0, work: Work::Settled }),
         }
@@ -414,7 +432,7 @@ impl AtomicU32 {
         let ghost view = View { row: 0, work: Work::Settled };
         let tracked (auth, mine) = GhostVarAuth::new(view);
         let tracked (edges, none) = GhostMapAuth::new(Map::<nat, ()>::empty());
-        let ghost half = Half { word: 0, view, edges: Set::empty(), made: 0, laps: 0, drained: 0 };
+        let ghost half = Half { word: 0, view, edges: Set::empty(), made: 0, laps: 0, drained: 0, clear: None };
         let ghost ids = Ids { word: bits.id(), view: auth.id(), edges: edges.id() };
         proof {
             assert(0u32 & 1 == 0 && 0u32 & 8 == 0) by(bit_vector);
@@ -518,6 +536,34 @@ fn start<W>(initial: std::num::NonZeroU32) -> (out: ([sys::sync::atomic::AtomicU
 mod key;
 
 verus! {
+// Start an operation on the first report. Between its empty result and
+// clear, deliver `distance` more reports to the still empty row.
+fn delayed_clear(distance: u32) -> (park: bool)
+    requires 0 < distance <= 0x800_0000,
+    ensures park == (distance == 0x800_0000),
+{
+    let signs = readiness::Signs { closed: false, urgent: false, broken: false };
+    assert(0u32 & 8 == 0) by(bit_vector);
+    let first = readiness::after_edge(0, signs);
+    let seen = readiness::snapshot(first).unwrap();
+    let mut word = first;
+    let mut i = 0u32;
+    while i < distance
+        invariant i <= distance <= 0x800_0000, ready(word), !waits(word),
+            word / 32 == (if i < 0x7ff_ffff { i + 1 } else { i - 0x7ff_ffff }),
+        decreases distance - i,
+    {
+        word = readiness::after_edge(word, signs);
+        i += 1;
+    }
+    let current = match readiness::after_nothing_left(word, seen) {
+        Some(next) => next,
+        None => word,
+    };
+    assert(!ready(word & !1u32)) by(bit_vector);
+    readiness::with_waiter(current).is_some()
+}
+
 // Even an otherwise short TCP transfer cannot justify clearing a reported end.
 fn short_read(seen: readiness::Seen, count: usize, asked: usize) {
     let short = readiness::is_short(count, asked);

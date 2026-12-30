@@ -679,6 +679,39 @@ fn an_operation_of_a_user_can_leave_data_behind() {
 }
 
 #[test]
+fn successor_watch_reports_data_already_present() {
+    let (near, mut far) = std_unix::UnixStream::pair().unwrap();
+    near.set_nonblocking(true).unwrap();
+    let io = Io::new(near);
+    Builder::new(2).build().unwrap().block_on(poll_fn(|cx| {
+        let mut read = io.read_with(|mut fd| fd.read(&mut [0]));
+        assert!(Pin::new(&mut read).poll(cx).is_pending());
+        Poll::Ready(())
+    }));
+    run(move || async move {
+        let mut sent = false;
+        let mut byte = [0];
+        let n = io
+            .read_with(|mut fd| {
+                let result = fd.read(&mut byte);
+                if !sent {
+                    assert_eq!(
+                        result.as_ref().unwrap_err().kind(),
+                        io::ErrorKind::WouldBlock
+                    );
+                    // After observing empty on the closed worker, before place_after.
+                    far.write_all(b"x").unwrap();
+                    sent = true;
+                }
+                result
+            })
+            .await
+            .unwrap();
+        assert_eq!((n, byte), (1, *b"x"));
+    });
+}
+
+#[test]
 fn sockets_outlive_their_runtimes() {
     let runtime = || Builder::new(2).build().unwrap();
     let (near, mut far) = std_unix::UnixStream::pair().unwrap();
