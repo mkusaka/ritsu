@@ -177,3 +177,82 @@ passed. CPU/reply ratios, median of the hosts (lowest to highest):
   about 160 times the control there, as neither helps a blocked worker.
 - Even without helpers x64 is at about 0.99 of Tokio. So most of what remains
   above Tokio on x64 pays for that help, not for the queue.
+
+## One lookout clock for sleeping workers
+
+**Keep the default.** The 10 ms lookout instead of 1 ms sleeper patrols
+saved 29–31% CPU/reply on both x64 5k singles, but blocked-worker p99
+rose to **62.647×** control on x64 and **13.735×** on ARM64. Both exceed
+2× even though both stayed below 20 ms. The owner must decide whether to
+pursue cheaper light traffic at the cost of slower help for a movable child
+or an unattended socket. Sampling intervals are not deadlines.
+
+[Rules and dispatch at f2f178de](https://github.com/mkusaka/ritsu/blob/f2f178de/docs/lookout-watch.md#ci-screen-fixed-before-measurement),
+[x64](https://github.com/mkusaka/ritsu/actions/runs/52724243859) and
+[ARM64](https://github.com/mkusaka/ritsu/actions/runs/52724250076), 2026-12-30.
+Stable 1.101.0, two workers, 500 ms warmup, 10 s fixed rate or 2 s closed.
+From `baseline-any-{1,2,3}/any.csv`, pair by scenario, host and round;
+require fixed-rate replies/s within 1%. Each judged comparison has eight
+pairs per host (minimum three). Take the median ratio on each host, then
+the median of three hosts (range). D is duplicate `proto-lazy@w2` over
+`proto-lazy` CPU/reply. Other columns divide `proto-lazy-watch` by lazy
+or the named reference. Singles without `-64` have 1,000 connections.
+
+| Architecture / scenario | D | CPU/lazy | CPU/present | CPU/Tokio | p99/lazy | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| x64 single-5000 | 1.017 (0.996–1.020) | 0.712 (0.702–0.802) | 0.952 (0.946–0.957) | 0.994 (0.992–1.002) | 0.858 (0.817–1.102) | Pass |
+| x64 single-5000-64 | 1.007 (0.995–1.009) | 0.690 (0.680–0.750) | 0.918 (0.887–0.928) | 1.005 (0.986–1.036) | 0.896 (0.836–0.924) | Pass |
+| x64 single-20000 | 1.001 (0.989–1.025) | 0.904 (0.867–0.912) | 0.952 (0.943–0.958) | 0.994 (0.991–1.023) | 0.941 (0.881–1.075) | Pass |
+| x64 single-20000-64 | 1.005 (0.999–1.005) | 0.862 (0.855–0.893) | 0.943 (0.934–0.952) | 0.992 (0.962–0.994) | 0.886 (0.796–0.949) | Pass |
+| x64 even-paced | 1.004 (1.002–1.010) | 0.868 (0.859–0.893) | 1.014 (0.917–1.034) | 0.990 (0.983–1.006) | 0.975 (0.880–0.990) | Pass |
+| x64 paced-64 | 1.003 (0.994–1.008) | 0.955 (0.930–0.973) | 1.023 (0.964–1.031) | 0.997 (0.982–0.999) | 0.987 (0.888–1.068) | Pass |
+| x64 busy-worker | 1.000 (1.000–1.000) | 0.999 (0.997–0.999) | 1.031 (1.021–1.035) | 0.966 (0.965–0.973) | 1.025 (1.022–1.132) | Pass |
+| x64 blocked-worker | 0.996 (0.996–0.997) | 0.891 (0.884–0.914) | 0.993 (0.959–0.993) | 0.969 (0.948–0.991) | 62.647 (54.704–69.564) | Fail p99 |
+| x64 closed-64-64 | 1.002 (1.000–1.008) | 0.999 (0.996–1.002) | 0.950 (0.928–0.956) | 0.999 (0.994–1.002) | 1.018 (1.016–1.027) | Pass |
+| ARM64 single-5000-64 | 1.002 (0.986–1.012) | 0.806 (0.801–0.822) | 0.955 (0.954–1.045) | 1.112 (0.963–1.165) | 0.853 (0.800–0.893) | Fail vs Tokio |
+| ARM64 single-20000-64 | 0.998 (0.987–1.000) | 0.861 (0.750–0.894) | 1.108 (1.007–1.257) | 0.918 (0.917–1.204) | 0.890 (0.862–1.154) | Fail vs present |
+| ARM64 paced-64 | 0.986 (0.976–0.987) | 1.017 (1.010–1.064) | 1.060 (1.057–1.078) | 1.004 (0.996–1.008) | 1.168 (1.069–1.578) | Fail vs present and p99 |
+| ARM64 busy-worker | 0.999 (0.995–1.004) | 1.000 (0.994–1.001) | 1.047 (1.044–1.048) | 0.999 (0.994–1.007) | 1.234 (0.866–1.321) | Fail p99 |
+| ARM64 blocked-worker | 1.021 (0.984–1.022) | 1.000 (0.996–1.014) | 0.989 (0.985–1.010) | 1.040 (0.972–1.044) | 13.735 (9.325–20.036) | Fail p99 |
+
+The >3% saving prediction is separate from the 1.03 CPU ceiling against
+both references on singles and paced traffic. ARM64 meets the prediction
+at 64 connections only; the two-cell prediction remains untested there.
+Elsewhere compare CPU and throughput to lazy within 3% or better. Replies/s
+ratios were 1.000 (1.000–1.000) at fixed rates and 0.994 (0.993–1.000)
+closed on x64. Ordinary p99 must be ≤1.03× lazy. Blocked p99 in ms was
+5.722 (5.448–5.754) x64 and 5.647 (5.513–5.953) ARM64.
+
+**Four ARM64 scenarios are inconclusive.** Repeat on three hosts:
+
+| Scenario | D | Reason |
+| --- | --- | --- |
+| single-5000 | 0.992 (0.988–1.039) | Host 1 duplicate and round 4 client launch p99: present 118.5 µs, Tokio 102.1 µs |
+| single-20000 | 1.000 (0.992–1.009) | Host 2 round 6 launch p99: present 180.7 µs |
+| even-paced | 0.999 (0.941–1.004) | Host 3 duplicate below 0.97 |
+| closed-64-64 | 0.980 (0.941–1.012) | Host 3 duplicate below 0.97 |
+
+These were late launches on the load generator, not a hang or bad reply
+in the trial. The [harness](https://github.com/mkusaka/ritsu/blob/f2f178de/perf/baseline.py#L538)
+rejects lag above 100 µs, omits that sample, continues and returns failure.
+The two logs show all nine scenarios finished and exactly those three rows
+are absent (358 and 359 of 360 samples). The logs do not identify why the
+client ran late. Neither a good median nor seven remaining pairs overrides
+a failed check or a duplicate outside ±3% on one host.
+
+**Separate probes.** Both counts jobs run on `ubuntu-24.04`, not the ARM
+measurement runner. In 2,000 rounds each child moved once; trial calls
+100%, patrols 0%, control calls 0%, patrols 99.95% (required ≥98% and
+≤2% in the expected directions). Socket gaps use 1,000 rounds. These are
+p99 µs, lazy → trial, not three-host estimates:
+
+| Counts job by run | Child | One socket | Eight sockets |
+| --- | ---: | ---: | ---: |
+| x64 | 1,052 → 10,085 | 53 → 9,513 | 146 → 9,542 |
+| ARM64 | 1,053 → 10,084 | 34 → 9,541 | 98 → 9,531 |
+
+Both workflows passed the trial checks: zero worker looks, re-parks and
+lookout wakes in a settled idle second with a socket. All-blocked socket
+and timer tests at 1, 2 and 8 workers require a result within 20 ms in
+at least one of five attempts, not a bound on every attempt or a proof
+of progress. A blocked callback on the lookout can still delay help.
