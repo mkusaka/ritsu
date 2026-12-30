@@ -221,6 +221,7 @@ impl Streams {
         self.head(f.stream, self.block.end, admit, fields)
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), codec(*f),
         match f.payload {
             Payload::Reset(_) => true,
