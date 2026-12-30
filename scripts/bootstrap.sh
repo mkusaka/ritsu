@@ -3,6 +3,18 @@
 # On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $(uname -s) == Darwin && ${1:-} == --nextest ]]; then
+    archive=.tools/nextest-macos.tgz
+    digest=0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8
+    bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+    mkdir -p .tools "$bin"
+    if ! echo "$digest  $archive" | shasum -a 256 --check --status 2>/dev/null; then
+        curl --retry 3 -fsSL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-universal-apple-darwin.tar.gz -o "$archive"
+        echo "$digest  $archive" | shasum -a 256 --check
+    fi
+    tar -xzf "$archive" -C "$bin" cargo-nextest
+    exit 0
+fi
 if [[ $(uname -sm) == 'Darwin arm64' ]]; then
     name=verus-0.2026.12.27.fb52791-arm64-macos
     archive=.tools/$name.zip

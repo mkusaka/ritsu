@@ -29,7 +29,8 @@ jobs:
     env:
       TEST_FROM: ${{ inputs.test_from }}
       ROUNDS: ${{ inputs.rounds }}
-      SCOPE: ${{ inputs.whole && '--workspace' || '-p ritsu-demo --test load' }}
+      SCOPE: ${{ inputs.whole && '--workspace --exclude ritsu-core-proto' || '-p ritsu-demo --test load' }}
+      WHOLE: ${{ inputs.whole }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,14 +38,22 @@ jobs:
           ref: ${{ inputs.commit }}
           fetch-depth: 0
       - run: rustup toolchain install stable --profile minimal
+      - if: inputs.whole
+        run: bash scripts/bootstrap.sh --nextest
       - run: |
           if [ -n "$TEST_FROM" ]; then git checkout "$TEST_FROM" -- crates/ritsu-demo/tests/load.rs; fi
           git log -1 --oneline; git status --short
-          cargo +stable test --locked --all-features $SCOPE --no-run
+          read -ra scope <<< "$SCOPE"
+          cargo +stable test --locked --all-features "${scope[@]}" --no-run
+          if [ "$WHOLE" = true ]; then
+            cargo +stable nextest run --locked -p ritsu-core-proto --all-features --no-run
+          fi
       - run: |
+          read -ra scope <<< "$SCOPE"
           mkdir logs; failed=0
           for round in $(seq "$ROUNDS"); do
-            if cargo +stable test --locked --all-features $SCOPE > "logs/$round.txt" 2>&1; then
+            if { cargo +stable test --locked --all-features "${scope[@]}" &&
+                 { [ "$WHOLE" != true ] || cargo +stable nextest run --locked -p ritsu-core-proto --all-features; }; } > "logs/$round.txt" 2>&1; then
               rm "logs/$round.txt"
             else
               failed=$((failed + 1)); echo "round $round failed"
