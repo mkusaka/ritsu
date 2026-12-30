@@ -167,12 +167,12 @@ impl Duty {
         {
             sleeper.note(Note::Parks);
             self.marks.make_bed(me, false);
-            let waited = self.marks.try_park(me);
-            if waited {
+            let parked = self.marks.try_park(me);
+            if parked {
                 sleeper.wait(me, false, false);
             }
             self.marks.take_token(me);
-            sleeper.keep(waited);
+            sleeper.keep(parked);
         }
         self.leave(me, sleeper);
         self.deliver(me, sleeper);
