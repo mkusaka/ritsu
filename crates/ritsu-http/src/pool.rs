@@ -426,7 +426,6 @@ impl<C: Connect> Client<C> {
         let origin = url.origin();
         let mut headers = headers.clone();
         headers.append("Host", origin.authority())?;
-        let started = Instant::now();
         let lease = timeout(config.acquire_timeout, pool.acquire(origin))
             .await
             .map_err(|_| Error::Timeout("connection limit"))?;
@@ -454,11 +453,13 @@ impl<C: Connect> Client<C> {
             }
             break;
         }
+        // Only a stream that another thread is closing right now delays this.
+        let mut waiting = None;
         let opened = loop {
             if let Some(opened) = pool.open(origin, &lease.slots) {
                 break opened;
             }
-            if started.elapsed() >= config.acquire_timeout {
+            if waiting.get_or_insert_with(Instant::now).elapsed() >= config.acquire_timeout {
                 return Err(Error::Timeout("connection limit"));
             }
             ritsu::coop::yield_now().await;
