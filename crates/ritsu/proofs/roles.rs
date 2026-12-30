@@ -118,6 +118,8 @@ fn drop_subscription<W,const SEND:bool>(
         covers(if SEND {final(writers)@} else {final(readers)@},
             update(m,f,old(role).ticket,None).dom(),next,used as int,limit,closed,SEND),
         old(role).ticket.is_none() ==> out==(None::<W>,None::<(u128,W)>),
+        old(role).ticket.is_some() && out.0.is_none() && (if SEND {used<limit} else {used>0})
+            && !(if SEND {old(writers)@} else {old(readers)@}).is_empty() ==> out.1.is_some(),
         out.0.is_some() ==> out.1.is_none(),
 {
     assert(!m.contains_key(next));

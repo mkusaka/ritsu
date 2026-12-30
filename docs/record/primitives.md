@@ -64,15 +64,29 @@ The trace excludes unmetered calls and delivery of existing reservations.
 
 ## Channel and lock histories
 
-The [FIFO journal](../../crates/ritsu/proofs/fifo_history.rs) preserves the
-constructor limit through all seven updates. [Nonblocking admission and close](../../crates/ritsu/proofs/fifo_requests.rs)
-use that same journal. `try_offer` subtracts the supplied overdue count;
-a rejected input never enters the journal, and success appends once with
-room for those reservations. There is no public reserve operation. A
-reservation protects a retry, not a specific message. The older journal
-alone cannot decide readiness: with one free slot and one overdue writer
-it sees room but `unreserved(1,1)` is zero. Use the [fair queue](../fair-queue.md)
-steps for eligibility. Their overdue set is not a field of the journal.
+The [FIFO journal](../../crates/ritsu/proofs/fifo_history.rs) relates accepted
+values to the deque, both waiting maps, live owners and two overdue ticket
+sets at each mutex boundary. Every overdue ticket has a live owner. It can
+be waiting or selected. Selection changes the map, not the reservation.
+[Admission](../../crates/ritsu/proofs/shared/fifo_due.rs) counts all overdue
+tickets for a newcomer and only smaller ones for a selected retry. A loser
+marks and restores the same key without advancing the counter. Refresh
+keeps its status. Grant and cancellation release only that key.
+
+[The try client](../../crates/ritsu/proofs/fifo_requests.rs) reads the writer
+set itself. `one_slot` starts empty, accepts 1, queues 2 and lets 3 take the
+first free slot. After 2 loses and is selected again, the deque is empty
+but `try_offer` returns `Full(4)` without changing the journal. The accepted
+sequence after the retry is 1, 3, 2. A reservation protects a retry, not a
+specific message. There is no public reserve operation.
+
+`recover_exclusive` rebinds the minimum waiting ticket only when the new
+borrow has no ticket. It cannot recover a detached observer. `replace_writer`
+checks the subsequent refresh: it returns the previous observer and keeps
+both private offers distinct. The forgotten value stays private; the proof
+does not reclaim it. The [adapter assumptions](../tcb.md#channel-and-lock-adapters)
+include the borrow boundary. Blocking reads and batches wait for unreserved
+supply or close; an admitted batch still takes the whole deque.
 
 `close_requests` takes both maps from `seal_turn`. It checks an ordered
 request per remaining ticket, readers then writers, on normal return.

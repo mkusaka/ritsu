@@ -34,6 +34,7 @@ fn new_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     requires safe(old(q),old(r)),!old(r).private.contains_key(f),assigned(old(q).log@.wl,f,None),
     ensures old(q).readers@==final(q).readers@,old(q).writers@==final(q).writers@,
         final(q).closed==old(q).closed,
+        final(q).rd@==old(q).rd@,final(q).wd@==old(q).wd@,
         out.role.ticket.is_none(),out.payload.is_some(),
         final(q).log@.private==old(q).log@.private.insert(f,out.payload.unwrap()),
         final(q).log@.rl==old(q).log@.rl,final(q).log@.wl==old(q).log@.wl,
@@ -54,12 +55,14 @@ fn poll_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
     state:&mut Suspended<PPtr<T>,true>,wake:W,waited:bool,Ghost(f):Ghost<nat>)
     ->(out:(Option<Result<(),T>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
     requires safe(old(q),old(r)),old(q).owns(f,*old(state)),
-            may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,old(q).fifo@.len(),old(q).limit,true),
+            old(q).can_poll(true,old(state).role.ticket),
         !waited ==> old(state).role.ticket.is_none() &&
-            (old(q).closed || old(q).fifo@.len()<old(q).limit),
+            old(q).ready(true,None),
     ensures watch_change(old(q).writers@,final(q).writers@,final(state).role.ticket,Some(wake),out.1,out.3),
         removal(old(q).readers@,final(q).readers@,out.2),out.0.is_none() ==> out.2.is_none(),
         final(q).closed==old(q).closed,
+        final(q).rd@==old(q).rd@,
+        final(q).wd@==due_after(old(q).writers@,old(q).wd@,old(state).role.ticket,out.0.is_some()),
         advances(old(q).log@.wl,f,old(state).role.ticket,final(state).role.ticket),
         final(q).log@.wl==update(old(q).log@.wl,f,old(state).role.ticket,final(state).role.ticket),
         final(q).log@.rl==old(q).log@.rl,
@@ -69,7 +72,7 @@ fn poll_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>>,
         old(q).closed ==> out.0==Some(Err::<(),T>(old(r).private[f].value())),
         out.0.is_some()==final(state).role.ticket.is_none(),
         out.0.is_some()==(!queued(old(q).writers@,old(state).role.ticket)
-            && (old(q).closed || old(q).fifo@.len()<old(q).limit)),
+            && old(q).ready(true,old(state).role.ticket)),
         out.0.is_none() ==> queued(final(q).writers@,final(state).role.ticket),
         match out.0 {
             None=>final(q).owns(f,*final(state)) && *final(r)==*old(r),
@@ -131,11 +134,13 @@ fn poll_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>
     state:&mut Suspended<(),false>,wake:W,Ghost(f):Ghost<nat>)
     ->(out:(Option<Option<T>>,Option<W>,Option<(u128,W)>))
     requires safe(old(q),old(r)),old(state).payload.is_some(),
-            may_poll(old(q).readers@,old(state).role.ticket,old(q).rn,old(q).closed,old(q).fifo@.len(),old(q).limit,false),
+            old(q).can_poll(false,old(state).role.ticket),
         assigned(old(q).log@.rl,f,old(state).role.ticket),
     ensures watch_change(old(q).readers@,final(q).readers@,final(state).role.ticket,Some(wake),out.1,None),
         removal(old(q).writers@,final(q).writers@,out.2),out.0.is_none() ==> out.2.is_none(),
         final(q).closed==old(q).closed,
+        final(q).wd@==old(q).wd@,
+        final(q).rd@==due_after(old(q).readers@,old(q).rd@,old(state).role.ticket,out.0.is_some()),
         advances(old(q).log@.rl,f,old(state).role.ticket,final(state).role.ticket),
         final(q).log@.rl==update(old(q).log@.rl,f,old(state).role.ticket,final(state).role.ticket),
         final(q).log@.wl==old(q).log@.wl,
@@ -143,7 +148,7 @@ fn poll_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(r):Tracked<&mut Rights<T>
         safe(final(q),final(r)),final(r).private==old(r).private,
         out.0.is_some()==final(state).role.ticket.is_none(),
         out.0.is_some()==(!queued(old(q).readers@,old(state).role.ticket)
-            && (old(q).closed || old(q).fifo@.len()>0)),
+            && old(q).ready(false,old(state).role.ticket)),
         out.0.is_none() ==> queued(final(q).readers@,final(state).role.ticket),
         match out.0 {
             None=>final(r).fifo==old(r).fifo && final(state).payload.is_some(),

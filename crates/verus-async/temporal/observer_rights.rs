@@ -21,7 +21,7 @@ fn observed_write<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut S
     waker:W)
     ->(out:(Option<Result<(),T>>,Tracked<Option<Token<PPtr<T>>>>,Option<W>,Option<W>,Option<W>))
     requires recorded(old(q),old(s),old(b)),bound_token(&old(s).writes,&h,old(state)),
-        may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,old(q).fifo@.len(),old(q).limit,true),
+        old(q).can_poll(true,old(state).role.ticket),
     ensures recorded(final(q),final(s),final(b)),
         final(q).closed==old(q).closed,
         old(q).closed ==> out.0==Some(Err::<(),T>(old(s).rights.private[h.key()].value()))
@@ -57,7 +57,7 @@ fn observed_read<T,W>(q:&mut Channel<PPtr<T>,PPtr<W>>,Tracked(s):Tracked<&mut Se
     waker:W)
     ->(out:(Option<Option<T>>,Tracked<Option<Token<()>>>,Option<W>,Option<W>))
     requires recorded(old(q),old(s),old(b)),bound_token(&old(s).reads,&h,old(state)),
-        may_poll(old(q).readers@,old(state).role.ticket,old(q).rn,old(q).closed,old(q).fifo@.len(),old(q).limit,false),
+        old(q).can_poll(false,old(state).role.ticket),
     ensures recorded(final(q),final(s),final(b)),
         final(q).closed==old(q).closed,
         old(q).closed ==> out.0.is_some() && out.3.is_none() && final(state).role.ticket.is_none()

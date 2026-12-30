@@ -3472,3 +3472,15 @@ refreshed readers sharing a panicking target. `cargo +stable test --locked --man
 passed four bounded races. Neither proves implicit destruction, callback
 containment or repoll. Can the journal track overdue identities through a
 same-ticket retry without treating physical space as admission?
+
+## 2026-12-30 — FIFO admission and overdue tickets
+
+`python3 scripts/run-proofs.py crates/ritsu/proofs/fifo_requests.rs` checks
+[one journal](record/primitives.md#channel-and-lock-histories) from empty
+through a lost retry, rejection at one free slot and acceptance in order
+1, 3, 2. `bash scripts/history-control.sh` rejects ignoring reservations,
+changing the retry key and recovering a ticket twice. `cargo +stable test
+--locked -p ritsu --test native_sync -- losing_a_race exclusive_orphan`
+exercises both directions. The range adapter and exclusive borrow remain
+[assumptions](tcb.md#channel-and-lock-adapters). Can the linear session
+record a forgotten handle without recovering its payload permission?

@@ -345,6 +345,7 @@ row itself only when new evidence confirms or refines it.
 | 0311 | 2026-12-30 | Reserve total and origin places under the idle mutex through stream destruction | adopted | One shared origin account per key lets a victim transfer its place without a second lock or a new allocation. Three Loom checks cover concurrency, return and deferred close. | [Open capacity](http-client-proof.md#open-capacity) |
 | 0312 | 2026-12-30 | Poll one known ready task directly in the new core, with separate deadlines | open | In the repeat it saved about 10% CPU/reply on x64 but stayed 4.1% above Tokio at 64 connections, and the duplicate on ARM64 was outside 3%. The rules allow no adoption. | [Repeat](research-light-load.md#result-of-the-repeat) |
 | 0313 | 2026-12-30 | Separate deadlines in the new core without the direct handoff | rejected | CPU/reply on x64 was 0.997 and 1.007 of the control at 5k singles and 1.060 and 1.042 at 20k. | [Repeat](research-light-load.md#result-of-the-repeat) |
+| 0314 | 2026-12-30 | Keep both overdue ticket sets in the FIFO proof journal | adopted | One free slot with one overdue writer admits no new send, and a count alone cannot identify which retries have priority. | [Channel history](record/primitives.md#channel-and-lock-histories) |
 
 ## Sources that disagree
 

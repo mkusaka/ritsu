@@ -267,8 +267,20 @@ append; replacing its invocation with a drop fails the postcondition.
 
 [History cuts](record/primitives.md#channel-and-lock-histories) assume the
 same lock and ticket identity throughout, fresh registrations, faithful
-observer clones and the actual overdue count. `selected_writer_losing_a_race_keeps_its_place`
-checks reservation recovery. The FIFO close client projects each detached
+observer clones and one exclusive borrower when recovering a forgotten
+registration. The FIFO journal checks `BTreeSet` insertion, removal and
+length. Verus rejects `due.range(..id).count()` because `btree_set::Range`
+and `range` lack specifications. [The prefix proof](../crates/ritsu/proofs/shared/fifo_due.rs)
+counts smaller keys by ordered iteration. Equivalence to the standard
+range adapter and the mapping of the locked wrapper to these steps remain
+assumptions checked by [source comparisons](../scripts/fair-queue.py),
+`selected_writer_losing_a_race_keeps_its_place` and
+`an_older_loser_receives_the_retry_of_a_newer_one`. The exclusive cut assumes
+the forgotten owner cannot poll again. `spsc_sender_replaces_a_forgotten_registration`
+and `an_already_selected_or_orphaned_call_does_not_reserve_a_value` exercise
+both sides of selection. This cut does not recover a lost linear handle.
+
+The FIFO close client projects each detached
 `into_values()` by ordered extraction and uses the existing `requests::call`
 for the normal payload of each wake. It assumes one such call per iterator
 item, not callback return or progress. `channel_close_finishes_notifying_peers_after_callback_panic`

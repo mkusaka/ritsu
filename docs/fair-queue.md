@@ -21,8 +21,10 @@ selected. A shared handle does not establish that the previous call is dead.
 Closing wakes both sides. Writers fail; readers can drain the remaining
 values without respecting reservations.
 
-[Close and try-send histories](record/primitives.md#channel-and-lock-histories)
-count registrations, not distinct tasks. Close requests each observer still
+The [FIFO history](record/primitives.md#channel-and-lock-histories) tracks
+accepted values and overdue ticket identities together. With one free slot
+and one overdue writer, a new try-send returns `Full` without changing the
+history. Close counts registrations, not distinct tasks. Close requests each observer still
 in the two maps once. A retry already selected is not there, even if its
 callback has not run. Last receiver drop can discard the undrained suffix.
 
@@ -36,8 +38,9 @@ and [handoff evidence](record/fair-queue.md#one-waiting-sender-after-another).
 This is not a time bound. The other side must supply units, callbacks must
 run, and selected operations must be polled again or dropped. Holding an
 overdue operation can keep a unit unavailable. The [queue proof](../crates/ritsu/proofs/fair_channel.rs)
-models selection and reservations; [payload ownership](../crates/ritsu/proofs/fair_payload.rs)
-is a separate obligation. Neither schedules the executor.
+supplies the selection and retry lemmas used by the journal. The
+[payload proof](../crates/ritsu/proofs/fair_payload.rs) also checks individual
+transfers and callbacks. Neither schedules the executor.
 
 ## Receiving several values
 

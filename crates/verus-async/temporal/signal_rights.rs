@@ -1,6 +1,11 @@
 // A send may unlock long before notify_one runs. Keep a distinct
 // obligation for every such call, including calls that outlive close.
 verus! {
+// A sleeping reader only needs notification for unreserved values.
+spec fn readable_units<T,W>(q:&Channel<T,W>)->nat {
+    if q.fifo@.len()>q.rd@.len() {(q.fifo@.len()-q.rd@.len()) as nat}else{0nat}
+}
+
 type Signal=GhostPointsTo<nat,()>;
 type Broadcast=GhostPointsTo<(),()>;
 struct Signals {
@@ -95,7 +100,7 @@ impl Signals {
 fn seal_and_post<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,
         signals:&mut Signals,discard:bool)
     ->(out:(Batch<W>,Option<Vec<T>>,Tracked<Option<Broadcast>>))
-    requires coupled(old(q),old(s)),old(signals).valid(old(q).fifo@.len(),old(q).closed),
+    requires coupled(old(q),old(s)),old(signals).valid(readable_units(old(q)),old(q).closed),
     ensures coupled(final(q),final(s)),final(q).closed,final(signals).keeps(old(signals)),
         final(signals).valid(final(q).fifo@.len(),true),final(signals).one==old(signals).one,
         out.0.is_some()==!old(q).closed,out.2@.is_some()==out.0.is_some(),
@@ -124,16 +129,14 @@ fn write_and_post<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session
         wake:W,waited:bool)
     ->(out:(Option<Result<(),T>>,Tracked<Option<Token<PPtr<T>>>>,Option<W>,
         Option<(u128,W)>,Option<(u128,W)>,bool,Tracked<Option<Signal>>))
-    requires coupled(old(q),old(s)),old(signals).valid(old(q).fifo@.len(),old(q).closed),
+    requires coupled(old(q),old(s)),old(signals).valid(readable_units(old(q)),old(q).closed),
         bound_token(&old(s).writes,&h,old(state)),
-        may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,
-            old(q).fifo@.len(),old(q).limit,true),
-        !waited ==> old(state).role.ticket.is_none() &&
-            (old(q).closed || old(q).fifo@.len()<old(q).limit),
+        old(q).can_poll(true,old(state).role.ticket),
+        !waited ==> old(state).role.ticket.is_none() && old(q).ready(true,None),
     ensures coupled(final(q),final(s)),final(signals).keeps(old(signals)),
-        final(signals).valid(final(q).fifo@.len(),final(q).closed),
+        final(signals).valid(readable_units(final(q)),final(q).closed),
         final(signals).shutdown()==old(signals).shutdown(),final(signals).count==old(signals).count,
-        final(q).closed==old(q).closed,final(s).reads==old(s).reads,
+        final(q).closed==old(q).closed,final(s).reads==old(s).reads,final(q).rd@==old(q).rd@,
         !waited && !old(q).closed ==> out.0==Some(Ok::<(),T>(())),
         out.0.is_some() ==> final(s).writes.live@.dom()==old(s).writes.live@.dom().remove(h.key()),
         out.5==(out.0.is_some() && out.0.unwrap().is_ok() && old(signals).count>0),
@@ -153,7 +156,7 @@ fn write_and_post<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session
         }
     }
     let (needed,signal)=if reply.is_some() && reply.as_ref().unwrap().is_ok() {
-        signals.committed(Ghost(old(q).fifo@.len()))
+        signals.committed(Ghost(readable_units(old(q))))
     } else {(false,Tracked(None))};
     (reply,token,old_wake,reader,writer,needed,signal)
 }
@@ -247,25 +250,28 @@ impl Blocking {
     fn read<T,W>(&mut self,q:&mut Channel<PPtr<T>,Option<W>>,Tracked(s):Tracked<&mut Session<T>>,
             returning:bool,prior:Tracked<Option<Sleeper>>)
         ->(out:(Option<Option<T>>,Tracked<Option<Sleeper>>,Option<(u128,Option<W>)>))
-        requires coupled(old(q),old(s)),old(self).valid(old(q).fifo@.len(),old(q).closed),
+        requires coupled(old(q),old(s)),old(self).valid(readable_units(old(q)),old(q).closed),
             old(self).incoming(prior@),returning==prior@.is_some(),
-            !returning && !old(q).accessible(false) ==> old(self).signals.count<usize::MAX,
-        ensures coupled(final(q),final(s)),final(self).valid(final(q).fifo@.len(),final(q).closed),
+            !returning && !old(q).ready(false,None) ==> old(self).signals.count<usize::MAX,
+        ensures coupled(final(q),final(s)),final(self).valid(readable_units(final(q)),final(q).closed),
+            final(q).rd@==old(q).rd@,final(q).wd@==old(q).wd@,
             final(self).kept(old(self)),final(q).closed==old(q).closed,
             final(s).writes==old(s).writes,
             final(self).signals.count as int==old(self).signals.count as int
                 -(if returning {1int}else{0int})+(if out.1@.is_some() {1int}else{0int}),
-            out.0.is_some()==old(q).accessible(false),out.1@.is_some()==out.0.is_none(),
+            out.0.is_some()==old(q).ready(false,None),out.1@.is_some()==out.0.is_none(),
             out.1@.is_some() ==> out.1@.unwrap().id()==final(self).members@.id(),
             returning ==> !final(self).members@@.contains_key(prior@.unwrap().key()),
             old(q).closed && returning ==> returned()(old(self).signals.shutdown(),final(self).signals.shutdown()),
             final(s).reads.live@.dom()==old(s).reads.live@.dom(),
-            if old(s).rights.fifo.len()>0 {
+            if !old(q).ready(false,None) {final(s).rights.fifo==old(s).rights.fifo}
+            else if old(s).rights.fifo.len()>0 {
                 out.0==Some(Some(old(s).rights.fifo[0].value()))
                     && final(s).rights.fifo==old(s).rights.fifo.drop_first()
             } else {final(s).rights.fifo.len()==0 && (old(q).closed ==> out.0==Some(None::<T>))},
     {
-        let (again,next)=self.recheck(returning,prior,q.fifo.len(),q.closed,false);
+        let free=reservation::unreserved(q.fifo.len(),q.rd.len());
+        let (again,next)=self.recheck(returning,prior,free,q.closed,false);
         if again {return (None,next,None);}
         let (mut state,token)=begin_reader(q,Tracked(&mut *s));
         let (reply,_,_,writer)=read_poll(q,Tracked(&mut *s),&mut state,token,None);
@@ -276,23 +282,24 @@ impl Blocking {
     fn read_batch<T,W>(&mut self,q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session<T>>,
             returning:bool,prior:Tracked<Option<Sleeper>>)
         ->(out:(Option<Vec<T>>,Tracked<Option<Sleeper>>,Option<(u128,W)>))
-        requires coupled(old(q),old(s)),old(self).valid(old(q).fifo@.len(),old(q).closed),
+        requires coupled(old(q),old(s)),old(self).valid(readable_units(old(q)),old(q).closed),
             old(self).incoming(prior@),returning==prior@.is_some(),
-            !returning && !old(q).accessible(false) ==> old(self).signals.count<usize::MAX,
-        ensures coupled(final(q),final(s)),final(self).valid(final(q).fifo@.len(),final(q).closed),
+            !returning && !old(q).ready(false,None) ==> old(self).signals.count<usize::MAX,
+        ensures coupled(final(q),final(s)),final(self).valid(readable_units(final(q)),final(q).closed),
             final(self).kept(old(self)),final(q).closed==old(q).closed,
             final(s).writes==old(s).writes,
             final(self).signals.count as int==old(self).signals.count as int
                 -(if returning {1int}else{0int})+(if out.1@.is_some() {1int}else{0int}),
-            out.0.is_some()==old(q).accessible(false),out.1@.is_some()==out.0.is_none(),
+            out.0.is_some()==old(q).ready(false,None),out.1@.is_some()==out.0.is_none(),
             out.1@.is_some() ==> out.1@.unwrap().id()==final(self).members@.id(),
             returning ==> !final(self).members@@.contains_key(prior@.unwrap().key()),
             old(q).closed && returning ==> returned()(old(self).signals.shutdown(),final(self).signals.shutdown()),
             final(s).reads==old(s).reads,final(s).writes==old(s).writes,
-            final(s).rights.fifo.len()==0,
-            out.0.is_some() ==> out.0.unwrap()@==view_values(old(s).rights.fifo),
+            if out.0.is_some() {final(s).rights.fifo.len()==0 && out.0.unwrap()@==view_values(old(s).rights.fifo)}
+            else {final(s).rights.fifo==old(s).rights.fifo},
     {
-        let (again,next)=self.recheck(returning,prior,q.fifo.len(),q.closed,true);
+        let free=reservation::unreserved(q.fifo.len(),q.rd.len());
+        let (again,next)=self.recheck(returning,prior,free,q.closed,true);
         if again {return (None,next,None);}
         let (batch,writer)=drain_session(q,Tracked(&mut *s));
         (Some(batch),next,writer)
@@ -308,6 +315,10 @@ fn overtaken<T>(value:T,compete:bool)->(out:(Option<T>,Vec<T>))
         else {out.0.is_none() && out.1@==seq![value]},
 {
     let (mut q,Tracked(mut s))=launch::<T,Option<()>>(1);
+    assert(q.log@.wl =~= Map::empty());
+    assert(q.log@.rl =~= Map::empty());
+    assert(q.wd@ =~= Set::empty());
+    assert(q.rd@ =~= Set::empty());
     let mut b=Blocking::new();
     let (_,waiter,_)=b.read(&mut q,Tracked(&mut s),false,Tracked(None));
     assert(waiter@.is_some());
