@@ -269,6 +269,15 @@ a CPU saving cannot excuse the series miss.
 [Run 52834281913](https://github.com/mkusaka/ritsu/actions/runs/52834281913),
 [run 52845587334](https://github.com/mkusaka/ritsu/actions/runs/52845587334).
 
+## Count the first burst after rest
+
+In a post-rest diagnostic at `21660213`, the 1 ms prototype arm recorded one
+lookout signal and three lookout returns per burst. Raising the patrol to
+4 ms reduced activations from 812 to 759 over 100 single-peer exchanges, but
+increased them from 972 to 1,145 over 100 eight-peer bursts. The lookout work
+remained. Keep the default: these are separate work counts, not timing or a
+causal decomposition of the historical process-wide activation rate.
+
 ## Check the sleep bit before locking
 
 Keep the default. An opt-in trial at `650e209f` skips the queue lock when an
