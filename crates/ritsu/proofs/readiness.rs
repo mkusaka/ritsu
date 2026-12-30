@@ -48,6 +48,42 @@ macro_rules! check {
 readiness_steps!(check);
 pool_steps!(check);
 
+macro_rules! check_generation {
+    (#[allow(dead_code)] fn advance_report($w:ident:usize)->usize $advance:block
+     fn unchanged($m:ident:Option<usize>,$c:ident:usize)->bool $same:block) => {
+        verus! {
+            fn advance_report($w:usize)->(out:usize)
+                ensures out == if $w == usize::MAX { $w as int } else { $w + 1 },
+            $advance
+            fn unchanged($m:Option<usize>,$c:usize)->(out:bool)
+                ensures out <==> $m == Some($c) && $c < usize::MAX,
+            $same
+        }
+    };
+}
+generation_steps!(check_generation);
+
+verus! {
+// All reports visible between consecutive observations on this direction.
+fn reports(start:usize, count:usize)->(out:usize)
+    ensures out >= start, count > 0 ==> out > start || out == usize::MAX,
+        count == 0 ==> out == start,
+{
+    let mut word = start;
+    let mut i = 0usize;
+    while i < count
+        invariant word >= start, i <= count,
+            i > 0 ==> word > start || word == usize::MAX,
+            i == 0 ==> word == start,
+        decreases count - i,
+    {
+        word = advance_report(word);
+        i += 1;
+    }
+    word
+}
+}
+
 macro_rules! check_drain {
     (fn report_read($w:ident:usize,$stop:ident:bool)->usize $report:block
      fn drain_read($s:ident:usize,$n:ident:usize,$a:ident:usize)->Option<usize> $clear:block) => {

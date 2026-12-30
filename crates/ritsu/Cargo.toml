@@ -28,6 +28,8 @@ required-features = ["process"]
 macros = ["dep:ritsu-macros"]
 diagnostics = []
 inline-readiness = []
+# Native async subscription experiment; see docs/readiness-loop.md.
+retained-readiness = []
 # Linux TCP accept experiment; see docs/io.md.
 accept4-nonblock = []
 signal = ["dep:signal-hook"]

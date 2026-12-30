@@ -378,6 +378,7 @@ row itself only when new evidence confirms or refines it.
 | 0344 | 2026-12-30 | Guard HTTP setup in place on both server paths | adopted | Boxing setup added one allocation per connection. Linux open counts fell from 11.325 to 10.325 against a 10.5 limit. Guard construction and polling together; keep large handlers boxed. | [Counter](../perf/baseline/src/bin/counts.rs), [panic tests](../crates/ritsu-http/tests/monitor.rs) |
 | 0345 | 2026-12-30 | Give every accepted connection a timed driver guard and a server-side stop path | open | The prototype refused task 129 and stopped a child while its driver blocked, but the 900-second cutoff changes long transfers and the server does not yet track final release. | [Accept design and tests](accept-scope.md), [owner question](task-core-stage2.md#connection-ownership-at-accept) |
 | 0346 | 2026-12-31 | Set nonblocking mode in Linux TCP accept4 | open | Flag setup fell from 2 calls to 0 per connection but CPU, p99 and worker help under churn remain unmeasured. | [Accept flags](io.md#linux-tcp-accept-flags) |
+| 0347 | 2026-12-31 | Validate an async WouldBlock across native enrollment with a per-direction generation | open | Echo recvfrom and listener accept4 each fell from 3 to 2 calls per operation, but each report now updates shared state and tails, CPU and worker relief remain unmeasured. | [Invariant and counts](readiness-loop.md#retaining-a-miss-across-enrollment) |
 
 ## Sources that disagree
 

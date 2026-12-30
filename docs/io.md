@@ -38,8 +38,10 @@ from the peer.
 
 Readiness means retry, not success. The [retry loop](../crates/ritsu/src/io/readiness.rs)
 tries the nonblocking operation, subscribes on `WouldBlock`, then tries
-again before sleeping. The recheck covers an edge before subscription. A
-terminal driver error can end the wait. Do not switch a descriptor back to
+again before sleeping. The recheck covers an edge before subscription.
+The opt-in [retained-readiness trial](readiness-loop.md#retaining-a-miss-across-enrollment)
+lets native async waits validate that miss instead of repeating the syscall.
+A terminal driver error can end the wait. Do not switch a descriptor back to
 blocking mode through an alias.
 
 For [hand-written polls](../crates/ritsu/src/io/polling.rs), retain one
