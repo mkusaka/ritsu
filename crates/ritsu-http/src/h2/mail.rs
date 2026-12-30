@@ -459,13 +459,14 @@ impl Endpoint {
         };
         self.mail.signal();
         if let Some(mail) = receipt {
-            // Keep just the cancellation guard's borrow across notification.
+            // Enqueue left Ready. The sole waiter gets even an early flush or
+            // close signal; a stale signal still requires a receipt check.
             pending.0 = mail;
             loop {
+                pending.0.changed.notified().await;
                 let next = locked::finish(pending.0, &pending.0.lock().slot)?;
                 let Some(mail) = next else { break };
                 pending.0 = mail;
-                mail.changed.notified().await;
             }
         }
         std::mem::forget(pending);

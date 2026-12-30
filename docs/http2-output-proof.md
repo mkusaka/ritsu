@@ -98,7 +98,11 @@ Nonfinal success still means queue acceptance, not a flush.
 persistent ticket. `release` seals the slot and the two tracked authorities;
 `acquire` agrees the ticket with the journal. The journal records the selected
 end once and records close separately, even if publication won first.
-`after_wake` checks the production decision and restores the same resources.
+`terminal_command` now covers both direct acquisition by the driver after
+publication and an intervening stale signal. In the latter case `after_wake`
+checks the production decision and restores the same resources. The first
+wait relies on a single endpoint waiter and a stored signal on early flush
+or close; [counts](http2-native-turns.md#first-receipt-check) are not a wake proof.
 `first_relock_after_close` derives error from the persistent close point,
 without requiring that the new slot is Closed. This holds at any subsequent
 observation, including the first. `settle` repeats the pending path across

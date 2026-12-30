@@ -524,7 +524,8 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Chai
 fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
     mut c: Batch, item: P, key: Key, streams: &mut Streams, io: &mut W,
     server: &mut A, used: &mut A, queued: &mut A, limit: usize,
-    mut selected: u64, flushed: u64, turns: usize, close_at: usize, race: bool) -> (success: bool)
+    mut selected: u64, flushed: u64, turns: usize, close_at: usize, race: bool,
+    stale_signal: bool) -> (success: bool)
     requires c.entry(), prefix(c).len() == 0, selected == accepted(*old(io)).len(),
         flushed == covered(*old(io)) <= selected, selected + 9 + bytes(item).len() <= u64::MAX,
         credit::terminal(item), bytes(item).len() <= 16384,
@@ -549,9 +550,13 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
     let r = locked::enqueue(&key, &mut q, &mut slot, item, true);
     let Ok(Some(mail)) = r else { unreachable!() };
     let tracked (j,h,ticket) = submit(*mail,item,slot);
-    let tracked (initial,_) = release(j,h,*mail,0,slot,&ticket);
-    let (pending,Tracked(waiting)) = after_wake(&slot,mail,Tracked(initial),Tracked(&ticket));
-    assert(pending == Ok(Some(mail)));
+    let tracked (mut waiting,_) = release(j,h,*mail,0,slot,&ticket);
+    // The driver can acquire directly, or the waiter can consume a stored signal first.
+    if stale_signal {
+        let (pending,Tracked(restored)) = after_wake(&slot,mail,Tracked(waiting),Tracked(&ticket));
+        assert(pending == Ok(Some(mail)));
+        proof { waiting = restored; }
+    }
     let tracked (journal,guard) = acquire(waiting,key,slot,&ticket);
     let mut cmd = locked::dequeue(&mut q, &mut slot);
     assert(cmd == Some(item));

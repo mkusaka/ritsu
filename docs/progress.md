@@ -3472,3 +3472,14 @@ refreshed readers sharing a panicking target. `cargo +stable test --locked --man
 passed four bounded races. Neither proves implicit destruction, callback
 containment or repoll. Can the journal track overdue identities through a
 same-ticket retry without treating physical space as admission?
+
+## 2026-12-30 — First HTTP/2 receipt check
+
+[Replay](http2-native-turns.md#first-receipt-check) saved one mailbox lock
+on a warm reply and on the response to a MiB upload. No timing inference.
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`
+verified 301 obligations including direct acquisition and a stale signal;
+`bash scripts/h2-output-control.sh` rejected the negative controls.
+[Wake delivery](http2-output-proof.md) remains an adapter assumption.
+Can page consumption cost fewer probes without relying on the next caller
+being another read?

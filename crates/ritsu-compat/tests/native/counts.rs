@@ -175,7 +175,7 @@ async fn replay(
         if id != 1 {
             assert_eq!(counts.writes, if size == MIB { 34 } else { 1 });
             if size == 64 {
-                assert!(handler <= 2 && turns <= 4 && locks <= 13);
+                assert!(handler <= 2 && turns <= 4 && locks <= 12);
             }
         }
         let mut out = tests::Socket::default();
