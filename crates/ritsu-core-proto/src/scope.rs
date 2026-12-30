@@ -676,6 +676,139 @@ mod tests {
         }
     }
 
+    // Stand in for accept: wrap setup and all requests, not each handler call.
+    fn accepted(
+        runtime: &crate::runtime::Runtime,
+        driver: impl Future<Output = ()> + Send + 'static,
+    ) -> (Scope, Handle<()>) {
+        let owner = Connection::new(runtime, Duration::from_secs(900));
+        let budget = owner.0.clone();
+        let task = budget
+            .try_spawn(async move {
+                let _owner = owner;
+                driver.await;
+            })
+            .unwrap();
+        (budget, task)
+    }
+
+    fn drained(scope: &Scope) {
+        let start = Instant::now();
+        while scope.used().tasks != Some(0) {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::yield_now();
+        }
+        assert_eq!(scope.used().bytes, Some(0));
+        assert!(scope.try_spawn(async {}).is_err());
+    }
+
+    #[test]
+    fn accepted_handler_spawns_until_full() {
+        let runtime = Builder::new(2).build().unwrap();
+        let spawner = runtime.spawner();
+        let (budget, driver) = accepted(&runtime, async move {
+            let scope = Scope::current().unwrap();
+            for _ in 0..127 {
+                spawner.spawn(std::future::pending::<()>()).detach();
+            }
+            // Keep trying after refusal, but bound the test itself.
+            for _ in 0..128 {
+                assert_eq!(spawner.spawn(async {}).await, Err(JoinError::Full));
+                assert_eq!(scope.used().tasks, Some(128));
+            }
+        });
+        block_on(driver).unwrap();
+        drained(&budget);
+    }
+
+    #[test]
+    fn accepted_disconnect_does_not_preempt_a_running_poll() {
+        let runtime = Builder::new(2).build().unwrap();
+        let (started, running) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (child, handle) = mpsc::channel();
+        let spawner = runtime.spawner();
+        let (budget, driver) = accepted(&runtime, async move {
+            child.send(spawner.spawn(computes(started, gate))).unwrap();
+            std::future::pending::<()>().await;
+        });
+        running.recv_timeout(Duration::from_secs(60)).unwrap();
+        driver.abort();
+        assert!(block_on(driver).is_err());
+        assert_eq!(budget.overdue().len(), 1);
+        assert!(budget.try_charge(1).is_none());
+        release.send(()).unwrap();
+        assert_eq!(block_on(handle.recv().unwrap()), Err(JoinError::Late));
+        drained(&budget);
+    }
+
+    #[test]
+    fn accepted_return_ends_a_detached_child() {
+        let runtime = Builder::new(2).build().unwrap();
+        let spawner = runtime.spawner();
+        let (started, running) = mpsc::channel();
+        let (finish, eof) = ritsu::channel::oneshot::channel();
+        let (budget, driver) = accepted(&runtime, async move {
+            spawner
+                .spawn(async move {
+                    let _bytes = Scope::current().unwrap().try_charge(4096).unwrap();
+                    started.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                })
+                .detach();
+            eof.await.unwrap();
+        });
+        running.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(budget.used().bytes, Some(4096));
+        finish.send(()).unwrap();
+        block_on(driver).unwrap();
+        drained(&budget);
+    }
+
+    #[test]
+    fn accepted_grace_cut_reaches_children_even_if_driver_blocks() {
+        let runtime = Builder::new(2).build().unwrap();
+        let spawner = runtime.spawner();
+        let (started, running) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (child, handle) = mpsc::channel();
+        let (budget, driver) = accepted(&runtime, async move {
+            child
+                .send(spawner.spawn(std::future::pending::<()>()))
+                .unwrap();
+            computes(started, gate).await;
+        });
+        running.recv_timeout(Duration::from_secs(60)).unwrap();
+        end(&budget);
+        assert_eq!(block_on(handle.recv().unwrap()), Err(JoinError::Late));
+        assert_eq!(budget.overdue().len(), 1);
+        release.send(()).unwrap();
+        assert_eq!(block_on(driver), Err(JoinError::Late));
+        drained(&budget);
+    }
+
+    #[test]
+    fn accepted_shutdown_ends_driver_and_child() {
+        let runtime = Builder::new(2).build().unwrap();
+        let spawner = runtime.spawner();
+        let (started, running) = mpsc::channel();
+        let (budget, driver) = accepted(&runtime, async move {
+            spawner
+                .spawn(async move {
+                    started.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                })
+                .detach();
+            std::future::pending::<()>().await;
+        });
+        running.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert_eq!(budget.used().tasks, Some(2));
+        runtime.shutdown(Duration::from_secs(60)).unwrap();
+        assert!(block_on(driver).is_err());
+        assert!(budget.try_charge(1).is_none());
+        drained(&budget);
+    }
+
     #[test]
     fn connection_disconnect_reaches_detached_children() {
         let runtime = Builder::new(2).build().unwrap();
