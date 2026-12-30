@@ -108,7 +108,8 @@ class Table(unittest.TestCase):
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        # A control script reads this file. Both suites share the command that names it.
+        self.check(tls | {"models", "library-proofs", "runtime-proofs"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
