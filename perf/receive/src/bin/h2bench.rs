@@ -74,6 +74,7 @@ fn sizes(path: &str) -> Option<(usize, usize)> {
         "/download" => Some((0, GIB)),
         "/download1m" => Some((0, MIB)),
         "/small" => Some((0, 64)),
+        "/reply125" => Some((0, 125)),
         _ => None,
     }
 }
@@ -283,6 +284,7 @@ impl Script {
             Some("download1m") => "download1m",
             Some("idle") => "idle",
             Some("small") => "small",
+            Some("reply125") => "reply125",
             Some("mixed") => "mixed",
             _ => return Err("bad workload".into()),
         };
@@ -331,6 +333,7 @@ impl Script {
                 match name {
                     "download" => GIB,
                     "download1m" => MIB,
+                    "reply125" => 125,
                     _ => 64,
                 },
             )

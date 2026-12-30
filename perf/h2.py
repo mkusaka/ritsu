@@ -47,22 +47,26 @@ def process(binary, cpus, *args):
             proc.wait()
 
 
-def barrier(proc, label, server, smoke):
+def barrier(proc, label, server, smoke, profile=None):
     if proc.stdout.readline().strip() != label:
         raise RuntimeError('missing ' + label)
+    if profile and label == 'ready':
+        profile.start(server.pid)
     counts = None if smoke else (snapshot(server), snapshot(proc))
+    if profile and label == 'done':
+        profile.stop()
     print('go', file=proc.stdin, flush=True)
     return counts
 
 
-def sample(binary, arm, script, tls, smoke, native=False):
+def sample(binary, arm, script, tls, smoke, native=False, profile=None):
     with tempfile.TemporaryDirectory(dir=binary.parent) as folder:
         cert = str(Path(folder) / 'cert') if tls else '-'
         with process(binary, None if smoke else '0', arm, cert, '1', *(['matched'] if native else [])) as server:
             port = str(int(server.stdout.readline()))
             with process(binary, None if smoke else '1-3', 'client', port, cert, script) as client:
-                before = barrier(client, 'ready', server, smoke)
-                after = barrier(client, 'done', server, smoke)
+                before = barrier(client, 'ready', server, smoke, profile)
+                after = barrier(client, 'done', server, smoke, profile)
                 n, ns, p50, p99, tail, lag = map(int, client.stdout.readline().split(','))
                 name, c, s, r, rate, _ = script.split(',')
                 if name == 'idle':
@@ -93,10 +97,19 @@ def main():
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--native', action='store_true')
     parser.add_argument('--burst100', action='store_true')
+    parser.add_argument('--profile', action='store_true')
     args = parser.parse_args()
+    if args.profile:
+        if not args.native or args.burst100:
+            parser.error('--profile requires --native without --burst100')
+        import h2_profile
+        scripts = ['download1m,1,1,4096,0,1', 'upload,1,1,4096,0,1', 'reply125,1,1,131072,0,1']
+        if not args.smoke:
+            os.environ['CARGO_PROFILE_RELEASE_DEBUG'] = '1'
     smoke = args.smoke
     arms = (*ARMS, 'native') if args.native else ARMS
-    scripts = (ROOT / 'perf/h2-native.csv').read_text().splitlines() if args.native else SCRIPTS
+    if not args.profile:
+        scripts = (ROOT / 'perf/h2-native.csv').read_text().splitlines() if args.native else SCRIPTS
     if args.burst100:
         if not args.native:
             parser.error('--burst100 requires --native')
@@ -115,6 +128,9 @@ def main():
         checks += ['download1m,1,1,1,0,1', 'idle,2,1,2,0,1'] if args.native else ['mixed,1,2,2,100,2']
         if args.burst100:
             checks = scripts
+        if args.profile:
+            h2_profile.self_check()
+            checks = [s.split(',')[0] + ',1,1,1,0,1' for s in scripts]
         for arm in arms:
             for tls in (False, True):
                 for script in checks:
@@ -131,6 +147,16 @@ def main():
                     raise RuntimeError('unexpected controller shutdown result')
             signal.alarm(0)
             print('smoke passed:', arm, 'plain + TLS, controller shutdown', file=sys.stderr)
+        return
+    if args.profile:
+        for script, tls, arm in itertools.product(scripts, (False, True), arms):
+            print(script, 'TLS' if tls else 'plain', arm, flush=True)
+            signal.alarm(120)
+            with tempfile.TemporaryDirectory() as folder, contextlib.ExitStack() as stack:
+                profile = h2_profile.Profile(Path(folder), stack)
+                row = sample(binary, arm, script, tls, False, True, profile)
+                profile.report(int(script.split(',')[3]), row[1] * 1e6)
+            signal.alarm(0)
         return
     out = csv.writer(sys.stdout, lineterminator='\n')
     out.writerow('cell tls round arm rps cpu_s_per_req p99_us reads_per_req writes_per_req p50_us p999_us lag99_us client_cores max_client_core valid'.split())
