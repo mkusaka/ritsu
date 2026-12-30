@@ -21,7 +21,10 @@ use ritsu_http::{
     Body, Error,
 };
 use ritsu_tls::{rustls::pki_types::ServerName, Connector, Transport};
-use ritsu_ws::{handshake::ClientRequest, CloseCode, Config, Message, WebSocket};
+use ritsu_ws::{
+    handshake::{ClientRequest, ServerOptions},
+    CloseCode, Config, Message, WebSocket,
+};
 use std::{
     collections::HashMap,
     future::Future,
@@ -600,11 +603,18 @@ async fn sleepy(ctl: Arc<Ctl>, progress: Arc<Progress>) -> Model {
         for _ in 0..3 {
             progress.mark("sleepy pause");
             ctl.pause(1500).await;
+            let start = Instant::now();
+            let mut texts = 0;
             for _ in 0..500 {
+                // Each text renews the limit, so a slow backlog could last for minutes.
+                if ctl.stop.is_cancelled() {
+                    break;
+                }
                 progress.mark("sleepy receive (1s limit)");
                 match timeout(Duration::from_secs(1), socket.recv()).await {
                     Ok(Ok(Some(Message::Text(text)))) => {
                         progress.text();
+                        texts += 1;
                         if text.starts_with("lagged") {
                             ctl.counts.lags.fetch_add(1, SeqCst);
                         }
@@ -612,6 +622,13 @@ async fn sleepy(ctl: Arc<Ctl>, progress: Arc<Progress>) -> Model {
                     }
                     _ => break,
                 }
+            }
+            // Usually milliseconds.
+            if start.elapsed() > Duration::from_secs(5) {
+                println!(
+                    "slow: sleepy{round}, {texts} texts in {:?}",
+                    start.elapsed()
+                );
             }
         }
     }
@@ -1011,6 +1028,59 @@ fn client_timeout_reports_the_unjoined_client() {
     assert!(report.contains("clients did not end in round 7:"));
     assert!(report.contains("sleepy (HTTP): sleepy receive (1s limit)"));
     drop(clients);
+    runtime.shutdown();
+}
+
+/// Each text renews the limit of a receive. A backlog that arrives slowly, also after the server has
+/// left, must not hold the client for up to 1500 receives.
+#[test]
+fn a_slow_backlog_does_not_hold_the_sleepy_client() {
+    let site = Site::new();
+    let runtime = Runtime::new(2, 16).unwrap();
+    runtime.block_on(async {
+        let listener = SocketBuilder::new().listen(([127, 0, 0, 1], 0).into());
+        let listener = listener.unwrap();
+        let address = listener.local_addr().unwrap();
+        let ctl = Arc::new(Ctl {
+            http: address,
+            https: address,
+            stop: CancellationToken::new(),
+            draining: AtomicBool::new(false),
+            connector: Connector::new(Arc::new(site.tls())),
+            counts: Counts::default(),
+        });
+        let mut clients = Clients::new(&runtime, 8);
+        clients.start("sleepy (HTTP)".into(), |progress| {
+            sleepy(ctl.clone(), progress)
+        });
+        let (stream, _) = listener.accept().await.unwrap();
+        let options = ServerOptions::default();
+        let socket = ritsu_ws::accept(stream, &options, Config::default()).await;
+        let mut socket = socket.unwrap();
+        let feed = async {
+            for n in 0.. {
+                let text = format!("msg {n} a {}", line("a", n));
+                if socket.send(text.as_str()).await.is_err() {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+            // The client left. Before the stop that is a failure, afterwards the join decides.
+            if ctl.stop.is_cancelled() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let stop = async {
+            // The first pause is over and the client reads.
+            sleep(Duration::from_secs(2)).await;
+            ctl.stop.cancel();
+            clients.join(Duration::from_secs(10)).await
+        };
+        match either(stop, feed).await {
+            Either::Left(joined) => drop(joined.unwrap()),
+            Either::Right(()) => panic!("the client left before it was stopped"),
+        }
+    });
     runtime.shutdown();
 }
 

@@ -83,7 +83,7 @@ must not delay the start of stress and duplex tests.
   [The next sample](#time-to-a-result) shows more time waiting for runners.
 - Two repository variables name the machines: `SHORT_RUNNER` for the
   decisions, quick checks and standalone `uring` (`instabox-medium`, 4 CPUs),
-  `LONG_RUNNER` for other Linux suites, fuzzing and deep checks
+  `LONG_RUNNER` for other Linux suites, fuzzing, deep checks and the demo load
   (`instabox-large`, 8 CPUs and 16 GiB). The fallback is `ubuntu-24.04`.
   If jobs stay queued, delete both, cancel the run and start it again.
   These machines cost money by the second.

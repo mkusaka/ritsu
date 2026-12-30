@@ -25,7 +25,7 @@ env:
   CARGO_INCREMENTAL: "0"
 jobs:
   load:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: ${{ fromJSON(inputs.timeout_minutes || '30') }}
     strategy:
       fail-fast: false
