@@ -68,7 +68,14 @@ logic or generated code. Inspect safety comments on every change.
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
-- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. These projections of the pinned `perform` future and the underlying writer are not verified. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The adapter still trusts registration, panic cleanup, and the failure latch being installed before another caller can borrow the sender.
+- TLS `fanout::Dispatch` counts direct calls per delivery, excluding reentrant
+  calls. The adapter must clone the right task, serialize the pair under the
+  same mutex, unlock before handing each detached pair to `deliver` once,
+  identify the running half on completion and call `Waker::wake` once per
+  dispatch without unwinding. Atomic readiness and eventual service remain
+  external. See Loom `both_halves_observe_a_send_wake`,
+  `completion_wakes_the_latest_other_half` and the synchronous reentry test.
+- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. These projections of the pinned `perform` future and the underlying writer are not verified. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The adapter still trusts registration, panic cleanup and `poll_idle` passing the actual result to `fault::record` before another caller can borrow the sender. See `a_failed_send_is_permanent_but_received_data_stays_readable`.
 - TLS `Packets` interprets `read_tls` as a bounded count or oversized-input
   error, then `process_new_packets` as the observed optional protocol error.
   The adapter must map only WouldBlock to absent plaintext and preserve the

@@ -22,6 +22,16 @@ pub(crate) trait Error<K>: Sized {
     fn from_kind(k: K) -> Self;
 }
 
+#[cfg_attr(verus_only, verus_spec(ensures *final(fault) == match result {
+    Ok(()) => *old(fault),
+    Err(error) => Some(Fault::Fresh(error)),
+}))]
+pub(crate) fn record<E, K>(fault: &mut Option<Fault<E, K>>, result: Result<(), E>) {
+    if let Err(error) = result {
+        *fault = Some(Fault::Fresh(error));
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out.is_err() == old(fault).is_some(),
         final(fault).is_some() == old(fault).is_some(),

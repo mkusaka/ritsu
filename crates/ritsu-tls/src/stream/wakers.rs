@@ -4,17 +4,22 @@ use std::{
     task::{Wake, Waker},
 };
 
-/// Which half polls. Both may wait for the same send.
-#[derive(Clone, Copy)]
-pub(crate) enum Side {
-    Read,
-    Write,
+#[path = "fanout.rs"]
+mod fanout;
+pub(crate) use fanout::Side;
+
+struct Callback;
+
+impl fanout::Dispatch<Waker> for Callback {
+    fn send(&mut self, w: Waker) {
+        w.wake();
+    }
 }
 
 /// Waking one half is not enough, since it may have stopped polling.
 #[derive(Default)]
 pub(crate) struct Wakers {
-    sides: Mutex<[Option<Waker>; 2]>,
+    sides: Mutex<fanout::Pair<Waker>>,
     woken: AtomicBool,
 }
 
@@ -25,22 +30,20 @@ impl Wakers {
 
     pub(super) fn register(&self, side: Side, waker: &Waker) {
         let waker = waker.clone();
-        let old = self.sides.lock().unwrap()[side as usize].replace(waker);
+        let old = fanout::register(&mut self.sides.lock().unwrap(), side, waker);
         drop(old);
         self.woken.store(false, Ordering::Release);
     }
 
     /// This side is running but the other one may wait for completion too.
     pub(super) fn finish(&self, side: Side) {
-        let mut sides = std::mem::take(&mut *self.sides.lock().unwrap());
-        if let Some(other) = sides[1 - side as usize].take() {
-            other.wake();
-        }
+        let sides = fanout::detach(&mut self.sides.lock().unwrap());
+        fanout::deliver(sides, Some(side), &mut Callback);
     }
 
     pub(crate) fn wake_all(&self) {
-        let wakers = std::mem::take(&mut *self.sides.lock().unwrap());
-        wakers.into_iter().flatten().for_each(Waker::wake);
+        let sides = fanout::detach(&mut self.sides.lock().unwrap());
+        fanout::deliver(sides, None, &mut Callback);
     }
 }
 
