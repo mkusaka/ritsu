@@ -362,6 +362,7 @@ row itself only when new evidence confirms or refines it.
 | 0328 | 2026-12-30 | Return the exclusive connection borrow with the idle decision | adopted | One borrow prevents the pool from transferring a permit to another connection without a socket ID or a second poll. | [Idle probe](http-client-proof.md#one-poll-input-check) |
 | 0329 | 2026-12-30 | Retain HTTP/2 shutdown and abort waits across driver turns | open | Sticky cancellation and waker refresh cut warm token polls from 6 to 0 without changing the 3 driver polls or 4 wakes; CPU and tails remain unmeasured. | [Profile and counts](http2-native-turns.md#retain-the-two-cancellation-waits) |
 | 0330 | 2026-12-30 | Put a timer in the process queue when its runtime has ended | adopted | The close wakes all timers once and nobody fires a later one, so an outside `sleep` or `Scope::over` across the end waited forever; the mark is read again after the registration. | [Regression](../crates/ritsu-core-proto/tests/shutdown.rs), [order](../crates/ritsu-core-proto/tests/timers_loom.rs) |
+| 0331 | 2026-12-30 | Close the driver when a shutdown reaches its limit with workers left | adopted | The lookout stops there, so a worker inside a nested `block_on` lost the only thread that served its timer or socket and never ended; keeping the lookout instead would cost a look every 10 ms and broke the check that it stops. | [Regression](../crates/ritsu-core-proto/tests/lookout.rs), [lookout](task-core-blocked.md#shared-queue-implementation) |
 
 ## Sources that disagree
 

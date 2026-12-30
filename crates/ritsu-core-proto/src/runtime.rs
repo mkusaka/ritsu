@@ -2036,6 +2036,10 @@ impl Runtime {
         let ended = {
             if !stuck.is_empty() {
                 shared.lookout.stop();
+                // A worker that is left can wait for a timer or a socket inside of its poll, and
+                // nobody serves this queue any more. The timer goes on in that of the process, and
+                // the socket reports the end.
+                shared.exits.announce(shared.driver.close());
             }
             // A worker still owes the last exit. A lookout callback may itself drop us.
             let lookout = self.lookout.take().filter(|thread| {

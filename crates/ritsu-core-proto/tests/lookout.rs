@@ -110,6 +110,39 @@ cases!(one, 1);
 cases!(two, 2);
 cases!(eight, 8);
 
+/// Shut a runtime down while its only worker waits inside of a poll. The worker is reported and has
+/// to end later.
+fn left_behind(wait: impl FnOnce(mpsc::Sender<()>) + Send + 'static) {
+    let runtime = Builder::new(1).build().unwrap();
+    let (started, running) = mpsc::channel();
+    let task = runtime.spawn(async move { wait(started) });
+    running.recv_timeout(LIMIT).unwrap();
+    let left = runtime.shutdown(Duration::ZERO).unwrap_err();
+    assert_eq!(left.workers, [0]);
+    let (send, end) = mpsc::channel();
+    thread::spawn(move || send.send(ritsu_core_proto::runtime::block_on(task)));
+    end.recv_timeout(LIMIT * 2).expect("no end").unwrap();
+}
+
+#[test]
+fn a_worker_left_by_a_shutdown_still_gets_its_timer() {
+    left_behind(|started| {
+        let time = sleep(Duration::from_millis(200));
+        foreign_block_on(time, || started.send(()).unwrap());
+    });
+}
+
+/// Nobody connects, so only the end can finish the wait.
+#[cfg(unix)]
+#[test]
+fn a_socket_of_a_worker_left_by_a_shutdown_reports_the_end() {
+    left_behind(|started| {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let (socket, _) = foreign_block_on(listener.accept(), || started.send(()).unwrap());
+        assert!(socket.is_err());
+    });
+}
+
 #[test]
 fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
     let runtime = Builder::new(1).watch(None).build().unwrap();
