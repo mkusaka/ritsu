@@ -8,8 +8,7 @@
 //!   dropped, holds them**, and others wait for those units.
 //! - No code of a user runs under the lock.
 //!
-//! Runtime seats alternate grants and non-reserving retries when both lines wait.
-//! An offered seat stays open to immediate submission. See `room/retry.rs`.
+//! Runtime submissions and scope grants use this same line. Failed delivery refunds a reservation.
 //!
 //! **With a stock** a room serves callers that mostly take one unit, such as the tasks of a
 //! runtime. Each part, one for each worker, keeps some free units in a word of its own. So
@@ -42,15 +41,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     future::Future,
+    panic::{catch_unwind, AssertUnwindSafe},
     pin::Pin,
-    sync::Arc,
-    task::{ready, Context, Poll, Waker},
+    sync::{Arc, Weak},
+    task::{ready, Context, Poll, Wake, Waker},
 };
 
 #[path = "room/line.rs"]
 mod line;
-mod retry;
-mod retry_steps;
 
 /// Why a call for units ended without them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,12 +78,7 @@ struct State {
     closed: bool,
     /// The number of the next call that waits.
     next: u64,
-    waiting: BTreeMap<u64, (usize, Waker)>,
-    issued: u64,
-    retries: BTreeMap<u64, retry::Binding>,
-    retry_next: bool,
-    // Free seats offered while a grant waits. A competing take retires an offer.
-    offers: BTreeMap<u64, Arc<crate::sys::sync::atomic::AtomicBool>>,
+    waiting: BTreeMap<u64, (usize, Delivery)>,
     #[cfg(feature = "counters")]
     waits: u64,
     /// Calls that have their units and were not polled since.
@@ -200,10 +193,6 @@ impl Room {
                 closed: false,
                 next: 0,
                 waiting: BTreeMap::new(),
-                issued: 0,
-                retries: BTreeMap::new(),
-                retry_next: false,
-                offers: BTreeMap::new(),
                 #[cfg(feature = "counters")]
                 waits: 0,
                 served: BTreeSet::new(),
@@ -269,15 +258,8 @@ impl Room {
     fn refill(&self, part: usize) -> bool {
         let stock = self.stock();
         let mut state = self.state.lock().unwrap();
-        if !state.offers.is_empty() {
-            return state.compete(None);
-        }
-        if state.closed || !state.waiting.is_empty() {
+        if self.is_stopped(&state) {
             return false;
-        }
-        // Stopped for retries only: compete centrally, without restocking a stopped part.
-        if !state.retries.is_empty() {
-            return state.take(1);
         }
         if state.free == 0 {
             state.free = stock.collect_or_prove();
@@ -301,16 +283,36 @@ impl Room {
     }
 
     fn is_stopped(&self, state: &State) -> bool {
-        state.closed || !state.waiting.is_empty() || !state.retries.is_empty()
+        !line::may_take(&state.waiting, state.closed)
     }
 
     /// Serve the line and end the lock. Parts that were stopped for the line go on without one.
     fn serve(&self, mut state: MutexGuard<'_, State>, units: usize) -> Later {
         let before = self.is_stopped(&state);
-        let wake = state.release(units);
+        let State {
+            waiting,
+            served,
+            free,
+            ..
+        } = &mut *state;
+        let wake = line::release(waiting, served, free, units);
         self.go_on(before, &state);
         drop(state);
-        wake.into_iter().collect()
+        wake.into_iter().map(Delivery::defer).collect()
+    }
+
+    fn leave(&self, number: u64, units: usize) -> (Vec<Delivery>, Option<Waker>) {
+        let mut state = self.state.lock().unwrap();
+        let stopped = self.is_stopped(&state);
+        let State {
+            waiting,
+            served,
+            free,
+            ..
+        } = &mut *state;
+        let (wake, old) = line::leave(waiting, served, free, number, units);
+        self.go_on(stopped, &state);
+        (wake, old.map(|(_, call)| call.waker))
     }
 
     /// The line was not empty before, or the room was closed.
@@ -330,12 +332,11 @@ impl Room {
         sample: &mut crate::metrics::Sample,
     ) -> (usize, std::collections::HashSet<*const ()>) {
         let state = self.state.lock().unwrap();
-        sample.waiting = state.waiting.len() + state.retries.len();
+        sample.waiting = state.waiting.len();
         sample.waits = state.waits;
         let mut callers = std::collections::HashSet::new();
         if sample.waiting >= self.most {
-            callers.extend(state.waiting.values().map(|(_, waker)| waker.data()));
-            callers.extend(state.retries.values().map(|binding| binding.waker.data()));
+            callers.extend(state.waiting.values().map(|(_, call)| call.waker.data()));
         }
         (self.most, callers)
     }
@@ -350,16 +351,9 @@ impl Room {
         })
     }
 
-    /// Take units without waiting. An immediate submission can race a notified retry.
+    /// Take only unreserved units, without passing a waiter.
     pub fn try_take(&self, units: usize) -> bool {
-        self.attempt(units, true)
-    }
-
-    fn attempt(&self, units: usize, compete: bool) -> bool {
         let mut state = self.state.lock().unwrap();
-        if compete && units == 1 && !state.offers.is_empty() {
-            return state.compete(None);
-        }
         if let Some(stock) = self.stock.as_ref().filter(|_| !self.is_stopped(&state)) {
             // Nothing leaves the room meanwhile. So these units are enough at one moment, or
             // too few at the moment of the last look.
@@ -401,16 +395,52 @@ impl Room {
             state.free += stock.stop();
         }
         let watching = std::mem::take(&mut state.watching);
-        let waiting = std::mem::take(&mut state.waiting);
-        state.offers.clear();
-        let retries = retry_steps::close(&mut state.retries);
+        let waiting = line::close(&mut state.waiting);
         drop(state);
-        let waiting = waiting.into_values().map(|(_, waker)| waker);
-        let retries = retries.into_values().map(|binding| binding.waker);
-        waiting
-            .chain(watching.into_values())
-            .chain(retries)
-            .collect()
+        let waiting = waiting.into_values().map(|(_, call)| call.waker);
+        waiting.chain(watching.into_values()).collect()
+    }
+}
+
+// Later calls by value outside the lock. A panicking waker may already have
+// collected or dropped the ticket: only a still-served number can refund.
+struct Delivery {
+    room: Weak<Room>,
+    number: u64,
+    units: usize,
+    waker: Waker,
+}
+
+impl Delivery {
+    fn defer(self) -> Waker {
+        Arc::new(self).into()
+    }
+}
+
+impl Wake for Delivery {
+    fn wake(self: Arc<Self>) {
+        let Some(first) = Arc::into_inner(self) else {
+            return;
+        };
+        let mut pending = std::collections::VecDeque::new();
+        let mut next = Some(first);
+        while let Some(Self {
+            room,
+            number,
+            units,
+            waker,
+        }) = next
+        {
+            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| waker.wake())) {
+                crate::task::discard(panic);
+                if let Some(room) = room.upgrade() {
+                    let (wake, old) = room.leave(number, units);
+                    pending.extend(wake);
+                    crate::task::discard(old);
+                }
+            }
+            next = pending.pop_front();
+        }
     }
 }
 
@@ -428,7 +458,7 @@ impl Future for Closed<'_> {
         }
         let number = self.1.unwrap_or(state.next);
         if self.1.is_none() {
-            state.next += 1;
+            state.next = number.checked_add(1).expect("observer numbers exhausted");
         }
         let old = state.watching.insert(number, waker);
         drop(state);
@@ -468,13 +498,19 @@ impl Future for Take {
         if this.place.is_none() {
             // Before it takes anything. A call that waits is served by others and never yields.
             ready!(budget::poll_available(context));
-            if this.room.attempt(this.units, false) {
+            if this.room.try_take(this.units) {
                 budget::spend();
                 return Poll::Ready(Ok(()));
             }
         }
         // Code of a user, so before the lock. The old one is dropped after it.
         let waker = context.waker().clone();
+        let delivery = |number| Delivery {
+            room: Arc::downgrade(&this.room),
+            number,
+            units: this.units,
+            waker,
+        };
         let mut state = this.room.state.lock().unwrap();
         let old = match this.place {
             None if state.closed => return Poll::Ready(Err(NoRoom::Closed)),
@@ -486,12 +522,17 @@ impl Future for Take {
                 }
                 if state.take(this.units) {
                     this.room.go_on(true, &state);
+                    drop(state);
+                    crate::task::discard(delivery);
                     budget::spend();
                     return Poll::Ready(Ok(()));
                 }
-                let number = state.next;
-                state.next += 1;
-                state.waiting.insert(number, (this.units, waker));
+                if state.next == u64::MAX {
+                    this.room.go_on(true, &state);
+                    return Poll::Ready(Err(NoRoom::Closed));
+                }
+                let State { waiting, next, .. } = &mut *state;
+                let number = line::join(waiting, next, this.units, delivery(*next));
                 #[cfg(feature = "counters")]
                 {
                     state.waits = state.waits.wrapping_add(1);
@@ -500,20 +541,44 @@ impl Future for Take {
                 None
             }
             Some(number) => {
-                if state.served.remove(&number) {
+                if line::claim(&mut state.served, number) {
                     this.place = None;
+                    drop(state);
+                    crate::task::discard(delivery);
                     budget::spend();
                     return Poll::Ready(Ok(()));
                 }
-                let Some(waiting) = state.waiting.get_mut(&number) else {
-                    this.place = None;
-                    return Poll::Ready(Err(NoRoom::Closed));
-                };
-                Some(std::mem::replace(&mut waiting.1, waker))
+                match line::rebind_waiter(&mut state.waiting, number, delivery(number)) {
+                    Ok(old) => Some(old),
+                    Err(unused) => {
+                        this.place = None;
+                        let closed = state.closed;
+                        drop(state);
+                        crate::task::discard(unused);
+                        if closed {
+                            return Poll::Ready(Err(NoRoom::Closed));
+                        }
+                        // A failed wake refunded this ticket. Rejoin at the tail.
+                        return Pin::new(this).poll(context);
+                    }
+                }
             }
         };
         drop(state);
-        crate::task::discard(old);
+        if let Some(old) = old {
+            // A displaced waker's destructor can synchronously release a seat.
+            crate::task::discard(old);
+            let mut state = this.room.state.lock().unwrap();
+            if line::claim(&mut state.served, this.place.unwrap()) {
+                this.place = None;
+                budget::spend();
+                return Poll::Ready(Ok(()));
+            }
+            if state.closed {
+                this.place = None;
+                return Poll::Ready(Err(NoRoom::Closed));
+            }
+        }
         Poll::Pending
     }
 }
@@ -525,28 +590,8 @@ impl Take {
         let Some(number) = self.place.take() else {
             return (Later::default(), None);
         };
-        let mut state = self.room.state.lock().unwrap();
-        let stopped = self.room.is_stopped(&state);
-        let (wake, old) = if state.retries.is_empty() && state.offers.is_empty() {
-            let State {
-                waiting,
-                served,
-                free,
-                ..
-            } = &mut *state;
-            line::leave(waiting, served, free, number, self.units)
-        } else {
-            let old = state.waiting.remove(&number);
-            let units = if state.served.remove(&number) {
-                self.units
-            } else {
-                0
-            };
-            (state.release(units), old)
-        };
-        self.room.go_on(stopped, &state);
-        drop(state);
-        (wake.into_iter().collect(), old.map(|(_, waker)| waker))
+        let (wake, old) = self.room.leave(number, self.units);
+        (wake.into_iter().map(Delivery::defer).collect(), old)
     }
 }
 

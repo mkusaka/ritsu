@@ -112,6 +112,14 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 | The order of two sources, or of a source and a time limit | That of the events. A source is ready once its driver has seen the event, so code that promises more asks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does |
 | CPU and p99 | No worse than now where the [conditions](#conditions) look. Other loads can be, see the [report](task-core-report.md) |
 
+### Owner decision: capacity handoff
+
+Should `try_spawn` return `Full` when the last seat has been handed to a waiting
+submission that has not polled yet? **Recommend yes.** The present core allows
+an immediate submission to take it. Reserving it makes the [FIFO bound](core-park-proof.md#retry-admission)
+independent of immediate traffic. An idle wait can keep one seat indefinitely;
+the caller must poll or drop it. Other free seats remain available.
+
 ## What falls away from the earlier plan
 
 - The type over both cores and its branch in each handle, the feature `moving-core`, `RITSU_CORE`.

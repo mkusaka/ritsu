@@ -8,6 +8,14 @@ use vstd::{
     std_specs::btree::{btree_map_wf, btree_set_wf},
 };
 
+// The same gate for a stock refill and a direct take.
+#[cfg_attr(verus_only, verus_spec(ok =>
+    ensures ok == (!closed && waiting@.dom().is_empty()),
+))]
+pub(super) fn may_take<W>(waiting: &BTreeMap<u64, (usize, W)>, closed: bool) -> bool {
+    !closed && waiting.is_empty()
+}
+
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == (!closed && waiting@.dom().is_empty() && units <= *old(free)),
         *final(free) + (if ok { units as int } else { 0int }) == *old(free),
@@ -18,11 +26,86 @@ pub(super) fn take<W>(
     free: &mut usize,
     units: usize,
 ) -> bool {
-    let fits = !closed && waiting.is_empty() && units <= *free;
+    let fits = may_take(waiting, closed) && units <= *free;
     if fits {
         *free -= units;
     }
     fits
+}
+
+#[cfg_attr(verus_only, verus_spec(all =>
+    requires btree_map_wf(old(waiting)),
+    ensures btree_map_wf(final(waiting)), final(waiting)@.dom().is_empty(), all@ == old(waiting)@,
+))]
+pub(super) fn close<W>(waiting: &mut BTreeMap<u64, (usize, W)>) -> BTreeMap<u64, (usize, W)> {
+    let mut all = BTreeMap::new();
+    std::mem::swap(waiting, &mut all);
+    all
+}
+
+#[cfg_attr(verus_only, verus_spec(id =>
+    requires btree_map_wf(old(waiting)), *old(next) < u64::MAX,
+        forall|k:u64| #[trigger] old(waiting)@.contains_key(k) ==> k < *old(next),
+    ensures btree_map_wf(final(waiting)), id == *old(next), *final(next) == id + 1,
+        final(waiting)@ == old(waiting)@.insert(id,(units,wake)),
+        forall|k:u64| #[trigger] old(waiting)@.contains_key(k) ==> k < id,
+))]
+pub(super) fn join<W>(
+    waiting: &mut BTreeMap<u64, (usize, W)>,
+    next: &mut u64,
+    units: usize,
+    wake: W,
+) -> u64 {
+    let id = *next;
+    *next += 1;
+    waiting.insert(id, (units, wake));
+    id
+}
+
+#[cfg_attr(verus_only, verus_spec(previous =>
+    requires btree_map_wf(old(waiting)),
+    ensures btree_map_wf(final(waiting)),
+        if old(waiting)@.contains_key(id) {
+            previous == Ok(old(waiting)@[id].1) && final(waiting)@ == old(waiting)@.insert(id,(old(waiting)@[id].0,wake))
+        } else { previous == Err(wake) && final(waiting)@ == old(waiting)@ },
+))]
+pub(super) fn rebind_waiter<W>(
+    waiting: &mut BTreeMap<u64, (usize, W)>,
+    id: u64,
+    mut wake: W,
+) -> Result<W, W> {
+    let Some(entry) = waiting.get_mut(&id) else {
+        return Err(wake);
+    };
+    std::mem::swap(&mut entry.1, &mut wake);
+    Ok(wake)
+}
+
+#[cfg_attr(verus_only, verus_spec(ok =>
+    requires btree_set_wf(old(served)),
+    ensures btree_set_wf(final(served)), ok == old(served)@.contains(id),
+        final(served)@ == old(served)@.remove(id),
+))]
+pub(super) fn claim(served: &mut BTreeSet<u64>, id: u64) -> bool {
+    served.remove(&id)
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires btree_map_wf(old(waiting)), btree_set_wf(old(served)), separate(old(waiting)@, old(served)@),
+        *old(free) + units <= usize::MAX,
+    ensures btree_map_wf(final(waiting)), btree_set_wf(final(served)), separate(final(waiting)@, final(served)@),
+        stopped(final(waiting)@, *final(free)),
+        super::served_prefix((old(waiting)@, old(served)@, (*old(free) + units) as usize),
+            cut(final(waiting),final(served),*final(free)),out@),
+))]
+pub(super) fn release<W>(
+    waiting: &mut BTreeMap<u64, (usize, W)>,
+    served: &mut BTreeSet<u64>,
+    free: &mut usize,
+    units: usize,
+) -> Vec<W> {
+    *free += units;
+    serve(waiting, served, free)
 }
 
 /// Return a reservation at most once and give the next callers their turn.

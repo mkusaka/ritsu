@@ -8,7 +8,7 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | --- | --- | --- | --- |
 | A publication prevents sleep or leaves a call outstanding | `runtime::give` → `tell`, `Marks::take_asleep`, `Duty::park`, `Marks::{try_park,set_token,take_token}` | `watch.rs` proves duty with substitute marks; `runtime_loom` tests production races | A request can strand a worker indefinitely |
 | Exactly one queue or hand owns each live runnable until poll or retirement | `push`, `push_woken`, `take_half`, `steal`, `hand_or_keep`, `distribute`, pinned push/pop | Runtime tests; task rights cover poll authority, not location | Lost requests or duplicate execution attempts |
-| Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{attempt,refill,settle}`, `State::release`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
+| Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{try_take,refill,settle}`, `line::release`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
 | Each placement charges exactly one destination; no exclusive slot issued twice | `Batch::place`, runtime `place` | `proofs/place.rs` proves choice and saturating update, not reservation | Overcommit if a load estimate is used as a permit |
 
 ## Second pass: obligations before implementation
@@ -17,7 +17,7 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | --- | --- | --- | --- |
 | A transfer preserves the multiset of all queues, groups and hands, including refusal | `Queue::take`, `Locked::push_woken`, `place`, `hand_or_keep`, `steal`, `pop` | Placement proved, transfers tested; try vstd iterators with a drain contract | Lose a request or run one candidate twice |
 | Unlock of a nonlocal push owes a tell; from an empty observation to take, a sleeping seat is covered through ring selection | `give`, `hand`, `has_work`, `tell`, `Marks::wake`, `find` | SC seat proved, guard and routing tested; try induction across guard and atomic steps | Indefinitely strand queued work |
-| Constant capacity and ordered single service across cancellation, stop and restart | `State::serve`, `Take::leave`, `Room::refill`, `Part::clear`, `go_on` | Tested, not proved; try a minimum-entry contract and separate stock-word steps | Bypass a limit or starve the head |
+| Constant capacity and ordered single service across cancellation, stop and restart | `line::serve`, `Take::leave`, `Room::refill`, `Part::clear`, `go_on` | Locked prefix proved; stock-word steps tested | Bypass a limit or starve the head |
 
 ## Park: what one seat guarantees
 
@@ -275,7 +275,7 @@ checks the calls connecting the phase decision, refusal and worker loop;
 | A fitting head has a server, even during cancellation | `Take::{poll,leave}`, `Room::{give_back,settle,serve}` | Locked FIFO proved given valid tickets; stop versus return tested | A client can strand other requests despite available units |
 | Close hands every registered waiter and observer to notification | `Room::close`, `Closed::poll`, `Later::run` | Tested in part; callback progress assumed | Shutdown can leave a client asleep |
 
-For grants alone, [locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
+For all waiters, [locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
 new request when closed, when anyone waits or when it does not fit. Each
 iteration removes the minimum key, charges the exact request, records its
 reservation and appends its waker. It stops at the first request that does
@@ -285,7 +285,7 @@ binding, disjointness from remaining waiters and the sum of debits. Leaving
 removes a pending waiter or refunds a served ticket before running that
 same loop. It requires the ticket's true size, disjoint sets and space for
 the refund. The proof counts wake obligations, not calls into user code.
-[Six controls](../scripts/room-proof.py) include a missing refund and an
+[Twelve controls](../scripts/room-proof.py) include a missing refund and an
 exact-fit refusal.
 
 The low 31 bits of a part hold stock. A test batch large enough to set
@@ -298,90 +298,66 @@ unbounded concurrent refills or returns.
 
 ### Retry admission
 
-`Spawner::retry_seat` is the internal wait for the public adapter at replacement.
-It is **not** `wait_for_seat` or the prototype's scope-aware `spawn_wait`.
-Those keep FIFO reservations. The first retry caller stops the stock under
-its existing lock and checks again. Only runtime seats mix the lines; each
-request costs one. When both wait, **alternate per returned seat**, starting
-with a grant. A single line does not change the turn. This includes refunds
-of uncollected grants and every seat in a stock settlement. Either fixed
-priority can starve the other line. One shared arrival order also fails: a
-retry can lose to an immediate submission and rearm under its old number
-before each return, indefinitely passing the same grant.
+**One FIFO, one permit per runtime ticket.** `Spawner::retry_seat` (the
+future public adapter) and scope grants use `Room::take(1)`. The first
+waiter stops the stock and rechecks under the lock. Returns debit the seat
+and record ownership before unlocking, not on the next poll. Immediate
+submissions may use only unassigned seats. Dropping a pending ticket removes
+it; dropping a served ticket refunds it through the same loop. After claim,
+`Seat` returns it unless transferred to a task. Shutdown refusal also drops
+the permit. No timer or offer remains.
 
-A grant spends a seat. A retry removes just its binding. An immediate caller
-can still take that seat, even before delivery. While grants wait, the
-[room](../crates/ritsu-core-proto/src/room/retry.rs) tracks these free offers
-by ticket and binding identity. Grants can spend new returns, not an earlier
-offer. A take retires one offer. Cancellation or a panicking callback hands
-a still-free offer to the first grant. No user callback runs under the lock.
+**Why not just change the order?** With grants first, a fresh grant before
+each return can pass an older retry forever. With alternating service, take
+one seat, queue retries A and B and keep a grant waiting. Between grants,
+an immediate submission can take each offer to A before A polls. A rearms
+before B every time; expiry cannot recover a spent offer. One FIFO with
+that same rearm rule has the same flaw. Refusing *all* immediate callers
+while the notified head remains would instead let one idle caller withhold
+all free seats. Removing the head on notification would reopen the race.
 
-With one seat there need never be another event. In the [present core](../crates/ritsu/src/runtime/vacancy.rs)
-a live but unpolled receiver can leave the next waiter asleep until a new
-return, cancellation or close. Retries alone keep that behavior. A **mixed**
-notification instead fails if its offer is still outstanding 10 ms after the
-wake returns. The process timer then passes it to a grant (immediately if
-the timer driver cannot start). The timeout is a grace period, not a measured
-poll bound. A slow receiver can lose and rearm. A stale timer keeps no room
-alive and cannot spend a new offer. This costs a timer per outstanding mixed
-notification, including a later check even if already taken. There is one
-initial call per seat at most; a failed attempt, including expiry, can add a
-handoff. Without an expiry, a second call after a successful wake could be
-forbidden only by accepting that a silent receiver can strand a grant.
+A live, unpolled wait holds **one seat indefinitely**. Its owner bounds the
+wait by polling or dropping it. With one seat this may stop all admission.
+[Tokio 1.55.1](https://docs.rs/tokio/1.55.1/src/tokio/sync/batch_semaphore.rs.html)
+also assigns permits before wake and returns unclaimed permits on `Acquire`
+drop. The [present core](../crates/ritsu/src/runtime.rs) reserves none on
+wake: others can submit but the next waiter can sleep until another event.
+See the [owner decision](task-core-stage2.md#owner-decision-capacity-handoff).
 
-Without an outstanding mixed offer, cancellation forwards a selected retry
-to the oldest parked ticket. A failed callback advances strictly through the
-original cohort, reading current bindings. Both compete for one handoff bit
-per binding. A rearm after selection gets a fresh bit. A displaced waker
-can release a place synchronously: register first, discard outside the lock,
-then check again. If selected in that window, pass the signal even on
-success. Close detaches every parked binding; already selected calls are
-still due. Fresh tickets fail closed on exhaustion rather than wrap.
+A deferred wake costs one wrapper allocation per selected ticket. It runs
+outside the lock. If it panics, `leave` refunds only a still-served number,
+so a concurrent claim or drop cannot refund twice. Failed deliveries drain
+iteratively. A later poll of a failed ticket joins at the tail. Replacing
+a pending waker preserves the number; its destructor can release capacity,
+so poll rechecks after discarding it. Close detaches pending calls; a served
+permit remains valid at the room boundary.
 
-Lock acquisitions / user capacity wakes per return with retries alone, by code inspection:
+**Proof.** In the [history checker](../crates/ritsu-core-proto/proofs/support/handoff.rs),
+`locked` calls production join, rebind, immediate take, claim, release and
+leave and establishes the step relation. `batch` inducts over the actual
+FIFO prefix. While a ticket remains pending, each returned unit (including
+refunds) consumes one older ticket, withdrawals can only help, and arrivals
+and immediate attempts cannot increase the number ahead. `fifo` inducts over
+arbitrary finite histories: with `a` tickets ahead at registration, at most
+`a` seats pass; the next belongs to this ticket. Once served it stays served
+until its own claim or withdrawal. No bound on immediate submissions or
+assumption that a retry wins a race. The controls inject the distinguishing
+turns of grant priority and a non-reserving retry into production release.
 
-| Uncontended case | Present core | Prototype retry |
-| --- | --- | --- |
-| No waiter | 0 / 0 | 0 / 0, or 1 / 0 for a stock spill |
-| One eligible line, normal delivery | 1 / 1 | 1 / 1 |
-| First callback panics, second succeeds | 2 / 2 | 2 / 2 |
-| First receiver cancels after delivery, second succeeds | 3 / 2 | 2 / 2 |
+This is a service bound, not elapsed time. It assumes an open room, valid
+unit tickets, fresh numbers and valid credits under mutual exclusion. Progress
+needs actual returns, lock service and callbacks that finish. Stock atomics,
+projection of the lock and callbacks (including failure as withdrawal),
+RAII, shutdown coordination and adapter wiring are not verified by `fifo`.
 
-These counts include the cancellation, not the retry poll, scheduling,
-result delivery or user code. The present core can also take an inbox
-lock and wake a parked worker, and offers independently to a pinned line.
-The prototype has one global line. A stopped-word settlement may collect
-several returns; later empty settlements do not repeat calls. This is not
-a timing result. The deferred call and the shared handoff bit cost allocations.
-
-The [room proof](../crates/ritsu-core-proto/proofs/support/retry_wait.rs)
-checks [the locked steps](../crates/ritsu-core-proto/src/room/retry_steps.rs)
-for registration, replacement, credit, ordered selection, cancellation,
-failed delivery and close. A cut composes credit, real FIFO service, retry
-selection and a possible debit. Induction over arbitrary finite histories
-balances credits against grants and takes, and bounds initial notifications
-by returns. Another induction bounds failure chains by the remaining ticket
-range even with arbitrary intervening changes.
-
-`contest` checks the production choice, minimum removal, turn change and
-exact grant debit or unchanged free count. `overtakes` uses that same
-postcondition in an induction over unbounded histories. With `a` older
-bindings in the same line, rank is `2a` plus one if the other line has the
-turn. Each returned seat while the binding remains parked reduces rank by
-at least one. Fresh arrivals cannot raise it. Each older retry rearming can
-add two. Thus at most `2(a + r) + 1` seats pass the binding with `r` such
-rearms (zero for grants). A head with no returning predecessor loses at most
-one turn, even if the other line is refilled before every release. The twelve
-retry controls include both fixed priorities, in addition to six FIFO controls.
-
-This bounds **selection**, not successful admission against an unlimited
-stream of immediate takes. Even with prompt polls, letting a competitor win
-every race can force infinitely many rearms, also with retries alone. Progress
-assumes returning holders, eventual lock and callback service, timer delivery
-and finite older losses for a retry. Projection of batches and intervening
-changes, valid credits, unit grants, non-repeating tickets, range minima,
-stock operations, handoff bits, expiry and adapter wiring are not proved.
-Loom injects expiry at the callback boundary, not through the timer driver.
+**Stock hit counts, not timings.** On stable 1.101.0, arm64 macOS, both
+`df213da7` and the handoff build take 33 instructions for `try_take_at`
+(one acquire load and one successful CAS) and 25 for `give_back_at` (one
+fetch-add). No lock, allocation or additional instruction. Build the default
+release library, compile single-call Rust wrappers taking `&Room, usize`
+with `rustc +stable -O --emit asm`, and count through the first return,
+including `Room::stock` and `Part::take` from `otool -tvV` on the rlib.
+Valid part, first CAS succeeds, no spill or refill; not a whole-spawn count.
 
 ### Why the stock proof is still open
 

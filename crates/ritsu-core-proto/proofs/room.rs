@@ -5,8 +5,8 @@ use vstd::prelude::*;
 mod std_specs;
 #[path = "../src/room/line.rs"]
 mod line;
-#[path = "support/retry_wait.rs"]
-mod retry_wait;
+#[path = "support/handoff.rs"]
+mod handoff;
 fn main() {}
 
 verus! {

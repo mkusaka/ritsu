@@ -168,14 +168,9 @@ fn close_tells_the_whole_line_during_refund_and_cancellation() {
     });
 }
 
-fn parked(
-    room: &Arc<Room>,
-) -> (
-    Pin<Box<impl Future<Output = Result<(), NoRoom>> + '_>>,
-    Arc<Calls>,
-) {
+fn parked(room: &Arc<Room>) -> (Pin<Box<ritsu_core_loom::room::Take>>, Arc<Calls>) {
     let calls = Arc::new(Calls(AtomicUsize::new(0)));
-    let mut wait = Box::pin(room.model_retry());
+    let mut wait = Box::pin(room.take(1));
     let waker = Waker::from(calls.clone());
     assert!(wait
         .as_mut()
@@ -194,12 +189,13 @@ fn retry_registration_cannot_miss_a_return() {
         let calls = Arc::new(Calls(AtomicUsize::new(0)));
         let waker = Waker::from(calls.clone());
         let mut cx = Context::from_waker(&waker);
-        let mut wait = std::pin::pin!(room.model_retry());
+        let mut wait = std::pin::pin!(room.take(1));
         let first = wait.as_mut().poll(&mut cx);
         release.join().unwrap();
         assert_eq!(calls.0.load(SeqCst), usize::from(first.is_pending()));
         if first.is_pending() {
-            assert_eq!(room.used(), 0);
+            assert_eq!(room.used(), 1);
+            assert!(!room.try_take_at(0));
             assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
         } else {
             assert_eq!(first, Poll::Ready(Ok(())));
@@ -210,16 +206,10 @@ fn retry_registration_cannot_miss_a_return() {
 
 #[test]
 fn retry_cancel_and_failed_delivery_pass_only_once() {
-    struct Fail;
-    impl Wake for Fail {
-        fn wake(self: Arc<Self>) {
-            panic!("failed delivery")
-        }
-    }
     exhaustive(|| {
         let room = Arc::new(Room::with_batch(1, 1, 1));
         assert!(room.try_take(1));
-        let mut first = Box::pin(room.model_retry());
+        let mut first = Box::pin(room.take(1));
         let waker = Waker::from(Arc::new(Fail));
         assert!(first
             .as_mut()
@@ -232,35 +222,38 @@ fn retry_cancel_and_failed_delivery_pass_only_once() {
         drop(first);
         release.join().unwrap();
         assert_eq!((a.0.load(SeqCst), b.0.load(SeqCst)), (1, 0));
-        assert!(room.try_take_at(0));
+        assert!(!room.try_take_at(0));
+        drop(_second);
+        assert_eq!(b.0.load(SeqCst), 1);
         assert!(!room.try_take_at(0));
     });
 }
 
 #[test]
-fn retry_stolen_place_is_rechecked_or_rearmed_at_the_head() {
+fn retry_return_drop_and_immediate_submission_cannot_steal() {
     exhaustive(|| {
         let room = Arc::new(Room::with_batch(1, 1, 1));
         assert!(room.try_take(1));
-        let (mut first, a) = parked(&room);
-        let (_second, b) = parked(&room);
-        room.give_back_at(0).run();
-        assert_eq!(a.0.load(SeqCst), 1);
-        assert!(room.try_take_at(0));
+        let (first, a) = parked(&room);
+        let (mut second, b) = parked(&room);
         let other = room.clone();
         let release = thread::spawn(move || other.give_back_at(0).run());
-        let waker = Waker::from(a.clone());
-        let mut cx = Context::from_waker(&waker);
-        let retry = first.as_mut().poll(&mut cx);
+        let cancel = thread::spawn(move || drop(first));
+        assert!(!room.try_take_at(0));
         release.join().unwrap();
-        if retry.is_pending() {
-            assert_eq!((a.0.load(SeqCst), b.0.load(SeqCst)), (2, 0));
-            assert_eq!(first.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
-        } else {
-            assert_eq!(retry, Poll::Ready(Ok(())));
-            assert_eq!((a.0.load(SeqCst), b.0.load(SeqCst)), (1, 1));
-        }
+        cancel.join().unwrap();
+        assert!(a.0.load(SeqCst) <= 1);
+        assert_eq!(b.0.load(SeqCst), 1);
+        assert!(!room.try_take(1));
+        assert_eq!(
+            second
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        );
         assert_eq!(room.used(), 1);
+        room.give_back_at(0).run();
+        assert!(room.try_take_at(0));
     });
 }
 
@@ -277,29 +270,21 @@ fn retry_two_returns_never_offer_an_old_free_place_again() {
         room.give_back_at(0).run();
         release.join().unwrap();
         assert_eq!([a, b, c].map(|w| w.0.load(SeqCst)), [1, 1, 0]);
-        assert_eq!(room.used(), 0);
+        assert_eq!(room.used(), 2);
+        assert!(!room.try_take(1));
+        drop((_first, _second, _third));
         assert!(room.try_take(2));
     });
 }
 
-fn queued_grant(room: &Arc<Room>) -> (ritsu_core_loom::room::Take, Arc<Calls>) {
-    let mut wait = room.take(1);
-    let calls = Arc::new(Calls(AtomicUsize::new(0)));
-    let waker = Waker::from(calls.clone());
-    assert!(Pin::new(&mut wait)
-        .poll(&mut Context::from_waker(&waker))
-        .is_pending());
-    (wait, calls)
-}
-
 #[test]
-fn retry_mixed_returns_and_expiry_race_the_selected_poll() {
+fn retry_mixed_returns_and_immediate_race_the_selected_poll() {
     exhaustive(|| {
         let room = Arc::new(Room::with_batch(2, 1, 1));
         assert!(room.try_take(2));
         let (mut retry, r) = parked(&room);
-        let (_first, a) = queued_grant(&room);
-        let (second, b) = queued_grant(&room);
+        let (first, a) = parked(&room);
+        let (_second, b) = parked(&room);
         let other = room.clone();
         let release = thread::spawn(move || other.give_back_at(0).run());
         room.give_back_at(0).run();
@@ -308,73 +293,68 @@ fn retry_mixed_returns_and_expiry_race_the_selected_poll() {
             (r.0.load(SeqCst), a.0.load(SeqCst), b.0.load(SeqCst)),
             (1, 1, 0)
         );
-        assert_eq!(room.used(), 1);
-        let expiry = room.model_expiry();
-        let expire = thread::spawn(move || expiry.wake());
+        assert_eq!(room.used(), 2);
+        let other = room.clone();
+        let immediate = thread::spawn(move || assert!(!other.try_take_at(0)));
         let waker = Waker::from(r.clone());
         let mut cx = Context::from_waker(&waker);
-        let result = retry.as_mut().poll(&mut cx);
-        expire.join().unwrap();
-        assert_eq!(room.used(), 2);
-        assert_eq!(b.0.load(SeqCst), usize::from(result.is_pending()));
-        drop(second);
-        if result.is_pending() {
-            assert_eq!(r.0.load(SeqCst), 2);
-            assert_eq!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
-        } else {
-            assert_eq!(result, Poll::Ready(Ok(())));
-        }
+        assert_eq!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        drop(first);
+        immediate.join().unwrap();
+        assert_eq!(b.0.load(SeqCst), 1);
         assert_eq!(room.used(), 2);
     });
 }
 
 #[test]
-fn retry_mixed_stale_expiry_cannot_spend_a_rearmed_offer() {
+fn retry_failed_delivery_races_claim() {
     exhaustive(|| {
-        let room = Arc::new(Room::with_batch(2, 1, 1));
-        assert!(room.try_take(2));
-        let (mut retry, calls) = parked(&room);
-        let (first, a) = queued_grant(&room);
-        let (_second, b) = queued_grant(&room);
-        let (_third, c) = queued_grant(&room);
-        room.give_back(2).run();
-        assert_eq!((a.0.load(SeqCst), calls.0.load(SeqCst)), (1, 1));
-        let stale = room.model_expiry();
+        let room = Arc::new(Room::with_batch(1, 1, 1));
         assert!(room.try_take(1));
-        let waker = Waker::from(calls.clone());
-        let mut cx = Context::from_waker(&waker);
-        assert!(retry.as_mut().poll(&mut cx).is_pending());
-        drop(first);
-        assert_eq!(b.0.load(SeqCst), 1);
-        let expire = thread::spawn(move || stale.wake());
-        room.give_back_at(0).run();
-        expire.join().unwrap();
-        assert_eq!((calls.0.load(SeqCst), c.0.load(SeqCst)), (2, 0));
-        assert_eq!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
-        assert_eq!(room.used(), 2);
+        let mut first = room.take(1);
+        let waker = Waker::from(Arc::new(Fail));
+        assert!(Pin::new(&mut first)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let (second, b) = parked(&room);
+        let wake = room.give_back_at(0);
+        let delivery = thread::spawn(move || wake.run());
+        let mut cx = Context::from_waker(Waker::noop());
+        let result = Pin::new(&mut first).poll(&mut cx);
+        delivery.join().unwrap();
+        assert_eq!(b.0.load(SeqCst), usize::from(result.is_pending()));
+        assert!(!room.try_take_at(0));
+        drop(second);
+        if result.is_pending() {
+            assert_eq!(Pin::new(&mut first).poll(&mut cx), Poll::Ready(Ok(())));
+        } else {
+            assert_eq!(result, Poll::Ready(Ok(())));
+        }
+        assert_eq!(room.used(), 1);
     });
+}
+
+struct Fail;
+impl Wake for Fail {
+    fn wake(self: Arc<Self>) {
+        panic!("failed delivery")
+    }
 }
 
 #[test]
 fn retry_mixed_failed_wake_and_cancel_refund_only_once() {
-    struct Fail;
-    impl Wake for Fail {
-        fn wake(self: Arc<Self>) {
-            panic!("mixed delivery failed")
-        }
-    }
     exhaustive(|| {
         let room = Arc::new(Room::with_batch(1, 1, 1));
         assert!(room.try_take_at(0));
-        let mut retry = Box::pin(room.model_retry());
+        let (first, a) = parked(&room);
+        let mut retry = Box::pin(room.take(1));
         let waker = Waker::from(Arc::new(Fail));
         assert!(retry
             .as_mut()
             .poll(&mut Context::from_waker(&waker))
             .is_pending());
-        let (first, a) = queued_grant(&room);
-        let (second, b) = queued_grant(&room);
-        let (_third, c) = queued_grant(&room);
+        let (second, b) = parked(&room);
+        let (_third, c) = parked(&room);
         room.give_back_at(0).run();
         assert_eq!(a.0.load(SeqCst), 1);
         let release = thread::spawn(move || drop(first));
@@ -398,12 +378,13 @@ fn retry_close_detaches_the_whole_remaining_line() {
         let release = thread::spawn(move || other.give_back_at(0).run());
         room.close().run();
         release.join().unwrap();
-        for (wait, calls) in &mut waits {
+        for (index, (wait, calls)) in waits.iter_mut().enumerate() {
             assert_eq!(calls.0.load(SeqCst), 1);
-            assert_eq!(
-                wait.as_mut().poll(&mut Context::from_waker(Waker::noop())),
-                Poll::Ready(Err(NoRoom::Closed))
-            );
+            match wait.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(Ok(())) if index == 0 => room.give_back(1).run(),
+                Poll::Ready(Err(NoRoom::Closed)) => (),
+                other => panic!("bad close: {other:?}"),
+            }
         }
         assert_eq!(room.used(), 0);
         assert!(!room.try_take_at(0));

@@ -3727,3 +3727,24 @@ admissions or elapsed time. The stock scan formerly in `try_take` remains
 unverified under `attempt`; the handoff bit set by `compete` when another
 caller spends an offer is also outside Verus. Is the cost of expiring mixed
 offers acceptable at the adapter rehearsal? No performance result yet.
+
+## FIFO capacity handoff
+
+2026-12-31 — `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests::rejected_`
+failed twice on `df213da7`: a younger grant got the first wake, and an
+immediate take spent A's offer before poll. Now all 21 admission tests pass
+(`--lib retry_tests`), including the ten rehearsal ports. In the ports an
+immediate refill of the last assigned seat must fail; the selected waiter
+can refill inside the callback. The original ten still pass on the unchanged
+public core, not through a replacement adapter. `--test room_loom --
+--nocapture --test-threads 1` passed 13 cases, including 813 executions of
+return versus cancellation and immediate submission. This is bounded testing.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 20 obligations and rejected 12 controls. With `a` older runtime
+tickets at most `a` returned seats pass, regardless of immediate traffic.
+[Proof premises and static counts](core-park-proof.md#retry-admission):
+stock hits still take 33 instructions to acquire and 25 to return on arm64
+macOS. No timing claim or proof of the stock atomics or wake delivery.
+Open: [accept Full for an already assigned seat](task-core-stage2.md#owner-decision-capacity-handoff)
+at replacement.

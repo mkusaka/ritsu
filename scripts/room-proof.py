@@ -1,34 +1,46 @@
 """Break the production admission, cancellation and FIFO service steps."""
 from wrong_rules import refuse
 
+# Reintroduce the distinguishing turn of each rejected policy on one seat.
+# Ticket 0 is a retry, 1 a grant for 0341. For 0347 the first grant has
+# already gone: retry 1 gets a notification, then immediate takes can win.
+SERVICE = "    *free += units;\n    serve(waiting, served, free)"
+GRANT_FIRST = """    *free += units;
+    if *free == 1 && waiting.contains_key(&0) {
+        if let Some((_, w)) = waiting.remove(&1) {
+            *free -= 1;
+            served.insert(1);
+            let mut wake = Vec::new();
+            wake.push(w);
+            return wake;
+        }
+    }
+    serve(waiting, served, free)"""
+OFFER = """    *free += units;
+    if *free == 1 {
+        if let Some((_, w)) = waiting.remove(&1) {
+            let mut wake = Vec::new();
+            wake.push(w);
+            return wake;
+        }
+    }
+    serve(waiting, served, free)"""
+
 WRONG = [
-    ("pass a waiting caller", "!closed && waiting.is_empty() &&", "!closed &&"),
-    ("lose a cancelled reservation", "*free += units;", "*free += 0;"),
+    ("0341 grants always first: bypass retry 0", SERVICE, GRANT_FIRST),
+    ("0347 alternate: offer retry 1 without reserving before expiry", SERVICE, OFFER),
+    ("lose shutdown callbacks", "std::mem::swap(waiting, &mut all);", ""),
+    ("keep a stale waker", "std::mem::swap(&mut entry.1, &mut wake);", ""),
+    ("reuse a ticket", "*next += 1;", "*next += 0;"),
+    ("claim twice", "served.remove(&id)", "served.contains(&id)"),
+    ("pass a waiting caller", "!closed && waiting.is_empty()", "!closed"),
+    ("lose a cancelled reservation", "*free += units;\n    }", "*free += 0;\n    }"),
     ("skip an exact fit", "if units > *free {", "if units >= *free {"),
     ("serve for free", "*free -= units;\n        let (number", "*free -= 0;\n        let (number"),
     ("lose the grant", "served.insert(number);", ""),
     ("lose the wake", "wake.push(waker);", "let _ = waker;"),
 ]
 
-RETRY = [
-    ("grants always first", "if *retry_next {", "if false {"),
-    ("retries always first", "if *retry_next {", "if true {"),
-    ("requeue behind newcomers", "Some(id) => id,", "Some(id) => *next,"),
-    ("lose cancellation handoff", "!closed && !passed && old.is_none()", "false"),
-    ("wake on withdrawal before selection", "!passed && old.is_none()", "!passed"),
-    ("pass twice after failed delivery", "let pass = !closed && !passed &&", "let pass = !closed &&"),
-    ("reserve the returned seats", "*free += units;", "*free += 0;"),
-    ("offer previously free seats again", "free.saturating_sub(before)", "free"),
-    ("skip the last retry", "calls.len() < count", "calls.len() < count.saturating_sub(1)"),
-    ("pass the ticket limit", "id <= failed || id > limit", "id <= failed"),
-    ("stop short of the ticket limit", "id > limit", "id >= limit"),
-    ("lose shutdown callbacks", "std::mem::swap(line, &mut all);", ""),
-]
-
 if __name__ == "__main__":
-    line = "ritsu-core-proto/src/room/line.rs"
-    retry = "ritsu-core-proto/src/room/retry_steps.rs"
-    proof = "ritsu-core-proto/proofs/room.rs"
-    shared = ("verus-memory/proofs/support/std_specs.rs", "ritsu-core-proto/proofs/support/retry_wait.rs")
-    refuse("crates", line, proof, WRONG, also=(*shared, retry))
-    refuse("crates", retry, proof, RETRY, also=(*shared, line))
+    refuse("crates", "ritsu-core-proto/src/room/line.rs", "ritsu-core-proto/proofs/room.rs", WRONG,
+           also=("verus-memory/proofs/support/std_specs.rs", "ritsu-core-proto/proofs/support/handoff.rs"))

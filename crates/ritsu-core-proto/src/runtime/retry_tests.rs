@@ -1,5 +1,6 @@
-//! Public admission regressions from ritsu/tests/spawn.rs. A held Seat lets the
-//! test run the release callback synchronously, without guessing when it ran.
+//! Admission cases from ritsu/tests/spawn.rs, named for the original schedules.
+//! Attempts to take a notified seat now fail with Full. Only its owner can refill.
+//! A held Seat lets the test run the release callback synchronously.
 use super::{Builder, Runtime, Seat, Spawner};
 use crate::task::{Handle, JoinError};
 use std::{
@@ -73,57 +74,102 @@ fn callback(run: impl FnOnce() + Send + 'static) -> Waker {
 }
 
 #[test]
-fn retry_waits_do_not_displace_scope_grants() {
+fn rejected_grant_first_cannot_pass_an_older_retry() {
     let (_rt, pool, held) = one();
     let mut retry = Box::pin(pool.retry_seat());
     let notice = Count::park(&mut retry);
-    let mut grant = Box::pin(pool.wait_for_seat().unwrap());
+    let mut grant = pool.wait_for_seat().unwrap();
     let scope = Count::park(&mut grant);
+    drop(held);
+    assert_eq!((notice.calls(), scope.calls()), (1, 0));
+    assert!(pool.try_seat().is_none());
+    drop(retry);
+    assert_eq!(scope.calls(), 1);
+    assert!(pool.try_seat().is_none());
+    drop(grant);
+    assert!(pool.try_seat().is_some());
+}
+
+#[test]
+fn rejected_alternation_cannot_let_immediates_starve_b() {
+    let (rt, pool, held) = one();
+    let mut a = Box::pin(pool.retry_seat());
+    let mut b = Box::pin(pool.retry_seat());
+    let first = Count::park(&mut a);
+    let second = Count::park(&mut b);
+    let mut grant = pool.wait_for_seat().unwrap();
+    let scope = Count::park(&mut grant);
+    drop(held);
+    // Follow the rejected schedule if the first grant overtook A.
+    if scope.calls() == 1 {
+        let mut next = pool.wait_for_seat().unwrap();
+        let _ = Count::park(&mut next);
+        drop(grant);
+        grant = next;
+    }
+    assert_eq!((first.calls(), second.calls()), (1, 0));
+    for _ in 0..64 {
+        assert!(pool.try_seat().is_none(), "stole A's permit before poll");
+    }
+    assert_eq!(rt.block_on(pool.spawn(async {})), Err(JoinError::Full));
+    let Poll::Ready(Ok(seat)) = poll(&mut a, Waker::noop()) else {
+        panic!("A lost")
+    };
+    drop(seat);
+    assert_eq!((first.calls(), second.calls(), scope.calls()), (1, 1, 0));
+    assert!(pool.try_seat().is_none());
+    drop(b);
+    assert_eq!(scope.calls(), 1);
+    drop(grant);
+    assert!(pool.try_seat().is_some());
+}
+
+#[test]
+fn retry_waits_do_not_displace_scope_grants() {
+    let (_rt, pool, held) = one();
+    let mut grant = pool.wait_for_seat().unwrap();
+    let scope = Count::park(&mut grant);
+    let mut retry = Box::pin(pool.retry_seat());
+    let notice = Count::park(&mut retry);
     drop(held);
     assert_eq!((scope.calls(), notice.calls()), (1, 0));
     assert!(pool.try_seat().is_none());
     drop(grant);
     assert_eq!(notice.calls(), 1);
+    assert!(pool.try_seat().is_none());
+    drop(retry);
     assert!(pool.try_seat().is_some());
 }
 
-// Refill the other line before *each* return, including in a room with
-// several circulating seats. Never rescue a sleeping victim by polling it.
+// Add a fresh competitor before every return. No later ticket can pass even once.
 fn flood(seats: usize, victim_is_retry: bool) {
-    let room = Arc::new(crate::room::Room::with_batch(seats, 2, 1));
-    assert!(room.try_take(seats));
+    let rt = Builder::new(2).limit(seats).build().unwrap();
+    let pool = rt.spawner();
+    let mut held: Vec<_> = (0..seats).map(|_| pool.try_seat().unwrap()).collect();
     let wait = |retry: bool| {
-        let room = room.clone();
+        let pool = pool.clone();
         async move {
             if retry {
-                room.retry().await
+                pool.retry_seat().await
             } else {
-                room.take(1).await
+                pool.seat().await
             }
         }
     };
-    // Poll inside delivery so the test never races the idle deadline.
-    let mut victim = Box::pin(wait(victim_is_retry));
-    let wake = Arc::new(Callback(Mutex::new(None)));
-    assert!(poll(&mut victim, &wake.clone().into()).is_pending());
-    let (send, recv) = mpsc::channel();
-    *wake.0.lock().unwrap() = Some(Box::new(move || {
-        send.send(poll(&mut victim, Waker::noop())).unwrap();
-    }));
-    for part in [0, 1] {
+    let mut head = Box::pin(wait(victim_is_retry));
+    let mut notice = Count::park(&mut head);
+    for _ in 0..16 {
         let mut fresh = Box::pin(wait(!victim_is_retry));
         let calls = Count::park(&mut fresh);
-        room.give_back_at(part).run();
-        if let Ok(result) = recv.try_recv() {
-            assert_eq!(calls.calls(), 0);
-            assert_eq!(result, Poll::Ready(Ok(())));
-            assert_eq!(room.used(), seats);
-            return;
-        }
-        assert_eq!(calls.calls(), 1);
-        assert_eq!(poll(&mut fresh, Waker::noop()), Poll::Ready(Ok(())));
+        drop(held.pop().unwrap());
+        assert_eq!((notice.calls(), calls.calls()), (1, 0));
+        assert!(pool.try_seat().is_none());
+        let Poll::Ready(Ok(seat)) = poll(&mut head, Waker::noop()) else {
+            panic!("lost permit")
+        };
+        held.push(seat);
+        (head, notice) = (fresh, calls);
     }
-    panic!("two overtakes with {seats} seats, retry victim: {victim_is_retry}");
 }
 
 #[test]
@@ -144,56 +190,44 @@ fn retry_flood_several_seats() {
 }
 
 #[test]
-fn a_mixed_offer_can_be_stolen_but_a_loser_cannot_pass_the_grant_twice() {
+fn cancellation_before_delivery_forwards_once() {
     let room = Arc::new(crate::room::Room::with_batch(1, 1, 1));
     assert!(room.try_take_at(0));
-    let mut retry = Box::pin(room.retry());
+    let mut retry = room.take(1);
     let first = Count::park(&mut retry);
-    let mut head = room.take(1);
-    let granted = Count::park(&mut head);
     let mut next = room.take(1);
     let behind = Count::park(&mut next);
-    room.give_back_at(0).run();
-    assert_eq!(granted.calls(), 1);
-    assert_eq!(poll(&mut head, Waker::noop()), Poll::Ready(Ok(())));
     let delivery = room.give_back_at(0);
-    assert_eq!(room.used(), 0);
-    assert!(room.try_take_at(0));
+    assert_eq!(room.used(), 1);
+    assert!(!room.try_take_at(0));
+    drop(retry);
+    assert_eq!((first.calls(), behind.calls()), (0, 1));
     delivery.run();
-    assert_eq!((first.calls(), behind.calls()), (1, 0));
-    assert!(poll(&mut retry, &first.clone().into()).is_pending());
-    room.give_back_at(0).run();
     assert_eq!((first.calls(), behind.calls()), (1, 1));
-    drop(next); // Refund of an uncollected grant is another return.
-    assert_eq!(first.calls(), 2);
-    assert_eq!(poll(&mut retry, Waker::noop()), Poll::Ready(Ok(())));
+    assert!(!room.try_take_at(0));
+    assert_eq!(poll(&mut next, Waker::noop()), Poll::Ready(Ok(())));
 }
 
 #[test]
-fn an_idle_mixed_receiver_cannot_strand_the_last_grant() {
-    let (_rt, pool, held) = one();
+fn an_idle_receiver_holds_only_its_own_seat() {
+    let rt = Builder::new(1).limit(2).build().unwrap();
+    let pool = rt.spawner();
+    let a = pool.try_seat().unwrap();
+    let b = pool.try_seat().unwrap();
     let mut retry = Box::pin(pool.retry_seat());
     let notice = Count::park(&mut retry);
-    let mut first = pool.wait_for_seat().unwrap();
-    let granted = Count::park(&mut first);
-    let mut next = pool.wait_for_seat().unwrap();
-    let (send, recv) = mpsc::channel();
-    assert!(poll(&mut next, &callback(move || send.send(()).unwrap())).is_pending());
-    drop(held);
-    assert_eq!(granted.calls(), 1);
-    drop(first);
-    assert_eq!(notice.calls(), 1);
-    // No further release, cancellation, or poll can rescue the scope here.
-    recv.recv_timeout(LIMIT).unwrap();
+    drop(a);
+    drop(b);
+    let spare = pool.try_seat().unwrap();
     assert!(pool.try_seat().is_none());
+    let mut next = pool.wait_for_seat().unwrap();
+    let grant = Count::park(&mut next);
+    assert_eq!((notice.calls(), grant.calls()), (1, 0));
+    drop(retry);
+    assert_eq!(grant.calls(), 1);
     assert_eq!(poll(&mut next, Waker::noop()), Poll::Ready(Ok(())));
-    assert!(poll(&mut retry, &notice.clone().into()).is_pending());
     drop(pool.taken_seat());
-    assert_eq!(notice.calls(), 2);
-    assert!(matches!(
-        poll(&mut retry, Waker::noop()),
-        Poll::Ready(Ok(_))
-    ));
+    drop(spare);
 }
 
 #[test]
@@ -238,11 +272,33 @@ fn a_failed_attempt_keeps_its_place() {
     let mut second = wait(&pool, pending::<()>());
     let a = Count::park(&mut first);
     let b = Count::park(&mut second);
-    drop(held);
-    let competitor = pool.try_seat().expect("a wake reserved the seat");
     assert!(poll(&mut first, &a.clone().into()).is_pending());
-    drop(competitor);
-    assert_eq!((a.calls(), b.calls()), (2, 0));
+    drop(held);
+    assert!(pool.try_seat().is_none());
+    assert!(poll(&mut second, &b.clone().into()).is_pending());
+    assert_eq!((a.calls(), b.calls()), (1, 0));
+    drop(first);
+    assert_eq!((a.calls(), b.calls()), (1, 1));
+    assert!(pool.try_seat().is_none());
+}
+
+#[test]
+fn panic_after_claim_cannot_refund_a_live_permit() {
+    let (_rt, pool, held) = one();
+    let (send, recv) = mpsc::channel();
+    on_release(&pool, move |_, seat| {
+        send.send(seat).unwrap();
+        panic!("already claimed");
+    });
+    let mut next = Box::pin(pool.retry_seat());
+    let calls = Count::park(&mut next);
+    drop(held);
+    let seat = recv.try_recv().unwrap();
+    assert_eq!(calls.calls(), 0);
+    assert!(pool.try_seat().is_none());
+    drop(seat);
+    assert_eq!(calls.calls(), 1);
+    assert!(pool.try_seat().is_none());
 }
 
 #[test]
@@ -281,10 +337,26 @@ fn a_release_during_registration_forwards_the_selected_retry() {
     let Poll::Ready(job) = poll(&mut first, &selected.clone().into()) else {
         panic!("replacement did not take the seat");
     };
-    assert_eq!((selected.calls(), next.calls()), (1, 1));
+    assert_eq!((selected.calls(), next.calls()), (1, 0));
     assert!(poll(&mut second, Waker::noop()).is_pending());
     job.abort();
     assert_eq!(rt.block_on(job), Err(JoinError::Cancelled));
+}
+
+// Refill inside wake as in the public cases. Only the notified future may do it.
+fn on_release(pool: &Spawner, run: impl FnOnce(Spawner, Seat) + Send + 'static) {
+    let owner = pool.clone();
+    let mut waiter = Box::pin(async move { owner.retry_seat().await });
+    let wake = Arc::new(Callback(Mutex::new(None)));
+    assert!(poll(&mut waiter, &wake.clone().into()).is_pending());
+    let pool = pool.clone();
+    *wake.0.lock().unwrap() = Some(Box::new(move || {
+        assert!(pool.try_seat().is_none());
+        let Poll::Ready(Ok(seat)) = poll(&mut waiter, Waker::noop()) else {
+            panic!("lost refill")
+        };
+        run(pool, seat);
+    }));
 }
 
 #[test]
@@ -294,12 +366,11 @@ fn a_release_callback_can_refill_the_lane_after_the_old_join_settled() {
     let abort = old.abort_handle();
     let parent = Count::park(&mut old);
     let (send, recv) = mpsc::channel();
-    let mut waiter = wait(&pool, pending::<()>());
-    let wake = callback(move || {
+    on_release(&pool, move |pool, seat| {
         let output = poll(&mut old, Waker::noop());
-        send.send((output, pool.spawn(async { 41 }))).unwrap();
+        send.send((output, pool.spawn_seated(async { 41 }, None, seat)))
+            .unwrap();
     });
-    assert!(poll(&mut waiter, &wake).is_pending());
     abort.abort();
     let (output, next) = recv.recv_timeout(LIMIT).unwrap();
     assert_eq!(output, Poll::Ready(Err(JoinError::Cancelled)));
@@ -330,12 +401,15 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
         let (send, recv) = mpsc::channel();
         let (entered, active) = mpsc::channel();
         let inside = stale.clone();
-        let mut waiter = wait(&pool, pending::<()>());
-        let wake = callback(move || {
-            let next = pool.spawn(async move {
-                entered.send(()).unwrap();
-                pending::<()>().await
-            });
+        on_release(&pool, move |pool, seat| {
+            let next = pool.spawn_seated(
+                async move {
+                    entered.send(()).unwrap();
+                    pending::<()>().await
+                },
+                None,
+                seat,
+            );
             inside.wake_by_ref();
             inside.wake();
             if during_refill {
@@ -343,7 +417,6 @@ fn busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox() {
             }
             send.send((poll(&mut old, Waker::noop()), next)).unwrap();
         });
-        assert!(poll(&mut waiter, &wake).is_pending());
         if !during_refill {
             abort.abort();
         }
@@ -409,14 +482,12 @@ fn busy_abort_and_stale_wakes_during_failed_cleanup() {
             }
             let parent = Count::park(&mut old);
             let (send, recv) = mpsc::channel();
-            let mut waiter = wait(&pool, pending::<()>());
-            let wake = callback(move || {
-                let next = pool.spawn(async { 19 });
+            on_release(&pool, move |pool, seat| {
+                let next = pool.spawn_seated(async { 19 }, None, seat);
                 old.abort();
                 stale.wake();
                 send.send(((observe != 0).then_some(old), next)).unwrap();
             });
-            assert!(poll(&mut waiter, &wake).is_pending());
             release.send(()).unwrap();
             let (old, next) = recv.recv_timeout(LIMIT).unwrap();
             assert_eq!(rt.block_on(next), Ok(19));
@@ -450,19 +521,22 @@ fn failed_release_observes_the_latest_binding_inside_its_ticket_limit() {
         assert!(poll(&mut first, &start.clone().into()).is_pending());
         let stale = Count::park(&mut second);
         *start.0.lock().unwrap() = Some(Box::new(move || {
-            let guard = pool.try_seat().expect("refill rejected");
+            assert!(pool.try_seat().is_none());
             let current = Count::park(&mut second);
             let newcomer = Count::park(&mut late);
-            send.send((guard, keep.then_some(second), current, late, newcomer))
+            send.send((keep.then_some(second), current, late, newcomer))
                 .unwrap();
             panic!("after reentry");
         }));
         drop(held);
-        let (_guard, retained, current, _late, newcomer) = recv.try_recv().unwrap();
+        let (retained, current, _late, newcomer) = recv.try_recv().unwrap();
         assert_eq!((stale.calls(), Arc::strong_count(&stale)), (0, 1));
-        assert_eq!((current.calls(), newcomer.calls()), (usize::from(keep), 0));
+        assert_eq!(
+            (current.calls(), newcomer.calls()),
+            (usize::from(keep), usize::from(!keep))
+        );
         drop(retained);
-        assert_eq!(newcomer.calls(), usize::from(keep));
+        assert_eq!(newcomer.calls(), 1);
     }
 }
 
@@ -479,16 +553,20 @@ fn failed_release_observes_each_rearmed_ticket_once_in_order() {
 fn rearm(count: usize) {
     let (_rt, pool, held) = one();
     let (send, recv) = mpsc::channel();
+    let mut originals = Vec::new();
     for id in 0..count {
         let mut task = wait(&pool, pending::<()>());
         let start = Arc::new(Callback(Mutex::new(None)));
         assert!(poll(&mut task, &start.clone().into()).is_pending());
+        originals.push(task);
         let report = send.clone();
         let owner = pool.clone();
         *start.0.lock().unwrap() = Some(Box::new(move || {
-            let guard = (id == 0).then(|| owner.try_seat().expect("refill rejected"));
-            let current = Count::park(&mut task);
-            report.send((id, guard, task, current)).unwrap();
+            assert!(owner.try_seat().is_none());
+            // Reenter with a new request: the selected ticket cannot lose and rearm.
+            let mut replacement = wait(&owner, pending::<()>());
+            let current = Count::park(&mut replacement);
+            report.send((id, replacement, current)).unwrap();
             panic!("rearmed");
         }));
     }
@@ -496,23 +574,27 @@ fn rearm(count: usize) {
     let parent = Count::park(&mut last);
     drop(held);
     assert_eq!(parent.calls(), 1);
+    // Poll the very same failed tickets. They must now wait behind the
+    // requests made inside the callbacks, not recover their old positions.
+    let notices: Vec<_> = originals.iter_mut().map(Count::park).collect();
+    assert!(pool.try_seat().is_none());
     let mut rearmed = Vec::new();
-    let mut active = None;
     for expected in 0..count {
-        let (id, guard, task, current) = recv.try_recv().unwrap();
-        assert_eq!(
-            (id, guard.is_some(), current.calls()),
-            (expected, expected == 0, 0)
-        );
-        active = active.or(guard);
+        let (id, task, current) = recv.try_recv().unwrap();
+        assert_eq!((id, current.calls()), (expected, 0));
         rearmed.push((task, current));
     }
     drop(last);
     for (task, current) in rearmed {
         assert_eq!(current.calls(), 1);
+        assert!(notices.iter().all(|n| n.calls() == 0));
         drop(task);
     }
-    drop(active);
+    for (task, notice) in originals.into_iter().zip(notices) {
+        assert_eq!(notice.calls(), 1);
+        drop(task);
+    }
+    assert!(pool.try_seat().is_some());
 }
 
 #[test]
@@ -544,18 +626,10 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
     assert_eq!((selected.calls(), successor.calls()), (1, 0));
     drop(admission);
     let replacement = recv.try_recv().unwrap();
-    assert!(!replacement.is_finished(), "refill rejected");
+    assert_eq!(rt.block_on(replacement), Err(JoinError::Full));
     assert_eq!((group.len(), successor.calls()), (1, 1));
-    assert!(poll(&mut next, &successor.clone().into()).is_pending());
     assert_eq!(Arc::strong_count(&marker), 2);
-    replacement.abort();
-    assert_eq!(rt.block_on(replacement), Err(JoinError::Cancelled));
-    // The join can be observed before the worker delivers the retry.
-    let deadline = std::time::Instant::now() + LIMIT;
-    while successor.calls() < 2 && std::time::Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert_eq!((selected.calls(), successor.calls()), (1, 2));
+    assert_eq!((selected.calls(), successor.calls()), (1, 1));
     let Poll::Ready(task) = poll(&mut next, Waker::noop()) else {
         panic!("not admitted")
     };

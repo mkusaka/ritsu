@@ -1425,7 +1425,7 @@ impl Spawner {
         Ok(self.taken_seat())
     }
 
-    /// Public submission only. Scope waits use the reserving line below.
+    /// Public adapter: share the scope line, but return the permit on shutdown.
     #[allow(dead_code, reason = "the public adapter is wired at core replacement")]
     pub(crate) async fn retry_seat(&self) -> Result<Seat, NoRoom> {
         crate::base::checkpoint().await;
@@ -1434,10 +1434,7 @@ impl Spawner {
         }
         let seat = match self.try_seat() {
             Some(seat) => seat,
-            None => {
-                self.shared().seats.as_ref().unwrap().retry().await?;
-                self.taken_seat()
-            }
+            None => self.seat().await?,
         };
         if self.is_open() {
             Ok(seat)
