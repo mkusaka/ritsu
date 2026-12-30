@@ -72,8 +72,8 @@ pub struct ServerConfig {
     /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s.
     ///
     /// Raise it together with the size limit. 1 GiB within 10 minutes needs
-    /// 14 Mbit/s. With [Duration::MAX] only the size limit and
-    /// [min_body_rate](Self::min_body_rate) bound the time.
+    /// about 14.3 Mbit/s. [Duration::MAX] disables only this total. The limit for
+    /// each wait and [min_body_rate](Self::min_body_rate) still apply.
     pub body_total_timeout: Duration,
     /// Slowest acceptable request body, against clients that send just
     /// enough to avoid the other timeouts. The default is
