@@ -402,18 +402,6 @@ See `spawned_children_are_aborted_after_the_grace_period_and_destroyed_first`,
 `a_group_restart_waits_for_an_aborted_child_until_the_shutdown`,
 `old_restarts_leave_the_window` and `an_explicit_limit_still_stops_the_group`.
 
-### Prototype readiness table
-
-The [lock adapter](../crates/ritsu-core-proto/src/sys.rs) assumes exclusive
-access and visibility of the last unlock for both the standard mutex and the
-compact macOS mutex. The latter does not poison. Retaining unwind safety relies
-on moving waiters out before invoking or dropping user code, successful allocation
-and no internal panic under the lock. `a_forgotten_waiter_that_fails_does_not_poison_the_lock`
-exercises destructor unwind; `readiness_can_cross_a_catch_unwind_boundary` checks
-the traits. `readiness_check` exercises concurrent operations, not the mutex
-implementation in Loom. The [proof](core-readiness-proof.md) checks the table
-transitions, not these library contracts.
-
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

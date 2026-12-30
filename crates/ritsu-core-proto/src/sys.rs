@@ -10,25 +10,6 @@ mod chosen;
 mod chosen;
 pub(crate) use chosen::*;
 
-// The macOS standard mutex adds 16 bytes to the two inline waiters instead of 8.
-pub(crate) mod table {
-    #[cfg(any(not(target_os = "macos"), ritsu_model))]
-    pub use super::sync::{Mutex, MutexGuard};
-    #[cfg(all(target_os = "macos", not(ritsu_model)))]
-    pub use parking_lot::MutexGuard;
-    // As with the standard mutex, unwind from a user waker cannot expose a partial
-    // update: readiness moves waiters out before calling or dropping them.
-    #[cfg(all(target_os = "macos", not(ritsu_model)))]
-    pub type Mutex<T> = std::panic::AssertUnwindSafe<parking_lot::Mutex<T>>;
-
-    pub fn lock<T>(table: &Mutex<T>) -> MutexGuard<'_, T> {
-        #[cfg(any(not(target_os = "macos"), ritsu_model))]
-        return table.lock().unwrap();
-        #[cfg(all(target_os = "macos", not(ritsu_model)))]
-        table.lock()
-    }
-}
-
 /// The clock of the simulated world hides the one of the shared module.
 #[cfg(ritsu_model = "shuttle")]
 pub(crate) mod time {

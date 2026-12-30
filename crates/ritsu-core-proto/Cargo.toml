@@ -47,10 +47,6 @@ rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 # For signals and child processes, as in ritsu.
 signal-hook = { version = "0.4", default-features = false }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# Keep the readiness table and its lock within 48 bytes.
-parking_lot = "0.12"
-
 [dev-dependencies]
 ritsu-check = { path = "../ritsu-check" }
 ritsu-core-loom = { path = "models/loom" }
