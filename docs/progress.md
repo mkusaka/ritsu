@@ -4014,7 +4014,9 @@ not announced again is not established.
 
 The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
-passes with it. The repaired load ran four times at `d257384e` on the machine
+passes with it. The old client also failed the job with 4 workers in the
+[Checks](https://github.com/mkusaka/ritsu/actions/runs/52824057537) of
+`e20b0e64`. The repaired load ran four times at `d257384e` on the machine
 type of the failures (runs
 [1](https://github.com/mkusaka/ritsu/actions/runs/52824274308),
 [2](https://github.com/mkusaka/ritsu/actions/runs/52824286166),
@@ -4036,8 +4038,10 @@ second poll repeats an interrupted read. A read that waits receives nothing
 again, as `async_idle_repolls_already_wait_without_receiving` counts.
 
 A first repair kept an allowance for one retry in the cooperative budget. It
-needed a third budget state and a public function. The second poll covers the
-same cases below TLS too, because every layer keeps its suspended read.
+needed a third budget state and a public function, and refused reuse after two
+interruptions in a row. The second poll covers one interruption, below TLS too,
+because every layer keeps its suspended read. The scripted connections of the
+client fuzz model now stay silent for two polls. Before, they ended after one.
 
 Run `cargo +stable test --locked -p ritsu-http --test server --test client`
 and `cargo +stable test --locked -p ritsu-tls --features http --test https`.
