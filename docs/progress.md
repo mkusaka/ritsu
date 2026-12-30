@@ -3806,7 +3806,7 @@ memory worth the progress under a measured upload workload?
 
 ## Capacity handoff during waker replacement
 
-2026-12-31 — Decision 0359 rejects `564ff55e` by inspection. With one seat,
+2026-12-31 — Decision 0362 rejects `564ff55e` by inspection. With one seat,
 A's old registered waker owns the seat and releases it on its last drop.
 A's next poll installs a replacement, unlocks, and drops the old waker.
 That release selects A; the replacement callback panics once before
@@ -3872,7 +3872,7 @@ handoff after the five repairs. `accepted_tunnel_flushes_the_request_before_hand
 uses a buffered transport that suspends its first flush. The client must finish
 writing and flushing before returning the tunnel; a completed output queue is
 not a flush receipt. The tests check the scripted I/O and client decisions,
-not peer receipt. See decisions 0361 and 0362 for write-only upload completion
+not peer receipt. See decisions 0363 and 0364 for write-only upload completion
 and keeping damaged responses failed.
 
 ## Idle connection allocation census
