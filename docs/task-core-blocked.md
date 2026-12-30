@@ -100,7 +100,7 @@ guarantee. Reject lost wakes, delivery despite observed progress, or waiting
 past shutdown's limit for a blocked callback. The larger trial below has
 additional requirements that do not apply to this form.
 
-**Result: open for speed, taken into the prototype for service.** The first screen
+**Result: passed on the repeat.** The first screen
 ([x64](https://github.com/mkusaka/ritsu/actions/runs/52692076234),
 [ARM](https://github.com/mkusaka/ritsu/actions/runs/52692080375), `ea7f391b`, six rounds instead of
 seven) kept CPU/reply within 1.03 in every cell. It broke two limits on x64: replies/s 0.976 at 5,000
@@ -112,9 +112,8 @@ On top of the smaller sockets (`2aba2b1a`, eight rounds, four hosts,
 p99 was 1.079 with even pacing (hosts 0.905 to 1.194) and 1.065 with a blocked worker (duplicate 1.038).
 A wrong filter left out the 5,000 connections. Measured
 [again](https://github.com/mkusaka/ritsu/actions/runs/52702993808) on x64 with eleven rounds on four hosts, replies/s were
-1.000 of the base with both sizes and p99 1.002 and 0.989, so the first excess did not repeat. The same
-[run on ARM](https://github.com/mkusaka/ritsu/actions/runs/52702998205) is open. Without the lookout the
-prototype can wait forever, so it stays while that is open; the limits still decide the replacement.
+1.000 of the base with both sizes and p99 1.002 and 0.989, so the first excess did not repeat. On
+[ARM](https://github.com/mkusaka/ritsu/actions/runs/52702998205) replies/s were 1.018 and 1.000, p99 0.974 and 0.995, and even pacing went back to 0.985.
 
 ### Counts, not timings
 
