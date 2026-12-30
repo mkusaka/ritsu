@@ -3907,3 +3907,27 @@ TLS tests passed in each arm, including cancellation with TLS 1.2 and 1.3.
 This is not a proof of inner I/O or a timing result. Keep the default. Does
 the paired Linux screen pass, and is the extra setup work worth the saving
 for connections that have not promoted?
+
+## Demo client held by a slow backlog
+
+2026-12-31 — The mixed demo load missed its join limit first on main at
+`ad72969f`, in the job with two workers and without client diagnostics. With
+them, four `demo.yml` runs at `85a86c22` had eight jobs, of which four failed,
+three with 2 workers and one with 4. The job with 4 workers in the full Checks
+of `8d69b000` ([run](https://github.com/mkusaka/ritsu/actions/runs/52817112942))
+failed with the same report. All five reports with diagnostics show a client
+that had received a text 57 to 195 ms earlier, 120 s after the stop. It was
+busy, not asleep.
+
+The client reads slowly through a small receive buffer. Each text renewed the
+1 s limit of a receive, and the loop looked at the stop only between
+connections. The kernel of the server can hold about 1 MB for such a peer and
+still delivers it after the server has closed. In one run the server process
+had already exited. A local kernel probe with a blocking client showed the
+same slow mode at smaller buffers, so it does not need Ritsu. Why the window is
+not announced again is not established.
+
+The client now looks at the stop before each receive.
+`a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
+passes with it. No defect of the library was found, but the composed wake path
+has no model or proof. Does the repair pass on the machine type of the failures?
