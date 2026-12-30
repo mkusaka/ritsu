@@ -363,21 +363,18 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     /// Send the rest of the request after the response has ended early. The
-    /// response body must have been read to its end. Dropping the future
-    /// keeps the rest for another call.
+    /// response body must have been read to its end. This only writes; the
+    /// peer may have ended its output but still be reading. Dropping the
+    /// future keeps the rest for another call.
     pub async fn finish_request(&mut self) -> Result<(), Error> {
         if !self.body.is_done() || !self.io.buffered().is_empty() {
             return Err(Error::InvalidState("the response has not been read"));
         }
         let result = match self.receive(Wait::Sent).await {
-            Ok(None) => match self.upload.take_failure() {
+            Ok(_) => match self.upload.take_failure() {
                 None => return Ok(()),
                 Some(error) => Err(error.into()),
             },
-            Ok(Some(0)) => Err(Error::UnexpectedEof),
-            Ok(Some(_)) => Err(Error::InvalidState(
-                "the server sent data after its response",
-            )),
             Err(error) => Err(error),
         };
         self.phase = advance(self.phase, Event::Fail);

@@ -158,7 +158,7 @@ impl Upload {
 /// Which limit applies once the request has been sent.
 #[derive(Clone, Copy)]
 pub(crate) enum Wait {
-    /// Return None as soon as the request has been sent.
+    /// Send the rest of the request without reading past the response.
     Sent,
     /// Input within this time of the end of the request.
     Head(Duration),
@@ -197,6 +197,8 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
     wait: Wait,
     write_timeout: Duration,
 ) -> Result<Option<usize>, Error> {
+    // A peer can finish its output while it continues to read our request.
+    let read = !matches!(wait, Wait::Sent);
     let mut moved = Instant::now();
     let mut slice = SLICE;
     loop {
@@ -218,10 +220,15 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
         if let Some(source) = upload.source.as_mut().filter(|_| settled) {
             // Only the application delays the request now, so no limit applies.
             let next = poll_fn(|cx| source.as_mut().poll_next(cx));
-            match either(io.fill(), next).await {
-                Either::Left(filled) => return Ok(Some(filled?)),
-                Either::Right(piece) => upload.accept(piece)?,
-            }
+            let piece = if read {
+                match either(io.fill(), next).await {
+                    Either::Left(filled) => return Ok(Some(filled?)),
+                    Either::Right(piece) => piece,
+                }
+            } else {
+                next.await
+            };
+            upload.accept(piece)?;
             moved = Instant::now();
             continue;
         }
@@ -231,9 +238,11 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             .map(|piece| steps::offer(piece, upload.sent));
         let mut written = now(|| push(io, data)).await;
         if written.is_none() {
-            if let Some(filled) = now(|| io.fill()).await {
-                *reading = true;
-                return Ok(Some(filled?));
+            if read {
+                if let Some(filled) = now(|| io.fill()).await {
+                    *reading = true;
+                    return Ok(Some(filled?));
+                }
             }
             let left = write_timeout.saturating_sub(moved.elapsed());
             if left.is_zero() {
@@ -241,7 +250,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             }
             let hold = slice.min(left);
             slice = (slice * 2).min(MAX_SLICE);
-            if *reading {
+            if read && *reading {
                 if let Ok(filled) = timeout(hold, io.fill()).await {
                     return Ok(Some(filled?));
                 }
@@ -261,7 +270,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             moved = Instant::now();
             slice = SLICE;
             // Do not let a fast upload hold back an answer.
-            if !upload.is_over() {
+            if read && !upload.is_over() {
                 if let Some(filled) = now(|| io.fill()).await {
                     return Ok(Some(filled?));
                 }

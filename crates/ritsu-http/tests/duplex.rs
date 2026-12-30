@@ -216,6 +216,36 @@ fn an_early_response_leaves_the_request_unfinished_until_asked() {
 }
 
 #[test]
+fn an_upload_can_finish_after_the_peer_half_closes() {
+    use ritsu::io::{AsyncWrite, Transfer};
+
+    for reply in [OK, "HTTP/1.1 200 OK\r\n\r\nok"] {
+        let (near, mut far) = pipe(256);
+        within(async {
+            Transfer::new(reply.as_bytes())
+                .write_all(&mut far)
+                .await
+                .unwrap();
+            far.close_write().await.unwrap();
+
+            let (tx, rx) = channel::bounded(1);
+            let mut c = ClientConnection::new(near, ConnectionConfig::default());
+            let body = Body::stream(None, stream::from_receiver(rx));
+            c.send(&Method::Post, "/", &host(), body).await.unwrap();
+            assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
+            tx.send(Ok(b"late".to_vec())).await.unwrap();
+            drop(tx);
+            c.finish_request().await.unwrap();
+            drop(c);
+
+            let mut sent = Vec::new();
+            while far.read_append(&mut sent, 256).await.unwrap() != 0 {}
+            assert!(sent.ends_with(b"\r\n\r\n4\r\nlate\r\n0\r\n\r\n"));
+        });
+    }
+}
+
+#[test]
 fn a_refusal_is_readable_after_the_server_stops_reading() {
     let (near, mut far) = pipe(2000);
     let executor = LocalExecutor::new();
