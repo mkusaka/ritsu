@@ -473,3 +473,22 @@ Test a verified 16-byte stack buffer to replace them with one bounded copy.
 This cannot directly fix aligned 4 KiB (2980 → 3205 instructions; median
 passes but only two hosts ≤1.03). 1 MiB passes despite 362628 → 460493
 instructions. Instruction count alone predicts neither result.
+
+[Run 52650004640](https://github.com/mkusaka/ritsu/actions/runs/52650004640)
+at `b78bdc10`, staged tail, same settings. All duplicate ratios are valid.
+
+| Case | 1 | 2 | 3 | 4 | Median CPU | Hosts ≤1.03 |
+| --- | --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.0699/1.0036 | 1.0990/0.9872 | 1.1126/0.9964 | 1.0986/1.0013 | 1.0988 | 0 |
+| WS 4 KiB | 1.0211/1.0017 | 1.0808/1.0079 | 1.0161/1.0064 | 1.0364/1.0004 | 1.0287 | 2 |
+| WS 1 MiB | 1.0025/1.0018 | 1.0096/1.0005 | 0.9920/0.9966 | 0.9968/0.9972 | 0.9996 | 4 |
+| Chunked | 0.9808/1.0044 | 0.8976/0.9935 | 0.9420/1.0010 | 0.9326/1.0008 | 0.9373 | 4 |
+
+**Do not adopt as a gate pass.** Host 1 now executes 1179 instructions at
+125 B against 1238, but scalar XOR into the stack and a 13-byte memcpy
+remain. Removing per-byte capacity checks was insufficient. Aligned 4 KiB
+skips the tail and still takes 3206 instructions against 2980 (+7.6%).
+The isolated baseline also processes 32 bytes per branch on x86_64. The
+whole receive benchmark does not separate code generation in context from
+codec overhead; attribute neither miss solely to the tail. Next isolate
+append from receive with matched aligned and unaligned lengths.
