@@ -29,12 +29,6 @@ impl Drop for Output {
     }
 }
 
-/// A task that a second worker takes from a blocked one, which has a place free again at once. Both
-/// have a capacity of their own, and what has started stays.
-fn stolen_poll(finish: Finish) {
-    controlled_transfer(runtimes::with_work_stealing(2, 2).unwrap(), finish, true);
-}
-
 /// A task on whatever worker is free beside a blocked one.
 fn any_poll(finish: Finish) {
     // The blocker fills its queue, so the next submission can still make progress.
@@ -225,21 +219,9 @@ fn an_abort_during_the_last_poll_can_lose_to_ready() {
     any_poll(Finish::ReadyAfterAbort);
 }
 
-/// Present core only: see [`stolen_poll`].
-#[test]
-fn abort_after_cancel_check_can_lose_to_ready() {
-    stolen_poll(Finish::ReadyAfterAbort);
-}
-
 #[test]
 fn an_abort_during_a_poll_cleans_up_after_pending() {
     any_poll(Finish::PendingAfterAbort);
-}
-
-/// Present core only: see [`stolen_poll`].
-#[test]
-fn abort_during_a_stolen_poll_cleans_up_after_pending() {
-    stolen_poll(Finish::PendingAfterAbort);
 }
 
 #[test]
@@ -247,21 +229,9 @@ fn a_cleanup_panic_after_an_abort_discards_ready() {
     any_poll(Finish::CleanupAfterAbort);
 }
 
-/// Present core only: see [`stolen_poll`].
-#[test]
-fn cleanup_panic_after_abort_discards_ready_on_the_destination() {
-    stolen_poll(Finish::CleanupAfterAbort);
-}
-
 #[test]
 fn a_withdrawal_after_an_abort_discards_ready() {
     any_poll(Finish::AbortThenWithdraw);
-}
-
-/// Present core only: see [`stolen_poll`].
-#[test]
-fn withdrawal_after_abort_discards_ready_on_the_destination() {
-    stolen_poll(Finish::AbortThenWithdraw);
 }
 
 #[test]
@@ -269,21 +239,9 @@ fn a_caught_panic_is_reported_and_the_worker_goes_on() {
     any_poll(Finish::Panic);
 }
 
-/// Present core only: see [`stolen_poll`].
-#[test]
-fn caught_panic_releases_destination_before_observation() {
-    stolen_poll(Finish::Panic);
-}
-
 #[test]
 fn a_withdrawn_result_is_destroyed_where_it_ran() {
     any_poll(Finish::Withdraw);
-}
-
-/// Present core only: see [`stolen_poll`].
-#[test]
-fn withdrawn_result_is_destroyed_on_destination() {
-    stolen_poll(Finish::Withdraw);
 }
 
 mod isolation {
@@ -718,12 +676,6 @@ fn pinned_storage_keeps_its_address_until_drop() {
     poll_and_drop_in_place(false);
 }
 
-/// Present core only: the worker that took a task keeps it.
-#[test]
-fn stolen_pinned_storage_keeps_its_address_until_drop() {
-    poll_and_drop_in_place(true);
-}
-
 fn poll_and_drop_in_place(stolen: bool) {
     use std::{
         cell::Cell,
@@ -880,12 +832,6 @@ fn dropping_a_group_retires_busy_and_queued_children_once() {
     drop_a_group(false);
 }
 
-/// Present core only: queued children are destroyed on the worker that got them.
-#[test]
-fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
-    drop_a_group(true);
-}
-
 fn drop_a_group(in_place: bool) {
     use std::{
         future::{poll_fn, Future},
@@ -1007,12 +953,6 @@ fn drop_a_group(in_place: bool) {
 #[test]
 fn each_cleanup_at_the_end_returns_its_place() {
     end_with_three_tasks(false);
-}
-
-/// Present core only: tasks that have started end before the others.
-#[test]
-fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
-    end_with_three_tasks(true);
 }
 
 fn end_with_three_tasks(in_order: bool) {

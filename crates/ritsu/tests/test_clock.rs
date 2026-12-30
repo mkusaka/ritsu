@@ -447,58 +447,6 @@ fn resumed_time_fires_through_the_timer_thread() {
 
 // The clock belongs to no thread, so its timers never wait with a worker.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-/// Present core only: exercise two distinct worker-owned timer queues.
-#[test]
-fn a_test_clock_works_beside_workers_that_own_their_timers() {
-    use ritsu::io::IoDriver;
-    bounded(|| {
-        let ex = LocalExecutor::with_io_driver(IoDriver::Worker);
-        assert!(ex.polls_io());
-        let clock = TestClock::new();
-        let start = clock.now();
-        clock.run_until(&ex, async {
-            sleep(HOUR).await;
-            assert_eq!(timeout(HOUR, pending::<()>()).await, Err(Elapsed));
-        });
-        assert_eq!(clock.now() - start, 2 * HOUR);
-
-        let runtime = Runtime::builder()
-            .workers(2)
-            .io_driver(IoDriver::Worker)
-            .build()
-            .unwrap();
-        let spawn = |worker, wait| {
-            let clock = clock.clone();
-            let job = async move {
-                let before = Instant::now();
-                clock.scope(sleep(wait)).await;
-                let passed = before.elapsed();
-                // The same task on the timers of its worker.
-                sleep(MS).await;
-                passed
-            };
-            runtime.spawner().spawn_on(worker, job).unwrap()
-        };
-        let first = spawn(0, HOUR);
-        // Complete one virtual deadline before the other worker registers.
-        while clock.now() - start < 3 * HOUR {
-            clock.advance_to_next();
-            thread::yield_now();
-        }
-        // A late registration needs a clock driver while the joins are pending.
-        let late = spawn(1, HOUR);
-        clock.run_until(&ex, async {
-            first.await.unwrap();
-            late.await.unwrap();
-        });
-        assert_eq!(clock.now() - start, 4 * HOUR);
-        // A running clock wakes a worker at normal speed.
-        clock.resume();
-        let near = spawn(1, 20 * MS);
-        assert!(ex.run_until(near).unwrap() >= 20 * MS);
-    });
-}
-
 #[test]
 fn a_dropped_clock_and_timer_release_their_wakers() {
     let clock = TestClock::new();

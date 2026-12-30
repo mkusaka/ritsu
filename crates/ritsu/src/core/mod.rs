@@ -20,6 +20,8 @@ mod closing;
 mod driver;
 mod duty;
 pub(crate) mod executor;
+#[cfg(test)]
+mod local;
 mod marks;
 mod park;
 mod place;

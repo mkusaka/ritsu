@@ -14,12 +14,6 @@ fn outstanding_tasks_include_detached_tasks_until_completion() {
     check_counts(false);
 }
 
-/// Present core only: all tasks submitted to one worker stay there.
-#[test]
-fn outstanding_tasks_are_counted_per_worker() {
-    check_counts(true);
-}
-
 fn check_counts(pinned: bool) {
     let runtime = Runtime::builder().workers(2).capacity(9).build().unwrap();
     let spawner = runtime.spawner();

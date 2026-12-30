@@ -3,7 +3,7 @@
 //! The future lies in a box in a table of its thread, and the task holds its number. So
 //! this needs no unsafe code of ours. The box also takes the output, which makes two
 //! allocations for a task.
-use crate::{
+use super::{
     runtime::start_pinned,
     slab::Slab,
     task::{AbortHandle, Handle, JoinError},

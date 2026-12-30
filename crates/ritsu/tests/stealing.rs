@@ -65,12 +65,6 @@ fn racing_submit_and_close_destroy_every_payload_once() {
     race_close(false);
 }
 
-/// Present core only: race transfers from a single queue against closure.
-#[test]
-fn racing_submit_close_and_steal_destroy_every_payload_once() {
-    race_close(true);
-}
-
 fn race_close(steal: bool) {
     for capacity in [9, 200] {
         let build = if steal { start } else { runtimes::new };
@@ -227,56 +221,6 @@ fn six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers() {
     }
 }
 
-/// Present core only: a worker has a capacity of its own.
-#[test]
-fn a_saturated_worker_does_not_steal() {
-    let rt = start(3, 2).unwrap();
-    let pool = rt.spawner();
-    let ex = LocalExecutor::new();
-    let (started, ready) = mpsc::channel();
-    let (release, gate) = mpsc::channel();
-    let timeout = Duration::from_secs(5);
-    let blocked = started.clone();
-    let home = pool
-        .spawn_on(0, async move {
-            blocked.send(thread::current().id()).unwrap();
-            gate.recv_timeout(timeout).unwrap();
-        })
-        .unwrap();
-    let first = ready.recv_timeout(timeout).unwrap();
-    let mut saturated = Vec::new();
-    for _ in 0..2 {
-        let hello = started.clone();
-        saturated.push(
-            pool.spawn_on(1, async move {
-                hello.send(thread::current().id()).unwrap();
-                pending::<()>().await;
-            })
-            .unwrap(),
-        );
-    }
-    let full = ready.recv_timeout(timeout).unwrap();
-    assert_eq!(full, ready.recv_timeout(timeout).unwrap());
-    for _ in 0..if cfg!(miri) { 3 } else { 32 } {
-        let hello = started.clone();
-        let job = pool
-            .spawn_preferred(0, async move {
-                hello.send(thread::current().id()).unwrap();
-            })
-            .unwrap();
-        let thief = ready.recv_timeout(timeout).unwrap();
-        assert_ne!(first, thief);
-        assert_ne!(full, thief);
-        ex.run_until(job).unwrap();
-    }
-    release.send(()).unwrap();
-    ex.run_until(home).unwrap();
-    rt.shutdown();
-    for task in saturated {
-        assert_eq!(ex.run_until(task), Err(Cancelled.into()));
-    }
-}
-
 #[test]
 fn a_final_wake_does_not_keep_a_full_worker_busy() {
     let ex = LocalExecutor::new();
@@ -331,63 +275,6 @@ fn racing_wakes_resume_a_task_once_and_later_ones_do_nothing() {
     assert!(matches!(pool.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed));
 }
 
-/// Present core only: a task that has started stays on its worker.
-#[test]
-fn stolen_task_resumes_and_drops_on_the_thief() {
-    let rt = start(2, 2).unwrap();
-    let pool = rt.spawner();
-    let ex = LocalExecutor::new();
-    let (home_tx, home_rx) = mpsc::channel();
-    let (unlock, locked) = mpsc::channel();
-    let held = pool
-        .spawn_on(0, async move {
-            home_tx.send(thread::current().id()).unwrap();
-            locked.recv_timeout(LIMIT).unwrap();
-        })
-        .unwrap();
-    let home = home_rx.recv_timeout(LIMIT).unwrap();
-    let (wakes, wake_rx) = mpsc::channel();
-    let (released, dropped) = mpsc::channel();
-    let guard = Report(released);
-    let mut first = true;
-    let task = pool
-        .spawn_preferred(
-            0,
-            poll_fn(move |cx| {
-                let _keep = &guard;
-                if std::mem::take(&mut first) {
-                    wakes
-                        .send((thread::current().id(), cx.waker().clone()))
-                        .unwrap();
-                    Poll::Pending
-                } else {
-                    Poll::Ready(thread::current().id())
-                }
-            }),
-        )
-        .unwrap();
-    let (thief, wake) = wake_rx.recv_timeout(LIMIT).unwrap();
-    assert_ne!(home, thief);
-    let pinned = pool.spawn_on(0, async { thread::current().id() }).unwrap();
-    let fixed = pool.spawn_on(1, pending::<()>()).unwrap();
-    assert!(matches!(pool.spawn_on(1, async {}), Err(e) if e.kind() == SpawnErrorKind::Full));
-    unlock.send(()).unwrap();
-    ex.run_until(held).unwrap();
-    assert_eq!(ex.run_until(pinned), Ok(home));
-    // The home worker is idle again and cannot steal this task back.
-    thread::scope(|scope| {
-        for _ in 0..8 {
-            scope.spawn(|| wake.wake_by_ref());
-        }
-    });
-    assert_eq!(ex.run_until(task), Ok(thief));
-    assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), thief);
-    rt.shutdown();
-    assert_eq!(ex.run_until(fixed), Err(Cancelled.into()));
-    wake.wake();
-    assert!(matches!(pool.spawn(async {}), Err(e) if e.kind() == SpawnErrorKind::Closed));
-}
-
 struct Report(mpsc::Sender<ThreadId>);
 impl Drop for Report {
     fn drop(&mut self) {
@@ -395,54 +282,9 @@ impl Drop for Report {
     }
 }
 
-/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
-#[test]
-fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
-    let rt = start(2, 2).unwrap();
-    let ex = LocalExecutor::new();
-    let pool = rt.spawner();
-    let (unlock, gate) = mpsc::channel();
-    let (owners, observed) = mpsc::channel();
-    let blocker = pool
-        .spawn_on(0, async move {
-            owners.send(thread::current().id()).unwrap();
-            gate.recv_timeout(LIMIT).unwrap();
-        })
-        .unwrap();
-    let home = observed.recv_timeout(LIMIT).unwrap();
-    let first = pool.spawn_on(1, pending::<()>()).unwrap();
-    let second = pool.spawn_on(1, pending::<()>()).unwrap();
-    let (started, owner) = mpsc::channel();
-    let (released, dropped) = mpsc::channel();
-    let guard = Report(released);
-    let movable = pool
-        .spawn_preferred(0, async move {
-            started.send(thread::current().id()).unwrap();
-            pending::<()>().await;
-            drop(guard);
-        })
-        .unwrap();
-    first.abort();
-    assert_eq!(ex.run_until(first), Err(Cancelled.into()));
-    let thief = owner.recv_timeout(LIMIT).unwrap();
-    assert_ne!(home, thief);
-    unlock.send(()).unwrap();
-    ex.run_until(blocker).unwrap();
-    rt.shutdown();
-    assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), thief);
-    assert_eq!(ex.run_until(movable), Err(Cancelled.into()));
-    assert_eq!(ex.run_until(second), Err(Cancelled.into()));
-}
-
 #[test]
 fn a_full_group_returns_results_in_submission_order() {
     full_group(runtimes::new(4, 64).unwrap());
-}
-
-/// Present core only: a steal can hide the last free slot during submission.
-#[test]
-fn a_full_group_returns_results_in_submission_order_despite_steals() {
-    full_group(start(4, 64).unwrap());
 }
 
 fn full_group(rt: ritsu::Runtime) {

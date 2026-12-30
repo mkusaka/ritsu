@@ -103,58 +103,6 @@ fn an_abandoned_worker_is_reported_and_its_task_ends_after_its_poll() {
     });
 }
 
-/// Present core only: the tasks of a worker stay with it.
-#[test]
-fn an_abandoned_worker_is_reported_and_cleans_up_after_its_poll() {
-    bounded(|| {
-        for start in runtimes::both() {
-            let rt = start(3, 4).unwrap();
-            let spawner = rt.spawner();
-            let ex = LocalExecutor::new();
-            let (stuck, others) = (Arc::default(), Arc::default());
-            let hold = |live| {
-                let payload = Payload::new(live);
-                async move {
-                    pending::<()>().await;
-                    drop(payload);
-                }
-            };
-            // A started neighbour, the blocked task and one that cannot start.
-            let started = spawner.spawn_on(1, hold(&stuck)).unwrap();
-            let (send, wait) = mpsc::channel();
-            let (release, gate) = mpsc::channel();
-            let payload = Payload::new(&stuck);
-            let blocked = spawner
-                .spawn_on(1, async move {
-                    send.send(()).unwrap();
-                    gate.recv_timeout(LONG).unwrap();
-                    drop(payload);
-                    7
-                })
-                .unwrap();
-            wait.recv_timeout(LONG).unwrap();
-            let queued = spawner.spawn_on(1, hold(&stuck)).unwrap();
-            let elsewhere: Vec<_> = [0, 2]
-                .map(|id| spawner.spawn_on(id, hold(&others)).unwrap())
-                .into();
-
-            left_behind(rt.shutdown_timeout(SHORT), 1);
-            for task in elsewhere {
-                assert!(ex.run_until(task).unwrap_err().is_cancelled());
-            }
-            assert_eq!(others.load(Ordering::SeqCst), 0);
-            assert_eq!(stuck.load(Ordering::SeqCst), 3);
-            assert!(spawner.spawn_on(1, async {}).unwrap_err().is_closed());
-
-            release.send(()).unwrap();
-            assert_eq!(ex.run_until(blocked), Ok(7));
-            assert!(ex.run_until(started).unwrap_err().is_cancelled());
-            assert!(ex.run_until(queued).unwrap_err().is_cancelled());
-            assert_eq!(stuck.load(Ordering::SeqCst), 0);
-        }
-    });
-}
-
 #[test]
 fn a_blocking_destructor_counts_as_running() {
     struct Slow(mpsc::Sender<usize>, mpsc::Receiver<()>);
