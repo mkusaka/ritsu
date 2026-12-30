@@ -253,7 +253,7 @@ Tokio only. The better of these two is the measure for that value in that cell, 
 - **If only the second one is missed,** that is no exception by itself. A report shows the distance to the present core and to Tokio apart, what was tried and what one gets for it, and the owner decides.
 - Help within about 1 ms stays promised, and CPU is not bought with a worse p99.
 
-What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. So equal is possible, with no room to spare. Handing over only the surplus
+What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.
 
 ### Checked beside the conditions

@@ -130,7 +130,9 @@ precedence over gains or mixed signals elsewhere. No local timing counts.
 2026-12-31 — [Run 52795358973](https://github.com/mkusaka/ritsu/actions/runs/52795358973)
 at `cab97d32`, three machines per architecture, all pairs valid. The verdict
 is **inconclusive, mixed** on x86_64 and on aarch64. By the rules above the
-feature stays opt-in. Ratios of candidate to control, one for each machine:
+feature is not adopted and stays opt-in. That does not refute it: a measurement
+whose controls agree can reopen the decision. Ratios of candidate to control,
+one for each machine:
 
 | Case and metric | x86_64 | aarch64 |
 | --- | --- | --- |
