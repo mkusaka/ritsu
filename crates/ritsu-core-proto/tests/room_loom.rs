@@ -168,6 +168,142 @@ fn close_tells_the_whole_line_during_refund_and_cancellation() {
     });
 }
 
+fn parked(
+    room: &Arc<Room>,
+) -> (
+    Pin<Box<impl Future<Output = Result<(), NoRoom>> + '_>>,
+    Arc<Calls>,
+) {
+    let calls = Arc::new(Calls(AtomicUsize::new(0)));
+    let mut wait = Box::pin(room.model_retry());
+    let waker = Waker::from(calls.clone());
+    assert!(wait
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    (wait, calls)
+}
+
+#[test]
+fn retry_registration_cannot_miss_a_return() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(1, 2, 1));
+        assert!(room.try_take_at(0));
+        let other = room.clone();
+        let release = thread::spawn(move || other.give_back_at(1).run());
+        let calls = Arc::new(Calls(AtomicUsize::new(0)));
+        let waker = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = std::pin::pin!(room.model_retry());
+        let first = wait.as_mut().poll(&mut cx);
+        release.join().unwrap();
+        assert_eq!(calls.0.load(SeqCst), usize::from(first.is_pending()));
+        if first.is_pending() {
+            assert_eq!(room.used(), 0);
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        } else {
+            assert_eq!(first, Poll::Ready(Ok(())));
+        }
+        assert_eq!(room.used(), 1);
+    });
+}
+
+#[test]
+fn retry_cancel_and_failed_delivery_pass_only_once() {
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("failed delivery")
+        }
+    }
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(1, 1, 1));
+        assert!(room.try_take(1));
+        let mut first = Box::pin(room.model_retry());
+        let waker = Waker::from(Arc::new(Fail));
+        assert!(first
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let (_second, a) = parked(&room);
+        let (_third, b) = parked(&room);
+        let other = room.clone();
+        let release = thread::spawn(move || other.give_back_at(0).run());
+        drop(first);
+        release.join().unwrap();
+        assert_eq!((a.0.load(SeqCst), b.0.load(SeqCst)), (1, 0));
+        assert!(room.try_take_at(0));
+        assert!(!room.try_take_at(0));
+    });
+}
+
+#[test]
+fn retry_stolen_place_is_rechecked_or_rearmed_at_the_head() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(1, 1, 1));
+        assert!(room.try_take(1));
+        let (mut first, a) = parked(&room);
+        let (_second, b) = parked(&room);
+        room.give_back_at(0).run();
+        assert_eq!(a.0.load(SeqCst), 1);
+        assert!(room.try_take_at(0));
+        let other = room.clone();
+        let release = thread::spawn(move || other.give_back_at(0).run());
+        let waker = Waker::from(a.clone());
+        let mut cx = Context::from_waker(&waker);
+        let retry = first.as_mut().poll(&mut cx);
+        release.join().unwrap();
+        if retry.is_pending() {
+            assert_eq!((a.0.load(SeqCst), b.0.load(SeqCst)), (2, 0));
+            assert_eq!(first.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        } else {
+            assert_eq!(retry, Poll::Ready(Ok(())));
+            assert_eq!((a.0.load(SeqCst), b.0.load(SeqCst)), (1, 1));
+        }
+        assert_eq!(room.used(), 1);
+    });
+}
+
+#[test]
+fn retry_two_returns_never_offer_an_old_free_place_again() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(2, 1, 1));
+        assert!(room.try_take(2));
+        let (_first, a) = parked(&room);
+        let (_second, b) = parked(&room);
+        let (_third, c) = parked(&room);
+        let other = room.clone();
+        let release = thread::spawn(move || other.give_back_at(0).run());
+        room.give_back_at(0).run();
+        release.join().unwrap();
+        assert_eq!([a, b, c].map(|w| w.0.load(SeqCst)), [1, 1, 0]);
+        assert_eq!(room.used(), 0);
+        assert!(room.try_take(2));
+    });
+}
+
+#[test]
+fn retry_close_detaches_the_whole_remaining_line() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(1, 1, 1));
+        assert!(room.try_take(1));
+        let mut waits = [parked(&room), parked(&room)];
+        let other = room.clone();
+        let release = thread::spawn(move || other.give_back_at(0).run());
+        room.close().run();
+        release.join().unwrap();
+        for (wait, calls) in &mut waits {
+            assert_eq!(calls.0.load(SeqCst), 1);
+            assert_eq!(
+                wait.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(NoRoom::Closed))
+            );
+        }
+        assert_eq!(room.used(), 0);
+        assert!(!room.try_take_at(0));
+    });
+}
+
 /// One unit is always free, but it moves: the other thread gives its own back at one part and takes
 /// the one at the other part. Three moves keep it ahead of somebody who looks at both parts twice.
 #[test]

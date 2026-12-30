@@ -1563,6 +1563,10 @@ impl Spawner {
     }
 }
 
+#[cfg(all(test, not(ritsu_model)))]
+#[path = "runtime/retry_tests.rs"]
+mod retry_tests;
+
 /// The place of one task in a runtime. Dropping it gives the place back.
 pub(crate) struct Seat(Option<Spawner>);
 impl Seat {

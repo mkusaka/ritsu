@@ -3688,3 +3688,19 @@ checks 54 and 198 obligations. `bash scripts/timer-control.sh` rejects 28
 changes; `python3 scripts/duty-proof.py` rejects 45. The unbounded SC window
 proof needs the native observation and retry adapters. Can the same tracked
 invariant span the actual scan loads, role borrow and wake or rearm?
+
+## 2026-12-30 — Public capacity wakes are retries
+
+The ten [admission ports](../crates/ritsu-core-proto/src/runtime/retry_tests.rs)
+failed against the prototype grant wait and passed with `retry_seat`. Run
+`cargo +stable test --locked -p ritsu-core-proto --lib retry_tests` for those,
+refusal before cancellation and coexistence with FIFO grants. `--test room_loom
+retry_ -- --nocapture` covered 73 executions in five bounded races, including
+panic versus cancellation and two returns settling together. These are not
+proofs of the stock atomics or callback progress.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 22 obligations and rejected six FIFO and ten retry controls. See
+[locked history claims, assumptions and operation counts](core-park-proof.md#retry-admission).
+The public runtime is unchanged. Will all ten original cases pass through
+the adapter at the next rehearsal, including result and cleanup ordering?
