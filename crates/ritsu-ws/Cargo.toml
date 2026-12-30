@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+repository = "https://github.com/mkusaka/ritsu"
+readme = "README.md"
+categories = ["asynchronous", "web-programming::websocket"]
+keywords = ["websocket", "async", "ritsu"]
 description = "WebSocket (RFC 6455) for Ritsu byte streams"
 
 [lints.rust]
@@ -18,14 +22,14 @@ http = ["dep:ritsu-http"]
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 getrandom = { version = "0.4", features = ["std"] }
 sha1 = { version = "0.11", default-features = false }
-ritsu = { path = "../ritsu" }
+ritsu = { version = "0.1.0", path = "../ritsu" }
 # Reads the heads of the handshake.
-ritsu-http-proto = { path = "../ritsu-http-proto" }
-ritsu-http = { path = "../ritsu-http", optional = true }
+ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
+ritsu-http = { version = "0.1.0", path = "../ritsu-http", optional = true }
 
 [dev-dependencies]
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
-ritsu-http = { path = "../ritsu-http" }
+ritsu-http = { version = "0.1.0", path = "../ritsu-http" }
 # Tests and examples of the feature run without a flag.
-ritsu-ws = { path = ".", features = ["http"] }
+ritsu-ws = { version = "0.1.0", path = ".", features = ["http"] }

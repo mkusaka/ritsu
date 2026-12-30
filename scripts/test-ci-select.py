@@ -69,7 +69,9 @@ class Table(unittest.TestCase):
     def test_records(self):
         self.check(NONE, edit=["docs/plan.md"])
         self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "docs/proof-guide.md", "docs/memory.md"])
-        self.check(NONE, edit=["AGENTS.md", "LICENSE-MIT", "docs/proof-gaps.txt", "scripts/similar.txt"])
+        self.check(NONE, edit=["AGENTS.md", "docs/proof-gaps.txt", "scripts/similar.txt"])
+        for path in ("LICENSE-MIT", "crates/ritsu/LICENSE-APACHE", "crates/ritsu/README.md", "scripts/packages.sh"):
+            self.check({"stable"}, edit=[path])
         self.check(NONE, add=["docs/new.md", "perf/new.csv"])
         self.check(NONE, remove=["docs/design.md"])
 

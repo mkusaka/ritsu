@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+description = "Ritsu I/O adapters for futures-io, Tokio and Hyper"
+repository = "https://github.com/mkusaka/ritsu"
+readme = "README.md"
+categories = ["asynchronous", "network-programming"]
+keywords = ["async", "io", "ritsu", "compatibility"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
@@ -16,7 +21,7 @@ hyper = ["dep:hyper", "dep:ritsu"]
 [dependencies]
 futures-io = { version = "0.3", optional = true }
 hyper = { version = "1", optional = true }
-ritsu = { path = "../ritsu", optional = true }
+ritsu = { version = "0.1.0", path = "../ritsu", optional = true }
 # Only the I/O traits. Do not enable features here.
 tokio = { version = "1", default-features = false, optional = true }
 
@@ -30,12 +35,12 @@ hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "http2"] }
 pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-ritsu-core-proto = { path = "../ritsu-core-proto" }
-ritsu-http = { path = "../ritsu-http" }
-ritsu-http-replay = { path = "../../perf/h2-server", features = ["unstable-h2"] }
-ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
-ritsu-tls = { path = "../ritsu-tls", features = ["platform-verifier"] }
-ritsu-ws = { path = "../ritsu-ws" }
+ritsu-core-proto = { version = "0.1.0", path = "../ritsu-core-proto" }
+ritsu-http = { version = "0.1.0", path = "../ritsu-http" }
+ritsu-http-replay = { version = "0.1.0", path = "../../perf/h2-server", features = ["unstable-h2"] }
+ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }
+ritsu-tls = { version = "0.1.0", path = "../ritsu-tls", features = ["platform-verifier"] }
+ritsu-ws = { version = "0.1.0", path = "../ritsu-ws" }
 # "rt" only to ask whether a runtime exists. No test starts one.
 tokio = { version = "1", default-features = false, features = ["io-util", "rt"] }
 tower-service = "0.3"

@@ -60,6 +60,7 @@ case "${1:-all}" in
     python3 scripts/tcb.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
+    bash scripts/packages.sh
     cargo +stable nextest run --workspace --locked
     cargo +stable nextest run --locked -p ritsu --features diagnostics --test diagnostics --test diagnostics_hooks
     cargo +stable nextest run --locked -p ritsu-core-proto --features counters,diagnostics,test-clock --test counters --test diagnostics --test test_clock
@@ -189,6 +190,7 @@ case "${1:-all}" in
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
+    bash scripts/packages.sh
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   stress-thread|stress-worker)

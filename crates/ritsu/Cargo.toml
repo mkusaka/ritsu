@@ -4,12 +4,17 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+description = "Cooperative async runtime with local and multithreaded executors, timers and I/O"
+repository = "https://github.com/mkusaka/ritsu"
+readme = "README.md"
+categories = ["asynchronous", "network-programming"]
+keywords = ["async", "runtime", "executor"]
 
 [dependencies]
 pin-project-lite = "0.2"
-ritsu-macros = { path = "../ritsu-macros", optional = true }
-verus-async = { path = "../verus-async" }
-verus-memory = { path = "../verus-memory" }
+ritsu-macros = { version = "0.1.0", path = "../ritsu-macros", optional = true }
+verus-async = { version = "0.1.0", path = "../verus-async" }
+verus-memory = { version = "0.1.0", path = "../verus-memory" }
 
 [[bench]]
 name = "spawn_join"
@@ -51,5 +56,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_m
 
 [dev-dependencies]
 # Tests and examples reach the internal parts without a flag.
-ritsu = { path = ".", features = ["internals"] }
+ritsu = { version = "0.1.0", path = ".", features = ["internals"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

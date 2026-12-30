@@ -310,6 +310,9 @@ class Tree:
             members = [p[:-len("/Cargo.toml")] for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)]
             for folder in rule.get("builds", []):
                 found |= self.built(members if folder == WORKSPACE else [folder], rule.get("without", ()))
+            if suite == "stable":
+                # Package lists and licence comparisons also depend on non-code files.
+                found |= {p for p in self.files if re.fullmatch(r"(?:crates/[^/]+/)?(?:LICENSE-(?:MIT|APACHE)|README\.md)", p)}
             if rule.get("manifests"):
                 found |= {p for p in self.files if p.endswith("Cargo.toml")}
             if rule.get("proves"):

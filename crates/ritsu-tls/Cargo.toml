@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+description = "TLS streams and HTTPS client connections for Ritsu using rustls"
+repository = "https://github.com/mkusaka/ritsu"
+readme = "README.md"
+categories = ["asynchronous", "network-programming"]
+keywords = ["tls", "rustls", "ritsu"]
 
 [features]
 default = ["aws-lc-rs", "tls12"]
@@ -23,16 +28,16 @@ http = ["dep:ritsu-http"]
 test-clock = ["ritsu/test-clock"]
 
 [dependencies]
-ritsu = { path = "../ritsu" }
-ritsu-http = { path = "../ritsu-http", optional = true }
+ritsu = { version = "0.1.0", path = "../ritsu" }
+ritsu-http = { version = "0.1.0", path = "../ritsu-http", optional = true }
 rustls = { version = "0.23.49", default-features = false, features = ["std"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
 webpki-roots = { version = "1", optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
-ritsu-http = { path = "../ritsu-http" }
-ritsu-ws = { path = "../ritsu-ws" }
+ritsu-http = { version = "0.1.0", path = "../ritsu-http" }
+ritsu-ws = { version = "0.1.0", path = "../ritsu-ws" }
 
 [[example]]
 name = "https_get"

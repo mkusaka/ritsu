@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+repository = "https://github.com/mkusaka/ritsu"
+readme = "README.md"
+categories = ["web-programming", "parser-implementations"]
+keywords = ["http", "parser", "ritsu"]
 description = "HTTP/1.1 parser and encoder without I/O, shared by ritsu-http and ritsu-ws"
 
 [features]
@@ -15,11 +19,11 @@ unstable-h3 = ["unstable-h2"]
 
 [dev-dependencies]
 # Tests reach HTTP/2 without a flag.
-ritsu-http-proto = { path = ".", features = ["unstable-h2"] }
+ritsu-http-proto = { version = "0.1.0", path = ".", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The random generator of the tests.
-ritsu = { path = "../ritsu" }
+ritsu = { version = "0.1.0", path = "../ritsu" }
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]
