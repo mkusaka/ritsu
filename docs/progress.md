@@ -4016,3 +4016,15 @@ The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
 passes with it. No defect of the library was found, but the composed wake path
 has no model or proof. Does the repair pass on the machine type of the failures?
+
+## Independent checks at proof boundaries
+
+2026-12-31 — [Five checks, controls and ten fixes](checkers.md). Kani checked
+native cell replacement for two slots and rejected a shifted pointer. iRC11
+verified 26 obligations including the production token decisions; a relaxed
+take lost the required view. The history and the actual ring remain assumed.
+Shuttle exposed the one-poll idle read, Loom reproduced fast retries on the
+adaptive experiment's parent, and proptest shrank a reversed WebSocket block
+order to 32 bytes. These tests do not establish service or kernel behavior.
+Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
+linked page. Will the weekly hosted run justify more native cell harnesses?
