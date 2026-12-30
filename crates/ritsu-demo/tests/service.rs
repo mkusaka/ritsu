@@ -564,6 +564,8 @@ fn a_client_that_does_not_read_is_disconnected() {
     let web = site.web();
     run(async {
         let mut deaf = join(&server, "deaf").await;
+        // The WebSocket upgrade can finish before the room subscribes this client.
+        assert_eq!(text(&mut deaf).await.unwrap(), "here 1 deaf");
         let mut fast = join(&server, "fast").await;
         let long = "x".repeat(4000);
         // More than the buffers of both sockets hold. The author is never
