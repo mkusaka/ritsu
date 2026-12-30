@@ -5,7 +5,7 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d .tools/tls.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src/stream" "$tmp/proofs"
-cp crates/ritsu-tls/proofs/{transport,sender_history}.rs "$tmp/proofs/"
+cp crates/ritsu-tls/proofs/{transport,sender_history,split_wake}.rs "$tmp/proofs/"
 reject() {
     local routine=$1
     shift
@@ -20,6 +20,12 @@ reject() {
     fi
     echo "Rejected $4"
 }
+reject register 'Side::Read => &mut pair.0' 'Side::Read => &mut pair.1' 'ensures match side' 'reader overwriting writer' fanout split_wake
+reject detach 'pair.1.take()' 'None' 'out == *old(pair)' 'lost detached writer' fanout split_wake
+reject deliver 'd.send(reader);' '' 'ensures calls' 'missing reader wake' fanout split_wake
+reject deliver 'd.send(writer);' '' 'ensures calls' 'missing writer wake' fanout split_wake
+reject deliver 'if !matches!(running, Some(Side::Write))' 'if true' 'ensures calls' 'waking running writer' fanout split_wake
+reject record '*fault = Some(Fault::Fresh(error));' '*fault = None;' 'ensures *final(fault)' 'unlatched send error' fault
 reject more 'Poll::Ready(Err(error)) => return Poll::Ready(Err(error))' 'Poll::Ready(Err(_)) => return Poll::Ready(Ok(0))' 'event(*old(source)' 'error as clean EOF'
 reject read 'Some(e));' 'None);' 'match out.0' 'lost deferred error'
 reject read 'count += n' 'return (Poll::Ready(Ok(count)), None)' 'match out.0' 'unreported plaintext prefix'
@@ -39,6 +45,14 @@ if "$verus" "$tmp/proofs/transport.rs" --verify-root --verify-function publicati
     exit 1
 fi
 echo 'Rejected publication for another session'
+python3 scripts/mutate.py crates/ritsu-tls/proofs/transport.rs "$tmp/proofs/transport.rs" \
+    'if ready {' 'if true {'
+if "$verus" "$tmp/proofs/transport.rs" --verify-root --verify-function resume_records >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'assertion failed' "$tmp/log" || ! grep -Fq 'collected(cut).is_prefix_of(sent(*io))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected pending drain reported complete'
 cp crates/ritsu-tls/proofs/transport.rs "$tmp/proofs/"
 reject write 'let _ = first_batch(io, guard);' 'let _ = guard;' 'match out' 'accepted bytes without record collection' output
 reject begin_close 'if !*closed {' 'if true {' 'requests(*final(conn))' 'repeated close notification'

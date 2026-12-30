@@ -60,12 +60,36 @@ fn next_batch(mut w: Window, bytes: &[u8], n: usize)
 }
 
 fn both_halves<E: fault::Error<K>, K: Copy>(error: E) {
-    let mut slot = Some(fault::Fault::Fresh(error));
+    let mut slot = None;
+    fault::record(&mut slot, Err(error));
     let first = fault::check::<E, K>(&mut slot);
     let second = fault::check::<E, K>(&mut slot);
     assert(first == Err(error));
     assert(second.is_err() && fault::kind::<E, K>(second.unwrap_err()) == fault::kind::<E, K>(error));
     assert(slot.is_some());
+}
+
+// A later caller (including shutdown) drives the same sender. No progress premise.
+fn resume_records<P,E,S: output::Writer<P,E>,H>(done: &steps::Complete<H>, io: &mut S, parts: &[P])
+    requires output::intact(*old(io)),
+{
+    use output::*;
+    let ghost before = *io;
+    let result = write(done, io, parts);
+    let ghost cut = *io;
+    let ready = records(io);
+    assert(result.is_none() ==> accepted(*io) == accepted(before));
+    if let Some(Ok(n)) = result {
+        assert(accepted(*io) == accepted(before) + offered(parts@).take(n as int));
+    }
+    if !io.failed() {
+        assert(sent(before).is_prefix_of(sent(*io)));
+        assert(collected(before).is_prefix_of(collected(cut)));
+        assert(collected(cut).is_prefix_of(sent(*io) + remaining(*io)));
+        if ready {
+            assert(collected(cut).is_prefix_of(sent(*io)));
+        }
+    }
 }
 
 fn retry_shutdown<C: steps::Notify>(mut conn: C) {

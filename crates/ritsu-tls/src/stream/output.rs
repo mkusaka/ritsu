@@ -171,6 +171,8 @@ fn first_batch<S: Records>(io: &mut S, guard: S::Guard) -> bool {
 #[cfg_attr(verus_only, verus_spec(out =>
     requires intact(*old(io)),
     ensures intact(*final(io)), failed(*old(io)) ==> failed(*final(io)),
+        collected(*old(io)).is_prefix_of(collected(*final(io))),
+        !failed(*final(io)) ==> sent(*old(io)).is_prefix_of(sent(*final(io))),
         (closed(*old(io)) || failed(*old(io))) ==> out.is_some() && out.unwrap().is_err() && accepted(*final(io)) == accepted(*old(io)),
         match out {
             None => accepted(*final(io)) == accepted(*old(io)),

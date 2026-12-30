@@ -3744,3 +3744,15 @@ Recheck the [examples](coming-from-tokio.md#first-programs) with
 `cargo +stable test --locked --doc -p ritsu -p ritsu-http -p ritsu-tls -p ritsu-ws --features ritsu/signal,ritsu-tls/http`
 (93 passed on macOS). Should the owned write keep the short name? See the
 [ranked proposals](api-review.md#five-first-programs-ranked-proposals).
+
+## TLS split wake and resumed output
+
+2026-12-30 — [Reproduction and limits](tls-proof.md#reproduce). Verus checks
+registration, detachment and dispatch on the production pair, send error
+installation through both reports, and the collected prefix across a later
+record drain. All four roots passed fresh. The two control scripts rejected
+missing wakes, a lost failure, a premature drain and the earlier controls.
+The targeted TLS tests passed (67), as did six bounded Loom cases. These
+are not proofs of callback service, pinned I/O effects or the rustls alert
+queue. How can the close request and the ciphertext FIFO share a history
+when rustls may already have queued a fatal alert?

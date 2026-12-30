@@ -178,9 +178,7 @@ impl<W: AsyncWrite + 'static> Sender<W> {
             };
             buffer.clear();
             self.buffer = buffer;
-            if let Err(error) = result {
-                self.fault = Some(Fault::Fresh(error));
-            }
+            fault::record(&mut self.fault, result);
             self.wakers.finish(side);
         }
         Poll::Ready(())
