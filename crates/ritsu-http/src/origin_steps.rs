@@ -74,7 +74,7 @@ fn fold(b: u8) -> u8 {
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out == same(a@, b@)))]
-fn matches(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn matches(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

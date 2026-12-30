@@ -28,23 +28,9 @@ impl fmt::Display for InvalidHeader {
 }
 impl std::error::Error for InvalidHeader {}
 
-/// Header fields in wire order. Names compare without case. Every stored
-/// field has been validated, so encoding one cannot inject another line.
-///
-/// Debug output hides the values of Authorization, Proxy-Authorization, Cookie,
-/// Set-Cookie, Sec-WebSocket-Protocol and names passed to
-/// [mark_sensitive](Self::mark_sensitive). It shows all others.
-#[derive(Clone, Default)]
-#[cfg_attr(verus_only, verus_verify)]
-pub struct Headers {
-    /// Entries in order, each with three lengths in front. A
-    /// parser also collects the next line behind them.
-    text: Vec<u8>,
-    /// Bytes of complete entries.
-    end: usize,
-    /// Further names whose values Debug hides.
-    sensitive: Box<[String]>,
-}
+#[path = "selection.rs"]
+mod selection;
+pub use selection::Headers;
 
 impl<'a> Iterator for Entries<'a> {
     type Item = (&'a [u8], &'a [u8]);
@@ -136,7 +122,9 @@ impl Headers {
     pub fn set(&mut self, name: &str, value: impl AsRef<[u8]>) -> Result<(), InvalidHeader> {
         let last = self.end;
         self.append(name, value)?;
-        self.keep(|at, other| at == last || !other.eq_ignore_ascii_case(name.as_bytes()));
+        self.keep(crate::compact::bytes(|at, other: &[u8]| {
+            at == last || !other.eq_ignore_ascii_case(name.as_bytes())
+        }));
         Ok(())
     }
 
@@ -149,12 +137,9 @@ impl Headers {
 
     /// Remove every field of this name.
     pub fn remove(&mut self, name: &str) {
-        self.keep(|_, other| !other.eq_ignore_ascii_case(name.as_bytes()));
-    }
-
-    /// Keep only fields whose name is accepted.
-    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.keep(|_, name| keep(as_text(name)));
+        self.keep(crate::compact::bytes(|_, other: &[u8]| {
+            !other.eq_ignore_ascii_case(name.as_bytes())
+        }));
     }
 
     /// First value of this name. Another program can use the last one, so read a

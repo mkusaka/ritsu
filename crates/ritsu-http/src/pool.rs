@@ -10,7 +10,10 @@ use crate::{
     body::Body,
     client::{ClientConnection, ConnectionConfig},
     proto::{Headers, InvalidHeader, Method, ResponseHead},
-    url::{origins, Origin, Scheme, Url},
+    url::{
+        follow::{Issued, Ready, Sent, Ticket},
+        resolve_target, Origin, Scheme, Url,
+    },
     Error,
 };
 use ritsu::{
@@ -359,30 +362,35 @@ impl<C: Connect> Client<C> {
         &self,
         mut method: Method,
         url: &str,
-        mut headers: Headers,
+        headers: Headers,
         mut body: Body,
     ) -> Result<ClientResponse<C::Stream>, Error> {
         if headers.contains("host") {
             return Err(InvalidHeader::Name.into());
         }
-        let mut url = Url::parse(url).map_err(Error::other)?;
+        let mut ready = Ready::start(Url::parse(url).map_err(Error::other)?, headers);
         let mut redirects = self.0.config.max_redirects;
         loop {
             let replay = body.replay();
-            let response = self.exchange(&method, &url, &headers, body).await?;
+            let (sent, ticket) = ready.dispatch();
+            let (response, issued) = self.exchange(&method, &sent, ticket, body).await?;
             if redirects == 0 {
                 return Ok(response);
             }
             redirects -= 1;
             let code = response.head.status.code();
-            let location = response.head.headers.get_str("location");
-            let next = location.and_then(|location| url.join(location).ok());
-            let Some(next) = next else {
+            let Some(raw) = response.head.headers.get("location") else {
                 return Ok(response);
             };
-            let moved = !next.origin().same_as(url.origin());
-            let downgrade =
-                url.origin().scheme() == Scheme::Https && next.origin().scheme() == Scheme::Http;
+            let Some((next, current, end, location)) =
+                sent.locate(issued, raw, ritsu_http_proto::valid_host)
+            else {
+                return Ok(response);
+            };
+            let Ok(target) = resolve_target(&current, location, end) else {
+                return Ok(response);
+            };
+            let (moved, downgrade) = next.policy();
             let get;
             body = match redirect(
                 code,
@@ -404,20 +412,18 @@ impl<C: Connect> Client<C> {
                     body
                 }
             };
-            if origins::filter_needed(get, moved) {
-                headers.retain(|name| origins::forward(name.as_bytes(), get, moved));
-            }
-            url = next;
+            ready = next.advance(target, get);
         }
     }
 
     async fn exchange(
         &self,
         method: &Method,
-        url: &Url,
-        headers: &Headers,
+        sent: &Sent,
+        ticket: Ticket,
         body: Body,
-    ) -> Result<ClientResponse<C::Stream>, Error> {
+    ) -> Result<(ClientResponse<C::Stream>, Issued), Error> {
+        let (url, headers, issued) = sent.parts(ticket);
         let Shared {
             connector,
             config,
@@ -445,7 +451,7 @@ impl<C: Connect> Client<C> {
             let mut replay = prepare(body.replay(), method.is_idempotent());
             let result = connection.attempt(Some(idle), method, url.target(), &headers, body);
             match result.await {
-                Ok(head) => return Ok(answered(head, pooled, lease)),
+                Ok(head) => return Ok((answered(head, pooled, lease), issued)),
                 Err(failed) => match retry_body(&mut replay, failed.unanswered) {
                     Some(replay) => body = replay,
                     None => return Err(failed.error),
@@ -475,7 +481,7 @@ impl<C: Connect> Client<C> {
             .connection
             .send(method, url.target(), &headers, body)
             .await?;
-        Ok(answered(head, pooled, lease))
+        Ok((answered(head, pooled, lease), issued))
     }
 
     /// Number of idle connections that have not expired.

@@ -21,7 +21,9 @@ cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/su
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
 mkdir -p "$tmp/ritsu-http/src"
 cp crates/ritsu-http/src/{server_steps,server_input,transport_steps}.rs "$tmp/ritsu-http/src/"
-cp crates/ritsu-http-proto/src/{plain,packed,compact,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
+mkdir -p "$tmp/verus-memory/proofs/support"
+cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
+cp crates/ritsu-http-proto/src/{plain,packed,compact,collect,declared,headers,selection,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"
@@ -158,8 +160,8 @@ http_parser_control() {
     cp "$proto/src/$src.rs" "$tmp/http/src/"
     echo "Rejected HTTP/1 $src mutation: $2"
 }
-http_parser_control Headers::keep headers::incoming 'self.end = self.text.len();' 'self.end = 0;' 'assertion failed'
-http_parser_control Headers::keep headers::incoming 'compact(&mut self.text, self.end, keep)' 'compact(&mut self.text, 0, keep)' 'postcondition not satisfied'
+http_parser_control Headers::keep headers::selection 'self.end = self.text.len();' 'self.end = 0;' 'assertion failed'
+http_parser_control Headers::keep headers::selection 'compact(&mut self.text, self.end, keep)' 'compact(&mut self.text, 0, keep)' 'postcondition not satisfied'
 http_parser_control content_length declared 'number(item, 10)' 'number(item, 16)' 'postcondition not satisfied'
 http_parser_control content_length declared '!consistent(length, value)' 'false' 'assertion failed'
 http_parser_control coding declared 'chunked || is_token(item)' 'true' 'postcondition not satisfied'

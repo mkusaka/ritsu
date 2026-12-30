@@ -177,22 +177,26 @@ The [capacity proof](http-client-proof.md#open-capacity) uses `Counter` at a ser
 
 ### HTTP redirects
 
-The [redirect proof](http-client-proof.md#redirect-fields) starts after authority
-splitting, scheme recognition, host lowercasing and numeric port parsing. It
-trusts `Url::join` to supply the next parsed key and the pool's derived Eq and
-Hash to compare normalized keys. `redirects_and_pool_keys_agree` checks lookup,
-including explicit defaults and bracketed IPv6. [Headers::keep](http-client-proof.md#from-retain-to-compact)
-checks the complete prefix and installs the truncated length given well-formed
-storage. We trust `Headers::retain` to pass the callback through once per name,
-`as_text` to receive validated ASCII tokens and preserve their bytes through
-`from_utf8` and `as_bytes`, and the redirect callback to return `forward` for
-those bytes and the current hop. Arbitrary stateful callbacks need not agree
-with a pure predicate. `retention_preserves_bytes_and_visits_repeated_names_in_order` checks the
-adapter and opaque values. `redirects_are_opt_in_and_shed_credentials_across_origins`
-checks that `follow` reuses the filtered list, including after returning to the
-first origin, and passes the right rewrite and move decisions. The proofs do
-not verify async dispatch, header serialization or arbitrary secrets embedded
-in allowed values. No new external specifications are used.
+The [redirect proof](http-client-proof.md#redirect-fields) takes the bytes of
+one Location value. It uses the [shared UTF-8 contract](../crates/verus-memory/proofs/support/std_specs.rs)
+for checked conversion of the value, host and field names. The new
+`str::to_ascii_lowercase` specification assumes length preservation and
+bytewise folding of ASCII A–Z only. `urls_split_into_origin_and_target` and
+`redirects_and_pool_keys_agree` exercise case, explicit defaults, bracketed
+IPv6 and lookup with the derived Eq and Hash. `valid_host` is a total gate:
+no facts about its answer are needed for the origin of an accepted reference.
+Host grammar, including the standard IPv6 parser, is tested, not proved.
+
+[Selection](http-client-proof.md#from-retain-to-compact) assumes well-formed
+storage. Token validation supplies ASCII names. A stateful callback need not
+agree with any predicate; the redirect closure does. The test
+`retention_preserves_bytes_and_visits_repeated_names_in_order` covers the
+stateful API and opaque values. `redirects_are_opt_in_and_shed_credentials_across_origins`
+exercises first-value lookup, target merging, method choice, reuse of the
+filtered list across awaits and serialization, including a return to the first
+origin. We rely on Rust ownership and privacy for the permit moves. Verus does
+not check the generated future, the initial call count, dispatch to the peer,
+or secrets embedded in allowed values.
 
 ### Address family
 

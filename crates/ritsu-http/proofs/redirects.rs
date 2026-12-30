@@ -1,16 +1,33 @@
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, allocator_ext)]
+#[path = "../../verus-memory/proofs/support/std_specs.rs"]
+mod std_specs;
 #[path = "../src/origin_steps.rs"]
+mod origins;
+#[path = "../src/url_steps.rs"]
 mod steps;
+#[path = "../src/location.rs"]
+mod location;
 #[path = "../../ritsu-http-proto/src/packed.rs"]
 mod packed;
 #[path = "../../ritsu-http-proto/src/compact.rs"]
 mod compact;
-use steps::*;
-use packed::{fields, valid};
+#[path = "../../ritsu-http-proto/src/selection.rs"]
+mod selection;
+use origins::*;
+use packed::fields;
+use selection::Headers;
+use location::Url;
+#[path = "../src/follow.rs"]
+mod follow;
+use follow::{Ready, changed};
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 fn main() {}
 
 verus! {
+pub assume_specification[str::to_ascii_lowercase](s:&str) -> (r:String)
+    ensures vstd::utf8::encode_utf8(r@).len() == s.spec_bytes().len(),
+        forall|i:int| 0 <= i < s.spec_bytes().len() ==> #[trigger] vstd::utf8::encode_utf8(r@)[i] == lower(s.spec_bytes()[i]);
+
 proof fn disjoint(n: Seq<u8>)
     ensures credential(n) ==> !content(n) && !preference(n),
 {
@@ -28,65 +45,84 @@ proof fn disjoint(n: Seq<u8>)
 
 type Field = (Seq<u8>,Seq<u8>);
 
-fn hop(text: &mut Vec<u8>, get: bool, moved: bool)
-    requires valid(old(text)@),
-    ensures valid(final(text)@),
-        fields(final(text)@) == fields(old(text)@).filter(|x:Field| allowed(x.0,get,moved)),
-        forall|i:int| 0 <= i < fields(final(text)@).len() ==> !credential(#[trigger] fields(final(text)@)[i].0)
-            || (!moved && fields(old(text)@).contains(fields(final(text)@)[i])),
+spec fn private_field(n:Seq<u8>) -> bool { !content(n) && !preference(n) }
+spec fn clean(h:Headers) -> bool {
+    let f = fields(h.raw_bytes());
+    forall|j:int| 0 <= j < f.len() ==> !private_field(#[trigger] f[j].0) && !credential(f[j].0)
+}
+
+fn hop(r:Ready, raw:&[u8], get:bool, target:String, valid:impl Fn(&[u8])->bool) -> (out:Option<Ready>)
+    requires r.list().wf(), forall|b:&[u8]| valid.requires((b,)),
+    ensures out is Some ==> {
+        let next = out.unwrap();
+        &&& next.list().wf()
+        &&& exists|end:int| #[trigger] location::resolved(raw@,Some(&r.key()),next.key(),end)
+        &&& (clean(r.list()) || changed(r.key(),next.key())) ==> clean(next.list())
+    },
 {
-    let keep = |_:usize, n:&[u8]| -> (out:bool)
-        ensures out == allowed(n@,get,moved),
-    { forward(n,get,moved) };
-    let end = text.len();
-    assert(text@.take(end as int) =~= text@);
-    let ghost p = |n:Seq<u8>| allowed(n,get,moved);
-    compact::compact(text,end,keep);
-    assert(compact::agrees(keep,p));
-    let ghost before = fields(old(text)@);
-    let ghost test = |x:Field| p(x.0);
-    assert(fields(text@) == fields(old(text)@.take(end as int)).filter(test));
-    assert(test =~= (|x:Field| allowed(x.0,get,moved)));
-    assert forall|i:int| 0 <= i < fields(text@).len() implies !credential(#[trigger] fields(text@)[i].0)
-        || (!moved && before.contains(fields(text@)[i])) by {
-        before.lemma_filter_pred(test,i);
-        assert(before.filter(test).contains(fields(text@)[i]));
-        before.lemma_filter_contains_rev(test,fields(text@)[i]);
-        disjoint(fields(text@)[i].0);
+    let (sent,ticket) = r.dispatch();
+    let (url,h,issued) = sent.parts(ticket);
+    assert(url.origin == r.key() && *h == r.list());
+    let (pending,_,end,_) = sent.locate(issued,raw,valid)?;
+    let (moved,_) = pending.policy();
+    let next = pending.advance(target,get);
+    assert(location::resolved(raw@,Some(&r.key()),next.key(),end as int));
+    if get || moved {
+        let ghost before = fields(r.list().raw_bytes());
+        let ghost after = fields(next.list().raw_bytes());
+        let ghost test = |x:Field| vstd::utf8::valid_utf8(x.0) && allowed(x.0,get,moved);
+        assert(after == before.filter(test));
+        assert forall|j:int| 0 <= j < after.len() && (clean(r.list()) || moved) implies
+            !private_field(#[trigger] after[j].0) && !credential(after[j].0) by {
+            before.lemma_filter_pred(test,j);
+            assert(before.filter(test).contains(after[j]));
+            before.lemma_filter_contains_rev(test,after[j]);
+            let k = choose|k:int| 0 <= k < before.len() && before[k] == after[j];
+            disjoint(after[j].0);
+        }
     }
+    Some(next)
 }
 
-// Arbitrary pairs include every connected chain, including returns and loops.
-type Hop = (bool, Origin, Origin);
-spec fn changed(h: Hop) -> bool {
-    h.1.scheme != h.2.scheme || h.1.port != h.2.port ||
-        !same(vstd::utf8::encode_utf8(h.1.host@),vstd::utf8::encode_utf8(h.2.host@))
+type Hop = (Vec<u8>,bool,String);
+spec fn link(hop:Hop, a:Origin, b:Origin) -> bool {
+    exists|end:int| #[trigger] location::resolved(hop.0@,Some(&a),b,end)
 }
-
-fn history(text: &mut Vec<u8>, hops: &[Hop])
-    requires valid(old(text)@),
-    ensures valid(final(text)@),
-        (exists|k:int| 0 <= k < hops.len() && #[trigger] changed(hops@[k])) ==>
-            forall|j:int| 0 <= j < fields(final(text)@).len() ==> !credential(#[trigger] fields(final(text)@)[j].0),
+spec fn chain(keys:Seq<Origin>, hops:Seq<Hop>, first:Origin, out:Ready) -> bool {
+    &&& keys.len() == hops.len()+1 && keys[0] == first && keys.last() == out.key()
+    &&& forall|i:int| 0 <= i < hops.len() ==> #[trigger] link(hops[i],keys[i],keys[i+1])
+    &&& (exists|i:int| 0 <= i < hops.len() && #[trigger] changed(keys[i],keys[i+1])) ==> clean(out.list())
+}
+fn history(url:Url,h:Headers,hops:&[Hop],valid:impl Fn(&[u8])->bool + Copy) -> (out:Option<(Ready,Ghost<Seq<Origin>>)>)
+    requires h.wf(), forall|b:&[u8]| valid.requires((b,)),
+    ensures out is Some ==> out.unwrap().0.list().wf(),
+        out is Some ==> chain(out.unwrap().1@,hops@,url.origin,out.unwrap().0),
 {
+    let mut r = Ready::start(url,h);
+    let ghost mut keys = seq![url.origin];
     let mut i = 0;
     while i < hops.len()
-        invariant i <= hops.len(), valid(text@),
-            (exists|k:int| 0 <= k < i && #[trigger] changed(hops@[k])) ==>
-                forall|j:int| 0 <= j < fields(text@).len() ==> !credential(#[trigger] fields(text@)[j].0),
+        invariant i <= hops.len(), r.list().wf(), forall|b:&[u8]| valid.requires((b,)),
+            keys.len() == i+1, keys[0] == url.origin, keys.last() == r.key(),
+            forall|k:int| 0 <= k < i ==> #[trigger] link(hops@[k],keys[k],keys[k+1]),
+            (exists|k:int| 0 <= k < i && #[trigger] changed(keys[k],keys[k+1])) ==> clean(r.list()),
         decreases hops.len() - i,
     {
-        let ghost before = fields(text@);
-        let get = hops[i].0;
-        let moved = !hops[i].2.same_as(&hops[i].1);
-        assert(moved == changed(hops@[i as int]));
-        if filter_needed(get,moved) { hop(text,get,moved); }
-        assert forall|j:int| 0 <= j < fields(text@).len() && credential(#[trigger] fields(text@)[j].0) implies
-            !(exists|k:int| 0 <= k <= i && #[trigger] changed(hops@[k])) by {
-            let k = choose|k:int| 0 <= k < before.len() && before[k] == fields(text@)[j];
+        let ghost previous = keys;
+        r = hop(r,&hops[i].0,hops[i].1,hops[i].2.clone(),valid)?;
+        proof {
+            keys = keys.push(r.key());
+            assert forall|k:int| 0 <= k <= i implies #[trigger] link(hops@[k],keys[k],keys[k+1]) by {
+                if k < i { assert(link(hops@[k],previous[k],previous[k+1])); }
+            }
+            assert forall|k:int| 0 <= k <= i && #[trigger] changed(keys[k],keys[k+1]) implies clean(r.list()) by {
+                if k < i { assert(changed(previous[k],previous[k+1])); }
+            }
         }
         i += 1;
     }
+    assert(chain(keys,hops@,url.origin,r));
+    Some((r,Ghost(keys)))
 }
 
 // Derived pool keys compare stored host bytes exactly. A normalized host

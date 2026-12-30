@@ -5,11 +5,49 @@ use super::packed::{fields, name, tail, valid, value, word};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+// Own the callback rather than capturing a mutable borrow in a second closure.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) enum Keep<B, T> {
+    Bytes(B),
+    Text(T),
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == Keep::Bytes(f)))]
+pub(crate) fn bytes<B>(f: B) -> Keep<B, impl FnMut(&str) -> bool> {
+    typed(Keep::Bytes(f), |_: &str| false)
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == input))]
+fn typed<B, T>(input: Keep<B, T>, _: T) -> Keep<B, T> {
+    input
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == Keep::Text(f)))]
+pub(crate) fn text<T>(f: T) -> Keep<impl FnMut(usize, &[u8]) -> bool, T> {
+    typed_text(Keep::Text(f), |_: usize, _: &[u8]| false)
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == input))]
+fn typed_text<B, T>(input: Keep<B, T>, _: B) -> Keep<B, T> {
+    input
+}
+
 #[cfg(verus_only)]
 verus! {
 #[verifier::prophetic]
-pub open spec fn agrees<F: FnMut(usize, &[u8]) -> bool>(f: F, p: spec_fn(Seq<u8>) -> bool) -> bool {
-    forall|i:usize, s:&[u8], b:bool| f.ensures((i,s),b) ==> b == p(s@)
+pub(crate) open spec fn total<B: FnMut(usize,&[u8])->bool,T: FnMut(&str)->bool>(f:Keep<B,T>) -> bool {
+    match f {
+        Keep::Bytes(b) => forall|i:usize,s:&[u8]| b.requires((i,s)),
+        Keep::Text(t) => forall|s:&str| t.requires((s,)),
+    }
+}
+#[verifier::prophetic]
+pub(crate) open spec fn agrees<B: FnMut(usize,&[u8])->bool,T: FnMut(&str)->bool>(f:Keep<B,T>,p:spec_fn(Seq<u8>)->bool) -> bool {
+    match f {
+        Keep::Bytes(b) => forall|i:usize,s:&[u8],r:bool| b.ensures((i,s),r) ==> r == p(s@),
+        Keep::Text(t) => (forall|s:&str,r:bool| t.ensures((s,),r) ==> r == p(vstd::utf8::encode_utf8(s@)))
+            && forall|n:Seq<u8>| !vstd::utf8::valid_utf8(n) ==> !p(n),
+    }
 }
 spec fn selected(s: Seq<u8>, p: spec_fn(Seq<u8>) -> bool) -> Seq<u8>
     decreases s.len(),
@@ -48,11 +86,15 @@ proof fn stable(s: Seq<u8>, p: spec_fn(Seq<u8>) -> bool)
 
 #[cfg_attr(verus_only, verus_spec(
     requires end <= old(text).len(), valid(old(text)@.take(end as int)),
-        forall|i:usize, s:&[u8]| keep.requires((i,s)),
+        total(keep),
     ensures forall|p:spec_fn(Seq<u8>)->bool| #[trigger] agrees(keep,p) ==> (
         valid(final(text)@) && fields(final(text)@) == fields(old(text)@.take(end as int)).filter(|x:(Seq<u8>,Seq<u8>)| p(x.0))),
 ))]
-pub(crate) fn compact(text: &mut Vec<u8>, end: usize, mut keep: impl FnMut(usize, &[u8]) -> bool) {
+pub(crate) fn compact<B: FnMut(usize, &[u8]) -> bool, T: FnMut(&str) -> bool>(
+    text: &mut Vec<u8>,
+    end: usize,
+    mut keep: Keep<B, T>,
+) {
     let (mut from, mut to) = (0, 0);
     #[cfg(verus_only)]
     proof_decl! { let ghost original = keep; }
@@ -61,7 +103,7 @@ pub(crate) fn compact(text: &mut Vec<u8>, end: usize, mut keep: impl FnMut(usize
             valid(text@.subrange(from as int,end as int)),
             forall|p:spec_fn(Seq<u8>)->bool| #[trigger] agrees(keep,p) ==>
                 text@.take(to as int) + selected(text@.subrange(from as int,end as int),p) == selected(old(text)@.take(end as int),p),
-            forall|i:usize, s:&[u8]| keep.requires((i,s)),
+            total(keep),
         decreases end - from,
     ))]
     while from < end {
@@ -72,7 +114,13 @@ pub(crate) fn compact(text: &mut Vec<u8>, end: usize, mut keep: impl FnMut(usize
         }
         // The complete suffix is nonempty, so it contains a full entry.
         let (size, key, _) = Entries(&text[from..end]).split().unwrap();
-        let retain = keep(from, key);
+        let retain = match &mut keep {
+            Keep::Bytes(f) => f(from, key),
+            Keep::Text(f) => match std::str::from_utf8(key) {
+                Ok(name) => f(name),
+                Err(_) => false,
+            },
+        };
         if retain {
             text.copy_within(from..from + size, to);
             to += size;

@@ -35,6 +35,20 @@ pub open spec fn decimal(d: Seq<u8>) -> int
 {
     if d.len() == 0 { 0 } else { decimal(d.drop_last()) * 10 + d.last() - 48 }
 }
+proof fn overflow(d: Seq<u8>, k: int)
+    requires 0 <= k <= d.len(), decimal(d.take(k)) > 65535,
+        forall|j:int| 0 <= j < d.len() ==> 48 <= #[trigger] d[j] <= 57,
+    ensures decimal(d) > 65535,
+    decreases d.len(),
+{
+    if k == d.len() {
+        assert(d.take(k) =~= d);
+    } else {
+        assert(d.drop_last().take(k) =~= d.take(k));
+        overflow(d.drop_last(), k);
+        assert(d[d.len() - 1] >= 48);
+    }
+}
 }
 
 // valid_host has already checked that every byte is a digit.
@@ -66,7 +80,7 @@ pub(super) fn explicit_port(digits: &[u8]) -> Option<u16> {
         i += 1;
         if n > 65535 {
             #[cfg(verus_only)]
-            proof! { super::overflow(digits@, i as int); }
+            proof! { overflow(digits@, i as int); }
             return None;
         }
     }
