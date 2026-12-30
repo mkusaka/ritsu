@@ -142,6 +142,56 @@ fn streamed_bodies_are_framed_and_checked() {
 }
 
 #[test]
+fn a_failed_upload_never_completes_later() {
+    // The source goes on after each failure. Nothing of that may be sent.
+    let failed = || Err(Error::other("source"));
+    let text = |text: &str| Ok(text.as_bytes().to_vec());
+    for (length, list) in [
+        (None, vec![text("ab"), failed(), text("c")]),
+        (Some(3), vec![text("ab"), failed(), text("c")]),
+        (Some(3), vec![text("ab"), text("cd"), text("e")]),
+    ] {
+        let (script, output) = Script::new([Step::After("\r\n\r\n", OK.into()), Step::Stall]);
+        within(async {
+            let mut c = ClientConnection::new(script, ConnectionConfig::default());
+            let body = Body::stream(length, stream::iter(list));
+            c.send(&Method::Post, "/", &host(), body).await.unwrap();
+            assert_eq!(c.read_to_end(9).await.unwrap(), b"ok");
+            for _ in 0..3 {
+                assert!(c.finish_request().await.is_err(), "{length:?}");
+            }
+            assert!(!c.is_reusable());
+        });
+        let sent = output.text().split_once("\r\n\r\n").unwrap().1.to_owned();
+        assert_eq!(
+            sent,
+            if length.is_some() {
+                "ab"
+            } else {
+                "2\r\nab\r\n"
+            }
+        );
+    }
+}
+
+#[test]
+fn a_refused_upload_never_counts_as_sent() {
+    let (near, mut far) = pipe(100);
+    within(async {
+        let mut c = ClientConnection::new(near, ConnectionConfig::default());
+        let mut reply = ritsu::io::Transfer::new(OK.as_bytes());
+        reply.write_all(&mut far).await.unwrap();
+        let body = vec![0; 1000];
+        c.send(&Method::Post, "/", &host(), body).await.unwrap();
+        assert_eq!(c.read_to_end(9).await.unwrap(), b"ok");
+        drop(far);
+        for _ in 0..3 {
+            assert!(matches!(c.finish_request().await, Err(Error::Io(_))));
+        }
+    });
+}
+
+#[test]
 fn an_early_response_leaves_the_request_unfinished_until_asked() {
     let (tx, rx) = channel::bounded(1);
     let (script, output) = Script::new([Step::After("\r\n\r\n", OK.into()), Step::Stall]);

@@ -69,6 +69,71 @@ fn pipelined_requests_answer_in_order_for_every_split() {
 }
 
 #[test]
+fn an_empty_line_after_a_request_leaves_the_connection_idle() {
+    let post = "POST /1 HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nx";
+    let get = "GET /2 HTTP/1.1\r\nHost: a\r\n\r\n";
+    let mut limits = config();
+    limits.header_timeout = Duration::from_millis(20);
+    let pause = || Step::Pause(Duration::from_millis(200));
+    // The empty line comes with the body or alone.
+    for lines in [vec!["\r\n"], vec!["", "\r\n"]] {
+        let mut steps = vec![Step::Data((post.to_owned() + lines[0]).into())];
+        steps.extend(lines[1..].iter().map(|line| Step::Data((*line).into())));
+        steps.extend([pause(), Step::Data(get.into())]);
+        let (text, result) = run(Script::new(steps), limits.clone(), echo);
+        assert_eq!(text, ok("/1:x") + &ok("/2:"), "{lines:?}");
+        result.unwrap();
+    }
+    // Shutdown ends the wait as for any idle connection.
+    let (script, output) =
+        Script::new([Step::Data((post.to_owned() + "\r\n").into()), Step::Stall]);
+    let token = CancellationToken::new();
+    let connection = ServerConnection::new(script, config()).shutdown(token.clone());
+    let stop = async {
+        ritsu::time::sleep(Duration::from_millis(50)).await;
+        token.cancel();
+    };
+    let serving = ritsu::time::timeout(Duration::from_secs(5), connection.run(&echo));
+    let (result, ()) = within(ritsu::future::join(serving, stop));
+    result.expect("shutdown was not noticed").unwrap();
+    assert_eq!(output.text(), ok("/1:x"));
+}
+
+#[test]
+fn a_raised_limit_does_not_hide_lost_bytes() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        exchange.limit_body(3);
+        let (mut all, mut raised) = (Vec::new(), false);
+        loop {
+            let mut piece = [0; 2];
+            match exchange.read(&mut piece).await {
+                Ok(0) => break,
+                Ok(n) => all.extend_from_slice(&piece[..n]),
+                Err(Error::BodyTooLarge) if !raised => {
+                    raised = true;
+                    exchange.limit_body(9);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        exchange.respond(Response::new(Status::OK).body(all)).await
+    };
+    let head = "POST / HTTP/1.1\r\nHost: a\r\n";
+    let input = format!(
+        "{head}Transfer-Encoding: chunked\r\n\r\n\
+         2\r\nab\r\n2\r\ncd\r\n2\r\nef\r\n0\r\n\r\n"
+    );
+    let (text, result) = run(Script::text(&input), config(), handler);
+    assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+    assert!(matches!(result, Err(Error::BodyTooLarge)));
+    // An announced length fails before any byte, so nothing is lost.
+    let input = format!("{head}Content-Length: 6\r\n\r\nabcdef");
+    let (text, result) = run(Script::text(&input), config(), handler);
+    assert!(text.ends_with("\r\n\r\nabcdef"), "{text}");
+    result.unwrap();
+}
+
+#[test]
 fn ready_pipeline_wins_even_with_no_wait_budget() {
     let mut limits = config();
     limits.idle_timeout = Duration::ZERO;

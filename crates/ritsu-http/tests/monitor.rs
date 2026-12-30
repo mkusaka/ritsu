@@ -55,6 +55,7 @@ fn start(capacity: usize, change: impl FnOnce(&mut ServeConfig)) -> Server {
         stream.read_exact(&mut byte).await?;
         match byte[0] {
             b'+' => Ok(stream),
+            b'!' => panic!("requested"),
             _ => Err(io::Error::other("handshake")),
         }
     };
@@ -135,6 +136,10 @@ fn every_failure_names_its_client_stage_and_reason() {
         let (stage, error) = server.failure(&client).await;
         assert!(matches!((stage, error), (Stage::Setup, Error::Io(_))));
 
+        let client = server.send("!").await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Setup, Error::Io(_))));
+
         let client = server.send("+GET\r\n\r\n").await;
         let (stage, error) = server.failure(&client).await;
         let expected = ParseError::InvalidRequestLine;
@@ -188,9 +193,9 @@ fn every_failure_names_its_client_stage_and_reason() {
         until(&server.monitor, 0, 0).await;
         assert!(server.events.try_recv().is_none());
         let stats = server.monitor.stats();
-        assert_eq!((stats.failed, stats.total_connections), (9, 10));
+        assert_eq!((stats.failed, stats.total_connections), (10, 11));
         assert_eq!((stats.total_requests, stats.lost_events), (6, 0));
-        assert_eq!(server.stop().await.failed, 9);
+        assert_eq!(server.stop().await.failed, 10);
     });
 }
 

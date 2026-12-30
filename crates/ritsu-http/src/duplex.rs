@@ -11,6 +11,7 @@ use ritsu::{
     coop::checkpoint,
     future::{either, Either},
     io::{AsyncRead, AsyncWrite},
+    stream,
     time::timeout,
 };
 use std::{
@@ -65,8 +66,11 @@ impl Upload {
         self.is_over() && self.failure.is_none()
     }
 
+    /// Later calls report the same kind of failure.
     pub fn take_failure(&mut self) -> Option<io::Error> {
-        self.failure.take()
+        let failure = self.failure.as_mut()?;
+        let kind = failure.kind();
+        Some(std::mem::replace(failure, kind.into()))
     }
 
     /// Time since the end of the request, zero while it is being sent.
@@ -111,8 +115,18 @@ impl Upload {
         Ok(())
     }
 
-    /// Queue the next piece of the source, or the end of the body.
+    /// Queue the next piece of the source, or the end of the body. After a
+    /// failure, asking the source again must not complete a damaged body.
     fn accept(&mut self, piece: Option<Result<Vec<u8>, Error>>) -> Result<(), Error> {
+        let result = self.queue_next(piece);
+        if result.is_err() {
+            let failed = || Err(Error::InvalidState("the request body has failed"));
+            self.source = Some(Box::pin(stream::iter(std::iter::repeat_with(failed))));
+        }
+        result
+    }
+
+    fn queue_next(&mut self, piece: Option<Result<Vec<u8>, Error>>) -> Result<(), Error> {
         let mut out = Vec::new();
         match (piece.transpose()?, &mut self.left) {
             (Some(piece), None) => encode_chunk(&mut out, &piece),
