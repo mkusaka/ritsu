@@ -20,9 +20,9 @@
 //! | No urgent data was reported | A read stops there |
 use crate::{
     base::budget,
-    driver::{Alarm, Driver},
+    driver::{Alarm, Driver, Kind},
     readiness::{self, Signs, Ticket},
-    runtime::{self, Home},
+    runtime,
     sys::{events::Queue, sync::Arc as Shared, time, Event},
     time::later,
 };
@@ -66,51 +66,35 @@ pub struct Io<S: Watch> {
     place: OnceLock<Place>,
     /// Whether the file can live on after this, or the descriptor.
     shared: AtomicBool,
+    // Only a local place can promote, and its successor is permanent.
+    promoted: AtomicBool,
 }
 
-#[derive(Clone)]
-enum Owner {
-    Worker(Shared<Home>),
+type Owner = Shared<Driver>;
+
+fn nearest() -> io::Result<(Owner, Option<usize>)> {
     #[cfg(not(ritsu_model))]
-    Local(Arc<Driver>),
+    if let Some(driver) = crate::executor::current() {
+        return Ok((driver, Some(0)));
+    }
+    let worker = runtime::nearest();
     #[cfg(not(ritsu_model))]
-    Foreign(Arc<Driver>),
+    if worker.is_err() {
+        return Ok((crate::executor::fallback()?, None));
+    }
+    worker
 }
 
-impl Owner {
-    fn nearest() -> io::Result<(Self, Option<usize>)> {
+fn away(home: &Owner) -> bool {
+    match home.kind {
         #[cfg(not(ritsu_model))]
-        if let Some(driver) = crate::executor::current() {
-            return Ok((Self::Local(driver), Some(0)));
-        }
-        let worker = runtime::nearest().map(|(home, worker)| (Self::Worker(home), worker));
-        #[cfg(not(ritsu_model))]
-        if worker.is_err() {
-            return Ok((Self::Foreign(crate::executor::fallback()?), None));
-        }
-        worker
-    }
-
-    fn driver(&self) -> &Driver {
-        match self {
-            Self::Worker(home) => &home.shared.driver,
-            #[cfg(not(ritsu_model))]
-            Self::Local(driver) | Self::Foreign(driver) => driver,
-        }
-    }
-
-    fn away(&self) -> bool {
-        #[cfg(not(ritsu_model))]
-        if let Self::Local(driver) = self {
-            return !crate::executor::here(driver);
-        }
-        false
+        Kind::Local => !crate::executor::here(home),
+        _ => false,
     }
 }
 
 pub(crate) struct Place {
     home: Owner,
-    promoted: AtomicBool,
     key: u64,
     readiness: Arc<Readiness>,
 }
@@ -150,6 +134,7 @@ impl<S: Watch> Io<S> {
             source: Some(source),
             place: OnceLock::new(),
             shared: AtomicBool::new(true),
+            promoted: AtomicBool::new(false),
         }
     }
 
@@ -205,7 +190,7 @@ impl<S: Watch> Io<S> {
     #[cold]
     fn place_after(&self, old: &Place) -> io::Result<Arc<Place>> {
         // Held while the source is added, so there is only one. The next driver never locks this.
-        let mut moved = old.home.driver().moved();
+        let mut moved = old.home.moved();
         if let Some(place) = moved.get(&old.key) {
             return Ok(place.clone());
         }
@@ -224,7 +209,7 @@ impl<S: Watch> Io<S> {
     #[cfg(not(ritsu_model))]
     #[cold]
     fn promote(&self, old: &Place) -> io::Result<()> {
-        let driver = old.home.driver();
+        let driver = &old.home;
         let mut moved = driver.moved();
         if moved.contains_key(&old.key) {
             return Ok(());
@@ -241,18 +226,18 @@ impl<S: Watch> Io<S> {
         moved.insert(
             old.key,
             Arc::new(Place {
-                home: Owner::Foreign(next),
+                home: next,
                 key,
                 readiness,
-                promoted: AtomicBool::new(false),
             }),
         );
-        old.promoted.store(true, Relaxed);
+        // A stale false only retries under moved; exclusive teardown sees the store.
+        self.promoted.store(true, Relaxed);
         Ok(())
     }
 
     fn leave(&self, place: &Place) {
-        let driver = place.home.driver();
+        let driver = &place.home;
         if self.shared.load(Relaxed) {
             driver.remove_with(place.key, |queue| self.get_ref().forget(queue));
         } else {
@@ -262,7 +247,7 @@ impl<S: Watch> Io<S> {
 
     #[cold]
     fn leave_later_ones(&self, first: &Place) {
-        let after = |place: &Place| place.home.driver().moved().remove(&place.key);
+        let after = |place: &Place| place.home.moved().remove(&place.key);
         let mut next = after(first);
         while let Some(place) = next {
             self.leave(&place);
@@ -283,25 +268,23 @@ impl<S: Watch> Io<S> {
     /// the others use that place.
     #[cold]
     fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
-        let (home, _) = Owner::nearest()?;
+        let (home, _) = nearest()?;
         let readiness = Arc::<Readiness>::default();
         // A new stream can nearly always be written. If not, the first try says so.
         readiness
             .edge(Side::Write, Signs::default())
             .wake(|_| unreachable!("nobody knows it yet"));
-        let driver = home.driver();
         let mut first = false;
-        let added = driver.add(readiness.clone(), |queue, key| {
+        let added = home.add(readiness.clone(), |queue, key| {
             let place = Place {
                 home: home.clone(),
-                promoted: AtomicBool::new(false),
                 key,
                 readiness: readiness.clone(),
             };
             // Only this thread registers in its private queue. Install before
             // publication so promotion cannot delete a not-yet-installed key.
             #[cfg(not(ritsu_model))]
-            if matches!(home, Owner::Local(_)) {
+            if home.kind == Kind::Local {
                 first = true;
                 self.get_ref().watch(queue, key)?;
                 first = set(place);
@@ -437,7 +420,7 @@ impl<S: Watch> Io<S> {
             let readiness = &place.readiness;
             let Some(seen) = readiness.may_try(side) else {
                 #[cfg(not(ritsu_model))]
-                if place.home.away() && !place.promoted.load(Relaxed) {
+                if away(&place.home) && !self.promoted.load(Relaxed) {
                     self.promote(place)?;
                 }
                 if wait(readiness, waker) {
@@ -456,7 +439,7 @@ impl<S: Watch> Io<S> {
                     return Poll::Ready(Ok(result));
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if matches!(place.home, Owner::Worker(_)) && place.home.driver().is_closed() {
+                    if place.home.kind == Kind::Worker && place.home.is_closed() {
                         // It counts as ready for good, so every later poll comes here too.
                         let next = self.place_after(place)?;
                         moved = Some(next);
@@ -492,11 +475,12 @@ impl<S: Watch> Io<S> {
         if first.readiness.is_broken() {
             return;
         }
-        let promoted = first.promoted.load(Relaxed);
-        if !promoted {
+        let removed =
+            key::first_removed(first.home.kind == Kind::Worker, self.promoted.load(Relaxed));
+        if !removed {
             self.leave(&first);
         }
-        if promoted || first.home.driver().is_closed() {
+        if removed || first.home.is_closed() {
             self.leave_later_ones(&first);
         }
     }
@@ -624,14 +608,14 @@ impl Future for Sleep {
             return Poll::Ready(());
         }
         if let Some((home, alarm)) = &self.alarm {
-            if !home.away() && home.driver().renew(*alarm, context.waker()) {
+            if !away(home) && home.renew(*alarm, context.waker()) {
                 return Poll::Pending;
             }
         }
         self.cancel();
-        let (home, current) = Owner::nearest().expect("timer driver");
+        let (home, current) = nearest().expect("timer driver");
         let waker = context.waker().clone();
-        let alarm = home.driver().alarm(current, self.due, waker);
+        let alarm = home.alarm(current, self.due, waker);
         self.alarm = Some((home, alarm));
         Poll::Pending
     }
@@ -640,7 +624,7 @@ impl Future for Sleep {
 impl Sleep {
     fn cancel(&mut self) {
         if let Some((home, alarm)) = self.alarm.take() {
-            home.driver().cancel(alarm);
+            home.cancel(alarm);
         }
     }
 }

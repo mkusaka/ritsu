@@ -1,7 +1,7 @@
 //! A borrowing root and local FIFO with one permanent owner of the event queue.
 use crate::{
     base,
-    driver::{Driver, Scratch},
+    driver::{Driver, Kind, Scratch},
 };
 use std::{
     cell::RefCell,
@@ -17,7 +17,7 @@ struct Seat(OnceLock<Arc<Driver>>);
 impl Seat {
     fn driver(&self) -> &Arc<Driver> {
         self.0
-            .get_or_init(|| Arc::new(Driver::single().expect("local event queue")))
+            .get_or_init(|| Arc::new(Driver::single(Kind::Local).expect("local event queue")))
     }
 }
 
@@ -56,7 +56,7 @@ pub(crate) fn fallback() -> io::Result<Arc<Driver>> {
     static DRIVER: OnceLock<io::Result<Arc<Driver>>> = OnceLock::new();
     DRIVER
         .get_or_init(|| {
-            let driver = Arc::new(Driver::single()?);
+            let driver = Arc::new(Driver::single(Kind::Foreign)?);
             let owner = driver.clone();
             thread::Builder::new().spawn(move || {
                 let mut scratch = Scratch::new(64);
@@ -224,6 +224,37 @@ fn plain_thread_drives_both_waits_without_a_runtime() {
     })
     .join()
     .unwrap();
+}
+
+#[cfg(all(test, unix, not(miri)))]
+#[test]
+fn promotion_after_shutdown_still_unregisters_the_worker_key() {
+    use crate::{runtime, source::Io};
+    use std::{future::poll_fn, io::Read, os::unix::net::UnixStream, task::Poll};
+
+    let (fd, _peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    let io = Io::new(fd);
+    let wait = || {
+        poll_fn(|cx| {
+            let read = io.read_with(|mut fd| fd.read(&mut [0]));
+            assert!(std::pin::pin!(read).poll(cx).is_pending());
+            Poll::Ready(())
+        })
+    };
+    let worker = runtime::Builder::new(1).build().unwrap().block_on(async {
+        wait().await;
+        runtime::nearest().unwrap().0
+    });
+    let a = LocalExecutor::new();
+    a.run_until(wait());
+    assert_eq!(a.seat.driver().count_sources(), 1);
+    LocalExecutor::new().run_until(wait());
+    assert_eq!(a.seat.driver().count_sources(), 0);
+    assert_eq!(worker.count_sources(), 1);
+    drop(io.into_inner().unwrap());
+    assert_eq!(worker.count_sources(), 0);
+    assert!(worker.moved().is_empty());
 }
 
 #[cfg(all(test, unix, not(miri)))]

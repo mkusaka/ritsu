@@ -2,6 +2,15 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// Only a local key is withdrawn on promotion. A closed worker can precede it.
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    worker ==> !out,
+    !worker ==> out == promoted,
+))]
+pub(crate) fn first_removed(worker: bool, promoted: bool) -> bool {
+    !worker && promoted
+}
+
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) const SLOT_BITS: u32 = 24;
 /// Exclude the last number: in the last slot it would encode the bell.
