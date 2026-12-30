@@ -346,6 +346,7 @@ row itself only when new evidence confirms or refines it.
 | 0312 | 2026-12-30 | Poll one known ready task directly in the new core, with separate deadlines | open | In the repeat it saved about 10% CPU/reply on x64 but stayed 4.1% above Tokio at 64 connections, and the duplicate on ARM64 was outside 3%. The rules allow no adoption. | [Repeat](research-light-load.md#result-of-the-repeat) |
 | 0313 | 2026-12-30 | Separate deadlines in the new core without the direct handoff | rejected | CPU/reply on x64 was 0.997 and 1.007 of the control at 5k singles and 1.060 and 1.042 at 20k. | [Repeat](research-light-load.md#result-of-the-repeat) |
 | 0314 | 2026-12-30 | Move the TLS writer handle into the handshake completion | adopted | Both write paths now derive the session from 1 owned handle instead of pairing a separate permission with an arbitrary receiver, without another allocation or lock. | [Publication](tls-proof.md#open-compositions-and-attempted-checks) |
+| 0315 | 2026-12-30 | Separate WebSocket close and EOF slots and carry the shutdown deadline with its phase | adopted | Keeping 2 private slots prevents one wait renewing the other and returns the shutdown decision and deadline in 1 observation instead of 2. | [Peer waits](websocket-proof.md#shutdown-and-peer-waits) |
 
 ## Sources that disagree
 

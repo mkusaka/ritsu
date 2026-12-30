@@ -10,7 +10,7 @@ mkdir -p "$tmp/ws/proofs" "$tmp/ws/src" "$tmp/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
 cp "$ws/proofs/port.rs" "$ws/proofs/ws_session.rs" "$tmp/ws/proofs/"
 cp -R "$ws/proofs/support" "$tmp/ws/proofs/"
-cp "$ws/src/"{chunk,frame,message,outgoing,port_steps,shutdown,utf8,waits}.rs "$tmp/ws/src/"
+cp "$ws/src/"{chunk,frame,message,outgoing,port_steps,public_error,shutdown,utf8,waits}.rs "$tmp/ws/src/"
 cp -R "$ws/src/frame" "$tmp/ws/src/"
 control() {
     local source=$ws/src/$2.rs dest=$tmp/ws/src/$2.rs
@@ -50,12 +50,19 @@ control ws_session outgoing 'self.start(reply(&frame), stopped)' 'self.start(Non
 control ws_session outgoing '                Opcode::Close,' '                Opcode::Pong,'
 control ws_session message '[(code >> 8) as u8, code as u8]' '[code as u8, (code >> 8) as u8]'
 control ws_session shutdown 'if self.stop.is_some()' 'if false'
-control ws_session shutdown 'return Phase::Ending(outcome)' 'return Phase::Over(outcome)'
+control ws_session shutdown 'return Phase::Ending(outcome, self.end_deadline)' 'return Phase::Over(outcome)' phase
+control ws_session shutdown 'return Phase::Ending(outcome, self.end_deadline)' 'return Phase::Ending(outcome, None)' phase
+control ws_session shutdown 'Self::IdleTimeout => Error::IdleTimeout' 'Self::IdleTimeout => Error::MessageTimeout' report
+control ws_session shutdown 'Self::Io(kind) => Error::Io(io(kind))' 'Self::Io(_) => Error::Eof' report
+control ws_session shutdown 'Some(Stop::Stalled) => Error::SendTimeout' 'Some(Stop::Stalled) => Error::Closed' usable
+control ws_session waits 'at <= now() && end == wake' 'at <= now()' receive_expired
 control ws_session shutdown 'if sent || matches!' 'if sent && matches!'
 control ws_session shutdown 'self.ending = Some(result)' 'self.ending = None'
 control ws_session shutdown 'Some(l) if l > c' 'Some(l) if l < c'
 control ws_session shutdown 'self.outcome = Some(result)' 'self.outcome = None'
-control ws_session waits 'if slot.is_none()' 'if true'
+control ws_session waits 'arm(&mut self.close, span, now)' 'arm(&mut self.eof, span, now)' start
+control ws_session waits 'arm(&mut self.eof, span, now)' 'arm(&mut self.close, span, now)' server
+control ws_session waits 'if slot.is_none()' 'if true' arm
 control ws_session waits 'if *late {' 'if false {'
 control ws_session waits 'now().checked_add(chance)' 'None'
 control ws_session waits 'Some(x.min(y))' 'Some(x.max(y))'

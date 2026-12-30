@@ -117,8 +117,13 @@ behavior, not entropy.
 
 The [scope-exit check](websocket-proof.md#shutdown-and-peer-waits) separates
 balanced explicit transfers from implicit destruction. `violations_are_reported_to_both_sides`
-checks the unverified receive adapter and public error conversion, including
-fragmented limits and UTF-8 with a control in between. `a_blocked_send_does_not_keep_a_message_unfinished`
+checks the receive adapter, including fragmented limits and UTF-8 with a
+control in between. `report` and `usable` verify the public variant and payload
+assuming `io::Error::from(kind).kind() == kind`; `terminal_errors_keep_the_stream_kind`
+checks both adapters. Handshake-only payloads are opaque to this proof.
+`client_waits_for_the_server_to_close_the_stream` and
+`the_stream_is_closed_for_writing_before_the_end_is_reported` exercise actual
+phase selection and timer service. `a_blocked_send_does_not_keep_a_message_unfinished`
 checks charging across actual read-ahead polls. Neither test proves fair service.
 
 ### HTTP server waits and return

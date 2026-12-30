@@ -3472,3 +3472,16 @@ refreshed readers sharing a panicking target. `cargo +stable test --locked --man
 passed four bounded races. Neither proves implicit destruction, callback
 containment or repoll. Can the journal track overdue identities through a
 same-ticket retry without treating physical space as admission?
+
+## 2026-12-30 — TLS publication and WebSocket terminal reports
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,suspended_send}.rs crates/ritsu-ws/proofs/ws_session.rs`
+verified 30, 2 and 176 obligations. Run `bash scripts/tls-control.sh`,
+`bash scripts/tls-send-control.sh` and `bash scripts/ws-session-control.sh`
+for the alternate handle, resumed cursor, phase and conversion controls.
+The [TLS checks](tls-proof.md#open-compositions-and-attempted-checks) preserve
+an owned handle, not the identity behind its mutex or the physical effects
+of a pinned poll. [WebSocket reports](websocket-proof.md#shutdown-and-peer-waits)
+preserve distinctions by I/O kind; the adapter and actual timer service are
+tested. Can a poll contract relate the registered deadline and physical
+progress before and after cancellation, rather than just the final result?

@@ -143,7 +143,7 @@ fn orders(mut cuts: Vec<(Instant,Cut)>, ka: KeepAlive, limit: Duration) {
                     if s.halt(Stop::Ended) { f.discard_frames(); }
                     s.decide(Outcome::Protocol(e),Some(now),close);
                 },
-                Phase::Ending(o) => s.finished(o),
+                Phase::Ending(o, end) => { assert(end == s.end_deadline); s.finished(o); },
                 Phase::Over(o) => assert(latched == Some(o)),
             },
         }
@@ -170,7 +170,7 @@ spec fn rank(s: Shutdown, probed: bool) -> nat {
     match s.stage() {
         Phase::Open => if probed { 3 } else { 4 },
         Phase::Failed(_) | Phase::PeerClosed => 2,
-        Phase::Ending(_) => 1,
+        Phase::Ending(_, _) => 1,
         Phase::Over(_) => 0,
     }
 }
@@ -201,7 +201,7 @@ fn settle(s: &mut Shutdown, ka: KeepAlive, now: Instant, end: Instant, sent: boo
             },
             Phase::Failed(e) => Outcome::Protocol(e),
             Phase::PeerClosed => s.peer_result(sent),
-            Phase::Ending(o) => { s.finished(o); continue; },
+            Phase::Ending(o, _) => { s.finished(o); continue; },
             Phase::Over(_) => return,
         };
         s.halt(Stop::Ended);
