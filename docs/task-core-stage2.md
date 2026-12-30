@@ -1,6 +1,6 @@
 # Plan: the new core replaces the present one
 
-> **Rehearsal branch:** steps 5 and 6 are under test, not approved. Below, “present” means the fixed baseline. For the candidate see [runtime behavior and the admission issue](runtime.md). No tag or publication.
+> **Rehearsal branch:** steps 5 and 6 are under test, not approved. Below, “present” means the fixed baseline. For the candidate see [runtime behavior and the open admission and blocked-worker issues](runtime.md). No tag or publication.
 
 The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Preparation has started. The owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.

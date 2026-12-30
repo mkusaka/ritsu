@@ -31,6 +31,13 @@ polled nor dropped can hold the place even if its waker panics. Ten unchanged
 [admission tests](../crates/ritsu/tests/spawn.rs) expose this difference. It is
 not an approved change to the public contract.
 
+## Blocking a worker
+
+**Open incompatibility:** if all workers block inside polls, none can drive the
+runtime queue. A worker waiting synchronously for its own timer or socket can
+wait forever. The [lookout proposal](task-core-blocked.md) is not active in this
+build. Offload blocking operations rather than waiting inside a poll.
+
 ## Shared remote ownership
 
 Dropping a [remote task](../crates/ritsu/src/runtime.rs) requests cancellation.

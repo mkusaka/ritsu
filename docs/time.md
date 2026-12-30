@@ -12,7 +12,7 @@ a move between workers does not give the task a private timer thread. A local
 executor drives its queue on the caller. A timer polled elsewhere can move on
 repoll. Foreign waits use a process queue. `IoDriver` does not select a timer
 backend. See [local waits](local-executor-new-core.md) and [service during a
-blocked poll](task-core-blocked.md). The latter needs a fresh check on this build.
+blocked poll](task-core-blocked.md). The [single blocked worker case](runtime.md#blocking-a-worker) fails on this build.
 
 ## Testing with a stopped clock
 

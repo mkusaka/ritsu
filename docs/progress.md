@@ -3373,13 +3373,24 @@ The [local executor](local-executor-new-core.md) drives sockets and timers on th
 
 The public runtime and the test shell now build the same moving core. The public
 local executor owns its concrete poller. `cargo +stable nextest run --locked -p
-ritsu --all-features` on macOS passed 848 of 858 executed cases. The ten failures
+ritsu --all-features --no-fail-fast` on macOS passed 870 of 882 executed cases
+(two skipped). The ten failures
 in `--test spawn` are not approved changes. Returned capacity is assigned before
 wake, so a callback can see `Full` and a panicking observer can strand its
 successor. Can public admission offer retries without changing FIFO scope grants?
 
-The [three acceptance cases](task-core.md#acceptance-tests-from-the-present-runtime)
-passed. `bash scripts/check.sh affected` passed 56 selected checks, skipping one
+Restoring 23 native driver cases exposed two other failures. With the sole
+worker blocked, neither a timer nor a socket in a foreign loop got service:
+`a_blocked_worker_delays_a_timer_but_does_not_lose_it` and
+`a_foreign_block_on_inside_a_task_makes_progress`. A local ready reader also
+waited 23 long turns instead of three. Checking elapsed time as well as turns
+fixed that case; the cost needs measurement.
+
+A repeat of `shutdown_matches_queued_bodies_to_their_cleanup_receipts` found a
+poll after refusal. The new `Stopping` phase distinguishes immediate shutdown
+from graceful drain before a rejected waiter can release a worker. The
+[three acceptance cases](task-core.md#acceptance-tests-from-the-present-runtime)
+passed after the fix. The initial affected gate passed 56 selected checks, skipping one
 weak-memory root without its verifier. The arena client still projects the ready
 queue but models its member with `Slot`; it no longer projects a native reply.
 [Shutdown](task-core-shutdown.md) still assumes worker exit and returning callbacks.
