@@ -258,14 +258,16 @@ impl<W> Readiness<W> {
 
     #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures out.is_whole(self.k(Side::Read), self.k(Side::Write)), out.is_settled(), out.may_step()))]
     fn lock(&self) -> MutexGuard<'_, Table<W>> {
-        // No code of a user runs under this lock, so it is never poisoned.
+        // Keep user callbacks outside the lock. Poison is fatal, not a valid table.
         self.table.lock().unwrap()
     }
 
     /// Before that each side has to be settled. Nothing below ends the lock in another way.
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), table.is_whole(self.k(Side::Read), self.k(Side::Write)), table.is_settled()))]
     fn unlock(&self, table: MutexGuard<'_, Table<W>>) {
-        drop(table);
+        #[cfg(verus_only)]
+        proof_with! { Ghost(self.k(Side::Read)), Ghost(self.k(Side::Write)) }
+        crate::sys::release(table);
     }
 
     /// Whether the kernel refused to watch the source.

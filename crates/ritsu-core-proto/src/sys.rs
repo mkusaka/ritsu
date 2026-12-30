@@ -9,6 +9,8 @@ mod chosen;
 #[path = "../../ritsu/src/sys/shuttle.rs"]
 mod chosen;
 pub(crate) use chosen::*;
+// The readiness proof models guard drop as an exclusive release.
+pub(crate) use std::mem::drop as release;
 
 /// The clock of the simulated world hides the one of the shared module.
 #[cfg(ritsu_model = "shuttle")]

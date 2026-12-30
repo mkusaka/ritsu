@@ -88,6 +88,10 @@ KEYS = [
 
 def check_locks(text):
     """The proof says what holds at `unlock`. So a guard may not end in another way."""
+    release = "crate::sys::release(table);"
+    if ("pub(crate) use std::mem::drop as release;" not in (CRATE / "src/sys.rs").read_text()
+            or text.count(release) != 1 or release not in text.split("    fn unlock(")[1].split(" fn ")[0]):
+        raise SystemExit("readiness.rs: unlock must release its guard through std::mem::drop")
     for body in text[text.index("    fn unlock("):].split(" fn ")[1:]:
         name = body[:body.index("(")].split("<")[0]
         _, *locked = re.split(r"self\.lock\(\)|self\.enter\(side\) else \{\s*return false;\s*\}", body)
