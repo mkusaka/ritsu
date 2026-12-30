@@ -3602,3 +3602,14 @@ replays a [warm POST](http2-native-turns.md#one-less-probe-between-upload-pages)
 with 63 fewer mailbox locks. `python3 scripts/run-proofs.py crates/ritsu-http/proofs/h2_output.rs`
 checks when the last page may give a wait hint, not delivery by `Notify`.
 Does that saving register on both architectures with real window remainders?
+
+## 2026-12-30 — Ready HTTP/2 upload bursts
+
+`cargo +stable test --locked -p ritsu-http --lib upload_counts -- --nocapture`
+counts [two ready pages](http2-native-turns.md#ready-upload-bursts): 64 delivery
+wakes still require 64 distinct input turns with DATA. Splitting the second
+page at one byte saves 32 receives versus the same split before read-ahead,
+not a wake or update. `python3 scripts/run-proofs.py crates/ritsu-http/proofs/{h2_output,h2_refunds}.rs`
+checks the suffix split and existing page and charge rules, not socket
+readiness or notification. How often is another header already available
+when a real peer spends its last window bytes?

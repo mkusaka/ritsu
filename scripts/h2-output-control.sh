@@ -77,6 +77,7 @@ reject ledger 'queued.release(delta);' 'queued.release(0);' 'refunds(*final(queu
 reject ledger 'amount.n = n;' 'amount.n = 0;' 'final(amount).n == n'
 reject ledger 'pages.pop_front()?;' 'pages.pop_front()?; let _ = pages.pop_front();' 'let (page,charge,start,wait) = r.unwrap()'
 reject ledger '!eof && pages.len() == 1' 'pages.len() == 1' 'let (page,charge,start,wait) = r.unwrap()'
+reject ledger 'input[remaining..*end]' 'input[..n]' 'final(header)@.take(n as int)' '' split_header
 reject ledger 'pages.push_back((replacement, charge));' 'pages.push_front((replacement, charge));' 'final(pages)@.drop_last()'
 reject credit 'if !headers || end {' 'if !headers {' 'r.is_some() ==> ({'
 reject credit 's.commit(key, if headers { 0 } else { n as u32 }, end)' 's.commit(key, 0, end)' 'streams::debit(' 'precondition not satisfied'

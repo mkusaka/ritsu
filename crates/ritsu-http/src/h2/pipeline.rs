@@ -1040,7 +1040,7 @@ fn ready_upload_counts() {
             if sizes.len() == 2 {
                 (128, 128)
             } else {
-                (192, 160)
+                (160, 160)
             }
         );
     }

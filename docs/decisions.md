@@ -359,6 +359,7 @@ row itself only when new evidence confirms or refines it.
 | 0325 | 2026-12-30 | Separate WebSocket close and EOF slots and carry the shutdown deadline with its phase | adopted | Keeping 2 private slots prevents one wait renewing the other and returns the shutdown decision and deadline in 1 observation instead of 2. | [Peer waits](websocket-proof.md#shutdown-and-peer-waits) |
 | 0326 | 2026-12-30 | Wait before probing an HTTP/2 upload queue just drained before EOF | adopted | A warm 1 MiB upload took 205 mailbox locks instead of 268 with the same 131 reads, 34 writes and 65 handler wakes. | [Counts and proof boundary](http2-native-turns.md#one-less-probe-between-upload-pages) |
 | 0327 | 2026-12-30 | Defer HTTP/2 upload wakes to the end of input | rejected | Even with 2 pages ready each full page ends its own decode turn, leaving no duplicate among 64 delivery wakes to remove. | [Ready bursts](http2-native-turns.md#ready-upload-bursts) |
+| 0328 | 2026-12-30 | Receive the next HTTP/2 header in spare space after short upload DATA | adopted | With 32 ready remainders a 1 MiB replay took 160 instead of 192 receives and still sent 33 window updates because decoding waits for collection. | [Counts and limits](http2-native-turns.md#carry-the-next-header-after-a-short-payload) |
 
 ## Sources that disagree
 
