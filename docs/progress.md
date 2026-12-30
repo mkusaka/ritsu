@@ -3318,3 +3318,14 @@ counted 104 instead of 105 polls. The seeded schedules and TCP/TLS tests
 exercise async sequencing; the output proof and controls cover synchronous
 steps, not wake delivery. Does the lower serial count help CPU without
 hurting p99 on both architectures?
+
+## 2026-12-30 — HTTP/2 budget refunds
+
+[Budget lifetime](http2-output-proof.md#budget-lifetime) now checks a
+single address's live sum and the production grant and refund steps.
+`python3 scripts/run-proofs.py crates/ritsu-http/proofs/h2_refunds.rs`
+verified 13 obligations; `bash scripts/h2-refunds-control.sh` rejected four
+wrong rules. `cargo +stable test --locked -p ritsu-check --test h2_budget`
+passed three two-thread Loom cases including holder unwind. Can std RMW
+contracts and scope-exit effects connect each actual subtraction to its
+unique contribution without changing Relaxed ordering?
