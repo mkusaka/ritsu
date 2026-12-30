@@ -10,6 +10,11 @@ mod chosen;
 mod chosen;
 pub(crate) use chosen::*;
 
+// Only native unit tests can refuse a thread start on the calling thread.
+#[cfg(all(test, not(ritsu_model)))]
+#[path = "sys/thread_tests.rs"]
+pub(crate) mod thread;
+
 /// The clock of the simulated world hides the one of the shared module.
 #[cfg(ritsu_model = "shuttle")]
 pub(crate) mod time {

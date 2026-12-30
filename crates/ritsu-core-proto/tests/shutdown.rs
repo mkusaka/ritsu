@@ -209,6 +209,56 @@ fn a_worker_inside_the_destructor_of_a_cancelled_task_is_reported() {
 }
 
 #[test]
+fn a_destructor_and_join_waker_can_reenter_and_panic_during_shutdown() {
+    use std::task::{Context, Wake, Waker};
+    struct Callback(Spawner, mpsc::Sender<(&'static str, Result<(), JoinError>)>);
+    impl Callback {
+        fn call(&self, which: &'static str) {
+            let refused = block_on(self.0.spawn(async {}));
+            self.1.send((which, refused)).unwrap();
+            panic!("{which}");
+        }
+    }
+    struct Guard(Callback);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.call("drop");
+        }
+    }
+    impl Wake for Callback {
+        fn wake(self: Arc<Self>) {
+            self.call("wake");
+        }
+    }
+    within(|| {
+        let runtime = runtime(1);
+        let (tx, rx) = mpsc::channel();
+        let guard = Guard(Callback(runtime.spawner(), tx.clone()));
+        let mut task = runtime.spawn(async move {
+            let _guard = guard;
+            pending::<()>().await;
+        });
+        let peer = runtime.spawn(pending::<()>());
+        let waker = Waker::from(Arc::new(Callback(runtime.spawner(), tx)));
+        assert!(std::pin::Pin::new(&mut task)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        runtime.shutdown(LONG).unwrap();
+        let mut calls: Vec<_> = rx.try_iter().collect();
+        calls.sort_by_key(|call| call.0);
+        assert_eq!(
+            calls,
+            [
+                ("drop", Err(JoinError::Closed)),
+                ("wake", Err(JoinError::Closed))
+            ]
+        );
+        assert!(block_on(task).is_err());
+        assert!(block_on(peer).unwrap_err().is_cancelled());
+    });
+}
+
+#[test]
 fn a_task_cannot_end_its_own_runtime_with_a_grace() {
     within(|| {
         for blocked in [false, true] {
@@ -381,6 +431,48 @@ fn whoever_waits_for_a_place_hears_of_the_end_at_once() {
         gate.try_send(()).unwrap();
         end.join().unwrap().unwrap();
         assert_eq!(block_on(held), Ok(()));
+    });
+}
+
+#[test]
+fn a_runtime_stops_with_timers_pending() {
+    async fn register(timer: &mut ritsu_core_proto::source::Sleep) {
+        std::future::poll_fn(|cx| {
+            assert!(std::pin::Pin::new(&mut *timer).poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+    within(|| {
+        let first = runtime(2);
+        let alive = Arc::new(());
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..16 {
+            let (alive, tx) = (alive.clone(), tx.clone());
+            first
+                .spawn(async move {
+                    let mut timer = sleep(EVER);
+                    register(&mut timer).await;
+                    tx.send(timer).unwrap();
+                    sleep(EVER).await;
+                    drop(alive);
+                })
+                .detach();
+        }
+        let mut kept: Vec<_> = (0..16).map(|_| rx.recv_timeout(LONG).unwrap()).collect();
+        first.shutdown(LONG).unwrap();
+        assert_eq!(Arc::strong_count(&alive), 1);
+        // Sleep has no reset. Repoll one escaped registration elsewhere and cancel the rest.
+        let mut last = kept.pop().unwrap();
+        drop(kept);
+        let next = runtime(1);
+        block_on(next.spawn(async move {
+            register(&mut last).await;
+            drop(last);
+            sleep(SHORT).await;
+        }))
+        .unwrap();
+        next.shutdown(LONG).unwrap();
     });
 }
 
