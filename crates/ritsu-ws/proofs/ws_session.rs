@@ -41,16 +41,27 @@ fn receive(d: &mut Decoder, input: &mut [u8], f: &mut Frames)
 {
     let mut closed = false;
     let mut peer = None;
-    if let Ok((_,Some(e))) = d.decode(input) {
-        assert(e.bounded(usize::MAX));
-        f.apply(e,false,&mut closed,&mut peer);
+    match d.decode(input) {
+        Ok((_,Some(e))) => {
+            assert(e.bounded(usize::MAX));
+            f.apply(e,false,&mut closed,&mut peer);
+        },
+        Ok(_) => (),
+        Err(error) => {
+            let mut state = shutdown::Shutdown::new();
+            let started = f.reject(&mut state,error);
+            let phase = state.phase();
+            assert(phase == shutdown::Phase::Failed(error));
+            assert(d.failed() == Some(error));
+            assert(started ==> f.close.unwrap().unwrap().status().wire() == error.refusal());
+        },
     }
 }
 
 type Keys = Vec<[u8;4]>;
 enum Action {
     Send(Vec<u8>, bool, Keys), Ping(Vec<u8>), KeepAlive,
-    Local(Option<CloseFrame>), Peer(Option<CloseFrame>),
+    Local(Option<CloseFrame>), Peer(Option<CloseFrame>), Reject(ProtocolError),
     Load(Keys), Write(usize), Flush, Stop, Cancel,
 }
 
@@ -63,6 +74,7 @@ fn history(mut events: Vec<Action>, role: Role, size: usize)
     let mut frames = Frames::new(role);
     let mut chunk = chunk::Chunk::<u64>::empty();
     let mut stopped = false;
+    let mut state = shutdown::Shutdown::new();
     let mut peer_closed = false;
     let mut peer = None;
     let mut closed = false;
@@ -76,7 +88,7 @@ fn history(mut events: Vec<Action>, role: Role, size: usize)
     let ghost mut sent = Seq::<u8>::empty();
     while events.len() > 0
         invariant
-            size > 0,
+            size > 0, state.stop.is_some() == stopped,
             frames.wf() || (stopped && frames.closing), frames.encoder.side() == role,
             frames.closing == first.is_some(),
             0 <= issued <= 1, frames.encoder.stopped() == (issued == 1),
@@ -90,6 +102,7 @@ fn history(mut events: Vec<Action>, role: Role, size: usize)
     {
         match events.pop().unwrap() {
             Action::Stop => {
+                state.halt(shutdown::Stop::Ended);
                 frames.discard_frames();
                 stopped = true;
             },
@@ -121,6 +134,12 @@ fn history(mut events: Vec<Action>, role: Role, size: usize)
                     assert(started == first.is_none());
                     proof { if first.is_none() { first = Some(c); } }
                 }
+            },
+            Action::Reject(error) => {
+                let started = frames.reject(&mut state,error);
+                assert(started == first.is_none());
+                assert(started && !stopped ==> frames.close.unwrap().unwrap().status().wire() == error.refusal());
+                proof { if started { first = if stopped { Some(None) } else { frames.close }; } }
             },
             Action::Peer(c) => {
                 let (_,started) = frames.apply(Event::Close(c),stopped,&mut peer_closed,&mut peer);

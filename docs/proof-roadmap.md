@@ -48,7 +48,7 @@ cover cancellation, failure and shutdown, not just the successful transition.
 | [HTTP/1.1 server](http-server-proof.md) | Final heads, send prefixes, clean return and bounded drain gate reuse. End preserves the next scan suffix. Wait budgets checked. | Async call order, timer delivery and panic capture tested, not proved. |
 | [HTTP/1.1 client](http-client-proof.md) | Exchange phases gate reuse; parsed-origin histories never restore stripped credentials. | URL and async adapters tested. |
 | [Pool](http-client-proof.md) | Checkout preserves distinctness in an age-ordered deque. | Origin map and clock assumed; permit cancellation and wake tested. |
-| [WebSocket](websocket-proof.md) | Split decoding, masking and queued output preserve payload order through partial writes. | Block append contract assumed; lease drop and wake tested. |
+| [WebSocket](websocket-proof.md) | Split decoding, masking, bounded pongs, first close and refusal codes, ordered writes, lease transfers, shutdown and deadline decisions. | Block append and stream contracts assumed; implicit drop, wake delivery, timer polling and public error conversion tested. |
 | [TLS](tls-proof.md) | Poll loops check truncation and ordered record progress under reader and writer contracts. | Async cancellation tested; rustls and identity configuration trusted. |
 | [Process](process-proof.md) | Projected wait and signal paths disable signalling after reap, error or transfer. | Exclusive reaping and kernel PID semantics assumed. |
 | [File I/O](files.md) | Dispatch gates and [ring](uring.md) tag claims bind completion to one slot; [recovery](blocking-proof.md) retains unresolved loans. | Late receipts tested; kernel quiescence assumed. |

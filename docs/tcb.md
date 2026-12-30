@@ -113,6 +113,12 @@ interruption into progress. `Stopwatch` must be dropped exactly once. See
 and the system random source are outside Verus; the frame tests check wire
 behavior, not entropy.
 
+The [scope-exit check](websocket-proof.md#shutdown-and-peer-waits) separates
+balanced explicit transfers from implicit destruction. `violations_are_reported_to_both_sides`
+checks the unverified receive adapter and public error conversion, including
+fragmented limits and UTF-8 with a control in between. `a_blocked_send_does_not_keep_a_message_unfinished`
+checks charging across actual read-ahead polls. Neither test proves fair service.
+
 ### HTTP server waits and return
 
 The [HTTP/1 server proof](http-server-proof.md) loads production wait

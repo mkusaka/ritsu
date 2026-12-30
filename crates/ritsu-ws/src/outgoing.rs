@@ -1,9 +1,9 @@
 //! Complete frames waiting behind the writer's current chunk.
-use super::chunk::Chunk;
+use super::{chunk::Chunk, shutdown::Shutdown};
 #[cfg(verus_only)]
 use crate::frame::wire;
 use crate::{
-    frame::{Encoder, Event, Opcode, Role},
+    frame::{Encoder, Event, Opcode, ProtocolError, Role},
     CloseFrame, Message,
 };
 use std::collections::VecDeque;
@@ -225,6 +225,27 @@ impl Frames {
             rest = tail;
             opcode = Opcode::Continuation;
         }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires
+        old(state).stop.is_none() ==> old(self).wf(),
+        ensures
+        *final(state) == (Shutdown { failure: Some(error), ..*old(state) }),
+        r == !old(self).closing, final(self).closing,
+        final(state).stop.is_none() ==> final(self).wf(),
+        final(self).queue == old(self).queue, final(self).encoder == old(self).encoder,
+        final(self).ping == old(self).ping, final(self).pongs == old(self).pongs,
+        if r && old(state).stop.is_none() {
+            &&& final(self).close is Some
+            &&& final(self).close.unwrap() is Some
+            &&& final(self).close.unwrap().unwrap().status().wire() == error.refusal()
+            &&& final(self).close.unwrap().unwrap().bytes().len() == 0
+        } else { final(self).close == old(self).close },
+    ))]
+    pub(crate) fn reject(&mut self, state: &mut Shutdown, error: ProtocolError) -> bool {
+        state.failure = Some(error);
+        let frame = CloseFrame::status_only(error.close_code());
+        self.start(Some(frame), state.stop.is_some())
     }
 
     /// The flag arms the close deadline only on the first transition.

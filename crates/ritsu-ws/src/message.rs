@@ -92,8 +92,13 @@ impl CloseFrame {
 impl CloseFrame {
     #[cfg_attr(verus_only, verus_spec(r => ensures r.status() == self.status(), r.bytes().len() == 0))]
     pub(crate) fn reply(&self) -> Self {
+        Self::status_only(self.code)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.status() == code, r.bytes().len() == 0))]
+    pub(crate) fn status_only(code: CloseCode) -> Self {
         Self {
-            code: self.code,
+            code,
             reason: String::new(),
         }
     }
@@ -121,10 +126,7 @@ impl CloseFrame {
 
 impl From<CloseCode> for CloseFrame {
     fn from(code: CloseCode) -> Self {
-        Self {
-            code,
-            reason: String::new(),
-        }
+        Self::status_only(code)
     }
 }
 

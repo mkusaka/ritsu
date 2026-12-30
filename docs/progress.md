@@ -3368,3 +3368,14 @@ resource through implicit guard drop without an async adapter assumption?
 The [local executor](local-executor-new-core.md) drives sockets and timers on the caller without a worker. Before promotion an idle or busy former owner stranded a read. `cargo +stable test --locked -p ritsu-core-proto --test local_executor --test local_park` passes all three handoffs including drop, nested and foreign waits, busy timer service and a Loom model of publication against a sticky interrupt. `--lib promotion_withdraws` checks the old key is gone with a second reader. These are tests, not an extension of the readiness or timer proofs; progress assumes kernel service and returning callbacks.
 
 `--test task_cost local_wait_costs -- --nocapture` counted 32, 0, 0 owner allocations per 32 warmed spawns, timers and socket waits in both arms. Process call counts on macOS fell for both waits; see the [method and remaining cases](local-executor-new-core.md#counts-against-localexecutornew). No speed claim. How should another thread help a blocked private owner without adding a wake to every wait?
+
+## 2026-12-30 — WebSocket refusals and cancellation cuts
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec,port,ws_session}.rs`
+passed all five roots. [Session histories](websocket-proof.md#session-obligations)
+now include the production refusal step, the read-ahead expiry comparison and
+an acquisition/return balance. `bash scripts/websocket-control.sh` and
+`bash scripts/ws-session-control.sh` rejected the changed rules. The targeted
+[WebSocket tests](websocket-proof.md#reproduction) passed 64 cases. Can the
+verifier carry the lease return through implicit drop? The minimal scope-exit
+postcondition still fails; destruction and wake delivery remain assumptions.

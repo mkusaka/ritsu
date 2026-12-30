@@ -661,6 +661,16 @@ fn violations_are_reported_to_both_sides() {
             CloseCode::INVALID_DATA,
         ),
         (
+            b"\x02\x81\0\0\0\0x\x89\x80\0\0\0\0\x80\xe4\0\0\0\0",
+            ProtocolError::MessageTooBig,
+            CloseCode::TOO_BIG,
+        ),
+        (
+            b"\x01\x81\0\0\0\0\xe2\x8a\x80\0\0\0\0\x80\x80\0\0\0\0",
+            ProtocolError::InvalidUtf8,
+            CloseCode::INVALID_DATA,
+        ),
+        (
             b"\x82\xfe\x00\xc8\0\0\0\0",
             ProtocolError::FrameTooBig,
             CloseCode::TOO_BIG,
@@ -676,6 +686,10 @@ fn violations_are_reported_to_both_sides() {
             }
             assert!(matches!(server.send("x").await, Err(Error::Closed)));
             drop(server);
+            if error == ProtocolError::MessageTooBig {
+                // The ping between fragments precedes the rejected continuation.
+                assert_eq!(peer.next().await, Some(Event::Pong(Vec::new())));
+            }
             assert_eq!(peer.next().await, Some(Event::Close(Some(code.into()))));
             assert_eq!(peer.next().await, None);
         });

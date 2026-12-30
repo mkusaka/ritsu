@@ -69,6 +69,8 @@ fn quiet(mut now: Instant, ka: KeepAlive, span: Duration, mut turns: Vec<(Durati
         assert(rest.is_some());
         assert(waited < span ==> rest.unwrap() == start + span);
         assert(waited >= span ==> rest == Some(now));
+        let expired = ahead_expired(false,true,Some(span),waited);
+        assert(expired == due(rest,now));
         let ghost alarm = ka.alarm(last);
         let w = ka.plan(now,rest,None,&mut last,&mut ping);
         assert(w.expired == (due(idle,now) || waited >= span));
@@ -116,8 +118,8 @@ fn orders(mut cuts: Vec<(Instant,Cut)>, ka: KeepAlive, limit: Duration) {
                 started = new;
             },
             Cut::Protocol(e) => if matches!(s.phase(),Phase::Open) {
-                s.failure = Some(e);
-                started = f.start(None,s.stop.is_some());
+                started = f.reject(&mut s,e);
+                assert(s.stage() == Phase::Failed(e));
             },
             Cut::DropSender | Cut::Cancel => (),
             Cut::DropReceiver => {

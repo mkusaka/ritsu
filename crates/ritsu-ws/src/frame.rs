@@ -5,7 +5,7 @@
 //! refuses sequences that a peer would have to reject.
 #[cfg(verus_only)]
 use crate::stream::{self, State};
-use crate::{utf8::Utf8, CloseCode, CloseFrame, Message};
+use crate::{utf8::Utf8, CloseFrame, Message};
 use std::fmt;
 
 #[cfg(verus_only)]
@@ -36,17 +36,6 @@ impl Default for Limits {
         Self {
             max_frame: 16 << 20,
             max_message: 16 << 20,
-        }
-    }
-}
-
-impl ProtocolError {
-    /// The status to send when failing the connection.
-    pub fn close_code(self) -> CloseCode {
-        match self {
-            Self::FrameTooBig | Self::MessageTooBig => CloseCode::TOO_BIG,
-            Self::InvalidUtf8 => CloseCode::INVALID_DATA,
-            _ => CloseCode::PROTOCOL,
         }
     }
 }
