@@ -3818,6 +3818,18 @@ not notify A either. The FIFO proof assumes the watched ticket stays live;
 the test of replacement during seat release uses a nonpanicking callback.
 Can a running poll settle a refund without leaving an unregistered wait?
 
+A revision that decides under the lock after it has dropped the old waker
+closes this schedule for a plain wait. Decision 0371 rejects it because the
+same loss remains for `Scope::reserve`. That poll registers one waker with the
+seat line and then with the close observer of the scope. If the last old clone
+sits in the observer, its drop returns the seat after the line has decided to
+wait. The replacement panics once, the refund removes the ticket, and the outer
+poll returns `Pending`. In a test with one seat and with one or two waiters
+behind it, four later free seats woke nobody. It needs a waker that panics
+before it schedules. A waker that fails after the task poll has returned cannot
+be helped, but this poll could still look again. Can every poll that combines a
+seat with another registration end with a look at its ticket?
+
 ## Proof assumption audit
 
 2026-12-31 — [Inventory, counterexamples and limits](proof-assumptions.md).
