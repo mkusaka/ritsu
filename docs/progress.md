@@ -3842,3 +3842,19 @@ joined the fixture's process list, the statistics parsed and the echo burst
 returned 16 replies. Fixture files do not validate kernel throttling. The next questions
 are the public retry gap from rehearsal and the matched protocol/CPU rows on
 the actual replacement.
+
+## Three-core protocol workload
+
+`python3 perf/protocells.py --smoke --candidate rehearsal/new-core-2`
+replays 80 protocol, payload and load combinations in debug builds, with
+four checked exchanges per arm in each combination. The two Ritsu arms
+compile the same protocol and adapter source with different runtime trees;
+the independent Tokio client checks status, identity, length and every
+byte, and the controller reconciles accepted and completed connections.
+The smoke is a loopback test, not a performance observation or proof.
+
+The [replacement recipe](task-core-swap-checks.md#protocol-cells) specifies
+both Linux dispatches and the comparison rules before measurement. Native
+HTTP/2 is report-only. The slow-reader overload and large idle/warmed RSS
+slope remain separate open cases. Next: rerun the selected candidate's
+correctness checks and get valid paired samples on both architectures.

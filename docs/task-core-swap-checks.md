@@ -8,7 +8,7 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 
 | # | Area and evidence already available | Smallest remaining check and how to run it | Criterion and effect |
 | --- | --- | --- | --- |
-| 1 | Protocols. [Second rehearsal](task-core-stage2.md#what-the-trial-showed) compiled and ran HTTP, TLS, WebSocket and compat; [`h1cost`](../perf/h1cost.py) has HTTP/1, TLS and WS cost cells; [HTTP/2 pilot](http2-measure.md) and [connmem](connection-memory.md) are not matched moving-core service measurements. | **Gap: matched loaded peers.** Reuse the clients/data paths in `perf/h1cost.rs`, the `perf/h2.py` network driver and the three transports in `perf/connmem`; don't use in-process codec counts as service timings. Run one matched persistent workload per protocol at 64 bytes, 16 KiB (upload and download), 1 MiB upload and 1 MiB download; also one-request-per-new-connection (full HTTP/TLS/WS handshake when applicable; same TLS settings and no resumption). Report server CPU/request, p99 from the client and successful requests/s, bytes/s and accepted/replied connections/s. Run `python3 perf/h2.py --smoke --native` for the existing H2 path and `cargo +stable test --locked -p ritsu-http -p ritsu-tls -p ritsu-ws` for protocol regressions on Actions. No complete three-arm protocol timing command exists yet. For HTTP/2 distinguish Hyper via compat from the private native driver; repeat for the latter when it runs on the candidate. | **Block** on any lost, wrong, truncated or unaccounted reply, or CPU, p99, goodput or connection rate outside present +10% for shipped protocols. The unshipped native H2 cells are **report-only**, without waiving the separate HTTP/2 release gate. |
+| 1 | Protocols. [Second rehearsal](task-core-stage2.md#what-the-trial-showed) compiled and ran HTTP, TLS, WebSocket and compat; [`h1cost`](../perf/h1cost.py) has HTTP/1, TLS and WS cost cells; [HTTP/2 pilot](http2-measure.md) and [connmem](connection-memory.md) are not matched moving-core service measurements. | **Harness ready; matched results still open.** Run `python3 perf/protocells.py --candidate "$SHA"` on Actions with the [protocol recipe](#protocol-cells). It checks HTTP/1.1, HTTPS, WS, WSS and Hyper HTTP/2 through compat (cleartext and TLS); the private native driver is a separate report-only comparison. In both closed and paced modes, run 64 bytes each way, 16 KiB each way, 1 MiB upload and 1 MiB download on persistent connections, plus one 64-byte exchange per new connection. Run `python3 perf/h2.py --smoke --native` for the existing H2 path and `cargo +stable test --locked -p ritsu-http -p ritsu-tls -p ritsu-ws` for protocol regressions on Actions. | **Block** on any lost, wrong, truncated or unaccounted reply, or CPU, p99, goodput or connection rate outside present +10% for shipped protocols. The unshipped native H2 cells are **report-only**, without waiving the separate HTTP/2 release gate. |
 | 2 | Tail. [Baseline](baseline.md#uneven-load-64-connections-and-5000-requestss-unless-stated) measures busy and blocked polls and one-worker accept; [`dissect`](../perf/baseline.py) and [multicore](multicore.md) already record p99.9 and max. | **Gap: paired candidate rounds and first burst after idle.** Run `python3 perf/baseline.py any --only 'tail-.*' --runtimes "$ARMS" --window 10000` on Actions at 20,000/s (≥100,000 successful samples), with a rare long poll, one computing task, one blocking poll and all connections accepted on worker 0. The paced client's histogram gives max to within 1%; `dissect` can diagnose a miss with shorter windows and exact sampled maxima. In `one` mode fixed Ritsu pins the accept loop and children there (adverse control). The other arms each use one accept task, not a guaranteed single accepting worker after migration; record this distinction rather than claim affinity was proved. `swap` adds 100 bursts of eight already-connected clients after 100 ms of silence, recording first and last reply of each burst. | **Block** if sustained p99.9 or burst-last p99 exceeds present +10%, or any issued request is lost or expires. The paced client checks reply identity and bounds its drain; compare offered goodput separately, since it can stop scheduling more work at the window boundary. **Report** max for every arm and burst-first p99; a single observed maximum is not a bound. For the burst, require p99 send span below 1 ms so it represents one burst. |
 | 3 | CPU shortage. [Multicore](multicore.md#what-a-second-worker-costs) has two workers on one logical CPU and separate-core controls, not CFS bandwidth limits. | **Gap: container quota and help.** Dispatch `gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=["quota"]' -f runtimes="$ARMS" -f window=10000`: two workers restricted to one CPU, then the same CPU placement with a cgroup-v2 server quota of 0.5 CPU (50 ms/100 ms), client on another physical core outside the cgroup. Require a nonzero throttled-period delta in the quota arm. Collect `cpu.stat` deltas plus CPU/reply, p99/p99.9 and goodput, paced at 20k/s with a computing poll; record voluntary switches and whether throttling actually occurred. Separately queue a short runnable behind a 50 ms block (same placement and independent timestamp as `probe proto rescue`) beside sustained CPU work and record ready-to-first-poll p99/max on both placements. The existing `perf/baseline/target/release/probe proto rescue 1000` (Actions only) is prototype-only and cannot qualify a throttled comparative help result yet. | **Block** on lost progress, or p99, CPU or goodput outside present +10% in either confirmed cell. **Report** throttled time, wake/run counts and helper delay (distinguish a helper without CPU from a runnable left waiting while a CPU is available); the original ~1 ms promise in its applicable conditions still holds. |
 | 4 | Cross-worker primitives. [Baseline](baseline.md#tasks-and-channels) and [multicore](multicore.md#what-more-workers-gain) have spawn/join, ping-pong and 8-to-8 channels. [Audit rehearsal](audit-rehearsal.md#resource-bounds-and-shutdown) has file/job, timer, waiter and cancellation cases. | Run `python3 perf/baseline.py micro --only 'spawn-.*|ping-pong-.*|channel-.*' --runtimes "$ARMS"` and `cargo +stable test --locked -p ritsu-core-proto --test threads --test process` on Actions. **Gap: matched contention/lifecycle cost** for mutex and semaphore (eight contenders, capacity one; include cancellation), 10,000 coexisting timers, abort+join of 10,000 already pending tasks, bounded batches of 64 file jobs and eight concurrently reaped short child processes. Extend `perf/baseline/src/bin/bench.rs` for unmatched timing cells, reusing the existing primitive and process tests as workload checks. Verify cross-thread polling/wakes separately, not by pinning candidate jobs. | **Block** on lost values/permits/tasks, early timers, lost file results or unreaped children. **Report** ns/op, throughput and p99; flag a repeatable >10% cost against present. |
@@ -54,7 +54,7 @@ gh workflow run dissect.yml --ref "$REF" -f runtimes="$ARMS" -f 'only=one-long-i
 gh workflow run multicore.yml --ref "$REF" -f work=rehearse -f commit="$SHA"
 ```
 
-**C. Free: short overload, protocol and memory screens.** Use the existing protocol pilot and allocation census while wiring the comparison gaps. The `--smoke` H2 run does not measure time; the census counts allocations, not latency. Repeat the audits after changing the candidate. Don't substitute `h1cost` historical revisions for the candidate.
+**C. Free: short overload, protocol and memory screens.** Use the matched protocol recipe below alongside the existing pilot and allocation census. The `--smoke` H2 run does not measure time; the census counts allocations, not latency. Repeat the audits after changing the candidate. Don't substitute `h1cost` historical revisions for the candidate.
 
 ```sh
 gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=["overload"]' -f 'hosts=[1]' -f rounds=1 -f workers=1 -f runner=ubuntu-24.04
@@ -64,6 +64,59 @@ cargo +stable build --release --locked --manifest-path perf/connmem/Cargo.toml
 python3 perf/connmem/check.py
 python3 perf/h2.py --smoke --native
 ```
+
+### Protocol cells
+
+From the reviewed **present/predecessor** tree that contains the harness, set `REF`
+to its published ref and `SHA` to a reviewed, published replacement commit that
+is reachable in the workflow checkout. The second and third rehearsals can
+exercise the harness but cannot pass row 1. After correctness checks, dispatch
+one architecture at a time on free Linux runners:
+
+```sh
+gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' -f runner=ubuntu-24.04 -f 'hosts=[1,2,3]' -f rounds=5 -f protocol_candidate="$SHA"
+gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' -f runner=ubuntu-24.04-arm -f 'hosts=[1,2,3]' -f rounds=5 -f protocol_candidate="$SHA"
+```
+
+Use `python3 perf/protocells.py --candidate /path/to/clean/checkout --smoke` for
+the complete debug smoke without timing, or give a Git revision instead. The
+harness archives the replacement's runtime and its support crates as path
+packages. Both Ritsu builds keep the present protocol and adapter sources; all
+builds use the same peer sources and lockfile. If the candidate's public API
+cannot build them unchanged, resolve the incompatibility before using the cell
+for adoption. If the candidate also changes protocol code, this isolates the
+core; separately verify the exact shipping stack. Old APIs incompatible with
+the frozen protocol sources are not silently patched.
+
+Each sample uses fresh processes and 16 client lanes. A closed lane waits for
+its reply before submitting again. A paced lane uses deadlines assigned by a
+sleeping client pacer at 2,000/s for small exchanges, 500/s for 16 KiB and fresh
+connections, and 100/s for 1 MiB. It records launch lag and includes delay past
+the deadline in paced latency. Fresh cells include TCP and the full applicable
+TLS/WS handshake in reply latency and close the connection before the next
+request. TLS uses the same rustls settings, ALPN and certificate algorithm, with
+resumption disabled. Every payload and request identity is checked. Per-host
+CSV files record CPU per checked request, p99/p99.9, goodput, and accepted and
+replied connection rates for the fresh cells. A bulk cell has only 200 replies
+per round; its p99.9 is the maximum and is diagnostic. A failed or incomplete
+reply invalidates the run, not just that request. The report keeps per-host
+medians and displays comparisons against both controls; inspect the raw rows
+and the validity rules before deciding anything.
+
+Estimate per host: 20 minutes paced, up to about 18 minutes closed/teardown and
+up to about 14 minutes for toolchain, builds and setup, about 52 minutes total
+(55-minute job timeout; estimate, not measured). The server occupies up to two
+physical cores, the client another, with the same placement for all three arms.
+A host with fewer than two physical cores is refused. Free runners are a
+screen, not a guarantee of exclusive physical cores or a valid load.
+
+The row 7 **slow-reader overload plus refusals, deadlines and healthy recovery**
+and row 5 **RSS/heap slope at 0, 1,000 and 5,000 held/warmed connections** stay
+named but separate. The former needs equivalent admission and response-deadline
+policy on both stacks; this regular-load fixture does not impose that policy.
+The latter needs a hold-and-drain mode and a requested-heap census at 2 and 8
+workers; neither can be inferred from 16 active lanes or from allocation counts
+alone. Do not infer either row from the protocol screen.
 
 **D. Paid, only if A–C give a credible route to passing.** Paid whole-core runners for the busy 8/12-worker verdicts and single-arrival CPU; x64 stops at 8 for lack of isolated client cores. `spread` is the 8/12 measurement; `set` alone does not exercise 12. `second` is historical (hard-coded arms) and must not be taken for candidate single-arrival evidence. Confirm the selected candidate setup and sample validity before paying for the full set. The full overload command needs a 32-core host; the short recovery gate is on free runners.
 
