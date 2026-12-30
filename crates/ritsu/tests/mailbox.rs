@@ -23,10 +23,15 @@ impl Wake for Flag {
 #[test]
 fn cancellation_does_not_strand_another_sender() {
     let (tx, mut rx) = channel();
+    let empty = rx.try_recv().unwrap_err();
+    assert!(empty.is_empty() && !empty.is_closed());
     for n in 0..CAPACITY {
         tx.try_send(n).unwrap()
     }
     assert_eq!(tx.try_send(77), Err(TrySendError::Full(77)));
+    let full = tx.try_send(78).unwrap_err();
+    assert!(full.is_full() && !full.is_closed());
+    assert_eq!(full.into_inner(), 78);
     let flag = Arc::new(Flag::default());
     let waker = Waker::from(flag.clone());
     let mut cx = Context::from_waker(&waker);
@@ -47,6 +52,9 @@ fn cancellation_does_not_strand_another_sender() {
         }
         assert_eq!(rx.recv().await, Ok(88));
         assert_eq!(rx.recv().await, Err(RecvError));
+        let drained = rx.try_recv().unwrap_err();
+        assert!(drained.is_closed() && !drained.is_empty());
+        assert!(tx.try_send(10).unwrap_err().is_closed());
     });
 }
 

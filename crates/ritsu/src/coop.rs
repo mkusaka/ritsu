@@ -1,14 +1,14 @@
-//! Per-poll work quotas that keep a busy task from starving its peers.
+//! Per-poll work quotas for tasks that reach cooperative checkpoints.
 //!
 //! Each poll of a task starts with [`DEFAULT_BUDGET`] units. Operations that
 //! reach a checkpoint spend one and yield once the budget is gone. These
-//! include socket I/O, [`crate::fs`], all channels, joins on a `JoinSet` or
+//! include socket I/O, [`crate::fs`], async channel operations, joins on a `JoinSet` or
 //! `TaskGroup`, and the mutex, read-write lock, semaphore and `Notify`. Those
 //! yield before taking anything, so yielding never loses a permit or a value.
 //!
 //! Timers, [`CancellationToken`](crate::sync::CancellationToken), `Event`, latches
-//! and barriers are not charged. They stay responsive when raced against a busy
-//! future in the same task. Nonblocking `try_` calls are not charged either, and
+//! and barriers are not charged. They can still make progress when polled with
+//! an exhausted budget. Nonblocking `try_` calls are not charged either, and
 //! computation is never interrupted. Loops using only those need their own
 //! [`checkpoint`].
 #[cfg(not(ritsu_model))]

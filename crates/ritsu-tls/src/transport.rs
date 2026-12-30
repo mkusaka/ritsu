@@ -60,17 +60,15 @@ impl<R: AsyncRead + 'static, W: AsyncWrite + 'static> Transport for (R, W) {
 
 /// Adapts a stream that cannot be split.
 ///
-/// The directions share the stream on demand. A waiting read lets a write try
-/// at once. A blocked write lets go as soon as a read waits, unless it has only
-/// just begun, for at most 16 ms. It then tries again after every completed read
-/// and from time to time, at most 64 ms apart. Once an attempt has lasted 16 ms,
-/// the next read gets the stream at once, however short it is and whenever it
-/// comes. No rhythm of reads that give up early can therefore miss every turn.
+/// Both directions share the stream. When the other direction is waiting,
+/// a pending operation can yield the stream. The first attempt can yield
+/// immediately. Retries reserve time to make progress, up to 16 ms in either
+/// direction. After yielding, a write waits for a read to finish or a retry
+/// timer of at most 64 ms. These timers do not bound scheduling delays.
 ///
 /// Letting go drops a pending read or write. Unlike other transports, this one
 /// needs a stream that keeps the contract of `AsyncWrite` as well. A dropped
-/// write must have written nothing. Otherwise a record could be torn, which the
-/// peer detects.
+/// write must have written nothing. Otherwise a record could be torn.
 #[derive(Debug)]
 pub struct Unsplit<S>(pub S);
 

@@ -549,14 +549,25 @@ mod tests {
             }
         };
         let stop = CancellationToken::new();
+        let (monitor, mut events) = Monitor::with_events(8);
+        let mut options = config();
+        options.monitor = monitor.clone();
         let result = within(accept_loop(
             listener,
             runtime.spawner(),
-            config(),
+            options,
             stop,
             connect,
         ));
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        // The eighth error goes to the caller instead of the retry queue.
+        assert_eq!(monitor.stats().accept_errors, 7);
+        for _ in 0..7 {
+            assert!(
+                matches!(events.try_recv(), Some(Event::AcceptFailed { error })
+                if error.kind() == io::ErrorKind::InvalidInput)
+            );
+        }
         assert_eq!(ended.load(Ordering::Relaxed), 1);
     }
 

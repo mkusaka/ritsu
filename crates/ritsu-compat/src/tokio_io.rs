@@ -56,8 +56,8 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
 
 /// Gives any `tokio::io` stream Ritsu's AsyncRead and AsyncWrite.
 ///
-/// Tokio's own sockets still need a running Tokio reactor. In-memory streams
-/// and protocol layers do not. Dropping a pending read or write transfers
+/// The inner stream keeps its runtime requirements. Tokio sockets need a
+/// Tokio reactor; `tokio::io::duplex` does not. Dropping a pending read or write transfers
 /// nothing, provided the inner stream follows Tokio's rule that a pending poll
 /// has transferred nothing.
 #[derive(Debug)]

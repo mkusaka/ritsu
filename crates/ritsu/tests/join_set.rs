@@ -70,12 +70,14 @@ fn abandoned_join_removes_parent_then_abort_retains_key() {
         }
         assert_eq!(Arc::strong_count(&one), 1);
         assert_eq!(Arc::strong_count(&two), 1);
-        for key in keys.into_iter().rev() {
+        assert_eq!(set.len(), keys.len());
+        for (remaining, key) in keys.into_iter().enumerate().rev() {
             set.abort_handle(key).unwrap().abort();
             assert_eq!(
                 ex.run_until(set.join_next()),
                 Some((key, Err(Cancelled.into())))
             );
+            assert_eq!(set.len(), remaining);
             assert!(set.abort_handle(key).is_none());
             let fresh = set.spawn(async { 42 }).unwrap();
             assert_ne!(key, fresh);

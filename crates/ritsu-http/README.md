@@ -64,9 +64,9 @@ mark a field such as `X-Api-Key` that carries a secret of your own.
 
 ## Dependencies
 
-Only `ritsu`. The types of the `http` crate were considered. They would need
-conversions around the limits and the managed fields here, so an adapter can
-be added when a client needs one.
+`ritsu` and `ritsu-http-proto`. The types of the `http` crate were considered.
+They would need conversions around the limits and the managed fields here,
+so an adapter can be added when a client needs one.
 
 ## Server connections
 
@@ -136,9 +136,9 @@ decides the status: 413 after `Error::BodyTooLarge`, 408 after a timeout, 400
 after malformed chunks. Any other failure gives 500, whatever error the handler
 returns.
 
-An idle connection holds no input buffer. Up to 1 KiB of memory stays for each
-direction, so that small requests need no new one, and more is given back before
-the wait for the next request. This needs a stream with its own
+Before waiting for the next request, the connection releases empty buffers
+larger than 1 KiB in each direction. It keeps any unread bytes. Waiting
+without allocating another input buffer needs a stream with its own
 `AsyncRead::read_append`, as sockets and TLS streams have. Other streams get a
 buffer of 8 KiB for each wait.
 
@@ -217,8 +217,8 @@ following remain
 the responsibility of the application:
 
 - Choose a smaller limit where a route needs less than `max_body_bytes`, as the
-  argument of `read_to_end` or with `limit_body`. The limit is per request, so
-  the memory for all of them is that times `max_connections`
+  argument of `read_to_end` or with `limit_body`. The limit is per request,
+  not a bound on total memory use.
 - Bound the time of a handler. The timeouts here only cover waiting for the
   client
 - Limit connections and requests per client address. `max_connections` is shared
@@ -253,8 +253,8 @@ inside its own task, which suits a TLS handshake.
 - A runtime at capacity delays an accepted connection instead of dropping it
 - `ServeConfig::monitor` counts open connections and running requests, and
   `Monitor::with_events` also queues every failure with the address of the
-  client, the stage it reached and the error. The server never waits for the
-  receiver. Events that do not fit are dropped and counted
+  client, the stage it reached and the error. The server does not wait for
+  space, but can call the receiver's waker. Events that do not fit are dropped and counted
 - Cancelling the token stops accepting and waits up to `grace` for active
   requests. The remaining handlers are then dropped and counted as aborted.
   Cancelling `abort` ends that wait early, so several servers and other work can
@@ -285,8 +285,8 @@ of an https origin itself.
   is sent. The response is received at the same time. If it ends first,
   `finish_request` sends the rest and dropping the response abandons it
 - `max_connections_per_origin` and `max_connections` bound open connections,
-  including idle ones. Further requests wait in order of arrival. Dropping a
-  waiting request gives up its place
+  including idle ones. Requests wait in order first for their origin, then
+  for a global place. Dropping a waiting request gives up its place
 - URLs with user information are rejected. Characters outside ASCII must be
   percent-encoded by the caller
 
@@ -404,7 +404,7 @@ cargo run --release -p ritsu-http --example http_load -- 10000 16
 cargo run --release -p ritsu-http --example http_load -- 10000 16 127.0.0.1:8080
 ```
 
-`http_load` sends a fixed number of requests and checks every response byte.
+`http_load` sends a fixed number of requests and checks each response status and body.
 
 `kv_server` is a small key-value service with routing, size limits, bounds on
 slow clients and graceful shutdown on Ctrl-C or SIGTERM. The test

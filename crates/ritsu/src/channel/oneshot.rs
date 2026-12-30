@@ -1,6 +1,6 @@
 //! A channel for one value, for example the result of some work.
 //!
-//! Sending never waits. Both ends work on any thread and with any executor.
+//! Sending does not wait for a receive. Both ends work on any thread and with any executor.
 use crate::primitives::{retire_committed, wake_committed, AtomicWaker};
 use crate::sys::sync::Mutex;
 use std::{

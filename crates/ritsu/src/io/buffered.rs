@@ -49,8 +49,8 @@ pub struct BufReader<R> {
     end: usize,
 }
 impl<R: AsyncRead> BufReader<R> {
-    /// Wrap a source with a buffer of this size. Fails with InvalidInput if it is zero,
-    /// or if there is not enough memory.
+    /// Wrap a source with a buffer of this size. Zero returns `InvalidInput`.
+    /// Failure to reserve the buffer returns `Other`.
     pub fn with_capacity(capacity: usize, source: R) -> io::Result<Self> {
         if capacity == 0 {
             return Err(io::ErrorKind::InvalidInput.into());

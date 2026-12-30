@@ -12,8 +12,8 @@ pub enum HeadError {
     LineEnding,
     /// The request or status line is malformed or older than HTTP/1.1.
     StartLine,
-    /// A header field is malformed, or Host or the length of the body are
-    /// missing, repeated or contradictory.
+    /// A header field is malformed, a required Host is missing, or the
+    /// Host or body framing fields conflict.
     Field,
 }
 

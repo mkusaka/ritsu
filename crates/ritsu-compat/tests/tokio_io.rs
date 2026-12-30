@@ -9,6 +9,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[test]
 fn both_directions_work_without_a_tokio_runtime() {
+    let mut nested = FromTokio::new(Compat::new(vec![1]));
+    nested.get_mut().get_mut().push(2);
+    assert_eq!(nested.get_ref().get_ref(), &[1, 2]);
+    assert_eq!(nested.into_inner().into_inner(), [1, 2]);
     const TOTAL: usize = 1 << 20;
     let ex = LocalExecutor::new();
     ex.run_until(timeout(Duration::from_secs(20), async {
@@ -44,6 +48,10 @@ fn both_directions_work_without_a_tokio_runtime() {
         );
         assert!(early.await.is_err());
         assert_eq!(AsyncWrite::write(&mut a, b"longer").await.unwrap(), 4);
+        // The four-byte pipe is full. Cancelling a write must leave only "long".
+        assert!(timeout(Duration::ZERO, AsyncWrite::write(&mut a, b"x"))
+            .await
+            .is_err());
         AsyncWrite::flush(&mut a).await.unwrap();
         AsyncWrite::close_write(&mut a).await.unwrap();
         assert_eq!(AsyncRead::read(&mut b, &mut bytes).await.unwrap(), 4);
@@ -81,8 +89,19 @@ fn a_borrowed_stream_can_be_wrapped() {
             .await
             .unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
+        let mut wrapped = Compat::new(&mut server);
+        let mut first = [0];
+        assert!(timeout(Duration::ZERO, wrapped.read(&mut first))
+            .await
+            .is_err());
         Compat::new(&mut client).write_all(b"ab").await.unwrap();
         client.write_all(b"c").await.unwrap();
+        wrapped.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"a");
+        let mut rest = [0; 2];
+        wrapped.into_inner().read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"bc");
+        client.write_all(b"abc").await.unwrap();
         let mut bytes = [0; 3];
         Compat::new(&mut server)
             .read_exact(&mut bytes)

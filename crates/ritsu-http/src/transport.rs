@@ -352,6 +352,27 @@ async fn write_once<S: AsyncWrite>(
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn idle_buffers_keep_at_most_one_kib_but_never_discard_a_suffix() {
+    let (stream, _peer) = ritsu::io::UnixStream::pair().unwrap();
+    let mut io = Transport::new(stream);
+    assert_eq!(BUFFER, 8 * 1024);
+    io.input = Vec::with_capacity(1024);
+    io.out = Vec::with_capacity(1024);
+    io.relax();
+    assert_eq!((io.input.capacity(), io.out.capacity()), (1024, 1024));
+    io.input.resize(1025, b'x');
+    io.consume(1024);
+    io.out.reserve(1025);
+    io.relax();
+    assert_eq!(io.buffered(), b"x");
+    assert_eq!(io.out.capacity(), 0);
+    io.consume(1);
+    io.relax();
+    assert_eq!(io.input.capacity(), 0);
+}
+
 #[test]
 fn rate_credit_does_not_wrap_after_a_long_stream() {
     struct Sink;
