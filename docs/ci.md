@@ -376,6 +376,34 @@ run, and macOS is not covered. Missing evidence means normal selection.
   example `crates/ritsu-ws` for Autobahn. The daily runs cover the rest.
 - Without an answer from GitHub about earlier results, every suite runs.
 
+### Current fuzz targets
+
+The 12 targets in the December 29 timing sample were the set at the time.
+Today, when a push selects `fuzz`, it runs all 16 targets, not just those
+whose files changed. The daily and manual long runs use [Fuzzing](../.github/workflows/fuzz.yml),
+not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
+so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
+The last two columns are the default time budgets per target, not measured times.
+
+| Parser or state machine | Target | What the target checks | Selected push | Long run |
+| --- | --- | --- | --- | --- |
+| HTTP/1 request pipeline | `http_request` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
+| HTTP/1 response pipeline | `http_response` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
+| HTTP/1 body framing | `http_body` | Split reads agree and decoded bytes fit within the input | 60 s | 20 min |
+| HTTP/1 server | `http_server` | Scripted echo finishes within a timeout; no response comparison | 60 s | 20 min |
+| HTTP client and pool | `http_client` | Response head and body agree with expected values; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
+| URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
+| HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
+| HTTP/2 codec and stream state, not the async driver | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
+| HPACK | `hpack` | Field bounds, round-trip and sensitivity preservation | 60 s | 20 min |
+| HTTP/3 control and request frames | `h3_frame` | Split traces agree, frames round-trip and terminal errors persist | 60 s | 20 min |
+| HTTP/3 request stream | `h3_request` | Field validation, body length and stream completion agree | 60 s | 20 min |
+| QPACK | `qpack` | Field bounds and round-trip; split instructions yield the same state | 60 s | 20 min |
+| TLS ClientHello acceptance | `tls_accept` | Whole and 127-byte reads agree on acceptance | 60 s | 20 min |
+| WebSocket handshake | `ws_handshake` | Split reads agree for both roles; accepted headers meet upgrade constraints | 60 s | 20 min |
+| WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |
+| WebSocket frame encoder | `ws_encode` | Rejection preserves output length; reference decoding checks message count | 60 s | 20 min |
+
 ## Before a branch lands
 
 Several branches land one after another behind one lock. So the slow checks run
