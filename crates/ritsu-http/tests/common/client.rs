@@ -152,6 +152,8 @@ impl AsyncRead for Stream {
             // An idle connection is silent. A client that waits for more meets the end,
             // at once behind a blocked flush, where it drops each read after one poll.
             if idle {
+                // An idle check polls twice, see `Transport::probe`.
+                ritsu::coop::yield_now().await;
                 ritsu::coop::yield_now().await;
             }
             self.steps.clear();
