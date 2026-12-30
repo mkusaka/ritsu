@@ -18,6 +18,34 @@ Check both that each turn does bounded work and that useful work still gets
 done under those assumptions: doing nothing satisfies the first, and retrying
 forever inside one poll can satisfy a progress example without a bound.
 
+## Using independent tools
+
+**Adopted:** Use every usable proof tool that can check an obligation here,
+even if a test or another verifier already covers it. Different assumptions
+can expose each other's mistakes. Decline a tool only with evidence that it
+does not run, is abandoned or cannot say anything about the code in question.
+Overlap alone no longer rules out Creusot, Flux or Prusti; their proposed
+checks are not yet in the suite. See [Kani scheduling](ci.md#kani-scheduling)
+for where bounded checks run.
+
+**Porting policy adopted; first trial open:** A tool that does not support our
+compiler may be forked and ported. The first trial is GenMC on LLVM 23, which
+its available release does not list. Keep the fork separate from Ritsu because
+of its license, verify it on native compiler output, and offer the changes
+upstream after the owner agrees. Do not count an unvalidated port as coverage.
+
+**Adopted:** Add a project Verus library when a defect exposes a missing
+property that can be reused. The proof-kit work is a trial, not a requirement
+to use a particular library. Pair a per-turn work bound with a useful-progress
+property and keep their assumptions explicit.
+
+**Adopted test priority:** Start with hostile peers and callbacks. Six of ten
+recently reviewed defects needed them to expose the failure. Script the peer
+or callback so the test exercises the actual wait, cancellation or delivery
+cut. Then add small exhaustive or larger sampled schedules where those checks
+can distinguish another wrong behavior. Keep independent memory checks even
+if a particular set of failures did not need undefined behavior to occur.
+
 ## Choosing a feature for a production proof
 
 | File I/O obligation | Production function | Before | If wrong |

@@ -411,6 +411,13 @@ row itself only when new evidence confirms or refines it.
 | 0377 | 2026-12-31 | Limit a shortest-queue fetch to one 32-task haul | rejected | At eight workers the replay gave 672 µs p99 against 531 allowed and at twelve one seed ran dry 7,155 times. | [Busy workers](busy-tail.md) |
 | 0378 | 2026-12-31 | Send neighbours to the shortest peer before a predicted long poll | rejected | At eight workers a repeatable mix moved 25,738 tasks instead of 5,407 for a modeled short p99 of 1,970 instead of 1,985 µs, and the 8,000-task tail grew 3.5%. | [Replay](mixed-task-sizes.md#what-the-replay-shows) |
 
+| 0379 | 2026-12-31 | Use every proof tool that can check a project obligation | adopted | Independent tools use different assumptions and can find each other's mistakes even when their checks overlap. | [Tool policy](proof-guide.md#using-independent-tools) |
+| 0380 | 2026-12-31 | Run bounded Kani checks in full and affected Checks | adopted | A native Rust check can catch a mistake at the boundary of a deductive proof without waiting for the weekly run. | [Kani scheduling](ci.md#kani-scheduling) |
+| 0381 | 2026-12-31 | Port GenMC to LLVM 23 in a separate fork | open | The available GenMC release lists LLVM 19–22, so the port must first show it can check the compiler's actual LLVM 23 output. | [Compiler ports](proof-guide.md#using-independent-tools) |
+| 0382 | 2026-12-31 | Add project Verus libraries for properties shown missing by defects | adopted | A small shared rule can prevent the same missing assertion from recurring in several local proofs. | [Proof libraries](proof-guide.md#using-independent-tools) |
+| 0383 | 2026-12-31 | Pair bounded work with useful progress | adopted | Doing nothing meets a work bound and retrying without limit can meet a progress example, so neither property is enough alone. | [Proof author rules](proof-guide.md#before-you-start) |
+| 0384 | 2026-12-31 | Test hostile peers and callbacks first | adopted | Six of ten recently reviewed defects needed hostile peer or callback behavior to expose the failure. | [Test priority](proof-guide.md#using-independent-tools) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
