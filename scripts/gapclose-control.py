@@ -61,7 +61,7 @@ def main():
     refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
         ("drop the low field credit", "word.compare_exchange(seen, next, AcqRel, Acquire)",
          "word.compare_exchange(seen, seen, AcqRel, Acquire)"),
-        ("drop the return stamp", "Some(_) => RETURN", "Some(_) => 0"),
+        ("drop the return stamp", "Some(_) => prior_stamp + 1", "Some(_) => prior_stamp"),
         ("ignore the return spill threshold", "Some(limit) if low >= limit => return false,", ""),
         ("allow a credit into a stopped part", "if seen & STOPPED != 0 || credit", "if credit"),
         ("reuse a stale capacity observation", "word.compare_exchange(seen, next, AcqRel, Acquire)",
