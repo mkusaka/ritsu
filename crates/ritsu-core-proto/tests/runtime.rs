@@ -159,39 +159,42 @@ fn a_nested_block_on_keeps_the_tasks_going() {
 
 #[test]
 fn dropping_the_runtime_destroys_every_future_once() {
-    within(|| {
-        for workers in [1, 3] {
-            let runtime = runtime(workers);
-            let dropped = Arc::new(AtomicUsize::new(0));
-            let mut handles = Vec::new();
-            for id in 0..200 {
-                let guard = Count(dropped.clone());
-                let task = runtime.spawn(async move {
-                    let _guard = guard;
-                    if id % 3 == 0 {
-                        // Woken all the time while the workers end.
-                        loop {
-                            yield_now().await;
-                        }
+    fn check(workers: usize) {
+        let runtime = runtime(workers);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for id in 0..200 {
+            let guard = Count(dropped.clone());
+            let task = runtime.spawn(async move {
+                let _guard = guard;
+                if id % 3 == 0 {
+                    // Woken all the time while the workers end.
+                    loop {
+                        yield_now().await;
                     }
-                    pending::<()>().await
-                });
-                if id % 2 == 0 {
-                    task.detach();
-                } else {
-                    handles.push(task);
                 }
+                pending::<()>().await
+            });
+            if id % 2 == 0 {
+                task.detach();
+            } else {
+                handles.push(task);
             }
-            let spawner = runtime.spawner();
-            drop(runtime);
-            assert_eq!(dropped.load(SeqCst), 200);
-            for handle in handles {
-                assert!(matches!(block_on(handle), Err(JoinError::Cancelled)));
-            }
-            let late = spawner.spawn(pending::<()>());
-            assert!(matches!(block_on(late), Err(JoinError::Closed)));
         }
-    });
+        let spawner = runtime.spawner();
+        drop(runtime);
+        assert_eq!(dropped.load(SeqCst), 200);
+        for handle in handles {
+            assert!(matches!(block_on(handle), Err(JoinError::Cancelled)));
+        }
+        let late = spawner.spawn(pending::<()>());
+        assert!(matches!(block_on(late), Err(JoinError::Closed)));
+    }
+
+    // Miri counts instructions as time. Both runs together take 25 to 30 virtual seconds.
+    for workers in [1, 3] {
+        within(move || check(workers));
+    }
 }
 
 #[test]

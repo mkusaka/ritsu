@@ -62,10 +62,19 @@ completed 300 runtime repetitions per job. The first strict-provenance Miri
 pass (nightly `543beefeb`, default features) failed at `runtime.rs:46` in
 `dropping_the_runtime_destroys_every_future_once`. That 30-second watchdog
 covers creation, 200 spawns, drop, joins and late rejection for **both**
-worker counts. It does not identify a stuck drop. This test has no socket
-readiness callback. Miri uses eventfd without timerfd or child epoll watches.
-Unlike the [earlier timeout](#why-checks-failed), progress at expiry is
-unknown. Capture the phase and worker turns in CI before changing the test.
+worker counts. It is not a stuck drop. With the limit raised to 3,000 s the
+test ends, on nightly Miri for x64 Linux with strict provenance and seed 0:
+
+| Virtual seconds at | 1 worker spawned | dropped | 3 workers start | spawned | dropped | end |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C (`d65a1fdb`) | 5.2 | 9.5 | 10.7 | 20.4 | 24.1 | 25.5 |
+| Tip | 6.4 | 11.0 | 12.1 | 24.1 | 28.0 | 29.4 |
+
+Miri counts executed instructions as time, so the tip does about 15% more
+of them here and other seeds pass the limit of 30 s. As after the
+[earlier timeout](#why-checks-failed) each worker count now has its own
+watchdog, with the same workload and assertions. The whole `runtime` binary
+then passes. This is progress in one execution, not a liveness proof.
 
 ## Results at 875df8a6
 
@@ -233,7 +242,7 @@ Require socket and timer maxima ≤20 ms in `rescue.txt` on the candidate tip.
 That test covers only the tip: rerun on a deadline-only tip before choosing it.
 No paid scaling run or adoption from this screen.
 
-## Repeat after resolving the shutdown timeout
+## Repeat
 
 Preserve the archive commits and use the integrated candidate as the tip.
 Eight rounds rotate each of the eight traffic arms through every position.
