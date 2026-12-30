@@ -4016,3 +4016,23 @@ The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
 passes with it. No defect of the library was found, but the composed wake path
 has no model or proof. Does the repair pass on the machine type of the failures?
+
+## Portable admission checks before the core switch
+
+2026-12-31 — Four new public tests passed on the present and moving cores
+on arm64 macOS, using stable Rust 1.101.0. Run
+`cargo +stable nextest run --locked --all-features -p ritsu --test contracts
+--test runtime --test spawn -E 'test(=default_capacity_bounds_ordinary_submissions)
+| test(=a_full_runtime_services_a_remote_wake_and_readmits_work)
+| test(=a_release_during_waker_replacement_reaches_both_submitters)
+| test(=dropping_selected_group_admission_releases_the_body_and_services_the_next_waiter)'`
+in each checkout.
+
+The tests check the aggregate default limit, a foreign wake at capacity,
+registration that releases a seat while replacing an observer, and cleanup
+of a selected but unclaimed group submission. They do not require a worker
+to own a seat or a release to leave an unreserved seat for immediate callers.
+The pre-existing tests remain unchanged. These tests rely on the selected
+thread schedules and standard waker delivery; they are not liveness proofs.
+Can the Linux and Windows rehearsals preserve these outcomes as well as
+native ring, readiness and shutdown behavior?
