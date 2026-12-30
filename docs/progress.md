@@ -4016,3 +4016,15 @@ The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
 passes with it. No defect of the library was found, but the composed wake path
 has no model or proof. Does the repair pass on the machine type of the failures?
+
+## Verus features on production decisions
+
+2026-12-31 — [Four trials](verus-features.md#four-production-trials) on the
+pinned release. `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{room,scope_places}.rs crates/ritsu-tls/proofs/split_wake.rs`
+checks 27, 6 and 7 items respectively. Direct coverage gaps fell from 106
+to 103: the locked TLS turn, scope alarm exchange and stock refill debit
+now run checked steps. This does not prove the outer lock or callback,
+actual RMW or absence of a carry under concurrent returns. A tokenized
+receipt checks one claim, not the production history of issuance. Can a
+single instance follow a reservation through cancellation and spawn without
+assuming the right is delivered?

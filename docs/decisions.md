@@ -406,6 +406,7 @@ row itself only when new evidence confirms or refines it.
 | 0372 | 2026-12-31 | Refuse every immediate submission until the notified head polls or leaves | rejected | One unpolled head could block all free seats indefinitely; removing it on notification instead allows theft. | [Alternatives](core-park-proof.md#retry-admission) |
 | 0373 | 2026-12-31 | Decide whether to park from the locked FIFO state after waker callbacks | adopted | A refund during replacement must produce a fresh tail ticket or an immediate result, not leave the future pending on its dead number. A scope admission also looks at its seat again after it has registered with the close observer, at the price of a second look for each poll that waits. | [Regression and callback audit](progress.md#capacity-handoff-during-waker-replacement), [public decision](task-core-stage2.md#owner-decision-capacity-handoff) |
 | 0374 | 2026-12-31 | Tokenize the entire capacity history | rejected | A one-ticket experiment adds 51 proof lines and checks receipt identity, but cannot replace the set proof of FIFO order and refunds. | [Handoff](core-park-proof.md) |
+| 0375 | 2026-12-31 | Verify locked decisions before modelling the surrounding calls | adopted | Borrow prophecies, effect bounds and bit vectors connect 3 more production decisions in 51 added proof lines without assuming callback delivery or native atomic histories. | [Trials](verus-features.md#four-production-trials) |
 
 ## Sources that disagree
 
