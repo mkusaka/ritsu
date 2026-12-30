@@ -233,19 +233,23 @@ pub(super) fn write_head(
     out.extend_from_slice(start[2]);
     out.extend_from_slice(start[3]);
     out.extend_from_slice(start[4]);
-    fields(out, entries);
     #[cfg(verus_only)]
-    proof! { assert(out@ =~= old(out)@ + start_line(start) + serialized(records(entries.0@))); }
+    proof! { assert(out@ =~= old(out)@ + start_line(start)); }
+    fields(out, entries);
     if let Some(date) = date {
         out.extend_from_slice("Date: ".as_bytes());
         date(out);
         out.extend_from_slice(&[13u8, 10]);
     }
+    #[cfg(verus_only)]
+    proof_decl! { let ghost prefix = out@; }
     if let Some(v) = connection {
         out.extend_from_slice("Connection: ".as_bytes());
         out.extend_from_slice(v);
         out.extend_from_slice(&[13u8, 10]);
     }
+    #[cfg(verus_only)]
+    proof! { assert(out@ =~= prefix + connection_line(connection)); }
     write_length(out, length);
     Ok(())
 }
