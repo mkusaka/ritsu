@@ -99,6 +99,7 @@ fn pool_cancel_after_selection_restores_capacity() {
     drop(pending);
     assert_eq!(pool.available(), 1);
     assert!(BufferPool::new(0, 2).is_err());
+    assert!(BufferPool::new(2, 0).is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidInput));
     assert!(BufferPool::new(2, usize::MAX).is_err());
 }
 

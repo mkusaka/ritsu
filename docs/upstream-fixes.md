@@ -105,7 +105,7 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 | 1.53.2 #8550 cancellation retains waker | Timer drop removes registration | `a_dropped_clock_and_timer_release_their_wakers` |
 | 1.53.2 #8552 timer drops waker under lock | Deadline observers detached first | `hostile_wakers_stop_neither_the_owner_nor_other_timers` |
 | 1.53.2 #8570 shutdown rotates through distant deadlines | No wheel walk to end of time | `a_runtime_stops_with_timers_pending` |
-| 1.53.3 #8595 paused time jumps despite ready I/O | Test clock follows executor idleness | `idle_executor_visits_deadlines_in_order` |
+| 1.53.3 #8595 paused time jumps despite ready I/O | Automatic advance sees runnable tasks, not sockets; [hold the clock](time.md#order-and-limits) during external I/O | `a_hold_keeps_a_socket_wake_ahead_of_virtual_timeout`, `idle_executor_visits_deadlines_in_order` |
 | 1.54 #8334 wrapped top wheel slot expires incorrectly | Ordered deadlines, no wheel slot reuse | `absolute_deadlines_past_the_tick_range_stay_pending` |
 | 1.54 #8385 interval deadline overflow | Checked phase advance | `skip_exact_boundary_and_exhaustion` |
 | 1.54 #8497 shutdown timeout overflow | Checked far times | `a_time_without_an_end_is_no_failure` (core) |
@@ -360,6 +360,20 @@ inherited, not a claim that Ritsu tested rustls internals.
 | 0.23.47 #3380 exhausted keys still acknowledge writes | Encryption errors delegated | Dependency 0.23.49 |
 | 0.23.47 early data ends in wrong record | Configuration refused before handshake | `early_data_configurations_are_refused` |
 | 0.23.49 [#3522](https://github.com/rustls/rustls/pull/3522) valid retry dropping incompatible PSK rejected since .45 | Server handshake delegated | Dependency 0.23.49 |
+
+## Additional Tokio changes affecting I/O progress
+
+These are from `Changed`, not the numbered fix counts below. Ritsu need
+not use the same initial readiness flags or offer the same sizing knobs.
+
+| Tokio change | Ritsu counterpart | Witness |
+| --- | --- | --- |
+| 1.48 #7593 file clone loses buffer limit | No per-file size setting to copy; `fs_steps::limit` caps each borrowed read at 64 KiB | `vectored_and_positioned_io_preserve_cursor` checks borrowed reads |
+| 1.54 #8449 zero file buffer limit makes a read look finished | `limit(n)` is positive for every positive request | `vectored_and_positioned_io_preserve_cursor` reads data before EOF |
+| 1.54 #8454 zero copy buffer prevents progress | `BufferPool` refuses size zero before `CopyState` can acquire a buffer | `pool_cancel_after_selection_restores_capacity` checks InvalidInput for two zero-sized buffers |
+| 1.54 #8459 copying a ready source monopolizes the task | `CopyState::pump` charges short writes | `bounded_copy_charges_every_short_write_across_a_budget_yield` |
+| 1.54 #8444 newly paired sockets wait for writable readiness | Try I/O before parking | `unix_stream_delivers_data_then_eof` writes on a fresh pair |
+| 1.54 #8435 accepted sockets initially lack readiness | No cached-ready prerequisite for first I/O | `std_sockets_convert_both_ways` writes from the accepted end |
 
 ## Release reconciliation
 
