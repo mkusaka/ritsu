@@ -318,6 +318,7 @@ row itself only when new evidence confirms or refines it.
 | 0284 | 2026-12-30 | Add a second resolver share or raise its limit | rejected | DNS already has 8 independent workers and 64 queue places; 16 workers still saturate under 80 slow calls and can retain twice as many abandoned calls. | [Saturation](dial.md#2-resolver-pressure) |
 | 0285 | 2026-12-30 | Automatically hold virtual time for blocking jobs | rejected | A job waiting for a one-hour virtual timer would prevent its own release. | [Clock test](dial.md#4-virtual-time) |
 | 0286 | 2026-12-30 | Duplicate list dialing in the prototype | rejected | The prototype takes one address and the HTTP client already uses an eight-attempt race in the default runtime. | [Call paths](dial.md#1-deadlines-and-broken-families) |
+| 0287 | 2026-12-30 | Transfer HTTP/2 scratch directly to a queued head | rejected | Memory alone cannot cover the 1 MiB output cap; saving 2 of 16 counter updates needs a new retryable ledger transition and saves no locks. | [Serial counts](http2-api.md#serial-reply-cost) |
 
 ## Sources that disagree
 
