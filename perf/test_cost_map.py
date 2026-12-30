@@ -63,6 +63,16 @@ class CostMap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no Callgrind instruction addresses"):
             MAP["callgrind"](PROFILE.replace("cost-work", "libc.so.6").splitlines(), self.code)
 
+    def test_ordered_load_and_lock_arc_are_counted_separately(self):
+        code = MAP["disassemble"](ASM.replace("ldaddal", "ldar").splitlines())
+        locks, ordered = Counter(), Counter()
+        profile = PROFILE.replace("(11) read", "(11) std::Mutex::lock_contended")
+        _, _, rmw, _ = MAP["callgrind"](profile.splitlines(), code, lock_calls=locks,
+                                            ordered_access=ordered)
+        self.assertEqual(locks, {"std::Mutex::lock_contended": 1})
+        self.assertEqual(ordered.total(), 4)
+        self.assertEqual(rmw.total(), 0)
+
     def test_x86_implicit_atomic_and_fence(self):
         make = MAP["Insn"]
         self.assertTrue(make(10, "xchg", "%rax,(%rbx)").rmw)
