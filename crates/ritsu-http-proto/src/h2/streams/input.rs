@@ -50,12 +50,7 @@ impl Streams {
             Payload::Headers(bytes) | Payload::Continuation(bytes) => {
                 return self.field_block(&f, bytes, admit, out, decode);
             }
-            Payload::Settings(changes) => {
-                self.pay(Cost::Settings)?;
-                self.apply_settings(changes)?;
-                self.control()?;
-                return Ok(Action::Ack);
-            }
+            Payload::Settings(_) => return self.settings_frame(f),
             Payload::SettingsAck => {
                 self.pay(Cost::Settings)?;
                 #[cfg(verus_only)]
@@ -155,6 +150,19 @@ impl Streams {
             assert(cost(*old(self), *self, f, Ok(Action::None)));
         }
         Ok(Action::None)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), codec(f), f.payload is Settings,
+        ensures step(*old(self), *final(self), f, r),
+    ))]
+    fn settings_frame(&mut self, f: Frame<'_>) -> Result<Action<'static>, Error> {
+        let Payload::Settings(changes) = f.payload else {
+            unreachable!()
+        };
+        self.pay(Cost::Settings)?;
+        self.apply_settings(changes)?;
+        self.control()?;
+        Ok(Action::Ack)
     }
 
     // One BDP probe per batch of committed DATA, never banked.
@@ -295,6 +303,12 @@ impl Streams {
             if !self.block.trailers && (id <= self.high || self.cut.is_some()) {
                 self.pay(Cost::Priority)?;
             }
+            #[cfg(verus_only)]
+            proof! {
+                if f.flags & 32 != 0 || (!present(old(self).live@,id) && (id <= old(self).high || old(self).cut.is_some())) {
+                    assert(paid(*old(self), *self, 5));
+                }
+            }
             self.block.count = 0;
             self.block.bytes.clear();
         } else {
@@ -309,7 +323,7 @@ impl Streams {
         #[cfg(verus_only)]
         proof! {
             assert(self.block.start <= self.now && self.block.count <= 16);
-            assert(valid(*self));
+            input_valid(*old(self), *self);
         }
         if bytes.len() > 65_536 - self.block.bytes.len() {
             return Err(Error::EnhanceYourCalm);
@@ -331,7 +345,7 @@ impl Streams {
             }
             assert(fragment_cost(*old(self),*self,*f));
             assert(self.block.bytes.len() <= 65536);
-            assert(valid(*self));
+            input_valid(*old(self), *self);
         }
         Ok(())
     }
@@ -527,6 +541,7 @@ impl Streams {
         Ok(Action::Open(key, end))
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures payload(*old(self), *final(self), id, len, body, end, r),
     ))]
@@ -573,6 +588,12 @@ impl Streams {
             return Err(Error::FlowControl);
         }
         let Some(i) = index else {
+            #[cfg(verus_only)]
+            proof! {
+                input_valid(*old(self), *self);
+                assert(paid(*old(self), *self, 4));
+                assert(flows(*old(self), *self, 0, 0, 0, 0));
+            }
             return Ok(Action::None);
         };
         if let Some(e) = error {
@@ -580,7 +601,7 @@ impl Streams {
             proof! {
                 assert(self.live@ == old(self).live@);
                 assert(self.receive.held == old(self).receive.held);
-                assert(valid(*self));
+                input_valid(*old(self), *self);
             }
             return self.reject(id, e);
         }

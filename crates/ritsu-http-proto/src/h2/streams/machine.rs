@@ -336,9 +336,10 @@ impl Streams {
         }
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
-            r.is_ok() ==> r == Ok(Action::Reset(id, error)) && !present(final(self).live@, id),
+            r.is_ok() ==> r == Ok(Action::Reset(id, error)) && cancelled(*old(self), *final(self), id),
             reset_cost(*old(self), *final(self), r),
     ))]
     fn reject(&mut self, id: u32, error: Error) -> Result<Action<'static>, Error> {
@@ -348,6 +349,11 @@ impl Streams {
         self.control()?;
         if let Some(i) = self.find(self.key(id)) {
             self.close(i, true, true);
+            #[cfg(verus_only)]
+            proof! {
+                assert forall|k:int| 0 <= k < old(self).live.len() && old(self).live@[k].id == id
+                    implies k == i by { assert(old(self).live@[i as int].id == id); }
+            }
         }
         Ok(Action::Reset(id, error))
     }
@@ -365,6 +371,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             stale_key(*old(self),key) ==> quiet_table(*old(self), *final(self)),
+            r.is_ok() && !stale_key(*old(self),key) ==> cancelled(*old(self), *final(self), key_id(key)),
             r.is_ok() ==> paid(*old(self), *final(self), 4) && local(*old(self), *final(self), r),
     ))]
     pub fn discard_data(&mut self, key: Key) -> Result<Action<'static>, Error> {
@@ -377,6 +384,7 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             stale_key(*old(self),key) ==> *final(self) == *old(self) && r == Ok(Action::None),
+            r.is_ok() && !stale_key(*old(self),key) ==> cancelled(*old(self), *final(self), key_id(key)),
             reset_cost(*old(self), *final(self), r),
     ))]
     pub fn cancel(&mut self, key: Key) -> Result<Action<'static>, Error> {
