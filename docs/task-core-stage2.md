@@ -204,11 +204,19 @@ The tests of the old core are not run again after the replacement. Its last comp
 **Keep the present core.** The [third rehearsal](progress.md#2026-12-31--third-public-core-rehearsal)
 exercised the repaired FIFO through public `ritsu`. The failed-waker progress
 regression passed, but that does not decide the assigned-seat contract above.
-MacOS, TLS and other local results do not replace native Linux ring, Windows
-fallback, audit or shutdown evidence on the final candidate. Retire fixed-only
-assertions only after a portable test covers the obligation that survives;
-indexed runtime and Hyper placement must be retired together, not silently
-turned into affinity shims.
+macOS results do not replace native Linux ring, Windows fallback, audit or
+shutdown evidence on the final candidate. Retire fixed-only assertions only
+after a portable test covers the obligation that survives; indexed runtime
+and Hyper placement must be retired together, not silently turned into
+no-op shims.
+
+The follow-up at `cd8a5dda` ran four portable admission tests on both cores
+on macOS: aggregate default capacity, a remote wake at full capacity,
+release during waker replacement, and withdrawal from a selected group
+admission. The fixed-only tests stayed intact. On both cores the supervision
+example needed an explicit unsupported result on non-Unix systems instead
+of importing Unix-only APIs. Windows cross-Clippy passed after that repair;
+native results are still pending.
 
 ### Second trial (historical)
 

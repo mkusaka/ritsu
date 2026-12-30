@@ -256,3 +256,13 @@ lookout wakes in a settled idle second with a socket. All-blocked socket
 and timer tests at 1, 2 and 8 workers require a result within 20 ms in
 at least one of five attempts, not a bound on every attempt or a proof
 of progress. A blocked callback on the lookout can still delay help.
+
+## Check the sleep bit before locking
+
+Keep the default. An opt-in trial at `650e209f` skips the queue lock when an
+already-notified worker returns from a wait. Before parking again it still
+checks both the sleep bit and the queue. In a 100-delivery replay the number
+of queue checks fell from 200 to 100, with no syscall or periodic wake
+removed. This is a work count, not CPU parity. A stale offer can survive
+longer and cause a futile search. Reopen only if a paired screen shows a
+worthwhile saving without hurting p99 or blocked-worker help.
