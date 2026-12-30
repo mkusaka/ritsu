@@ -59,8 +59,9 @@ must not delay the start of stress and duplex tests.
   its own cache key so the two saves cannot race.
 - Full Checks give each demo server a separate job. Both Miri models of the
   prototype run concurrently. Each runs `room_check` separately from the
-  other six targets, with its own Cargo directory. All four processes must
-  pass. Stress keeps the debug pair together and builds release separately.
+  other targets, with its own Cargo directory. All four processes must
+  pass. They have a runner of their own: beside the other Miri suites they took
+  766 of their 900 s, and more shutdown tests [passed that limit](https://github.com/mkusaka/ritsu/actions/runs/52664622884). Stress keeps the debug pair together and builds release separately.
 - The first job starts at once for every push. The suites of one push run at a
   time, and only the newest push waits for them. GitHub ends the ones in between
   before they take a slot. The newest one covers them. It decides again when its

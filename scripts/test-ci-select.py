@@ -316,6 +316,11 @@ class Jobs(unittest.TestCase):
             for job in jobs:
                 for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
                     members = {s for s in linux if select["SUITES"][s]["group"] == group}
+                    if group == "miri":
+                        members -= {"miri-proto"}
+                        if "miri-proto" in job["suites"].split():
+                            self.assertEqual((job["suites"], job["needs"]), ("miri-proto", "miri"))
+                            continue
                     if full and group == 'proofs':
                         members -= {'io-controls'}
                         if 'io-controls' in job['suites'].split():
