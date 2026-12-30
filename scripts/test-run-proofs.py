@@ -216,8 +216,11 @@ thread panicked at x'
 
     def test_empty_error_message_is_still_a_failure(self):
         script = self.root / 'exit.py'
-        script.write_text("raise SystemExit('')")
-        self.assertEqual(self.trace(self.root / 'reads.json', script).returncode, 1)
+        for message in ('', 'specific reason'):
+            script.write_text(f'raise SystemExit({message!r})')
+            result = self.trace(self.root / 'reads.json', script)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(message + '\n', result.stderr)
 
     def test_a_failing_script_names_the_text_that_changed(self):
         output, script = self.root / "reads.json", self.root / "check.py"

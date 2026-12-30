@@ -276,8 +276,8 @@ def trace(output, script):
         runpy.run_path(script, run_name="__main__")
     except SystemExit as stop:
         failed = stop.code is not None and not (isinstance(stop.code, int) and stop.code == 0)
-        if isinstance(failed, str):
-            print(failed, file=sys.stderr)
+        if isinstance(stop.code, str):
+            print(stop.code, file=sys.stderr)
     except Exception:
         failed = True
         traceback.print_exc()
