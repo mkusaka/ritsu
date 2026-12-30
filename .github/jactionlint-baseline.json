@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "file": ".github/workflows/baseline.yml",
+      "rule": "pipeline-without-pipefail",
+      "fingerprint": "b95d39bc786791e0",
+      "context": "4a4c2690c536170e",
+      "occurrence": 0,
+      "message": "failure of \"git\" is hidden in the pipeline \"{ ...\" because the default shell runs \"bash -e {0}\" without pipefail. add \"set -o pipefail\" before the pipeline or use \"shell: bash\", which runs with pipefail"
+    },
+    {
+      "file": ".github/workflows/defaults.yml",
+      "rule": "pipeline-without-pipefail",
+      "fingerprint": "b95d39bc786791e0",
+      "context": "4a4c2690c536170e",
+      "occurrence": 0,
+      "message": "failure of \"git\" is hidden in the pipeline \"{ ...\" because the default shell runs \"bash -e {0}\" without pipefail. add \"set -o pipefail\" before the pipeline or use \"shell: bash\", which runs with pipefail"
+    },
+    {
+      "file": ".github/workflows/demo-load.yml",
+      "rule": "shellcheck",
+      "fingerprint": "fbfb7f95050ec4b3",
+      "context": "3ed779cb920ddf25",
+      "occurrence": 0,
+      "message": "shellcheck reported issue in this script: SC2086:info:3:44: Double quote to prevent globbing and word splitting"
+    },
+    {
+      "file": ".github/workflows/demo-load.yml",
+      "rule": "shellcheck",
+      "fingerprint": "def558122f60f3e1",
+      "context": "d49220630defd9f2",
+      "occurrence": 0,
+      "message": "shellcheck reported issue in this script: SC2086:info:3:49: Double quote to prevent globbing and word splitting"
+    },
+    {
+      "file": ".github/workflows/multicore.yml",
+      "rule": "pipeline-without-pipefail",
+      "fingerprint": "ff16769017b026c7",
+      "context": "bd8d5b1d0fe1162d",
+      "occurrence": 0,
+      "message": "failure of \"cat\" is hidden in the pipeline \"cat spread/rehearsal/report.md results/rehearsal/report.md |...\" because the default shell runs \"bash -e {0}\" without pipefail. add \"set -o pipefail\" before the pipeline or use \"shell: bash\", which runs with pipefail"
+    },
+    {
+      "file": ".github/workflows/receive.yml",
+      "rule": "pipeline-without-pipefail",
+      "fingerprint": "ac93fe7b80afa305",
+      "context": "7c663e2d19dd463d",
+      "occurrence": 0,
+      "message": "failure of \"git\" is hidden in the pipeline \"{ git rev-parse HEAD; rustc \\\"+$BASELINE_RUST\\\" -vV; uname -sr...\" because the default shell runs \"bash -e {0}\" without pipefail. add \"set -o pipefail\" before the pipeline or use \"shell: bash\", which runs with pipefail"
+    }
+  ]
+}
