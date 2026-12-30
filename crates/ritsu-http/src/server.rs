@@ -282,46 +282,51 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         permit: wait::Head,
         parser: &mut RequestParser,
     ) -> Result<Option<(RequestHead, wait::Parsed)>, Error> {
-        if self.io.buffered().is_empty() {
-            self.io.relax();
-            let shutdown = self.shutdown.clone();
-            let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
-            let input = match either(first, shutdown.cancelled()).await {
-                Either::Left(result) => result.ok(),
-                Either::Right(()) => None,
-            };
-            match wait::arrival(input) {
-                wait::Arrival::Scan => (),
-                wait::Arrival::Close => return Ok(None),
-                // About to close. Answer a request that has already arrived.
-                wait::Arrival::Probe => {
-                    if !matches!(now(|| self.io.fill()).await, Some(Ok(1..))) {
-                        return Ok(None);
+        let mut head = None;
+        // A skipped empty line begins no request, so the connection is still idle.
+        while head.is_none() && !parser.is_partial() {
+            if self.io.buffered().is_empty() {
+                self.io.relax();
+                let shutdown = self.shutdown.clone();
+                let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
+                let input = match either(first, shutdown.cancelled()).await {
+                    Either::Left(result) => result.ok(),
+                    Either::Right(()) => None,
+                };
+                match wait::arrival(input) {
+                    wait::Arrival::Scan => (),
+                    wait::Arrival::Close => return Ok(None),
+                    // About to close. Answer a request that has already arrived.
+                    wait::Arrival::Probe => {
+                        if !matches!(now(|| self.io.fill()).await, Some(Ok(1..))) {
+                            return Ok(None);
+                        }
                     }
                 }
             }
+            head = self.parse_head(parser)?;
         }
         let (limit, scan) = wait::scan(permit, &self.config);
         let head = async {
-            loop {
-                let (used, head) = parser.parse(self.io.buffered())?;
-                self.io.consume(used);
-                if let Some(head) = head {
-                    return Ok(Some(head));
-                }
+            while head.is_none() {
                 if self.io.fill().await? == 0 {
-                    return match parser.is_partial() {
-                        true => Err(Error::UnexpectedEof),
-                        false => Ok(None),
-                    };
+                    return Err(Error::UnexpectedEof);
                 }
+                head = self.parse_head(parser)?;
             }
+            Ok(head)
         };
         wait::scanned(
             scan,
             timeout(limit, head).await,
             Error::Timeout("request head"),
         )
+    }
+
+    fn parse_head(&mut self, parser: &mut RequestParser) -> Result<Option<RequestHead>, Error> {
+        let (used, head) = parser.parse(self.io.buffered())?;
+        self.io.consume(used);
+        Ok(head)
     }
 
     /// Reset per-request state for this head.
