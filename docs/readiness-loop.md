@@ -91,6 +91,40 @@ and reports medians. The new counter costs one word per direction and an
 atomic update on each report. Keep the default until paired multi-host
 measurements cover CPU, tails and blocked-worker help.
 
+## Paired Linux screen (fixed before timing)
+
+Dispatch `baseline.yml` with `readiness=true`. Keep the default unless both
+x64 and ARM win and the correctness checks still pass. On each of three
+runners per architecture, build the same revision twice on Rust 1.101.0
+release, changing only `ritsu/retained-readiness` and keeping the same
+Linux accept path in both arms. Run five adjacent pairs per case; alternate the first arm by
+round and host. No comparison between unpaired jobs.
+
+- Use the baseline's 64-byte echo (64 connections closed and 20k/s),
+  even-paced, busy-worker and blocked-worker (5k/s), plus one-worker-paced
+  for concentrated load. Keep owner tails beside overall latency.
+- Use the probe's serial HTTP/1.1 keep-alive GET (closed and 2k/s, latency
+  from scheduled arrival), and fresh TCP connect, half-close and wait for
+  EOF (closed). Use 500 ms warm-up and 2 s windows. Report p50, p99 and
+  p99.9 in microseconds, server CPU us/completion and completions/s.
+- Separately, enroll a pending byte read on a worker-owned socket, write
+  and block the owner. Timestamp the first wake **in the callback**, not
+  when the owner resumes. Report write-to-wake p50/p99/p99.9 over 1,000
+  attempts per arm per round and count one-second timeouts. This measures
+  notification, not task recovery or the blocked-worker response proxy.
+
+Run `python3 perf/paired_readiness.py report artifacts` on the downloaded job
+folders. For each case and metric take the median of five trial/control
+ratios per host. Require four pairs in the indicated direction on each
+host and agreement across all three hosts for a repeatable change.
+A loss above 3% in overall p99, server CPU, throughput (lower is worse)
+**or any help percentile** vetoes adoption. Otherwise require at least 3%
+lower CPU or overall p99 in one service workload. A threshold crossing
+without agreement is mixed, not a win. Missing, duplicate, invalid or
+incomplete pairs or any help timeout invalidate the screen. These cases
+and no qualifying gain are inconclusive. A complete repeatable loss takes
+precedence over gains or mixed signals elsewhere. No local timing counts.
+
 ## Mechanical check
 
 Run `python3 scripts/subscription.py`. The check projects both
