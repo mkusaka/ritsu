@@ -51,6 +51,29 @@ reject blocking/elastic_steps.rs permit_history steps take_job \
     'queue.pop_front()' 'queue.pop_back()' 'postcondition not satisfied'
 reject blocking/elastic_steps.rs permit_history steps route \
     'Class::Resolver => resolver,' 'Class::Resolver => general,' 'postcondition not satisfied'
+reject sleeper_steps.rs pool sleeper_steps signal \
+    'count > 0' 'false' 'postcondition not satisfied'
+# Reproduce the two unlock cuts with a worker-only obligation. No worker
+# has yet been selected; the producer is still carrying the notification.
+service=../proofs/support/worker_service.rs
+reject "$service" pool root unlock_gap \
+    'a.wait().parked<1 || a.wait().notice(send).due>0' 'a.wait().parked<1' 'assertion failed'
+reject "$service" pool root elastic_gap \
+    'a.parked<s.threads || a.notice(next.is_ok()).due>0' 'a.parked<s.threads' 'assertion failed'
+reject "$service" pool root fixed_push \
+    'refused.is_none() && sleeper_steps::signal(registered)' 'false' 'postcondition not satisfied'
+reject "$service" pool root deliver_notice \
+    'due:(a.due-1) as nat,..a.wake()' 'due:(a.due-1) as nat,..a' 'postcondition not satisfied'
+reject "$service" pool root record_reply \
+    'requires log.no_duplicates(),!log.to_set().contains(i),' 'requires log.no_duplicates(),' 'assertion failed'
+reject "$service" pool root after_reply \
+    'h.running.contains(i),done.contains(i),' 'h.running.contains(i),' 'postcondition not satisfied'
+reject "$service" pool root shared_reply \
+    'publish(reply,result)' 'Err(result)' 'postcondition not satisfied'
+reject "$service" pool root private_reply \
+    'settle(reply,result)' '(reply,None,None)' 'postcondition not satisfied'
+reject "$service" pool root refused_reply \
+    'let _=close(slot);' 'let _=slot;' 'postcondition not satisfied'
 # Also break the composition, keeping all individual production contracts true.
 reject ../proofs/permit_history.rs permit_history root after_poll \
     'let _=dispose::<J,P,W>(p,Err(d),Ghost(d.grant@.key()),Ghost(s.queue@),Ghost(h));' '' 'postcondition not satisfied'
