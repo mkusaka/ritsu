@@ -55,9 +55,13 @@ observer or is seen when registering. A different waker refreshes the timer
 and active tickets before parking; yielding already schedules another poll.
 After stop, grace replaces the shutdown wait; abort still applies. The loop
 scope drops both waits before linger. Skipping a poll leaves the ticket map
-unchanged. `ritsu/proofs/cancellation.rs` covers replacement, withdrawal and
-detachment, not the async loop or wake delivery. Tests replace the waker,
-then cancel, and exercise the shorter grace deadline.
+unchanged. [The cancellation proof](../crates/ritsu/proofs/cancellation.rs)
+checks that either retaining or refreshing one pending ticket leaves the
+current task in the cancellation batch, assuming `will_wake` identifies the
+same task on a hit. [Source checks](../scripts/future-cuts.py) match the
+wait scope, sticky checks and refresh guard and reject four wrong variants.
+This does not prove the async loop or wake delivery. Tests replace the
+waker, then cancel, and exercise the shorter grace deadline.
 
 ## Counting the driver after rearming
 
