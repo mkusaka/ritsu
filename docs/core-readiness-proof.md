@@ -8,7 +8,7 @@ schedules, native tests and assumptions.
 
 | Property | Production functions | Evidence and open boundary | What a peer could gain if it fails |
 | --- | --- | --- | --- |
-| No lost readiness after a failed attempt: retry or a covering wake, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: SC report and clear history, exact ticketed store at unlock. The [per-report claim fails](#one-report-without-a-retry) even before migration. No whole-loop proof. | Leave a request asleep with data queued. |
+| A quiet waiter has an observation of empty after the last report, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: [quiet row and generation boundary](#observed-empty), exact ticketed store at unlock. Tested: both moves. Open: observation provenance across the poll loop. | Leave a request asleep with data queued. |
 | A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Proved: short-count bound and sticky closed, urgent and broken indications. Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
 | A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: both row representations, promotion and stale-ticket preservation before long-number exhaustion. Tested by `a_table_is_two_plain_rows`. Open: binding tickets to the right source and side across migration. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Proved: key separation before a full period. Generation boundary tested. Open: slab ownership, lifetime and lookup through delivery. | Interfere with another connection after slot reuse. |
@@ -155,6 +155,60 @@ on callbacks. The [`edge_calls` proof](../crates/ritsu-core-proto/proofs/readine
 covers the [rows and drain](#what-happens-under-the-source-lock), not these
 lifetimes.
 
+## Observed empty
+
+For a registered waiter with no wake owed, either there is no report on
+that side yet, or an operation started after the last report and observed
+WouldBlock or a draining partial transfer. It need not be the waiter.
+A subsequent report owes the row a visit if it sees WAITING. Until then a
+clear using the old snapshot must not consume that report.
+
+**Checked part.** `Half::clear` starts absent. Every successful report CAS
+invalidates it, even without waiters. Only a successful clear installs its
+actual `Seen` bits. Row edits, detachment and changes to WAITING preserve
+it. `quiet_row` proves at every settled nonempty row with no edge outstanding
+and a positive report serial that a clear exists and its snapshot, if taken
+on this side within the generation window, has the last report's serial.
+`nothing_left` checks both CAS success and refusal against its argument.
+This covers all positions, not a selected reader. A later report creates a
+visit obligation even if another reader clears before the visit. The batch
+contains the values still present at detachment, not cancelled entries or
+superseded wakers. This proves neither actual callback service nor that the
+caller obtained its snapshot before a truthful operation.
+
+**Smallest failing generation distance.** In `delayed_clear` change the
+postcondition to `ensures !park` and run the readiness root. Verus reports
+`postcondition not satisfied` at `with_waiter(current).is_some()`. The checked
+biconditional gives the exact boundary: start on the first report with an
+empty row, observe empty, then interpose only reports before the clear.
+For every positive distance below 2^27 the clear fails and registration is
+refused. At exactly 2^27 the generation repeats and registration succeeds.
+No other operation, cancellation or move is needed. This is a symbolic loop
+over `after_edge`, `after_nothing_left` and `with_waiter`, not a kernel trace.
+An unconditional theorem needs non-reuse or a proved bound on snapshot age.
+
+**Caller review, not proof.** Both clears in `Io::attempt` use the pre-call
+snapshot. Interrupted retries, cold tries, budget deferral, and the extra
+`poll_registered` probes do not clear. `split` enables the size shortcut
+only for TCP, using the offered slices or the actual append space. It depends
+on the system honoring that offer and a partial transfer certifying drain;
+`poll_io` puts that obligation on the caller. Do not infer drain for urgent
+data, passed descriptors, peeks, datagrams or arbitrary callbacks. Closure
+and urgency in `Seen` disable the shortcut. Normal accepts, receives, peeks,
+pipe and signal reads, writes and zero-time descriptor probes rely on the
+requested direction's actual WouldBlock. A callback's own reason to block
+is not evidence about the source. In particular `unix::retry` maps receiver
+pressure to WouldBlock and separately retries by timer; see
+`receiver_pressure_is_not_a_sender_drain` and `packets_wait_for_room_and_keep_their_order`.
+
+**Migration tests.** Promotion keeps the same row and generation.
+`promotion_keeps_current_waiters_only` replaces one of three targets off-owner,
+cancels another, then checks both survivors. `place_after` instead starts a
+fresh history after a closed worker: installing the new watch must report
+present state. `successor_watch_reports_data_already_present` writes between
+the empty read and installation. `sockets_outlive_their_runtimes` repeats
+moves and cancellation. Neither the moves map nor kernel delivery is verified.
+
 ## One report without a retry
 
 `Io::attempt` now takes the operation explicitly; the first call, retries
@@ -185,11 +239,9 @@ This needs only one report and one intervening clear, no wrap, budget
 exhaustion, removal or move. With zero reports there is no debt. Without
 that clear READY forces another try; without a prior registration the
 hand-written poll rechecks. `report_controls` exercises both alternatives.
-The three expected failures check the exact assertion, not just a panic.
-These histories refute the per-report property, not progress with unread
-data: the other reader really did observe an empty socket. Proving the
-stated claim would require retaining per-operation evidence across a clear
-or changing retry policy. Neither is assumed here.
+The tests now assert the competing observation, the quiet registration and
+the next wake. `report_between_observation_and_clear_forces_another_read`
+interposes a report without a competing drain and requires two actual reads.
 
 At the successful `Readiness::wait` cut, `Ticket::names` relates the returned
 side and number to the current value and the exact `Table::stored` transition
@@ -204,7 +256,7 @@ The [request contract](tcb.md#waker-identity-is-not-a-call-receipt) does not mod
 
 | Open theorem | Where verification stopped | Next step |
 | --- | --- | --- |
-| Retry or covering wake for a live operation, including a move | The [single-report histories](#one-report-without-a-retry) fail even with explicit operation state. `OnceLock::get`, `io::Error::kind` and `Waker` remain boundaries. | Decide how to preserve retry debt across a competing clear. Include budget deferral, cancellation and the distinct readiness created by `place_after`. |
+| Observed empty through both moves | [Generation reuse](#observed-empty) refutes the unbounded claim. `OnceLock::get`, `io::Error::kind` and `Waker` remain boundaries. | Bind each snapshot to its source, side, serial and syscall result; distinguish promotion from a new watch. |
 | Correct ticket across sources | `Operation::leave` also needs `OnceLock::get`; `place_after` captures `next` mutably, which the closure verifier rejects. Tickets have no source identity. | Give each live `Arc` a stable ghost identity. Carry it with the ticket, prove withdrawal on the old place before registration on a new one, then check `Registration::drop` against that invariant. |
 | No stale source access | `Slab::remove` uses unsupported `mem::replace`; `deliver` and `remove_with` cross a `Waker`-bearing source. The key itself repeats. | Verify the slab free list with swap and an occupied-slot invariant; relate both generation checks to the locked slot. Specify an event lifetime bound or provide a non-reuse design before claiming unconditional isolation. |
 | All waiters see refusal or shutdown | `Io::enter` mutably captures `first`; `Driver::close` collects live `Arc`s containing `Waker`. `report` does not establish that every source was visited. | Return publication status explicitly and prove a prefix invariant over the locked snapshot: each visited source owes its two batches to `Later` or has already delivered them. |

@@ -219,6 +219,18 @@ do not verify the map, atomic visibility, source lifetime or callback service.
 `attempt_tests` injects reports and distinguishes two wake targets; it does
 not assume that another reader's clear wakes the current one.
 
+[Observed empty](core-readiness-proof.md#observed-empty) adds no trusted
+declaration. Interpreting the clear as an observation requires the same
+source and side, a pre-call `Seen` less than 2^27 reports old, and a genuine
+would-block or draining TCP result without urgent data. `delayed_clear`
+checks the exact generation limit, not a bound on real delays. See
+`report_between_observation_and_clear_forces_another_read`,
+`a_read_that_a_passed_descriptor_cuts_short_hides_nothing` and `split`.
+`receiver_pressure_is_not_a_sender_drain` tests an exception with injected
+receiver pressure; Unix datagram retry also needs timer service.
+`promotion_keeps_current_waiters_only` checks row reuse and
+`successor_watch_reports_data_already_present` tests the new kernel watch.
+
 ### Waker identity is not a call receipt
 
 The only new external body is [request](../crates/ritsu-core-proto/src/task/requests.rs):

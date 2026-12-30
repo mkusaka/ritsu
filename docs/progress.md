@@ -3520,3 +3520,15 @@ with and without promotion. The per-report assertion fails, not a proof
 of stranded data. Kernel delivery, atomics and the moves map remain
 [boundaries](tcb.md#new-core-attempt-boundary). How should an operation
 retain retry debt after another reader clears readiness?
+
+## 2026-12-30 — Observed empty before a quiet wait
+
+`python3 scripts/run-proofs.py crates/ritsu-core-proto/proofs/readiness.rs`
+checks the last clear at a quiet row and the [first failing generation
+distance](core-readiness-proof.md#observed-empty). `scripts/readiness-proof.py`
+rejects refreshing the snapshot and shortening the generation. `cargo +stable
+test --locked -p ritsu-core-proto --lib attempt_tests` exercises competing
+reads, replacement and cancellation across promotion; `--test sockets
+successor_watch_reports_data_already_present` checks a new kernel watch.
+These are not proofs of migration. Can a pre-call observation be bound to
+its source without assuming a [snapshot lifetime](tcb.md#new-core-attempt-boundary)?

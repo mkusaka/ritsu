@@ -98,7 +98,21 @@ def check_locks(text):
             raise SystemExit(f"readiness.rs: {name} does not end the lock with unlock")
 
 
-def main():
+def observed_empty(reject):
+    reject("src/readiness.rs", [
+        ("forget the generation before the operation", "Some(Seen(word))", "Some(Seen(word & READY))"),
+    ], "--verify-only-module", "readiness", "--verify-function", "snapshot")
+    reject("src/readiness.rs", [
+        ("refresh the snapshot after observing empty", "self.change(side, Step::NothingLeft(seen))",
+         "self.change(side, Step::NothingLeft(Seen(self.read(side))))"),
+    ], "--verify-only-module", "readiness", "--verify-function", "*nothing_left")
+    reject("src/readiness.rs", [
+        ("compare only 26 generation bits", "if word / EDGE == seen.0 / EDGE {",
+         "if word / EDGE % (1 << 26) == seen.0 / EDGE % (1 << 26) {"),
+    ], "--verify-only-module", "readiness", "--verify-function", "after_nothing_left")
+
+
+def main(only_empty=False):
     check_locks((CRATE / "src/readiness.rs").read_text())
     checks = {"src/readiness.rs": WRONG, "src/waiters.rs": STORAGE, "src/source/key.rs": KEYS}
     support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu-core-proto/src/task/requests.rs",
@@ -109,6 +123,9 @@ def main():
         refuse("crates", f"ritsu-core-proto/{path}", "ritsu-core-proto/proofs/readiness.rs",
                controls, *options, also=also)
 
+    observed_empty(reject)
+    if only_empty:
+        return
     for path, controls in checks.items():
         reject(path, controls)
     refused = "proof! { *store = Ghost(None); }\n        let Some(mut table) = self.enter(side) else {"
