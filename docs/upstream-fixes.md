@@ -31,7 +31,7 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.50 #7835 parking despite deferred work | Owner checks notifications on return to park | `remote_wakes_race_with_parking` |
 | 1.50 #7879 blocking before deferred wakes | No pre-block deferred list | `parked_root_handles_timer_socket_and_external_wakes` |
 | 1.50 #7910/#7918/#7922 counting idle threads twice on shutdown | Elastic pool changes the idle count under its state lock | `jobs_racing_idle_exits_all_run`, [blocking proof](blocking-proof.md) |
-| 1.52.1 [#8057](https://github.com/tokio-rs/tokio/pull/8057), [issue #8056](https://github.com/tokio-rs/tokio/issues/8056) sharded blocking queue hangs | One FIFO per class, not per worker | `a_full_queue_makes_submitters_wait_and_the_limit_holds` |
+| 1.52.1 [#8057](https://github.com/tokio-rs/tokio/pull/8057), [issue #8056](https://github.com/tokio-rs/tokio/issues/8056) sharded blocking queue (#7757) hangs | One FIFO per class, not per worker | `a_full_queue_makes_submitters_wait_and_the_limit_holds` |
 | 1.52.4 #8222 hook scheduling work skips driver | No before-park hook; busy roots still service I/O | `local_fifo_services_busy_timer_external_and_socket_peers` |
 | 1.52 #8029 local overflow displaces older work | Admission refuses excess instead of moving half a queue | `capacity_is_exact_and_one_worker_starts_tasks_in_order` |
 | 1.53 #8078 zero RNG seed never changes | No random seed for inbox selection; directory wraps deterministically | `directory_wraps_across_words_and_excludes_self` |
@@ -45,7 +45,7 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.54.2 #8880 current-thread driver lost during park | Driver failure wakes remaining listeners | `hostile_callback_cannot_interrupt_failure_broadcast` |
 | 1.55 #8752 rejected blocking job runs later | Failed first start returns the job and place | `a_failed_thread_start_matters_only_without_any_thread` |
 | 1.55 #8752 worker creation panic; #8766/#8854 temporary OS refusal | `Runtime::start` returns `io::Result`; no Windows commitment-limit retry contract | `defaults_start_and_invalid_options_are_refused`; thread refusal injected for Elastic only |
-| 1.55 #8819 cloned wakers compare unequal | Standard `Arc` wakers, not separate hand-written clone vtables | `state_survives_polls_and_replaces_the_waker` |
+| 1.55 #8819 cloned wakers compare unequal | Standard `Arc` wakers, not separate hand-written clone vtables | `root_and_join_set_child_recognize_their_own_waker_clones` |
 | 1.55 #8852 injected work waits for a busy worker | Publication races parking, thieves can serve other owners | `publish_before_during_or_after_park` (core model), `a_blocked_owner_loses_unstarted_jobs_to_parked_thieves` |
 | 1.55 #8926 deferred wakes lost on hook panic or return | No deferred hook queue; instrumentation failures disconnect | `remote_hook_failure_disconnects_without_failing_user_poll` |
 | 1.55 #8932 panic interrupts deferred wakes | Detached batches finish callbacks | `broadcast_completes_other_callbacks_before_propagating_panic` |
@@ -108,7 +108,7 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 | 1.54 #8385 interval deadline overflow | Checked phase advance | `skip_exact_boundary_and_exhaustion` |
 | 1.54 #8497 shutdown timeout overflow | Checked far times | `a_time_without_an_end_is_no_failure` (core) |
 | 1.54.1 #8692 timer reset races old firing | Each interval tick uses a new timer | `other_threads_reset_move_and_drop_timers`, `cancellation_or_expiration_owns_the_observer_once` (model) |
-| 1.55 #8679 fractional tick oversleep | Test clock uses deadlines, not a millisecond wheel | `manual_time_reaches_every_kind_of_timer` |
+| 1.55 #8679 fractional tick oversleep | Test clock uses deadlines, not a millisecond wheel | `a_fractional_advance_is_not_counted_again_when_parking` starts 900 µs into a tick |
 | 1.55 #8699 manual clock change leaves driver asleep | Clock resumes pending timer | `one_resume_wakes_an_existing_timer_without_a_repoll` |
 | mio 1.1 #1895 peek after WouldBlock stops getting events | Socket peek uses readiness retry | `peek_leaves_data_for_the_next_read`, `data_before_or_after_subscription_is_never_lost` |
 | mio 1.2.1 #1948 long epoll timeout changes sign | Far deadline must not suppress a nearer one | `the_farthest_deadline_neither_fires_nor_delays_others` |
@@ -217,7 +217,8 @@ FFI, automatic HTTP version detector or HTTP/2-to-1 conversion in Ritsu.
 | 1.13.1 #4292 rejected upgrade leaves waiter | Upgrade returned directly or refused | `an_impossible_upgrade_is_an_ordinary_error_response`, `a_client_accepts_only_an_offered_protocol` |
 | 1.13.1 [#4300](https://github.com/hyperium/hyper/pull/4300) Continue overtakes previous body | Server sequential exchange output | `continue_is_sent_only_when_the_body_is_wanted` compares both responses and interim bytes |
 | util 0.1.13 more informative connection error lost | Dial records failures by input position | `stable_starts_and_original_last_error` |
-| util 0.1.13/.14 address family order reversed | Dial attempts follow caller addresses with fallback | `random_lists_follow_the_rules`, `a_silent_address_does_not_hold_up_the_next` |
+| util 0.1.13 IPv6 preference not applied | Family ordering follows the input, not a fixed IPv6 preference | `random_lists_follow_the_rules` |
+| util 0.1.14 forced IPv6 overrides resolver order | Dial attempts follow caller addresses with fallback | `stable_starts_and_original_last_error`, `a_silent_address_does_not_hold_up_the_next` |
 | util 0.1.16 repeated idle checks | Pool expiry is checked on use | `idle_limits_and_expiry_hold` |
 | util 0.1.18 timer ignores paused clock | Ritsu timer retains originating clock | `a_timer_keeps_its_clock_on_other_threads` |
 | util 0.1.21 #292 idle timer outlives pool | Idle streams belong to client, no periodic pool task | `the_last_client_releases_idle_streams` |
@@ -227,6 +228,7 @@ FFI, automatic HTTP version detector or HTTP/2-to-1 conversion in Ritsu.
 | util 0.1.21 #299 cancellation loses next connect | Places returned on drop | `cancelled_and_timed_out_connects_return_both_places` |
 | util 0.1.21 #315 CONNECT accepted by prefix | Parse whole response head | `connect_opens_a_tunnel_or_returns_the_refusal`, `status_lines_and_response_framing` |
 | util 0.1.22 cancellation cancels a successor | No singleton connection attempt | `limits_hold_under_concurrent_and_cancelled_requests` |
+| util 0.1.22 local address family ignored without racing | `SocketBuilder::connect` takes one remote address and has no local-address filter | Absent; `builder_options_apply_before_bind_and_connect` exercises direct connect |
 | util 0.1.22 version detection has no deadline | No auto detection; HTTP/2 preface has its own deadline | `d8_preface_partial_frame_and_idle` |
 | util 0.1.23 write-all loops on zero | Transfer rejects zero progress | `invalid_and_zero_counts_cannot_advance` |
 
@@ -349,6 +351,55 @@ inherited, not a claim that Ritsu tested rustls internals.
 | 0.23.47 #3380 exhausted keys still acknowledge writes | Encryption errors delegated | Dependency 0.23.49 |
 | 0.23.47 early data ends in wrong record | Configuration refused before handshake | `early_data_configurations_are_refused` |
 | 0.23.49 [#3522](https://github.com/rustls/rustls/pull/3522) valid retry dropping incompatible PSK rejected since .45 | Server handshake delegated | Dependency 0.23.49 |
+
+## Release reconciliation
+
+The following exclusions account for the remaining numbered fixes. They
+are not test passes. For Tokio and hyper compare the `Fixed` or `Bug Fixes`
+sections, counting a revert with the original mechanism, and check unstable
+and changed sections too. On 2026-12-30 the numbered references in those
+fix sections (unique numbers, including references to reverted changes)
+reconciled as follows:
+
+| Source | References in rows | Explained outside rows |
+| --- | ---: | ---: |
+| Tokio | 111 | 42 |
+| hyper | 38 plus one commit-only fix | 10 |
+| hyper-util (`Fix` bullets, not references) | 15 | 18 proxy, feature, tracing, API or HTTP/2 WebSocket entries |
+
+For h2 the `Fix` bullets reconcile as follows:
+
+| h2 release | Fix bullets | Without a Ritsu equivalent |
+| --- | ---: | --- |
+| 0.3.27 | 1 | None |
+| 0.4.8 | 5 | None |
+| 0.4.10, .11, .12 | 1 each | None |
+| 0.4.13 | 3 | Parent tracing span |
+| 0.4.14 | 6 | None |
+| 0.4.15 | 7 | None |
+| 0.4.16 | 7 | Pushed stream with informational response |
+| 0.4.17 | 2 | None |
+| 0.4.20 | 7 | Reserved push count and client response status |
+| 0.4.21 | 6 | None |
+
+- Tokio: Windows pipes, handles and process waits #8418, #8826, #8564;
+  credentials #8111, #8270, #8589; WebAssembly #7041, #7322, #8747;
+  Android socket option size #7889. Task dump internals #8043, #8264,
+  #8372, #8445, #8544, #8728 do not run in the diagnostics hooks.
+  #7834 and #7699 address overhead. Build, test, macro hygiene, diagnostics
+  and documentation only: #6874, #7485, #7638, #7720, #7766, #7929,
+  #7977, #7997, #8008, #8196, #8300, #8401, #8419, #8427, #8518, #8609, #8712.
+- mio: 1.0.4 #1867 and 1.2.4 #2015 concern platforms without a native
+  Ritsu driver. Windows pipes and inheritance #1903, #1921, #1946,
+  #1954, #2014, #2022, #2028 are covered by the earlier scope exclusion;
+  #1993 changes the BSD wake source, not the macOS one. The other entries
+  are build, dependency, API and platform support changes.
+- hyper: #4038 is FFI only. For hyper-util, the pool and connector rows
+  exclude only proxy-specific policies, feature flags, tracing and the
+  HTTP/2 WebSocket client. For polling #264 and async-io #234 the fixes
+  concern compilation. tokio-tungstenite lists dependency updates, not a
+  second implementation of the handshake fixes. The two rustls projects
+  use GitHub releases rather than a versioned list of `Fix` bullets.
 
 ### Repeating the review
 
