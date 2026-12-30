@@ -377,6 +377,8 @@ row itself only when new evidence confirms or refines it.
 | 0343 | 2026-12-30 | Reserve SIGTERM when both termination signals are ready | adopted | With 2 interrupts around the first receive, the second interrupt overtook the pending termination on both cores. | [Regression](../crates/ritsu/tests/cases/signal.rs) |
 | 0344 | 2026-12-30 | Guard HTTP setup in place on both server paths | adopted | Boxing setup added one allocation per connection. Linux open counts fell from 11.325 to 10.325 against a 10.5 limit. Guard construction and polling together; keep large handlers boxed. | [Counter](../perf/baseline/src/bin/counts.rs), [panic tests](../crates/ritsu-http/tests/monitor.rs) |
 | 0345 | 2026-12-30 | Wake pending socket polls on final removal, not on a move | adopted | Both cores gave 0 wakes for 2 live registrations after extraction. Notify both directions outside locks so the caller can observe removal; a move keeps the registrations live. | [Public test and proof boundary](core-readiness-proof.md#extraction-is-not-driver-close) |
+| 0346 | 2026-12-30 | Saturate the hyper rejection count | adopted | After 2^64 refusals a wrapping count reported zero even though further tasks could still be rejected on either admission path. | [Boundary test](../crates/ritsu-compat/src/hyper.rs) |
+| 0347 | 2026-12-30 | Refuse a WebSocket message before its acceptance count would overflow | adopted | At 2^64 messages wrapping loses the public total and saturation would hide acceptance after cancellation, so keep the last batch flushable and reject further data. | [Boundary test](../crates/ritsu-ws/src/session.rs) |
 
 ## Sources that disagree
 

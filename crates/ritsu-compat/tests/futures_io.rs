@@ -27,6 +27,37 @@ async fn pair() -> (TcpStream, TcpStream) {
 }
 
 #[test]
+fn transient_read_errors_schedule_a_retry() {
+    use ritsu::io::{PollRead, PollState};
+    use std::task::{Context, Poll};
+
+    struct Reader(Option<ErrorKind>);
+    impl PollRead for Reader {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if let Some(kind) = self.0.take() {
+                return Poll::Ready(Err(kind.into()));
+            }
+            dst[0] = 42;
+            Poll::Ready(Ok(1))
+        }
+    }
+
+    within(async {
+        for kind in [ErrorKind::Interrupted, ErrorKind::WouldBlock] {
+            let mut reader = Compat::new(Reader(Some(kind)));
+            let mut byte = [0];
+            assert_eq!(reader.read(&mut byte).await.unwrap(), 1);
+            assert_eq!(byte, [42]);
+        }
+    });
+}
+
+#[test]
 fn ritsu_stream_round_trip_through_futures_io() {
     const TOTAL: usize = 1 << 20;
     let ex = LocalExecutor::new();

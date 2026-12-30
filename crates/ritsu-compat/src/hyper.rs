@@ -165,7 +165,7 @@ impl Timer for HyperTimer {
 /// its tasks alive until it finishes or the runtime stops. hyper cannot
 /// observe a rejected task. If the runtime is full or closed, or task IDs are exhausted, the future is
 /// dropped, which closes its connection or stream, and
-/// [rejected](Self::rejected) grows by one.
+/// [rejected](Self::rejected) grows by one until it reaches `u64::MAX`.
 #[derive(Clone)]
 pub struct HyperExecutor {
     spawner: Spawner,
@@ -223,7 +223,15 @@ impl HyperExecutor {
         self.shared.tasks.lock().unwrap().len()
     }
 
-    /// Number of tasks dropped because the runtime did not admit them.
+    fn reject(&self) {
+        self.shared
+            .rejected
+            .update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                n.saturating_add(1)
+            });
+    }
+
+    /// Number of tasks denied admission, saturating at `u64::MAX`.
     pub fn rejected(&self) -> u64 {
         self.shared.rejected.load(Ordering::Relaxed)
     }
@@ -249,7 +257,7 @@ where
                 .next
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, next_task_id)
         else {
-            self.shared.rejected.fetch_add(1, Ordering::Relaxed);
+            self.reject();
             return;
         };
         reserve_task(&mut self.shared.tasks.lock().unwrap(), id);
@@ -263,7 +271,7 @@ where
             future.await;
         });
         let Some(task) = task else {
-            self.shared.rejected.fetch_add(1, Ordering::Relaxed);
+            self.reject();
             return;
         };
         // The task may have finished and removed its entry already.
@@ -332,6 +340,23 @@ mod tests {
         let executor = HyperExecutor::on_worker(runtime.spawner(), 2);
         executor.execute(async { panic!("there is no such worker") });
         assert_eq!((executor.active(), executor.rejected()), (0, 1));
+    }
+
+    #[test]
+    fn rejection_count_never_wraps() {
+        let runtime = ritsu::Runtime::new(1, 4).unwrap();
+        let executor = HyperExecutor::on_worker(runtime.spawner(), 1);
+        executor
+            .shared
+            .rejected
+            .store(u64::MAX - 1, Ordering::Relaxed);
+        executor.execute(async {});
+        executor.execute(async {});
+        assert_eq!(executor.rejected(), u64::MAX);
+        executor.shared.next.store(u64::MAX, Ordering::Relaxed);
+        executor.execute(async {});
+        assert_eq!(executor.rejected(), u64::MAX);
+        assert_eq!(executor.active(), 0);
     }
 
     #[test]

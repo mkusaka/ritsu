@@ -9,6 +9,22 @@ use std::{
     task::{Context, Poll},
 };
 
+// futures-io forbids both errors. Ready need not have registered a waker.
+fn retry<T>(cx: &Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+    match result {
+        Poll::Ready(Err(e))
+            if matches!(
+                e.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+        other => other,
+    }
+}
+
 impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -16,7 +32,8 @@ impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        this.inner.poll_read(&mut this.state, cx, dst)
+        let result = this.inner.poll_read(&mut this.state, cx, dst);
+        retry(cx, result)
     }
 }
 
@@ -27,7 +44,8 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        this.inner.poll_write(&mut this.state, cx, src)
+        let result = this.inner.poll_write(&mut this.state, cx, src);
+        retry(cx, result)
     }
     fn poll_write_vectored(
         self: Pin<&mut Self>,
@@ -35,15 +53,18 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        this.inner.poll_write_vectored(&mut this.state, cx, src)
+        let result = this.inner.poll_write_vectored(&mut this.state, cx, src);
+        retry(cx, result)
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        this.inner.poll_flush(&mut this.state, cx)
+        let result = this.inner.poll_flush(&mut this.state, cx);
+        retry(cx, result)
     }
     fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        this.inner.poll_close_write(&mut this.state, cx)
+        let result = this.inner.poll_close_write(&mut this.state, cx);
+        retry(cx, result)
     }
 }
 
