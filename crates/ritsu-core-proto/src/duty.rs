@@ -122,6 +122,15 @@ pub(crate) struct Duty {
     marks: Marks,
 }
 
+#[cfg(all(test, not(ritsu_model), not(target_os = "linux")))]
+impl Duty {
+    pub(crate) fn park_for_test(&self, me: &mut Me) {
+        assert!(self.take_role(me));
+        self.marks.make_bed(me, true);
+        assert!(self.marks.try_park(me));
+    }
+}
+
 #[cfg(verus_only)]
 verus! {
 impl Duty {

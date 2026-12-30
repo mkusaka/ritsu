@@ -60,7 +60,16 @@ reject 'self.one.take()' 'None' 'final(self).one.is_none()'
 reject 'publish(p, Some(k.0));' 'publish(p, None);' 'final(p).published(old(p), final(self).timers@)'
 reject 'Some(same(present))' 'Some(true)' 'same.ensures'
 source_file=$src/timers/deadline.rs
-reject 'Some(at) => at >= due' 'Some(at) => at > due' 'out == (sample.is_none()' 'postcondition not satisfied' --verify-only-module deadline --verify-function '*needs_hasten'
+only=(--verify-only-module deadline --verify-function)
+# Restore the old comparison on the two-store witness (A at 2, B at 1).
+reject 'if !first {' 'let due = 2u128;
+    let sample = super::deadline::first(0, &[Store { sample: 2, unused: () }, Store { sample: 1, unused: () }]);
+    let retry = match sample { Some(at) => at >= due, None => true };
+    if !first || !retry {' 'first ==> exists|role' 'postcondition not satisfied' "${only[@]}" '*hasten'
+# Reuse a previous empty answer instead of scanning after taking the role.
+reject 'let mut first = NEVER;' 'if !stores.is_empty() { return None; } let mut first = NEVER;' \
+    'out.is_some() && out.unwrap() <= begin' 'postcondition not satisfied' "${only[@]}" '*first'
+reject 'if role == current {' 'if role != current {' 'first ==> exists|role' 'postcondition not satisfied' "${only[@]}" '*hasten'
 reject 'if first != p.read()' 'if first == p.read()' 'final(p).value() == offset'
 reject 'first.min(stores[i].read_first())' 'first.max(stores[i].read_first())' 'first <= #[trigger]' 'invariant not satisfied'
 reject 'first <= after_begin' 'first < after_begin' 'out == (first <= offset'

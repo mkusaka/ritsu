@@ -357,6 +357,7 @@ row itself only when new evidence confirms or refines it.
 | 0323 | 2026-12-30 | Keep both overdue ticket sets in the FIFO proof journal | adopted | One free slot with one overdue writer admits no new send, and a count alone cannot identify which retries have priority. | [Channel history](record/primitives.md#channel-and-lock-histories) |
 | 0324 | 2026-12-30 | Move the TLS writer handle into the handshake completion | adopted | Both write paths now derive the session from 1 owned handle instead of pairing a separate permission with an arbitrary receiver, without another allocation or lock. | [Publication](tls-proof.md#open-compositions-and-attempted-checks) |
 | 0325 | 2026-12-30 | Separate WebSocket close and EOF slots and carry the shutdown deadline with its phase | adopted | Keeping 2 private slots prevents one wait renewing the other and returns the shutdown decision and deadline in 1 observation instead of 2. | [Peer waits](websocket-proof.md#shutdown-and-peer-waits) |
+| 0326 | 2026-12-30 | Check the waiter for every new store minimum in the prototype | adopted | A split scan missed a live deadline; over 1,000 serial replies this removes 3,000 registration loads without the handshake's 5,992 target accesses (1,886 notification calls versus 2,282 before and 2,170 with the handshake, schedule dependent). | [Coverage and counts](core-timers-proof.md#serial-reply-counts) |
 
 ## Sources that disagree
 

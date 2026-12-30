@@ -162,6 +162,11 @@ impl<U> Timers<U> {
         one
     }
 
+    #[cfg(all(test, not(ritsu_model), not(target_os = "linux")))]
+    pub(crate) fn scan_part(&self, range: std::ops::Range<usize>) -> Option<Instant> {
+        deadline::first(self.begin, &self.stores[range])
+    }
+
     /// The first deadline of all.
     pub(crate) fn first(&self) -> Option<Instant> {
         deadline::first(self.begin, &self.stores)

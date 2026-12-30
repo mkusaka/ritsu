@@ -115,6 +115,37 @@ fn an_earlier_reset_moves_between_stores_during_the_scan() {
 }
 
 #[test]
+fn registration_during_scan() {
+    use std::task::Waker;
+    loom::model(|| {
+        let timers = Arc::new(timers::Timers::new(2));
+        let alarm = Arc::new(alarm::Alarm::default());
+        let kernel = Arc::new(Mutex::new(None));
+        let (old, _) = timers.add(None, at(1), Waker::noop().clone(), || ());
+        let waiter = {
+            let (timers, alarm, kernel) = (timers.clone(), alarm.clone(), kernel.clone());
+            thread::spawn(move || {
+                alarm.update(
+                    || timers.first(),
+                    |due, _| *kernel.lock().unwrap() = Some(due),
+                );
+            })
+        };
+        let (_, first) = timers.add(Some(0), at(2), Waker::noop().clone(), || ());
+        if timers::deadline::hasten(first, Some(0), || Some(1)).is_some() {
+            alarm.update(
+                || timers.first(),
+                |due, _| *kernel.lock().unwrap() = Some(due),
+            );
+        }
+        assert_eq!(timers.cancel(old), Some(()));
+        waiter.join().unwrap();
+        assert_eq!(timers.first(), Some(at(2)));
+        assert!(kernel.lock().unwrap().is_some_and(|due| due <= at(2)));
+    });
+}
+
+#[test]
 fn a_long_wait_rearms_after_the_kernel_limit() {
     loom::model(|| {
         let day = DAY.as_secs();

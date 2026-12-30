@@ -375,21 +375,6 @@ impl Driver {
         true
     }
 
-    /// Whoever waits in the queue has to notice a new first timer. `current` is the worker
-    /// that calls this.
-    fn hasten(&self, current: Option<usize>) {
-        // Whoever takes the role later sees the timer.
-        let Some(waiter) = self.duty.waiter() else {
-            return;
-        };
-        if current == Some(waiter) {
-            return;
-        }
-        if !self.queue.set_alarm(|| self.timers.first()) {
-            self.unpark(waiter);
-        }
-    }
-
     /// Returns the key of the source.
     pub(crate) fn add(
         &self,
@@ -452,8 +437,7 @@ impl Driver {
         }
     }
 
-    /// Wake at `due`. Whoever waits in the queue is told if this is earlier than all
-    /// others.
+    /// Wake at `due`. Each new store minimum must reach the current waiter.
     pub(crate) fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm {
         let mut by = None;
         let (alarm, first) = self.timers.add(current, due, waker, || {
@@ -468,9 +452,11 @@ impl Driver {
             }
             return alarm;
         }
-        // Another store can have an earlier one.
-        if first && crate::timers::deadline::needs_hasten(self.timers.first(), due) {
-            self.hasten(current);
+        if let Some(waiter) = crate::timers::deadline::hasten(first, current, || self.duty.waiter())
+        {
+            if !self.queue.set_alarm(|| self.timers.first()) {
+                self.unpark(waiter);
+            }
         }
         // Only the first timer of a store can be the first thing that needs a waiter.
         if by.is_some() {
