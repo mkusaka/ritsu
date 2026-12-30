@@ -8,21 +8,28 @@ verus! {
 pub(super) uninterp spec fn history<S>(source: S) -> Seq<u8>;
 pub(super) uninterp spec fn errors<S, E>(source: S) -> Seq<E>;
 pub(super) uninterp spec fn clean<S>(source: S) -> bool;
+// Per-call observations of the adapter, not persistent stream properties.
+pub(super) uninterp spec fn current<S>(source: S) -> nat;
+pub(super) uninterp spec fn suspension<S>(source: S) -> (bool, Option<nat>);
+pub(super) uninterp spec fn confirmed<S>(source: S) -> bool;
 
 pub(super) open spec fn event<S, E>(before:S, after:S, result: Option<Result<usize,E>>, dst:Seq<u8>) -> bool {
-    match result {
-        Some(Ok(n)) => n <= dst.len()
+    current(before) == current(after) && match result {
+        Some(Ok(n)) => n <= dst.len() && (n == 0 ==> confirmed(after))
             && history(after) == history(before) + dst.take(n as int)
             && (n == 0 ==> clean(after)) && errors::<S,E>(after) == errors::<S,E>(before),
         Some(Err(e)) => history(after) == history(before) && errors::<S,E>(after) == errors::<S,E>(before).push(e),
-        None => history(after) == history(before) && errors::<S,E>(after) == errors::<S,E>(before),
+        None => !confirmed(after) && history(after) == history(before) && errors::<S,E>(after) == errors::<S,E>(before),
     }
 }
 }
 
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) trait Source<E>: Sized {
-    #[cfg_attr(verus_only, verus_spec(out => ensures event::<Self,E>(*old(self), *final(self), None, Seq::empty())))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        event::<Self,E>(*old(self), *final(self), None, Seq::empty()),
+        !out ==> suspension(*final(self)) == (true, Some(current(*old(self)))),
+    ))]
     fn checkpoint_and_push(&mut self) -> bool;
 
     #[cfg_attr(verus_only, verus_spec(out =>
@@ -38,6 +45,7 @@ pub(super) trait Source<E>: Sized {
 
     #[cfg_attr(verus_only, verus_spec(out => ensures
         event::<Self,E>(*old(self), *final(self), match out { Poll::Ready(Err(e)) => Some(Err(e)), _ => None }, Seq::empty()),
+        out is Pending ==> suspension(*final(self)).1 == Some(current(*old(self))),
     ))]
     fn process(&mut self) -> Poll<Result<(), E>>;
 }
@@ -48,11 +56,12 @@ pub(super) trait Source<E>: Sized {
     requires old(dst).len() > 0,
     ensures final(dst).len() == old(dst).len(),
         event(*old(source), *final(source), match out { Poll::Ready(r) => Some(r), Poll::Pending => None }, final(dst)@),
+        out is Pending ==> suspension(*final(source)).1 == Some(current(*old(source))),
 ))]
 fn more<E, S: Source<E>>(source: &mut S, dst: &mut [u8]) -> Poll<Result<usize, E>> {
     #[cfg_attr(verus_only, verus_spec(invariant
         dst.len() > 0, dst.len() == old(dst).len(), history(*source) == history(*old(source)),
-        errors::<S,E>(*source) == errors::<S,E>(*old(source)),
+        errors::<S,E>(*source) == errors::<S,E>(*old(source)), current(*source) == current(*old(source)),
     ))]
     loop {
         if !source.checkpoint_and_push() {
@@ -76,10 +85,11 @@ fn more<E, S: Source<E>>(source: &mut S, dst: &mut [u8]) -> Poll<Result<usize, E
 /// Only an error after a prefix needs saving. EOF will be seen again.
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures final(dst).len() == old(dst).len(),
+        out.0 is Pending ==> suspension(*final(source)).1 == Some(current(*old(source))),
         match out.0 {
             Poll::Ready(Ok(n)) => n <= old(dst).len()
                 && history(*final(source)) == history(*old(source)) + final(dst)@.take(n as int)
-                && (n == 0 && old(dst).len() > 0 ==> clean(*final(source)))
+                && (n == 0 && old(dst).len() > 0 ==> clean(*final(source)) && confirmed(*final(source)))
                 && match out.1 {
                     Some(e) => n > 0 && errors::<S,E>(*final(source)) == errors::<S,E>(*old(source)).push(e),
                     None => errors::<S,E>(*final(source)) == errors::<S,E>(*old(source)),
@@ -96,7 +106,7 @@ pub(super) fn read<E, S: Source<E>>(
     #[cfg_attr(verus_only, verus_spec(
         invariant count <= dst.len(), dst.len() == old(dst).len(),
             history(*source) == history(*old(source)) + dst@.take(count as int),
-            errors::<S,E>(*source) == errors::<S,E>(*old(source)),
+            errors::<S,E>(*source) == errors::<S,E>(*old(source)), current(*source) == current(*old(source)),
         decreases dst.len() - count,
     ))]
     while count < dst.len() {

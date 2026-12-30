@@ -57,7 +57,7 @@ SUITES = {
     "io-controls": [
         "scripts/ring-control.sh", "scripts/http1-control.sh", "scripts/websocket-control.sh",
         "scripts/buffer-control.sh", "scripts/sync-control.sh", "scripts/http2-control.sh",
-        "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh",
+        "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh", "scripts/proof-kit-control.sh",
         "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh",
         "scripts/timer-control.sh", "scripts/lookout-control.sh", "scripts/h2-output-control.sh", "scripts/h2-refunds-control.sh",
         "scripts/blocking-control.sh", "scripts/history-control.sh",

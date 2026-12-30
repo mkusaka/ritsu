@@ -414,6 +414,7 @@ row itself only when new evidence confirms or refines it.
 | 0380 | 2026-12-31 | Compare fixed holds of 8, 16 and 100 quiet looks, age through rest, and reserve refreshes for confirmed finds | open | The lasting-child replay reached 2 ms p99 for 9–30 ms gaps only with 100 looks, which also raised the rare-find model from 108.1 to 190.9 looks/s; test that cost without an idle timer or an unbounded fast retry streak. | [Criteria and replay](lookout-hold.md) |
 | 0381 | 2026-12-31 | In the opt-in adaptive clock, require a slow look before a retry buys a fast tick, and 9 ms of elapsed rest before a cold rearm can be fast | adopted | With hold 1, a find followed by a retry on the last held tick could repeat two 1 ms looks per find, and a short rest independently gave away a fast baseline. | [Budget proof and counterexamples](lookout-budget.md) |
 | 0382 | 2026-12-31 | Keep the native cell and existing boundary checks, and run independent system models on demand | adopted | Five finite systems now exercise fair progress as well as safety because checking individual transitions does not exclude a cycle that strands work. | [Checker ranking](checkers.md), [models and controls](system-models.md) |
+| 0383 | 2026-12-31 | Share poll evidence and event-funded work bounds in Verus | adopted | Four clients gain stronger claims, including rejection of a false empty result after two interruptions and a limit of 128 outstanding control replies, without a verifier fork or runtime changes. | [Proof kit](proof-kit.md) |
 
 ## Sources that disagree
 
