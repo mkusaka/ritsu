@@ -20,8 +20,20 @@ impl Async<TcpListener> {
     }
     /// See [`TcpListener::accept`](super::TcpListener::accept).
     pub async fn accept(&self) -> io::Result<(Async<TcpStream>, SocketAddr)> {
-        let (s, a) = self.read_with(TcpListener::accept).await?;
-        Ok((Async::new(s)?, a))
+        #[cfg(all(target_os = "linux", feature = "accept4-nonblock"))]
+        {
+            let flags = SocketFlags::NONBLOCK | SocketFlags::CLOEXEC;
+            let (fd, peer) = self
+                .read_with(|listener| Ok(net::acceptfrom_with(listener, flags)?))
+                .await?;
+            let addr = peer.ok_or(io::ErrorKind::InvalidData)?.try_into()?;
+            Ok((Async::from_nonblocking(fd.into())?, addr))
+        }
+        #[cfg(not(all(target_os = "linux", feature = "accept4-nonblock")))]
+        {
+            let (s, a) = self.read_with(TcpListener::accept).await?;
+            Ok((Async::new(s)?, a))
+        }
     }
 }
 

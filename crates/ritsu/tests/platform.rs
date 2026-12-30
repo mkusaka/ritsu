@@ -28,6 +28,25 @@ fn lost(kind: ErrorKind) -> bool {
     )
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn accepted_tcp_preserves_peer_and_descriptor_flags() {
+    use rustix::fs::{fcntl_getfl, OFlags};
+    use rustix::io::{fcntl_getfd, FdFlags};
+
+    within(async {
+        let listener = TcpListener::bind(loopback()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, peer) = listener.accept().await.unwrap();
+        assert_eq!(peer, client.local_addr().unwrap());
+        let fd = stream.into_std().unwrap();
+        assert!(fcntl_getfl(&fd).unwrap().contains(OFlags::NONBLOCK));
+        assert!(fcntl_getfd(&fd).unwrap().contains(FdFlags::CLOEXEC));
+    });
+}
+
 #[test]
 fn a_dropped_listener_resets_connections_it_did_not_accept() {
     within(async {
