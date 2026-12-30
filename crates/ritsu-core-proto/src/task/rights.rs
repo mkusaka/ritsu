@@ -54,6 +54,7 @@ impl<S, W> Cells<S, W> {
     pub closed spec fn owns_stage(&self, own: &Owned<S>) -> bool { self.word.owns_stage(own) }
     pub closed spec fn owns_waker(&self, own: &Owned<W>) -> bool { self.word.owns_waker(own) }
     pub closed spec fn knows(&self, ended: Ended) -> bool { ended.id() == self.word.k().ended }
+    pub closed spec fn rings(&self, w: W) -> bool { (self.word.k().rings)(w) }
     pub closed spec fn fits(&self, token: &Token<W>) -> bool { self.word.belongs(token, false) }
 }
 impl<W> Side<W> {
@@ -89,7 +90,7 @@ impl<'a, S, W> Finished<'a, S, W> {
 }
 
 /// The shared part of a task. `S` is its stage and `W` the waker of its handle.
-#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_verify, verifier::reject_recursive_types(W))]
 pub(super) struct Cells<S, W> {
     word: Word<S, W>,
     waker: Cell<W>,
@@ -108,7 +109,7 @@ pub(super) struct Side<W> {
 }
 
 /// The execution right while the task runs.
-#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_verify, verifier::reject_recursive_types(W))]
 pub(super) struct Running<'a, S, W> {
     cells: &'a Cells<S, W>,
     /// Private, or the stages of two running tasks could be swapped. Pausing one would then
@@ -140,7 +141,7 @@ pub(super) struct Missed<'a, S, W> {
 }
 
 /// The handle has its waker back.
-#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_verify, verifier::reject_recursive_types(W))]
 pub(super) struct Reclaimed<'a, S, W> {
     cells: &'a Cells<S, W>,
     /// Private for the same reason.
@@ -151,7 +152,10 @@ pub(super) struct Reclaimed<'a, S, W> {
 #[cfg_attr(verus_only, verus_verify)]
 impl<S, W> Cells<S, W> {
     /// A queued task, and the token of its one handle.
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.0.is_sound(), out.0.fits(&out.1)))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Ghost(rings): Ghost<Rings<W>>
+        ensures out.0.is_sound(), out.0.fits(&out.1), forall|w: W| #[trigger] out.0.rings(w) == rings(w),
+    ))]
     pub(super) fn new(stage: S, waker: W) -> (Self, Token<W>) {
         #[cfg(verus_only)]
         proof_decl! {
@@ -166,7 +170,7 @@ impl<S, W> Cells<S, W> {
         proof_with! { => Tracked(waker_access) }
         let waker = Cell::new(waker);
         #[cfg(verus_only)]
-        proof_with! { Tracked(stage_access), Tracked(waker_access) => Tracked(rights) }
+        proof_with! { Tracked(stage_access), Tracked(waker_access), Ghost(rings) => Tracked(rights) }
         let word = Word::new();
         #[cfg(verus_only)]
         proof_with! { Tracked(rights) }
@@ -379,7 +383,7 @@ impl<'a, S, W> Reclaimed<'a, S, W> {
     /// Let the end of the task call the waker, or get the output if it came first. The
     /// waker then comes back as well.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.is_sound(), rings(self.value()),
+        requires self.is_sound(), self.cells().rings(self.value()),
         ensures match out {
             Ok(side) => side.is_of(self.cells()),
             Err(missed) => missed.is_from(self.cells()) && missed.waker is Some,
@@ -502,7 +506,7 @@ impl<'a, S, W> Running<'a, S, W> {
     /// The future is destroyed and the output is stored.
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.is_sound(), has_output(self.value()),
-        ensures out.is_from(self.cells()), out.waker is Some ==> rings(out.waker->0.value()),
+        ensures out.is_from(self.cells()), out.waker is Some ==> self.cells().rings(out.waker->0.value()),
     ))]
     #[inline(always)]
     pub(super) fn finish(self) -> Finished<'a, S, W> {
@@ -578,6 +582,7 @@ impl<S, K> Cells<S, Option<K>> {
         requires
             self.is_sound(), *old(slot) is Some, (*old(slot))->0.is_of(self), clone.requires(()), ended is Some ==> self.knows(ended->0),
             forall|waker: &K| #[trigger] same.requires((waker,)),
+            forall|w: Option<K>| #[trigger] self.rings(w) == (w is Some),
         ensures match out {
             Waited::Ready(stage, _, _) => *final(slot) is None && self.owns_stage(&stage) && has_output(stage.value()),
             _ => *final(slot) is Some && (*final(slot))->0.is_of(self) && ended is None,
@@ -590,8 +595,6 @@ impl<S, K> Cells<S, Option<K>> {
         same: impl FnOnce(&K) -> bool,
         clone: impl FnOnce() -> Result<K, P>,
     ) -> Waited<'_, S, K, P> {
-        #[cfg(verus_only)]
-        proof! { broadcast use some_rings; }
         let Some(side) = slot.take() else { broken() };
         #[cfg(verus_only)]
         proof_with! { Tracked(ended) }
@@ -658,6 +661,7 @@ impl<'a, S, K> Running<'a, S, Option<K>> {
     /// Returns the waker to call, and the output if nobody wants it.
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.is_sound(), has_output(output), forall|retired: Retired| #[trigger] finished.requires((retired,)),
+            forall|w: Option<K>| #[trigger] self.cells().rings(w) == (w is Some),
         ensures out.1 is Some ==> self.cells().owns_stage(&out.1->0) && has_output(out.1->0.value()),
     ))]
     #[inline(always)]
@@ -667,13 +671,15 @@ impl<'a, S, K> Running<'a, S, Option<K>> {
         finished: impl FnOnce(Retired),
     ) -> (Option<K>, Option<Owned<'a, S>>) {
         #[cfg(verus_only)]
-        proof! { broadcast use some_rings; }
+        proof_decl! { let ghost cells = self.cells(); }
         self.stage.set(output);
         let retired = self.retired();
         finished(retired);
         let Finished { waker, stage } = self.finish();
         let waker = match waker {
             Some(mut own) => {
+                #[cfg(verus_only)]
+                proof! { assert(cells.rings(own.value())); }
                 let waker = own.replace(None);
                 #[cfg(verus_only)]
                 proof! { assert(waker is Some); }
