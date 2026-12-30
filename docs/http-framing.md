@@ -415,5 +415,30 @@ cause of the 4% CPU difference. The byte loop and error checks are unchanged.
 `perf/h1cost.rs` with `--cfg=counts`, 20 operations per case in each of the
 control, pieces, both widths and final builds: one allocation per WS message,
 five per upload, no reallocations, logical bytes 125, 4096, 1048576 and 4096
-respectively. These counters do not see the extra memory pass. **CPU open**
-for all four cases on this revision; repeat `only=followup` before adoption.
+respectively. These counters do not see the extra memory pass.
+
+[Run 52643722589](https://github.com/mkusaka/ritsu/actions/runs/52643722589),
+12 rounds on four x64 hosts. Columns are job ID suffixes. Each cell is
+median CPU ratio / duplicate ratio against `25b88bb1`, except the final
+row (`7b915438` against `a654d9a0`). Require median CPU ≤1.03 with
+controls in 0.97–1.03 on at least three hosts.
+
+| Case | 609704 | 610146 | 610235 | 610290 | Median CPU |
+| --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.0563/1.0053 | 1.0113/1.0017 | 1.0129/0.9962 | 1.1675/1.0044 | 1.0346 |
+| WS 4 KiB | 1.5912/0.9990 | 1.1348/1.0013 | 1.1394/1.0071 | 1.2159/0.9902 | 1.1776 |
+| WS 1 MiB | 1.6214/0.9975 | 1.2961/0.9933 | 1.3354/1.0158 | 1.5607/0.9984 | 1.4480 |
+| Chunked | 0.9149/0.9863 | 1.0130/0.9967 | 1.0066/0.9972 | 0.9116/1.0003 | 0.9608 |
+| Loop alone | 0.9995/0.9994 | 1.0615/1.0000 | 1.0566/1.0050 | 0.9794/1.0113 | 1.0280 |
+
+Keep the empty-extension guard and inlining together: all four uploads pass;
+the comparison cannot assign separate savings. Reject the bounds change
+alone as an append solution. Even 125 B misses on two hosts. Both larger
+sizes miss on all four despite equal or lower instruction counts. This
+points to destination traffic, not the removed check. Test a fused append
+under the same gate; leave in-place masking alone.
+
+| Property | Function | Before fusion | Failure impact |
+| --- | --- | --- | --- |
+| Preserve prefix and append every complete block in order | `extend_masked` | Proved in two passes | Peer can change earlier fragments or payload |
+| Start the remainder at the correct phase, including empty input | `extend_masked`, `turned` | Proved | Split payload decodes differently |
