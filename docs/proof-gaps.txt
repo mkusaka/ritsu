@@ -39,7 +39,6 @@ direct  crates/ritsu-core-proto/src/probe.rs gained
 direct  crates/ritsu-core-proto/src/room.rs change
 direct  crates/ritsu-core-proto/src/room.rs go_on
 direct  crates/ritsu-core-proto/src/room.rs look
-direct  crates/ritsu-core-proto/src/room.rs refill
 direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute

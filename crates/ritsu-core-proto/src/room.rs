@@ -264,12 +264,10 @@ impl Room {
         if state.free == 0 {
             state.free = stock.collect_or_prove();
         }
-        let units = state.free.min(stock.batch);
-        if units == 0 {
+        let Some(credit) = line::refill_credit(&mut state.free, stock.batch) else {
             return false;
-        }
-        state.free -= units;
-        stock.parts[part].0.fetch_add(units as u64 - 1, AcqRel);
+        };
+        stock.parts[part].0.fetch_add(credit, AcqRel);
         true
     }
 

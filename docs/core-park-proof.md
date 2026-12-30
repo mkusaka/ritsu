@@ -297,6 +297,11 @@ its immediate replay fails. Giving the exchange another ID fails verification.
 This does not yet attach issuance to `serve` or follow the receipt through
 cancellation. Keep the set history for FIFO order and refunds.
 
+`refill_credit` debits the smaller of the free count and batch, reserving
+one for the caller. Verus checks that adding the remainder preserves every
+high bit **if the sum fits in 31 bits**, not that concurrent updates meet
+that premise or that the AcqRel operation observes any particular word.
+
 The low 31 bits of a part hold stock. A test batch large enough to set
 the stop bit broke accounting, even with a single caller. Halving the
 maximum was not enough: three callers can miss before any refill takes

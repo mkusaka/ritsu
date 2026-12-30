@@ -33,6 +33,7 @@ WRONG = [
     ("keep a stale waker", "std::mem::swap(&mut entry.1, &mut wake);", ""),
     ("reuse a ticket", "*next += 1;", "*next += 0;"),
     ("claim twice", "served.remove(&id)", "served.contains(&id)"),
+    ("credit the caller's unit to the stock too", "let credit = units as u64 - 1;", "let credit = units as u64;"),
     ("pass a waiting caller", "!closed && waiting.is_empty()", "!closed"),
     ("lose a cancelled reservation", "*free += units;\n    }", "*free += 0;\n    }"),
     ("skip an exact fit", "if units > *free {", "if units >= *free {"),
