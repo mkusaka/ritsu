@@ -92,8 +92,9 @@ libc, and startup/shutdown differences; do not clamp them to zero.
 Separate runs use `strace -f -c` for all syscall invocations, including failures,
 and an instrumented allocator for Rust global allocations and reallocations.
 The instrumented run also counts Linux scheduling activations and prototype
-wake causes. One explicit harness Waker call per `wake` operation need not
-activate a sleeping worker. Async callbacks are attributed where actually
+wake causes. A helper that exits during the `/proc` snapshot is not counted;
+this is not a lifetime census of transient producer threads. One explicit
+harness Waker call per `wake` operation need not activate a sleeping worker. Async callbacks are attributed where actually
 executed, not included in the inclusive cost of the task that scheduled them.
 No samples here measure contention cost, cache misses, branch prediction,
 context-switch cost, the kernel's internal work or latency. For adoption, use

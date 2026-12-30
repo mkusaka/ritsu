@@ -403,7 +403,8 @@ mod counts {
     use std::{
         alloc::{GlobalAlloc, Layout, System},
         collections::BTreeMap,
-        fs,
+        fs, io,
+        path::Path,
         sync::atomic::{AtomicU64, Ordering::Relaxed},
     };
     #[global_allocator]
@@ -430,17 +431,37 @@ mod counts {
         }
     }
 
+    fn thread_snapshot(path: &Path) -> io::Result<Option<(String, u64)>> {
+        let read = |file| fs::read_to_string(path.join(file));
+        let sample = read("comm").and_then(|name| read("schedstat").map(|sched| (name, sched)));
+        let (name, sched) = match sample {
+            Ok(pair) => pair,
+            // A joined helper can still disappear between readdir and these reads.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let slices = sched.split_whitespace().nth(2).and_then(|n| n.parse().ok());
+        let slices =
+            slices.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "schedstat slices"))?;
+        Ok(Some((name.trim().to_owned(), slices)))
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_disappearing_thread_leaves_no_sample() {
+        assert_eq!(
+            thread_snapshot(Path::new("/proc/self/task/0")).unwrap(),
+            None
+        );
+    }
+
     fn events() -> BTreeMap<String, u64> {
         let mut rows = BTreeMap::new();
         if cfg!(target_os = "linux") {
             for entry in fs::read_dir("/proc/self/task").unwrap() {
-                let path = entry.unwrap().path();
-                let name = fs::read_to_string(path.join("comm")).unwrap();
-                let sched = fs::read_to_string(path.join("schedstat")).unwrap();
-                let slices: u64 = sched.split_whitespace().nth(2).unwrap().parse().unwrap();
-                *rows
-                    .entry(format!("activations/{}", name.trim()))
-                    .or_default() += slices;
+                if let Some((name, slices)) = thread_snapshot(&entry.unwrap().path()).unwrap() {
+                    *rows.entry(format!("activations/{name}")).or_default() += slices;
+                }
             }
         }
         rows.extend(
