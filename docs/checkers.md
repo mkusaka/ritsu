@@ -7,12 +7,14 @@ Sundays in [Deep checks](../.github/workflows/deep-checks.yml). The adaptive
 lookout comparison is manual: the two revisions are not ancestors of every
 checkout. No new tool, download or test suite in `check.sh affected`.
 An installed weak verifier can check the changed root there as usual.
+Run [System models](system-models.md) separately. Independent checks of the
+same property are wanted, including at boundaries already covered by Verus.
+The ranking below guides the choice of stimuli, not exclusion by overlap.
 
 At `952b045c` the [gap list](proof-gaps.txt) has 106 direct, 16 no-proof,
 16 no-production, six model-only and three no-source entries. Those are
-**relationships**, not counts of bugs or assumptions. A second checker earns
-its place by observing something the first abstracts away, rejecting a
-specific wrong implementation and having a repeatable positive case. Count
+**relationships**, not counts of bugs or assumptions. For every checker require a repeatable positive case and a specific
+negative control. Record what runs on Rust and what runs on a model. Count
 past defects by the smallest distinguishing observation, not by how many
 engines could execute a failing assertion. Require hosted-runner evidence
 below 60 seconds before proposing a new affected check.
@@ -60,8 +62,9 @@ oracle and maintain the link to Rust, not just execution time.
    in these ten: none requires UB, a data race or a relaxed observation.
    Kani could encode the finite steps of 4, 6 and 7, but not cheaply with
    the real driver. Do not trade memory safety checks for more seeds.
-4. **Design-only or overlapping checks**: TLC/Apalache, P and Stateright
-   can encode 1–3; the callback or split scan must be explicit. GenMC and
+4. **Independent checks**: TLC/Apalache and P now exercise the callback
+   cut in 3. Stateright checks the separate stream-place regression on Rust.
+   To cover 1, a model would also need the split scan. GenMC and
    herd7 add no missing ordering explanation to 1, whose bad order is SC.
    Creusot, Flux, Prusti and Aeneas need new specifications or translations
    for 4, 6 and 7. No automatic hit for any of these, careful or ASan.
@@ -131,9 +134,9 @@ Kani, is **not** a proof beyond the stated domain.
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
 | [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of supported LLVM executions, RC11 or selected model | Finite threads/loops, supported IR and primitives | Not installed in checks. Upstream lists LLVM 19–22, local compiler uses 23; revisit for `room::change` retries, not a C rewrite. |
 | [herd7 7.59](https://github.com/herd/herdtools7/releases/tag/7.59) (Dec) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | No Rust source link. Use for a disputed lowering only. |
-| [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | Existing verus-tla is neither. Consider a cyclic starvation witness before a protocol rewrite, not a parallel production spec. |
-| [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
-| [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | No current use. Prefer existing sequential histories until a global cycle matters. |
+| [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Five finite systems](system-models.md), fair cycles in TLC and separate bounded safety in Apalache. Rust tests replay selected TLC paths. |
+| [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | [Scope observer](../scripts/models/Delivery.p) versus successor return, corresponding to two orders in the handoff replay. |
+| [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | [Stream place](../scripts/models/stream/src/main.rs): execute the actual buffer and competing receive at the send cut. |
 | [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | No use. Another arithmetic proof does not validate the unmodeled native calls. |
 | [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | No use. Possible length invariants, but no new oracle for the iterator. |
 | [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | No use. Another model of locks still misses release and poisoning. |

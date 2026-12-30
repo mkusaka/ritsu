@@ -4028,3 +4028,17 @@ adaptive experiment's parent, and proptest shrank a reversed WebSocket block
 order to 32 bytes. These tests do not establish service or kernel behavior.
 Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
 linked page. Will the weekly hosted run justify more native cell harnesses?
+
+## Fair cycles and production replays
+
+2026-12-31 — [System models](system-models.md). `python3 scripts/models/check.py`
+checked safety and conditional progress with TLC: 900 core, 32 handoff,
+738 HTTP/2, 22 pool and 13 upgrade states. Each historical variant violated
+both an invariant and progress. Apalache checked safety through five steps
+and rejected the same controls. These are finite models, not Rust proofs.
+The `system_model` tests replay 22 TLC paths (123 post-states) at selected
+production boundaries, not arbitrary interleavings. P sampled 20 schedules
+(two timelines) and rejected the missing scope recheck. Stateright explored
+48 stream states and detected an omitted release. The remaining question is
+whether splitting enqueue from the sleeper claim exposes a new fair cycle
+when several publishers and user callbacks can overlap.
