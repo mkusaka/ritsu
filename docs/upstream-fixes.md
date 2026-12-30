@@ -1,6 +1,7 @@
 # Correctness fixes in other async libraries, 2024-12-30 to 2026-12-30
 
-The new regression cases passed without a runtime or protocol change. This
+One regression required a runtime fix: an empty borrowed file read now
+returns zero without waiting for a blocking worker (Tokio #7139). This
 supplements the [runtime comparison](security-runtime.md) and [protocol
 comparison](security-protocols.md). Their verdict counts have not changed.
 In particular, Tokio #8057 and #8408 are different blocking-pool failures:
@@ -44,7 +45,7 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.54.2 #8870 local wake panic loses task | Wake and retirement are distinct | `a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic` |
 | 1.54.2 #8880 current-thread driver lost during park | Driver failure wakes remaining listeners | `hostile_callback_cannot_interrupt_failure_broadcast` |
 | 1.55 #8752/#8836 rejected blocking job runs later (including sharded queues) | Failed first start returns the job and place | `a_failed_thread_start_matters_only_without_any_thread` |
-| 1.55 #8752 worker creation panic; #8766/#8854 temporary OS refusal | `Runtime::start` returns `io::Result`; no Windows commitment-limit retry contract | `defaults_start_and_invalid_options_are_refused`; thread refusal injected for Elastic only |
+| 1.55 #8752 worker creation panic; #8766/#8854 temporary OS refusal | `Runtime::start` returns `io::Result`; no Windows commitment-limit retry contract | `defaults_start_and_invalid_options_are_refused`; prototype worker refusal tested in `a_failed_worker_or_lookout_start_unwinds_the_partial_runtime` |
 | 1.55 #8819 cloned wakers compare unequal | Standard `Arc` wakers, not separate hand-written clone vtables | `root_and_join_set_child_recognize_their_own_waker_clones` |
 | 1.55 #8852 injected work waits for a busy worker | Publication races parking, thieves can serve other owners | `publish_before_during_or_after_park` (core model), `a_blocked_owner_loses_unstarted_jobs_to_parked_thieves` |
 | 1.55 #8926 deferred wakes lost on hook panic or return | No deferred hook queue; instrumentation failures disconnect | `remote_hook_failure_disconnects_without_failing_user_poll` |
