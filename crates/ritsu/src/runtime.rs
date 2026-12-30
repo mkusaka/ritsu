@@ -18,6 +18,7 @@ pub(crate) mod children;
 mod join_error;
 mod shield;
 mod spawn_error;
+mod wait_body;
 pub use builder::RuntimeBuilder;
 pub use join_error::JoinError;
 pub use shield::DetachOnDrop;
@@ -255,14 +256,11 @@ impl Spawner {
                 .await
                 .map_err(|_| SpawnErrorKind::Closed)
         };
-        // The unpolled body occupies one slot even when admission suspends.
-        crate::future::map(seat, move |seat| match seat {
-            Ok(seat) => self
-                .0
-                .submit(future, seat)
+        wait_body::wait_with_body(seat, future, move |seat, body| {
+            self.0
+                .submit(body, seat)
                 .map(RemoteTask)
-                .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f)),
-            Err(kind) => Err(SpawnError::new(kind, future)),
+                .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
         })
     }
     /// Validate the index, without pinning the task to that worker.
