@@ -326,6 +326,46 @@ fn a_late_waiter_keeps_the_refill_phase() {
     assert_eq!(poll(&mut second), Poll::Ready(Ok(())));
 }
 
+/// An attempt that yields for lack of budget has not shown that it is not ready.
+#[test]
+fn a_ready_attempt_wins_against_the_deadline_without_budget() {
+    LocalExecutor::new().run_until(async {
+        let (tx, rx) = ritsu::channel::unbounded();
+        tx.try_send(7).unwrap();
+        for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        let mut retry = Retry::new(count(1), Backoff::exponential(ns(1), ns(1)))
+            .clock(Clock::default())
+            .deadline(Duration::ZERO);
+        assert_eq!(retry.run(|_| rx.recv()).await, Ok(7));
+
+        // The same for an attempt after the first, when the delay took the last unit.
+        for spent in 0..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::yield_now().await;
+            for _ in 0..spent {
+                ritsu::coop::checkpoint().await;
+            }
+            tx.try_send(7).unwrap();
+            let clock = Clock::default();
+            let mut retry = Retry::new(count(2), Backoff::exponential(ns(0), ns(0)))
+                .clock(clock.clone())
+                .deadline(ns(1));
+            let last = retry.run(|attempt| {
+                let (clock, rx) = (&clock, &rx);
+                async move {
+                    if attempt == 0 {
+                        return Err(());
+                    }
+                    clock.advance(1);
+                    rx.recv().await.map_err(drop)
+                }
+            });
+            assert_eq!(last.await, Ok(7), "after {spent} units");
+        }
+    });
+}
+
 #[test]
 fn no_attempt_starts_after_the_deadline() {
     let clock = Clock::default();
