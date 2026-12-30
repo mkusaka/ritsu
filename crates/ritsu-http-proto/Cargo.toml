@@ -1,6 +1,6 @@
 [package]
 name = "ritsu-http-proto"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -19,11 +19,11 @@ unstable-h3 = ["unstable-h2"]
 
 [dev-dependencies]
 # Tests reach HTTP/2 without a flag.
-ritsu-http-proto = { version = "0.1.0", path = ".", features = ["unstable-h2"] }
+ritsu-http-proto = { version = "0.2.0", path = ".", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The random generator of the tests.
-ritsu = { version = "0.1.0", path = "../ritsu" }
+ritsu = { version = "0.2.0", path = "../ritsu" }
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]

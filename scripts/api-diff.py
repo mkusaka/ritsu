@@ -8,7 +8,7 @@ import tempfile
 
 # Defaults first, then supported opt-ins. Keep TLS providers separate.
 FEATURES = {
-    "ritsu": ["macros,diagnostics,inline-readiness,signal,process,uring"],
+    "ritsu": ["macros,diagnostics,signal,process,uring"],
     "ritsu-http-proto": [],
     "ritsu-http": [],
     "ritsu-tls": [f"http,tls12,webpki-roots,platform-verifier,{provider}" for provider in ("aws-lc-rs", "ring")],

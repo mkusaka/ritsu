@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-io",
  "pin-project-lite",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-compat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hyper",
  "ritsu",
@@ -654,11 +654,11 @@ dependencies = [
 
 [[package]]
 name = "ritsu-http-proto"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ritsu-http-replay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ritsu",
  "ritsu-http-proto",
@@ -666,7 +666,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-tls"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ritsu",
  "rustls",
@@ -962,11 +962,11 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "verus-async"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "verus-memory"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "want"

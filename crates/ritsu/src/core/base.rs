@@ -1,5 +1,9 @@
 //! All that this crate takes from `ritsu`, and the only place that names it. When this core
 //! becomes a module of `ritsu`, these paths change and nothing else.
+#[cfg(not(ritsu_core_model))]
+#[path = "../sys/native.rs"]
+pub(crate) mod native;
+
 /// Names in the interface of this crate.
 #[cfg(feature = "diagnostics")]
 pub(crate) use ritsu::internal::Labels;

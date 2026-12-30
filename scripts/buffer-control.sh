@@ -23,18 +23,6 @@ if ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'fn checked
 fi
 echo "Negative control passed: a completion cannot exceed initialized length."
 
-model=crates/ritsu/proofs/readiness.rs
-sed 's/Some(e) => Err(e), None => Ok(())/Some(_) => Ok(()), None => Ok(())/' \
-    crates/ritsu/src/io/readiness_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
-sed 's|../src/io/readiness_steps.rs|broken.rs|' "$model" >"$tmp/$model"
-if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'out==match $failure' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Rejected retrying EINTR after driver failure'
-
 # Require every initialized byte, including private alignment padding,
 # to be cleared before the cache entry is reused.
 model=crates/ritsu/proofs/recycle.rs
@@ -104,48 +92,6 @@ if "$verus" "$tmp/$model" --verify-root --verify-function retire >"$tmp/log" 2>&
     exit 1
 fi
 echo 'Rejected retiring a descriptor and its pool loan without a witness.'
-
-model=crates/ritsu/proofs/registry.rs
-for mutation in retarget_control leave_reserved_control delayed_alias_control move_gap_control; do
-    case "$mutation" in
-        move_gap_control) routine=transfer; expected='assert(before.is_some())' ;;
-        delayed_alias_control) routine=delayed; expected='assert(wrong==(false,false))' ;;
-        retarget_control) routine=replace; expected='assert(stale.is_none())' ;;
-        leave_reserved_control) routine=install; expected='assert(fds@ =~= old(fds)@)' ;;
-    esac
-    if "$verus" "$model" --cfg "$mutation" --verify-root --verify-function "$routine" >"$tmp/log" 2>&1 ||
-        ! grep -Fq 'assertion failed' "$tmp/log" ||
-        ! grep -Fq "$expected" "$tmp/log"; then
-        cat "$tmp/log"
-        exit 1
-    fi
-    echo "Rejected registration mutation $mutation"
-done
-
-# Verify the callback's actual precondition on the shared production body.
-cp "$model" "$tmp/$model"
-sed 's|../src/io/readiness_steps.rs|broken.rs|' crates/ritsu/proofs/readiness.rs >"$tmp/crates/ritsu/proofs/readiness.rs"
-for operation in 'detach(live,token);' 'release_fd(fds,fd);'; do
-    awk -v move="$operation" '
-        $1 == move { next }
-        /delete\(live,fds,token,fd\);/ {
-            if (move ~ /^release_fd/) print move
-            print
-            if (move ~ /^detach/) print move
-            next
-        }
-        { print }
-    ' crates/ritsu/src/io/readiness_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
-    if "$verus" "$tmp/$model" --verify-root --verify-function retire_filter >"$tmp/log" 2>&1 ||
-        ! grep -Fq 'Call to non-static function fails to satisfy' "$tmp/log" ||
-        ! grep -Fq 'delete(live,fds,token,fd)' "$tmp/log"; then
-        cat "$tmp/log"
-        exit 1
-    fi
-    echo "Rejected moving $operation across filter deletion"
-done
-
-python3 scripts/subscription.py
 
 # A ring with no queued marker has no permission to enter again.
 model=crates/ritsu/proofs/uring.rs
@@ -243,10 +189,6 @@ if "$verus" "$model" --cfg lost_retirement_control --verify-root --verify-functi
 fi
 echo 'Rejected dropping the terminal registration without assigning retirement ownership.'
 
-bash scripts/edge-control.sh
-python3 scripts/dispatch-cuts.py
-python3 scripts/driver-token.py
-
 model=crates/ritsu/proofs/connection.rs
 "$verus" "$model"
 sed 's/Err(e) | Ok(Some(e)) => Err(e)/Err(e) | Ok(Some(e)) => Ok(stream)/' \
@@ -309,29 +251,6 @@ if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg cancel_newcomer_con
 fi
 echo 'Rejected withdrawing a replacement listener during a suspended broadcast.'
 
-if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg skip_failure_detach_control --verify-root --verify-function terminal_observer >"$tmp/failure-detach" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/failure-detach" ||
-   ! grep -Fq 'assert(parked==(cut==4))' "$tmp/failure-detach"; then
-    cat "$tmp/failure-detach" >&2
-    exit 1
-fi
-echo 'Rejected parking after the final failure notification.'
-
-if "$verus" crates/ritsu/proofs/native_subscription.rs --cfg steal_detached_control --verify-root --verify-function terminal_peer >"$tmp/peer-detach" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/peer-detach" ||
-   ! grep -Fq 'assert(stale==None::<Option<PPtr<T>>>)' "$tmp/peer-detach"; then
-    cat "$tmp/peer-detach" >&2
-    exit 1
-fi
-echo 'Rejected cancelling a detached terminal peer through the old batch.'
-
-if "$verus" crates/ritsu/proofs/registry_delivery.rs --verify-only-module observers --verify-function '*reuse*' --cfg alias_queue_control >"$tmp/alias" 2>&1 ||
-   ! grep -Fq 'assertion failed' "$tmp/alias" ||
-   ! grep -Fq 'assert(members(h,t@).contains_key(first))' "$tmp/alias"; then
-    cat "$tmp/alias" >&2
-    exit 1
-fi
-echo 'Rejected detaching a replacement queue with an earlier descriptor token.'
 if "$verus" crates/ritsu/proofs/registry_delivery.rs --verify-only-module observers --verify-function '*drain_through*' --cfg drop_dispatch_control >"$tmp/dispatch" 2>&1 ||
    ! grep -Fq 'assertion failed' "$tmp/dispatch" ||
    ! grep -Fq 'assert(prev.len()<log@.len())' "$tmp/dispatch"; then

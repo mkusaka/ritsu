@@ -87,12 +87,9 @@ fn main() {
     for work in [0, 2048] {
         for capacity in [1, 32, TASKS] {
             for round in 0..=6 {
-                let mut cases: [(&str, Option<runtimes::Start>); 3] = [
-                    ("fixed", Some(runtimes::fixed)),
-                    ("stealing", Some(runtimes::stealing)),
-                    ("tokio", None),
-                ];
-                cases.rotate_left(round % 3);
+                let mut cases: [(&str, Option<runtimes::Start>); 2] =
+                    [("ritsu", Some(runtimes::new)), ("tokio", None)];
+                cases.rotate_left(round % 2);
                 for (name, build) in cases {
                     if let Some(build) = build {
                         let runtime = build(1, capacity).unwrap();

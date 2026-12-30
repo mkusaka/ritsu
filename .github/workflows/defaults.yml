@@ -7,7 +7,7 @@ on:
         default: '5'
       variants:
         description: Current default, candidate and further labels
-        default: 'ritsu-thread,ritsu-worker,tokio'
+        default: 'ritsu,tokio'
 # Measurements take turns, so that they do not hold all slots of the account.
 concurrency:
   group: measurements
@@ -15,7 +15,7 @@ concurrency:
 permissions:
   contents: read
 env:
-  VARIANTS: ${{ inputs.variants || 'ritsu-thread,ritsu-worker,tokio' }}
+  VARIANTS: ${{ inputs.variants || 'ritsu,tokio' }}
 jobs:
   limits:
     runs-on: ubuntu-24.04

@@ -31,20 +31,6 @@ panic_control 's/self.later = Some(payload);/self.reported = Some(payload);/' 'f
 panic_control 's/self.reported.take()/self.later.take()/' 'out==old($u).reported'
 panic_control 's/std::mem::swap(items, \&mut ready);/let _ = items;/' 'out@==old($a)@,final($a)@.len()==0'
 
-# Rebuild the return handshake around a mutated production macro.
-mkdir -p "$tmp/wake/proofs" "$tmp/wake/src/runtime"
-sed 's|include!("returns.rs")|include!("'"$PWD"'/crates/ritsu/proofs/returns.rs")|' \
-    crates/ritsu/proofs/return_handshake.rs >"$tmp/wake/proofs/return_handshake.rs"
-sed '/parked_full.swap(true/{n;s/$drain;//;}' crates/ritsu/src/runtime/return_handshake.rs \
-    >"$tmp/wake/src/runtime/return_handshake.rs"
-if "$verus" "$tmp/wake/proofs/return_handshake.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq '!scan ==> final(inbox)@.stage==Stage::Full' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected a full worker that parks without a drain after registration.'
-
 # Both direct operations must honor existing reservations even when
 # the underlying deque has a free slot or an available payload.
 for operation in direct_send direct_receive; do

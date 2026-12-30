@@ -23,6 +23,7 @@ mod sys {
 mod state;
 pub fn main() { task::main() }
 mod task {
+    use super::state;
     fn broken() -> ! { std::process::exit(42) }
     #[path = "DIRECTORY/cell.rs"]
     mod cell;

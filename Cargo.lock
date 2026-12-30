@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-io",
  "io-uring",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-check"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom",
  "ritsu",
@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-compat"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "futures-io",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-core-loom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom",
  "pin-project-lite",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-core-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "loom",
  "pin-project-lite",
@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-core-shuttle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pin-project-lite",
  "ritsu-check",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-demo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rcgen",
  "ritsu",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "ritsu",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-http-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "ritsu",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-http-replay"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ritsu",
  "ritsu-http-proto",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-loom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-io",
  "loom",
@@ -1179,14 +1179,14 @@ dependencies = [
 
 [[package]]
 name = "ritsu-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ritsu",
 ]
 
 [[package]]
 name = "ritsu-shuttle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-io",
  "pin-project-lite",
@@ -1198,7 +1198,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-stress"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rcgen",
  "ritsu",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-tls"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rcgen",
  "ritsu",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-ws"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -1805,11 +1805,11 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "verus-async"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "verus-memory"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "want"

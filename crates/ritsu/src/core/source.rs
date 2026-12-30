@@ -643,6 +643,7 @@ impl SystemAlarm {
         *slot = Some(Self(home, alarm));
     }
     #[cfg(all(feature = "test-clock", not(ritsu_core_model)))]
+    #[allow(dead_code, reason = "only the public test clock needs a relay")]
     pub(crate) fn relay(due: Instant, waker: Waker) -> Self {
         let driver = super::executor::fallback().expect("test clock driver");
         let alarm = driver.alarm(None, due, waker);

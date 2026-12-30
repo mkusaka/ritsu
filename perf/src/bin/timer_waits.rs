@@ -5,15 +5,14 @@
 //! timers are pending in this process at once. macOS lets a timer fire late by
 //! a leeway that depends on the latency tier of the process and the length of
 //! the wait. Compare the default with `taskpolicy -l 3` or `taskpolicy -b`.
-use ritsu::io::IoDriver;
 use std::{
     sync::{Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
-fn local(driver: IoDriver) -> impl Fn(Duration) {
-    let executor = ritsu::LocalExecutor::with_io_driver(driver);
+fn local() -> impl Fn(Duration) {
+    let executor = ritsu::LocalExecutor::new();
     move |wait| executor.run_until(ritsu::time::sleep(wait))
 }
 
@@ -64,11 +63,7 @@ fn kinds() -> Vec<(&'static str, Wait)> {
         .unwrap();
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut kinds: Vec<(&str, Wait)> = vec![
-        ("ritsu worker driver", Box::new(local(IoDriver::Worker))),
-        (
-            "ritsu timer thread",
-            Box::new(local(IoDriver::ReactorThread)),
-        ),
+        ("ritsu", Box::new(local())),
         ("thread::park_timeout", Box::new(park)),
         ("Condvar::wait_timeout", Box::new(condvar)),
         ("thread::sleep", Box::new(thread::sleep)),

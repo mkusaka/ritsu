@@ -193,7 +193,8 @@ fn broken() -> ! {
 }
 
 /// Drop a value of a user. Its panic has nowhere to go.
-pub(crate) fn discard<T>(value: T) {
+#[doc(hidden)]
+pub fn discard<T>(value: T) {
     if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
         // The payload can panic as well when it is dropped. That ends here.
         if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(panic))) {
@@ -383,6 +384,7 @@ where
 
 trait Run<H: Schedule>: Send + Sync {
     fn header(&self) -> &H;
+    fn retired(&self) -> bool;
     /// The type of the future. It costs no memory in the task.
     fn kind(&self) -> &'static str;
     fn abort(self: Arc<Self>);
@@ -400,6 +402,9 @@ where
 {
     fn header(&self) -> &H {
         &self.header
+    }
+    fn retired(&self) -> bool {
+        self.cells.is_done()
     }
 
     fn kind(&self) -> &'static str {
@@ -507,6 +512,9 @@ impl<H: Schedule> Reference<H> {
     /// The type of its future, such as `my_app::serve::{{closure}}`.
     pub fn kind(&self) -> &'static str {
         self.0.kind()
+    }
+    pub(crate) fn retired(&self) -> bool {
+        self.0.retired()
     }
 
     // The task waker is made from a clone of this same Arc in Run::run.

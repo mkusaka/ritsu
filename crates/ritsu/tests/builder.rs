@@ -28,6 +28,8 @@ fn defaults_start_and_invalid_options_are_refused() {
     assert!(name.unwrap().starts_with("ritsu-"));
     for bad in [
         Runtime::builder().workers(0),
+        Runtime::builder().workers(65),
+        Runtime::builder().workers(2).capacity(usize::MAX),
         Runtime::builder().capacity(0),
         Runtime::builder().thread_name("a\0b"),
     ] {

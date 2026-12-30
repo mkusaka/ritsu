@@ -1,6 +1,6 @@
 [package]
 name = "ritsu"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -12,9 +12,9 @@ keywords = ["async", "runtime", "executor"]
 
 [dependencies]
 pin-project-lite = "0.2"
-ritsu-macros = { version = "0.1.0", path = "../ritsu-macros", optional = true }
-verus-async = { version = "0.1.0", path = "../verus-async" }
-verus-memory = { version = "0.1.0", path = "../verus-memory" }
+ritsu-macros = { version = "0.2.0", path = "../ritsu-macros", optional = true }
+verus-async = { version = "0.2.0", path = "../verus-async" }
+verus-memory = { version = "0.2.0", path = "../verus-memory" }
 
 [[bench]]
 name = "spawn_join"
@@ -27,7 +27,6 @@ required-features = ["process"]
 [features]
 macros = ["dep:ritsu-macros"]
 diagnostics = []
-inline-readiness = []
 signal = ["dep:signal-hook"]
 process = ["signal", "rustix/process"]
 # Opens ritsu::internal for the tests and measurements of this repository.
@@ -56,5 +55,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_m
 
 [dev-dependencies]
 # Tests and examples reach the internal parts without a flag.
-ritsu = { version = "0.1.0", path = ".", features = ["internals"] }
+ritsu = { version = "0.2.0", path = ".", features = ["internals"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

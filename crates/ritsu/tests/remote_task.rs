@@ -3,16 +3,14 @@
 mod runtimes;
 use ritsu::{runtime::SpawnErrorKind, Cancelled, LocalExecutor};
 use std::{
-    cell::Cell,
     future::{pending, Future},
-    marker::PhantomPinned,
     pin::Pin,
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc, Arc,
     },
-    task::{Context, Poll, Waker},
-    thread::{self, ThreadId},
+    task::{Context, Poll},
+    thread,
     time::Duration,
 };
 

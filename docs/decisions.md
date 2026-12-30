@@ -335,6 +335,7 @@ row itself only when new evidence confirms or refines it.
 | 0301 | 2026-12-30 | Pass the readiness vector explicitly under the source lock | adopted | Verus rejects mutable closure captures. Both rows now prove ordered append, while refusal keeps immediate calls outside both locks. | [Readiness](core-readiness-proof.md#what-happens-under-the-source-lock) |
 | 0302 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
 | 0303 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
+| 0304 | 2026-12-30 | Rehearsal 0580: switch directly without adopting the candidate | open | A single runtime with a shared limit and 1–64 workers lets existing clients test the candidate without a second scheduler or driver dispatch. | [criteria](task-core.md), [switch](task-core-stage2.md) |
 
 ## Sources that disagree
 
@@ -354,4 +355,3 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
-| 0580 | 2026-12-30 | Rehearse the direct core switch without adopting it | open | A single runtime with a shared limit and 1–64 workers lets the existing clients test the candidate without a second scheduler or driver dispatch. | [criteria](task-core.md), [switch](task-core-stage2.md) |

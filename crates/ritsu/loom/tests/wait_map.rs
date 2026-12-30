@@ -364,63 +364,6 @@ fn retirement_peer_cancellation_cannot_steal_terminal_notification() {
     });
 }
 
-include!("../../src/io/edge_steps.rs");
-edge_steps!(run);
-
-#[test]
-fn inline_readiness_detaches_overflow_before_dispatching_direct_observer() {
-    loom::model(|| {
-        let mut high = 0;
-        let mut slot = None;
-        let direct = enroll(&mut high, &mut slot).unwrap();
-        assert_eq!(exchange(&mut slot, direct, 10), Ok(None));
-        assert_eq!(enroll(&mut high, &mut slot), None);
-        let mut head = None;
-        let mut tail = BTreeMap::new();
-        let mut next = 0;
-        let peer = subscribe_event(&mut head, &mut tail, &mut next, 20);
-        let survivor = subscribe_event(&mut head, &mut tail, &mut next, 30);
-        let overflow = Arc::new(Mutex::new((head, tail)));
-        let held = Arc::new(Mutex::new(slot));
-        let secondary = overflow.clone();
-        let primary = held.clone();
-        let terminal = thread::spawn(move || {
-            let last = detach_edge(&mut primary.lock().unwrap(), direct);
-            let mut guard = secondary.lock().unwrap();
-            let (h, t) = &mut *guard;
-            let (mut a, mut b) = detach_event(h, t);
-            drop(guard);
-            let mut wakes = Vec::new();
-            while let Some((_, w)) = select_event(&mut a, &mut b) {
-                wakes.push(w);
-            }
-            wakes.push(last.unwrap());
-            wakes
-        });
-        let removed = {
-            let mut guard = overflow.lock().unwrap();
-            let (h, t) = &mut *guard;
-            cancel_event(h, t, peer)
-        };
-        let wakes = terminal.join().unwrap();
-        assert_eq!(
-            wakes,
-            if removed.is_some() {
-                vec![30, 10]
-            } else {
-                vec![20, 30, 10]
-            }
-        );
-        let current = enroll(&mut high, &mut held.lock().unwrap()).unwrap();
-        assert_eq!(exchange(&mut held.lock().unwrap(), current, 40), Ok(None));
-        assert_eq!(detach_edge(&mut held.lock().unwrap(), direct), None);
-        assert_eq!(detach_edge(&mut held.lock().unwrap(), high), Some(40));
-        let mut guard = overflow.lock().unwrap();
-        let (h, t) = &mut *guard;
-        assert_eq!(cancel_event(h, t, survivor), None);
-    });
-}
-
 #[test]
 fn target_withdrawal_cannot_recall_detached_or_reused_entries() {
     for target_is_head in [false, true] {

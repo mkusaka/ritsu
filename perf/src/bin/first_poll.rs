@@ -36,7 +36,7 @@ async fn report(tx: SyncSender<u128>, start: Instant) {
 }
 
 fn main() {
-    let mut labels = ["mutex-thread", "mutex-worker", "tokio"];
+    let mut labels = ["ritsu", "tokio"];
     println!("variant,round,gap_us,sample,first_poll_ns");
     for round in 0..9 {
         let mut gaps = [0, 2000];
@@ -47,7 +47,7 @@ fn main() {
                     let rt = support::tokio_runtime(1);
                     measure(gap, |tx, t| rt.spawn(report(tx, t)))
                 } else {
-                    let rt = support::ritsu_runtime(label, 1, 1024, false);
+                    let rt = support::ritsu_runtime(label, 1, 1024);
                     let spawner = rt.spawner();
                     let times = measure(gap, |tx, t| {
                         spawner.spawn(report(tx, t)).map_err(|e| e.kind()).unwrap()

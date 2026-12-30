@@ -1,6 +1,4 @@
 //! Shutdown cost with retained handles and a known count of started tasks.
-#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
-mod runtimes;
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
     alloc::System,
@@ -88,14 +86,7 @@ fn sample(name: &str, workers: usize, tasks: usize, round: usize) {
         let batch = prepare(tasks, |body| rt.spawn(body));
         measure(name, workers, round, batch, || rt.shutdown_timeout(LIMIT));
     } else {
-        let start: runtimes::Start = match name {
-            "fixed" => runtimes::fixed,
-            "stealing" => runtimes::stealing,
-            _ => unreachable!(),
-        };
-        let rt = start(workers, CAPACITY).unwrap();
-        // Stealing temporarily reserves both workers' seats for one job.
-        // A single nonblocking scan can report Full during that interval.
+        let rt = ritsu::Runtime::new(workers, CAPACITY).unwrap();
         // Keep all tasks movable and bound admission before measuring stop.
         let deadline = Instant::now() + LIMIT;
         let executor = ritsu::LocalExecutor::new();
@@ -112,7 +103,7 @@ fn sample(name: &str, workers: usize, tasks: usize, round: usize) {
 }
 
 fn main() {
-    let mut names = ["tokio", "fixed", "stealing"];
+    let mut names = ["tokio", "ritsu"];
     println!("runtime,workers,started_tasks,round,shutdown_ns,allocations,allocated_bytes");
     for workers in [1, 4] {
         for tasks in [0, workers * CAPACITY] {

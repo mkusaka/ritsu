@@ -373,7 +373,6 @@ fi
 echo 'Rejected a coalesced release counted as resumption.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/retirement.rs"
-"$verus" "${tla_args[@]}" "$root/temporal/edge.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/deadline.rs"
@@ -393,16 +392,6 @@ echo 'Rejected a timer taking precedence over a ready value'
 "$verus" "${tla_args[@]}" "$root/temporal/join_set.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/stall.rs"
 
-cp crates/ritsu/src/io/race_steps.rs "$tmp/clock/src/io/"
-cp crates/ritsu/proofs/clock_owner.rs "$tmp/clock/proofs/"
-sed 's/if empty \&\& !on_worker/if !on_worker/' crates/ritsu/src/io/clock_owner.rs >"$tmp/clock/src/io/clock_owner.rs"
-if "$verus" "$tmp/clock/proofs/clock_owner.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'ensures if $e' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected shutdown with live timer registrations'
 
 sed -e "s|include!(\"../../ritsu/|include!(\"$PWD/crates/ritsu/|" \
     -e 's/retire_prefix(slots,true,dispose)/retire_prefix(slots,false,dispose)/' "$recovery" >"$tmp/skipped_drain.rs"
@@ -561,22 +550,6 @@ if "$verus" "${tla_args[@]}" --cfg hand_off_abandoned_control --verify-root --ve
     exit 1
 fi
 echo 'Rejected handing a cancelled join_all prefix to an absent caller.'
-
-"$verus" "${tla_args[@]}" "$root/temporal/vacancy.rs"
-if "$verus" "${tla_args[@]}" --cfg repeat_detached_control --verify-root --verify-function pay "$root/temporal/vacancy.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'debt(t)+1==debt(s)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Rejected leaving an issued callback in the shutdown batch.'
-if "$verus" "${tla_args[@]}" --cfg lost_forward_control --verify-root --verify-function relay_decreases "$root/temporal/vacancy.rs" >"$tmp/log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-   ! grep -Fq 'remaining(t)<remaining(s)' "$tmp/log"; then
-    cat "$tmp/log" >&2
-    exit 1
-fi
-echo 'Rejected losing the capacity notification when a selected waiter leaves.'
 
 # A buffered output still occupies capacity. Only terminal child events
 # and delivery can discharge the admitted prefix.

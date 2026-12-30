@@ -5,7 +5,7 @@
 pub(crate) use shuttle::{sync, thread_local};
 
 #[path = "native.rs"]
-mod native;
+pub(crate) mod native;
 // Shuttle does not look for races on plain memory.
 pub(crate) use native::cell;
 

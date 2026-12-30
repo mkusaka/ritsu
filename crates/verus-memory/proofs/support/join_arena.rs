@@ -1,3 +1,5 @@
+// The queue and arena steps are projected. Member is a model over verus-async Slot,
+// not a projection of the moving task handle or its wake and cancellation rights.
 
 // A serialized child and its actual Arena identity. The receipt stays
 // live across a pending probe. The queue owns at most one copy of the key.
@@ -86,7 +88,20 @@ fn poll_member<H,T>(task:&mut Member<H,T>,key:Key)->(out:Option<(H,T)>)
         Slot::Taken=>false,
     },
 {
-    NATIVE_POLL_MEMBER
+    let Some(_handle)=task.0.as_ref() else {
+            assert(false); return None;
+        };
+        let ghost mut guarded=true; let pair=&mut task.1;
+        let observer = match &*pair {Slot::Waiting(_)=>Some(key),_=>None};
+        let (previous, unused) = observe(pair, observer);
+        proof {guarded=false;}
+        assert(!guarded); let handle=release_receipt(&mut task.0,&previous);
+        assert(unused.is_none());
+        match previous {
+            Slot::Waiting(_) => None,
+            Slot::Finished(value) => Some((handle.unwrap(),value)),
+            Slot::Taken => {assert(false);None},
+        }
 }
 
 #[verifier::spinoff_prover]
@@ -358,7 +373,28 @@ fn worker_complete<H,T,B>(tasks:&mut Arena<Member<(H,Option<Option<B>>),T>>,queu
         }
         assert(queue_ok(tasks,old(queue)@));
     }
-    let wake=NATIVE_POST_UNLOCK;
+    let wake=match notification {
+        Ok(Some(callback)) => {
+
+            assert(callback==key && !old(queue)@.contains(key));
+            proof {
+                assert forall|i:int| #![trigger old(queue)@[i]] 0<=i<old(queue)@.len()
+                    implies old(queue)@[i].index!=key.index by {
+                    let other=old(queue)@[i];
+                    assert(probeable(old(tasks),other));
+                    if other.index==key.index {assert(other==key);assert(false);}
+                }
+                add_probe(tasks,old(queue)@,key);
+            }
+            let notified=push_key(queue,waiter,callback);
+            assert(queue@.len()==old(queue)@.len()+1);
+            assert(queue@[queue@.len()-1]==key);
+            notified
+
+        }
+        Ok(None) => None,
+        Err(_)=>{assert(false);None},
+    };
     (retired,wake)
 }
 }
@@ -513,7 +549,10 @@ fn request_worker<B>(worker:&mut Option<Option<B>>)->(out:Option<B>)
     ensures final(worker).is_none(),
         out==match *old(worker) {Some(w)=>w,None=>None},
 {
-    NATIVE_REQUEST
+    let waiter = disarm(worker); assert(worker.is_none());
+        if let Some(waker) = waiter {
+            return Some(waker);
+        }
     None
 }
 
@@ -523,7 +562,11 @@ fn settle_worker<B,T>(worker:&mut Option<Option<B>>,result:&mut Slot<T,Key>,valu
         out.0==match *old(worker) {Some(w)=>w,None=>None},
         finished(*old(result),value,*final(result),out.1),
 {
-    NATIVE_RESOLVE
+    let ghost mut paired=true;
+
+    let (retired, outcome) = resolve_pair(worker, result, value);
+    proof {paired=false;}
+
     assert(!paired);
     (retired,outcome)
 }
@@ -633,7 +676,15 @@ fn abort_member<B,T>(member:&SharedMember<B,T>,
     ensures final(permission).id()==old(permission).id(),final(permission).value().is_none(),
         out==match *old(permission).value() {Some(signal)=>signal,None=>None},
 {
-    NATIVE_ABORT_MEMBER
+    if let Some(handle) = member.0.as_ref() {
+
+            let mut field=handle.replace(Tracked(permission),None);
+            assert(permission.value().is_none());
+            let result=request_worker(&mut field);
+            assert(field.is_none());
+            return result;
+
+        }
     None
 }
 }
@@ -804,7 +855,11 @@ fn take_withdrawal<H,B,T>(member:&mut Member<(H,Signal<B>),T>)
     },
 {
     let captured={
-        NATIVE_WITHDRAW_MEMBER
+
+            let Some(held)=member.0.as_mut() else {return None;};
+
+        let worker=&mut held.1; let result=&mut member.1;
+        Some(withdraw_pair(worker, result))
     };
     assert(member.1==Slot::<T,Key>::Taken);
     captured

@@ -83,7 +83,7 @@ fn sample<const SIZE: usize>(round: usize, label: &str) {
                 runtime.block_on(work)
             }
         } else {
-            let runtime = support::ritsu_runtime(label, 2, 1024, false);
+            let runtime = support::ritsu_runtime(label, 2, 1024);
             let spawner = runtime.spawner();
             let work = ritsu_batches::<SIZE>(spawner.clone(), pending);
             let nanos = if place == "inside" {

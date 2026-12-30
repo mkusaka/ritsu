@@ -36,7 +36,7 @@ async fn ready(id: usize) -> usize {
 }
 
 fn main() {
-    let mut labels = ["mutex-thread", "mutex-worker", "tokio"];
+    let mut labels = ["ritsu", "tokio"];
     println!("variant,round,batch,tasks,submit_ns,total_ns");
     for round in 0..9 {
         let mut sizes = [1, 16, 256];
@@ -47,7 +47,7 @@ fn main() {
                     let rt = support::tokio_runtime(2);
                     rt.block_on(sample(batch, |id| rt.spawn(ready(id))))
                 } else {
-                    let rt = support::ritsu_runtime(label, 2, 1024, false);
+                    let rt = support::ritsu_runtime(label, 2, 1024);
                     let spawner = rt.spawner();
                     let result = rt.block_on(sample(batch, |id| {
                         spawner.spawn(ready(id)).map_err(|e| e.kind()).unwrap()

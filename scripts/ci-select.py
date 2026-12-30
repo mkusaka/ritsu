@@ -46,14 +46,12 @@ GROUPS = {
     "variants": (1, "nextest"),
     "demo": (2, ""),
     "stress": (1, ""),
-    "release-stress": (1, "nextest"),
     "counts": (1, "go"),
     "uring": (1, "nextest"),
     "fuzz": (1, "fuzz"),
     "ohm": (1, "ohm"),
     "autobahn": (1, ""),
     "duplex": (1, ""),
-    "worker-tcp": (1, ""),
     # Not on Linux
     "windows": (1, ""),
     "macos": (1, ""),
@@ -91,8 +89,6 @@ SUITES = {
     "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.4},
     "miri-io": {"group": "miri", "builds": ["crates/ritsu", "crates/ritsu-http"], "minutes": 2.0},
     "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.5},
-    "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 1.9},
-    "worker-stress": {"group": "release-stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.1},
     "demo-2": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
     "demo-4": {"group": "demo", "builds": ["crates/ritsu-demo"], "minutes": 6.7},
     # The new core is an optional dependency there, and this suite does not turn it on.
@@ -103,7 +99,6 @@ SUITES = {
     "duplex": {"group": "duplex", "watches": [
         "crates/ritsu-tls/src/transport.rs", "crates/ritsu-tls/src/stream.rs", "crates/ritsu-tls/src/stream/", "crates/ritsu-tls/src/wire.rs",
         "crates/ritsu-tls/tests/duplex.rs", "crates/ritsu-tls/tests/rhythm.rs"], "minutes": 6.5},
-    "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
     "ohm": {"group": "ohm", "manifests": True, "minutes": 2.5},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},

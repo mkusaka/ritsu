@@ -115,15 +115,9 @@ case "${1:-all}" in
   miri-io)
     # In-memory HTTP/2 transport; the response Date field needs the wall clock.
     MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu-http --lib -- --exact h2::tests::acceptance::pipeline::miri_driver
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness edge::tests
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib committed_poll_survives_panicking_observer_retirement
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib deferred_observer_
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness deferred_observer_
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness attempt_tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib files::tests
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib repeated_immediate_edges
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test readiness expiration_drops_pending_once
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test transfer --test clock_shutdown
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test transfer
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features uring monitor_tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features uring uring::budget
     # Only the synthetic descriptor fixture needs access to /dev/null.
@@ -171,10 +165,8 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin socket_registration
-      timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin shutdown
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
-      cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features inline-readiness --bin network
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin files
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth
       RITSU_REQUIRE_URING=1 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features native-files --bin depth_loans
@@ -193,15 +185,10 @@ case "${1:-all}" in
     bash scripts/packages.sh
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
-  stress-thread|stress-worker)
+  stress-thread)
     # Every suite with fresh seeds. A failure prints its seed.
     export RITSU_STRESS_IO=${1#stress-} RITSU_STRESS_SECS=5 RITSU_STRESS_BASE="${GITHUB_RUN_ID:-$RANDOM}" RITSU_STRESS_TCP=0
     cargo +stable test --locked -p ritsu-stress --features test-clock --no-fail-fast
-    ;;
-  worker-stress)
-    export RITSU_STRESS_IO=worker RITSU_STRESS_SECS=3 RITSU_STRESS_BASE="${GITHUB_RUN_ID:-$RANDOM}"
-    cargo +stable nextest run --locked --release -p ritsu-stress --test-threads 2
-    cargo +stable nextest run --locked --release -p ritsu --test io_driver --test io_driver_shutdown
     ;;
   demo-2|demo-4)
     bash scripts/demo.sh "${1#demo-}"
@@ -235,13 +222,6 @@ case "${1:-all}" in
     # A minute for each case. The daily run takes six.
     bash scripts/duplex.sh "${RITSU_DUPLEX_SECONDS:-60}"
     ;;
-  worker-tcp)
-    cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
-    python3 scripts/worker-tcp.py perf/target/release/worker_tcp
-    python3 scripts/worker-tcp.py --parked
-    python3 scripts/worker-tcp.py --loaded
-    python3 scripts/worker-tcp.py perf/target/release/worker_tcp --competing
-    ;;
   ohm)
     cargo +ohm --version
     bash "$0" fast
@@ -262,7 +242,6 @@ case "${1:-all}" in
     if grep -E '^(async-io|tokio|smol) ' "${TMPDIR:-/tmp}/graph"; then exit 1; fi
     cargo +stable clippy --locked -p ritsu --lib -- -D warnings
     cargo +stable test --locked -p ritsu --lib io::
-    cargo +stable test --locked -p ritsu --lib --features inline-readiness io::
     cargo +stable test --locked --workspace --all-features
     cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
     ;;

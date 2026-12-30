@@ -48,8 +48,9 @@ HOME = ROOT / "baseline"
 RELEASE = HOME / "target" / "release"
 LIMITS = HOME / "limits.csv"
 RUST = os.environ.get("BASELINE_RUST", "1.101.0")
-RUNTIMES = ("ritsu", "tokio", "smol", "go")
-RUST_RUNTIMES = RUNTIMES[:3]
+FIXED = os.environ.get("BASELINE_FIXED")
+RUNTIMES = ("ritsu", "fixed", "tokio", "smol", "go") if FIXED else ("ritsu", "tokio", "smol", "go")
+RUST_RUNTIMES = RUNTIMES[:-1]
 # Variants of the prototype in crates/ritsu-core-proto and their features. Each is the
 # same source, built into a directory of its own. Name them with --runtimes. A suffix as in
 # proto@2000 sets how often a worker looks at the others, in microseconds. b64 sets the most
@@ -69,9 +70,45 @@ def run(*command, **options):
                           stdout=subprocess.PIPE, **options).stdout
 
 
+def paired(revision, cargo, action="build"):
+    """Link the same bench and server against both path packages in one binary each."""
+    root = ROOT.parent
+    commit = run("git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}", cwd=root).strip()
+    run("git", "merge-base", "--is-ancestor", commit, "HEAD", cwd=root)
+    print(f"fixed: {commit}", flush=True)
+    target = HOME / "target"
+    target.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as directory:
+        work = Path(directory)
+        archive = subprocess.check_output(["git", "archive", commit], cwd=root)
+        subprocess.run(["tar", "-x", "-C", directory], input=archive, check=True)
+        # Keep the normal manifest and lock untouched. Resolve only local packages offline.
+        home = work / "paired"
+        (home / "src/bin").mkdir(parents=True)
+        shutil.copy(HOME / "Cargo.lock", home)
+        manifest = (HOME / "Cargo.toml").read_text().split("[[bin]]", 1)[0]
+        manifest = re.sub(r"(?m)^members = .*\n", "", manifest).replace("../../crates/", f"{root}/crates/")
+        manifest += 'fixed = { package = "ritsu", path = "../crates/ritsu" }\n'
+        manifest += '[features]\nproto = ["dep:ritsu-core-proto"]\nproto-counters = ["proto"]\n'
+        (home / "Cargo.toml").write_text(manifest)
+        for name in ("bench", "server"):
+            path = Path(f"src/bin/{name}.rs")
+            text = (HOME / path).read_text()
+            start, end = text.index("mod on_ritsu {"), text.index("mod on_tokio {")
+            arm = text[start:end].replace("mod on_ritsu {", "mod on_fixed { use ::fixed as ritsu;")
+            text = text[:end] + arm + text[end:]
+            text, count = re.subn(r'(?m)^( +)"ritsu" => on_ritsu::(.*)$', r'\g<0>\n\1"fixed" => on_fixed::\2', text)
+            if count != (2 if name == "bench" else 1):
+                raise ValueError(f"review the fixed arm of {name}")
+            (home / path).write_text(text)
+        run(*cargo, action, "--offline", "--release", "--bins", "--target-dir", target, cwd=home)
+
+
 def build():
     cargo = ("cargo", f"+{RUST}")
     run(*cargo, "build", "--locked", "--release", "--bins", cwd=HOME)
+    if FIXED:
+        paired(FIXED, cargo)
     run("go", "build", "-o", RELEASE / "baseline-go", ".", cwd=HOME / "go")
 
 
@@ -542,7 +579,7 @@ def socket_sample(case, runtime, cpus):
             row |= {name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[2:])}
         elif line[0] == "latency" and int(line[2]):
             # Only Ritsu can say which worker owns a connection.
-            if line[1] != "all" and (runtime.partition("@")[0] != "ritsu" or mode == "plain"):
+            if line[1] != "all" and (runtime.partition("@")[0] != ("fixed" if FIXED else "ritsu") or mode == "plain"):
                 continue
             prefix = "" if line[1] == "all" else line[1] + "_"
             row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[3:])}
@@ -1137,7 +1174,8 @@ def report(options):
             print(f"**{group}: {len(hosts.get(group, []))} of {len(HOSTS)} hosts have results.**\n")
     summary, tally = [], {}
     print("| Scenario | Metric | " + " | ".join(RUNTIMES)
-          + " | Ritsu against tokio | smol | go |\n| --- | --- |" + " ---: |" * 4 + " --- |" * 3)
+          + " | Ritsu against " + " | ".join(RUNTIMES[1:]) + " |\n| --- | --- |"
+          + " ---: |" * len(RUNTIMES) + " --- |" * (len(RUNTIMES) - 1))
     for (scene, metric), group in order.items():
         cells, verdicts = {}, []
         for runtime in RUNTIMES:

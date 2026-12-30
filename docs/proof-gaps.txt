@@ -8,58 +8,6 @@ direct  crates/ritsu-check/src/sequence.rs wake
 direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
-direct  crates/ritsu/src/core/closing.rs destroy
-direct  crates/ritsu/src/core/closing.rs drop
-direct  crates/ritsu/src/core/closing.rs leave
-direct  crates/ritsu/src/core/closing.rs raise
-direct  crates/ritsu/src/core/driver.rs close
-direct  crates/ritsu/src/core/marks.rs add
-direct  crates/ritsu/src/core/marks.rs aim
-direct  crates/ritsu/src/core/marks.rs clear_asleep
-direct  crates/ritsu/src/core/marks.rs clear_deep
-direct  crates/ritsu/src/core/marks.rs clear_resting
-direct  crates/ritsu/src/core/marks.rs clear_searching
-direct  crates/ritsu/src/core/marks.rs count
-direct  crates/ritsu/src/core/marks.rs end_role
-direct  crates/ritsu/src/core/marks.rs end_watch
-direct  crates/ritsu/src/core/marks.rs remove
-direct  crates/ritsu/src/core/marks.rs set_deep
-direct  crates/ritsu/src/core/marks.rs set_resting
-direct  crates/ritsu/src/core/marks.rs stay_awake
-direct  crates/ritsu/src/core/marks.rs stop_search
-direct  crates/ritsu/src/core/marks.rs take_resting
-direct  crates/ritsu/src/core/marks.rs try_role
-direct  crates/ritsu/src/core/marks.rs try_uncount
-direct  crates/ritsu/src/core/marks.rs try_watch
-direct  crates/ritsu/src/core/marks.rs uncount
-direct  crates/ritsu/src/core/metrics.rs add
-direct  crates/ritsu/src/core/metrics.rs publish
-direct  crates/ritsu/src/core/metrics.rs turns
-direct  crates/ritsu/src/core/park.rs unpark
-direct  crates/ritsu/src/core/probe.rs call_when_idle
-direct  crates/ritsu/src/core/probe.rs gained
-direct  crates/ritsu/src/core/probe.rs turn
-direct  crates/ritsu/src/core/room.rs change
-direct  crates/ritsu/src/core/room.rs drop
-direct  crates/ritsu/src/core/room.rs go_on
-direct  crates/ritsu/src/core/room.rs look
-direct  crates/ritsu/src/core/room.rs poll
-direct  crates/ritsu/src/core/room.rs poll
-direct  crates/ritsu/src/core/room.rs refill
-direct  crates/ritsu/src/core/room.rs settle
-direct  crates/ritsu/src/core/room.rs try_take
-direct  crates/ritsu/src/core/runtime.rs distribute
-direct  crates/ritsu/src/core/runtime.rs drop
-direct  crates/ritsu/src/core/runtime.rs list_pinned
-direct  crates/ritsu/src/core/runtime.rs nearest
-direct  crates/ritsu/src/core/runtime.rs next_home
-direct  crates/ritsu/src/core/runtime.rs retire
-direct  crates/ritsu/src/core/scope.rs set_alarm
-direct  crates/ritsu/src/core/source.rs expose
-direct  crates/ritsu/src/core/task.rs join
-direct  crates/ritsu/src/core/term.rs end
-direct  crates/ritsu/src/core/term.rs portion
-direct  crates/ritsu/src/core/timers.rs write
 direct  crates/ritsu-demo/src/log.rs event
 direct  crates/ritsu-demo/src/log.rs run
 direct  crates/ritsu-demo/src/metrics.rs add
@@ -90,27 +38,62 @@ direct  crates/ritsu-tls/src/stream/loan.rs wanted
 direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs register
 direct  crates/ritsu-tls/src/stream/wakers.rs wake
-direct  crates/ritsu/src/io/parker.rs begin
-direct  crates/ritsu/src/io/plain.rs choose
-direct  crates/ritsu/src/io/worker.rs attend
-direct  crates/ritsu/src/io/worker.rs check
-direct  crates/ritsu/src/io/worker.rs drop
-direct  crates/ritsu/src/io/worker.rs drop
-direct  crates/ritsu/src/io/worker.rs look
-direct  crates/ritsu/src/io/worker.rs new
-direct  crates/ritsu/src/io/worker.rs relocate
+direct  crates/ritsu/src/core/closing.rs destroy
+direct  crates/ritsu/src/core/closing.rs drop
+direct  crates/ritsu/src/core/closing.rs leave
+direct  crates/ritsu/src/core/closing.rs raise
+direct  crates/ritsu/src/core/driver.rs close
+direct  crates/ritsu/src/core/marks.rs add
+direct  crates/ritsu/src/core/marks.rs aim
+direct  crates/ritsu/src/core/marks.rs clear_asleep
+direct  crates/ritsu/src/core/marks.rs clear_deep
+direct  crates/ritsu/src/core/marks.rs clear_resting
+direct  crates/ritsu/src/core/marks.rs clear_searching
+direct  crates/ritsu/src/core/marks.rs count
+direct  crates/ritsu/src/core/marks.rs end_role
+direct  crates/ritsu/src/core/marks.rs end_watch
+direct  crates/ritsu/src/core/marks.rs remove
+direct  crates/ritsu/src/core/marks.rs set_deep
+direct  crates/ritsu/src/core/marks.rs set_resting
+direct  crates/ritsu/src/core/marks.rs stay_awake
+direct  crates/ritsu/src/core/marks.rs stop_search
+direct  crates/ritsu/src/core/marks.rs take_resting
+direct  crates/ritsu/src/core/marks.rs try_role
+direct  crates/ritsu/src/core/marks.rs try_uncount
+direct  crates/ritsu/src/core/marks.rs try_watch
+direct  crates/ritsu/src/core/marks.rs uncount
+direct  crates/ritsu/src/core/park.rs unpark
+direct  crates/ritsu/src/core/probe.rs call_when_idle
+direct  crates/ritsu/src/core/probe.rs gained
+direct  crates/ritsu/src/core/probe.rs turn
+direct  crates/ritsu/src/core/room.rs change
+direct  crates/ritsu/src/core/room.rs drop
+direct  crates/ritsu/src/core/room.rs go_on
+direct  crates/ritsu/src/core/room.rs look
+direct  crates/ritsu/src/core/room.rs poll
+direct  crates/ritsu/src/core/room.rs poll
+direct  crates/ritsu/src/core/room.rs refill
+direct  crates/ritsu/src/core/room.rs settle
+direct  crates/ritsu/src/core/room.rs try_take
+direct  crates/ritsu/src/core/runtime.rs distribute
+direct  crates/ritsu/src/core/runtime.rs drop
+direct  crates/ritsu/src/core/runtime.rs list_pinned
+direct  crates/ritsu/src/core/runtime.rs nearest
+direct  crates/ritsu/src/core/runtime.rs next_home
+direct  crates/ritsu/src/core/runtime.rs publish
+direct  crates/ritsu/src/core/runtime.rs retire
+direct  crates/ritsu/src/core/scope.rs set_alarm
+direct  crates/ritsu/src/core/source.rs expose
+direct  crates/ritsu/src/core/task.rs join
+direct  crates/ritsu/src/core/term.rs end
+direct  crates/ritsu/src/core/term.rs portion
+direct  crates/ritsu/src/core/timers.rs write
 direct  crates/ritsu/src/process.rs launch
-direct  crates/ritsu/src/runtime.rs clear
-direct  crates/ritsu/src/runtime.rs close
-direct  crates/ritsu/src/runtime.rs dispatch
-direct  crates/ritsu/src/runtime.rs free
-direct  crates/ritsu/src/runtime.rs outstanding_on
-direct  crates/ritsu/src/runtime.rs set
-direct  crates/ritsu/src/runtime.rs spawn_observed
 direct  crates/ritsu/src/supervisor.rs submit
 direct  crates/ritsu/src/timed/condvar.rs wait_timeout
 direct  crates/ritsu/src/uring/wake.rs arm
 direct  crates/ritsu/src/uring/wake.rs take
+model-only  crates/verus-async/proofs/stealing.rs
 model-only  crates/verus-async/temporal/connect.rs
 model-only  crates/verus-memory/irc11/queue.rs
 model-only  crates/verus-memory/proofs/box_queue.rs
@@ -127,24 +110,20 @@ no-production  crates/ritsu-http/src/h2/mod.rs
 no-production  crates/ritsu-http/src/h2/output.rs
 no-production  crates/ritsu-http/src/h2/settlement.rs
 no-production  crates/ritsu-http/src/h2/slot.rs
+no-production  crates/ritsu/src/core/group/ordered.rs
 no-production  crates/ritsu/src/io/descriptor_tests.rs
-no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
-no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
-no-proof  crates/ritsu/src/core/marks.rs
-no-proof  crates/ritsu/src/core/sys/alarm.rs
-no-proof  crates/ritsu/src/core/timers.rs
+no-production  crates/ritsu/src/runtime/cleanup_steps.rs panic_steps!
 no-proof  crates/ritsu-http/src/h2/charges.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
+no-proof  crates/ritsu/src/core/marks.rs
+no-proof  crates/ritsu/src/core/sys/alarm.rs
+no-proof  crates/ritsu/src/core/timers.rs
 no-proof  crates/ritsu/src/future/shared.rs
 no-proof  crates/ritsu/src/io/descriptor_tests.rs
-no-proof  crates/ritsu/src/io/plain.rs
-no-proof  crates/ritsu/src/runtime/returns.rs
-no-proof  crates/ritsu/src/runtime/vacancy.rs
 no-proof  crates/ritsu/src/timed/condvar.rs
 no-proof  crates/ritsu/src/uring/wake.rs
 no-proof  crates/verus-memory/src/tickets.rs
 no-source  crates/ritsu/proofs/process.rs
-no-source  crates/ritsu/proofs/shutdown.rs
 no-source  crates/verus-memory/irc11/message_passing.rs

@@ -142,7 +142,12 @@ impl<U> Timers<U> {
         let mut waiting = store.waiting.lock().unwrap();
         let is_there = waiting.renew(alarm.key, &mut new);
         drop(waiting);
-        drop(new);
+        // Preserve the original unwind. On a normal poll the caller sees the panic.
+        if std::thread::panicking() {
+            super::task::discard(new);
+        } else {
+            drop(new);
+        }
         is_there
     }
 
@@ -153,7 +158,7 @@ impl<U> Timers<U> {
         let (removed, one) = waiting.cancel(alarm.key, &mut self.publication(store));
         drop(waiting);
         // The waker is code of a user.
-        drop(removed);
+        super::task::discard(removed);
         one
     }
 

@@ -193,17 +193,6 @@ if "$verus" "$tmp/proofs/retirement_wait.rs" >"$tmp/log" 2>&1 ||
 fi
 echo 'Rejected a retirement report ignoring outstanding flights'
 
-mkdir -p "$tmp/src/io"
-cp crates/ritsu/proofs/edge.rs "$tmp/proofs/"
-sed 's/if \*key==id=>slot.take()/if *key>=id=>slot.take()/' crates/ritsu/src/io/edge_steps.rs >"$tmp/src/io/edge_steps.rs"
-if "$verus" "$tmp/proofs/edge.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'final($r)' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected stale reactor cancellation removing a successor'
-
 sed 's/drop(file);/drop(TMP);/;s/drop(permit);/drop(file);/;s/drop(TMP);/drop(permit);/' crates/ritsu/src/fs_steps.rs >"$tmp/src/fs_steps.rs"
 if "$verus" "$tmp/proofs/owned_cursor.rs" >"$tmp/log" 2>&1 ||
     ! grep -Fq 'precondition not satisfied' "$tmp/log" ||
@@ -295,15 +284,6 @@ if "$verus" "$tmp/proofs/inline_event.rs" --verify-only-module empty_event --ver
     exit 1
 fi
 echo 'Rejected skipping the overflow listeners when the inline head is empty'
-
-sed 's/Err(unused)=>(false,Some(unused))/Err(unused)=>(true,Some(unused))/' crates/ritsu/src/io/edge_steps.rs >"$tmp/src/io/edge_steps.rs"
-if "$verus" "$tmp/proofs/edge.rs" >"$tmp/log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-    ! grep -Fq 'out.0==(old($q).is_some()' "$tmp/log"; then
-    cat "$tmp/log"
-    exit 1
-fi
-echo 'Rejected parking an already detached edge registration.'
 
 # Exhausting the unread allowance still needs a nonempty EOF probe.
 sed 's|include!("../src/io/close_steps.rs");|include!("close_steps.rs");|' crates/ritsu/proofs/stream_close.rs >"$tmp/stream_close.rs"

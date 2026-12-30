@@ -312,20 +312,17 @@ mod tests {
         assert_eq!(offer.0, Offer::FIRST);
     }
 
-    /// Present core only: `on_worker` charges just the selected queue.
+    /// A valid worker index charges the shared limit; an invalid one still fails.
     #[test]
-    fn tasks_stay_on_the_chosen_worker() {
+    fn worker_indices_share_capacity_and_reject_out_of_range() {
         let runtime = ritsu::Runtime::new(2, 8).unwrap();
         let executors = [0, 1].map(|worker| {
             let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
             for _ in 0..3 {
                 executor.execute(std::future::pending::<()>());
             }
-            assert_eq!(runtime.spawner().outstanding_on(worker), Some(3));
-            assert_eq!(
-                runtime.spawner().outstanding_on(1 - worker),
-                Some(3 * worker)
-            );
+            assert_eq!(executor.active(), 3);
+            assert_eq!(runtime.outstanding_tasks(), 3 * (worker + 1));
             executor
         });
         drop(executors);

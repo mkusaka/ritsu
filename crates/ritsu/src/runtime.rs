@@ -102,15 +102,16 @@ impl std::error::Error for ShutdownTimeout {}
 
 impl From<engine::Stuck> for ShutdownTimeout {
     fn from(stuck: engine::Stuck) -> Self {
+        #[cfg(feature = "diagnostics")]
+        let mut names = stuck.task_names.into_iter();
         Self(
             stuck
                 .workers
                 .into_iter()
-                .enumerate()
-                .map(|(_at, index)| RunningWorker {
+                .map(|index| RunningWorker {
                     index,
                     #[cfg(feature = "diagnostics")]
-                    task: stuck.task_names[_at],
+                    task: names.next().expect("one name per stuck worker"),
                 })
                 .collect(),
         )
@@ -236,25 +237,39 @@ impl Spawner {
     {
         self.wait(None, future)
     }
-    async fn wait<F>(
+    fn wait<F>(
         &self,
         worker: Option<usize>,
         future: F,
-    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    ) -> impl Future<Output = Result<RemoteTask<F::Output>, SpawnError<F>>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if worker.is_some_and(|i| i >= self.0.workers()) {
-            return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
-        }
-        let Ok(seat) = self.0.seat().await else {
-            return Err(SpawnError::new(SpawnErrorKind::Closed, future));
-        };
-        self.0
-            .submit(future, seat)
-            .map(RemoteTask)
-            .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
+        // Keep the unpolled future in one place even while waiting for a seat.
+        let mut future = Some(future);
+        let mut seat = self.0.wait_for_seat().expect("bounded runtime");
+        std::future::poll_fn(move |cx| {
+            if worker.is_some_and(|i| i >= self.0.workers()) {
+                return Poll::Ready(Err(SpawnError::new(
+                    SpawnErrorKind::InvalidWorker,
+                    future.take().unwrap(),
+                )));
+            }
+            match Pin::new(&mut seat).poll(cx) {
+                Poll::Pending if self.0.is_open() => Poll::Pending,
+                Poll::Ready(Ok(())) => Poll::Ready(
+                    self.0
+                        .submit(future.take().unwrap(), self.0.taken_seat())
+                        .map(RemoteTask)
+                        .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f)),
+                ),
+                _ => Poll::Ready(Err(SpawnError::new(
+                    SpawnErrorKind::Closed,
+                    future.take().unwrap(),
+                ))),
+            }
+        })
     }
     /// Validate the index, without pinning the task to that worker.
     pub fn spawn_on<F>(

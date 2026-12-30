@@ -54,7 +54,7 @@ DEMO = {"demo-2", "demo-4"}
 # The files of a suite with watches decide. An unknown file does not start it.
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
 WHOLE = {"stable", "features", "macos"}
-STRESS = {"stress-thread", "stress-worker", "worker-stress"}
+STRESS = {"stress-thread"}
 RITSU = {"fuzz", "uring", "comparison", "windows", "counts"} | DEMO | MIRI - {"miri-memory"} | WHOLE | STRESS
 
 
@@ -105,26 +105,25 @@ class Table(unittest.TestCase):
         self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
-        self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
+        self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/core/task.rs"])
         # Cargo does not compile the tests of a package for those that depend on it.
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
-            self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
+            self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
-        for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
-            self.check(WHOLE | {"windows", "miri-proto"}, edit=[path])
+        self.check(WHOLE | {"windows", "miri-proto"}, edit=["crates/ritsu-core-proto/tests/threads.rs"])
         self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
         self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
 
     def test_proofs(self):
-        self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
+        self.check(VERIFIED, edit=["crates/ritsu/proofs/recycle.rs"])
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
         self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
 
     def test_measurements(self):
         self.check({"comparison", "features", "macos"}, edit=["perf/src/bin/network.rs"])
-        self.check({"comparison", "features", "macos", "worker-tcp"}, edit=["perf/src/bin/worker_tcp.rs"])
+        self.check({"comparison", "features", "macos"}, edit=["perf/src/bin/timer_waits.rs"])
         self.check({"counts"}, edit=["perf/baseline/src/bin/bench.rs"])
         self.check({"counts"}, edit=["perf/baseline/limits.csv"])
         self.check({"counts"}, edit=["perf/multicore/measure.py"])
@@ -136,7 +135,7 @@ class Table(unittest.TestCase):
         self.check({"uring"}, edit=["scripts/soak-report.py"])
         # Three suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "io-controls", "stable"}, edit=["scripts/run-proofs.py"])
-        self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/vacancy-proof.py"])
+        self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/room-proof.py"])
         controls = runpy.run_path(str(SCRIPT.with_name('run-proofs.py')))['SUITES']['io-controls']
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
         self.assertCountEqual(controls, re.findall(r'scripts/[\w-]+-control.sh', source.commands('io-controls')))

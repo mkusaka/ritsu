@@ -38,7 +38,8 @@ class Landing(unittest.TestCase):
     def test_a_package_brings_those_that_build_on_it(self):
         core = Changed("crates/ritsu/src/lib.rs").affected()
         self.assertLessEqual({"ritsu", "ritsu-http", "ritsu-core-proto"}, core)
-        proto = Changed("crates/ritsu-core-proto/src/runtime.rs").affected()
+        self.assertLessEqual({"ritsu", "ritsu-core-proto"}, Changed("crates/ritsu/src/core/runtime.rs").affected())
+        proto = Changed("crates/ritsu-core-proto/tests/threads.rs").affected()
         self.assertIn("ritsu-core-proto", proto)
         self.assertNotIn("ritsu", proto)
 
@@ -154,9 +155,10 @@ class Landing(unittest.TestCase):
     def test_the_key_follows_only_what_a_check_reads(self):
         def keys(*paths):
             return {name: key for name, _, key in Changed(*paths).checks()}
-        one = keys("crates/ritsu-core-proto/src/runtime.rs")
-        self.assertEqual(one, keys("crates/ritsu-core-proto/src/runtime.rs", "docs/progress.md"))
-        both = keys("crates/ritsu-core-proto/src/runtime.rs", "crates/ritsu-core-proto/src/duty.rs")
+        one = keys("crates/ritsu/src/core/runtime.rs")
+        self.assertEqual(one, keys("crates/ritsu/src/core/runtime.rs", "docs/progress.md"))
+        # Both are owned by ritsu; duty.rs is also imported directly by a shell test.
+        both = keys("crates/ritsu/src/core/runtime.rs", "crates/ritsu/src/core/task.rs")
         self.assertTrue(one.keys() <= both.keys() and all(one[n] != both[n] for n in one))
 
 

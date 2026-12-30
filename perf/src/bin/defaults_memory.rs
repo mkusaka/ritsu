@@ -110,7 +110,7 @@ fn sample<const SIZE: usize>(label: &str) {
             |task| runtime.block_on(task).unwrap(),
         );
     } else {
-        let runtime = support::ritsu_runtime(label, 2, 1024, false);
+        let runtime = support::ritsu_runtime(label, 2, 1024);
         // Workers allocate part of their state after build has returned.
         for worker in 0..2 {
             let task = runtime.spawner().spawn_on(worker, async {});

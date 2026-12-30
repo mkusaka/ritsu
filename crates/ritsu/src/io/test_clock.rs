@@ -421,7 +421,6 @@ impl TestClock {
         }
     }
 
-    #[cfg(feature = "internals")]
     pub(crate) fn current() -> Option<Self> {
         CURRENT.with_borrow(|current| current.clone().map(Self))
     }

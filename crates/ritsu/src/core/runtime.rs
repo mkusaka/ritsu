@@ -1567,7 +1567,8 @@ impl Spawner {
         self.shared()
             .workers
             .get(worker)
-            .map(|w| w.lock().queue.roll.iter().count())
+            // The owner can defer removing a retired slot until its next queue visit.
+            .map(|w| w.lock().queue.roll.iter().filter(|t| !t.retired()).count())
     }
     pub(crate) fn workers(&self) -> usize {
         self.0.len()

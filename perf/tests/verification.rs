@@ -4,8 +4,14 @@
 use vstd::prelude::*;
 
 #[allow(dead_code)]
+#[path = "../../crates/ritsu-http-proto/src/h2/frame.rs"]
+mod frame;
+#[allow(dead_code)]
 #[path = "../../crates/ritsu-http-proto/src/h2/frame_bytes.rs"]
 mod frame_bytes;
+#[allow(dead_code)]
+#[path = "../../crates/ritsu-http-proto/src/h2/settings.rs"]
+mod settings;
 
 // Length, type and raw flags. Canonical connection headers only (stream word zero).
 type Header = (usize, u8, u8);

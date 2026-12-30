@@ -1,7 +1,6 @@
 //! Everything a checker has to control: the module of `ritsu`, and event queues.
 #[cfg(not(ritsu_core_model))]
-#[path = "../sys/native.rs"]
-mod chosen;
+use super::base::native as chosen;
 #[cfg(ritsu_core_model = "loom")]
 #[path = "../sys/loom.rs"]
 mod chosen;

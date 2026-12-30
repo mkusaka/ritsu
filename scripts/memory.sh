@@ -37,16 +37,6 @@ if ! grep -Fq 'postcondition not satisfied' "$log" || ! grep -Fq 'value == 42' "
 fi
 echo "iRC11 relaxed control failed the expected visibility postcondition."
 
-model=crates/verus-memory/irc11/driver_stop.rs
-"$IRC11_VERUS" "$model"
-if "$IRC11_VERUS" --cfg unrelated_wake_control "$model" >"$log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$log" ||
-    ! grep -Fq 'unrelated_wake_control' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected treating an unrelated interrupt as a causal shutdown."
-
 model=crates/verus-memory/irc11/queue.rs
 "$IRC11_VERUS" "$model"
 if "$IRC11_VERUS" --cfg relaxed_control "$model" >"$log" 2>&1 ||
@@ -199,26 +189,6 @@ if "$IRC11_VERUS" "$model" --verify-root --verify-function at_zero --cfg skip_la
 fi
 echo 'iRC11 rejected reading the failure flag without importing the last exit.'
 
-# The worker experiment is test-only. Check its real atomic handoff
-# independently of the opaque eventfd and thread-identity calls.
-(
-    model=crates/verus-memory/irc11/interrupt.rs
-    "$IRC11_VERUS" "$model"
-    tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' EXIT
-    mkdir -p "$tmp/crates/ritsu/src/io" "$tmp/crates/verus-memory/irc11"
-    cp "$model" crates/verus-memory/irc11/queue.rs "$tmp/crates/verus-memory/irc11/"
-    ln -s "$PWD/crates/verus-memory/proofs" "$tmp/crates/verus-memory/proofs"
-    sed 's/!\$previous \&\& !\$local/!$previous \&\& $local/' crates/ritsu/src/io/interrupt.rs >"$tmp/crates/ritsu/src/io/interrupt.rs"
-    if "$IRC11_VERUS" "$tmp/$model" --verify-root --verify-function exchange >"$tmp/log" 2>&1 ||
-        ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
-        ! grep -Fq 'out.0==if publish' "$tmp/log"; then
-        cat "$tmp/log"
-        exit 1
-    fi
-    echo 'Rejected suppressing the first remote interrupt.'
-)
-
 model=crates/verus-memory/irc11/park.rs
 if "$IRC11_VERUS" --cfg timeout_ignores_signal_control --verify-root --verify-function timed_handoff "$model" >"$log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$log" ||
@@ -227,73 +197,6 @@ if "$IRC11_VERUS" --cfg timeout_ignores_signal_control --verify-root --verify-fu
     exit 1
 fi
 echo 'Rejected a timeout reporting failure after consuming a racing signal.'
-
-# Bind the Relaxed events below to both current registration backends.
-python3 - <<'PY'
-import runpy
-scope = runpy.run_path("scripts/driver-token.py")
-source = scope["IO"]
-compact = scope["compact"]
-scope["check_occupancy"](compact((source / "parker.rs").read_text()),
-                         compact((source / "worker.rs").read_text()))
-PY
-model=crates/verus-memory/irc11/driver_token.rs
-"$IRC11_VERUS" "$model"
-if "$IRC11_VERUS" --cfg drop_interrupt_control --verify-root --verify-function exchange "$model" >"$log" 2>&1 ||
-    ! grep -Fq 'assertion failed' "$log" ||
-    ! grep -Fq 'assert(requested==(publish && value==PARKED))' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected dropping the first interrupt after a successful owner park."
-if "$IRC11_VERUS" --cfg ignore_rest_claim_control --verify-root --verify-function clear_rest "$model" >"$log" 2>&1 ||
-    ! grep -Fq 'assertion failed' "$log" ||
-    ! grep -Fq 'assert(report==(owner==value))' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected erasing an earlier owner's watchdog claim."
-
-model=crates/verus-memory/irc11/driver_occupancy.rs
-"$IRC11_VERUS" "$model"
-if "$IRC11_VERUS" --cfg forget_owner_cut --verify-root --verify-function owner_read "$model" >"$log" 2>&1 ||
-   ! grep -Fq 'postcondition not satisfied' "$log" ||
-   ! grep -Fq 'sample>=live' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo 'Rejected skipping the owner visibility cut for a private reactor.'
-
-model=crates/verus-memory/irc11/vacancy_hint.rs
-"$IRC11_VERUS" "$model"
-if "$IRC11_VERUS" --cfg only_two_counts_control "$model" >"$log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$log" ||
-    ! grep -Fq 'only_two_counts_control' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected restricting a Relaxed waiter observation to the two newest stores."
-if "$IRC11_VERUS" --cfg always_stale_zero_control "$model" >"$log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$log" ||
-    ! grep -Fq 'always_stale_zero_control' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected treating every zero as stale after a ticket removal."
-if "$IRC11_VERUS" --cfg skip_scan_fence_control --verify-root --verify-function scan_after_registration "$model" >"$log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$log" ||
-    ! grep -Fq 'ordered(waiter,publisher,load' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected omitting the ordering edge from the worker's pending scan."
-if "$IRC11_VERUS" --cfg skip_refill_control --verify-root --verify-function publication_sample crates/verus-memory/irc11/worker_returns.rs >"$log" 2>&1 ||
-    ! grep -Fq 'postcondition not satisfied' "$log" ||
-    ! grep -Fq 'out.3+total==cap+1' "$log"; then
-    cat "$log" >&2
-    exit 1
-fi
-echo "Rejected failing to charge the replacement while older jobs remain."
 
 model=crates/verus-memory/irc11/channel_hint.rs
 "$IRC11_VERUS" "$model"

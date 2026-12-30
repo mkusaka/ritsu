@@ -1,7 +1,6 @@
 //! The only place that names the task and spawn error types of ritsu. Adjust
 //! it when those types change. The suites use the types below.
-//! Present core only: the stress matrix checks both drivers, stealing and
-//! saturation of individual queues. Keep those controls out of applications.
+//! Driver and stealing settings exercise the compatibility API.
 
 use ritsu::blocking::{Pool, Rejected, RejectedKind};
 use ritsu::channel::oneshot;
@@ -26,7 +25,10 @@ fn driver() -> Option<IoDriver> {
 /// A [`LocalExecutor`] with the selected driver.
 pub fn local_executor() -> LocalExecutor {
     let executor = driver().map_or_else(LocalExecutor::new, LocalExecutor::with_io_driver);
-    assert_eq!(executor.polls_io(), driver() == Some(IoDriver::Worker));
+    assert_eq!(
+        executor.polls_io(),
+        cfg!(any(target_os = "linux", target_os = "macos"))
+    );
     executor
 }
 
@@ -42,7 +44,7 @@ fn start(
         builder = builder.io_driver(driver);
     }
     let runtime = option(builder).build()?;
-    let polling = driver().unwrap_or_default() == IoDriver::Worker;
+    let polling = cfg!(any(target_os = "linux", target_os = "macos"));
     assert_eq!(runtime.polling_workers() == workers, polling);
     Ok(runtime)
 }

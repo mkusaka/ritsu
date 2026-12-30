@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-io",
  "pin-project-lite",
@@ -341,7 +341,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ritsu",
  "ritsu-http-proto",
@@ -349,11 +349,11 @@ dependencies = [
 
 [[package]]
 name = "ritsu-http-proto"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "ritsu-tls"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ritsu",
  "rustls",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "ritsu-ws"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -461,11 +461,11 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "verus-async"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "verus-memory"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "wasi"

@@ -54,7 +54,7 @@ def run():
         defaults.Child = ServerTrace
         with tempfile.TemporaryDirectory() as directory:
             ServerTrace.output = Path(directory) / "counts"
-            variants = ["mutex-worker", "tokio"]
+            variants = ["ritsu", "tokio"]
             for n in range(4):
                 for name in variants:
                     sample = defaults.sample(case, name, cpus, 500, 5000)

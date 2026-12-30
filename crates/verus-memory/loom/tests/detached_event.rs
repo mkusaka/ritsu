@@ -1,8 +1,5 @@
-//! Concurrent broadcast and withdrawal on the native poll queue.
-use loom::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
-};
+//! Concurrent broadcast and withdrawal on the shared event queue.
+use loom::sync::{Arc, Mutex};
 use loom::thread;
 
 #[allow(dead_code)]
@@ -17,20 +14,6 @@ use listener_steps::{listening, poll_listener};
 #[path = "../../../ritsu/src/primitives/inline_event_steps.rs"]
 mod inline_event_steps;
 use inline_event_steps::*;
-
-macro_rules! items {
-    ($($item:item)*) => { $(#[allow(dead_code)] $item)* };
-}
-
-#[allow(unused_macros)]
-mod readiness {
-    include!("../../../ritsu/src/io/readiness_steps.rs");
-    readiness_steps!(items);
-
-    pub(super) fn retry(slot: &mut Option<u128>, error: Option<()>) -> Result<Option<u128>, ()> {
-        retry_interest(slot, error)
-    }
-}
 
 #[derive(Default)]
 struct Queue {
@@ -110,57 +93,5 @@ fn detached_callback_cannot_be_reclaimed_by_a_stale_ticket() {
         delivered.sort_unstable();
         assert_eq!(delivered, [1, 2, 3, 4]);
         assert!(broadcast(&queue).is_empty());
-    });
-}
-
-#[test]
-fn failure_after_would_block_cannot_leave_a_parked_listener() {
-    loom::model(|| {
-        let mut initial = Queue::default();
-        let first = initial.register(0);
-        let queue = Arc::new(Mutex::new(initial));
-        let terminal = Arc::new(AtomicBool::new(false));
-        let signal = terminal.clone();
-        let source = queue.clone();
-        let failure = thread::spawn(move || {
-            signal.store(true, Ordering::Release);
-            broadcast(&source)
-        });
-
-        let mut slot = None;
-        let read_error = || terminal.load(Ordering::Acquire).then_some(());
-        let mut parked = false;
-        if let Ok(None) = readiness::retry(&mut slot, read_error()) {
-            {
-                let mut guard = queue.lock().unwrap();
-                let Queue { head, tail, next } = &mut *guard;
-                slot = Some(subscribe_event(head, tail, next, None));
-            }
-            // Second WouldBlock. A stale flag must imply selection or a future wake.
-            let retry = readiness::retry(&mut slot, read_error());
-            let mut guard = queue.lock().unwrap();
-            let Queue { head, tail, .. } = &mut *guard;
-            match retry {
-                Ok(Some(mut key)) => {
-                    parked = refresh_event(head, tail, &mut key, Some(1)).is_ok();
-                }
-                Err(()) => {
-                    let _ = cancel_event(head, tail, slot.unwrap());
-                }
-                Ok(None) => unreachable!(),
-            }
-        }
-        let notifications = failure.join().unwrap();
-        // Publication must select the first ticket exactly once even
-        // when a second listener observes failure and cancels itself.
-        if parked {
-            assert_eq!(notifications, [0, 1]);
-        } else {
-            assert_eq!(notifications, [0]);
-        }
-        let mut guard = queue.lock().unwrap();
-        let Queue { head, tail, .. } = &mut *guard;
-        assert!(cancel_event(head, tail, first).is_none());
-        assert!(select_event(head, tail).is_none());
     });
 }

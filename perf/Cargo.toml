@@ -29,7 +29,6 @@ libc = "0.2"
 
 [features]
 native-files = ["ritsu/uring"]
-inline-readiness = ["ritsu/inline-readiness"]
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]

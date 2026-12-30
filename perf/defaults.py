@@ -1,4 +1,4 @@
-"""Compare candidate defaults, such as I/O drivers.
+"""Compare runtime defaults.
 
 Runs one group of scenarios. Every round visits all variants of a scenario
 before the next one starts, in an order that rotates by one each round. The
@@ -34,7 +34,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 BIN = ROOT / "target" / "release"
-VARIANTS = "ritsu-thread,ritsu-worker,tokio"
+VARIANTS = "ritsu,tokio"
 HOSTS = (1, 2)
 DEFAULT_CAPACITY, LARGE_CAPACITY = 1024, 4096
 SMALL, LARGE = 64, 16384
@@ -67,7 +67,6 @@ GROUPS = {
         scenario("one-worker", 64, "closed", mode="one"),
         scenario("one-worker", 1000, "closed", mode="one"),
         scenario("one-worker-paced", 1000, "20000", mode="one"),
-        scenario("one-worker-steal", 1000, "closed", mode="one-steal"),
         scenario("block-50ms", 64, "5000", mode="block:50"),
     ],
     "mixed": [

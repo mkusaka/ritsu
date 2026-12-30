@@ -90,7 +90,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Socket for TokioSocket<
 #[derive(Clone)]
 struct Ritsu {
     spawner: ritsu::runtime::Spawner,
-    movable: bool,
 }
 
 impl Host for Ritsu {
@@ -98,13 +97,12 @@ impl Host for Ritsu {
     type Receiver = ritsu::channel::Receiver<u64>;
     type Unix = ritsu::io::UnixStream;
     type Tcp = ritsu::io::TcpStream;
-    fn spawn_on(&self, worker: usize, job: impl Future<Output = ()> + Send + 'static) {
-        let task = if self.movable {
-            self.spawner.spawn_preferred(worker, job)
-        } else {
-            self.spawner.spawn_on(worker, job)
-        };
-        task.map_err(|e| e.kind()).unwrap().detach();
+    fn spawn_on(&self, _: usize, job: impl Future<Output = ()> + Send + 'static) {
+        self.spawner
+            .spawn(job)
+            .map_err(|e| e.kind())
+            .unwrap()
+            .detach();
     }
     async fn sleep(time: Duration) {
         ritsu::time::sleep(time).await
@@ -411,11 +409,10 @@ fn main() {
         let runtime = support::tokio_runtime(options.workers);
         serve(Tokio(runtime.handle().clone()), options);
     } else {
-        let movable = mode == "one-steal";
         let capacity = capacity.parse().unwrap();
-        let runtime = support::ritsu_runtime(label, options.workers, capacity, movable);
+        let runtime = support::ritsu_runtime(label, options.workers, capacity);
         println!("polling {}", runtime.polling_workers());
         let spawner = runtime.spawner();
-        serve(Ritsu { spawner, movable }, options);
+        serve(Ritsu { spawner }, options);
     }
 }

@@ -15,18 +15,15 @@ channel/rendezvous.rs  Sender, Receiver  check handoff::rendezvous
 channel/retry_role.rs  RetryRole  none 2026-12-27 Internal, public for the proofs
 channel/suspension.rs  Suspended  none 2026-12-27 Internal, public for the proofs
 diagnostics.rs  Snapshot  none 2026-12-27 Counters
-executor.rs  Cancelled, Task, LocalExecutor  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
+executor.rs  Cancelled, Task, LocalQueue  none 2026-12-30 Owner-only storage. Local park and cross-owner handoff have separate tests
 files.rs  Rejected, Completion, Operation, Handle, Driver  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 fs.rs  FileSystem, File, PositionError  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 future.rs  Fuse, __JoinBranch  none 2026-12-27 Each belongs to one task
 future/set.rs  Key, FutureSet, OrderedSet  check futures::set, futures::ordered
 future/shared.rs  Shared  check futures::shared
 io/buffers.rs  BufferPool, OwnedBuffer  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
-io/kqueue.rs  Async  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
-io/linux.rs  Async  none 2026-12-28 Open. Needs a simulated driver, and the present driver cannot use one
 io/polling.rs  PollState  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 io/test_clock.rs  TestClock, AutoAdvanceHold  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
-io/time.rs  Timer  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 internal.rs  Labels  none 2026-12-28 The names of one thread, which others read under the lock. tests/diagnostics.rs of the prototype checks what they see
 mailbox.rs  Sender, Receiver  check mailboxes::mailbox
 primitives.rs  Event, Listener  check meeting::event
@@ -37,12 +34,9 @@ primitives/signals.rs  Notify, Notified, AutoResetEvent  check signals::notify
 primitives/signals.rs  Parker, Unparker  none 2026-12-28 They block a thread, and Loom has no wait with a condition and a limit. loom/tests/parker.rs runs their source
 primitives/versioned.rs  VersionedEvent, VersionListener  check meeting::versioned
 process.rs  Command, ChildStdin, ChildStdout, ChildStderr, LimitedOutput, Child  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
-runtime.rs  Spawner, Runtime, TaskGroup  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/join_error.rs  JoinError  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/ready.rs  Completion  check futures::ready
-runtime/reply.rs  Handle, AbortHandle  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 runtime/shield.rs  DetachOnDrop  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
-runtime/shutdown.rs  RunningWorker, ShutdownTimeout  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
 sim.rs  Clock, Sleep, Interval  none 2026-12-27 A tool for tests
 sim/completion.rs  Id, Completion, Driver  none 2026-12-27 A tool for tests
 stdio.rs  Stdin, Stdout, Stderr  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
@@ -66,6 +60,7 @@ core/closing.rs  Exits  none 2026-12-29 It waits for threads and has no result t
 core/group.rs  JoinSet  check group_check::join_set
 core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task. tests/groups.rs runs them, and tests/task_loom.rs an abandoned wait
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers
+core/executor.rs  Poller  none 2026-12-30 Owner-only poller; local_park checks interrupt publication
 core/runtime.rs  Spawner, Stuck, Builder, Runtime  none 2026-12-28 Its promises are about service and not about the results of calls. Simulation, Loom and a proof check them
 core/room.rs  Room, Take  check room_check::room_with_stock
 core/metrics.rs  Sample  none 2026-12-29 A copied snapshot with no shared state. Worker aggregation is tested in metrics::observations
