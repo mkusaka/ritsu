@@ -10,6 +10,14 @@ decision down. For recovery during unwinding, kernel behavior and arbitrary
 user callbacks, name the assumption and add a test. A proof that reaches no
 production source has low priority.
 
+`Pending` is not evidence of emptiness. A poll can yield for a budget,
+interruption or another wait even with work available. Model the environment
+as able to interrupt any number of times, including on consecutive attempts.
+State any fairness or availability assumption needed for eventual progress.
+Check both that each turn does bounded work and that useful work still gets
+done under those assumptions: doing nothing satisfies the first, and retrying
+forever inside one poll can satisfy a progress example without a bound.
+
 ## Choosing a feature for a production proof
 
 | File I/O obligation | Production function | Before | If wrong |
@@ -126,21 +134,35 @@ harmless edit elsewhere can turn an expected failure into an exceeded limit.
 
 ## What counts as evidence
 
-| Evidence | Shows | Does not show |
+| Tool or evidence | What a pass says | What it does not say |
 | --- | --- | --- |
-| Verified contract on a production function | That body meets the contract for all inputs | That callers hold the lock or call it in the right order |
-| Verified projection from a script | The projected text meets the contract | That the substitutions in the script are faithful |
-| Model without production source | The design can work | Anything about the code |
-| iRC11 client | Visibility under the stated histories | That native atomics produce those histories |
-| Loom, Miri or a test | The explored executions | All executions |
+| Verus: production contract | The verified body meets the contract for all inputs satisfying the named preconditions and assumptions | That callers meet them, that the contract is strong enough, or that unchecked code is correct |
+| Verus: projection, standalone model or iRC11 client | The projected text, model or stated memory histories meet their specification | That the projection is faithful, the implementation refines the model or native atomics produce those histories |
+| Kani | All inputs and paths represented in the harness satisfy its assertions within the checked bounds (check unwinding and reachability) | Anything about larger bounds or excluded inputs |
+| Loom | All explored-by-model interleavings and memory behaviors within the named bounds satisfy the checks | All native Rust executions, unsupported behaviors or schedules cut off by the bounds |
+| Shuttle | The sampled schedules met the assertions; save failing seeds for replay | Exhaustive scheduling or a weak-memory proof |
+| Fuzzing and proptest | Sampled inputs met the oracle; keep minimized failures as regressions | Every possible input, peer or timing, or an oracle that catches every bug |
+| Miri | No checked violation was observed in the executions run, under the chosen aliasing and interpreter model | All paths, all weak-memory orders, native kernel behavior, or a final Rust aliasing specification |
+
+Use Verus for an invariant over arbitrary inputs, Kani for a bounded state or
+arithmetic search, Loom for a small race, and Shuttle for larger schedule
+searches. Use fuzzing for malformed input and stateful peers, proptest for
+stated input properties, and Miri to check unsafe access, provenance and
+aliasing on executed paths. Use native tests for OS behavior.
 
 A claim is finished when a contract states it, production runs the verified
 body, and a negative control breaks that body and is rejected with the
 expected message. Use `scripts/mutate.py` to break the body. It leaves the
 contract alone and fails if the text has moved. A control must check the
-message, because a parse error also fails.
+message, because a parse error also fails. Do not remove a regression or make
+a fuzz peer less demanding to fit a smaller implementation. Preserve the
+stimulus and oracle (including silence across repeated polls), or show that a
+replacement exercises the same obligation.
 
 Do not use `assume`, `admit` or `external_body` for production logic.
 Check vstd and existing declarations before adding `assume_specification`:
 it adds trust, not a proof of the external implementation. Record any new
-boundary and its test in [tcb.md](tcb.md) in the same commit.
+boundary and its test in [tcb.md](tcb.md) in the same commit. Give each Verus
+assumption an independent check with a second tool: for example Loom for an
+ordering premise or a native test for a syscall premise. Record which part
+that check covers and what remains trusted in the [assumption audit](proof-assumptions.md).
