@@ -38,6 +38,7 @@ direct  crates/ritsu-core-proto/src/metrics.rs turns
 direct  crates/ritsu-core-proto/src/park.rs unpark
 direct  crates/ritsu-core-proto/src/probe.rs call_when_idle
 direct  crates/ritsu-core-proto/src/probe.rs gained
+direct  crates/ritsu-core-proto/src/probe.rs turn
 direct  crates/ritsu-core-proto/src/room.rs change
 direct  crates/ritsu-core-proto/src/room.rs drop
 direct  crates/ritsu-core-proto/src/room.rs go_on

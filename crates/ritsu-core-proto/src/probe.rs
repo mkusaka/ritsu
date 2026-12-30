@@ -79,7 +79,10 @@ impl Probe {
         if again.is_none() && self.turns.busy.fetch_sub(1, SeqCst) == 1 {
             let idle = self.turns.driven.lock().unwrap().idle.clone();
             if let Some(idle) = idle {
-                crate::task::call(Waker::clone(&idle));
+                use std::panic::{catch_unwind, AssertUnwindSafe};
+                crate::task::discard(catch_unwind(AssertUnwindSafe(|| idle.wake_by_ref())));
+                // The callback may have replaced the registration, leaving us the last owner.
+                crate::task::discard(idle);
             }
         }
         again
@@ -118,5 +121,42 @@ impl Probe {
         drop(driven);
         assert!(!busy, "another test clock already drives this runtime");
         Release(self)
+    }
+}
+
+#[cfg(all(test, feature = "test-clock"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_waker_drop_can_reenter_and_panic() {
+        use crate::runtime::{Builder, Spawner};
+        use std::{sync::Arc, task::Wake, time::Duration};
+
+        struct Replace(Spawner, Arc<AtomicUsize>);
+        impl Wake for Replace {
+            fn wake(self: Arc<Self>) {
+                // Leave the turn holding the last reference.
+                self.0.probe().call_when_idle(Waker::noop());
+            }
+        }
+        impl Drop for Replace {
+            fn drop(&mut self) {
+                self.0.probe().call_when_idle(Waker::noop());
+                self.1.fetch_add(1, SeqCst);
+                panic!("idle waker dropped");
+            }
+        }
+
+        let runtime = Builder::new(1).build().unwrap();
+        let spawner = runtime.spawner();
+        let probe = spawner.probe();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let waker = Arc::new(Replace(spawner.clone(), dropped.clone()));
+        probe.call_when_idle(&Waker::from(waker));
+        probe.gained();
+        assert_eq!(probe.turn(|| None::<()>), None);
+        assert_eq!(dropped.load(SeqCst), 1);
+        runtime.shutdown(Duration::from_secs(30)).unwrap();
     }
 }
