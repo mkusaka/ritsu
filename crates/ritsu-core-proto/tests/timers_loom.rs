@@ -110,6 +110,25 @@ fn no_deadline_is_visible_without_the_count() {
     });
 }
 
+/// The end of the driver sets its mark and then takes all timers. `source::alarm` adds one and then
+/// reads the mark. So the timer is woken, or its owner puts it elsewhere.
+#[test]
+fn a_timer_added_during_the_close_is_taken_or_sees_the_mark() {
+    loom::model(|| {
+        let shared = Counted::new();
+        let closed = Arc::new(AtomicUsize::new(0));
+        let (other, mark) = (shared.clone(), closed.clone());
+        let adding = thread::spawn(move || {
+            other.add(1);
+            mark.load(SeqCst) == 1
+        });
+        closed.store(1, SeqCst);
+        let mut woken = Vec::new();
+        shared.0.take_all(&mut woken);
+        assert!(adding.join().unwrap() || woken.len() == 1, "nobody has it");
+    });
+}
+
 #[test]
 fn cancellation_or_expiration_owns_the_observer_once() {
     loom::model(|| {

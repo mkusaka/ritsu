@@ -227,7 +227,7 @@ fn a_shutdown_waits_for_the_thread_that_destroys_the_last_task() {
             count.fetch_add(1, SeqCst);
         });
         let outside = thread::spawn(move || {
-            while !spawner.has_ended() {
+            while !spawner.shared().driver.is_closed() {
                 thread::yield_now();
             }
             // All workers leave now or have left.

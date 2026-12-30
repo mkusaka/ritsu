@@ -361,6 +361,7 @@ row itself only when new evidence confirms or refines it.
 | 0327 | 2026-12-30 | Use the packed splitter for first-field lookup | adopted | One pass over complete records proves which duplicate supplies Location without an iterator contract or allocation. | [Redirect fields](http-client-proof.md#redirect-fields) |
 | 0328 | 2026-12-30 | Return the exclusive connection borrow with the idle decision | adopted | One borrow prevents the pool from transferring a permit to another connection without a socket ID or a second poll. | [Idle probe](http-client-proof.md#one-poll-input-check) |
 | 0329 | 2026-12-30 | Retain HTTP/2 shutdown and abort waits across driver turns | open | Sticky cancellation and waker refresh cut warm token polls from 6 to 0 without changing the 3 driver polls or 4 wakes; CPU and tails remain unmeasured. | [Profile and counts](http2-native-turns.md#retain-the-two-cancellation-waits) |
+| 0330 | 2026-12-30 | Put a timer in the process queue when its runtime has ended | adopted | The close wakes all timers once and nobody fires a later one, so an outside `sleep` or `Scope::over` across the end waited forever; the mark is read again after the registration. | [Regression](../crates/ritsu-core-proto/tests/shutdown.rs), [order](../crates/ritsu-core-proto/tests/timers_loom.rs) |
 
 ## Sources that disagree
 

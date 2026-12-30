@@ -1355,23 +1355,13 @@ impl Spawner {
         &self.shared().probe
     }
 
-    /// Its workers are gone, and its timers were all woken.
-    pub(crate) fn has_ended(&self) -> bool {
-        self.shared().driver.is_closed()
-    }
-
-    /// Wake after this time, from a worker of this runtime.
-    pub(crate) fn alarm(&self, after: Duration, waker: Waker) -> Alarm {
+    /// Wake after this time, from a worker of this runtime or after its end from the process queue.
+    pub(crate) fn alarm(&self, after: Duration, waker: &Waker) -> (Arc<Driver>, Alarm) {
         let current = current();
         let here = current.filter(|current| std::ptr::eq(&*current.home.shared, self.shared()));
         let worker = here.map(|current| current.home.worker);
-        self.shared()
-            .driver
-            .alarm(worker, later(sys::time::now(), after), waker)
-    }
-
-    pub(crate) fn cancel_alarm(&self, alarm: Alarm) {
-        self.shared().driver.cancel(alarm);
+        let home = self.shared().driver.clone();
+        crate::source::alarm(home, worker, later(sys::time::now(), after), waker)
     }
 
     fn next_home(&self) -> &Arc<Home> {

@@ -4,6 +4,7 @@ use ritsu_core_proto::{
     local::spawn_local,
     runtime::{block_on, Builder, Runtime, Spawner},
     scope::{Limits, Scope},
+    source::sleep,
     task::JoinError,
 };
 use std::{
@@ -381,4 +382,43 @@ fn whoever_waits_for_a_place_hears_of_the_end_at_once() {
         end.join().unwrap().unwrap();
         assert_eq!(block_on(held), Ok(()));
     });
+}
+
+/// Whoever waits outside for a time still sees it come, whether the timer was set before the end or
+/// after it.
+#[test]
+#[cfg_attr(miri, ignore = "the thread of the process queue never ends")]
+fn a_time_comes_although_the_runtime_has_ended() {
+    let time = Duration::from_millis(100);
+    let limits = Limits {
+        time: Some(time),
+        ..Limits::default()
+    };
+    for set_before in [true, false] {
+        within(move || {
+            let runtime = runtime(1);
+            let spawner = runtime.spawner();
+            runtime.block_on(async {
+                let begin = Instant::now();
+                let early = set_before.then(|| Scope::new(spawner.clone(), limits));
+                let mut wait = std::pin::pin!(sleep(time));
+                let mut end = Some(thread::spawn({
+                    let spawner = spawner.clone();
+                    move || spawner.close()
+                }));
+                if !set_before {
+                    end.take().unwrap().join().unwrap();
+                    thread::sleep(SHORT);
+                }
+                wait.as_mut().await;
+                assert!(begin.elapsed() >= time);
+                let scope = early.unwrap_or_else(|| Scope::new(spawner, limits));
+                scope.over().await;
+                assert!(begin.elapsed() >= time);
+                if let Some(end) = end {
+                    end.join().unwrap();
+                }
+            });
+        });
+    }
 }
