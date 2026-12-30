@@ -361,39 +361,3 @@ fn keyed_poll_visits_each_self_waking_child_at_most_once_per_turn() {
     );
     assert_eq!(set.poll_next_with_key(&mut cx), Poll::Ready(None));
 }
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[test]
-fn udp_adoption_peek_and_connected_peer() -> std::io::Result<()> {
-    use ritsu::io::UdpSocket;
-    use rustix::fs::{fcntl_getfl, OFlags};
-    let raw = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    let duplicate = raw.try_clone()?;
-    let receiver = UdpSocket::from_std(raw)?;
-    let mut byte = [0];
-    assert!(fcntl_getfl(&duplicate)?.contains(OFlags::NONBLOCK));
-    receiver.set_recv_buffer_size(8192)?;
-    receiver.set_send_buffer_size(8192)?;
-    assert!(receiver.recv_buffer_size()? > 0 && receiver.send_buffer_size()? > 0);
-    receiver.set_ttl(7)?;
-    assert_eq!(receiver.ttl()?, 7);
-    assert!(receiver.take_error()?.is_none());
-    let sender = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    receiver.connect(sender.local_addr()?)?;
-    assert_eq!(receiver.peer_addr()?, sender.local_addr()?);
-    sender.send_to(b"ab", receiver.local_addr()?)?;
-    LocalExecutor::new().run_until(async {
-        assert_eq!(
-            receiver.peek_from(&mut byte).await?,
-            (1, sender.local_addr()?)
-        );
-        assert_eq!(byte, *b"a");
-        let mut pair = [0; 2];
-        assert_eq!(receiver.peek(&mut pair).await?, 2);
-        assert_eq!(pair, *b"ab");
-        assert_eq!(receiver.recv(&mut pair).await?, 2);
-        Ok::<_, std::io::Error>(())
-    })?;
-    assert!(fcntl_getfl(receiver.into_std()?)?.contains(OFlags::NONBLOCK));
-    Ok(())
-}

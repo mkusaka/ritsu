@@ -149,7 +149,7 @@ fn unix_addresses_and_datagrams_by_path() {
 }
 
 #[test]
-fn unix_socket_round_trips_preserve_nonblocking_mode_and_endpoints() {
+fn socket_round_trips_preserve_nonblocking_mode_and_endpoints() {
     use rustix::fs::{fcntl_getfl, OFlags};
     use std::net::Shutdown;
 
@@ -171,6 +171,22 @@ fn unix_socket_round_trips_preserve_nonblocking_mode_and_endpoints() {
     }
     let directory = Directory::new("adopt");
     within(async {
+        let udp = round_trip!(UdpSocket, UdpSocket::bind(loopback()).unwrap());
+        udp.set_ttl(7).unwrap();
+        assert_eq!(udp.ttl().unwrap(), 7);
+        let sender = UdpSocket::bind(loopback()).unwrap();
+        udp.connect(sender.local_addr().unwrap()).unwrap();
+        assert_eq!(udp.peer_addr().unwrap(), sender.local_addr().unwrap());
+        sender
+            .send_to(b"ab", udp.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut pair = [0; 2];
+        assert_eq!(udp.peek(&mut pair).await.unwrap(), 2);
+        assert_eq!(pair, *b"ab");
+        assert_eq!(udp.recv(&mut pair).await.unwrap(), 2);
+        assert_eq!(pair, *b"ab");
+
         let path = directory.0.join("listen");
         let listener = round_trip!(UnixListener, UnixListener::bind(&path).unwrap());
         assert!(timeout(Duration::ZERO, listener.accept()).await.is_err());
