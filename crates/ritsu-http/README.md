@@ -64,9 +64,9 @@ mark a field such as `X-Api-Key` that carries a secret of your own.
 
 ## Dependencies
 
-Only `ritsu`. The types of the `http` crate were considered. They would need
-conversions around the limits and the managed fields here, so an adapter can
-be added when a client needs one.
+`ritsu` and `ritsu-http-proto`. The types of the `http` crate were considered.
+They would need conversions around the limits and the managed fields here,
+so an adapter can be added when a client needs one.
 
 ## Server connections
 
@@ -217,8 +217,8 @@ following remain
 the responsibility of the application:
 
 - Choose a smaller limit where a route needs less than `max_body_bytes`, as the
-  argument of `read_to_end` or with `limit_body`. The limit is per request, so
-  the memory for all of them is that times `max_connections`
+  argument of `read_to_end` or with `limit_body`. The limit is per request,
+  not a bound on total memory use.
 - Bound the time of a handler. The timeouts here only cover waiting for the
   client
 - Limit connections and requests per client address. `max_connections` is shared
@@ -404,7 +404,7 @@ cargo run --release -p ritsu-http --example http_load -- 10000 16
 cargo run --release -p ritsu-http --example http_load -- 10000 16 127.0.0.1:8080
 ```
 
-`http_load` sends a fixed number of requests and checks every response byte.
+`http_load` sends a fixed number of requests and checks each response status and body.
 
 `kv_server` is a small key-value service with routing, size limits, bounds on
 slow clients and graceful shutdown on Ctrl-C or SIGTERM. The test
