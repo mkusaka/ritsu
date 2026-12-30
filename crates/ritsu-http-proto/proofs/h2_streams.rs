@@ -131,16 +131,19 @@ pub closed spec fn valid(s: Streams) -> bool {
     &&& timed(s.download, s.now)
     &&& (s.transport.is_some() ==> timed(s.transport.unwrap(), s.now))
     &&& (s.awaiting.is_some() ==> s.awaiting.unwrap() <= s.now)
-    &&& forall|i: int| 0 <= i < 6 ==> #[trigger] s.rates.0[i].at <= s.now
-        && s.rates.0[i].rate <= 4096 && s.rates.0[i].tokens <= 1000 * s.rates.0[i].rate
+    &&& valid_rates(s.rates, s.now)
+}
+
+spec fn valid_rates(rates: Rates, now: u64) -> bool {
+    forall|i: int| 0 <= i < 6 ==> #[trigger] rates.0[i].at <= now
+        && rates.0[i].rate <= 4096 && rates.0[i].tokens <= 1000 * rates.0[i].rate
 }
 
 proof fn input_valid(a: Streams, b: Streams)
     requires valid(a), b == (Streams { block: b.block, rates: b.rates, receive: b.receive, ..a }),
         b.receive.held == a.receive.held, b.receive.free + b.receive.held + b.receive.pending == MIB,
         b.block.count <= 16, b.block.bytes.len() <= 65536, b.block.start <= b.now,
-        forall|i: int| 0 <= i < 6 ==> #[trigger] b.rates.0[i].at <= b.now
-            && b.rates.0[i].rate <= 4096 && b.rates.0[i].tokens <= 1000 * b.rates.0[i].rate,
+        valid_rates(b.rates, b.now),
     ensures valid(b),
 {}
 
@@ -526,6 +529,25 @@ pub closed spec fn paid(a: Streams, b: Streams, i: int) -> bool {
     &&& y.tokens + 1000 <= x.tokens + (a.now - x.at) * x.rate
 }
 
+proof fn paid_twice(a: Streams, b: Streams, c: Streams, i: int)
+    requires a.now == b.now, paid(a,b,i), paid(b,c,i),
+    ensures paid(a,c,i),
+{}
+
+proof fn rejected_row(a: Streams, b: Streams, c: Streams, id: u32, i: Option<usize>)
+    requires valid(a), valid(c), b == (Streams { controls: b.controls, rates: b.rates, ..a }),
+        match i {
+            Some(n) => n < b.live.len() && b.live@[n as int].id == id && deletion(b,c,n as int),
+            None => c == b && !present(b.live@,id),
+        },
+    ensures flows(a,c,0,0,0,0), cancelled(a,c,id),
+{
+    if let Some(n) = i {
+        assert forall|k:int| 0 <= k < a.live.len() && #[trigger] a.live@[k].id == id
+            implies k == n by { assert(a.live@[n as int].id == id); }
+    }
+}
+
 pub closed spec fn reset_cost(a: Streams, b: Streams, r: Result<Action, Error>) -> bool {
     &&& a.now == b.now && local(a,b,r)
     &&& forall|i: int| 0 <= i < 6 && i != 1 ==> b.rates.0[i] == a.rates.0[i]
@@ -556,6 +578,17 @@ spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> b
         Ok(Action::None) | Err(_) | Ok(Action::Reset(_,_)) => rows(a,b,0,0,0,0),
         _ => false,
     }
+}
+
+#[verifier::opaque]
+spec fn data_error(s: Stream, wire: u32, size: u32, end: bool) -> Option<Error> {
+    let next = s.received + size;
+    if s.ends.remote { Some(Error::StreamClosed) }
+    else if wire > s.receive.free { Some(Error::FlowControl) }
+    else if s.declared.is_some() && (next > s.declared.unwrap() || (end && next != s.declared.unwrap())) {
+        Some(Error::Protocol)
+    } else if next > u32::MAX { Some(Error::Cancel) }
+    else { None }
 }
 
 spec fn payload(a: Streams,b: Streams,id: u32,len: usize,body: &[u8],end: bool,r: Result<Action, Error>) -> bool {

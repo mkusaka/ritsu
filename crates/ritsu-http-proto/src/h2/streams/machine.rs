@@ -354,19 +354,14 @@ impl Streams {
             assert(*self == (Streams { controls: self.controls, rates: self.rates, ..*old(self) }));
             assert(reset_cost(*old(self), *self, Ok(Action::Reset(id, error))));
         }
-        if let Some(i) = self.find(self.key(id)) {
+        let index = self.find(self.key(id));
+        #[cfg(verus_only)]
+        proof_decl! { let ghost before = *self; }
+        if let Some(i) = index {
             self.close(i, true, true);
-            #[cfg(verus_only)]
-            proof! {
-                assert forall|k:int| 0 <= k < old(self).live.len() && old(self).live@[k].id == id
-                    implies k == i by { assert(old(self).live@[i as int].id == id); }
-            }
         }
         #[cfg(verus_only)]
-        proof! {
-            assert(!present(self.live@, id));
-            assert(base(*old(self), *self));
-        }
+        proof! { rejected_row(*old(self), before, *self, id, index); }
         Ok(Action::Reset(id, error))
     }
 

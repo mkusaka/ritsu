@@ -298,14 +298,16 @@ impl Streams {
             // Nobody receives this block, but it costs a full decode.
             if !self.block.trailers && (id <= self.high || self.cut.is_some()) {
                 #[cfg(verus_only)]
+                proof! { input_valid(*old(self), *self); }
+                #[cfg(verus_only)]
                 proof_decl! { let ghost before = *self; }
                 self.pay(Cost::Priority)?;
                 #[cfg(verus_only)]
                 proof! {
                     if f.flags & 32 != 0 {
-                        assert(paid(*old(self), before, 5));
-                        assert(before.rates.0[5].at == self.now);
-                        assert(self.rates.0[5].tokens <= before.rates.0[5].tokens);
+                        paid_twice(*old(self), before, *self, 5);
+                    } else {
+                        assert(before == *old(self) || before.rates == old(self).rates);
                     }
                     assert(paid(*old(self), *self, 5));
                 }
@@ -574,19 +576,8 @@ impl Streams {
         let mut keep = 0;
         let mut error = None;
         if let Some(i) = index {
-            let s = &self.live[i];
-            let next = s.received as u64 + size as u64;
-            if s.ends.remote {
-                error = Some(Error::StreamClosed);
-            } else if wire > s.receive.free {
-                error = Some(Error::FlowControl);
-            } else if matches!(s.declared, Some(n) if next > n || (end && next != n)) {
-                error = Some(Error::Protocol);
-            } else if next > u32::MAX as u64 {
-                // Only what the offsets can count. Windows bound the unread part,
-                // and the reader enforces the limit of the application.
-                error = Some(Error::Cancel);
-            } else {
+            error = data_problem(&self.live[i], wire, size, end);
+            if error.is_none() {
                 keep = size;
             }
         }
@@ -615,22 +606,71 @@ impl Streams {
         }
         #[cfg(verus_only)]
         proof! { assert(keep == size); }
+        #[cfg(verus_only)]
+        proof_decl! { let ghost before = *old(self); }
+        #[cfg(verus_only)]
+        proof_with! { Ghost(before) }
+        self.store_data(i, wire, body, end);
+        Ok(Action::Data(self.key(id), body, end))
+    }
+
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
+    #[cfg_attr(verus_only, verus_spec(
+        with Ghost(before): Ghost<Streams>
+        requires valid(before), i < before.live.len(), body.len() <= wire,
+            *old(self) == (Streams { rates: old(self).rates, receive: old(self).receive, ..before }),
+            old(self).receive.held == before.receive.held + body.len(),
+            old(self).receive.free + wire == before.receive.free,
+            old(self).receive.pending + body.len() == before.receive.pending + wire,
+            wire <= before.live@[i as int].receive.free,
+            before.live@[i as int].received + body.len() <= u32::MAX,
+            valid_rates(old(self).rates, before.now),
+        ensures flows(before, *final(self), before.live@[i as int].id, body.len() as int, 0, 0),
+            final(self).receive.free == old(self).receive.free,
+            final(self).receive.pending >= old(self).receive.pending,
+            final(self).rates == old(self).rates, final(self).controls == old(self).controls,
+            final(self).probe == old(self).probe,
+    ))]
+    fn store_data(&mut self, i: usize, wire: u32, body: &[u8], end: bool) {
+        let size = body.len() as u32;
         let s = &mut self.live[i];
         assert!(rules::charge(&mut s.receive, wire, size));
         s.received += size;
         s.upload.record(self.now, size);
         #[cfg(verus_only)]
         proof! {
-            changed(*old(self), *self, i as int);
-            assert(self.receive.held == old(self).receive.held + size);
+            changed(before, *self, i as int);
             assert(total(self.live@,true) == self.receive.held);
             assert(total(self.live@,false) == self.queued);
             assert(valid(*self));
-            assert(kept(*old(self), *self, 0));
+            assert(kept(before, *self, 0));
         }
         if end {
             self.close(i, false, true);
         }
-        Ok(Action::Data(self.key(id), body, end))
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(error => ensures
+    error == data_error(*s, wire, size, end),
+    error.is_none() ==> !s.ends.remote && wire <= s.receive.free
+        && s.received + size <= u32::MAX,
+))]
+fn data_problem(s: &Stream, wire: u32, size: u32, end: bool) -> Option<Error> {
+    #[cfg(verus_only)]
+    proof! { reveal(data_error); }
+    let next = s.received as u64 + size as u64;
+    if s.ends.remote {
+        Some(Error::StreamClosed)
+    } else if wire > s.receive.free {
+        Some(Error::FlowControl)
+    } else if matches!(s.declared, Some(n) if next > n || (end && next != n)) {
+        Some(Error::Protocol)
+    } else if next > u32::MAX as u64 {
+        // Only what the offsets can count. Windows bound the unread part,
+        // and the reader enforces the limit of the application.
+        Some(Error::Cancel)
+    } else {
+        None
     }
 }
