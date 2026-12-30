@@ -129,6 +129,24 @@ rows were unchanged. The ready cohort stayed at 10 writes, 61 driver turns,
 200 child polls and 1,300 locks; `driver_poll_counts` stayed at 3/104 polls
 for 1/100 streams. This is not a throughput or latency result.
 
+**Native screen of the pairs**, `ed7ccec6`: [x64](https://github.com/mkusaka/ritsu/actions/runs/52693197793)
+(Xeon 8573C, Xeon 6975P, EPYC 7763) and [ARM](https://github.com/mkusaka/ritsu/actions/runs/52693206294)
+(three Neoverse-N1), medians of the hosts against hyper on Tokio:
+
+| 1 MiB download | CPU/request | p99 | Requests/s | CPU before (table above) |
+| --- | ---: | ---: | ---: | ---: |
+| x64 plain | 0.813 | 0.938 | 1.203 | 1.197 |
+| x64 TLS | 0.960 | 0.965 | 1.108 | 1.215 |
+| ARM plain | 0.887 | 0.845 | 1.100 | 1.100 |
+| ARM TLS | 0.934 | 0.948 | 1.074 | 1.151 |
+
+Downloads now cost less than hyper on both runtimes and all three hosts of each
+architecture, though before and after ran on different hosts. A
+[profile](https://github.com/mkusaka/ritsu/actions/runs/52693201838) counts 47–56 system
+calls per MiB against 68 for hyper on Tokio. The other cells did not move: on x64 small
+replies cost 1.12 to 1.20 and uploads 1.21 to 1.23 of Tokio's CPU, on ARM 1.03 to 1.07 and
+1.11 to 1.12. These are the next target.
+
 [Run 52680059360](https://github.com/mkusaka/ritsu/actions/runs/52680059360)
 reported 93 vs 77 syscall entries plain and 102 vs 75 TLS against hyper on
 Ritsu. Futex was zero on all four arms. Two extra writes in replay cannot
