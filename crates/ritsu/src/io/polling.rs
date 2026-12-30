@@ -12,11 +12,7 @@ use std::{
 mod fallback {
     //! Registrations owned by callers that poll a descriptor by hand.
     use crate::primitives::{Event, Listener};
-    use std::{
-        io,
-        sync::Mutex,
-        task::{Context, Poll},
-    };
+    use std::sync::Mutex;
 
     /// Wait state for `Async::poll_read_with` and `Async::poll_write_with`.
     ///
@@ -32,9 +28,6 @@ mod fallback {
     #[derive(Default)]
     pub struct PollState {
         pub(in crate::io) read: Option<Listener>,
-        // A retained ticket alone need not have passed the post-subscribe retry.
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        pub(in crate::io) stream_blocked: bool,
         pub(in crate::io) write: Option<Listener>,
     }
 
