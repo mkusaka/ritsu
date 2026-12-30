@@ -467,7 +467,9 @@ fn earlier_alarm_refreshes_the_waker_and_short_grace_preempts_it() {
     clock.advance(1);
     assert_eq!(wakes.0.load(Relaxed), 1);
     assert!(run.as_mut().poll(&mut cx).is_pending());
+    let before = wakes.0.load(Relaxed);
     stop.cancel();
+    assert_eq!(wakes.0.load(Relaxed), before + 1);
     assert!(run.as_mut().poll(&mut cx).is_pending());
     let before = wakes.0.load(Relaxed);
     clock.advance(6);

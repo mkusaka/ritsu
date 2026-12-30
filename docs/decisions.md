@@ -354,6 +354,7 @@ row itself only when new evidence confirms or refines it.
 | 0320 | 2026-12-30 | Check a busy local event queue after 50 µs or 32 turns | adopted | Counting alone skipped the first look after a 50 µs turn; use the worker threshold once the queue exists. | [Local executor](local-executor-new-core.md), [regression](../crates/ritsu-core-proto/src/executor.rs) |
 | 0321 | 2026-12-30 | Contain timer observer destruction on cancellation and during unwinding | adopted | One panicking observer escaped cancellation and a second panic during cleanup could abort the process; normal renewal still propagates the first panic. | [Hostile callbacks](../crates/ritsu-core-proto/src/driver_tests.rs), [timer store](../crates/ritsu-core-proto/src/timers.rs) |
 | 0322 | 2026-12-30 | Exclude retired entries from live task samples, not shutdown accounting | adopted | Sampling from a detached output destructor found 1 task instead of 0 because the owner removes its last retired slot on the next queue visit. | [Regression](../crates/ritsu-core-proto/src/runtime/retirement.rs), [inventory](../crates/ritsu-core-proto/src/runtime/inspect.rs) |
+| 0323 | 2026-12-30 | Retain HTTP/2 shutdown and abort waits across driver turns | open | Sticky cancellation and waker refresh cut warm token polls from 6 to 0 without changing the 3 driver polls or 4 wakes; CPU and tails remain unmeasured. | [Profile and counts](http2-native-turns.md#retain-the-two-cancellation-waits) |
 
 ## Sources that disagree
 

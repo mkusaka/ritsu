@@ -226,17 +226,19 @@ async fn count(n: usize, spawner: ritsu::runtime::Spawner) -> (usize, usize, usi
     for i in 0..n {
         d.wire.io.frame(1, 5, 2 * i as u32 + 1, GET);
     }
-    let mut run = std::pin::pin!(d.run(
-        probe.clone(),
-        CancellationToken::new(),
-        ServeConfig::default(),
-        handler,
-    ));
+    let config = ServeConfig::default();
+    let abort = config.abort.clone();
+    let mut run = std::pin::pin!(d.run(probe.clone(), CancellationToken::new(), config, handler));
     assert!(run
         .as_mut()
         .poll(&mut Context::from_waker(&waker))
         .is_pending());
+    eprintln!(
+        "driver future bytes={}",
+        std::mem::size_of_val(run.as_ref().get_ref())
+    );
     assert_eq!(probe.enroll.load(Relaxed), 1);
+    assert_eq!(budget.cancel_checks.load(Relaxed), 1);
     let mut polls = 0;
     let mut own = 0;
     waker.wake_by_ref(); // input
@@ -263,8 +265,21 @@ async fn count(n: usize, spawner: ritsu::runtime::Spawner) -> (usize, usize, usi
     assert_eq!(seen, probe.wakes.load(Relaxed));
     let enroll = probe.enroll.load(Relaxed) - 1;
     let withdraw = probe.withdraw.load(Relaxed);
-    eprintln!("streams={n} polls={polls} wakes={seen} self={own} mailbox_locks={} enroll={enroll} withdraw={withdraw}", budget.locks.load(Relaxed));
+    let cancel_polls = 2 * (budget.cancel_checks.load(Relaxed) - 1);
+    eprintln!("streams={n} polls={polls} wakes={seen} self={own} mailbox_locks={} enroll={enroll} withdraw={withdraw} cancel_polls={cancel_polls}", budget.locks.load(Relaxed));
+    assert_eq!(cancel_polls, 0);
     assert_eq!(enroll, withdraw);
+
+    // After the idle-to-idle count, a different task takes over the wait.
+    let next = Arc::new(Probe::default());
+    let replacement = Waker::from(next.clone());
+    assert!(run
+        .as_mut()
+        .poll(&mut Context::from_waker(&replacement))
+        .is_pending());
+    abort.cancel();
+    assert_eq!(next.wakes.load(Relaxed), 1);
+    assert_eq!(probe.wakes.load(Relaxed), seen);
     (polls, own, enroll)
 }
 

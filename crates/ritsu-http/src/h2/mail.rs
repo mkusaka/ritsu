@@ -45,6 +45,8 @@ pub(crate) struct Budget {
     #[cfg(test)]
     pub locks: AtomicUsize,
     #[cfg(test)]
+    pub cancel_checks: AtomicUsize,
+    #[cfg(test)]
     pub signals: AtomicUsize,
 }
 impl Budget {
@@ -78,6 +80,8 @@ impl Budget {
             starved: AtomicBool::new(false),
             #[cfg(test)]
             locks: AtomicUsize::new(0),
+            #[cfg(test)]
+            cancel_checks: AtomicUsize::new(0),
             #[cfg(test)]
             signals: AtomicUsize::new(0),
         }))

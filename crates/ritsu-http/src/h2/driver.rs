@@ -627,116 +627,125 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut alarm = 0;
         let mut listener: Option<std::task::Waker> = None;
         let mut reaped = false;
-        let result = loop {
-            let now = clock.ticks();
-            if stop.is_cancelled() && grace.is_none() {
-                self.stop();
-                grace = Some(now.saturating_add(config.grace.as_millis() as u64));
-            }
-            if config.abort.is_cancelled() || grace.is_some_and(|t| now >= t) {
-                break Err(Error::Cancel);
-            }
-            let turn = poll_fn(|cx| {
-                if self.step(cx, now, &handler)? {
-                    return Poll::Ready(Ok(true));
+        let result = {
+            let mut shutdown = pin!(stop.cancelled());
+            let mut abort = pin!(config.abort.cancelled());
+            loop {
+                let now = clock.ticks();
+                if stop.is_cancelled() && grace.is_none() {
+                    self.stop();
+                    grace = Some(now.saturating_add(config.grace.as_millis() as u64));
                 }
-                // Rearm once after a drained page. Two reads fit the 256 KiB
-                // quota (32 input + 128 decode + 96 output); never decode twice.
-                if self.wire.end != 0 && !self.stopped {
-                    self.wire.read(cx, now)?;
-                    if self.wire.end != 0 {
-                        // The frame deadline starts at receipt, not next poll.
-                        self.wire.partial.get_or_insert(now);
+                if config.abort.is_cancelled() || grace.is_some_and(|t| now >= t) {
+                    break Err(Error::Cancel);
+                }
+                let turn = poll_fn(|cx| {
+                    if self.step(cx, now, &handler)? {
+                        return Poll::Ready(Ok(true));
                     }
-                }
-                Poll::Ready(Ok(self.wire.end != 0))
-            })
-            .await;
-            let again = match turn {
-                Ok(a) => a,
-                Err(e) => {
-                    poll_fn(|cx| {
-                        self.wire.fail(cx, self.streams.stop(), e);
-                        Poll::Ready(())
-                    })
-                    .await;
-                    clean = e == Error::NoError || (e == Error::Cancel && self.settled());
-                    break Err(e);
-                }
-            };
-            if self.stopped
-                && self.live.is_empty()
-                && self.tasks.is_empty()
-                && self.goaway.is_none()
-                && self.wire.controls.is_empty()
-                && !self.wire.dirty
-                && self.wire.pending() == 0
-            {
-                break Ok(());
-            }
-            // At most two completions and one input/output turn per poll.
-            if std::mem::take(&mut reaped) && !self.tasks.is_empty() {
-                ritsu::coop::yield_now().await;
-                continue;
-            }
-            let due = (now + 1000)
-                .min(self.wire.deadline())
-                .min(grace.unwrap_or(u64::MAX));
-            // Keep an earlier alarm: every wake rechecks the actual deadlines.
-            if now >= alarm || due < alarm {
-                timer.set(Some(clock.until(due)));
-                alarm = due;
-                listener = None;
-            }
-            let (joined, resumed) = {
-                let mut shutdown = pin!(stop.cancelled());
-                let mut abort = pin!(config.abort.cancelled());
-                let mut ready = pin!(self.budget.ready.notified());
-                let children = !self.tasks.is_empty();
-                let mut join = pin!(self.tasks.join_next());
-                // Keep all registrations alive across Pending. Any wake (including I/O) starts a turn.
-                let mut armed = false;
-                poll_fn(|cx| {
-                    // Consume the selected permit before collecting, even if
-                    // endpoint return and task completion woke us together.
-                    let notified = !again && ready.as_mut().poll(cx).is_ready();
-                    if children {
-                        if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
-                            return Poll::Ready((Some(result), armed));
+                    // Rearm once after a drained page. Two reads fit the 256 KiB
+                    // quota (32 input + 128 decode + 96 output); never decode twice.
+                    if self.wire.end != 0 && !self.stopped {
+                        self.wire.read(cx, now)?;
+                        if self.wire.end != 0 {
+                            // The frame deadline starts at receipt, not next poll.
+                            self.wire.partial.get_or_insert(now);
                         }
                     }
-                    if armed || again || notified {
-                        return Poll::Ready((None, armed));
-                    }
-                    armed = true;
-                    if listener.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
-                        if timer.as_mut().as_pin_mut().unwrap().poll(cx).is_ready() {
-                            return Poll::Ready((None, false));
-                        }
-                        listener = Some(cx.waker().clone());
-                    }
-                    if abort.as_mut().poll(cx).is_ready()
-                        || (grace.is_none() && shutdown.as_mut().poll(cx).is_ready())
-                    {
-                        return Poll::Ready((None, false));
-                    }
-                    Poll::Pending
+                    Poll::Ready(Ok(self.wire.end != 0))
                 })
-                .await
-            };
-            if let Some(result) = joined {
-                reaped = resumed;
-                if let Ok(key) = result {
-                    self.joined(key);
+                .await;
+                let again = match turn {
+                    Ok(a) => a,
+                    Err(e) => {
+                        poll_fn(|cx| {
+                            self.wire.fail(cx, self.streams.stop(), e);
+                            Poll::Ready(())
+                        })
+                        .await;
+                        clean = e == Error::NoError || (e == Error::Cancel && self.settled());
+                        break Err(e);
+                    }
+                };
+                if self.stopped
+                    && self.live.is_empty()
+                    && self.tasks.is_empty()
+                    && self.goaway.is_none()
+                    && self.wire.controls.is_empty()
+                    && !self.wire.dirty
+                    && self.wire.pending() == 0
+                {
+                    break Ok(());
                 }
-                // Match the two possible admissions per turn without waiting for a sibling.
-                let next = poll_fn(|cx| Poll::Ready(pin!(self.tasks.join_next()).poll(cx))).await;
-                if let Poll::Ready(Some((_, Ok(key)))) = next {
-                    self.joined(key);
+                // At most two completions and one input/output turn per poll.
+                if std::mem::take(&mut reaped) && !self.tasks.is_empty() {
+                    ritsu::coop::yield_now().await;
+                    continue;
                 }
-            }
-            if !resumed {
-                ritsu::coop::yield_now().await;
+                let due = (now + 1000)
+                    .min(self.wire.deadline())
+                    .min(grace.unwrap_or(u64::MAX));
+                // Keep an earlier alarm: every wake rechecks the actual deadlines.
+                if now >= alarm || due < alarm {
+                    timer.set(Some(clock.until(due)));
+                    alarm = due;
+                    listener = None;
+                }
+                let (joined, resumed) = {
+                    let mut ready = pin!(self.budget.ready.notified());
+                    let children = !self.tasks.is_empty();
+                    let mut join = pin!(self.tasks.join_next());
+                    // Keep all registrations alive across Pending. Any wake (including I/O) starts a turn.
+                    let mut armed = false;
+                    poll_fn(|cx| {
+                        // Consume the selected permit before collecting, even if
+                        // endpoint return and task completion woke us together.
+                        let notified = !again && ready.as_mut().poll(cx).is_ready();
+                        if children {
+                            if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
+                                return Poll::Ready((Some(result), armed));
+                            }
+                        }
+                        if armed || again || notified {
+                            return Poll::Ready((None, armed));
+                        }
+                        armed = true;
+                        if listener.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                            if timer.as_mut().as_pin_mut().unwrap().poll(cx).is_ready() {
+                                return Poll::Ready((None, false));
+                            }
+                            // Cancellation is sticky and checked every turn. Keep both
+                            // tickets until teardown; refresh them with the timer waker.
+                            #[cfg(test)]
+                            self.budget
+                                .cancel_checks
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if abort.as_mut().poll(cx).is_ready()
+                                || (grace.is_none() && shutdown.as_mut().poll(cx).is_ready())
+                            {
+                                return Poll::Ready((None, false));
+                            }
+                            listener = Some(cx.waker().clone());
+                        }
+                        Poll::Pending
+                    })
+                    .await
+                };
+                if let Some(result) = joined {
+                    reaped = resumed;
+                    if let Ok(key) = result {
+                        self.joined(key);
+                    }
+                    // Match the two possible admissions per turn without waiting for a sibling.
+                    let next =
+                        poll_fn(|cx| Poll::Ready(pin!(self.tasks.join_next()).poll(cx))).await;
+                    if let Poll::Ready(Some((_, Ok(key)))) = next {
+                        self.joined(key);
+                    }
+                }
+                if !resumed {
+                    ritsu::coop::yield_now().await;
+                }
             }
         };
         timer.set(None);

@@ -7,6 +7,58 @@ the other end: hyper can finish that task before the socket write. Ritsu owes
 child completion. Do not run the first user poll on the driver or remove its
 publication signal. Neither is a safe way to eliminate the receipt round trip.
 
+## Retain the two cancellation waits
+
+The [serial profile](https://github.com/mkusaka/ritsu/actions/runs/52693201838)
+points to two separate costs. Both Ritsu arms make two extra receives; only
+native pays for its response mailbox and repeatedly registers cancellation.
+Below are sampled server µs/request for `reply125` plain (131,072 requests),
+first / second x64 host. Compare within a host. The groups are leaf symbols,
+not inclusive time or an accounting of every sample.
+
+| Server | Total | HTTP/2 driver | Handler | Budget/mail | Allocation | Runtime scheduling |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| hyper on Tokio | 23.27 / 35.13 | 5.51 / 7.40 | .60 / 1.14 | 0 / 0 | .16 / .36 | 1.77 / 1.82 |
+| hyper on Ritsu | 25.30 / 37.80 | 5.42 / 5.85 | .77 / 1.16 | 0 / 0 | .21 / .38 | 1.69 / 1.39 |
+| Native | 26.20 / 37.77 | 2.31 / 2.74 | 1.80 / 2.65 | 1.26 / 1.14 | 1.31 / 2.03 | 2.45 / 1.77 |
+
+- On both hosts, plain and TLS, hyper on Tokio made 1 receive (0 EAGAIN),
+  both Ritsu arms 3 (2 EAGAIN). All made one send or writev, about one
+  epoll wait and no futex per request. Ritsu retries after subscribing to
+  close the readiness race; Tokio clears readiness on a short stream read.
+  The extra calls are shared, not three driver turns entering the kernel.
+  TLS totals in table order were 26.48 / 39.09, 27.54 / 41.78 and 28.02 / 42.35.
+- Native's smaller driver group offsets some extra handler and allocation
+  work. Both spawn once. Native takes one weak abort handle, waits for the
+  flush (two handler polls versus one in the hyper schedule below), then
+  joins once. Publication, endpoint return and completion plus input give
+  four driver wakes; the last two child events coalesce here, not necessarily
+  after handoff. The samples cannot price each operation or separate timer
+  CPU. There are no warm timer enrollments in the frozen-clock probe.
+- `WaitCancelled` poll and drop had 42 and 47 plain samples on host 1;
+  ticket removal also appears among the top leaves. Do not assign every
+  tree operation or allocation to cancellation. Test the narrower prediction:
+  remove six token polls without adding driver polls, wakes or storage.
+
+Run `driver_poll_counts` below. With neither token raised, each check polls
+both waits. Against `c268d87c` with the same counter, warm token polls fell
+**6 → 0** for one reply and **8 → 0** for 100. Serial stayed at 3 driver
+polls, 4 wakes, 12 mailbox locks; burst at 104, 105, 1,299. Both had zero
+self-wakes in serial, zero timer changes and a 3,728-byte test driver future
+on stable 1.101.0 arm64. By inspection each of three parks previously dropped
+two tickets and inserted two more: twelve queue lock acquisitions avoided.
+This is not a CPU or tail result.
+
+The initial wait still registers both tokens. A turn checks sticky flags
+before doing work. A cancellation after that check either wakes the retained
+observer or is seen when registering. A different waker refreshes the timer
+and active tickets before parking; yielding already schedules another poll.
+After stop, grace replaces the shutdown wait; abort still applies. The loop
+scope drops both waits before linger. Skipping a poll leaves the ticket map
+unchanged. `ritsu/proofs/cancellation.rs` covers replacement, withdrawal and
+detachment, not the async loop or wake delivery. Tests replace the waker,
+then cancel, and exercise the shorter grace deadline.
+
 ## Counting the driver after rearming
 
 `cargo +stable test --locked -p ritsu-http --lib driver_poll_counts -- --nocapture`
