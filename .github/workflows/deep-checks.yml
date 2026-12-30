@@ -24,6 +24,7 @@ permissions:
   contents: read
 jobs:
   first:
+    timeout-minutes: 360
     if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds'
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     outputs:
