@@ -79,6 +79,45 @@ fn granted_credit_skips_cancelled_waiters_and_cannot_be_stolen() {
 }
 
 #[test]
+fn panicking_replacement_leaves_both_grants_cancellable() {
+    struct Fail(Semaphore, Arc<Count>);
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            self.1.clone().wake();
+            assert!(self.0.try_acquire().is_none());
+            panic!("selected");
+        }
+    }
+    let sem = Semaphore::new(2);
+    let a = sem.try_acquire().unwrap();
+    let b = sem.try_acquire().unwrap();
+    let mut head = sem.acquire();
+    let mut second = sem.acquire();
+    let mut tail = sem.acquire();
+    let stale = Arc::new(Count::default());
+    let current = Arc::new(Count::default());
+    let shared = Arc::new(Count::default());
+    let wake = Waker::from(shared.clone());
+    assert!(poll(&mut head, &stale.clone().into()).is_pending());
+    assert!(poll(&mut second, &wake).is_pending());
+    assert!(poll(&mut tail, &wake).is_pending());
+    let replacement = Waker::from(Arc::new(Fail(sem.clone(), current.clone())));
+    assert!(poll(&mut head, &replacement).is_pending());
+    let error = std::panic::catch_unwind(|| drop(a)).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"selected"));
+    assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+    assert_eq!(current.0.load(Ordering::Relaxed), 1);
+    drop(b);
+    assert_eq!(shared.0.load(Ordering::Relaxed), 1);
+    drop(head);
+    assert_eq!(shared.0.load(Ordering::Relaxed), 2);
+    assert!(sem.try_acquire().is_none());
+    drop(second);
+    drop(tail);
+    assert_eq!(sem.available_permits(), 2);
+}
+
+#[test]
 fn abort_holder_transfers_grant_on_owner() {
     let ex = LocalExecutor::new();
     let sem = Semaphore::new(1);
