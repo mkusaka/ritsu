@@ -123,6 +123,8 @@ An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can
 
 **Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
 
+**Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.
+
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 
 ## 5. Let a measured signal set the amount

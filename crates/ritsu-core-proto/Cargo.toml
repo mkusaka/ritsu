@@ -16,6 +16,8 @@ doctest = false
 wake-slot = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
+# Diagnostic arm: offer a runnable before yielding on a one-CPU event-role miss.
+one-cpu-yield = ["lazy-role"]
 # Delegate sleeping workers' default patrols to one adaptive lookout.
 adaptive-lookout = []
 # Opt-in builder arm for per-worker event queues with the adaptive lookout.

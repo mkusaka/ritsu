@@ -229,6 +229,8 @@ pub(crate) struct Shared {
     bell: Bell,
     /// A sleeper wakes up now and then to look for stuck workers.
     watch: Option<Duration>,
+    #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+    yield_for_events: bool,
     haul: usize,
     batch: usize,
     level: bool,
@@ -1122,7 +1124,11 @@ impl Shared {
             let used = driver.duty.is_used();
             if used || (!owned && turn.is_multiple_of(READ_CLOCK)) {
                 let now = sys::time::now();
+                #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                let mut yield_for_events = false;
                 if used && (turns >= LOOK_AT_EVENTS || now.duration_since(looked) >= LOOK_AFTER) {
+                    #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                    let long_turn = turns == 1 && now.duration_since(looked) >= LOOK_AFTER;
                     (turns, looked) = (0, now);
                     let fetched = if owned {
                         driver.look_owned(&mut own.scratch);
@@ -1130,6 +1136,10 @@ impl Shared {
                     } else {
                         self.driver.look(place, &mut own.scratch)
                     };
+                    #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                    {
+                        yield_for_events = self.yield_for_events && long_turn && !fetched;
+                    }
                     if fetched {
                         // While this worker searches, nobody else is called for spare work.
                         self.driver.duty.found(place);
@@ -1156,6 +1166,17 @@ impl Shared {
                 }
                 if !owned && now >= own.patrol {
                     self.patrol(own, now, false);
+                }
+                #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+                if let Some(task) = again.take_if(|task| yield_for_events && !task.header().pinned)
+                {
+                    // Offer the runnable before the OS can put this worker aside.
+                    let mut locked = worker.lock();
+                    locked.push(task).by_itself();
+                    let pile = locked.pile();
+                    drop(locked);
+                    self.offer(pile);
+                    std::thread::yield_now();
                 }
             }
             if let Some(task) = again.take_if(|task: &mut Runnable<Header>| task.header().pinned) {
@@ -1939,6 +1960,10 @@ impl Builder {
             phase: Phase::default(),
             bell: Bell::default(),
             watch: self.watch,
+            #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
+            yield_for_events: !owned
+                && self.workers > 1
+                && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() == 1),
             haul: self.haul,
             batch: self.batch,
             level: self.level,

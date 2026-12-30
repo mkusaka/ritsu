@@ -3880,3 +3880,15 @@ Linux architectures?
 The [joined arm](shard-lookout.md) uses the 100-look hold with the same
 aged-rest and bounded-confirmation rules. The shared hold-8 control remains
 selectable in the same build. The joined park and event rights remain open.
+
+## One-CPU tail diagnosis
+
+2026-12-31 — [One-CPU workload, trace joins and trial limits](one-cpu-tail.md).
+The archived ARM64 quota screen measured 862 µs versus 193 µs p99 with two
+workers on one CPU, but its aggregate activation counts cannot locate the
+wait. `python3 -B perf/test_quota_trace.py` checks the additive trace split
+on a synthetic history, not a live kernel. `python3 -B perf/onecpu_replay.py`
+checks 3,600 counterfactual schedules under an explicit peer-runs-on-yield
+assumption. The optional OS-yield trial does not change event rights or the
+patrol; the Linux trace, comparison and stopped-worker/light-load guard are
+still needed. Does the ready event waiter get an earlier CPU slice?

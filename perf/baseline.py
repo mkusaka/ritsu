@@ -63,7 +63,9 @@ ADAPTIVE = "proto-lazy-adaptive"
 HOLD_ARMS = {ADAPTIVE: "8", f"{ADAPTIVE}-h16": "16", f"{ADAPTIVE}-h100": "100"}
 PROTOTYPES.update(dict.fromkeys(HOLD_ARMS, "proto-lazy,ritsu-core-proto/adaptive-lookout"))
 SHARDS = "proto-lazy-shards"
+YIELD = "proto-lazy-yield"
 PROTOTYPES[ADAPTIVE] = PROTOTYPES[SHARDS] = "proto-shards"
+PROTOTYPES[YIELD] = "proto-lazy,ritsu-core-proto/one-cpu-yield"
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -788,8 +790,9 @@ def measure(options):
         take = socket_sample
     hold_arms = tuple(name for name in options.runtimes if name.partition("@")[0] in HOLD_ARMS)
     help_arms = tuple(name for name in options.runtimes
-                      if name.partition("@")[0] in ("proto-lazy", SHARDS, *HOLD_ARMS))
-    if group == "any" and (hold_arms or SHARDS in options.runtimes):
+                      if name.partition("@")[0] in ("proto-lazy", SHARDS, YIELD, *HOLD_ARMS))
+    if group == "any" and (hold_arms or SHARDS in options.runtimes or any(
+            name.partition("@")[0] == YIELD for name in options.runtimes)):
         cases = cases + [(scene,) for scene in BLOCKED_HELP]
     if group == "any" and hold_arms:
         cases = cases + [(scene,) for scene in HOLD_CELLS]

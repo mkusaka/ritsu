@@ -397,6 +397,8 @@ row itself only when new evidence confirms or refines it.
 | 0363 | 2026-12-31 | Join per-worker event queues with the adaptive lookout | open | The replay misses by about 3% (546.5 / 368.4 µs against 530 / 357), inside the uncertainty of one qualified ARM64 host at 5,000 connections, so prototype behind a switch and recalibrate at matched depth before paying. | [Shard and lookout replay](shard-lookout.md) |
 | 0364 | 2026-12-31 | Compare fixed holds of 8, 16 and 100 quiet looks, age through rest, and reserve refreshes for confirmed finds | open | The lasting-child replay reached 2 ms p99 for 9–30 ms gaps only with 100 looks, which also raised the rare-find model from 108.1 to 190.9 looks/s; use 100 for the join without changing the shared default or adding an idle timer. | [Criteria and replay](lookout-hold.md), [join](shard-lookout.md) |
 
+| 0365 | 2026-12-31 | Try yielding to the OS after an oversubscribed shared driver's role miss | open | Affinity-only lazy p99 was 862 µs versus 193 µs on ARM64 and the phase model cuts a possible wait from 899 to 99 model µs if the peer runs, but this opt-in arm needs request-linked evidence and the light-load and help checks. | [One-CPU tail](one-cpu-tail.md) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
