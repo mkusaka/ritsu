@@ -117,10 +117,9 @@ impl<T> Arena<T> {
 pub mod ready { use super::*; use super::verus_memory::*; use std::sync::Arc; use std::task::Poll; use vstd::future::*; use std::future::Future;
 verus! {
 // The queue of keys that may be polled. With each key it has the right to it.
-#[verifier::external_body]
-pub struct Ready { x: u64 }
+pub struct Ready { owner: Ghost<Loc> }
 impl Ready {
-    pub uninterp spec fn id(&self) -> Loc;
+    pub closed spec fn id(&self) -> Loc { self.owner@ }
     pub fn completion<'a>(this: &'a Arc<Ready>, key: Key) -> (out: impl FnOnce() -> Completion + use<'a>)
         ensures out.requires(()), forall|made: Completion| #[trigger] out.ensures((), made) ==> made.is_for(this.id(), key),
     { move || -> (made: Completion) ensures made.is_for(this.id(), key) { Completion::new(key, this.clone()) } }
@@ -130,16 +129,15 @@ impl Completion {
     pub open spec fn is_for(&self, id: Loc, key: Key) -> bool { self.key == key && self.ready.id() == id }
     pub fn new(key: Key, ready: Arc<Ready>) -> (out: Self) ensures out.key == key, out.ready == ready { Completion { key, ready } }
 }
-// The next key, once it is there.
-#[verifier::external_body]
-pub struct Next { x: u64 }
-impl Next { #[verifier::prophetic] pub uninterp spec fn key(self) -> Key; }
-impl FutureSpecImpl for Next {
+// The borrow keeps the hand unavailable while the result is still pending.
+pub struct Next<'a> { hand: Tracked<&'a mut Hand> }
+impl Next<'_> { #[verifier::prophetic] pub uninterp spec fn key(self) -> Key; }
+impl FutureSpecImpl for Next<'_> {
     open spec fn obeys_future_laws(&self) -> bool { true }
     #[verifier::prophetic]
     open spec fn view(&self) -> Key { self.key() }
 }
-impl Future for Next { type Output = Key; #[verifier::external_body] fn poll(self: core::pin::Pin<&mut Self>, _: &mut core::task::Context<'_>) -> core::task::Poll<Key> { unimplemented!() } }
+impl Future for Next<'_> { type Output = Key; #[verifier::external_body] fn poll(self: core::pin::Pin<&mut Self>, _: &mut core::task::Context<'_>) -> core::task::Poll<Key> { unimplemented!() } }
 
 // What a set needs from the handle of a child.
 pub trait Member: Sized {
@@ -171,10 +169,13 @@ impl Ready {
     #[verus_spec(out => with Tracked(hand): Tracked<&mut Hand> requires old(hand).is_empty() ensures match out { Some(key) => final(hand).has(self.id(), key), None => final(hand).is_empty() })]
     #[verifier::external_body]
     pub fn take(&self) -> Option<Key> { unimplemented!() }
-    #[verus_spec(out => with Tracked(hand): Tracked<&mut Hand> requires old(hand).is_empty()
-        ensures final(hand).waits, final(hand).right is Some, final(hand).right->0.id() == self.id(), out.awaited() ==> final(hand).key == Some(out.key()) && final(hand).right->0.key() == out.key())]
+    // Construction cannot give out a right: the queue can still be empty until poll returns Ready.
+    #[verus_spec(out => with Tracked(hand): Tracked<&'a mut Hand> requires old(hand).is_empty()
+        ensures out.awaited() ==> final(hand).waits && final(hand).key == Some(out.key()) &&
+            final(hand).right is Some && final(hand).right->0.id() == self.id() && final(hand).right->0.key() == out.key(),
+            !out.awaited() ==> final(hand).is_empty())]
     #[verifier::external_body]
-    pub fn next(&self) -> Next { unimplemented!() }
+    pub fn next<'a>(&'a self) -> Next<'a> { unimplemented!() }
 }
 }
 #[path = "../src/runtime/children.rs"]
