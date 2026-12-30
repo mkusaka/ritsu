@@ -378,6 +378,7 @@ row itself only when new evidence confirms or refines it.
 | 0344 | 2026-12-30 | Guard HTTP setup in place on both server paths | adopted | Boxing setup added one allocation per connection. Linux open counts fell from 11.325 to 10.325 against a 10.5 limit. Guard construction and polling together; keep large handlers boxed. | [Counter](../perf/baseline/src/bin/counts.rs), [panic tests](../crates/ritsu-http/tests/monitor.rs) |
 | 0345 | 2026-12-30 | Give every accepted connection a timed driver guard and a server-side stop path | open | The prototype refused task 129 and stopped a child while its driver blocked, but the 900-second cutoff changes long transfers and the server does not yet track final release. | [Accept design and tests](accept-scope.md), [owner question](task-core-stage2.md#connection-ownership-at-accept) |
 | 0346 | 2026-12-30 | Size the HTTP/2 opening receive grant for 100 stream windows | open | A reader beside 17 unread bodies consumed 65,536 instead of 0 bytes, but the connection could hold 5,504,924 more bytes and upload throughput is unmeasured. | [Window sharing](http2-window-sharing.md) |
+| 0347 | 2026-12-30 | Alternate grants and retries with 10 ms expiry | rejected | With 1 seat an immediate submission can win every retry offer. The older retry rearms ahead of the next on every cycle, so the second gets 0 wakes. | [Schedule](progress.md#repeated-retry-losses) |
 
 ## Sources that disagree
 

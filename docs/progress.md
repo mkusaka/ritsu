@@ -3756,3 +3756,27 @@ The targeted TLS tests passed (67), as did six bounded Loom cases. These
 are not proofs of callback service, pinned I/O effects or the rustls alert
 queue. How can the close request and the ciphertext FIFO share a history
 when rustls may already have queued a fatal alert?
+
+## Repeated retry losses
+
+2026-12-30 — Decision 0347 rejects `df213da7` by inspection. Hold one seat,
+park retries A then B, and keep a grant queued. Return the seat to a grant,
+queue the next grant and return the seat again. Before A polls, an immediate
+submission takes the offer (`State::compete`). Poll A: `Ticket::poll` rebinds
+its original number before B. The immediate holder returns the seat to a grant
+and the cycle repeats. All holders return and every notified task polls, but B
+never wakes. The selection bound `2(a + r) + 1` grows with every rearm `r`.
+One shared order retaining lost tickets has the same problem for a later grant.
+The 10 ms timer can rescue a grant if an offer goes unused and no more seats
+return. It does not run without mixed offers; even a stale alarm may retain its
+allocation until expiry. It cannot rescue B after a take. Can a lost retry
+keep its place without indefinitely delaying another ticket?
+
+## HTTP/2 receive credit trial
+
+2026-12-30 — The [stream fixture](http2-window-sharing.md) reproduced a
+reader stalled at zero bytes beside 17 unread bodies. With 6,553,500 bytes
+of connection credit the reader consumed 65,536 bytes even beside 99.
+Run `cargo +stable test --locked -p ritsu-http-proto --features unstable-h2 --lib h2::streams::tests -- --nocapture`.
+These tests assume storage and peer service, not wire delivery. Is the extra
+memory worth the progress under a measured upload workload?
