@@ -417,3 +417,6 @@ fn a_bounded_shutdown_racing_submissions_drops_every_payload() {
 }
 
 include!("cases/shutdown.rs");
+
+#[path = "cases/shutdown_io.rs"]
+mod shutdown_io;

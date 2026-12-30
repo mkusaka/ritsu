@@ -45,6 +45,40 @@ None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on
 | 5. Move the files | `ritsu-core-proto/src` goes to `ritsu/src/core`, 9,200 lines. `ritsu` does not name them yet. The old crate stays as a [shell](#what-moves) that compiles them for its tests, Loom and Shuttle | Paths only. No proof, count or test changes |
 | 6. Rehearsal on a branch | The replacement, with all of CI, Windows and macOS, the soak and the baseline through `ritsu`. It is not merged, and it is rebased until the conditions are met | Its list of changed tests is read by somebody else |
 
+### Second rehearsal: placement and capacity tests to replace
+
+Keep these 25 tests on the present core until the switch. Each row names the
+assumption that changes and what to check instead. A replacement below is a
+requirement, not a claim that the new core passes it. In particular, changing
+`HyperExecutor::on_worker` needs owner approval. Ordinary submissions share a
+runtime limit (workers × capacity); neither a successful submission nor the
+first poll promises a particular thread. Moving a task must not move its pinned
+future in memory.
+
+| Target and tests | Present assumption → replacement |
+| --- | --- |
+| compat hyper `tasks_stay_on_the_chosen_worker` | Indexed executor → submit normally and check the task runs in the chosen runtime, not on a chosen worker. |
+| builder `thread_name_and_capacity_apply_to_every_worker`, `workers_do_not_steal_by_default` | Indexed names, separate limits and no default stealing → check the name prefix and total limit (`thread_name_and_capacity_apply_to_the_runtime`); ordinary work can progress beside a blocked poll. |
+| runtime `saturated_owner_accepts_notifications_and_reuses_capacity`, `blocked_worker_loses_only_movable_jobs_and_regains_capacity` | A full owner and a transfer returning its place → fill the runtime, wake without admission, and reuse each completed charge exactly once. No distinction between pinned and movable submissions. |
+| runtime `concurrent_movable_submissions_stay_where_they_start` | Same thread on resumption → `concurrent_submissions_survive_repeated_rescans` checks completion across suspensions. |
+| shutdown `an_abandoned_worker_is_reported_and_cleans_up_after_its_poll` | Predetermined abandoned index → `an_abandoned_worker_is_reported_and_its_task_ends_after_its_poll` checks the actual blocked worker and eventual cleanup. |
+| spawn `pinned_waiters_race_movable_ones_and_all_finish_in_place` | Indexed waiters → `waiters_of_every_kind_race_and_all_finish` without affinity. |
+| spawn `a_steal_wakes_a_waiter_for_the_victim`, `repeated_returns_route_both_saturated_thieves_to_the_blocked_owner` | A steal creates a vacancy on the victim → moving work frees no global place; completion must notify eligible waiters, including across repeated refills. |
+| spawn `a_thief_stopped_inside_a_vacancy_callback_never_polls_its_new_job`, `abort_during_transfer_leaves_the_refilled_source_untouched`, `withdrawal_during_transfer_drops_the_body_with_an_escaped_abort_handle` | Source refill before installation on another worker → race shutdown, abort and withdrawal against unstarted work; require no cancelled poll, one drop and no effect of stale handles on reused capacity. |
+| spawn `shutdown_retires_sparse_admission_slots_after_steal_and_reuse` | Sparse per-worker charges → match every accepted body to cleanup and check zero total charges at shutdown. |
+| stealing `a_saturated_worker_does_not_steal`, `saturated_thief_retries_after_abort_and_shutdown_releases_payloads` | A full destination cannot take a job → saturation rejects new work, not service of admitted work. Abort returns capacity; shutdown releases all payloads. |
+| stealing `stolen_task_resumes_and_drops_on_the_thief` | Permanent destination → check exclusive resumption and one drop, not thread identity. |
+| worker_cleanup `abort_after_cancel_check_can_lose_to_ready`, `abort_during_a_stolen_poll_cleans_up_after_pending` | Destination occupancy → `an_abort_during_the_last_poll_can_lose_to_ready` and `an_abort_during_a_poll_cleans_up_after_pending` check both poll outcomes. |
+| worker_cleanup `cleanup_panic_after_abort_discards_ready_on_the_destination`, `withdrawal_after_abort_discards_ready_on_the_destination` | Destination cleanup → `a_cleanup_panic_after_an_abort_discards_ready` and `a_withdrawal_after_an_abort_discards_ready` check disposal. |
+| worker_cleanup `caught_panic_releases_destination_before_observation`, `withdrawn_result_is_destroyed_on_destination` | Destination charge and thread → `a_caught_panic_is_reported_and_the_worker_goes_on` and `a_withdrawn_result_is_destroyed_where_it_ran` check recovery and disposal. |
+| worker_cleanup `stolen_pinned_storage_keeps_its_address_until_drop`, `dropping_a_group_retires_both_busy_and_queued_children_on_their_workers` | Specific destination → `pinned_storage_keeps_its_address_until_drop` and `dropping_a_group_retires_busy_and_queued_children_once` check address stability and retirement. |
+
+The [fixed cases](../crates/ritsu/tests/fixed) still run in their original
+binaries. They check driver selection and thread lifetime, separate waiter
+lines, targeted parking and shutdown order. Keep the [portable shutdown
+cases](../crates/ritsu/tests/cases/shutdown_io.rs) when retiring those modules.
+Retry notification and forwarding must not be retired with the worker lines.
+
 ### Open: a thread without a runtime
 
 The [owner loop, handoff tests and counts](local-executor-new-core.md) cover a borrowing root, local tasks and foreign waits. The three warmed operation counts on macOS are no higher than with the present default. These are not latency results.

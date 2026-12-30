@@ -1,4 +1,6 @@
 //! Runtime configuration, block_on and lookup of the current runtime.
+#[path = "fixed/runtimes.rs"]
+mod fixed;
 #[path = "support/runtimes.rs"]
 mod runtimes;
 use ritsu::{
