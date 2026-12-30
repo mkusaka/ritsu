@@ -104,6 +104,21 @@ class Runner(unittest.TestCase):
             self.assertEqual(MODULE['select'](self.fresh(), {path}), [root])
         self.assertEqual(MODULE['select'](self.fresh(), {'docs/checkers.md'}), [])
 
+    def test_kani_cache_checks_the_pinned_backend(self):
+        root = 'scripts/checkers/task_cell.rs'
+        tool = Path(MODULE['KANI'])
+        compiler = tool.parent.parent / 'toolchain/bin/rustc'
+        backend = tool.with_name('goto-instrument')
+        for path in (root, tool, compiler, backend, *MODULE['KANI_INPUTS']):
+            self.write(path, '')
+        self.fresh().record(root, time.time())
+        self.assertTrue(self.fresh().passed(root))
+        self.write(backend, 'updated')
+        self.assertFalse(self.fresh().passed(root))
+        (self.root / compiler).unlink()
+        with self.assertRaisesRegex(SystemExit, 'bootstrap.sh --kani'):
+            self.fresh().passed(root)
+
     def test_deleted_inputs_still_select_roots(self):
         for source, root in [('deep', 'one'), ('step', 'two'), ('lib', 'two')]:
             path = f'crates/a/src/{source}.rs'

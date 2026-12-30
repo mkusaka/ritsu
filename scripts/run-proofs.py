@@ -164,11 +164,14 @@ class Checks:
         kind = self.kind(name)
         if kind == "kani":
             tool = self.root / KANI
-            if not tool.is_file():
+            bundle = tool.parent.parent
+            compiler = bundle / "toolchain/bin/rustc"
+            if not tool.is_file() or not compiler.is_file():
                 raise SystemExit("Run bash scripts/bootstrap.sh --kani first")
-            # Standalone bundles contain their std and their compiler version pin.
-            identity = [platform.system(), platform.machine(), *(self.digest(str(tool.parent / part)) for part in
-                       ("kani", "kani-compiler", "cbmc", "../rustc-version", "../lib/libstd.rlib"))]
+            # The driver uses the GOTO tools and bundled Kani libraries as well as CBMC.
+            parts = sorted(tool.parent.iterdir()) + sorted((bundle / "lib").glob("lib*"))
+            parts += [bundle / "rustc-version", compiler]
+            identity = [platform.system(), platform.machine(), *(self.digest(str(part)) for part in parts)]
         else:
             verifier = self.weak if kind == "weak" else self.verus
             identity = [self.version(verifier), TLA_REVISION]
