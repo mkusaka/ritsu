@@ -415,5 +415,80 @@ cause of the 4% CPU difference. The byte loop and error checks are unchanged.
 `perf/h1cost.rs` with `--cfg=counts`, 20 operations per case in each of the
 control, pieces, both widths and final builds: one allocation per WS message,
 five per upload, no reallocations, logical bytes 125, 4096, 1048576 and 4096
-respectively. These counters do not see the extra memory pass. **CPU open**
-for all four cases on this revision; repeat `only=followup` before adoption.
+respectively. These counters do not see the extra memory pass.
+
+[Run 52643722589](https://github.com/mkusaka/ritsu/actions/runs/52643722589),
+12 rounds on four x64 hosts. Columns are job ID suffixes. Each cell is
+median CPU ratio / duplicate ratio against `25b88bb1`, except the final
+row (`7b915438` against `a654d9a0`). Require median CPU ≤1.03 with
+controls in 0.97–1.03 on at least three hosts.
+
+| Case | 609704 | 610146 | 610235 | 610290 | Median CPU |
+| --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.0563/1.0053 | 1.0113/1.0017 | 1.0129/0.9962 | 1.1675/1.0044 | 1.0346 |
+| WS 4 KiB | 1.5912/0.9990 | 1.1348/1.0013 | 1.1394/1.0071 | 1.2159/0.9902 | 1.1776 |
+| WS 1 MiB | 1.6214/0.9975 | 1.2961/0.9933 | 1.3354/1.0158 | 1.5607/0.9984 | 1.4480 |
+| Chunked | 0.9149/0.9863 | 1.0130/0.9967 | 1.0066/0.9972 | 0.9116/1.0003 | 0.9608 |
+| Loop alone | 0.9995/0.9994 | 1.0615/1.0000 | 1.0566/1.0050 | 0.9794/1.0113 | 1.0280 |
+
+Keep the empty-extension guard and inlining together: all four uploads pass;
+the comparison cannot assign separate savings. Reject the bounds change
+alone as an append solution. Even 125 B misses on two hosts. Both larger
+sizes miss on all four despite equal or lower instruction counts. This
+points to destination traffic, not the removed check. Test a fused append
+under the same gate; leave in-place masking alone.
+
+| Property | Function | Before fusion | Failure impact |
+| --- | --- | --- | --- |
+| Preserve prefix and append every complete block in order | `extend_masked` | Proved in two passes | Peer can change earlier fragments or payload |
+| Start the remainder at the correct phase, including empty input | `extend_masked`, `turned` | Proved | Split payload decodes differently |
+
+The direct Verus trial rejected `as_chunks`, `Vec::extend`, `FlatMap` and
+its `flat_map` method for missing specifications. Limit the [trusted
+adapter](tcb.md#websocket-mask-append) to complete blocks. The caller
+reserves once, proves the split is a multiple of 16 and establishes the
+masked-prefix invariant for the remaining 0–15 pushes. `apply_mask` is
+unchanged. The two negative controls pass a zero key and omit tail XOR.
+
+With the same stable release assembly command above, the bulk loop handles
+32 bytes per branch on both targets. x86_64 uses two `movdqu` / `pxor` /
+`movdqu` sequences; arm64 uses `ldp`, two `eor.16b` and `stp`. Neither
+reads the destination nor tests capacity inside the loop. One odd block
+uses the same operations outside the loop. This predicts less memory
+traffic, not a CPU result. Repeat the four-case gate without changing it.
+
+[Run 52646901835](https://github.com/mkusaka/ritsu/actions/runs/52646901835)
+at `179e05df`, same comparison and 12 rounds, hosts 1–4:
+
+| Case | 1 | 2 | 3 | 4 | Median CPU |
+| --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.1183/0.9989 | 1.1455/0.9982 | 1.0845/1.0033 | 1.0876/0.9960 | 1.1029 |
+| WS 4 KiB | 1.0070/0.9980 | 1.0145/1.0010 | 1.0717/0.9992 | 1.0310/0.9977 | 1.0228 |
+| WS 1 MiB | 0.9814/0.9847 | 1.0153/0.9810 | 1.0038/1.0006 | 0.9961/0.9983 | 0.9999 |
+| Chunked | 0.9753/1.0058 | 0.9695/0.9967 | 0.8919/0.9860 | 0.8957/1.0077 | 0.9326 |
+
+125 B fails everywhere despite 1238 → 1228 instructions on host 1. The
+13 tail pushes each check capacity and publish length in x86_64 assembly.
+Test a verified 16-byte stack buffer to replace them with one bounded copy.
+This cannot directly fix aligned 4 KiB (2980 → 3205 instructions; median
+passes but only two hosts ≤1.03). 1 MiB passes despite 362628 → 460493
+instructions. Instruction count alone predicts neither result.
+
+[Run 52650004640](https://github.com/mkusaka/ritsu/actions/runs/52650004640)
+at `b78bdc10`, staged tail, same settings. All duplicate ratios are valid.
+
+| Case | 1 | 2 | 3 | 4 | Median CPU | Hosts ≤1.03 |
+| --- | --- | --- | --- | --- | --- | --- |
+| WS 125 B | 1.0699/1.0036 | 1.0990/0.9872 | 1.1126/0.9964 | 1.0986/1.0013 | 1.0988 | 0 |
+| WS 4 KiB | 1.0211/1.0017 | 1.0808/1.0079 | 1.0161/1.0064 | 1.0364/1.0004 | 1.0287 | 2 |
+| WS 1 MiB | 1.0025/1.0018 | 1.0096/1.0005 | 0.9920/0.9966 | 0.9968/0.9972 | 0.9996 | 4 |
+| Chunked | 0.9808/1.0044 | 0.8976/0.9935 | 0.9420/1.0010 | 0.9326/1.0008 | 0.9373 | 4 |
+
+**Do not adopt as a gate pass.** Host 1 now executes 1179 instructions at
+125 B against 1238, but scalar XOR into the stack and a 13-byte memcpy
+remain. Removing per-byte capacity checks was insufficient. Aligned 4 KiB
+skips the tail and still takes 3206 instructions against 2980 (+7.6%).
+The isolated baseline also processes 32 bytes per branch on x86_64. The
+whole receive benchmark does not separate code generation in context from
+codec overhead; attribute neither miss solely to the tail. Next isolate
+append from receive with matched aligned and unaligned lengths.

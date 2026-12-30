@@ -84,12 +84,70 @@ fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
     }
 }
 
-/// Append once so the vector capacity check stays outside the mask loop.
+// vstd lacks as_chunks, FlatMap and Vec::extend. Only the iterator is trusted.
+#[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(
+    requires bytes.len() % 16 == 0,
+    ensures final(out)@ == old(out)@ + masked(bytes@, key, 0),
+))]
+fn append_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
+    let (chunks, _) = bytes.as_chunks::<16>();
+    out.extend(chunks.iter().copied().flat_map(|mut chunk| {
+        xor(&mut chunk, key);
+        chunk
+    }));
+}
+
 #[cfg_attr(verus_only, verus_spec(ensures final(out)@ == old(out)@ + masked(bytes@, key, 0)))]
 pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
-    let start = out.len();
-    out.extend_from_slice(bytes);
-    blocks(key, &mut out.as_mut_slice()[start..]);
+    out.reserve(bytes.len());
+    let n = bytes.len() % 16;
+    let start = bytes.len() - n;
+    append_blocks(out, key, &bytes[..start]);
+    #[cfg(verus_only)]
+    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(start as int)); }
+    if n != 0 {
+        // Stage the remainder so Vec checks capacity once, not once per byte.
+        let rest = &bytes[start..];
+        let mut tail = [0u8; 16];
+        let mut i = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant i <= n, n < 16, rest.len() == n,
+                forall|j: int| 0 <= j < i ==> #[trigger] tail@[j] == rest@[j] ^ key@[j % 4],
+            decreases n - i,
+        ))]
+        while i < n {
+            tail[i] = rest[i] ^ key[i % 4];
+            i += 1;
+        }
+        #[cfg(verus_only)]
+        proof! { assert(tail@.take(n as int) =~= masked(bytes@, key, 0).skip(start as int)); }
+        out.extend_from_slice(&tail[..n]);
+    }
     #[cfg(verus_only)]
     proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_matches_in_place() {
+        let key = [0, 0x80, 0xff, 37];
+        let input: Vec<_> = (0..=255u8).cycle().take(300).collect();
+        for len in 0..=300 {
+            for offset in 0..4 {
+                let mut expected = input[..len].to_vec();
+                apply_mask(key, offset, &mut expected);
+                for (prefix, capacity) in [(0, 0), (1, 1), (15, 16), (17, 512)] {
+                    let mut out = Vec::with_capacity(capacity);
+                    out.resize(prefix, 0xa5);
+                    extend_masked(&mut out, turned(key, offset), &input[..len]);
+                    assert_eq!(&out[..prefix], &[0xa5; 17][..prefix]);
+                    assert_eq!(&out[prefix..], expected);
+                }
+            }
+        }
+    }
 }
