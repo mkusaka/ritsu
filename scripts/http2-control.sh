@@ -50,7 +50,7 @@ codec_control Codec::advance 'if !advance(&mut self.written, count,' 'if !advanc
 
 codec_control data_header 'h.ty != 0 || h.padded() ||' 'h.ty != 0 ||' frame
 codec_control data_prefix 'self.output[2] = c;' 'self.output[2] = b;' frame 'assertion failed'
-codec_control append 'self.output.len() > settings::INITIAL - data.len()' 'self.output.len() >= settings::INITIAL - data.len()' frame
+codec_control Codec::append 'self.output.len() > settings::INITIAL - data.len()' 'self.output.len() >= settings::INITIAL - data.len()' frame
 codec_control collect 'if !valid {' 'if valid {' frame
 codec_control checked_header 'if self.first && (h.ty != 4' 'if self.first && (h.ty == 4' frame
 codec_control Codec::receive 'flags: header.flags,' 'flags: 0,' frame
