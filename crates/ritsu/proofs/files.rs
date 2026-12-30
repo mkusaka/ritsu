@@ -147,6 +147,20 @@ fn drain<T>(state: u8, write: bool, input: (Vec<u8>,T), returned: Vec<u8>,
             &&& v.1 == input.1
         },
 {
+    let pair=access_result(state,write,input,returned,syscall);
+    channel::assign(pair, early, late)
+}
+
+// The permit is released between access and publication.
+pub(crate) fn access_result<T>(state:u8,write:bool,input:(Vec<u8>,T),returned:Vec<u8>,syscall:Result<usize,u8>)
+    ->(out:((Vec<u8>,T),Result<usize,u8>))
+    requires state==0 || state==2,
+    ensures match out.1 { Ok(count) => count <= out.0.0@.len(), Err(_) => true },
+        state==2 ==> out==(input,Err(1u8)),
+        state==0 && input.0@.len()==0 ==> out==(input,Ok(0usize)),
+        state==0 && input.0@.len()>0 ==> out.0.0==returned,
+        out.0.1==input.1,
+{
     let started = state == 0;
     assert(started == decide(state, Action::Start).is_some());
     let (buffer,result) = file_access::access(route_buffer(started,write,input), returned,
@@ -162,7 +176,7 @@ fn drain<T>(state: u8, write: bool, input: (Vec<u8>,T), returned: Vec<u8>,
     let pair = checked_buffer(buffer, result, 2u8);
     assert(decide(try_start(state), Action::Finish) == Some(3u8));
     assert(decide(3u8, Action::Lose).is_none());
-    channel::assign(pair, early, late)
+    pair
 }
 
 fn cancel_reuse<T>(input: (Vec<u8>,T), write: bool) -> (out: Transfer<(Vec<u8>,T)>)

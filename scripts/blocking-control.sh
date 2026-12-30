@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Roots for affected selection: proofs/files.rs proofs/recovery_window.rs
-# proofs/pool.rs proofs/pool_places.rs
+# proofs/pool.rs proofs/pool_places.rs proofs/permit_history.rs
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .tools
@@ -13,7 +13,9 @@ cp -R crates/verus-memory "$base/"
 reject() {
     local source=$1 root=$2 module=$3 routine=$4 before=$5 after=$6 reason=$7
     python3 scripts/mutate.py "crates/ritsu/src/$source" "$tmp/src/$source" "$before" "$after"
-    if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/$root.rs" --verify-only-module "$module" \
+    local scope=(--verify-only-module "$module")
+    if [[ $module == root ]]; then scope=(--verify-root); fi
+    if "${VERUS:-.tools/verus-x86-linux/verus}" "$tmp/proofs/$root.rs" "${scope[@]}" \
         --verify-function "$routine" >"$tmp/log" 2>&1 || ! grep -Fq "$reason" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
@@ -41,6 +43,27 @@ reject blocking/locked.rs pool locked 'State::resize' \
     'self.limit = limit;' 'self.limit = 1;' 'invariant not satisfied'
 reject primitives/credit_steps.rs pool_places credit_steps give \
     '*free = available;' '*free = 0;' 'postcondition not satisfied'
+reject primitives/credit_steps.rs permit_history credit_steps cancel_credit \
+    'if transfer {' 'if false {' 'postcondition not satisfied'
+reject primitives/credit_steps.rs permit_history credit_steps give \
+    'if handoff {' 'if false {' 'postcondition not satisfied'
+reject blocking/elastic_steps.rs permit_history steps take_job \
+    'queue.pop_front()' 'queue.pop_back()' 'postcondition not satisfied'
+reject blocking/elastic_steps.rs permit_history steps route \
+    'Class::Resolver => resolver,' 'Class::Resolver => general,' 'postcondition not satisfied'
+# Also break the composition, keeping all individual production contracts true.
+reject ../proofs/permit_history.rs permit_history root after_poll \
+    'let _=dispose::<J,P,W>(p,Err(d),Ghost(d.grant@.key()),Ghost(s.queue@),Ghost(h));' '' 'postcondition not satisfied'
+reject ../proofs/permit_history.rs permit_history root admit_shared \
+    'let (source,w)=dispose::<J,P,W>(p,Ok(r),Ghost(a.grant@.key()),Ghost(s.queue@),Ghost(h));' 'let (source,w)=(r.pool,None);' 'postcondition not satisfied'
+reject ../proofs/permit_history.rs permit_history root serve_shared \
+    'let (source,w)=dispose::<J,P,W>(p,Ok(a),Ghost(a.grant@.key()),Ghost(s.queue@),Ghost(h.pop()));' 'let (source,w)=(a.pool,None);' 'postcondition not satisfied'
+reject ../proofs/permit_history.rs permit_history root submit_file \
+    'let (source,w)=dispose::<J,P,W>(p,Ok(r),Ghost(a.grant@.key()),Ghost(q@),Ghost(h));' 'let (source,w)=(r.pool,None);' 'postcondition not satisfied'
+reject ../proofs/permit_history.rs permit_history root finish_file \
+    'if j.lost {' 'if j.cancelled { return false; } if j.lost {' 'postcondition not satisfied'
+reject ../proofs/permit_history.rs permit_history root dispatch_file \
+    'if shutdown { let _=channel::seal(closed); }' '' 'postcondition not satisfied'
 reject blocking/elastic_steps.rs pool_places steps offer_job \
     'queue.push_back(job);' 'queue.push_front(job);' 'postcondition not satisfied'
 reject channel_steps.rs pool jobs::channel_steps consume \

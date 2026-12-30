@@ -72,6 +72,13 @@ background reaping and kill on drop. Reproduce with
 cargo nextest run -p ritsu --features process --lib --test process -E 'binary(process) | test(/^process::/)'
 ```
 
+## Pool boundary
+
+The [process-wide worker pools](blocking-proof.md#permit-histories) are
+shared between runtimes. They do not own the child handle or schedule
+its orphan reaper. Their FIFO service assumption gives no guarantee of
+child exit, reaper progress or cleanup at process exit.
+
 ## Process groups
 
 `signal_group` and `kill_group` are projected as well. The stand-in for
