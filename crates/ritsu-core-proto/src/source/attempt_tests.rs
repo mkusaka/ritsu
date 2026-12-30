@@ -72,19 +72,17 @@ fn remove_after_edge(side: Side) {
         let mut reader = next.read_with(blocked);
         pending(&mut reader, &other);
         assert!(old.upgrade().is_some());
+        assert_eq!(target.0.load(Relaxed), matches!(side, Side::Write));
         batch.wake(Waker::wake);
         assert!(!other.0.load(Relaxed));
-        let woke = target.0.load(Relaxed);
-        if !woke {
-            // Confirm that the original ticket still has a reachable waiter.
-            report(&old.upgrade().unwrap());
-            assert!(target.0.load(Relaxed));
-        }
+        assert!(
+            target.0.load(Relaxed),
+            "removal left the read waiter asleep"
+        );
         drop(state);
         assert!(old.upgrade().is_none());
         report(&next.place().unwrap().readiness);
         assert!(other.0.load(Relaxed));
-        assert!(woke, "removal left the read waiter asleep");
     });
 }
 
@@ -94,7 +92,6 @@ fn removal_after_read_detachment() {
 }
 
 #[test]
-#[should_panic(expected = "removal left the read waiter asleep")]
 fn removal_with_live_registration() {
     remove_after_edge(Side::Write);
 }

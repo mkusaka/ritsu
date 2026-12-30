@@ -92,9 +92,10 @@ under the source lock. `edge_calls` composes the selected read and write
 rows with the [scratch drain](../crates/ritsu-core-proto/src/task/requests.rs):
 the log grows by the old scratch contents followed by both rows, in order.
 The driver releases the source lock before draining; the enclosing lock
-scope and source lookup are reviewed, not in this theorem. `refuse` keeps
-the immediate sink path after `add` returns: readers run before writer
-detachment. This path proves sink arguments, not arbitrary callback effects.
+scope and source lookup are reviewed, not in this theorem. `end_watch`
+proves both reports mark the watch broken and send the two batches in order
+on normal return. Readers run before writer detachment. This proves sink
+arguments, not arbitrary callback effects or that teardown calls the sink.
 
 `close` uses the same vector proof with both sides selected. Once `Later`
 hands its deque to `deferred`, every position earns a direct request on
@@ -157,29 +158,50 @@ lookup the worker queue already contains one movable task and the remover
 cannot take the source lock. It then drops, extracts or closes; a foreign
 wait also promotes a private watch. Close is exercised directly, not a
 claim that normal shutdown overlaps this look. The read destructor waits
-for repoll. Retaining a clone past the lock in the control puts the last
-drop on the dispatcher and must fail that assertion, even though publication
-still precedes it. These are tests, not a proof of scheduling or a bound
+for repoll. Retaining a clone past the lock used to put the last drop on
+the dispatcher. Now even that schedule must retire the reader on the
+removing thread, for both drop and extraction. These are tests, not a proof of scheduling or a bound
 on callbacks. The [`edge_calls` proof](../crates/ritsu-core-proto/proofs/readiness.rs)
 covers the [rows and drain](#what-happens-under-the-source-lock), not these
 lifetimes.
 
 ### Extraction is not driver close
 
-**Counterexample.** `Io::into_inner` calls `unregister`, not `Driver::close`.
-`remove_with` removes the slab entry, forgets the watch and retires duty.
-It does not report either row. One pending `PollState` read survives
-extraction. Even with a write edge collected just before removal, draining
-that batch does not wake the reader. A diagnostic read edge on the old
-readiness still wakes it. The negative test `removal_with_live_registration`
-requires the specific missing-wake failure; `removal_after_read_detachment`
-selects read instead and the detached wake reaches the original target.
-Both register the same descriptor again before draining, check the new
-reader stays asleep, then wake it separately. These are injected `edge`
-cuts, not kernel traces. Run `cargo +stable test --locked -p ritsu-core-proto
---lib removal_ -- --nocapture`. A wake-all contract would require a decision
-about extraction versus cancellation; promotion also removes a watch **but
-keeps** the readiness. Do not turn every withdrawal into a close.
+**Reachable in both cores.** A borrowed operation keeps the socket borrowed.
+An `Arc` must become unique to extract it; the two non-cloneable owned halves
+must match and reunite. Neither rule covers a hand-written poll: the borrow
+ends on `Pending`. The prototype's `PollState` keeps a readiness Arc and a
+ticket; the present core's keeps a listener. Neither holds the socket. The
+same applies after reuniting or taking the last handle. Duplicating a file
+descriptor does not duplicate its waiter rows. `into_std` uses `into_inner`;
+switching back to blocking mode afterwards cannot deliver a missing wake.
+
+The [shared public test](../crates/ritsu/tests/cases/poll_state.rs)
+`removal_ends_both_pending_polls` fills a socket, leaves its peer idle and
+keeps both registrations outside the owner. Before the fix extraction gave
+0 calls per side in both cores. Now extraction (descriptor still open) and
+drop give 1 each. Removal ends the subscription, not the stream: the caller
+must publish absence before teardown and check it on repoll (`NotConnected`
+in the test). No poll on the consumed socket is possible. Drop the old state
+rather than reuse it for another descriptor.
+
+**Final withdrawal only.** `Io::leave` calls `end_watch` after driver removal,
+not inside `remove_with`. `Home::remove` notifies both poll queues after
+native removal; fallback drops its poll queues after deregistration. Callbacks
+run outside driver and waiter locks. Promotion and relocation withdraw a key
+but retain the rows; worker shutdown reports closure separately and a later
+poll can migrate. In `removal_with_live_registration` a write edge leaves the
+reader for teardown. In `removal_after_read_detachment` the batch already
+owns it. Neither reaches the replacement. These are injected cuts, not kernel
+traces. Run `cargo +stable test --locked -p ritsu-core-proto --lib removal_`.
+The `scripts/readiness-proof.py` control reports read twice instead of write.
+
+**Comparison, Tokio 1.55.0.** [`into_std`](https://docs.rs/crate/tokio/1.55.0/source/src/net/tcp/stream.rs#276)
+uses [`PollEvented::into_inner`](https://docs.rs/crate/tokio/1.55.0/source/src/io/poll_evented.rs#135)
+to deregister. [`Registration::drop`](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/io/registration.rs#253)
+[clears and drops the two poll wakers](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/io/scheduled_io.rs#382)
+without calling them. Shutdown and final `ScheduledIo` drop wake all remaining
+waiters. Ritsu explicitly notifies its independently owned poll states.
 
 **Lifetime, tested not proved.** Before lookup a queued event has a key,
 not a source borrow. During collection the slab guard excludes removal.

@@ -382,7 +382,7 @@ impl<T: AsFd> Async<T> {
     }
 
     /// Remove the registration and return the descriptor, which stays in
-    /// nonblocking mode. Waits kept in a PollState receive no more events.
+    /// nonblocking mode. As on drop, wake pending polls to observe removal.
     pub fn into_inner(mut self) -> io::Result<T> {
         Ok(self.deregister().expect("descriptor taken"))
     }

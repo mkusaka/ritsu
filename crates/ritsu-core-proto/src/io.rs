@@ -56,6 +56,7 @@ impl<T: AsFd> Async<T> {
     }
 
     /// Return the descriptor, still nonblocking, after removing its registrations.
+    /// As on drop, wake pending polls to observe removal.
     pub fn into_inner(self) -> io::Result<T> {
         self.0.into_inner()
     }

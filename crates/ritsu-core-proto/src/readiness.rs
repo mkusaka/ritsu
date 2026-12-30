@@ -51,7 +51,7 @@ const CLOSED: u32 = 2;
 const URGENT: u32 = 4;
 #[cfg_attr(verus_only, verus_verify)]
 const WAITING: u32 = 8;
-/// The kernel refused to watch the source.
+/// The watch failed or ended.
 #[cfg_attr(verus_only, verus_verify)]
 const BROKEN: u32 = 16;
 /// Edges are counted in the rest of the word.
@@ -268,7 +268,7 @@ impl<W> Readiness<W> {
         drop(table);
     }
 
-    /// Whether the kernel refused to watch the source.
+    /// Whether the watch failed or ended.
     #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
     pub fn is_broken(&self) -> bool {
         Seen(self.read(Side::Read)).is_broken()
@@ -386,25 +386,26 @@ impl<W> Readiness<W> {
         }
     }
 
-    /// Refusal runs outside both locks. Call readers before detaching writers.
+    /// Registration failed or the owner went away. Run outside driver locks.
     #[cfg_attr(verus_only, verus_spec(
         with Tracked(read): Tracked<&mut Ghost<Batch<W>>>, Tracked(write): Tracked<&mut Ghost<Batch<W>>>, Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
         requires self.is_sound(), forall|f: F, w: W| f.requires((w,)),
         ensures final(sent)@ == old(sent)@ + contents(final(read)@) + contents(final(write)@),
-            final(read)@ == Some((Side::Read, signs, contents(final(read)@))),
-            final(write)@ == Some((Side::Write, Signs { urgent: false, ..signs }, contents(final(write)@))),
+            final(read)@ == Some((Side::Read, Signs { broken: true, closed: false, urgent: false }, contents(final(read)@))),
+            final(write)@ == Some((Side::Write, Signs { broken: true, closed: false, urgent: false }, contents(final(write)@))),
     ))]
-    pub(crate) fn refuse<F: FnMut(W)>(&self, signs: Signs, mut wake: F) {
+    pub(crate) fn end_watch<F: FnMut(W)>(&self, mut wake: F) {
+        let signs = Signs {
+            broken: true,
+            closed: false,
+            urgent: false,
+        };
         #[cfg(verus_only)]
         proof_with! { Tracked(read) }
         let readers = self.edge(Side::Read, signs);
         #[cfg(verus_only)]
         proof_with! { Tracked(sent) }
         readers.wake(&mut wake);
-        let signs = Signs {
-            urgent: false,
-            ..signs
-        };
         #[cfg(verus_only)]
         proof_with! { Tracked(write) }
         let writers = self.edge(Side::Write, signs);
