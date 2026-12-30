@@ -20,8 +20,8 @@ CASES = {
     HTTP + "lib.rs": [
         ("hpack_integer", HTTP + "h2/hpack/encode.rs", "out.push(tag | n as u8);", "out.push(tag | (n as u8 ^ 1));", "HPACK integer round trip"),
         ("hpack_huffman", HTTP + "h2/hpack/bits.rs", "output[written] = octet;", "output[written] = octet ^ 1;", "HPACK Huffman symbol"),
-        ("http1_head", HTTP + "encode.rs", "target.as_bytes(),", 'b"/",', "HTTP/1 request round trip"),
-        ("http1_response_head", HTTP + "encode.rs", "let start = status_line(status, &digits);\n    write_head(out, start, false", 'let start = status_line(status, b"200");\n    write_head(out, start, false', "HTTP/1 response status round trip"),
+        ("http1_head", HTTP + "outgoing.rs", 'let start: [&[u8]; 5] = [method, b" ", target, b" HTTP/1.1", b"\\r\\n"];', 'let start: [&[u8]; 5] = [method, b" ", b"/", b" HTTP/1.1", b"\\r\\n"];', "HTTP/1 request round trip"),
+        ("http1_response_head", HTTP + "encode.rs", "for part in status_line(status, &status.digits()) {", 'for part in status_line(status, b"100") {', "HTTP/1 response status round trip"),
         ("http1_chunk_short_size", HTTP + "framing.rs", "append_digit(value.unwrap(), input[i], 16)", "append_digit(value.unwrap(), input[i], 10)", "HTTP/1 short hexadecimal size"),
         ("http1_chunk_magnitude", HTTP + "framing.rs", "match total.checked_mul(radix) {", "match Some(total.saturating_mul(radix)) {", "HTTP/1 chunk magnitude"),
         ("http1_chunks", HTTP + "encode.rs", "write_chunk(out, data);", "write_chunk(out, &data[..data.len().saturating_sub(1)]);", "HTTP/1 chunk split round trip"),

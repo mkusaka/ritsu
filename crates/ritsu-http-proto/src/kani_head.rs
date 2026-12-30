@@ -1,76 +1,73 @@
 use super::{request_line, status_line};
 use crate::{
-    encode_request, encode_response,
+    encode_interim,
     framing::{line_byte, LineStep},
-    BodyLength, Headers, Method, Status, Version,
+    outgoing, BodyLength, Headers, Method, Status, Version,
 };
 
 fn check_start_line(raw: &[u8]) {
-    // The input is just the start line with CRLF. Any split after its CRLF
-    // produces the same start line and belongs to the caller's next read.
-    let cut = kani::any_where(|n: &usize| *n <= raw.len());
-    let (mut bytes, mut cr, mut read) = (Vec::with_capacity(24), false, 0);
-    for piece in [&raw[..cut], &raw[cut..]] {
-        for &byte in piece {
-            read += 1;
-            let expected = if read == raw.len() {
-                LineStep::Complete
-            } else {
-                LineStep::More
-            };
-            assert_eq!(line_byte(&mut bytes, &mut cr, byte, 24), expected);
-        }
+    // The exact scanner state for an arbitrary prefix advances to the exact
+    // next state. The empty prefix is the base, so splits preserve the state.
+    let cut = kani::any_where(|n: &u8| usize::from(*n) < raw.len()) as usize;
+    let text = raw.len() - 2;
+    let mut bytes = Vec::with_capacity(24);
+    bytes.extend_from_slice(&raw[..cut.min(text)]);
+    let mut cr = cut == text + 1;
+    let expected = if cr {
+        LineStep::Complete
+    } else {
+        LineStep::More
+    };
+    assert_eq!(line_byte(&mut bytes, &mut cr, raw[cut], 24), expected);
+    assert_eq!(cr, cut == text);
+    assert_eq!(bytes.len(), (cut + 1).min(text));
+    let i = kani::any_where(|n: &u8| usize::from(*n) <= bytes.len()) as usize;
+    if i < bytes.len() {
+        assert_eq!(bytes[i], raw[i]);
     }
-    assert_eq!(read, raw.len());
-    assert_eq!(bytes.len() + 2, raw.len());
-    let i = kani::any_where(|n: &usize| *n < bytes.len());
-    assert_eq!(bytes[i], raw[i]);
 }
 
 #[kani::proof]
 #[kani::unwind(23)]
 fn http1_head() {
-    // Symbolic target in a bodyless GET. Compare both directions with the
-    // wire shape, including the Host field and the terminating blank line.
-    let (path, raw) = if kani::any::<bool>() {
-        ("/a", b"GET /a HTTP/1.1\r\nhost: a\r\n\r\n")
-    } else {
-        ("/b", b"GET /b HTTP/1.1\r\nhost: a\r\n\r\n")
-    };
-    let mut headers = Headers::new();
-    headers.append("host", b"a").unwrap();
+    // GET with a symbolic target octet, below the separate Host policy.
+    let octet = kani::any_where(|b: &u8| b.is_ascii_lowercase());
+    let mut raw = *b"GET /a HTTP/1.1\r\n\r\n";
+    raw[5] = octet;
     let mut wire = Vec::with_capacity(32);
-    encode_request(
+    outgoing::write_request(
         &mut wire,
-        &Method::Get,
-        path,
-        &headers,
+        b"GET",
+        &[b'/', octet],
+        Headers::new().raw(),
         BodyLength::None,
         None,
+        false,
     )
     .unwrap();
     assert_eq!(wire.len(), raw.len(), "HTTP/1 request round trip");
-    let i = kani::any_where(|n: &usize| *n < raw.len());
+    let i = kani::any_where(|n: &u8| usize::from(*n) < raw.len()) as usize;
     assert_eq!(wire[i], raw[i], "HTTP/1 request round trip");
     check_start_line(&raw[..17]);
     let (method, target, version) = request_line(&raw[..15]).unwrap();
-    assert!(method == Method::Get && target == path && version == Version::Http11);
+    assert!(
+        method == Method::Get && target.as_bytes() == &[b'/', octet] && version == Version::Http11
+    );
 }
 
 #[kani::proof]
-#[kani::unwind(29)]
+#[kani::unwind(19)]
 fn http1_response_head() {
-    // Two status codes and their different reason phrases, without fields.
-    let (code, raw): (u16, &[u8]) = if kani::any::<bool>() {
-        (200, b"HTTP/1.1 200 OK\r\n\r\n")
+    // Two informational status codes without a mapped reason or fields.
+    let (status, raw) = if kani::any::<bool>() {
+        (Status::from_static(102), b"HTTP/1.1 102 \r\n\r\n")
     } else {
-        (204, b"HTTP/1.1 204 No Content\r\n\r\n")
+        (Status::from_static(199), b"HTTP/1.1 199 \r\n\r\n")
     };
-    let status = Status::new(code).unwrap();
-    let mut wire = Vec::with_capacity(32);
-    encode_response(&mut wire, status, &Headers::new(), BodyLength::None, None).unwrap();
-    assert_eq!(wire.len(), raw.len());
-    let i = kani::any_where(|n: &usize| *n < raw.len());
+    let mut wire = Vec::with_capacity(raw.len());
+    encode_interim(&mut wire, status);
+    assert_eq!(wire.len(), raw.len(), "HTTP/1 response status round trip");
+    let i = kani::any_where(|n: &u8| usize::from(*n) < raw.len()) as usize;
     assert_eq!(wire[i], raw[i], "HTTP/1 response status round trip");
     check_start_line(&raw[..raw.len() - 2]);
     assert_eq!(

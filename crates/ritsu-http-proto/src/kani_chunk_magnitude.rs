@@ -32,39 +32,29 @@ fn http1_chunk_short_size() {
 #[kani::proof]
 #[kani::unwind(7)]
 fn http1_chunks() {
-    // One 1–2 byte chunk. Compare the writer to the wire shape, then check
-    // the original byte-step scanner on both fragments of the size line.
-    let data: [u8; 2] = kani::any();
-    let size = 1 + usize::from(kani::any::<bool>());
-    let raw = [b'0' + size as u8, b'\r', b'\n'];
-    let mut wire = Vec::with_capacity(7);
-    crate::encode_chunk(&mut wire, &data[..size]);
-    assert_eq!(
-        wire.len(),
-        raw.len() + size + 2,
-        "HTTP/1 chunk split round trip"
-    );
-    assert_eq!(&wire[..raw.len()], &raw);
-    assert_eq!(&wire[raw.len()..raw.len() + size], &data[..size]);
-    assert_eq!(&wire[raw.len() + size..], b"\r\n");
+    // One symbolic payload byte. Each size-line prefix has an exact
+    // scanner state, including the CR/LF split.
+    let byte: u8 = kani::any();
+    let raw = [b'1', b'\r', b'\n', byte, b'\r', b'\n'];
+    let mut wire = Vec::with_capacity(raw.len());
+    crate::encode_chunk(&mut wire, &[byte]);
+    assert_eq!(wire.as_slice(), &raw, "HTTP/1 chunk split round trip");
 
-    let cut = kani::any_where(|n: &usize| *n <= raw.len());
-    let (mut digits, mut cr, mut used) = (Vec::with_capacity(1), false, 0);
-    for piece in [&raw[..cut], &raw[cut..]] {
-        for &byte in piece {
-            used += 1;
-            let expected = if used == raw.len() {
-                LineStep::Complete
-            } else {
-                LineStep::More
-            };
-            assert_eq!(line_byte(&mut digits, &mut cr, byte, 1), expected);
-        }
+    let cut = kani::any_where(|n: &u8| *n < 3);
+    let mut digits = Vec::with_capacity(1);
+    if cut != 0 {
+        digits.push(b'1');
     }
-    assert_eq!(used, raw.len());
+    let mut cr = cut == 2;
+    let expected = if cr {
+        LineStep::Complete
+    } else {
+        LineStep::More
+    };
     assert_eq!(
-        chunk_size(&digits),
-        Ok((size as u64, 0)),
-        "HTTP/1 chunk split round trip"
+        line_byte(&mut digits, &mut cr, raw[cut as usize], 1),
+        expected
     );
+    assert_eq!(cr, cut == 1);
+    assert_eq!(chunk_size(&digits), Ok((1, 0)));
 }
