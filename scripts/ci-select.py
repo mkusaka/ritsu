@@ -453,8 +453,10 @@ def pack(suites, full=False):
     groups, dedicated = {}, []
     for suite in suites:
         # Fresh mutations do not share answers. Give them the whole worker pool.
-        if full and suite == 'io-controls':
-            dedicated.append({'suites': suite, 'needs': 'verus', 'minutes': SUITES[suite]['fresh']})
+        # miri-proto runs four interpreters. Beside the other Miri suites it ran out of time.
+        if suite == 'miri-proto' or full and suite == 'io-controls':
+            rule = SUITES[suite]
+            dedicated.append({'suites': suite, 'needs': 'miri' if suite == 'miri-proto' else 'verus', 'minutes': rule.get('fresh', rule['minutes'])})
         else:
             groups.setdefault(SUITES[suite]["group"], []).append(suite)
 
