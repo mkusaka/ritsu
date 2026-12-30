@@ -238,7 +238,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         let slots = {
             let mut origins = self.origins.lock().unwrap();
             // Without a second owner nobody holds or awaits a permit.
-            origins.retain(|_, slots| Arc::strong_count(slots) > 1);
+            origins.retain(|_, slots| pool_open::keep_account(Arc::strong_count(slots)));
             origins
                 .entry(origin.clone())
                 .or_insert_with(|| {
@@ -633,6 +633,48 @@ mod tests {
             assert_eq!(client.0.connector.0.load(Ordering::Relaxed), 1);
             assert_eq!(client.open_connections(), 0);
         });
+    }
+
+    #[test]
+    fn a_close_is_not_a_permit_release() {
+        let client = Client::new(
+            TcpConnector::new(),
+            ClientConfig {
+                max_connections: 1,
+                max_connections_per_origin: 1,
+                ..ClientConfig::default()
+            },
+        );
+        let pool = &client.0.pool;
+        let url = Url::parse("http://a/").unwrap();
+        let origin = url.origin();
+        let mut noop = Context::from_waker(Waker::noop());
+        let std::task::Poll::Ready(lease) = std::pin::pin!(pool.acquire(origin)).poll(&mut noop)
+        else {
+            panic!("empty pool must admit the first request");
+        };
+        let opened = pool.open(origin, &lease.slots).unwrap();
+        let first = Arc::new(Flag::default());
+        let second = Arc::new(Flag::default());
+        let mut selected = Box::pin(pool.acquire(origin));
+        let mut next = std::pin::pin!(pool.acquire(origin));
+        assert!(selected
+            .as_mut()
+            .poll(&mut Context::from_waker(&Waker::from(first.clone())))
+            .is_pending());
+        assert!(next
+            .as_mut()
+            .poll(&mut Context::from_waker(&Waker::from(second.clone())))
+            .is_pending());
+        drop(opened);
+        assert_eq!(client.open_connections(), 0);
+        assert!(!first.0.load(Ordering::Relaxed));
+        drop(lease);
+        assert!(first.0.load(Ordering::Relaxed));
+        assert!(!second.0.load(Ordering::Relaxed));
+        drop(selected);
+        assert!(second.0.load(Ordering::Relaxed));
+        assert!(next.as_mut().poll(&mut noop).is_ready());
     }
 
     #[test]

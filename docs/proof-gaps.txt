@@ -76,7 +76,6 @@ direct  crates/ritsu-http/src/monitor.rs disconnected
 direct  crates/ritsu-http/src/monitor.rs drop
 direct  crates/ritsu-http/src/monitor.rs report
 direct  crates/ritsu-http/src/monitor.rs request
-direct  crates/ritsu-http/src/pool.rs acquire
 direct  crates/ritsu-http/src/pool_open.rs decrement
 direct  crates/ritsu-http/src/pool_open.rs increment
 direct  crates/ritsu-stress/src/probe.rs wake

@@ -1,8 +1,8 @@
 use super::*;
 #[path = "capacity_steps.rs"]
 mod capacity;
-pub(super) use capacity::evict;
 use capacity::{complete, release, reserve, Opening::*};
+pub(super) use capacity::{evict, keep_account};
 
 impl capacity::Counter for &AtomicUsize {
     fn read(&self) -> usize {
@@ -62,9 +62,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
             }
         })?;
         drop(victim);
-        if let Some(place) = replacement {
-            opened.origin = place;
-        }
+        drop(capacity::rebind(&mut opened.origin, replacement));
         Some(opened)
     }
 }

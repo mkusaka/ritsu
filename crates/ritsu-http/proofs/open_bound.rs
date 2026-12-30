@@ -151,9 +151,42 @@ fn retire<C: Counter>(c: &mut C, Ghost(limit): Ghost<usize>, Ghost(l): Ghost<Led
     requires l.tracks(*old(c),limit), l.live.contains(id),
     ensures l.retire(id).tracks(*final(c),limit), !l.retire(id).live.contains(id),
         l.retire(id).next == l.next, count(*final(c)) + 1 == count(*old(c)),
+        (count(*final(c)) == 0) == (l.live == set![id]),
 {
     proof { assert(l.live.len() > 0); }
     release(c);
+    proof {
+        if count(*c) == 0 {
+            assert(l.retire(id).live =~= Set::<nat>::empty());
+            assert(l.live =~= set![id]);
+        }
+    }
+}
+
+// One Arc per live Place, plus the map and possibly leases or waiters.
+fn retain_account<C>(owners: usize, c: &C, Ghost(limit): Ghost<usize>, Ghost(l): Ghost<Ledger>)
+    -> (keep: bool)
+    requires l.tracks(*c,limit), owners >= 1 + l.live.len(),
+    ensures !keep ==> count(*c) == 0 && l.live == Set::<nat>::empty(),
+        owners > 1 ==> keep, owners == 1 ==> !keep,
+{
+    keep_account(owners)
+}
+
+// At the post-destruction cut the victim still owns its old serial.
+// Serials are local to c; a different account can reuse the same number.
+fn transfer<C: Counter,P>(origin: &mut P, replacement: P, c: &mut C,
+    Ghost(limit): Ghost<usize>, Ghost(l): Ghost<Ledger>, Ghost(serial): Ghost<spec_fn(P) -> nat>)
+    requires l.tracks(*old(c),limit), l.live.contains(serial(*old(origin))),
+    ensures *final(origin) == replacement,
+        l.retire(serial(*old(origin))).tracks(*final(c),limit),
+        !l.retire(serial(*old(origin))).live.contains(serial(*old(origin))),
+        forall|id:nat| id != serial(*old(origin)) ==>
+            l.retire(serial(*old(origin))).live.contains(id) == l.live.contains(id),
+        (count(*final(c)) == 0) == (l.live == set![serial(*old(origin))]),
+{
+    let displaced = rebind(origin,Some(replacement)).unwrap();
+    retire(c,Ghost(limit),Ghost(l),Ghost(serial(displaced)));
 }
 
 // A close between the load and RMW can only improve the bound.
