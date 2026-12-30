@@ -38,7 +38,42 @@ impl Drop for Opened {
     }
 }
 
+/// Released after returning or closing the connection. The selected
+/// waiter owns a permit, not a reservation on a specific idle stream.
+pub(super) struct Lease {
+    _origin: OwnedPermit,
+    /// Keeps the entry of this origin alive.
+    pub(super) slots: Arc<OriginSlots>,
+    _total: OwnedPermit,
+}
+
 impl<S: AsyncRead + AsyncWrite> Pool<S> {
+    /// Wait in line for this origin, then in line for the total. No holder
+    /// of a total permit waits for an origin, so this cannot deadlock.
+    /// Dropping the future gives up both places.
+    pub(super) async fn acquire(&self, origin: &Origin) -> Lease {
+        let slots = {
+            let mut origins = self.origins.lock().unwrap();
+            // Without a second owner nobody holds or awaits a permit.
+            origins.retain(|_, slots| keep_account(Arc::strong_count(slots)));
+            origins
+                .entry(origin.clone())
+                .or_insert_with(|| {
+                    Arc::new(OriginSlots {
+                        permits: Semaphore::new(self.max_per_origin),
+                        open: AtomicUsize::new(0),
+                        total: self.open.clone(),
+                    })
+                })
+                .clone()
+        };
+        Lease {
+            _origin: slots.permits.acquire().await,
+            slots,
+            _total: self.slots.acquire().await,
+        }
+    }
+
     // A lease need not imply a free place: detached streams still count
     // until their destructors return. Never wait for those under the lock.
     pub(super) fn open(&self, origin: &Origin, slots: &Arc<OriginSlots>) -> Option<Opened> {

@@ -96,6 +96,14 @@ A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct fa
 
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 
+**Count the wait as well as the operation.** [Server-only echo counts](echo-cost.md#forced-park-changes-the-instruction-bill) differed by at most 3.0% between adjacent sample slopes when the peer verified a park, but by up to 30.6% in unforced short trains. An instruction budget that spans a wait needs an explicit batching and parking condition. Run the actual CPU and tail screen separately.
+
+An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
+if a generation sampled **before** the call still matches after enrollment.
+Count reports even without waiters. Another waiter's clear is not evidence
+that this waiter retried. The saved syscall trades against a shared update
+on every report.
+
 **Next places:** metadata of files, and name resolution from a cache (idea).
 
 ## 4. Meet less often, and take more each time
@@ -155,6 +163,10 @@ For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just
 move allocations to the next request. Separate shared table growth from
 per-connection reservations; see the [idle connection counts](connection-memory.md).
+Check the largest suspended phase too: setup can determine the size of the
+whole future long after it finishes. A temporary box helps only if another
+phase does not need the same space, and costs an allocation at setup
+([TLS example](tls-idle.md#counts)).
 
 ## 6. Count who can run, not who exists
 

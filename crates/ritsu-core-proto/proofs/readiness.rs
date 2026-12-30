@@ -11,8 +11,8 @@
 //
 // Replaced here:
 // - The atomic integer. Each exchange is proved to be a step of the rules below.
-// - The mutex. That only one thread has the lock is assumed, and that it finds what the last one
-//   left behind. `unlock` requires that this is in order.
+// - Successful std lock and guard drop are modelled by vstd exclusive acquisition and release.
+//   Poison, panic and unwinding are outside this normal-return path.
 // The guard contains the production waiter table and the ghost views of both words.
 //
 // Assumed: sequential consistency, which production asks for with SeqCst. Fewer than 2^27 edges
@@ -235,7 +235,8 @@ impl Hand {
 pub mod waiters {
 use super::*;
 use super::sys::sync::atomic::{Kept, Shared};
-pub use super::storage::{Number, Woken};
+pub use super::storage::{Number, Woken, Table};
+use vstd::rwlock::WriteHandle;
 verus! {
 // Who has the lock has the views of both sides, and may take one step that changes no word.
 pub tracked struct Hands {
@@ -316,13 +317,32 @@ impl Hands {
     }
 }
 // The rows, together with the lock.
-pub struct Table<W> { pub rows: storage::Table<W>, pub hands: Tracked<Hands> }
-impl<W> Table<W> {
+pub struct Saved<T> { pub rows: T, pub hands: Tracked<Hands> }
+pub type Policy<T> = spec_fn(Saved<T>) -> bool;
+pub open spec fn policy<W>(a: Ids, b: Ids) -> Policy<Table<W>> {
+    |t: Saved<Table<W>>| {
+        let h = t.hands@;
+        &&& h.has(0) && h.has(1) && h.read.constant() == a && h.write.constant() == b
+        &&& h.first->0@.work is Settled && h.first->0@.row == t.rows.values(0).len()
+        &&& h.second->0@.work is Settled && h.second->0@.row == t.rows.values(1).len()
+    }
+}
+#[verifier::reject_recursive_types(T)]
+pub struct MutexGuard<'a,T> {
+    pub rows: T, pub hands: Tracked<Hands>, pub handle: WriteHandle<'a, Saved<T>, Policy<T>>,
+}
+impl<'a,W> MutexGuard<'a,Table<W>> {
     pub open spec fn row(&self, side: int) -> nat { self.rows.values(side).len() }
     pub open spec fn view(&self, side: int) -> View { self.hands@.of(side)->0@ }
     pub open spec fn is_whole(&self, a: Ids, b: Ids) -> bool {
         self.hands@.first is Some && self.hands@.first->0.id() == a.view && self.hands@.second is Some && self.hands@.second->0.id() == b.view
             && self.hands@.read.constant() == a && self.hands@.write.constant() == b
+            && self.handle.rwlock().pred() == policy::<W>(a, b)
+    }
+    pub fn release(self, Ghost(a): Ghost<Ids>, Ghost(b): Ghost<Ids>)
+        requires self.is_whole(a,b), self.is_settled(),
+    {
+        self.handle.release_write(Saved { rows: self.rows, hands: self.hands });
     }
     pub open spec fn is_settled_at(&self, side: int) -> bool { self.view(side).work is Settled && self.view(side).row == self.row(side) }
     pub open spec fn is_settled(&self) -> bool { self.is_settled_at(0) && self.is_settled_at(1) }
@@ -338,7 +358,7 @@ impl<W> Table<W> {
             hand.edge is Some, hand.edge->0.id() == old(self).hands@.kept(side).constant().edges,
         ensures
             final(self).rows == old(self).rows, final(self).hands@.same_rest(old(self).hands@, side), final(self).hands@.has(side),
-            final(self).view(side).row == 0,
+            final(self).handle == old(self).handle, final(self).view(side).row == 0,
         opens_invariants any
     { self.hands.borrow_mut().edge_comes(side, hand); }
     pub proof fn row_has_changed(tracked &mut self, side: int)
@@ -347,13 +367,14 @@ impl<W> Table<W> {
             old(self).view(side).work is Open && old(self).row(side) > 0 || old(self).view(side).work is Settled && old(self).row(side) <= old(self).view(side).row,
         ensures
             final(self).rows == old(self).rows, final(self).hands@.same_rest(old(self).hands@, side), final(self).hands@.has(side),
+            final(self).handle == old(self).handle,
             final(self).view(side).row == final(self).row(side), final(self).row(side) > 0 ==> final(self).view(side).work is Settled,
         opens_invariants any
     {
         let ghost row = self.row(side);
         self.hands.borrow_mut().row_changes(side, row);
     }
-    pub open spec fn same_but(&self, before: &Self, side: int) -> bool { self.hands@ == before.hands@ && self.row(1 - side) == before.row(1 - side) }
+    pub open spec fn same_but(&self, before: &Self, side: int) -> bool { self.handle == before.handle && self.hands@ == before.hands@ && self.row(1 - side) == before.row(1 - side) }
     pub open spec fn has_stored(&self, before: &Self, side: int) -> bool { self.same_but(before, side) && self.row(side) > 0 }
     pub fn is_empty(&self, side: super::readiness::Side) -> (out: bool)
         ensures out == (self.row(side as int) == 0),
@@ -379,34 +400,44 @@ impl<W> Table<W> {
 }
 }
 
-pub mod sys { pub mod sync {
+pub mod sys {
+use super::*;
+#[verus_verify]
+#[verus_spec(with Ghost(a): Ghost<Ids>, Ghost(b): Ghost<Ids>
+    requires table.is_whole(a,b), table.is_settled())]
+pub fn release<W>(table: waiters::MutexGuard<'_,storage::Table<W>>) {
+    verus_exec_expr!(table.release(Ghost(a), Ghost(b)));
+}
+pub mod sync {
 use super::super::*;
 use super::super::waiters::*;
+pub use super::super::waiters::MutexGuard;
+use vstd::rwlock::RwLock;
 verus! {
-// Who has the guard has the table.
-pub type MutexGuard<'a, T> = T;
-#[verifier::external_body]
 #[verifier::reject_recursive_types(T)]
-pub struct Mutex<T> { what: core::marker::PhantomData<T> }
+pub struct Mutex<T> { inner: RwLock<Saved<T>, Policy<T>>, a: Ghost<Ids>, b: Ghost<Ids> }
 impl<W> Mutex<Table<W>> {
-    pub uninterp spec fn guards(&self, a: Ids, b: Ids) -> bool;
-    // The lock is assumed: only one thread has the table, and `unlock` has left it in order.
-    #[verifier::external_body]
-    pub fn lock(&self) -> (out: Result<Table<W>, ()>)
+    pub closed spec fn guards(&self, a: Ids, b: Ids) -> bool {
+        self.a@ == a && self.b@ == b && self.inner.pred() == policy::<W>(a,b)
+    }
+    pub fn lock(&self) -> (out: Result<MutexGuard<'_,Table<W>>, ()>)
+        requires exists|a: Ids, b: Ids| #[trigger] self.guards(a,b),
         ensures out is Ok, out->Ok_0.is_settled(), out->Ok_0.may_step(), forall|a: Ids, b: Ids| #[trigger] self.guards(a, b) ==> out->Ok_0.is_whole(a, b),
-    { unimplemented!() }
-    // What is assumed of a new mutex: it keeps a table that is in order.
-    #[verifier::external_body]
-    pub fn new(table: Table<W>, Ghost(a): Ghost<Ids>, Ghost(b): Ghost<Ids>) -> (out: Self)
-        requires table.is_whole(a, b), table.is_settled(),
+    {
+        let (saved, handle) = self.inner.acquire_write();
+        let tracked mut hands = saved.hands.get();
+        let tracked credit = create_open_invariant_credit();
+        proof { hands.credit = Some(credit); }
+        Ok(MutexGuard { rows: saved.rows, hands: Tracked(hands), handle })
+    }
+    pub fn new(table: Saved<Table<W>>, Ghost(a): Ghost<Ids>, Ghost(b): Ghost<Ids>) -> (out: Self)
+        requires policy::<W>(a,b)(table),
         ensures out.guards(a, b),
-    { unimplemented!() }
-}
-impl<W> Default for Mutex<Table<W>> {
-    #[verifier::external_body]
-    fn default() -> Self { unimplemented!() }
+    { Mutex { inner: RwLock::new(table, Ghost(policy::<W>(a,b))), a: Ghost(a), b: Ghost(b) } }
 }
 }
+// Rust signatures for the unchecked Default impl only. The proof starts at start().
+impl<W> Default for Mutex<Table<W>> { fn default() -> Self { unimplemented!() } }
 pub mod atomic {
 use super::*;
 verus! {
@@ -442,8 +473,6 @@ impl AtomicU32 {
         let tracked kept = vstd::modes::tracked_static_ref(shared);
         (AtomicU32 { bits, shared: Tracked(kept) }, Tracked(mine), Tracked(kept))
     }
-    #[verifier::external_body]
-    pub fn new(value: u32) -> Self { unimplemented!() }
     pub fn load(&self, order: Ordering) -> u32
         requires self.is_sound(),
     {
@@ -486,6 +515,7 @@ impl AtomicU32 {
     }
 }
 }
+impl AtomicU32 { pub fn new(_: u32) -> Self { unimplemented!() } }
 #[verus_verify]
 impl AtomicU32 {
     #[verus_spec(out =>
@@ -523,7 +553,7 @@ fn start<W>(initial: std::num::NonZeroU32) -> (out: ([sys::sync::atomic::AtomicU
 {
     let (read, Tracked(first), Tracked(for_read)) = sys::sync::atomic::AtomicU32::make();
     let (write, Tracked(second), Tracked(for_write)) = sys::sync::atomic::AtomicU32::make();
-    let table = waiters::Table {
+    let table = waiters::Saved {
         rows: storage::Table::empty(initial),
         hands: Tracked(waiters::Hands { first: Some(first), second: Some(second), read: for_read, write: for_write, credit: None }),
     };

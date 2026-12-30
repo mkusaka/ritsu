@@ -267,9 +267,14 @@ fn main() {
         signal.sync();
         print!("{core} {kind} {i}: ");
         let before = count::snapshot();
+        let mut warm = None;
         if let Some(mut io) = tls {
             let mut sent = 1;
-            for _ in 0..16 {
+            for pair in 0..16 {
+                if pair == 1 {
+                    signal.sync();
+                    warm = Some(count::calls());
+                }
                 for payload in [&[42][..], &[42; 16384][..]] {
                     io.write_all(payload).unwrap();
                     io.flush().unwrap();
@@ -282,7 +287,7 @@ fn main() {
             assert_eq!(signal.received.load(SeqCst), N + 1);
             signal.sync();
         }
-        count::end(before);
+        count::end(before, warm);
         peers.push(peer);
     }
     std::process::exit(0);

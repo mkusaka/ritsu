@@ -22,6 +22,23 @@ macro_rules! readiness_steps {
     }
 }
 
+macro_rules! generation_steps {
+    ($emit:ident) => {
+        $emit! {
+            #[allow(dead_code)] // Only the opt-in driver publishes reports.
+            fn advance_report(word:usize)->usize {
+                if word == usize::MAX { word } else { word + 1 }
+            }
+            fn unchanged(missed:Option<usize>, current:usize)->bool {
+                match missed {
+                    Some(seen) => seen != usize::MAX && seen == current,
+                    None => false,
+                }
+            }
+        }
+    };
+}
+
 // Even: try. Odd: drained. The last even value permanently permits reads.
 // kqueue does not use this step; the readiness proof checks it on both hosts.
 #[cfg_attr(target_os = "macos", allow(unused_macros))]

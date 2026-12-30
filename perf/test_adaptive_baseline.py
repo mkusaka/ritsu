@@ -1,7 +1,10 @@
 """Check the split rescue plumbing without starting a benchmark."""
+from contextlib import redirect_stdout
 import csv
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -44,6 +47,23 @@ class JoinedScreen(unittest.TestCase):
             baseline.build_prototypes((baseline.ADAPTIVE, baseline.SHARDS))
             run.assert_called_once()
             self.assertIn("proto-shards", run.call_args.args)
+
+    def test_report_pairs_the_two_joined_revisions(self):
+        old = baseline.SHARDS + "+base"
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            host = root / "baseline-any-1"
+            host.mkdir()
+            (host / "any.csv").write_text(
+                "scenario,runtime,round,metric,value\n"
+                f"rest-burst-64,{old},0,cpu_us,10\n"
+                f"rest-burst-64,{baseline.SHARDS},0,cpu_us,8\n"
+                f"rest-burst-64,{old},0,p99_us,50\n"
+                f"rest-burst-64,{baseline.SHARDS},0,p99_us,45\n")
+            with redirect_stdout(StringIO()) as printed:
+                baseline.compare(SimpleNamespace(root=root, runtimes=(old, baseline.SHARDS)))
+            self.assertIn("(base 0.80-0.80)", printed.getvalue())
+            self.assertIn("(base 0.90-0.90)", printed.getvalue())
 
     def test_recalibration_needs_three_valid_hosts_for_each_depth(self):
         with TemporaryDirectory() as folder:

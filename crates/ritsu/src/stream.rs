@@ -53,10 +53,12 @@ pub trait Stream {
     /// Give up a place in a queue shared with other consumers.
     ///
     /// A pending receiver can be the one selected for the next value. If its
-    /// task stops polling, other receivers miss that wake. Dropping a pending
-    /// [next](Self::next) calls this. Call it yourself after a pending
-    /// [poll_next](Self::poll_next) if the stream will stay idle. No element
-    /// or other progress is lost, and the next poll queues again.
+    /// task stops polling, other receivers miss that wake. Dropping a
+    /// [next](Self::next) that was polled calls this. Call it yourself after
+    /// [poll_next](Self::poll_next) if the stream will stay idle, also if it
+    /// returned an element, since a buffer or a timeout can still wait for its
+    /// source then. No element or other progress is lost, and the next poll
+    /// queues again.
     ///
     /// The default does nothing. Adapters forward to their source.
     fn release(self: Pin<&mut Self>) {}
@@ -71,7 +73,7 @@ pub trait Stream {
     {
         Next {
             stream: self,
-            pending: false,
+            polled: false,
         }
     }
 
@@ -199,6 +201,7 @@ pub trait Stream {
             timer: None,
             clock,
             limit,
+            over: false,
         }
     }
 
@@ -222,19 +225,18 @@ pub trait Stream {
 #[must_use = "futures do nothing unless polled"]
 pub struct Next<'a, S: Stream + Unpin> {
     stream: &'a mut S,
-    pending: bool,
+    polled: bool,
 }
 impl<S: Stream + Unpin> Future for Next<'_, S> {
     type Output = Option<S::Item>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<S::Item>> {
-        let next = Pin::new(&mut *self.stream).poll_next(cx);
-        self.pending = next.is_pending();
-        next
+        self.polled = true;
+        Pin::new(&mut *self.stream).poll_next(cx)
     }
 }
 impl<S: Stream + Unpin> Drop for Next<'_, S> {
     fn drop(&mut self) {
-        if self.pending {
+        if self.polled {
             Pin::new(&mut *self.stream).release();
         }
     }
@@ -538,6 +540,8 @@ pin_project! {
         timer: Option<C::Sleep>,
         clock: C,
         limit: Duration,
+        // The time is up, and the source has one more poll.
+        over: bool,
     }
 }
 impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
@@ -547,6 +551,9 @@ impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
     }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
+        let last = std::mem::take(this.over);
+        // Without budget a source yields, whether or not it has an element.
+        let spent = crate::coop::exhausted() && !last;
         if let Poll::Ready(next) = this.stream.poll_next(cx) {
             this.timer.set(None);
             return Poll::Ready(next.map(Ok));
@@ -556,6 +563,11 @@ impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
             this.timer.set(Some(this.clock.sleep_until(deadline)));
         }
         ready!(this.timer.as_mut().as_pin_mut().unwrap().poll(cx));
+        if spent {
+            this.timer.set(Some(this.clock.sleep_until(Duration::ZERO)));
+            *this.over = true;
+            return crate::coop::defer(cx);
+        }
         this.timer.set(None);
         Poll::Ready(Some(Err(Elapsed)))
     }

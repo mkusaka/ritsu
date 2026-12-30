@@ -283,9 +283,9 @@ macro_rules! endpoints {
     };
 }
 
-/// A bounded, ordered history where every receiver sees every value.
+/// A bounded, ordered history with a separate cursor for each receiver.
 ///
-/// Sending never waits. When the history is full the oldest value is dropped,
+/// Sending never waits for space. A full history drops the oldest value,
 /// and a receiver that had not read it gets [`RecvError::Lagged`] with the
 /// number of missed values before it resumes at the oldest retained one.
 /// The channel drops each value once every receiver has read it or is gone. A

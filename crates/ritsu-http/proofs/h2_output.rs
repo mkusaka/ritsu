@@ -22,6 +22,8 @@ mod locked;
 mod routes;
 #[path = "support/h2_routes.rs"]
 mod routing;
+#[path = "support/h2_outcomes.rs"]
+mod outcomes;
 #[path = "../src/h2/ledger.rs"]
 mod ledger;
 #[path = "../src/h2/settlement.rs"]
@@ -595,7 +597,7 @@ fn terminal_grant<P: credit::Command,W:Transport,M:Shutdown<H>,R,H>(
     let ghost original = *row;
     assert(live@[index as int] == original);
     assert(routing::tracks(live@,high,original,false));
-    let (lost,_) = routing::follow(&mut live,high,key,Ghost(original),steps);
+    let (lost,_,_) = routing::follow(&mut live,high,key,Ghost(original),steps);
     let hit = routes::find(&live,key.id());
     if let Some(old_row) = lost {
         assert(hit.is_none() && old_row.mail == *mail);
@@ -642,8 +644,7 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter, M: Shutdown<H>
     let Ok(mut charge) = ledger::reserve(server, used, queued, limit, n, true) else { return false; };
     let mut q = [None, None];
     let mut slot = Slot::Empty;
-    let new = Row { key, mail: mailbox, command: None, offset: 0, receipt: None,
-        request: None, child: None, finished: false, draining: false, expires: 0 };
+    let new = routes::open(key,mailbox,None,None,0);
     routes::admit(&mut live,new);
     assert(live@[live@.len()-1] == new);
     assert(routing::tracks(live@,streams::key_id(key),new,false));
@@ -658,7 +659,7 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter, M: Shutdown<H>
         proof { waiting = restored; }
     }
     let tracked (journal,guard) = acquire(waiting,key,slot,&ticket);
-    let (early,high) = routing::follow(&mut live,key.id(),key,Ghost(new),queued_steps);
+    let (early,high,_) = routing::follow(&mut live,key.id(),key,Ghost(new),queued_steps);
     let found = routes::keyed(&live,key);
     if let Some(old_row) = early {
         assert(found.is_none() && old_row.mail == *mail);

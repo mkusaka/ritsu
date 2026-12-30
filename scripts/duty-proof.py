@@ -172,6 +172,7 @@ def check_delivery():
             "else { self.driver.duty.sleep(place, &mut sleeper); }",
             "Asleep::new(self, current, own); if self.owns_events() { self.driver.duty.sleep_owned(place, &mut sleeper, true); } "
             "else { self.driver.duty.sleep_at_end(place, &mut sleeper); }",
+            "let (duty, places) = Duty::new( self.workers, !owned && self.watch.is_some() && !lookout_watches(self.watch), );",
             "if self.shared.owns_events() { self.shared.lookout.leave_owner(self.own.me); } "
             "else { self.shared.lookout.leave(); } self.own.kept.take()",
             "self.lookout.stop(); self.exits.announce(self.close_events());",
@@ -189,6 +190,8 @@ def check_delivery():
             "let queued = queued.after_unlock(locked); if here { queued.by_itself(); shared.offer(pile); } "
             "else { shared.tell(queued, movable); }",
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
+            "let found = self.queue.movable() > 0; if !found { "
+            "duty.withdraw(Empty::seen(self.worker.number, &mut self.queue)); } found",
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
             "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
@@ -242,23 +245,34 @@ def check_delivery():
             "token::try_park(&mut &self.seats[me.worker].token)",
             "sleep::find(&self.seats[ring.worker].in_queue, ring)",
             "fn waiter(&self) -> usize { self.role.load(SeqCst) }",
+            "self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);",
+            "self.used.fetch_add(1, SeqCst); (Use(()), Attend(()))",
+            "fn remove(&self, _one: Use) { self.used.fetch_sub(1, SeqCst); }",
         ],
-        "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
+        "duty.rs": [
+            "match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }",
+            "self.marks.take_token(me); sleeper.keep(parked); } self.marks.clear_asleep(me); self.deliver(me, sleeper);",
+        ],
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
         # src/sys/epoll.rs is the kernel boundary of the split-wait model.
         "sys/epoll.rs": [
             "for fd in std::iter::once(&self.bell).chain(&self.timer) { epoll::delete(&self.epoll, fd)?; "
             "epoll::add( &park, fd, EventData::new_u64(NOTIFY), EventFlags::IN | EventFlags::ET, )?; } "
             "epoll::add( &park, &self.epoll, EventData::new_u64(NOTIFY), EventFlags::IN, )?;",
+            "let deadline = if first.is_none() || self.set_alarm(|| first) { limit } "
+            "else { first.into_iter().chain(limit).min() }; self.fetch(raw, events, super::limit(false, deadline));",
         ],
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
         "driver.rs": [
+            "let mut driver = Self::build(Kind::Worker, 0, 0, duty)?; driver.descriptors = Some(descriptors);",
             "let (alarm, first) = self.timers.add(current, due, waker, || { let (one, attend) = self.duty.add(); "
             "by = Some(attend); one }); if self.bells.is_empty() { if first && current.is_none() { self.queue.notify(); } "
             "return alarm; } if let Some(waiter) = crate::timers::deadline::hasten(first, current, || self.duty.waiter()) "
             "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } if by.is_some() { self.attend(by); }",
-            "self.queue .wait(raw, events, false, || self.timers.first(), limit);",
+            "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
+            "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
+            "self.queue.wait(raw, events, false, first, limit);",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
             "else { self.bells[ring.worker].0.ring(); } }",

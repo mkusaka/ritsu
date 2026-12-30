@@ -354,16 +354,14 @@ impl Streams {
             assert(*self == (Streams { controls: self.controls, rates: self.rates, ..*old(self) }));
             assert(reset_cost(*old(self), *self, Ok(Action::Reset(id, error))));
         }
-        if let Some(i) = self.find(self.key(id)) {
+        let index = self.find(self.key(id));
+        #[cfg(verus_only)]
+        proof_decl! { let ghost before = *self; }
+        if let Some(i) = index {
             self.close(i, true, true);
-            #[cfg(verus_only)]
-            proof! {
-                assert forall|k:int| 0 <= k < old(self).live.len() && old(self).live@[k].id == id
-                    implies k == i by { assert(old(self).live@[i as int].id == id); }
-            }
         }
         #[cfg(verus_only)]
-        proof! { assert(base(*old(self), *self)); }
+        proof! { rejected_row(*old(self), before, *self, id, index); }
         Ok(Action::Reset(id, error))
     }
 
@@ -394,6 +392,9 @@ impl Streams {
         ensures passive(*old(self), *final(self), r),
             stale_key(*old(self),key) ==> *final(self) == *old(self) && r == Ok(Action::None),
             r.is_ok() && !stale_key(*old(self),key) ==> cancelled(*old(self), *final(self), key_id(key)),
+            !stale_key(*old(self),key) && r.is_ok() ==> r == Ok(Action::Reset(key_id(key),
+                if local_end(*old(self), key) { Error::NoError } else { Error::Cancel })),
+            valid(*final(self)), r.is_ok() ==> stale_key(*final(self), key),
             reset_cost(*old(self), *final(self), r),
     ))]
     pub fn cancel(&mut self, key: Key) -> Result<Action<'static>, Error> {

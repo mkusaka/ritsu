@@ -216,6 +216,36 @@ fn an_early_response_leaves_the_request_unfinished_until_asked() {
 }
 
 #[test]
+fn an_upload_can_finish_after_the_peer_half_closes() {
+    use ritsu::io::{AsyncWrite, Transfer};
+
+    for reply in [OK, "HTTP/1.1 200 OK\r\n\r\nok"] {
+        let (near, mut far) = pipe(256);
+        within(async {
+            Transfer::new(reply.as_bytes())
+                .write_all(&mut far)
+                .await
+                .unwrap();
+            far.close_write().await.unwrap();
+
+            let (tx, rx) = channel::bounded(1);
+            let mut c = ClientConnection::new(near, ConnectionConfig::default());
+            let body = Body::stream(None, stream::from_receiver(rx));
+            c.send(&Method::Post, "/", &host(), body).await.unwrap();
+            assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
+            tx.send(Ok(b"late".to_vec())).await.unwrap();
+            drop(tx);
+            c.finish_request().await.unwrap();
+            drop(c);
+
+            let mut sent = Vec::new();
+            while far.read_append(&mut sent, 256).await.unwrap() != 0 {}
+            assert!(sent.ends_with(b"\r\n\r\n4\r\nlate\r\n0\r\n\r\n"));
+        });
+    }
+}
+
+#[test]
 fn a_refusal_is_readable_after_the_server_stops_reading() {
     let (near, mut far) = pipe(2000);
     let executor = LocalExecutor::new();
@@ -236,6 +266,58 @@ fn a_refusal_is_readable_after_the_server_stops_reading() {
     executor
         .run_until(ritsu::time::timeout(Duration::from_secs(30), run))
         .expect("test timed out");
+}
+
+#[test]
+fn response_timeout_starts_after_the_request_is_flushed() {
+    use ritsu::{io::AsyncWrite, time::Timer};
+    use std::{io, time::Instant};
+
+    struct Buffered {
+        ready: Option<Instant>,
+        reply: Script,
+        flushed: bool,
+    }
+    impl AsyncRead for Buffered {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            if !self.flushed {
+                std::future::pending::<()>().await;
+            }
+            self.reply.read(dst).await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            Ok(src.len())
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            let ready = *self
+                .ready
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(80));
+            Timer::at(ready).await;
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = Duration::from_millis(20);
+    let (reply, _) = Script::new([Step::Pause(Duration::from_millis(2)), Step::Data(OK.into())]);
+    within(async {
+        let mut c = ClientConnection::new(
+            Buffered {
+                ready: None,
+                reply,
+                flushed: false,
+            },
+            config,
+        );
+        let head = c
+            .send(&Method::Get, "/", &host(), Body::empty())
+            .await
+            .unwrap();
+        assert_eq!(head.status, Status::OK);
+    });
 }
 
 #[test]
@@ -311,4 +393,52 @@ fn a_stalled_upload_looks_for_an_early_response_before_failing() {
             assert!(!c.is_reusable());
         }
     });
+}
+
+#[test]
+fn interrupted_output_does_not_restart_the_write_timeout() {
+    use ritsu::io::AsyncWrite;
+    use std::{io, time::Instant};
+
+    struct Interrupted {
+        flush: bool,
+        until: Instant,
+    }
+    impl Interrupted {
+        fn check(&self, flush: bool) -> io::Result<()> {
+            match self.flush == flush && Instant::now() < self.until {
+                true => Err(io::ErrorKind::Interrupted.into()),
+                false => Ok(()),
+            }
+        }
+    }
+    impl AsyncRead for Interrupted {
+        async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Interrupted {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            self.check(false).map(|()| src.len())
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            self.check(true)
+        }
+    }
+
+    let mut config = ConnectionConfig::default();
+    config.write_timeout = Duration::from_millis(20);
+    config.response_timeout = Duration::from_millis(20);
+    for flush in [false, true] {
+        let until = Instant::now() + Duration::from_millis(300);
+        let result = within(async {
+            ClientConnection::new(Interrupted { flush, until }, config.clone())
+                .send(&Method::Get, "/", &host(), Body::empty())
+                .await
+        });
+        assert!(
+            matches!(result, Err(Error::Timeout("write"))),
+            "{flush}: {result:?}"
+        );
+    }
 }

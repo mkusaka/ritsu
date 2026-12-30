@@ -131,16 +131,19 @@ pub closed spec fn valid(s: Streams) -> bool {
     &&& timed(s.download, s.now)
     &&& (s.transport.is_some() ==> timed(s.transport.unwrap(), s.now))
     &&& (s.awaiting.is_some() ==> s.awaiting.unwrap() <= s.now)
-    &&& forall|i: int| 0 <= i < 6 ==> #[trigger] s.rates.0[i].at <= s.now
-        && s.rates.0[i].rate <= 4096 && s.rates.0[i].tokens <= 1000 * s.rates.0[i].rate
+    &&& valid_rates(s.rates, s.now)
+}
+
+spec fn valid_rates(rates: Rates, now: u64) -> bool {
+    forall|i: int| 0 <= i < 6 ==> #[trigger] rates.0[i].at <= now
+        && rates.0[i].rate <= 4096 && rates.0[i].tokens <= 1000 * rates.0[i].rate
 }
 
 proof fn input_valid(a: Streams, b: Streams)
     requires valid(a), b == (Streams { block: b.block, rates: b.rates, receive: b.receive, ..a }),
         b.receive.held == a.receive.held, b.receive.free + b.receive.held + b.receive.pending == MIB,
         b.block.count <= 16, b.block.bytes.len() <= 65536, b.block.start <= b.now,
-        forall|i: int| 0 <= i < 6 ==> #[trigger] b.rates.0[i].at <= b.now
-            && b.rates.0[i].rate <= 4096 && b.rates.0[i].tokens <= 1000 * b.rates.0[i].rate,
+        valid_rates(b.rates, b.now),
     ensures valid(b),
 {}
 
@@ -376,8 +379,12 @@ pub closed spec fn room(s: Streams, k: Key, n: int) -> bool {
     forall|i: int| 0 <= i < s.live.len() && #[trigger] s.live@[i].id == k.id ==> n <= minimum(s,s.live@[i])
 }
 
+pub closed spec fn local_end(s: Streams,k: Key) -> bool {
+    stale_key(s,k) || forall|j: int| 0 <= j < s.live.len() && #[trigger] s.live@[j].id == k.id ==> s.live@[j].ends.local
+}
+
 pub closed spec fn progress(a: Streams,b: Streams,k: Key,n: u32,end: bool) -> bool {
-    if end { stale_key(b,k) || forall|j: int| 0 <= j < b.live.len() && #[trigger] b.live@[j].id == k.id ==> b.live@[j].ends.local }
+    if end { local_end(b,k) }
     else { forall|i: int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == k.id ==>
         i < b.live.len() && b.live@[i].id == k.id && !b.live@[i].ends.local && b.live@[i].queued + n == a.live@[i].queued }
 }
@@ -522,6 +529,25 @@ pub closed spec fn paid(a: Streams, b: Streams, i: int) -> bool {
     &&& y.tokens + 1000 <= x.tokens + (a.now - x.at) * x.rate
 }
 
+proof fn paid_twice(a: Streams, b: Streams, c: Streams, i: int)
+    requires a.now == b.now, paid(a,b,i), paid(b,c,i),
+    ensures paid(a,c,i),
+{}
+
+proof fn rejected_row(a: Streams, b: Streams, c: Streams, id: u32, i: Option<usize>)
+    requires valid(a), valid(c), b == (Streams { controls: b.controls, rates: b.rates, ..a }),
+        match i {
+            Some(n) => n < b.live.len() && b.live@[n as int].id == id && deletion(b,c,n as int),
+            None => c == b && !present(b.live@,id),
+        },
+    ensures flows(a,c,0,0,0,0), cancelled(a,c,id),
+{
+    if let Some(n) = i {
+        assert forall|k:int| 0 <= k < a.live.len() && #[trigger] a.live@[k].id == id
+            implies k == n by { assert(a.live@[n as int].id == id); }
+    }
+}
+
 pub closed spec fn reset_cost(a: Streams, b: Streams, r: Result<Action, Error>) -> bool {
     &&& a.now == b.now && local(a,b,r)
     &&& forall|i: int| 0 <= i < 6 && i != 1 ==> b.rates.0[i] == a.rates.0[i]
@@ -552,6 +578,17 @@ spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> b
         Ok(Action::None) | Err(_) | Ok(Action::Reset(_,_)) => rows(a,b,0,0,0,0),
         _ => false,
     }
+}
+
+#[verifier::opaque]
+spec fn data_error(s: Stream, wire: u32, size: u32, end: bool) -> Option<Error> {
+    let next = s.received + size;
+    if s.ends.remote { Some(Error::StreamClosed) }
+    else if wire > s.receive.free { Some(Error::FlowControl) }
+    else if s.declared.is_some() && (next > s.declared.unwrap() || (end && next != s.declared.unwrap())) {
+        Some(Error::Protocol)
+    } else if next > u32::MAX { Some(Error::Cancel) }
+    else { None }
 }
 
 spec fn payload(a: Streams,b: Streams,id: u32,len: usize,body: &[u8],end: bool,r: Result<Action, Error>) -> bool {
@@ -812,7 +849,7 @@ enum Call<'a> {
     Consume(Key,u32,u32),
     Grant(Option<Key>,u32),
     Queue(Key,u32,bool),
-    Commit(Key,u32,bool),
+    Commit(Key,u32,bool,bool), // bytes, END_STREAM, accepted
 }
 
 spec fn post(a: Streams, b: Streams, call: Call) -> bool {
@@ -823,7 +860,8 @@ spec fn post(a: Streams, b: Streams, call: Call) -> bool {
         Call::Consume(k,t,n) => consumed(a,b,k,t,n),
         Call::Grant(k,n) => granted(a,b,k,n),
         Call::Queue(k,n,ok) => queued(a,b,k,n,ok),
-        Call::Commit(k,n,ok) => committed(a,b,k,n,ok),
+        Call::Commit(k,n,end,ok) => committed(a,b,k,n,ok) && accepted(a,k,n,end,ok)
+            && (ok ==> progress(a,b,k,n,end)),
     }
 }
 
@@ -891,14 +929,13 @@ proof fn frame_kept(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>,id: u
 }
 
 // Resets may remove a row. Never transfer its suffix to a replacement.
-proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
-    requires valid(a), post(a,b,c), suffix(a,k,left),
-        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_) => other != k, _ => true },
-    ensures stale_key(b,k) || suffix(b,k,left),
+proof fn surviving_output(a: Streams,b: Streams,c: Call,k: Key,j:int)
+    requires valid(a), post(a,b,c), k.id <= a.high, b.connection == k.connection,
+        0 <= j < b.live.len(), b.live@[j].id == k.id,
+        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_,_) => other != k, _ => true },
+    ensures exists|i:int| 0 <= i < a.live.len() && a.live@[i].id == k.id &&
+        b.live@[j].queued == a.live@[i].queued && b.live@[j].ends.local == a.live@[i].ends.local,
 {
-    if stale_key(b,k) { return; }
-    let j = choose|j: int| 0 <= j < b.live.len() && b.live@[j].id == k.id;
-    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id && !a.live@[i].ends.local && a.live@[i].queued == left;
     if let Call::Receive(f,r) = c {
         match f.payload {
             Payload::Settings(ch) => {
@@ -910,8 +947,8 @@ proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
             Payload::Headers(_) | Payload::Continuation(_) => {
                 if !kept(a,b,0) {
                     assert(b.live@.last().id > a.high);
-                    assert(b.live@.drop_last()[i] == a.live@[i]);
-                    assert(b.live@[i] == a.live@[i]);
+                    assert(b.live@.drop_last()[j] == a.live@[j]);
+                    assert(b.live@[j] == a.live@[j]);
                 }
             },
             _ => {},
@@ -919,7 +956,17 @@ proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
     }
     let prev = if j < a.live.len() && a.live@[j].id == k.id { j } else { a.live.len()-1 };
     assert(a.live@[prev].id == k.id);
-    assert(prev == i);
+    assert(b.live@[j].queued == a.live@[prev].queued && b.live@[j].ends.local == a.live@[prev].ends.local);
+}
+
+proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
+    requires valid(a), post(a,b,c), suffix(a,k,left),
+        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_,_) => other != k, _ => true },
+    ensures stale_key(b,k) || suffix(b,k,left),
+{
+    if stale_key(b,k) { return; }
+    let j = choose|j: int| 0 <= j < b.live.len() && b.live@[j].id == k.id;
+    surviving_output(a,b,c,k,j);
     assert(b.live@[j].queued == left && !b.live@[j].ends.local);
 }
 
@@ -943,7 +990,7 @@ proof fn edge(a: Streams,b: Streams,c: Call,id: u32,t: int)
         match c {
             Call::Receive(f,r) => frame_kept(a,b,f,match r { Ok((act,_)) => Ok(act), Err(e) => Err(e) },id,t),
             Call::Consume(k,_,n) => carried(a,b,id,t,k.id,0,n as int,0),
-            Call::Commit(k,n,ok) => carried(a,b,id,t,k.id,0,0,if ok { n as int } else { 0 }),
+            Call::Commit(k,n,_,ok) => carried(a,b,id,t,k.id,0,0,if ok { n as int } else { 0 }),
             _ => carried(a,b,id,t,0,0,0,0),
         }
     }
@@ -967,6 +1014,40 @@ proof fn interval(states: Seq<Streams>, calls: Seq<Call>, lo: int, hi: int, id: 
     if hi > lo {
         interval(states,calls,lo,hi-1,id,t);
         edge(states[hi-1],states[hi],calls[hi-1],id,t);
+    }
+}
+
+// A terminal commit either removes the key or closes its local half. The
+// latter can still need a cleanup reset, but never another reply selection.
+proof fn one_end(states:Seq<Streams>, calls:Seq<Call>, i:int, j:int, k:Key, n:u32)
+    requires trace(states,calls), 0 <= i < j <= calls.len(), calls[i] == Call::Commit(k,n,true,true),
+    ensures local_end(states[j],k), k.id <= states[j].high, !suffix(states[j],k,0),
+        j < calls.len() ==> match calls[j] {
+            Call::Commit(key,_,_,ok) | Call::Queue(key,_,ok) => key == k ==> !ok,
+            _ => true,
+        },
+    decreases j-i,
+{
+    let a = states[j-1];
+    let b = states[j];
+    let c = calls[j-1];
+    edge(a,b,c,k.id,0);
+    if j == i+1 {
+        assert(present(a.live@,k.id));
+    } else {
+        one_end(states,calls,i,j-1,k,n);
+        assert forall|p:int| 0 <= p < b.live.len() && #[trigger] b.live@[p].id == k.id && b.connection == k.connection
+            implies b.live@[p].ends.local by {
+            match c {
+                Call::Commit(other,_,_,_) if other == k => {},
+                Call::Queue(other,_,_) if other == k => {},
+                _ => surviving_output(a,b,c,k,p),
+            }
+        }
+    }
+    if j < calls.len() && !stale_key(b,k) {
+        let p = choose|p:int| 0 <= p < b.live.len() && b.live@[p].id == k.id;
+        assert(b.live@[p].ends.local);
     }
 }
 

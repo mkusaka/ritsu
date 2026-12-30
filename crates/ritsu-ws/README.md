@@ -99,11 +99,11 @@ bytes read beyond the request head.
 The `http_server` example is complete. It also serves a page that connects, and
 closes sockets when the server stops.
 
-**Progress.** Pings are answered, close frames returned and keepalive pings sent
-only while a receive is pending. `send` waits for the peer to read. While it is
-blocked, it stores received messages for the next `recv`, up to `read_ahead` plus
+**Progress.** Keep receiving to answer pings, return close frames and send
+keepalive pings. A blocked `send` can also process control frames while it
+stores received messages for the next `recv`, up to `read_ahead` plus
 one message. So two peers may each send one large message at the same time. If
-both keep sending without ever calling `recv`, they block each other. To send and
+both keep sending without ever calling `recv`, they can block each other. To send and
 receive at the same time, divide the connection. Any function that turns the
 stream into a reader and a writer will do:
 
@@ -129,8 +129,8 @@ async fn exchange(socket: WebSocket<TcpStream>) -> Result<(), Error> {
 `Receiver` cuts it off, since only it notices the peer.
 
 The same holds over TLS. A `ritsu_tls::TlsStream` also reads while its output is
-blocked, and `TlsStream::into_split` divides it. `recv` never waits for the peer to
-read. If it returns while output is blocked, the rest stays queued for the next
+blocked, and `TlsStream::into_split` divides it. While open, `recv` does not
+wait for the peer to read. If it returns while output is blocked, the rest stays queued for the next
 call, so end with `flush` or `close`.
 
 **Cancellation.** Dropping `recv`, `send`, `flush` or `close` at any await point
@@ -147,7 +147,7 @@ replace the oldest.
 | --- | --- | --- |
 | `handshake_timeout` | 10 s | The whole opening handshake |
 | `send_timeout` | 60 s | Output of which the peer takes no byte. Slow progress is fine |
-| `idle_timeout` | 60 s | Silence of the peer. A ping goes out every 20 s |
+| `idle_timeout` | 60 s | Silence of the peer. A pending receive schedules a ping after 20 s of silence |
 | `message_timeout` | 5 min | Waiting for the rest of a message that has begun |
 | `close_timeout` | 5 s | The closing handshake, including blocked output |
 | `server_close_timeout` | 1 s | A client that waits for the server to close the stream |

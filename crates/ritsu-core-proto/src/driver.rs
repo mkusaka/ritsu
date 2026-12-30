@@ -301,8 +301,13 @@ impl Driver {
         limit: Option<Instant>,
         scratch: &mut Scratch,
     ) {
-        self.queue
-            .wait_private(park, &mut scratch.raw, || self.timers.first(), limit);
+        self.queue.wait_private(
+            park,
+            &mut scratch.raw,
+            || self.timers.first(),
+            limit,
+            self.descriptors.is_some(),
+        );
         self.look_owned(scratch);
     }
 
@@ -318,8 +323,15 @@ impl Driver {
         if in_queue {
             // A timer that is added later and is due earlier moves the alarm or sets the token.
             let (raw, events) = (&mut scratch.raw, &mut scratch.events);
-            self.queue
-                .wait(raw, events, false, || self.timers.first(), limit);
+            let first = || self.timers.first();
+            #[cfg(all(not(ritsu_model), target_os = "linux", feature = "own-event-queues"))]
+            if self.descriptors.is_some() {
+                self.queue.wait_owned(raw, events, first(), limit);
+                #[cfg(feature = "counters")]
+                crate::metrics::fetched(events.len(), scratch.capacity);
+                return;
+            }
+            self.queue.wait(raw, events, false, first, limit);
             #[cfg(feature = "counters")]
             crate::metrics::fetched(events.len(), scratch.capacity);
         } else {

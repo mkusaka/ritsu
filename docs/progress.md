@@ -3719,6 +3719,22 @@ queue. The first scope alarm can no longer overwrite its successor. See the
 When a searcher finds work, is it worth waking another for a second offer
 rather than waiting for the watcher? [Neither policy was timed](core-skipped-wakes.md#open-the-muted-call-for-spare-work).
 
+## 2026-12-30 — Public capacity wakes are retries
+
+The ten [admission ports](../crates/ritsu-core-proto/src/runtime/retry_tests.rs)
+failed against the prototype grant wait and passed with `retry_seat`. Run
+`cargo +stable test --locked -p ritsu-core-proto --lib retry_tests` for those,
+refusal before cancellation and coexistence with FIFO grants. `--test room_loom
+retry_ -- --nocapture` covered 73 executions in five bounded races, including
+panic versus cancellation and two returns settling together. These are not
+proofs of the stock atomics or callback progress.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 22 obligations and rejected six FIFO and ten retry controls. See
+[locked history claims, assumptions and operation counts](core-park-proof.md#retry-admission).
+The public runtime is unchanged. Will all ten original cases pass through
+the adapter at the next rehearsal, including result and cleanup ordering?
+
 ## Mixed capacity waits
 
 2026-12-30 — Decision 0341 rejects strict grant priority. By inspection of
@@ -3729,6 +3745,27 @@ holder. Repeat with another grant: the retry never gets a wake, even if all
 holders finish promptly. The mixed test instead drops the grant with no
 successor queued. Counting debits and bounding callback chains do not prove
 progress. How can both lines get turns without reserving a seat for a retry?
+
+2026-12-30 — The grant-first rule above failed the review schedule: queue a
+fresh grant before each return and an older retry never wakes. The opposite
+priority starves grants. With one and three seats, `cargo +stable test --locked
+-p ritsu-core-proto --lib flood_` failed both grant floods under the first
+rule and both retry floods under the second. Alternating contested seats
+passed all four. `--lib retry_tests` passed 18 cases including the ten ports,
+a stolen offer and an idle receiver. `--test scopes --test scope_time --test
+limit` passed 28. `--test room_loom retry_ -- --nocapture --test-threads 1`
+explored 228 executions across eight races, including expiry versus poll,
+stale expiry and failure versus cancellation. The model supplies the timer
+callback; the idle regression uses the real process timer.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 28 obligations and rejected 18 controls including both fixed
+priorities. The [selection bound](core-park-proof.md#retry-admission) assumes
+valid locked inputs and counts older rearmed retries, not successful
+admissions or elapsed time. The stock scan formerly in `try_take` remains
+unverified under `attempt`; the handoff bit set by `compete` when another
+caller spends an offer is also outside Verus. Is the cost of expiring mixed
+offers acceptable at the adapter rehearsal? No performance result yet.
 
 ## 2026-12-30 — Recovery moves a registration, not an input
 
@@ -3804,6 +3841,125 @@ Run `cargo +stable test --locked -p ritsu-http-proto --features unstable-h2 --li
 These tests assume storage and peer service, not wire delivery. Is the extra
 memory worth the progress under a measured upload workload?
 
+## FIFO capacity handoff
+
+2026-12-31 — `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests::rejected_`
+failed twice on `df213da7`: a younger grant got the first wake, and an
+immediate take spent A's offer before poll. Now all 21 admission tests pass
+(`--lib retry_tests`), including the ten rehearsal ports. In the ports an
+immediate refill of the last assigned seat must fail; the selected waiter
+can refill inside the callback. The original ten still pass on the unchanged
+public core, not through a replacement adapter. `--test room_loom --
+--nocapture --test-threads 1` passed 13 cases, including 813 executions of
+return versus cancellation and immediate submission. This is bounded testing.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 20 obligations and rejected 12 controls. With `a` older runtime
+tickets at most `a` returned seats pass, regardless of immediate traffic.
+[Proof premises and static counts](core-park-proof.md#retry-admission):
+stock hits still take 33 instructions to acquire and 25 to return on arm64
+macOS. No timing claim or proof of the stock atomics or wake delivery.
+Open: [accept Full for an already assigned seat](task-core-stage2.md#owner-decision-capacity-handoff)
+at replacement.
+
+## Capacity handoff during waker replacement
+
+2026-12-31 — Reject `564ff55e`: A's displaced waker owns the only seat.
+Dropping it releases the seat to A, whose replacement waker panics before
+scheduling. Delivery refunds A; the running poll saw neither service nor
+closure and returned `Pending` with a dead number. The new regression was
+red on that revision. The revised poll decides from the locked state after
+foreign code: keep a waiting binding, claim, report closure, or enroll once
+from scratch. No retry loop, priority change, expiry, or change to `Full`.
+
+### Foreign code at the line boundary
+
+| Call outside the room lock | What it can change before control returns |
+| --- | --- |
+| Cooperative `wake_by_ref` before an unregistered take (also in the retry adapter's checkpoint) | Can take or release capacity, enroll or cancel other waits, or close; this operation has no ticket yet, and the budget path supplies its own notification rather than parking a ticket. |
+| `Context` waker clone before locking, including preparation after a refund | A raw clone can run arbitrary code or unwind; it can release, claim or withdraw other tickets, trigger delivery and refund of the saved ticket, or close; the next decision reads the current state under the lock. |
+| Drop of the displaced binding | Can synchronously return a seat, select or refund this ticket, or close; the poll rechecks all of those outcomes after disposal. |
+| Drop of an unused binding after claim, direct take, closure or ticket exhaustion | Can do the same, but the result is already decided and no binding is about to be parked. |
+| `Later::run`, including from a return, rejection, close or cancellation | Wakes can poll or drop other futures, claim or return a selection, enroll new tickets, or close. A successful claim or withdrawal wins over a subsequent failed wake for the same number. A panic hook and the discarded payload's destructor can also reenter before the refund; refund consults the locked state and forwards only live reservations. |
+| Retirement of a withdrawn waker (or a discarded deferred wake) | Its destructor can reenter or panic; removal and forwarding are already decided, and `Take::drop` and `Place::drop` deliver forwarded notices before retiring their own binding. |
+| Destruction of a captured future or of a scope/runtime permit | `Take` contains no user future; the enclosing adapter's destructor can take, release, close, or cancel before or after `Take::drop`. Task and scope cleanup can defer delivery until after internal cleanup. No room lock is held across user destruction. |
+| Scope close/deadline observers polled alongside admission | Separate from the FIFO: their clone, retirement and notification can also reenter. The proof boundary is the room's locked decision, not the whole surrounding future. The admission looks at its ticket again after them. |
+
+All 22 tests in `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests`
+pass with the repair. `cargo +stable test --locked -p ritsu-core-proto --test
+room_loom -- --show-output --test-threads=1` passed 16 tests. The two- and
+three-waiter replacement matrices explore 64 and 384 callback/withdrawal
+cases, respectively, with 1,272 and 13,938 complete executions. They include
+a return from the displaced destructor (which can also panic), independent
+wake behavior per waiter, and optional concurrent withdrawal of a successor.
+Separate cases race refund against claim and close the room from a fresh
+waker clone. These are bounded checks of the actual room, not arbitrary
+callback execution or liveness.
+
+The Verus [room proof](core-park-proof.md#retry-admission) verified 21
+obligations (`verus --cfg verus_only crates/ritsu-core-proto/proofs/room.rs`).
+It includes withdrawal and refund of the watched number and counts refunds
+of other tickets toward the service bound. Public adapter wiring and
+[the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
+remain open.
+
+The integration review found the same loss one level up. `Scope::reserve`
+registers one waker with the line and then with the close observer. If the
+last old clone sat in the observer, its drop returned the seat after the line
+had decided to wait. The replacement panicked once, the refund removed the
+ticket and the outer poll returned `Pending`. The admission now looks at its
+seat again before it waits.
+`a_scope_observer_cannot_strand_the_admission_during_waker_replacement` failed
+without that look and passes with it, alone and with one or two successors.
+This is one test schedule on one thread, not a proof of the composed future. A
+caller that polls an admission beside registrations of its own needs the same
+care, and a waker that fails after the poll has returned can still lose it.
+
+## Proof assumption audit
+
+2026-12-31 — [Inventory, counterexamples and limits](proof-assumptions.md).
+Of 50 local declarations, ten were removed and one was narrowed to the
+completed child wait. At `usize::MAX` and with a nonempty ghost queue the
+old scheduler stubs each proved `false`; the vstd operations reject both.
+Verus checked `watch` (204), `readiness` (131), `task_rights` (83) and
+`children` (13). Reproduce with `python3 scripts/run-proofs.py --fresh`
+followed by the four root paths. `cargo +stable test --locked -p verus-memory
+--test checked_utf8 --test std_specs` passed eight tests. The new cases
+include truncated UTF-8, zero-sized drains, poison, rotation and wrapping.
+They do not prove std, native lock semantics or progress. Can the driver
+supply each registration credit directly from its source and timer stores?
+
+## HTTP/2 outcome, pool delivery and solver margin
+
+2026-12-31 — The [driver history](http2-output-proof.md#one-logical-outcome)
+keeps one logical result through cleanup and exit. The [pool history](http-client-proof.md#permit-delivery)
+conserves grants across return and selected cancellation. Native wake service
+and peer delivery remain outside both proofs. The pool passed eight bounded
+Loom tests and 26 client tests. The two HTTP/2 crates passed 75 driver and
+64 protocol tests with `cargo +stable test --locked -p ritsu-http -p
+ritsu-http-proto --lib h2::`.
+
+The combined stream proof first exhausted its solver limit in DATA handling.
+Separate classification, receive accounting and reset composition at their
+checked cuts; separate frame header and payload gathering in the proof
+client. The three HTTP/2 roots verified with Verus `--output-json
+--time-expanded`. Their highest use was `Streams::process` in `h2_output`,
+20,388,292 of 30,000,000 units (67.96%) on macOS. No contract or limit was
+weakened. Confidence on Linux still depends on its own verification.
+
+## HTTP client completion after early input
+
+2026-12-31 — On the old client, independent assertions saw a five-byte
+`CONNE` prefix handed over as a tunnel, trailers from the preceding response
+visible after a failed request, and `finish_request` succeed on that failed
+request. The review also saw a full write with a still-pending flush reach
+handoff after the five repairs. `accepted_tunnel_flushes_the_request_before_handoff`
+uses a buffered transport that suspends its first flush. The client must finish
+writing and flushing before returning the tunnel; a completed output queue is
+not a flush receipt. The tests check the scripted I/O and client decisions,
+not peer receipt. See decisions 0363 and 0364 for write-only upload completion
+and keeping damaged responses failed.
+
 ## Idle connection allocation census
 
 2026-12-31 — [Method and owner tables](connection-memory.md). Build the
@@ -3824,6 +3980,42 @@ optional whole-workspace demo repeat now run the prototype with nextest,
 which starts a fresh process for each test. The rest of the workspace still
 uses Cargo's test harness. This is test isolation, not a runtime change or a
 proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.
+
+## Private TLS input after setup
+
+2026-12-31 — [Counts, scripts and limits](tls-idle.md). The `ritsu_tls_idle`
+experiment cut the idle census from 36,401 / 34,929 to 11,954 / 10,514
+requested bytes, not a cap after bulk traffic. Both arms took 90 allocation
+calls over the final 15 pairs. Four TLS proof roots passed, including the
+replacement decision and suffix under bounded read contracts. All 68 targeted
+TLS tests passed in each arm, including cancellation with TLS 1.2 and 1.3.
+This is not a proof of inner I/O or a timing result. Keep the default. Does
+the paired Linux screen pass, and is the extra setup work worth the saving
+for connections that have not promoted?
+
+## Demo client held by a slow backlog
+
+2026-12-31 — The mixed demo load missed its join limit first on main at
+`ad72969f`, in the job with two workers and without client diagnostics. With
+them, four `demo.yml` runs at `85a86c22` had eight jobs, of which four failed,
+three with 2 workers and one with 4. The job with 4 workers in the full Checks
+of `8d69b000` ([run](https://github.com/mkusaka/ritsu/actions/runs/52817112942))
+failed with the same report. All five reports with diagnostics show a client
+that had received a text 57 to 195 ms earlier, 120 s after the stop. It was
+busy, not asleep.
+
+The client reads slowly through a small receive buffer. Each text renewed the
+1 s limit of a receive, and the loop looked at the stop only between
+connections. The kernel of the server can hold about 1 MB for such a peer and
+still delivers it after the server has closed. In one run the server process
+had already exited. A local kernel probe with a blocking client showed the
+same slow mode at smaller buffers, so it does not need Ritsu. Why the window is
+not announced again is not established.
+
+The client now looks at the stop before each receive.
+`a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
+passes with it. No defect of the library was found, but the composed wake path
+has no model or proof. Does the repair pass on the machine type of the failures?
 
 ## Adaptive lookout trial
 
@@ -3897,3 +4089,17 @@ into runnable time before the event wake. The failed workflow did not
 preserve its same-host calibration; the revised reducer handles the trace
 framing and saves both timings before joining. Can the active worker serve
 shared or sharded event queues without consuming a parked worker's bell?
+
+## 2026-12-31 — Server-only echo costs
+
+[Counts and dispatch](echo-cost.md). Linux ARM64 stable 1.101.0 counts on
+all five arms at 256, 512 and 1,024 exchanges included only the server. The
+parked echo slopes differed by at most 3.0%; short trains without a verified
+park were less stable. Three cuts remove the shared watcher-leave check,
+the empty Linux alarm mutex and the one-waker drain. Joined went from 3,265
+to 3,050 user instructions per forced reply in the first count series; those
+counts do not measure CPU or latency. The affected check passed 34/34, with
+204 watch, 131 readiness and 54 timer Verus checks verified. The runtime and
+kernel scheduling assumptions remain, as do the joined proof gaps. Do the
+paired free x64 and ARM64 screens pass both ordinary CPU and p99 and the
+blocked-worker help limits?

@@ -319,9 +319,9 @@ pub trait AsyncSeek: Send {
 /// that was queued keeps its turn until it ends, even if its future is
 /// dropped. A cancelled [`File::read_owned`] or [`File::read_vectored`] can
 /// therefore move the cursor and lose the data, and a cancelled write can still
-/// be applied. A cancelled [`AsyncRead::read`] moves the cursor back before the
-/// next operation gets its turn. An operation that is dropped while it still
-/// waits for its turn or for room in the queue has no effect.
+/// be applied. A cancelled [`AsyncRead::read`] seeks back before the next
+/// turn. If the seek fails, the bytes can be lost. A call dropped while it
+/// still waits for its turn or for room in the queue has no effect.
 pub struct File<'a> {
     owner: &'a FileSystem,
     file: Arc<Cursor>,
@@ -659,6 +659,7 @@ mod tests {
     fn a_stuck_lookup_does_not_hold_the_others_and_nobody_repeats_what_they_gave_up() {
         use crate::{time::timeout, LocalExecutor};
         const LONG: Duration = Duration::from_secs(60);
+        assert_eq!(LOOKUP, Duration::from_secs(30));
         let (fs, ex) = (FileSystem::new(1, 4).unwrap(), LocalExecutor::new());
         let mut cx = Context::from_waker(Waker::noop());
         let (release, gate) = mpsc::channel::<()>();
@@ -863,6 +864,27 @@ mod tests {
         assert_eq!(&bytes, &expected[8..16]);
         ex.run_until(file.close()).unwrap();
         fs.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unclaimed_pipe_read_cannot_be_rewound() {
+        use std::os::fd::OwnedFd;
+
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"ab").unwrap();
+        drop(writer);
+        let file = Arc::new(Cursor::new(OwnedFd::from(reader).into()));
+        let mut data = vec![0];
+        file.as_ref().read_exact(&mut data).unwrap();
+        drop(Unclaimed {
+            file: file.clone(),
+            data,
+            _turn: (),
+        });
+        let mut remaining = Vec::new();
+        file.as_ref().read_to_end(&mut remaining).unwrap();
+        assert_eq!(remaining, b"b");
     }
 
     #[test]

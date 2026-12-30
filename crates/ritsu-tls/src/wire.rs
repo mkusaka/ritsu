@@ -2,7 +2,7 @@
 use crate::stream::window::{Input, Window, INPUT};
 use ritsu::{
     coop::unconstrained,
-    io::{read_some, AsyncRead, AsyncWrite, PollRead, PollState, Transfer},
+    io::{poll_read_some, read_some, AsyncRead, AsyncWrite, PollRead, PollState, Transfer},
 };
 use std::{
     future::Future,
@@ -24,7 +24,7 @@ pub(crate) struct Receiver<R> {
 
 impl<R: PollRead> Input<io::Error> for (&mut R, &mut PollState, &mut Context<'_>) {
     fn read(&mut self, bytes: &mut [u8]) -> Poll<io::Result<usize>> {
-        self.0.poll_read(self.1, self.2, bytes)
+        poll_read_some(self.0, self.1, self.2, bytes)
     }
 }
 
@@ -72,6 +72,15 @@ impl<R: AsyncRead> Receiver<R> {
 
     pub(crate) fn consume(&mut self, count: usize) {
         self.window.consume(count);
+        if cfg!(ritsu_tls_idle) {
+            self.resize(false);
+        }
+    }
+
+    pub(crate) fn resize(&mut self, publishing: bool) {
+        if let Some(len) = self.window.replacement(self.input.len(), publishing) {
+            self.input = vec![0; len];
+        }
     }
 }
 

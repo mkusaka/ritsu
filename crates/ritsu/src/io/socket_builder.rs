@@ -9,8 +9,8 @@ use std::{io, net::SocketAddr, os::fd::OwnedFd};
 const DEFAULT_BACKLOG: u32 = 1024;
 
 /// Creates TCP and UDP sockets with options that take effect before binding
-/// or connecting. Unset options keep the system default. The builder can
-/// create any number of sockets.
+/// or connecting. Unset options keep the system default except for listener
+/// address reuse and backlog. The builder can be reused.
 ///
 /// ```no_run
 /// # fn main() -> std::io::Result<()> {
@@ -130,4 +130,18 @@ impl SocketBuilder {
         }
         Ok(fd)
     }
+}
+
+#[test]
+fn listener_defaults_and_explicit_opt_out() {
+    assert_eq!(DEFAULT_BACKLOG, 1024);
+    let addr = ([127, 0, 0, 1], 0).into();
+    let listener = SocketBuilder::new().listen(addr).unwrap();
+    assert!(sockopt::socket_reuseaddr(listener.0.get_ref()).unwrap());
+    let listener = SocketBuilder::new()
+        .reuse_address(false)
+        .backlog(u32::MAX)
+        .listen(addr)
+        .unwrap();
+    assert!(!sockopt::socket_reuseaddr(listener.0.get_ref()).unwrap());
 }

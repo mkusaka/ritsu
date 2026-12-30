@@ -575,17 +575,27 @@ fn frame(input: &[u8], cut: usize, limit: usize)
     let split_size = frame_bytes::size(&parts, limit);
     assert(size == split_size);
     if let Some(n) = size {
-        let end = 9 + n;
-        let (used, tail) = frame_bytes::gather(&mut whole, payload, end);
-        let (x, first) = frame_bytes::gather(&mut parts, left, end);
-        let (y, second) = frame_bytes::gather(&mut parts, right, end);
-        assert(used == x + y);
-        assert(whole@ =~= parts@);
-        assert(tail@ =~= first@ + second@);
-        assert(whole@ =~= input@.take(9 + used));
-        assert(tail@ =~= input@.skip(9 + used));
-        assert(whole.len() <= 9 + limit);
+        assert(payload@ =~= left@ + right@);
+        frame_tail(whole, parts, input, payload, left, right, n, limit);
     }
+}
+
+fn frame_tail(mut whole: Vec<u8>, mut parts: Vec<u8>, input: &[u8], payload: &[u8],
+    left: &[u8], right: &[u8], n: usize, limit: usize)
+    requires input.len() >= 9, whole@ == input@.take(9), parts@ == whole@,
+        payload@ == input@.skip(9), payload@ == left@ + right@,
+        n <= limit, n <= 16777215,
+{
+    let end = 9 + n;
+    let (used, tail) = frame_bytes::gather(&mut whole, payload, end);
+    let (x, first) = frame_bytes::gather(&mut parts, left, end);
+    let (y, second) = frame_bytes::gather(&mut parts, right, end);
+    assert(used == x + y);
+    assert(whole@ =~= parts@);
+    assert(tail@ =~= first@ + second@);
+    assert(whole@ =~= input@.take(9 + used));
+    assert(tail@ =~= input@.skip(9 + used));
+    assert(whole.len() <= 9 + limit);
 }
 
 fn preface(input: &[u8], cut: usize, expected: &[u8])

@@ -45,7 +45,8 @@ impl std::error::Error for Elapsed {}
 /// drops the operation before it returns.
 ///
 /// The time counts from the first poll. The operation is polled first, so it wins
-/// if both are and it gets one poll even with a limit of zero.
+/// if both are and it gets one poll even with a limit of zero. If the task has no
+/// [budget](crate::coop) left for that poll, the operation gets one more in the next turn.
 ///
 /// What a drop means depends on the operation. Bytes that were written stay
 /// written, and a blocking job that has started runs on. An operation that never
@@ -92,6 +93,8 @@ enum Limit {
     After(Duration),
     At(Option<Instant>),
     Running(Timer),
+    /// The time is up, and the operation has one more poll.
+    Over,
 }
 
 impl Limit {
@@ -100,6 +103,7 @@ impl Limit {
             Self::Running(timer) => return timer,
             Self::After(duration) => Timer::after(*duration),
             Self::At(deadline) => deadline.map_or_else(Timer::never, Timer::at),
+            Self::Over => Timer::after(Duration::ZERO),
         };
         *self = Self::Running(timer);
         self.timer()
@@ -112,7 +116,13 @@ impl<F: Future> Future for Limited<F> {
         let mut this = self.project();
         let operation = this.operation.as_mut().as_pin_mut();
         let operation = operation.expect("polled after completion");
+        // Without budget an operation yields, whether or not it is ready.
+        let spent = crate::coop::exhausted() && !matches!(this.limit, Limit::Over);
         let result = std::task::ready!(poll_race(operation, this.limit.timer(), cx));
+        if spent && result.is_err() {
+            *this.limit = Limit::Over;
+            return crate::coop::defer(cx);
+        }
         *this.limit = Limit::At(None);
         this.operation.set(None);
         Poll::Ready(result)

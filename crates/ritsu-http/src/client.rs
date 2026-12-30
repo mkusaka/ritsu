@@ -75,6 +75,9 @@ pub struct ClientConnection<S> {
     /// Input was the last direction to move while both were active.
     reading: bool,
     body: BodyDecoder,
+    /// The last send got no response, or a failed call took bytes of its body
+    /// along. What the decoder still yields would pass for a whole body.
+    lost: bool,
     phase: Phase,
 }
 
@@ -110,6 +113,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             reading: false,
             body: BodyDecoder::new(Framing::Length(0), config.limits),
             config,
+            lost: false,
             phase: Phase::Fresh,
         }
     }
@@ -228,6 +232,10 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                 return Err(Error::UnexpectedInterim);
             }
         }
+        // An early acceptance does not flush any buffered request bytes.
+        if !self.upload.is_complete() || self.io.is_unflushed() {
+            self.send_rest().await?;
+        }
         let stream = Upgraded::new(self.io.into_parts());
         Ok(Upgrade::Accepted(head, stream))
     }
@@ -259,6 +267,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             .map_err(Error::from)?;
         // Restored only by a complete head.
         self.phase = advance(self.phase, Event::Begin);
+        self.lost = true;
         self.upload = Upload::new(out, body);
         let mut received = false;
         let head = match self.next_head(purpose, &mut received).await {
@@ -282,6 +291,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         let keep = head.wants_keep_alive() && framing != Framing::UntilClose;
         self.phase = advance(self.phase, Event::Head(keep));
         self.body = BodyDecoder::new(framing, self.config.limits);
+        self.lost = false;
         Ok(head)
     }
 
@@ -346,6 +356,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     async fn read_body(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+        if self.lost {
+            return Err(Error::InvalidState("the response body is not complete"));
+        }
         // Input that completes no piece must not extend the limit.
         let start = Instant::now();
         loop {
@@ -363,48 +376,59 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     /// Send the rest of the request after the response has ended early. The
-    /// response body must have been read to its end. Dropping the future
-    /// keeps the rest for another call.
+    /// response body must have been read to its end. This only writes; the
+    /// peer may have ended its output but still be reading. A disconnect is
+    /// noticed on the next write; waiting for the body source has no deadline.
+    /// Dropping the future keeps the rest for another call.
     pub async fn finish_request(&mut self) -> Result<(), Error> {
-        if !self.body.is_done() || !self.io.buffered().is_empty() {
+        if self.lost || !self.body.is_done() || !self.io.buffered().is_empty() {
             return Err(Error::InvalidState("the response has not been read"));
         }
-        let result = match self.receive(Wait::Sent).await {
-            Ok(None) => match self.upload.take_failure() {
-                None => return Ok(()),
-                Some(error) => Err(error.into()),
-            },
-            Ok(Some(0)) => Err(Error::UnexpectedEof),
-            Ok(Some(_)) => Err(Error::InvalidState(
-                "the server sent data after its response",
-            )),
-            Err(error) => Err(error),
-        };
-        self.phase = advance(self.phase, Event::Fail);
+        let result = self.send_rest().await;
+        if result.is_err() {
+            self.phase = advance(self.phase, Event::Fail);
+        }
         result
+    }
+
+    async fn send_rest(&mut self) -> Result<(), Error> {
+        self.receive(Wait::Sent).await?;
+        match self.upload.take_failure() {
+            None => Ok(()),
+            Some(error) => Err(error.into()),
+        }
     }
 
     /// Read the rest of the response body into memory. A longer body fails
     /// with [Error::BodyTooLarge]. Cancellation loses the bytes already read.
+    /// So does an error after part of the body has arrived, and every later
+    /// read then fails too.
     pub async fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
         let mut body = Vec::new();
         let mut piece = [0; 4096];
         let mut fits = self.body.remaining().unwrap_or(0) <= limit as u64;
         while fits {
-            let count = self.read(&mut piece).await?;
+            let count = match self.read(&mut piece).await {
+                Ok(count) => count,
+                Err(error) => {
+                    self.lost |= !body.is_empty();
+                    return Err(error);
+                }
+            };
             if count == 0 {
                 return Ok(body);
             }
             body.extend_from_slice(&piece[..count]);
             fits = body.len() <= limit;
         }
+        self.lost |= !body.is_empty();
         self.phase = advance(self.phase, Event::Fail);
         Err(Error::BodyTooLarge)
     }
 
     /// Trailer fields, once a chunked body has been read to its end.
     pub fn trailers(&self) -> Option<&Headers> {
-        self.body.trailers()
+        self.body.trailers().filter(|_| !self.lost)
     }
 
     /// Refuse a used connection that has since closed or received bytes.

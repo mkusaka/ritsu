@@ -35,7 +35,7 @@ use std::{
     future::{poll_fn, Future},
     pin::{pin, Pin},
     sync::{Arc, Weak},
-    task::{Poll, Wake, Waker},
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -351,9 +351,17 @@ impl Scope {
         let mut end = pin!(self.limit.ended());
         poll_fn(|context| {
             // Without a limit there is a place at once.
-            let seat = place.seat.as_mut();
-            let polled = seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context));
-            places::select(polled, || end.as_mut().poll(context))
+            let mut look = |context: &mut Context<'_>| {
+                let seat = place.seat.as_mut();
+                seat.map_or(Poll::Ready(Ok(())), |seat| Pin::new(seat).poll(context))
+            };
+            let polled = places::select(look(context), || end.as_mut().poll(context));
+            if polled.is_pending() {
+                // The observer can drop the last old waker. If that returns a seat to a new waker
+                // that fails, our number is gone, so look again before the wait.
+                return look(context);
+            }
+            polled
         })
         .await?;
         Ok(self.spawner.taken_seat())

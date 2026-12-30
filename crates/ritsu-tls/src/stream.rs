@@ -26,13 +26,12 @@ pub(crate) mod window;
 ///
 /// # Buffering
 ///
-/// [`write`](Self::write) encrypts, hands the records to the inner stream and
-/// returns without waiting for a slow peer. Records the inner stream did not
-/// take yet are sent by the next write, read, flush or shutdown. Request and
-/// response protocols therefore progress without a flush. Call
+/// [`write`](Self::write) can return before the inner stream takes the new
+/// records. The next write, read, flush or shutdown resumes sending them. Call
 /// [`flush`](Self::flush) before waiting for anything other than this stream,
 /// and [`shutdown`](Self::shutdown) before dropping it. Dropping it earlier
-/// can discard the end of an accepted write and always looks truncated.
+/// can discard the end of an accepted write. EOF without `close_notify`
+/// is a truncation error.
 ///
 /// [`PollRead`](ritsu::io::PollRead) and [`PollWrite`](ritsu::io::PollWrite) work
 /// alike if the inner reader has `PollRead`. `ritsu-compat` runs hyper on them.
@@ -45,8 +44,8 @@ pub(crate) mod window;
 ///
 /// A read returns data even while records are blocked, and sends them in the
 /// meantime. [`split`](Self::split) and [`into_split`](Self::into_split) let one
-/// future read while another writes. Neither waits for the other, so two peers
-/// can send large bodies at once. [`Unsplit`](crate::Unsplit) is the exception.
+/// future read while another writes. For large simultaneous sends, both peers
+/// must also drive reads. See [`Unsplit`](crate::Unsplit) for shared access.
 ///
 /// # Cancellation
 ///
@@ -59,9 +58,8 @@ pub(crate) mod window;
 ///   or reordered, even if the inner write suspends after unreported progress.
 /// - A dropped read loses no plaintext. A later read returns it. Ciphertext is
 ///   recorded in the same poll in which the inner stream delivers it. The inner
-///   stream must not consume bytes and then suspend, which holds for the
-///   streams in `ritsu::io`. If one does, decryption fails. It never yields
-///   altered plaintext.
+///   stream must not consume bytes and then suspend. Otherwise cancellation
+///   can lose ciphertext and later reads can fail.
 pub struct TlsStream<S: Transport> {
     read: TlsReadHalf<S>,
     write: TlsWriteHalf<S>,
@@ -502,6 +500,16 @@ pub(crate) async fn handshake<S: Transport>(
             ));
         }
     };
+    #[cfg(ritsu_tls_idle)]
+    {
+        read.receiver.resize(true);
+        let mut slot = complete.shared().sender.lock().unwrap();
+        if let Some(sender) = &mut slot.available {
+            if sender.buffer.is_empty() {
+                sender.buffer = Vec::new();
+            }
+        }
+    }
     let facts = Facts::new(&complete.shared().session.lock().unwrap().conn);
     Ok(TlsStream {
         read,

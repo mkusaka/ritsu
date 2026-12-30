@@ -37,6 +37,18 @@ contain! {
     ensures final(log).calls == old(log).calls + old(batch)@, final(batch)@.len() == 0,
 ))]
 pub(crate) fn deliver(batch: &mut Vec<Waker>) {
+    if batch.len() == 1 {
+        let single = batch.pop().unwrap();
+        #[cfg(verus_only)]
+        proof! {
+            assert(old(batch)@ =~= seq![single]);
+            assert(log.calls.push(single) =~= log.calls + old(batch)@);
+        }
+        #[cfg(verus_only)]
+        proof_with! { Tracked(log) }
+        call(single);
+        return;
+    }
     let mut pending = batch.drain(..);
     #[cfg_attr(verus_only, verus_spec(
         invariant pending.obeys_prophetic_iter_laws(),

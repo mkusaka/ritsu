@@ -52,8 +52,7 @@ fn receive<M:Shutdown<H>,R,H,C>(s:&mut Streams, live:&mut VecDeque<Row<M,R,H,C>>
     proof { streams::admission(*old(s),*s,frame,result); }
     match result {
         Ok((Action::Open(key,_),_)) | Ok((Action::NotImplemented(key),_)) => {
-            routes::admit(live,Row { key, mail, request, command, child:None, offset:0, receipt:None,
-                finished:false, draining:false, expires });
+            routes::admit(live,routes::open(key,mail,request,command,expires));
             Some(key)
         },
         _ => None,
@@ -101,24 +100,30 @@ pub(crate) enum Change<M: Shutdown<H>,R,H,C> {
     Open(Row<M,R,H,C>), Reset(u32,bool), Cancel(Key), Remove(usize), Turn(usize), Exit,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Removal { Local, Peer, Exit }
+
 // Run to the end even after removal: later admissions can reuse the index.
 pub(crate) fn follow<M: Shutdown<H>,R,H,C>(live:&mut VecDeque<Row<M,R,H,C>>, mut high:u32,
     key:Key, Ghost(row):Ghost<Row<M,R,H,C>>, mut steps:VecDeque<Change<M,R,H,C>>)
-    -> (out:(Option<Row<M,R,H,C>>,u32))
+    -> (out:(Option<Row<M,R,H,C>>,u32,Option<Removal>))
     requires tracks(old(live)@,high,row,false), key == row.key,
     ensures tracks(final(live)@,out.1,row,out.0.is_some()), out.1 >= high,
-        out.0.is_some() ==> out.0 == Some(row),
+        out.0.is_some() == out.2.is_some(), out.0.is_some() ==> out.0 == Some(row),
 {
     let mut lost = None;
+    let mut cause = None;
     let ghost start = high;
     while steps.len() > 0
         invariant tracks(live@,high,row,lost.is_some()), key == row.key, start <= high,
-            lost.is_some() ==> lost == Some(row),
+            lost.is_some() == cause.is_some(), lost.is_some() ==> lost == Some(row),
         decreases steps@.len(),
     {
         let ghost before = live@;
         let gone = lost.is_some();
-        let cut = match steps.pop_front().unwrap() {
+        let change = steps.pop_front().unwrap();
+        let peer = matches!(change, Change::Reset(_,true) | Change::Cancel(_));
+        let cut = match change {
             Change::Open(new) => {
                 let id = new.key.id();
                 if id > high {
@@ -145,13 +150,13 @@ pub(crate) fn follow<M: Shutdown<H>,R,H,C>(live:&mut VecDeque<Row<M,R,H,C>>, mut
             Change::Exit => {
                 while live.len() > 0
                     invariant tracks(live@,high,row,lost.is_some()), key == row.key,
-                        lost.is_some() ==> lost == Some(row),
+                        lost.is_some() == cause.is_some(), lost.is_some() ==> lost == Some(row),
                     decreases live@.len(),
                 {
                     let ghost q = live@;
                     let r = routes::exit(live).unwrap();
                     proof { assert(live@ =~= q.remove(0)); removed(q,high,row,lost.is_some(),0); }
-                    if r.key.id() == key.id() { lost = Some(r); }
+                    if r.key.id() == key.id() { lost = Some(r); cause = Some(Removal::Exit); }
                 }
                 assert(lost.is_some());
                 break;
@@ -162,13 +167,17 @@ pub(crate) fn follow<M: Shutdown<H>,R,H,C>(live:&mut VecDeque<Row<M,R,H,C>>, mut
                 let i = choose|i:int| 0 <= i < before.len() && r == before[i] && live@ == before.remove(i);
                 removed(before,high,row,gone,i);
             }
-            if r.key.id() == key.id() { assert(!gone); lost = Some(r); }
+            if r.key.id() == key.id() {
+                assert(!gone);
+                lost = Some(r);
+                cause = Some(if peer { Removal::Peer } else { Removal::Local });
+            }
         }
         let hit = routes::find(live,key.id());
         assert(hit.is_some() == lost.is_none());
         assert(hit.is_some() ==> live@[hit.unwrap() as int] == row);
     }
-    (lost,high)
+    (lost,high,cause)
 }
 
 // Either wire slot can finish after its issuer has gone away.
@@ -185,7 +194,7 @@ fn completed<M:Shutdown<H>,R,H,C:crate::output::Payload>(live:&mut VecDeque<Row<
     }),
     hit.is_none() ==> forall|i:int| 0 <= i < final(live)@.len() ==> key_id(final(live)@[i].key) != part.id,
 {
-    let (lost,_) = follow(live,high,key,Ghost(row),steps);
+    let (lost,_,_) = follow(live,high,key,Ghost(row),steps);
     let (id,_,cmd) = crate::output::finish(Some(part)).unwrap();
     let ghost before = live@;
     let hit = routes::written(live,id,cmd);

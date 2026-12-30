@@ -1,7 +1,10 @@
 //! What callers may rely on in `timeout`, `timeout_at` and `unconstrained`.
 use ritsu::{
-    coop::{unconstrained, yield_now},
+    channel,
+    coop::{checkpoint, unconstrained, yield_now, DEFAULT_BUDGET},
+    future::race,
     time::{timeout, timeout_at, Elapsed},
+    LocalExecutor,
 };
 use std::{
     future::{pending, poll_fn, ready, Future},
@@ -73,6 +76,28 @@ fn the_operation_wins_a_tie_and_extreme_limits_work() {
     for _ in 0..3 {
         assert!(endless.as_mut().poll(&mut cx).is_pending());
     }
+}
+
+/// An operation that yields for lack of budget has not shown that it is not ready.
+#[test]
+fn a_ready_operation_wins_also_without_budget() {
+    LocalExecutor::new().run_until(async {
+        let (tx, rx) = channel::unbounded();
+        tx.try_send(7).unwrap();
+        for _ in 0..DEFAULT_BUDGET {
+            checkpoint().await;
+        }
+        assert_eq!(timeout(Duration::ZERO, rx.recv()).await, Ok(Ok(7)));
+        // The extra turn is the only one, also beside a future that leaves no budget.
+        let busy = async {
+            for _ in 0..100 * DEFAULT_BUDGET {
+                checkpoint().await;
+            }
+            Ok(())
+        };
+        let limited = timeout(Duration::ZERO, pending::<()>());
+        assert_eq!(race(busy, limited).await, Err(Elapsed));
+    });
 }
 
 #[test]

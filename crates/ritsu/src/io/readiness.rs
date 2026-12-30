@@ -33,6 +33,7 @@ macro_rules! driver_items {
     };
 }
 readiness_steps!(driver_items);
+generation_steps!(driver_items);
 #[cfg(any(target_os = "linux", test))]
 drain_steps!(driver_items);
 registry_steps!(driver_items);
@@ -41,6 +42,8 @@ shutdown_steps!(driver_items);
 /// Waiters for one direction of a descriptor.
 #[derive(Default)]
 pub(super) struct Direction {
+    #[cfg(feature = "retained-readiness")]
+    reports: std::sync::atomic::AtomicUsize,
     // Futures borrow this queue and never allocate for it.
     futures: Edge,
     // Hand-written polls keep an owned listener between calls.
@@ -56,7 +59,27 @@ impl Direction {
         std::mem::forget(wait);
     }
 
+    fn generation(&self, enrolled: bool) -> usize {
+        #[cfg(feature = "retained-readiness")]
+        {
+            // Inline overflow is lazy: publish its installation to a later report
+            // even when the notifier has not seen the OnceLock yet.
+            if cfg!(feature = "inline-readiness") && enrolled {
+                return self.reports.fetch_add(0, Ordering::AcqRel);
+            }
+            self.reports.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "retained-readiness"))]
+        {
+            let _ = enrolled;
+            usize::MAX
+        }
+    }
+
     pub(super) fn notify_guarded(&self) {
+        #[cfg(feature = "retained-readiness")]
+        self.reports
+            .update(Ordering::AcqRel, Ordering::Acquire, advance_report);
         self.futures.notify_guarded();
         self.polls.notify_guarded();
     }
@@ -107,8 +130,13 @@ struct Attempt<'a, T> {
     failure: &'a OnceLock<Errno>,
 }
 
-fn poll_budget(slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> {
-    if coop::poll_checkpoint(cx).is_ready() {
+fn poll_budget(slot: &mut Option<Listener>, cx: &mut Context<'_>, interrupted: bool) -> Poll<()> {
+    let budget = if interrupted {
+        coop::poll_retry_interrupted(cx)
+    } else {
+        coop::poll_checkpoint(cx)
+    };
+    if budget.is_ready() {
         return Poll::Ready(());
     }
     // The checkpoint already scheduled us. Replace a previous caller's
@@ -120,19 +148,20 @@ fn poll_budget(slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> {
 }
 
 impl<T> Attempt<'_, T> {
-    async fn run<R>(self, mut op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+    async fn run<R>(self, mut op: impl FnMut(&T, bool) -> io::Result<R>) -> io::Result<R> {
         coop::checkpoint().await;
         let mut listener = None;
+        let mut missed = None;
         loop {
-            match op(self.fd) {
+            let seen = self.source.generation(listener.is_some());
+            let reuse = unchanged(missed.take(), seen);
+            match op(self.fd, reuse) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     retry_interrupted(self.failure.get().copied())?;
-                    coop::checkpoint().await;
+                    coop::retry_interrupted().await;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    // Always recheck after subscription, even if the edge has already fired.
-                    // A failure before listen is caught by the recheck. A later
-                    // failure owns the notification, including before first poll.
+                    // Even a reused miss must check failure after enrollment.
                     if let Some(wait) = retry_interest(&mut listener, self.failure.get().copied())?
                     {
                         wait.await;
@@ -141,6 +170,7 @@ impl<T> Attempt<'_, T> {
                         coop::checkpoint().await;
                     } else {
                         listener = Some(self.source.futures.listen());
+                        missed = Some(seen);
                     }
                 }
                 result => return result,
@@ -171,12 +201,12 @@ impl<T> Attempt<'_, T> {
         cx: &mut Context<'_>,
         mut op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        ready!(poll_budget(slot, cx));
+        ready!(poll_budget(slot, cx, false));
         loop {
             match op(self.fd) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     retry_interrupted(self.failure.get().copied())?;
-                    ready!(poll_budget(slot, cx));
+                    ready!(poll_budget(slot, cx, true));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // A listener found here was registered before this attempt.
@@ -185,7 +215,7 @@ impl<T> Attempt<'_, T> {
                             *slot = Some(wait);
                             return Poll::Pending;
                         }
-                        ready!(poll_budget(slot, cx));
+                        ready!(poll_budget(slot, cx, false));
                     } else {
                         *slot = Some(self.source.polls.subscribe());
                     }
@@ -205,19 +235,21 @@ impl<T: AsFd> Async<T> {
         }
     }
 
-    // The retry loop subscribes after the first attempt that would block and
-    // then tries again. Check the home in between, on every later attempt. A
+    // Check the home after subscription even when reusing a miss. A
     // subscription kept from an earlier poll needs the check at once.
     fn at_home<'a, R>(
         &'a self,
         mut subscribed: bool,
         mut op: impl FnMut(&T) -> io::Result<R> + 'a,
-    ) -> impl FnMut(&T) -> io::Result<R> + 'a {
+    ) -> impl FnMut(&T, bool) -> io::Result<R> + 'a {
         let home = self.home();
         let interest = self.shared_interest();
-        move |fd| {
+        move |fd, reuse| {
             if std::mem::replace(&mut subscribed, true) {
                 home.settle(fd.as_fd(), interest)?;
+            }
+            if reuse {
+                return Err(io::ErrorKind::WouldBlock.into());
             }
             op(fd)
         }
@@ -249,9 +281,9 @@ impl<T: AsFd> Async<T> {
         op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
         state.stream_blocked = false;
-        let op = self.at_home(state.read.is_some(), op);
+        let mut op = self.at_home(state.read.is_some(), op);
         self.attempt(&self.interest().readers)
-            .poll(&mut state.read, cx, op)
+            .poll(&mut state.read, cx, |fd| op(fd, false))
     }
 
     // Recheck the same descriptor latch on both sides of listener enrollment.
@@ -315,9 +347,9 @@ impl<T: AsFd> Async<T> {
         cx: &mut Context<'_>,
         op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        let op = self.at_home(state.write.is_some(), op);
+        let mut op = self.at_home(state.write.is_some(), op);
         self.attempt(&self.interest().writers)
-            .poll(&mut state.write, cx, op)
+            .poll(&mut state.write, cx, |fd| op(fd, false))
     }
 
     /// Wait until a write attempt would not block. Another task can still
@@ -720,13 +752,16 @@ mod tests {
         }
         assert_eq!(next.get(), 2);
         let mut calls = 0;
-        let result: Poll<io::Result<()>> = attempt().poll(&mut slot, &mut cx, |_| {
-            calls += 1;
-            match calls {
-                1 => Err(io::ErrorKind::Interrupted.into()),
-                2..=4 => Err(io::ErrorKind::WouldBlock.into()),
-                _ => panic!("failed to park on the fresh ticket"),
-            }
+        // Without a budget the interruption would end this poll.
+        let result: Poll<io::Result<()>> = coop::scoped(|| {
+            attempt().poll(&mut slot, &mut cx, |_| {
+                calls += 1;
+                match calls {
+                    1 => Err(io::ErrorKind::Interrupted.into()),
+                    2..=4 => Err(io::ErrorKind::WouldBlock.into()),
+                    _ => panic!("failed to park on the fresh ticket"),
+                }
+            })
         });
         assert!(result.is_pending());
         assert_eq!(calls, 4);
@@ -970,8 +1005,63 @@ mod tests {
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..4 {
             assert!(read.as_mut().poll(&mut cx).is_pending());
-            assert_eq!(calls.get(), 2);
+            assert_eq!(
+                calls.get(),
+                if cfg!(feature = "retained-readiness") {
+                    1
+                } else {
+                    2
+                }
+            );
         }
+    }
+
+    #[cfg(feature = "retained-readiness")]
+    #[test]
+    fn peer_wait_and_cancellation_cannot_hide_a_report() {
+        let (a, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let source = &a.interest().readers;
+        let mut calls = 0;
+        let mut read = std::pin::pin!(a.read_with(|fd| {
+            calls += 1;
+            if calls == 1 {
+                let miss = blocked(fd);
+                source.notify_guarded();
+                let mut peer = std::pin::pin!(a.read_with(blocked));
+                assert!(peer
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending());
+                return miss;
+            }
+            Ok(())
+        }));
+        assert!(matches!(
+            read.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
+    }
+
+    #[cfg(feature = "retained-readiness")]
+    #[test]
+    fn exhausted_reports_force_a_real_recheck() {
+        let (a, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(a).unwrap();
+        let source = &a.interest().readers;
+        source.reports.store(usize::MAX - 1, Ordering::Release);
+        source.notify_guarded();
+        source.notify_guarded();
+        let calls = std::cell::Cell::new(0);
+        let mut read = std::pin::pin!(a.read_with(|fd| {
+            calls.set(calls.get() + 1);
+            blocked(fd)
+        }));
+        assert!(read
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]

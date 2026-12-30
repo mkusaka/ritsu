@@ -215,6 +215,13 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         self.unflushed = false;
     }
 
+    /// Try once to flush the stream, for callers that count interruptions.
+    pub async fn flush_once(&mut self) -> io::Result<()> {
+        self.stream.flush().await?;
+        self.unflushed = false;
+        Ok(())
+    }
+
     /// Flush the stream itself. Repeat it after dropping the future.
     pub async fn flush_stream(&mut self) -> io::Result<()> {
         loop {
@@ -343,6 +350,27 @@ async fn write_once<S: AsyncWrite>(
             return Err(Error::Timeout("write"));
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn idle_buffers_keep_at_most_one_kib_but_never_discard_a_suffix() {
+    let (stream, _peer) = ritsu::io::UnixStream::pair().unwrap();
+    let mut io = Transport::new(stream);
+    assert_eq!(BUFFER, 8 * 1024);
+    io.input = Vec::with_capacity(1024);
+    io.out = Vec::with_capacity(1024);
+    io.relax();
+    assert_eq!((io.input.capacity(), io.out.capacity()), (1024, 1024));
+    io.input.resize(1025, b'x');
+    io.consume(1024);
+    io.out.reserve(1025);
+    io.relax();
+    assert_eq!(io.buffered(), b"x");
+    assert_eq!(io.out.capacity(), 0);
+    io.consume(1);
+    io.relax();
+    assert_eq!(io.input.capacity(), 0);
 }
 
 #[test]
