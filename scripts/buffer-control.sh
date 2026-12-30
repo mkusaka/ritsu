@@ -252,7 +252,7 @@ model=crates/ritsu/proofs/connection.rs
 sed 's/Err(e) | Ok(Some(e)) => Err(e)/Err(e) | Ok(Some(e)) => Ok(stream)/' \
     crates/ritsu/src/io/connection_steps.rs >"$tmp/crates/ritsu/proofs/broken.rs"
 sed -e 's|../src/io/connection_steps.rs|broken.rs|' \
-    -e "s|connect.rs|$PWD/crates/ritsu/proofs/connect.rs|" "$model" >"$tmp/$model"
+    -e "s|shared/connect.rs|$PWD/crates/ritsu/proofs/shared/connect.rs|" "$model" >"$tmp/$model"
 if "$verus" "$tmp/$model" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
    ! grep -Fq 'connection.rs:' "$tmp/log"; then

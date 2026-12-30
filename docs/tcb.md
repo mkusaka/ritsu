@@ -113,6 +113,15 @@ interruption into progress. `Stopwatch` must be dropped exactly once. See
 and the system random source are outside Verus; the frame tests check wire
 behavior, not entropy.
 
+### Address family
+
+[Connect](../crates/ritsu/proofs/shared/connect.rs) treats `SocketAddr` as opaque
+and assumes `is_ipv6` gives a fixed family bit for each value. No assumption
+about the distribution or uniqueness of addresses is needed. The
+`stable_starts_and_original_last_error` test exercises both variants, repeated
+entries and the original index used for errors. Allocation by the proof
+client uses vstd's Vec contracts; production ordering has no Vec.
+
 ### Standard collections and guards
 
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)
