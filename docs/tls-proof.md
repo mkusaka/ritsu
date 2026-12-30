@@ -8,7 +8,7 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Property | Production path | Evidence today | If wrong, a peer could |
 | --- | --- | --- | --- |
 | No clean end on truncation for nonempty reads | `Session::feed`, `take`, `steps::{more,read}`, `read_plaintext` | Poll loops proved given reader contract; async path tested, open A | Truncate a message undetected |
-| No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Exit decision proved; publication and routing tested, open B; protection assumed | Obtain confidential bytes |
+| No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Completion and guarded record collection proved conditionally; async binding open B; protection assumed | Obtain confidential bytes |
 | Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, async result, exact slice and cut proved; cancellation open A | Desynchronize records or cause panic |
 | Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
 | Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
@@ -340,9 +340,18 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   was rejected: `Verus does not currently support impl Trait types in trait
   definitions`. Lending the driver to an async callback instead failed at
   `advance(&mut driver, flush).await`: `AsyncFnMut` is not declared to Verus.
-  Next expose the resume decisions as ordinary poll operations,
-  carry completion evidence to construction, and bind accepted bytes to the
-  rustls record queue. The wire marker test is a regression check, not secrecy.
+  The smaller `async fn flush<D, A: AsyncFnMut(&mut D) -> bool>(mut d: D,
+  mut a: A) -> bool { a(&mut d).await }` still fails there. Instead, `flight`
+  and `resume` are production steps. `publication` checks an arbitrary iteration:
+  only completed, nonfailed handshakes can issue `Complete`, and only server
+  TLS 1.3 tickets can skip a successful flush. The driver first checks sticky
+  failure after flushing. The private zero-sized value moves into `TlsWriteHalf`;
+  both poll and async paths must borrow it for `output::write`. On success
+  the collected history contains the entire guarded `encoded` queue for the
+  accepted prefix after any previous drain. The control skipping `first_batch`
+  fails even if it returns the right count. No extra wait, lock, buffer or
+  transport call. Rust ownership and review, not Verus, connect the observations,
+  value and concrete writer to one session. The wire marker test is not secrecy.
 - **C — cancellation of the concrete send, limits and shutdown on the wire.**
   `Pin<Box<dyn Future<Output=T> + Send>>` failed with `Verus does not currently
   support dyn with more than one trait`. `Transfer::new` and `write_all` also

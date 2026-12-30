@@ -12,6 +12,20 @@ use window::{Window, INPUT};
 fn main() {}
 
 verus! {
+// An arbitrary iteration, also the first after any number of input waits.
+fn publication(handshaking: bool, tickets: bool, failed: bool, sent: Result<(), u8>)
+    -> (done: Option<steps::Complete>)
+    ensures done.is_some() == (!handshaking && !failed && (tickets || sent.is_ok())),
+{
+    match steps::flight(handshaking, tickets, failed) {
+        steps::Flight::Tickets(done) => Some(done),
+        steps::Flight::Flush(next) => match steps::resume(next, sent) {
+            Ok(done) => done,
+            Err(_) => None,
+        },
+    }
+}
+
 // An arbitrary cut, including zero progress, leaves exactly the suffix.
 // The same invariant permits another cut until and only until refill.
 fn short_input(mut w: Window, bytes: &[u8], used: usize)
