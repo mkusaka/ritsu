@@ -408,6 +408,7 @@ row itself only when new evidence confirms or refines it.
 | 0374 | 2026-12-31 | Tokenize the entire capacity history | rejected | A one-ticket experiment adds 51 proof lines and checks receipt identity, but cannot replace the set proof of FIFO order and refunds. | [Handoff](core-park-proof.md) |
 | 0375 | 2026-12-31 | Verify locked decisions before modelling the surrounding calls | adopted | Borrow prophecies, effect bounds and bit vectors connect 3 more production decisions in 51 added proof lines without assuming callback delivery or native atomic histories. | [Trials](verus-features.md#four-production-trials) |
 | 0376 | 2026-12-31 | Commit a stock credit only against the checked word | adopted | Two conserved cuts lost 2^31 available units when credit carried into the stop bit. Use one load and strong CAS or keep the credit centrally. This removes the carry without lowering room capacity; contested updates can take the room lock. | [Stock proofs and tests](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check) |
+| 0377 | 2026-12-31 | Reduce the outside scheduling cursor before scanning workers | adopted | With three workers and the cursor at `usize::MAX`, the old scan tried workers 0, 0, 1, potentially dropping an accepted runnable without trying worker 2. Split the scan at the already reduced start; both ranges are disjoint and together visit all workers. One remainder per scan; no timing result. | [Worker distribution](proof-gap-review.md#running-checks-for-the-first-class) |
 
 ## Sources that disagree
 
