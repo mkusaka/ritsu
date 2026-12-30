@@ -305,33 +305,41 @@ async fn write_once<S: AsyncWrite>(
     stream: &mut S,
     pace: &mut Pace,
     parts: &[IoSlice<'_>],
-    limit: Duration,
+    mut limit: Duration,
 ) -> Result<usize, Error> {
     checkpoint().await;
-    let limit = pace.limit(limit);
-    let written = {
-        let _clock = Stopwatch::start(&mut pace.blocked);
-        // An interruption is not progress. Keep the same timer across retries.
-        timeout(limit, async {
-            loop {
-                match stream.write_vectored(parts).await {
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => checkpoint().await,
-                    result => break result,
+    // An interruption is not progress. Count from the time blocked so far, so
+    // that a retry has only what is left. A stored deadline would add to the
+    // memory of every connection.
+    limit = limit.saturating_add(pace.blocked);
+    loop {
+        // The result must be gone before the wait below, for the same reason.
+        {
+            let left = pace.limit(limit.saturating_sub(pace.blocked));
+            let written = {
+                let _clock = Stopwatch::start(&mut pace.blocked);
+                timeout(left, stream.write_vectored(parts)).await
+            };
+            match written {
+                Err(_) => return Err(Error::Timeout("write")),
+                Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
+                Ok(Err(e)) => return Err(e.into()),
+                Ok(Ok(0)) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+                Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
+                    return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+                }
+                Ok(Ok(count)) => {
+                    pace.sent = crate::server_steps::credit(pace.sent, count as u64);
+                    return Ok(count);
                 }
             }
-        })
-        .await
-    };
-    match written {
-        Err(_) => Err(Error::Timeout("write")),
-        Ok(Err(e)) => Err(e.into()),
-        Ok(Ok(0)) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-        Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
-            Err(io::Error::from(io::ErrorKind::InvalidData).into())
         }
-        Ok(Ok(count)) => {
-            pace.sent = crate::server_steps::credit(pace.sent, count as u64);
-            Ok(count)
+        {
+            let _clock = Stopwatch::start(&mut pace.blocked);
+            checkpoint().await;
+        }
+        if pace.limit(limit.saturating_sub(pace.blocked)).is_zero() {
+            return Err(Error::Timeout("write"));
         }
     }
 }
