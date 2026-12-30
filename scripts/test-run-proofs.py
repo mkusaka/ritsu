@@ -146,6 +146,23 @@ class Runner(unittest.TestCase):
                 self.assertIn('Failed: reject.sh', text)
             self.write('mutant.rs', 'correct')
 
+    def test_panic_is_not_a_rejected_rule(self):
+        refuse = runpy.run_path(str(Path(__file__).with_name('wrong_rules.py')))['refuse']
+        (self.root / '.tools').mkdir()
+        self.write('source.rs', 'original')
+        self.write('proof.rs', '')
+        self.write('tools/verus', '''#!/bin/sh
+        if grep -q changed "$(dirname "$1")/source.rs"; then
+            echo 'error: assertion failed
+verification results:: 0 verified, 1 errors
+thread panicked at x'
+            exit 101
+        fi
+        ''')
+        refuse.__globals__.update(ROOT=self.root, VERUS=self.checks.verus)
+        with self.assertRaisesRegex(SystemExit, 'not refused'):
+            refuse('.', 'source.rs', 'proof.rs', [('panic', 'original', 'changed')])
+
     def test_a_root_can_leave_included_roots_to_their_own_check(self):
         name = "crates/a/proofs/one.rs"
         self.assertEqual(self.checks.command(name)[1:], [name])
