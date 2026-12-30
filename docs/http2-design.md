@@ -411,7 +411,7 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
 | D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
 | D7 | More bytes after a connection error | Nothing more reaches codec or streams. One GOAWAY is tried and the output ends. More input is discarded until the peer closes, for at most `drain_timeout`, because closing with unread input resets the connection and can destroy the GOAWAY |
-| D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s |
+| D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s. The first two end with ENHANCE_YOUR_CALM (or SETTINGS_TIMEOUT), the last with NO_ERROR and not as a failure |
 | D9 | One read full of tiny frames or field blocks | At most 64 frames or 256 KiB per turn. Other connections of the worker go on |
 | D10 | Preface without ALPN `h2`, `Upgrade: h2c`, or HTTP/1.1 bytes after ALPN `h2` | No switch and no fallback. Cleartext needs an explicit setting |
 | D11 | A handler answers with connection fields, line breaks or forbidden trailers | Refused as in HTTP/1.1. Request trailers stay apart from the headers |
@@ -436,7 +436,7 @@ Reads still go through TCP or TLS.
 | D3, D6: zero window | 100 heads of 64 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
 | D4, D5: non-reader | With small socket buffers and credit for a 1 MiB response, pending output does not prevent processing PING, SETTINGS and invalid requests. Close at 128 waiting controls or 30 s without progress |
 | D7: fatal DATA followed by 45,000 bytes | One protocol-error GOAWAY, no answers to the suffix, clean output end. Drain until peer close or the configured limit, including with an open upload (0212) |
-| D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s or 60 s idle. For the preface, SETTINGS timeout wins the tie |
+| D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s, clean end at 60 s idle. For the preface, SETTINGS timeout wins the tie |
 | D9: tiny frames | At most 32 input frames per turn; 4,096 unknown frames accepted, the next closes |
 | D10: wrong protocol | No HTTP/1.1 fallback or h2c upgrade. With no ALPN the fixture closes without starting the driver |
 | Open upload | Half-close (early close_notify on TLS), abortive TCP close and TLS EOF without close_notify cancel. After local GOAWAY at 1, stream 1 can finish but 3 gets no reply; grace expiry cancels instead |

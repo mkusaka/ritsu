@@ -415,8 +415,12 @@ setup, before parsing. It is not shared across separate calls/listeners.
   `ServeConfig::abort` cuts grace short. `ServeReport` describes connections,
   not individual streams. The driver aborts children on teardown. It cannot
   interrupt blocking user code or join arbitrary tasks started by a handler.
-  H2 transport EOF and protocol failures currently share coarse failure
-  reporting; do not interpret `failed` as a count of malformed requests.
+  As on H1, a client that leaves between requests did not fail, nor did an
+  idle connection that times out: it ends with GOAWAY(NO_ERROR). Unlike H1,
+  leaving also cancels a handler that is still busy after its response.
+  `failed` counts a client that leaves a request unanswered or a frame or
+  field block unfinished, a missed deadline and a protocol error. These still
+  share one coarse error; do not read it as a count of malformed requests.
 
 ## Evidence and owner decisions
 

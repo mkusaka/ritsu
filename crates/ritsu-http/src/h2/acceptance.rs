@@ -1187,3 +1187,69 @@ fn a_peer_that_never_closes_is_left_after_the_drain_timeout() {
         .unwrap();
     assert_eq!(result, (Err(Error::Protocol), 0));
 }
+
+#[test]
+fn a_connection_that_ends_in_order_did_not_fail() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let end = |mut d: Driver<Socket>, advance: u64| {
+        d.wire.io.ended = advance == 0;
+        let clock = Clock::default();
+        let h = Arc::new(hang);
+        let config = ServeConfig::default();
+        let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
+        if advance != 0 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+            clock.advance(advance - 1);
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+            clock.advance(1);
+        }
+        let run = ritsu::time::timeout(Duration::from_secs(5), run);
+        rt.block_on(run).unwrap().0
+    };
+    let gone = Err(Error::Cancel);
+    let (_rt, mut d) = setup();
+    d.wire.io.input.clear();
+    assert_eq!(end(d, 0), Ok(()));
+    // The peer acknowledges our SETTINGS only after they were written.
+    let greeted = || {
+        let (rt, mut d) = setup();
+        d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        (rt, d)
+    };
+    for (ty, flags, id, body, cut, expected) in [
+        (6, 1, 0, &[0; 8][..], 0, Ok(())),
+        (1, 5, 1, GET, 0, gone),
+        (1, 4, 1, GET, 0, gone),
+        // An unfinished field block, then half a frame.
+        (1, 1, 1, GET, 0, gone),
+        (6, 0, 0, &[0; 8], 4, gone),
+    ] {
+        let (_rt, mut d) = greeted();
+        d.wire.io.frame(ty, flags, id, body);
+        let len = d.wire.io.input.len() - cut;
+        d.wire.io.input.truncate(len);
+        assert_eq!(end(d, 0), expected, "frame {ty} flags {flags} cut {cut}");
+    }
+
+    // The client has its answer. The handler may still be busy.
+    let (_rt, mut d) = setup();
+    d.wire.io.frame(1, 5, 1, GET);
+    let h = Arc::new(|x: Endpoint| async move {
+        ok(x).await?;
+        pending().await
+    });
+    pump(&mut d, &h, |d| d.wire.io.frames().iter().any(|f| f.0 == 1));
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(end(d, 0), Ok(()));
+
+    let (_rt, d) = greeted();
+    assert_eq!(end(d, 60000), Ok(()));
+    let (_rt, mut d) = greeted();
+    let h = Arc::new(hang);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let error = d.turn(&mut cx(), 60000, &h).unwrap_err();
+    d.wire.fail(&mut cx(), 0, error);
+    let frames = d.wire.io.frames();
+    assert_eq!(frames.last(), Some(&(7, 0, 0, &[0; 8][..])));
+}

@@ -502,6 +502,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
         Ok(again || self.wire.controls.len() != controls)
     }
 
+    // As on HTTP/1.1, a client may leave when nothing is owed to it.
+    fn settled(&mut self) -> bool {
+        let codec = std::mem::replace(&mut self.wire.codec, Codec::new());
+        let whole = self.wire.incoming.is_none()
+            && self.wire.pos == self.wire.end
+            && codec.finish().is_ok();
+        self.live.iter().all(|s| s.finished) && (whole || !self.wire.heard)
+    }
+
     pub async fn run<H, F>(
         mut self,
         clock: impl Millis,
@@ -514,6 +523,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
         let mut grace = None;
+        let mut clean = false;
         let result = loop {
             let now = clock.ticks();
             if stop.is_cancelled() && grace.is_none() {
@@ -532,6 +542,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         Poll::Ready(())
                     })
                     .await;
+                    clean = e == Error::NoError || (e == Error::Cancel && self.settled());
                     break Err(e);
                 }
             };
@@ -610,6 +621,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
             while self.tasks.join_next().await.is_some() {}
         })
         .await;
-        (result, self.tasks.len())
+        (if clean { Ok(()) } else { result }, self.tasks.len())
     }
 }

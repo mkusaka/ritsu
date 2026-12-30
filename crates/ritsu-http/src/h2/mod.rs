@@ -95,6 +95,7 @@ struct Wire<S> {
     end: usize,
     partial: Option<u64>,
     idle: Option<u64>,
+    heard: bool,
     controls: VecDeque<Action<'static>>,
     initial: bool,
     dirty: bool,
@@ -120,6 +121,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             end: 0,
             partial: Some(0),
             idle: Some(0),
+            heard: false,
             controls: VecDeque::with_capacity(128),
             initial: true,
             dirty: false,
@@ -136,8 +138,13 @@ impl<S: PollRead + PollWrite> Wire<S> {
 
     // A read opens one batch. Launch nothing from it until the suffix is empty.
     fn read(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
-        if self.terminal || now >= self.deadline() || self.controls.len() >= 128 {
+        if self.terminal || self.controls.len() >= 128 {
             return Err(FULL);
+        }
+        if now >= self.deadline() {
+            // Only the peer can finish a frame, but nobody owes a request.
+            let slow = self.partial.is_some_and(|t| now >= t + 10000);
+            return Err(if slow { FULL } else { Error::NoError });
         }
         if self.pos == self.end {
             let dst = match self.incoming {
@@ -150,6 +157,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             match self.io.poll_read(&mut self.state, cx, dst) {
                 Poll::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(n)) => {
+                    self.heard = true;
                     self.next_header = false;
                     self.pos = 0;
                     self.end = n;

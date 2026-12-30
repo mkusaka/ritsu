@@ -181,6 +181,7 @@ fn same_service_tls_h2_http11_and_absent_alpn() {
         assert_eq!(monitor.stats().requests, 0);
         assert_eq!(monitor.stats().connections, 0);
         assert_eq!(report.accepted, 5);
+        assert_eq!((report.failed, monitor.stats().failed), (0, 0));
         assert_eq!(report.aborted, 0);
         assert!(report.running.is_empty());
     });
@@ -228,6 +229,10 @@ fn same_service_h2c_and_http11_limits_and_early_reply() {
             stop.cancel();
             let report = server.await.unwrap().unwrap();
             assert_eq!(report.accepted, 6);
+            if protocol == Protocol::H2 {
+                // The clients left after their answers.
+                assert_eq!(report.failed, 0);
+            }
             assert_eq!(report.aborted, 0);
             assert!(report.running.is_empty());
         });

@@ -303,6 +303,7 @@ row itself only when new evidence confirms or refines it.
 | 0269 | 2026-12-30 | Let an HTTP/2 stream wait when its connection has 1 MiB of output queued | adopted | At 32 KiB per stream, 33 large replies filled the limit; the other sends failed, and the 65th reset closed the connection of a correct client. hyper also waits for capacity. | [Contract](http2-api.md#handler-contract), [test](../crates/ritsu-http/src/h2/acceptance.rs) |
 | 0270 | 2026-12-30 | Fail reads of an HTTP/2 upload that the finished response discarded | adopted | The read returned zero, so a truncated body looked complete; hyper 1.13.1 also reports such an early end as an error. | [Contract](http2-api.md#handler-contract), [test](../crates/ritsu-http/src/h2/pipeline.rs) |
 | 0271 | 2026-12-30 | Continue the HTTP/2 download interval if more bytes follow at the instant of the last commit | adopted | Small pieces restarted the 30 s rate test, so 5 bytes every 29 s held a stream for 300 s instead of 58 s. | [Rate test](http2-design.md#field-blocks-and-stream-accounting), [test](../crates/ritsu-http/src/h2/pipeline.rs) |
+| 0272 | 2026-12-30 | End an HTTP/2 connection in order if the client leaves with nothing owed to it, or stays idle | adopted | Every close counted as a failure, 5 of 6 correct clients in the test, and idle ones got ENHANCE_YOUR_CALM; HTTP/1.1 counts neither. EOF inside a frame or an unanswered request still fails. | [Report](http2-api.md#limits-clock-and-shutdown), [test](../crates/ritsu-http/src/h2/acceptance.rs) |
 
 ## Sources that disagree
 

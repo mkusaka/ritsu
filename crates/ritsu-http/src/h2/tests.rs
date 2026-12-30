@@ -236,6 +236,7 @@ fn d8_preface_partial_frame_and_idle() {
         let end = if limit == 33 { 60000 } else { 10000 };
         w.io.input.clear();
         w.read(&mut cx(), end - 1).unwrap();
-        assert_eq!(w.read(&mut cx(), end), Err(FULL));
+        let expected = if limit == 33 { Error::NoError } else { FULL };
+        assert_eq!(w.read(&mut cx(), end), Err(expected));
     }
 }
