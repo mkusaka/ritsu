@@ -6,12 +6,16 @@ use std::{
     task::Poll,
 };
 
+// Tests and the fuzz targets include this file alone.
+#[path = "observation.rs"]
+mod observation;
+
 /// Poll a future once and drop it. None means that it cannot proceed, not
 /// that the poll budget is spent. Made here, because an async function stores
 /// an argument in addition to the place where it is polled.
 pub(crate) async fn now<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
     let mut future = pin!(unconstrained(make()));
-    poll_fn(|cx| super::observation::once(future.as_mut().poll(cx))).await
+    poll_fn(|cx| observation::once(future.as_mut().poll(cx))).await
 }
 
 /// Run a future to completion and destroy it. None reports a panic.
