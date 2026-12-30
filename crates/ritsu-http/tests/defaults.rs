@@ -88,6 +88,15 @@ fn a_zero_listener_limit_fails_before_accept() {
 
 #[test]
 fn documented_server_limits_and_redirect_policy() {
+    use ritsu_http::{Scheme, Url};
+    for (url, scheme, port) in [
+        ("http://example.org", Scheme::Http, 80),
+        ("https://example.org", Scheme::Https, 443),
+    ] {
+        let url = Url::parse(url).unwrap();
+        assert_eq!(url.origin().scheme(), scheme);
+        assert_eq!(url.origin().port(), port);
+    }
     let serve = ServeConfig::default();
     assert_eq!(
         ritsu_http_replay::ServeConfig::default().protocol_budget,
@@ -119,6 +128,7 @@ fn only_a_request_skips_a_leading_blank_line() {
         .parse(b"Connection: Upgrade\r\nUpgrade: chat\r\n\r\n")
         .unwrap();
     let head = head.unwrap();
+    assert_eq!(head.version, ritsu_http::proto::Version::Http11);
     assert!(head.wants_keep_alive());
     assert!(head.offers_upgrade("chat"));
     assert!(!head.offers_upgrade("hat"));

@@ -6,6 +6,15 @@ use std::time::Duration;
 
 #[test]
 fn handshake_size_line_and_field_ceilings_are_inclusive() {
+    for (input, error) in [
+        ("GET / HTTP/1.1\n", HeadError::LineEnding),
+        ("GET / HTTP/1.1\r\nBad Field: a\r\n\r\n", HeadError::Field),
+    ] {
+        assert_eq!(
+            RequestReader::new().feed(input.as_bytes()).unwrap_err(),
+            error
+        );
+    }
     let prefix = "GET / HTTP/1.1\r\nHost: a\r\n";
     let check = |fields: String, accepted: bool| {
         let head = format!("{prefix}{fields}\r\n");

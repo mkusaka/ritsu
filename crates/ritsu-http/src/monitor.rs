@@ -50,7 +50,7 @@ pub enum Event {
         /// Address of the client.
         peer: SocketAddr,
     },
-    /// No connection could be accepted. The server tries again.
+    /// A recoverable accept error. The server can retry unless stopped.
     AcceptFailed {
         /// The reason.
         error: io::Error,
@@ -74,7 +74,7 @@ pub struct Stats {
     pub failed: u64,
     /// Connections dropped so far.
     pub aborted: u64,
-    /// Failed attempts to accept so far.
+    /// Accept errors reported for retry, excluding a terminal listener error.
     pub accept_errors: u64,
     /// Events that found the queue full or the receiver gone.
     pub lost_events: u64,
