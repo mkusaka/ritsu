@@ -16,6 +16,32 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
 
+## Ready-path lock obligations
+
+| Property | Production functions | Evidence today | If wrong, a peer could |
+| --- | --- | --- | --- |
+| Skip only an idle, available sender with no queued output or wake debt | `Shared::push`, `skip_push` | Proved from slot and queue contracts; alert and cancelled close tested | Suppress an alert or stall a request |
+| Collect under admission guard even on error; start after unlock and resume later records | `output::write`, `Batch::{accept,collect}` | `write` and `first_batch` proved under FIFO contract; rejected write tested | Strand a close or reorder output |
+
+The idle check takes the sender lock first and only tries the session lock.
+With both held, an available idle sender has no suspended operation and the
+clean slot has no waiter or deferred broadcast. An empty queue at this cut
+makes the push a no-op, not a promise about the next cut. A failed try-lock,
+queued output or a busy sender uses the original probe and retry protocol.
+No callback runs under either guard. A writer starting later drives its own
+records or shutdown. The sole reader pushes again after feeding packets;
+if a writer has the loan, retry either acquires it or registers for its return.
+Cancellation still requires a subsequent operation for progress.
+
+On write, the loan excludes other collectors. `accept` returns its session
+guard even on error. `first_batch` consumes that guard in `collect` before
+starting the send. The guarded FIFO is a prefix of newly collected bytes,
+including a close queued on rejection. `records` checks again after sending:
+a later alert either joins that drain or is driven by the reader. On Pending
+the inner registration and retained send survive loan return. A reader that
+contends after the last collection still gets the return wake. These are
+safety and wake-request arguments, not a proof of executor service.
+
 ## Outer sender loan (decision 0267)
 
 | Property | Production functions | Evidence today | If wrong, a peer could |
@@ -42,7 +68,8 @@ Returning the last loan settles both counts.
 unlocks, clones, retirements and wake requests. The retry uses a fresh lock
 observation, not the state before cloning. Restore empties both obligations
 before unlock. A subsequent poll may already hold the sender at callback
-time. The `push` client composes `acquire`, `records` and `release`. Contention
+time. The `push` client composes `skip_push`, `probe`, `finish_acquire`, `records`
+and `release`. Contention
 leaves a waiter; otherwise the returned sender includes the exact post-poll
 state even on Pending. This assumes that `Batch` projects the loan's record
 state and that the RAII wrapper makes those calls. The adapter, normal return of callbacks,
@@ -58,28 +85,29 @@ in one poll without flush. Count adapter locks as sender + session + fan-out.
 Use an Arc-backed task waker; exclude the transport, executor, rustls and
 internal mutex operations. `759dcead` predates the loan. Decision 0267 alone
 added three locks per read (13 total). Returning the failure bit from `feed`
-removes one session reacquisition, leaving two extra.
+removed one session reacquisition by `fe8b645d`.
 
-| Async operation | Locks at `759dcead` | Locks now | Task waker clones, both | Explicit atomics, both |
-| --- | --- | --- | --- | --- |
-| Read | 3 + 7 + 0 = 10 | 6 + 6 + 0 = 12 | 0 | 0 |
-| Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 1 | 1 store + 4 reference updates |
+| Async operation | Locks at `759dcead` | At `fe8b645d` | Now | Task waker clones, all | Explicit atomics, all |
+| --- | --- | --- | --- | --- | --- |
+| Read | 3 + 7 + 0 = 10 | 6 + 6 + 0 = 12 | 3 + 6 + 0 = 9 | 0 | 0 |
+| Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 2 + 4 + 3 = 9 | 1 | 1 store + 4 reference updates |
 
 Read drives `push` before each of two plaintext attempts and at input, plus
-one feed that now also reports failure. Buffered plaintext alone costs 3 → 4 locks.
-Write checks permission, collects three times and accepts once. Register,
+one feed that also reports failure. Each empty push saves the return lock;
+buffered plaintext alone goes from 4 to 3 locks. Write checks permission,
+collects three times and accepts once, sharing the middle collection lock. Register,
 finish and wake-all take three fan-out locks; register clears the wake hint.
 The stored task waker and the fan-out Arc used to construct the inner waker
 each add one increment and decrement. With a no-op task waker subtract two.
-The outer loan adds one return lock per successful acquisition and no clone
-or explicit atomic on these paths. A busy probe takes a second lock and one
+A loan adds one return lock and no clone or explicit atomic on these paths. A busy probe takes a second lock and one
 clone. Failure forwarding clones the fan-out Arc, never a user waker.
 
-To recover the old totals without locking across transport code, first try
-an idle `push` fast path checking for an empty queue under the sender and
-session locks, and drain the first accepted batch under the acceptance guard
-instead of reacquiring it. These are proposals: they require checking nested
-lock order and the write-loop contract, not changes to make for this proof.
+An idle sender with queued control traffic costs one extra session probe
+before the regular collection. The counts do not predict elapsed time.
+`a_reader_sends_the_alert_without_a_writer_poll` and
+`a_reader_finishes_a_cancelled_writers_close` fail if the push skips queued
+or suspended output. `exhausted_tls12_keys_end_the_stream_cleanly` checks
+that rejection sends the close before any reader poll.
 
 ## What the verifier checks
 

@@ -3218,3 +3218,13 @@ reproduced 66 writes for 1 MiB and ten for 100 replies. These are replay
 counts, not timings. The transport, Relaxed RMW effects, destruction and
 same-authority relock are not proved. Can the mutex contract carry a
 tracked mailbox authority through a suspended send?
+
+## 2026-12-30 — Ready TLS reads and writes
+
+[Source counts and reproduction](tls-proof.md#work-per-operation): 12 to 9
+locks per ready read, 10 to 9 per small write. The two TLS roots verify
+idle omission and first-batch conservation under the existing slot, queue
+and FIFO contracts. All 37 controls were rejected and 67 targeted tests
+passed. The alert, suspended close and rejection tests failed with deliberate
+omissions. Neither lock implementation nor eventual wake delivery is proved.
+Next: compare CPU and latency with the TLS case in `perf/h1cost.py`.

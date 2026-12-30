@@ -114,6 +114,17 @@ impl<S: SendState, W> SendSlot<S, W> {
     }
 }
 
+// Observe both under sender then session; never cache a negative observation.
+#[cfg_attr(verus_only, verus_spec(skip => requires clean(*slot), ensures
+    skip == (slot.available.is_some() && idle(slot.available.unwrap()) && super::output::queued(*conn).len() == 0),
+    skip ==> slot.waiting.is_none() && !slot.notify))]
+pub(super) fn skip_push<S: SendState, W, C: super::output::Queue>(
+    slot: &SendSlot<S, W>,
+    conn: &C,
+) -> bool {
+    slot.extractable() && !conn.wants_write()
+}
+
 #[cfg(verus_only)]
 verus! {
 // Per-call observations: the protected value at acquisition / release, not
@@ -183,6 +194,27 @@ pub(super) trait Gate: SlotTypes + Sized {
     }))]
 pub(super) fn acquire<G: Gate>(g: &mut G, w: &G::Waiter) -> Option<G::Sender> {
     let sender = g.lock().probe();
+    finish_acquire(g, w, sender)
+}
+
+#[cfg_attr(verus_only, verus_spec(r => requires locked(*old(g)), state(*old(g)).available.is_none(),
+    sender.is_some() ==> state(*old(g)).waiting.is_none() && !state(*old(g)).notify,
+    ensures !locked(*final(g)), clean(state(*final(g))),
+    if sender.is_some() {
+        r == sender && state(*final(g)) == state(*old(g))
+        && log(*final(g)) == log(*old(g)).push(Event::Unlock)
+    } else {
+        let before = recheck(*old(g));
+        clean(before) && r == before.available && state(*final(g)) == taken(before,*w)
+        && log(*final(g)) == log(*old(g)).push(Event::Unlock).push(Event::Clone(*w)).push(Event::Unlock)
+            + if r.is_some() { seq![Event::Retire(*w)] } else if before.waiting.is_some() {
+                seq![Event::Retire(before.waiting.unwrap())] } else { seq![] }
+    }))]
+pub(super) fn finish_acquire<G: Gate>(
+    g: &mut G,
+    w: &G::Waiter,
+    sender: Option<G::Sender>,
+) -> Option<G::Sender> {
     g.unlock();
     if sender.is_some() {
         return sender;

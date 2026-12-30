@@ -28,7 +28,9 @@ reject handshake_exit 'let finished = !handshaking;' 'let finished = true;' 'out
 reject begin_close 'if !*closed {' 'if true {' 'requests(*final(conn))' 'repeated close notification'
 reject begin_close 'conn.notify();' '' 'requests(*final(conn))' 'lost close notification'
 reject drain 'while conn.wants_write()' 'while false' 'queued(*final(conn)).len() == 0' 'skipping queued records' output
-reject write 'let _ = records(io);' 'if !records(io) { return None; }' 'match out' 'pending after acceptance' output
+reject write 'let _ = first_batch(io, guard);' 'if !first_batch(io, guard) { return None; }' 'match out' 'pending after acceptance' output
+reject first_batch $'io.start();\n    records(io)' 'records(io)' 'records(io)' 'unstarted first batch' output transport 'precondition not satisfied'
+reject first_batch 'io.collect(Some(guard))' 'io.collect(None)' 'queued(guard)' 'discarded acceptance guard' output
 reject records 'if !io.poll_idle()' 'if io.poll_idle()' 'ready == idle' 'busy sender reported idle' output
 reject fill_window 'self.refill(count);' 'self.refill(0);' 'if old(self).start < old(self).end' 'ignored async input count' window
 reject poll_fill 'self.refill(n)' 'self.refill(0)' 'unread(*final(self)' 'lost newly received bytes' window
@@ -39,7 +41,9 @@ reject refill 'self.start = 0;' 'self.start = count;' 'final(self).start == 0' '
 slot() { reject "$1" "$2" "$3" "$4" "$5" send_slot sender_history "${6:-postcondition not satisfied}"; }
 slot probe 'self.available.take()' 'None' 'r == old(self).available' 'lost sender'
 slot restore 'self.available = held.take();' 'self.available = None;' 'final(self).available == *old(held)' 'skipped return'
-slot acquire 'g.lock().claim_or_wait(waker)' '{ let _ = g.lock(); (None, Some(waker)) }' 'if state(*old(g)).available.is_some()' 'skipped retry after cloning'
+slot skip_push '!conn.wants_write()' 'true' 'skip == (slot.available.is_some()' 'skipped queued alert'
+slot skip_push 'slot.extractable() &&' '' 'skip == (slot.available.is_some()' 'skipped suspended send'
+slot finish_acquire 'g.lock().claim_or_wait(waker)' '{ let _ = g.lock(); (None, Some(waker)) }' 'if sender.is_some()' 'skipped retry after cloning'
 slot claim_or_wait 'self.waiting = Some(waker);' 'self.waiting = None;' 'taken(*old(self), waker)' 'lost replacement waiter'
 slot fail 'self.notify = true;' 'self.notify = false;' 'final(self).notify == old(self).available.is_none()' 'lost failure during loan'
 slot restore 'self.notify = false;' 'self.notify = true;' 'clean(*final(self))' 'repeated failure on return'
@@ -48,8 +52,8 @@ slot release 'g.wake(w);' 'g.retire(w);' 'delivery(state(*old(g)).waiting' 'reti
 slot report 'let notify = g.lock().fail();' 'let notify = g.lock().fail(); let notify = None;' 'delivery(None' 'lost immediate broadcast'
 slot release $'g.lock().restore(held);\n    g.unlock();' 'g.lock().restore(held);' 'g.broadcast(n)' 'broadcast under lock' 'precondition not satisfied'
 slot release 'g.wake(w);' 'let _ = g.lock(); g.wake(w); g.unlock();' 'g.wake(w)' 'wake under lock' 'precondition not satisfied'
-slot acquire $'g.unlock();\n    if let Some(old) = unused {\n        g.retire(old);\n    }' $'if let Some(old) = unused { g.retire(old); }\n    g.unlock();' 'g.retire(old)' 'drop under lock' 'precondition not satisfied'
-slot acquire 'let waker = g.duplicate(w);' 'let _ = g.lock(); let waker = g.duplicate(w); g.unlock();' 'g.duplicate(w)' 'clone under lock' 'precondition not satisfied'
+slot finish_acquire $'g.unlock();\n    if let Some(old) = unused {\n        g.retire(old);\n    }' $'if let Some(old) = unused { g.retire(old); }\n    g.unlock();' 'g.retire(old)' 'drop under lock' 'precondition not satisfied'
+slot finish_acquire 'let waker = g.duplicate(w);' 'let _ = g.lock(); let waker = g.duplicate(w); g.unlock();' 'g.duplicate(w)' 'clone under lock' 'precondition not satisfied'
 slot report 'if !failed {' 'if failed {' 'state(*final(g)).notify ==' 'reversed failure forwarding'
 reject feed 'return (0, true);' 'return (0, false);' 'r.1 == final(failure).is_some()' 'hidden input error' session_steps sender_history
 reject feed 'if let Some(error) = conn.process()' 'if let Some(error) = None' 'match input::<C,F>' 'ignored packet error' session_steps sender_history
