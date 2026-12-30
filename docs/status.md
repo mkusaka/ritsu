@@ -29,7 +29,6 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 | Release preparation | Six user crates list both licences and a README, which a check enforces. Rust 1.95 is the lowest compiler that builds them. An informational job compares the API with main. Nothing is published | [Conditions for 1.0](one-zero.md) |
 | HTTP/3 as an experiment | [Framing, field rules](http3-proof.md) and [QPACK](qpack-proof.md) without a dynamic table exist with proofs behind `unstable-h3`. A transport waits for the owner's decision | [Comparison](proof-roadmap.md) |
 | Looking outside | Scheduler, HTTP/2 output, limits for each connection, I/O and ways to prove, against other systems and papers, each with a prototype | [Scheduler](research-scheduler.md), [HTTP/2 output](research-http2.md), [limits for each connection](research-isolation.md), [I/O](research-io.md), [ways to prove](research-verification.md) |
-| A socket removed during delivery | On an experimental driver this hid a runnable task. Does the driver on main allow it? | [Replay](https://github.com/mkusaka/ritsu/blob/exp/price-of-help/docs/price-of-help.md) |
 
 ## Known problems
 
