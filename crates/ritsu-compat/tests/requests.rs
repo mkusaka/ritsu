@@ -1,5 +1,7 @@
 //! Exercise the exported facade, not a copy of the private driver.
 mod common;
+#[path = "common/tls_requests.rs"]
+mod tls_requests;
 #[path = "common/tls.rs"]
 mod tls;
 use bytes::Bytes;
