@@ -148,6 +148,20 @@ mean the handler has already stopped reading. See the [link assumptions](tcb.md#
   zero. Cancelling the seventeenth returns exactly 16 once and a sibling can
   receive them. Isolation of balances is not a reservation of bandwidth.
 
+## One terminal commitment
+
+`one_end` follows a successful END_STREAM commit through any number of
+stream calls. `surviving_output` now supplies both the old suffix proof and
+the local end proof: a surviving key keeps its local half across other
+streams' calls, swaps, settings and input. Removal cannot reopen the ID.
+On the same key no subsequent queue or commit can succeed, including an
+empty END_STREAM. This concerns irreversible selection, not delivery.
+
+`cancel` on that key either finds nothing, fails, or requests precisely
+`NO_ERROR` on the same ID for the unread upload. A successful call leaves
+the key stale. Only the [driver](http2-output-proof.md) knows whether it
+has claimed a covering flush. The reset code alone does not establish that.
+
 ## Frame budgets
 
 A successful SETTINGS or ACK pays settings; a peer reset pays reset. An error
@@ -198,10 +212,11 @@ and `cargo +stable test --locked -p ritsu-http --lib h2::`.
 `scripts/h2-output-control.sh` rejects wrong tail growth, partial publication
 on failure, replay of a page prefix, missing progress, waiting at EOF, ignored
 closure, false EOF on discard and late expiry.
-`scripts/streams-control.sh` specifies 45 production mutations
+`scripts/streams-control.sh` specifies 47 production mutations
 and five false assertions, including withholding the last byte at a stall
 and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
-trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
+trailers, a second terminal commitment, a wrong cleanup code, DATA on a
+missed lookup, lost unread credit, a stale SETTINGS base,
 wrong payment, a raised cut, a lost DATA end, cancellation of the wrong key,
 a body-only wire debit, control underflow and an
 out-of-range index. The padded cancellation

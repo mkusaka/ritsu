@@ -62,7 +62,8 @@ as test-only; `no-production` records that distinction.
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`,
 `bash scripts/h2-output-control.sh` and `cargo +stable test --locked -p
-ritsu-http --lib h2::`. The control script changes production bodies only.
+ritsu-http --lib h2::`. The substitutions change production bodies only;
+two separate controls check false conclusions about the outcome.
 
 ## Terminal command
 
@@ -159,6 +160,63 @@ pending reset, exit order, final removal and covering flush. The coverage
 scanner reports `routes.rs` as `no-production` for the same feature gate as
 `output.rs`; the replay crate compiles both.
 
+## One logical outcome
+
+For one admitted driver key (connection epoch and stream ID), the first
+of these decisions is final. The result is proof history, not a new field,
+notification or public handler result.
+
+| Outcome | First decision while unresolved |
+| --- | --- |
+| Reply flushed | `claim` consumes the selected end at or below the local flush frontier and sets `finished`, before publishing under the mailbox lock. |
+| Reset sent | The driver initiates a local reset: refusal, a reset action or successful local cancellation on collection. This names the outbound decision, not a write receipt. |
+| Reset received | A peer cancellation removes the matching key, including a late reset of a protocol-retired ID with an outstanding receipt. |
+| Connection lost | The driver exits with the row unresolved, including failure to reserve a required control. |
+
+[The history client](../crates/ritsu-http/proofs/support/h2_outcomes.rs)
+starts `lifetime` with `routes::open` and `admit`. Between visits, `follow`
+can shift the row, admit siblings, remove the key and reuse its position.
+`visit` checks the changing row and the issuing mailbox. It appends every
+terminal selection and covered claim, without checking for a previous log
+entry first. The selection count equals the sum of the pending receipt and
+`finished` bits and is at most one. Once selected, the command is gone and
+collection cannot reload it. Join clears only the child. Return and join
+are separate requirements for normal retirement after a flush. A refused
+launch can already have closed the mailbox and resolved the row before
+collection. Every visit preserves the old result sequence as a prefix.
+`retire` closes the mailbox and resolves only outstanding work. Every finite
+history ending in removal or teardown has exactly one result. An unfinished
+live prefix need not have any.
+
+The [stream induction](http2-proof.md#one-terminal-commitment) rules out a
+second successful END_STREAM commit. `cleanup` and `routes::cancel` check
+that cancelling the locally ended stream appends at most one `NO_ERROR`
+reset for the same key; a repeated cancel on the resulting state appends
+nothing. After a claimed flush this is upload cleanup, never a second
+outcome. Even an error in cleanup does not replace the reply. Before a
+claim, the reset code alone does not mean success.
+
+**Limits.** A literal one-frame or one-observation interpretation is false.
+`d12_early_success_flushes_before_65_no_error_resets` sees two terminal
+frames per ID. `cleanup_and_late_join_leave_one_early_reply` checks the
+crossing peer reset before repoll with both join orders. Conversely, in
+`close_between_last_write_and_flush_never_reports_success`, cancel the
+sender after the empty END_STREAM is written but before flush. The ID is
+already stale: the local cancel emits **no** reset and the mailbox reports
+failure. A late close can also hide a covered claim from the sender.
+`finish` success implies a flushed outcome; a nonconsuming slot read does
+not prove the application observes one completion. That needs the actual
+future's unique return, resumption and cancellation semantics.
+
+The proofs compose at [driver cuts](tcb.md#http2-driver-replay). They do
+not prove the async loop supplies every cut, that the protocol snapshots
+form the same history as the queue and transport, that every selected byte
+reaches the peer, or that an outstanding row will eventually leave. Run
+the output checks above and `bash scripts/streams-control.sh`. The controls
+include losing a receipt on join, reloading a finished row, omitting the
+flush mark, changing the cleanup code, counting cleanup twice and replacing
+the reply at exit.
+
 ## Shutdown and control selection
 
 With the driver flag matching the stream stop state, `routes::stop` calls
@@ -182,12 +240,8 @@ These are not unconditional end-to-end guarantees:
   and a writer returning Pending forever, `begin` stays false. Even `fail`
   tries the suffix only once and skips GOAWAY if bytes remain. Cancellation
   can discard the queue. No selection rank proves delivery on that transport.
-- One driver removal does not imply exactly one terminal wire event. In
-  `receipts`, a flushed reply can be followed by `cancel` of the open upload.
-  `d12_early_success_flushes_before_65_no_error_resets` observes both on the
-  same IDs. A logical outcome proof needs a first-resolution record across
-  `collect`, `receipts`, child join and exit, distinguishing cleanup resets
-  from failure. `follow` tracks an unchanged row, not those field updates.
+- [One logical outcome](#one-logical-outcome) does not imply one wire event
+  or that a handler survives to observe its receipt.
 - `expired` checks abort and the inclusive grace boundary at each observation.
   It cannot force another poll. A peer reset need not close a multiplexed
   connection, and a continuing sibling can keep it active. Even on shutdown,

@@ -376,8 +376,12 @@ pub closed spec fn room(s: Streams, k: Key, n: int) -> bool {
     forall|i: int| 0 <= i < s.live.len() && #[trigger] s.live@[i].id == k.id ==> n <= minimum(s,s.live@[i])
 }
 
+pub closed spec fn local_end(s: Streams,k: Key) -> bool {
+    stale_key(s,k) || forall|j: int| 0 <= j < s.live.len() && #[trigger] s.live@[j].id == k.id ==> s.live@[j].ends.local
+}
+
 pub closed spec fn progress(a: Streams,b: Streams,k: Key,n: u32,end: bool) -> bool {
-    if end { stale_key(b,k) || forall|j: int| 0 <= j < b.live.len() && #[trigger] b.live@[j].id == k.id ==> b.live@[j].ends.local }
+    if end { local_end(b,k) }
     else { forall|i: int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == k.id ==>
         i < b.live.len() && b.live@[i].id == k.id && !b.live@[i].ends.local && b.live@[i].queued + n == a.live@[i].queued }
 }
@@ -812,7 +816,7 @@ enum Call<'a> {
     Consume(Key,u32,u32),
     Grant(Option<Key>,u32),
     Queue(Key,u32,bool),
-    Commit(Key,u32,bool),
+    Commit(Key,u32,bool,bool), // bytes, END_STREAM, accepted
 }
 
 spec fn post(a: Streams, b: Streams, call: Call) -> bool {
@@ -823,7 +827,8 @@ spec fn post(a: Streams, b: Streams, call: Call) -> bool {
         Call::Consume(k,t,n) => consumed(a,b,k,t,n),
         Call::Grant(k,n) => granted(a,b,k,n),
         Call::Queue(k,n,ok) => queued(a,b,k,n,ok),
-        Call::Commit(k,n,ok) => committed(a,b,k,n,ok),
+        Call::Commit(k,n,end,ok) => committed(a,b,k,n,ok) && accepted(a,k,n,end,ok)
+            && (ok ==> progress(a,b,k,n,end)),
     }
 }
 
@@ -891,14 +896,13 @@ proof fn frame_kept(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>,id: u
 }
 
 // Resets may remove a row. Never transfer its suffix to a replacement.
-proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
-    requires valid(a), post(a,b,c), suffix(a,k,left),
-        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_) => other != k, _ => true },
-    ensures stale_key(b,k) || suffix(b,k,left),
+proof fn surviving_output(a: Streams,b: Streams,c: Call,k: Key,j:int)
+    requires valid(a), post(a,b,c), k.id <= a.high, b.connection == k.connection,
+        0 <= j < b.live.len(), b.live@[j].id == k.id,
+        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_,_) => other != k, _ => true },
+    ensures exists|i:int| 0 <= i < a.live.len() && a.live@[i].id == k.id &&
+        b.live@[j].queued == a.live@[i].queued && b.live@[j].ends.local == a.live@[i].ends.local,
 {
-    if stale_key(b,k) { return; }
-    let j = choose|j: int| 0 <= j < b.live.len() && b.live@[j].id == k.id;
-    let i = choose|i: int| 0 <= i < a.live.len() && a.live@[i].id == k.id && !a.live@[i].ends.local && a.live@[i].queued == left;
     if let Call::Receive(f,r) = c {
         match f.payload {
             Payload::Settings(ch) => {
@@ -910,8 +914,8 @@ proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
             Payload::Headers(_) | Payload::Continuation(_) => {
                 if !kept(a,b,0) {
                     assert(b.live@.last().id > a.high);
-                    assert(b.live@.drop_last()[i] == a.live@[i]);
-                    assert(b.live@[i] == a.live@[i]);
+                    assert(b.live@.drop_last()[j] == a.live@[j]);
+                    assert(b.live@[j] == a.live@[j]);
                 }
             },
             _ => {},
@@ -919,7 +923,17 @@ proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
     }
     let prev = if j < a.live.len() && a.live@[j].id == k.id { j } else { a.live.len()-1 };
     assert(a.live@[prev].id == k.id);
-    assert(prev == i);
+    assert(b.live@[j].queued == a.live@[prev].queued && b.live@[j].ends.local == a.live@[prev].ends.local);
+}
+
+proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
+    requires valid(a), post(a,b,c), suffix(a,k,left),
+        match c { Call::Queue(other,_,_) | Call::Commit(other,_,_,_) => other != k, _ => true },
+    ensures stale_key(b,k) || suffix(b,k,left),
+{
+    if stale_key(b,k) { return; }
+    let j = choose|j: int| 0 <= j < b.live.len() && b.live@[j].id == k.id;
+    surviving_output(a,b,c,k,j);
     assert(b.live@[j].queued == left && !b.live@[j].ends.local);
 }
 
@@ -943,7 +957,7 @@ proof fn edge(a: Streams,b: Streams,c: Call,id: u32,t: int)
         match c {
             Call::Receive(f,r) => frame_kept(a,b,f,match r { Ok((act,_)) => Ok(act), Err(e) => Err(e) },id,t),
             Call::Consume(k,_,n) => carried(a,b,id,t,k.id,0,n as int,0),
-            Call::Commit(k,n,ok) => carried(a,b,id,t,k.id,0,0,if ok { n as int } else { 0 }),
+            Call::Commit(k,n,_,ok) => carried(a,b,id,t,k.id,0,0,if ok { n as int } else { 0 }),
             _ => carried(a,b,id,t,0,0,0,0),
         }
     }
@@ -967,6 +981,40 @@ proof fn interval(states: Seq<Streams>, calls: Seq<Call>, lo: int, hi: int, id: 
     if hi > lo {
         interval(states,calls,lo,hi-1,id,t);
         edge(states[hi-1],states[hi],calls[hi-1],id,t);
+    }
+}
+
+// A terminal commit either removes the key or closes its local half. The
+// latter can still need a cleanup reset, but never another reply selection.
+proof fn one_end(states:Seq<Streams>, calls:Seq<Call>, i:int, j:int, k:Key, n:u32)
+    requires trace(states,calls), 0 <= i < j <= calls.len(), calls[i] == Call::Commit(k,n,true,true),
+    ensures local_end(states[j],k), k.id <= states[j].high, !suffix(states[j],k,0),
+        j < calls.len() ==> match calls[j] {
+            Call::Commit(key,_,_,ok) | Call::Queue(key,_,ok) => key == k ==> !ok,
+            _ => true,
+        },
+    decreases j-i,
+{
+    let a = states[j-1];
+    let b = states[j];
+    let c = calls[j-1];
+    edge(a,b,c,k.id,0);
+    if j == i+1 {
+        assert(present(a.live@,k.id));
+    } else {
+        one_end(states,calls,i,j-1,k,n);
+        assert forall|p:int| 0 <= p < b.live.len() && #[trigger] b.live@[p].id == k.id && b.connection == k.connection
+            implies b.live@[p].ends.local by {
+            match c {
+                Call::Commit(other,_,_,_) if other == k => {},
+                Call::Queue(other,_,_) if other == k => {},
+                _ => surviving_output(a,b,c,k,p),
+            }
+        }
+    }
+    if j < calls.len() && !stale_key(b,k) {
+        let p = choose|p:int| 0 <= p < b.live.len() && b.live@[p].id == k.id;
+        assert(b.live@[p].ends.local);
     }
 }
 

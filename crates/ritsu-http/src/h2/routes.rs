@@ -1,5 +1,10 @@
 //! Driver rows outlive protocol rows when a terminal flush or join is pending.
-use super::{locked, Key, Streams};
+use super::{
+    locked,
+    slot::Slot,
+    streams::{Action, Error},
+    Key, Streams,
+};
 use std::collections::VecDeque;
 #[cfg(verus_only)]
 use {
@@ -27,6 +32,98 @@ pub(super) struct Row<M: Shutdown<H>, R, H, C> {
 }
 
 type Rows<M, R, H, C> = VecDeque<Row<M, R, H, C>>;
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r == (Row { key, mail, request, command, expires, child: None, receipt: None,
+        finished: false, offset: 0, draining: false }),
+))]
+pub(super) fn open<M: Shutdown<H>, R, H, C>(
+    key: Key,
+    mail: M,
+    request: Option<R>,
+    command: Option<C>,
+    expires: u64,
+) -> Row<M, R, H, C> {
+    Row {
+        key,
+        mail,
+        request,
+        command,
+        expires,
+        child: None,
+        receipt: None,
+        finished: false,
+        offset: 0,
+        draining: false,
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(ensures
+    *final(row) == (Row { child: None, ..*old(row) }),
+))]
+pub(super) fn joined<M: Shutdown<H>, R, H, C>(row: &mut Row<M, R, H, C>) {
+    row.child = None;
+}
+
+// A handler may hand off its endpoint before joining.
+#[cfg_attr(verus_only, verus_spec(r => ensures r == (row.child.is_none() && returned)))]
+pub(super) fn done<M: Shutdown<H>, R, H, C>(row: &Row<M, R, H, C>, returned: bool) -> bool {
+    row.child.is_none() && returned
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Collect {
+    pub close: bool,
+    pub fallback: bool,
+    pub load: bool,
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r.close == (*slot == Slot::Closed || now >= row.expires || (row.child.is_none() && returned && row.finished)),
+    r.fallback == (!r.close && row.child.is_none() && returned && !started && *slot == Slot::Empty),
+    r.load == (!r.close && row.command.is_none() && row.offset == 0 && row.receipt.is_none() && !row.finished),
+))]
+pub(super) fn collect<M: Shutdown<H>, R, H, C>(
+    row: &Row<M, R, H, C>,
+    slot: &Slot<C>,
+    now: u64,
+    returned: bool,
+    started: bool,
+) -> Collect {
+    let returned = done(row, returned);
+    let close = super::request_pages::retire(slot, now, row.expires, returned, row.finished);
+    Collect {
+        close,
+        // A queued or selected 100 Continue still needs a final response.
+        fallback: !close && returned && !started && matches!(slot, Slot::Empty),
+        load: !close
+            && row.command.is_none()
+            && row.offset == 0
+            && row.receipt.is_none()
+            && !row.finished,
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r => requires streams::valid(*old(s)),
+    ensures streams::valid(*final(s)), r.is_ok() ==> streams::stale_key(*final(s),key),
+        if r.is_err() || streams::stale_key(*old(s),key) { final(q)@ == old(q)@ }
+        else { final(q)@ == old(q)@.push(Action::Reset(key_id(key),
+            if refused { Error::Refused } else if streams::local_end(*old(s),key) { Error::NoError } else { Error::Cancel })) },
+))]
+pub(super) fn cancel(
+    s: &mut Streams,
+    q: &mut VecDeque<Action<'static>>,
+    key: Key,
+    refused: bool,
+) -> Result<(), Error> {
+    if let Action::Reset(id, error) = s.cancel(key)? {
+        q.push_back(Action::Reset(
+            id,
+            if refused { Error::Refused } else { error },
+        ));
+    }
+    Ok(())
+}
 
 #[cfg_attr(verus_only, verus_spec(
     requires streams::valid(*old(s)), *old(closed) == streams::stopped(*old(s)),
@@ -204,7 +301,7 @@ pub(super) fn reset_row<M: Shutdown<H>, R, H, C>(
 
 #[cfg_attr(verus_only, verus_spec(r => ensures
     r.is_some() == (old(row).receipt.is_some() && old(row).receipt.unwrap() <= flushed),
-    r.is_some() ==> r == Some(&old(row).mail) && final(row).receipt.is_none(),
+    r.is_some() ==> r == Some(&old(row).mail) && *final(row) == (Row { receipt: None, finished: true, ..*old(row) }),
     r.is_none() ==> *final(row) == *old(row),
     final(row).key == old(row).key, final(row).mail == old(row).mail,
 ))]
@@ -213,6 +310,8 @@ pub(super) fn claim<M: Shutdown<H>, R, H, C>(
     flushed: u64,
 ) -> Option<&M> {
     if locked::take_covered(&mut row.receipt, flushed) {
+        // Record the flush before publishing or cancelling the unread upload.
+        row.finished = true;
         Some(&row.mail)
     } else {
         None

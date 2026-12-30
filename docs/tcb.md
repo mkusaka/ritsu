@@ -569,6 +569,25 @@ removal or driver destruction, calling `Mail::close` on that row before
 aborting its child; `shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace`
 and `close_between_last_write_and_flush_never_reports_success` exercise it.
 
+[Outcome histories](http2-output-proof.md#one-logical-outcome) use the same
+row, queue and mailbox until retirement. The adapter supplies a request or
+built-in command, no producer or endpoint return before launch, the actual
+spawn result, dirty scans, returned and started bits and the correct removal
+cause. Check `connect_releases_its_head_after_the_501_flushes_without_a_child`,
+`interim_response_still_needs_a_final_reply_on_return`, `d1_cancel_both_ways_and_hold_permits_until_join`
+and `cleanup_and_late_join_leave_one_early_reply`. Only the last fragment
+calls `complete`. A split restoration must be the same unfinished command;
+gather and write completion may refill only before a terminal selection.
+`owned_data_keeps_the_exact_suffix_through_short_writes_and_reset` and
+`pair_releases_each_owner_and_receipt_at_its_own_cut` exercise those links.
+The outcome induction allows arbitrary valid protocol snapshots at visits;
+applying the separate `one_end` and `cleanup` proofs requires consecutive
+states of the same connection, not a different valid stream table. See
+`d12_early_success_flushes_before_65_no_error_resets` and the stale cancel
+in `close_between_last_write_and_flush_never_reports_success`. No new
+verifier axiom, eventual flush, application observation or peer delivery
+is assumed.
+
 [Shutdown and control selection](http2-output-proof.md#shutdown-and-control-selection)
 use that same adapter boundary: observe cancellation before the turn, pass
 `stop` the connection's own pending slot and pass the FIFO result unchanged
