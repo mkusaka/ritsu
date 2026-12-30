@@ -4061,3 +4061,21 @@ proof of where a real request waited. Resetting after delivery still gave
 and ran dry at twelve. No runtime change or new timing. [Evidence and
 refutation tests](busy-tail.md): does other-batch time dominate same-depth
 waits on a request-linked trace?
+
+## Extra checks before replacing the task core
+
+The [replacement checks](task-core-swap-checks.md) set limits, distinguish
+open coverage from evidence and order free runs before paid whole-core runs.
+The original six conditions are unchanged. Build `probe` and `server` with
+`cargo +stable build --locked --manifest-path perf/baseline/Cargo.toml
+--features proto --bin probe --bin server`, then run `python3 perf/baseline.py
+swap --smoke perf/baseline/target/debug`. At two and eight workers each
+of the three arms held 64 quiet sockets and far timers, returned 16 burst
+replies and retired the in-flight task in each of two successive runtimes.
+This verifies the fixtures, not timing or shutdown proofs. The Linux quota
+path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
+with the same binary directory passed for all three arms: the launched server
+joined the fixture's process list, the statistics parsed and the echo burst
+returned 16 replies. Fixture files do not validate kernel throttling. The next questions
+are the public retry gap from rehearsal and the matched protocol/CPU rows on
+the actual replacement.
