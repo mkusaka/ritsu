@@ -479,10 +479,10 @@ impl Endpoint {
     }
     async fn send_piece(&self, headers: bool, end: bool, mut data: Piece<'_>) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
-        let pending = Pending(&self.mail);
-        loop {
+        let mut pending = Pending(&self.mail);
+        let receipt = loop {
             let starved = {
-                let mut state = self.mail.lock();
+                let mut state = pending.0.lock();
                 if !matches!(state.slot, Slot::Empty) {
                     return Err(());
                 }
@@ -495,8 +495,8 @@ impl Endpoint {
                     if let Some(command) = command {
                         state.started |= self.started;
                         let State { queue, slot, .. } = &mut *state;
-                        locked::enqueue(queue, slot, command, end).map_err(|_| ())?;
-                        break;
+                        break locked::enqueue(pending.0, queue, slot, command, end)
+                            .map_err(|_| ())?;
                     }
                 }
                 state.waiting = true;
@@ -507,19 +507,20 @@ impl Endpoint {
                 self.mail.signal();
             }
             self.mail.changed.notified().await;
-        }
+        };
         self.mail.signal();
-        if !end {
-            std::mem::forget(pending);
-            return Ok(());
-        }
-        loop {
-            if self.mail.lock().slot.receipt()? {
-                std::mem::forget(pending);
-                return Ok(());
+        if let Some(mail) = receipt {
+            // Keep just the cancellation guard's borrow across notification.
+            pending.0 = mail;
+            loop {
+                let next = locked::finish(pending.0, &pending.0.lock().slot)?;
+                let Some(mail) = next else { break };
+                pending.0 = mail;
+                mail.changed.notified().await;
             }
-            self.mail.changed.notified().await;
         }
+        std::mem::forget(pending);
+        Ok(())
     }
     pub async fn respond(&mut self, r: Response, trailers: Headers) -> Result<(), ()> {
         if self.started

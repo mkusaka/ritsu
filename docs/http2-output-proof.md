@@ -21,7 +21,7 @@ do not infer callback delivery or progress from a safety proof.
 | A live queued suffix admits exactly the selected debit | `writable`, `commit`, `credit::select` | Separate proofs; trait assumed | A peer can stall a sibling or trigger a failed assertion |
 | Legal append and bounded positions survive short writes | `Codec`, `Batch`, `attempt` | Adapter tested | A peer can induce duplicate bytes or false receipts |
 | One release per shared reservation | `Counter`, `Charge::drop`, `read_chunk` | Local ledger proved; atomics tested | Shared capacity can be exhausted or overbooked |
-| Closed or covered survives unlocking | `Slot`, `send_piece` | Locked steps proved; race tested | A reset can yield false success or strand a sender |
+| Closed or covered survives unlocking | `Slot`, `send_piece` | Guard transfer proved under the same-mailbox await contract; reuse tested | A reset can yield false success or strand a sender |
 
 ## Ordered prefix
 
@@ -77,20 +77,36 @@ agrees that point with the authority at a later observation: no more
 Pending, and success requires coverage. `late_close` preserves the fact but
 makes the read fail. `settle` now uses these operations at the final cut.
 
-The remaining missing specification is on the real guard. After installing
-a persistent closed point, unlocking, awaiting and locking the same mutex
-again, the [std contract](../crates/verus-memory/proofs/support/std_specs.rs)
-provides `protects` but neither the client invariant nor equality of the
-new authority ID with the point's ID. Even a single successful relock after
-close cannot prove `receipt().is_err()`. A guard protocol must transfer the
-same tracked authority on acquire and require restoration on release.
+`locked::enqueue` returns the mailbox borrow only for a terminal send.
+`Endpoint::send_piece` keeps it in the cancellation guard. Under the lock,
+`locked::finish` returns that borrow again on Pending, fails on Closed and
+allows success only on Flushed. It adds no lock, wake, allocation or future.
+Nonfinal success still means queue acceptance, not a flush.
 
-`receipt` observes the slot, not a consuming read. The single waiting future
-must return once or be dropped. The proof clients do not establish that the
-async driver supplies the right stream's end, calls close on every exit or
-reacquires the same state after a notification. `close_between_last_write_and_flush_never_reports_success`
-checks reset after protocol retirement, connection error, pending send drop
-and driver drop. The Loom test covers one locked race, not the driver loop.
+`submit` binds the command bytes, stream key and resolution authority to a
+persistent ticket. `release` seals the slot and the two tracked authorities;
+`acquire` agrees the ticket with the journal. The journal records the selected
+end once and records close separately, even if publication won first.
+`after_wake` checks the production decision and restores the same resources.
+`first_relock_after_close` derives error from the persistent close point,
+without requiring that the new slot is Closed. This holds at any subsequent
+observation, including the first. `settle` repeats the pending path across
+short polls; `abandon` checks close before dequeue.
+
+The [same-mailbox await assumption](tcb.md#http2-driver-replay) connects that
+transfer to `MutexGuard` and the suspended future. The [std contract](../crates/verus-memory/proofs/support/std_specs.rs)
+alone gives `protects`, not the identity of the returned resource. Notification
+is not evidence of progress or coverage. `receipt` is nonconsuming; callback
+delivery, one return or drop, correct driver dispatch and close on every exit
+are not proved here.
+
+`seeded_terminal_relock_after_reset_close_or_exit` exercises 36 schedules:
+reset, close or driver exit while queued, after a short write, after acceptance
+without flush and after publication before repoll, with extra notifications.
+After retirement it keeps the old future through a successor's successful
+send in the same driver storage. A reset after a published flush need not
+retract it. The four focused controls reject success on Closed, coverage a
+byte early, dequeue of a successor and loss of the terminal borrow on Pending.
 
 ## Budget lifetime
 
@@ -141,10 +157,13 @@ no credit. A positive coalesced grant produces exactly one WINDOW_UPDATE
 for that key and amount. Short writes do not borrow the stream machine.
 
 `terminal_command` composes reservation, publication, dequeue, selection,
-`settle` and explicit refund for a nonempty terminal command, including a
-chained payload. Success implies the transport accepted precisely the old
-prefix plus this frame and flushed through its end. The client checks a
-single command under the adapter contracts, not general driver execution.
+`settle` and explicit refund for a terminal command, including empty and
+chained payloads. Success implies the transport accepted precisely the old
+prefix plus this frame and flushed through its end. This client takes a
+full grant. For split grants `fragment` checks the induction step in
+`batch_cut`: stripping the nine-byte header and appending the payload to the
+prior piece prefix yields exactly the next prefix, or all the submitted bytes
+on the final frame. These are adapter contracts, not general driver execution.
 The [stream proof](http2-proof.md) now supplies the actual `Streams` and
 `Key` to this root. `loaded` establishes the queued length from an empty
 row. `suffix_step` preserves it and local openness on surviving keys through

@@ -14,16 +14,23 @@ src=crates/ritsu-http/src/h2
 cp "$src"/{output,locked,slot,ledger,credit}.rs "$work/src/h2/"
 reject() {
     local copy=$work/src/h2/$1.rs
+    local routine=()
+    if [[ -n ${6:-} ]]; then routine=(--verify-function "$6"); fi
     python3 scripts/mutate.py "$src/$1.rs" "$copy" "$2" "$3"
-    if "$verus" "$work/proofs/h2_output.rs" --verify-only-module "$1" --triggers-mode silent >"$tmp/log" 2>&1 ||
+    if "$verus" "$work/proofs/h2_output.rs" --verify-only-module "$1" ${routine[@]+"${routine[@]}"} --triggers-mode silent >"$tmp/log" 2>&1 ||
        ! grep -Fq "${5:-postcondition not satisfied}" "$tmp/log" ||
        ! grep -Fq "$4" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
     cp "$src/$1.rs" "$copy"
+    if [[ -n ${6:-} ]]; then grep -F -e 'postcondition not satisfied' -e "$4" "$tmp/log"; fi
     echo "Rejected HTTP/2 output rule: $3"
 }
+reject slot 'Self::Closed => Err(())' 'Self::Closed => Ok(true)' 'r == Ok(true)' '' receipt
+reject locked 'if n <= flushed' 'if n.saturating_sub(1) <= flushed' 'r == (old(end).is_some()' '' take_covered
+reject locked 'std::mem::swap(&mut q[0], &mut next);' 'if next.is_none() { std::mem::swap(&mut q[0], &mut next); }' 'waiting(*old(q), *old(s)) == one(r)' '' dequeue
+reject locked 'Ok(false) => Ok(Some(mail))' 'Ok(false) => Ok(None)' 'r == Ok(None)' '' finish
 reject output '9 + data.len() as u64' '8 + data.len() as u64' '*final(selected) == *old(selected) + 9 + data.len()'
 reject output 'pending(c, p) == 0' 'pending(c, p) <= 1' 'ok == (remaining(*c,*p).len() == 0)'
 reject output 'p.is_none() && pending(c, p) <= limit' 'pending(c, p) <= limit' 'ok == (p.is_none()'

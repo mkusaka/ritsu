@@ -109,6 +109,20 @@ enum Choice<P> {
     Reply(Key,P,usize), Grant(Option<Key>,bool), Ack, Pong([u8;8]), Reset(u32,[u8;4]), GoAway([u8;8]),
 }
 
+// Induction step for a window-split piece: strip only this frame's header.
+proof fn fragment<P>(item: P,k: Key,pos: usize,n: usize,prior: Seq<u8>,frame: Seq<u8>)
+    requires pos + n <= bytes(item).len(), prior == bytes(item).take(pos as int),
+        frame == credit::frame(item,pos,k,n),
+    ensures frame.len() == 9 + n,
+        prior + frame.skip(9) == bytes(item).take(pos + n),
+        pos + n == bytes(item).len() ==> prior + frame.skip(9) == bytes(item),
+{
+    reveal(wire_header);
+    assert(frame.skip(9) =~= bytes(item).subrange(pos as int,pos + n));
+    assert(prior + frame.skip(9) =~= bytes(item).take(pos + n));
+    assert(bytes(item).take(bytes(item).len() as int) =~= bytes(item));
+}
+
 // This induction step includes the production gates, not just the append.
 // A transport attempt ends collection; only an empty suffix reopens it.
 fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,usize)>,io: &mut W,
@@ -142,7 +156,20 @@ fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,us
     match action {
         Choice::Reply(k,a,mut pos) => {
             let mut cmd = Some(a);
-            let _ = credit::select(c,p,selected,s,(k,false),&mut cmd,&mut pos);
+            let ghost start = pos;
+            let ghost before = *selected;
+            let choice = credit::select(c,p,selected,s,(k,false),&mut cmd,&mut pos);
+            proof {
+                if choice.is_some() {
+                    let n = (*selected - before - 9) as usize;
+                    let prior = bytes(a).take(start as int);
+                    let frame = credit::frame(a,start,k,n);
+                    fragment(a,k,start,n,prior,frame);
+                    assert(remaining(*c,*p) == prefix(*old(c)) + frame);
+                    assert(choice == Some(true) ==> prior + frame.skip(9) == bytes(a));
+                    assert(cmd.is_some() ==> prior + frame.skip(9) == bytes(a).take(pos as int));
+                }
+            }
         },
         Choice::Grant(key,force) => { let _ = credit::grant(c,selected,s,key,force); },
         Choice::Ack => send(c,selected,4,1,0,&[]),
@@ -183,6 +210,77 @@ proof fn history<T>(k: Key,end: u64,s: Slot<T>) -> (tracked h: History)
     let tracked (mut log,_) = GhostMapAuth::new(Map::<Key,Decision>::empty());
     let tracked stamp = if s == Slot::Closed { Some(log.insert(k,Decision::Closed).persist()) } else { None };
     History { log, stamp }
+}
+
+// The ticket binds the submitted bytes to this particular resolution log,
+// even if a successor has identical data and reuses the driver's storage.
+enum Mark { Send, End, Closed }
+enum Entry { Command(Key,Seq<u8>,vstd::resource::Loc), Offset(u64), Shut }
+type Ticket = GhostPersistentPointsTo<Mark,Entry>;
+type Journal = GhostMapAuth<Mark,Entry>;
+tracked struct Released<T> {
+    tracked journal: Journal,
+    tracked history: History,
+    ghost slot: Slot<T>,
+    ghost end: u64,
+}
+
+spec fn bound(j: Journal,h: History,k: Key,t: Ticket) -> bool {
+    &&& t.id() == j.id() && t.key() == Mark::Send
+    &&& t.value() == Entry::Command(k,t.value()->Command_1,h.log.id())
+    &&& j@.contains_key(Mark::Send) && j@[Mark::Send] == t.value()
+}
+
+proof fn submit<T>(k: Key,item: T,s: Slot<T>) -> (tracked r: (Journal,History,Ticket))
+    requires s == Slot::Ready(item),
+    ensures bound(r.0,r.1,k,r.2), r.2.value()->Command_1 == bytes(item),
+        !r.0@.contains_key(Mark::End), !r.0@.contains_key(Mark::Closed),
+        !r.1.log@.contains_key(k), r.1.stamp.is_none(),
+{
+    let tracked h = history(k,0,s);
+    let tracked (mut j,_) = GhostMapAuth::new(Map::<Mark,Entry>::empty());
+    let tracked t = j.insert(Mark::Send,Entry::Command(k,bytes(item),h.log.id())).persist();
+    (j,h,t)
+}
+
+spec fn sealed<T>(m: Released<T>,k: Key) -> bool {
+    &&& protects_slot(m.history,k,m.end,m.slot)
+    &&& m.journal@.contains_key(Mark::Closed) == (m.slot == Slot::Closed)
+    &&& m.journal@.contains_key(Mark::End) ==> m.journal@[Mark::End] == Entry::Offset(m.end)
+    &&& m.slot == Slot::Flushed ==> m.journal@.contains_key(Mark::End)
+    &&& m.journal@.contains_key(Mark::Send)
+    &&& m.journal@[Mark::Send] == Entry::Command(k,m.journal@[Mark::Send]->Command_1,m.history.log.id())
+}
+
+proof fn release<T>(tracked j: Journal,tracked h: History,k: Key,end: u64,s: Slot<T>,tracked t: &Ticket)
+    -> (tracked pair: (Released<T>,Option<Ticket>))
+    requires bound(j,h,k,*t), protects_slot(h,k,end,s),
+        j@.contains_key(Mark::Closed) ==> s == Slot::Closed,
+        j@.contains_key(Mark::End) ==> j@[Mark::End] == Entry::Offset(end),
+        s == Slot::Flushed ==> j@.contains_key(Mark::End),
+    ensures ({ let m = pair.0;
+        &&& sealed(m,k) && m.slot == s && m.end == end && m.history == h
+        &&& bound(m.journal,h,k,*t)
+        &&& pair.1.is_some() == (s == Slot::Closed && !j@.contains_key(Mark::Closed))
+        &&& pair.1.is_some() ==> pair.1.unwrap().id() == j.id() && pair.1.unwrap().key() == Mark::Closed
+        &&& pair.1.is_none() ==> m.journal == j
+    }),
+{
+    let tracked mut journal = j;
+    let tracked shut = if s == Slot::Closed && !journal@.contains_key(Mark::Closed) {
+        Some(journal.insert(Mark::Closed,Entry::Shut).persist())
+    } else { None };
+    (Released { journal, history: h, slot: s, end },shut)
+}
+
+proof fn acquire<T>(tracked m: Released<T>,k: Key,s: Slot<T>,tracked t: &Ticket)
+    -> (tracked pair: (Journal,History))
+    requires sealed(m,k), m.slot == s, t.id() == m.journal.id(), t.key() == Mark::Send,
+    ensures pair == (m.journal,m.history), bound(pair.0,pair.1,k,*t),
+        protects_slot(pair.1,k,m.end,s),
+{
+    t.agree(&m.journal);
+    (m.journal,m.history)
 }
 
 // The covered claim happens outside the lock. Closing can win that race.
@@ -226,6 +324,39 @@ fn recheck<T>(s: &Slot<T>,k: Key,end: u64,Tracked(h): Tracked<&History>,Tracked(
     s.receipt()
 }
 
+// Await may span arbitrary driver steps. Only the mailbox identity survives.
+fn after_wake<'a,T>(s: &Slot<T>,mail: &'a Key,Tracked(m): Tracked<Released<T>>,Tracked(t): Tracked<&Ticket>)
+    -> (r: (Result<Option<&'a Key>,()>,Tracked<Released<T>>))
+    requires sealed(m,*mail), m.slot == *s, t.id() == m.journal.id(), t.key() == Mark::Send,
+    ensures sealed(r.1@,*mail), r.1@.slot == *s, r.1@.journal == m.journal,
+        r.0 == Ok(Some(mail)) <==> *s != Slot::Closed && *s != Slot::Flushed,
+        r.1@.history == m.history, r.1@.end == m.end, bound(r.1@.journal,r.1@.history,*mail,*t),
+        r.0.is_err() == m.journal@.contains_key(Mark::Closed),
+        r.0 == Ok(None) <==> *s == Slot::Flushed,
+        r.0 == Ok(None) ==> m.journal@[Mark::End] == Entry::Offset(m.end)
+            && m.history.log@[*mail] is Covered && resolved(m.history.log@[*mail],m.end),
+{
+    let ghost k = *mail;
+    let ghost end = m.end;
+    let tracked (j,h) = acquire(m,k,*s,t);
+    let r = locked::finish(mail,s);
+    let tracked (restored,_) = release(j,h,k,end,*s,t);
+    (r,Tracked(restored))
+}
+
+// No assumption about the current slot or the number of intervening polls.
+fn first_relock_after_close<T>(s: &Slot<T>,k: Key,Tracked(m): Tracked<Released<T>>,
+    Tracked(t): Tracked<&Ticket>,Tracked(shut): Tracked<&Ticket>) -> (r: Result<bool,()>)
+    requires sealed(m,k), m.slot == *s, t.id() == m.journal.id(), t.key() == Mark::Send,
+        shut.id() == t.id(), shut.key() == Mark::Closed,
+    ensures r.is_err(),
+{
+    proof { shut.agree(&m.journal); }
+    let (result,_) = after_wake(s,&k,Tracked(m),Tracked(t));
+    assert(result.is_err());
+    s.receipt()
+}
+
 // A cancellation after publication cannot revoke the historical fact or
 // turn a subsequent read of the closed slot into success.
 fn late_close<T>(q: &mut [Option<T>;2],s: &mut Slot<T>,k: Key,end: u64,Tracked(h): Tracked<&History>)
@@ -243,8 +374,11 @@ fn late_close<T>(q: &mut [Option<T>;2],s: &mut Slot<T>,k: Key,end: u64,Tracked(h
 // cut force teardown rather than assume a stalled transport makes progress.
 fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Option<(P, usize)>, io: &mut W,
     selected: u64, mut flushed: u64, end: u64, key: Key, initial: Slot<T>, turns: usize,
-    close_at: usize, race: bool) -> (success: bool)
-    requires valid(initial_c, initial_p), selected == accepted(*old(io)).len() + remaining(initial_c, initial_p).len(),
+    close_at: usize, race: bool,Tracked(journal): Tracked<Journal>,Tracked(guard): Tracked<History>,
+    Tracked(ticket): Tracked<&Ticket>) -> (success: bool)
+    requires bound(journal,guard,key,*ticket), !journal@.contains_key(Mark::End),
+        !journal@.contains_key(Mark::Closed), protects_slot(guard,key,end,initial),
+        valid(initial_c, initial_p), selected == accepted(*old(io)).len() + remaining(initial_c, initial_p).len(),
         flushed == covered(*old(io)) <= accepted(*old(io)).len(),
         flushed < end <= selected, initial == Slot::Sending || initial == Slot::Closed,
     ensures success ==> end <= covered(*final(io)) <= accepted(*final(io)).len(),
@@ -256,7 +390,9 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Opti
     let mut p = initial_p;
     let mut slot = initial;
     let mut queue = [None,None];
-    let tracked mut h = history(key,end,initial);
+    let tracked mut h = guard;
+    let tracked mut j = journal;
+    proof { let tracked _end = j.insert(Mark::End,Entry::Offset(end)).persist(); }
     let ghost wire = accepted(*io) + remaining(c, p);
     let mut receipt = Some(end);
     let mut i = 0;
@@ -266,6 +402,8 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Opti
             wire == accepted(*old(io)) + remaining(initial_c, initial_p),
             flushed == covered(*io) <= accepted(*io).len(),
             slot == initial, slot == Slot::Sending || slot == Slot::Closed, protects_slot(h,key,end,slot),
+            bound(j,h,key,*ticket), !j@.contains_key(Mark::Closed),
+            j@.contains_key(Mark::End), j@[Mark::End] == Entry::Offset(end),
         decreases turns - i,
     {
         if i == close_at && !race { break; }
@@ -275,21 +413,34 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Opti
             let again = locked::take_covered(&mut receipt, u64::MAX);
             assert(!again);
             let tracked fact = remember(&h,key,end,slot);
-            let r = recheck(&slot,key,end,Tracked(&h),Tracked(&fact));
-            assert(r != Ok(false));
+            let tracked (m,_) = release(j,h,key,end,slot,ticket);
+            let (r,Tracked(restored)) = after_wake(&slot,&key,Tracked(m),Tracked(ticket));
+            proof { fact.agree(&restored.history.log); }
+            assert(r.is_ok() ==> r == Ok(None));
             assert(initial == Slot::Closed ==> r.is_err());
             assert(accepted(*io).is_prefix_of(wire));
             if end == selected { assert(accepted(*io) =~= wire); }
             return r.is_ok();
         }
         if i == close_at { break; }
+        if matches!(slot,Slot::Sending) {
+            let tracked (m,_) = release(j,h,key,end,slot,ticket);
+            let (r,Tracked(waiting)) = after_wake(&slot,&key,Tracked(m),Tracked(ticket));
+            let Ok(Some(mail)) = r else { unreachable!() };
+            assert(*mail == key);
+            proof {
+                let tracked (same_j,same_h) = acquire(waiting,*mail,slot,ticket);
+                j = same_j;
+                h = same_h;
+            }
+        }
         i += 1;
     }
     assert(accepted(*io).is_prefix_of(wire));
     publish_cut(&mut queue,&mut slot,key,end,flushed,&mut receipt,true,Tracked(&mut h));
-    let tracked fact = remember(&h,key,end,slot);
     slot.flush();
-    let r = recheck(&slot,key,end,Tracked(&h),Tracked(&fact));
+    let tracked (m,shut) = release(j,h,key,end,slot,ticket);
+    let r = first_relock_after_close(&slot,key,Tracked(m),Tracked(ticket),Tracked(shut.tracked_borrow()));
     assert(r.is_err());
     false
 }
@@ -302,7 +453,7 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
     mut selected: u64, flushed: u64, turns: usize, close_at: usize, race: bool) -> (success: bool)
     requires c.entry(), prefix(c).len() == 0, selected == accepted(*old(io)).len(),
         flushed == covered(*old(io)) <= selected, selected + 9 + bytes(item).len() <= u64::MAX,
-        credit::terminal(item), 0 < bytes(item).len() <= 16384,
+        credit::terminal(item), bytes(item).len() <= 16384,
         streams::valid(*old(streams)), streams::suffix(*old(streams),key,credit::left(item,0)),
         !credit::headers(item) ==> streams::allowance(*old(streams),key) == bytes(item).len(),
         net(*old(server)) >= 0, net(*old(used)) >= 0, net(*old(queued)) >= 0,
@@ -321,15 +472,27 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
     let Ok(mut charge) = ledger::reserve(server, used, queued, limit, n, true) else { return false; };
     let mut q = [None, None];
     let mut slot = Slot::Empty;
-    let r = locked::enqueue(&mut q, &mut slot, item, true);
-    assert(r.is_ok());
+    let r = locked::enqueue(&key, &mut q, &mut slot, item, true);
+    let Ok(Some(mail)) = r else { unreachable!() };
+    let tracked (j,h,ticket) = submit(*mail,item,slot);
+    let tracked (initial,_) = release(j,h,*mail,0,slot,&ticket);
+    let (pending,Tracked(waiting)) = after_wake(&slot,mail,Tracked(initial),Tracked(&ticket));
+    assert(pending == Ok(Some(mail)));
+    let tracked (journal,guard) = acquire(waiting,key,slot,&ticket);
     let mut cmd = locked::dequeue(&mut q, &mut slot);
     assert(cmd == Some(item));
     let mut payload = None;
     let mut pos = 0;
     let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,false), &mut cmd, &mut pos);
     assert(choice == Some(true) && cmd.is_none());
-    let ok = settle(c, payload, io, selected, flushed, selected, key, slot, turns, close_at, race);
+    proof {
+        let frame = credit::frame(item,0,key,n);
+        assert(bytes(item).take(0) =~= Seq::empty());
+        fragment(item,key,0,n,Seq::empty(),frame);
+        assert(frame.skip(9) =~= ticket.value()->Command_1);
+    }
+    let ok = settle(c, payload, io, selected, flushed, selected, *mail, slot, turns, close_at, race,
+        Tracked(journal),Tracked(guard),Tracked(&ticket));
     ledger::shrink(server, used, queued, &mut charge, 0);
     ok
 }
@@ -421,18 +584,21 @@ fn teardown<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, base: usiz
     server.release(base);
 }
 
-fn abandon<T>(mut q: [Option<T>; 2], mut slot: Slot<T>, item: T)
+fn abandon<T>(mut q: [Option<T>; 2], mut slot: Slot<T>, item: T,key: Key)
     requires locked::packed(q), slot == Slot::Empty,
 {
-    let r = locked::enqueue(&mut q, &mut slot, item, true);
-    assert(r.is_ok());
+    let r = locked::enqueue(&key, &mut q, &mut slot, item, true);
+    let Ok(Some(mail)) = r else { unreachable!() };
+    let tracked (j,mut h,ticket) = submit(*mail,item,slot);
     let (discarded, _) = locked::close(&mut q, &mut slot);
     assert(discarded == Slot::Ready(item));
     let (again, _) = locked::close(&mut q, &mut slot);
     assert(again == Slot::Closed);
     let next = locked::dequeue(&mut q, &mut slot);
     assert(next.is_none());
-    let r = slot.receipt();
+    proof { h.stamp = Some(h.log.insert(key,Decision::Closed).persist()); }
+    let tracked (m,shut) = release(j,h,key,0,slot,&ticket);
+    let r = first_relock_after_close(&slot,*mail,Tracked(m),Tracked(&ticket),Tracked(shut.tracked_borrow()));
     assert(r.is_err());
 }
 }
