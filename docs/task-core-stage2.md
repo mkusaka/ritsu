@@ -175,6 +175,10 @@ The tests of the old core are not run again after the replacement. Its last comp
 
 ## What the trial showed
 
+The second rehearsal on macOS passed 1,403 of 1,442 executed tests across `ritsu`, HTTP, TLS, WebSocket and compat after adjusting the driver fixture. Both blocked-worker cases passed. Ten failures concern capacity waits: a wake reserves a place instead of inviting a retry, so a panicking waker can strand the next waiter. The other 29 concern fixed-scheduler internals or [contracts that change](#second-rehearsal-placement-and-capacity-tests-to-replace). Three skipped tests are not counted.
+
+### First trial (historical)
+
 Tasks, timers and sockets ran on the new core behind the names of `ritsu`, in a throwaway copy, first with the choice between both cores.
 
 | Tests on the new core | Passed |
@@ -184,7 +188,7 @@ Tasks, timers and sockets ran on the new core behind the names of `ritsu`, in a 
 | `ritsu` with io_uring, http, ws, tls, compat, Linux | 1,186 of 1,216 |
 
 - **28 of `ritsu` expected the old core.** Those that check more than the place have a second form since. The others say "Present core only" and why.
-- Two failed because all workers were blocked. Both now have [prototype regressions](../crates/ritsu-core-proto/tests/lookout.rs); rerun the original tests after moving the core, see the [conditions](#conditions). Two count the capacity of one worker, and one expects the name of a stuck task.
+- Two failed because all workers were blocked. Both now have [prototype regressions](../crates/ritsu-core-proto/tests/lookout.rs); the originals passed in the second rehearsal, but the [conditions](#conditions) still require Linux runs. Two count the capacity of one worker, and one expects the name of a stuck task.
 - **Rule for the switch: the runtime refuses new tasks before it cancels the old ones.** Otherwise a spawn that waits can get the place of a cancelled task, and
   does not return its future.
 - `ShutdownTimeout` takes the names of stuck tasks from `Stuck::task_names`. The trial dropped them, and two tests show that.

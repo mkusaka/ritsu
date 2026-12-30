@@ -394,7 +394,7 @@ The end of a runtime is that of a scope around all its tasks. The forms mean wha
 | Form | What it does |
 | --- | --- |
 | `shutdown_graceful(grace, limit)` | Refuses new tasks, lets the others go on for the grace, then as the next one |
-| `shutdown(limit)` | Refuses, cancels all tasks and waits until the workers have left and no task is listed. A worker still polling at the limit is reported, not interrupted. [Closing the driver](core-skipped-wakes.md#defects-found) lets a nested socket wait report closure and a timer continue on the process queue. So is a task in the hand of a [thread outside](task-core-shutdown.md) |
+| `shutdown(limit)` | Refuses, cancels all tasks and waits until the workers have left and no task is listed. A worker still polling at the limit is reported, not interrupted. So is a task held by an [outside thread](task-core-shutdown.md). [Closing the driver](core-skipped-wakes.md#defects-found) lets a nested socket wait report closure and a timer continue on the process queue. |
 | `shutdown_background()` | Refuses, cancels and waits for nothing |
 | Drop of the runtime | As `shutdown` without a limit, but it does not wait for a thread outside that has a task in its hand |
 
