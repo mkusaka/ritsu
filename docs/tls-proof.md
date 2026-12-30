@@ -16,6 +16,40 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
 
+## Loopback release checks
+
+The [request tests](../crates/ritsu-compat/tests/common/tls_requests.rs) use
+`Connector`, `Acceptor` and `serve_requests` built from the production HTTP
+sources by the private replay manifest. The 25 ALPN pairs cross absence, each
+singleton and both orders. The server's first common protocol wins. Disjoint
+nonempty lists produce `NoApplicationProtocol`, not a retry. If either list
+is empty, no protocol is selected. The dual server maps that to HTTP/1.1;
+only `h2` selects HTTP/2. An echo checks both the handler's protocol and the
+client's response version and bytes. Unknown selections are setup errors.
+
+No default changed. Generic TLS leaves ALPN to the caller. `HttpsConnector`
+replaces offers with HTTP/1.1 because its client cannot drive HTTP/2.
+Keeping absence compatible serves old HTTP/1.1 peers. Preferring `h2` on a
+dual server moves capable clients to the private driver; preferring HTTP/1.1
+keeps dual clients there. A strict h2 endpoint must reject absence explicitly:
+an h2-only offer alone does not do that. The owner must choose the release policy.
+
+For each offer a 500 ms server setup deadline covers silence, a continuing
+one-byte trickle, missing client Finished, and a suspended server flight.
+The last case holds a write after one real byte, independent of kernel buffer
+size. Each produces a setup timeout, socket EOF, zero active connections,
+release of the writer and config references, and a healthy echo on the sole
+slot. Client timeouts cover silence, a partial reply and suspended Hello and
+Finished writes. These are lifetime witnesses, not heap measurements.
+
+After a complete body (including HTTP/2 END_STREAM), client-first and
+server-first close report no failure. Server-first also requires authenticated
+TLS EOF. Dropping TCP midway through a declared request body or after the
+first bytes of a large response reports one failure, no forced abort and no
+active request. The [drain test](../crates/ritsu-compat/tests/requests.rs)
+stops both drivers with handlers active and checks both full replies and
+zero live connections. These are tests, not proofs of timer or kernel service.
+
 ## Ready-path lock obligations
 
 | Property | Production functions | Evidence today | If wrong, a peer could |

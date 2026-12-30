@@ -120,6 +120,47 @@ enum Cut {
     Write,
 }
 
+async fn reply(io: &mut tls::Secure, protocol: Protocol, cut: Cut) {
+    let mut body = Vec::new();
+    if protocol == Protocol::H2 {
+        loop {
+            let mut head = [0; 9];
+            io.read_exact(&mut head).await.unwrap();
+            let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+            assert!(len <= 16384);
+            let mut payload = vec![0; len];
+            io.read_exact(&mut payload).await.unwrap();
+            if head[3] == 0 {
+                assert_eq!(&head[5..], &[0, 0, 0, 1]);
+                body.extend(payload);
+                if cut == Cut::Write || head[4] & 1 != 0 {
+                    break;
+                }
+            }
+        }
+    } else {
+        let mut wire = Vec::new();
+        loop {
+            let mut buf = [0; 4096];
+            let n = io.read(&mut buf).await.unwrap();
+            assert_ne!(n, 0);
+            wire.extend_from_slice(&buf[..n]);
+            if let Some(end) = wire.windows(4).position(|w| w == b"\r\n\r\n") {
+                if wire.len() >= end + 4 + 5 {
+                    assert!(wire.starts_with(b"HTTP/1.1 200"));
+                    body = wire.split_off(end + 4);
+                    break;
+                }
+            }
+        }
+    }
+    if cut == Cut::Write {
+        assert!(body.starts_with(b"zzzzz"));
+    } else {
+        assert_eq!(body, b"reply");
+    }
+}
+
 #[test]
 fn close_at_request_and_response_boundaries() {
     let rt = Runtime::new(2, 128).unwrap();
@@ -183,18 +224,7 @@ fn close_at_request_and_response_boundaries() {
                 begin(&mut io, protocol, cut != Cut::Body).await;
                 prefix.cancelled().await;
                 if cut != Cut::Body {
-                    let mut wire = Vec::new();
-                    let marker = if cut == Cut::Write {
-                        b"zzzzz"
-                    } else {
-                        b"reply"
-                    };
-                    while !wire.windows(5).any(|w| w == marker) {
-                        let mut buf = [0; 4096];
-                        let n = io.read(&mut buf).await.unwrap();
-                        assert_ne!(n, 0);
-                        wire.extend_from_slice(&buf[..n]);
-                    }
+                    reply(&mut io, protocol, cut).await;
                 }
                 match cut {
                     Cut::Body | Cut::Write => drop(io),
@@ -371,13 +401,20 @@ fn setup_deadline_reclaims_the_only_slot() {
                 rustls::ClientConnection::new(Arc::new(client), tls::name("localhost")).unwrap();
             let mut hello = Vec::new();
             conn.write_tls(&mut hello).unwrap();
-            for (i, n) in [0, 4, hello.len(), hello.len()].into_iter().enumerate() {
+            for (i, n) in [0, 32, hello.len(), hello.len()].into_iter().enumerate() {
                 arm.store(i == 3, Ordering::Release);
                 let mut io = TcpStream::connect(addr).await.unwrap();
-                for byte in &hello[..n] {
+                for (index, byte) in hello[..n].iter().enumerate() {
                     io.write_all(std::slice::from_ref(byte)).await.unwrap();
-                    if n == 4 {
-                        ritsu::time::sleep(Duration::from_millis(80)).await;
+                    if i == 1 {
+                        // Keep progressing until the original setup deadline wins.
+                        match ritsu::time::timeout(Duration::from_millis(80), io.read(&mut [0]))
+                            .await
+                        {
+                            Ok(Ok(0)) => break,
+                            Err(_) => assert!(index + 1 < n, "progress renewed the setup deadline"),
+                            other => panic!("unexpected partial hello reply: {other:?}"),
+                        }
                     }
                 }
                 let mut received = 0;
