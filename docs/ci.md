@@ -169,8 +169,9 @@ observations, not a price quote or a prediction of queue time.
   These ratios include builds, not just the tests.
 
 The first affected trial (52595003096) **failed** after 7.68 minutes.
-`http2/6.3/2` saw DATA instead of the expected frame error. No h2spec
-exception was added. Miri took 412 seconds including setup; `room_check`
+`http2/6.3/2` saw DATA instead of the expected frame error. The reply can
+retire the stream before PRIORITY arrives. The [live-stream replay](http2-design.md#h2spec-differences)
+now holds back DATA and requires the exact reset. Miri took 412 seconds including setup; `room_check`
 alone took 178 seconds in each model, hence the additional split.
 
 ### Prototype checks
@@ -324,8 +325,11 @@ run, and macOS is not covered. Missing evidence means normal selection.
 - A cancelled run records nothing. The next push runs the suite again, however
   many commits later.
 - A suite that builds packages reads them and everything they name by path.
-  Files that they include from elsewhere count too. A change of the HTTP crate
-  selects no Miri suite, because nothing that Miri builds depends on it.
+  Files that they include from elsewhere count too. `miri-io` builds the HTTP
+  library tests for a socket-free HTTP/2 replay: partial output batches with
+  reset or flush failure, cancelled reads and writes, and shutdown. It uses
+  the in-memory transport without worker polling, reads the clock for Date
+  and joins the shared timer after all three cases. It does not test OS I/O.
 - Proofs and their controls read the sources and proofs of the three core
   crates, what the proofs of other crates include, and the scripts that the
   suite starts.

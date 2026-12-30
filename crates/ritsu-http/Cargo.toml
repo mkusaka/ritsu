@@ -20,6 +20,8 @@ ritsu = { path = "../ritsu" }
 ritsu-http-proto = { path = "../ritsu-http-proto" }
 
 [dev-dependencies]
+# Join the shared timeout thread after the in-memory Miri replay.
+ritsu = { path = "../ritsu", features = ["internals"] }
 ritsu-http-replay = { path = "../../perf/h2-server", features = ["unstable-h2"] }
 # The tests of the HTTP/2 driver, which is not part of the library yet.
 ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }

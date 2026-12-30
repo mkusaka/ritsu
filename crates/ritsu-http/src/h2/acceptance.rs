@@ -12,8 +12,18 @@ use std::{
 };
 
 const GET: &[u8] = b"\x82\x86\x84\x01\x01x";
+
+fn test_runtime(capacity: usize) -> Runtime {
+    let mut builder = Runtime::builder().workers(1).capacity(capacity);
+    if cfg!(miri) {
+        // The in-memory socket needs neither kqueue nor timerfd.
+        builder = builder.io_driver(ritsu::io::IoDriver::ReactorThread);
+    }
+    builder.build().unwrap()
+}
+
 fn setup() -> (Runtime, Driver<Socket>) {
-    let rt = Runtime::new(1, 256).unwrap();
+    let rt = test_runtime(256);
     let mut io = Socket::default();
     io.frame(4, 0, 0, &[]);
     let d = Driver::new(io, rt.spawner(), Arc::default(), 1).unwrap();

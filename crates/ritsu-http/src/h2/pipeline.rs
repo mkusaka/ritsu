@@ -3,7 +3,7 @@ use std::task::Poll;
 
 // Hand the exchange back to the test so every poll and driver turn is explicit.
 fn replay(window: u32) -> (Runtime, Driver<Socket>, Endpoint, Arc<Server>) {
-    let rt = Runtime::new(1, 16).unwrap();
+    let rt = test_runtime(16);
     let server = Arc::new(Server::default());
     let mut io = Socket::default();
     io.frame(4, 0, 0, &[&[0, 4][..], &window.to_be_bytes()].concat());
@@ -504,6 +504,16 @@ fn cohort(ends: usize) {
     assert_eq!(d.budget.used.load(Relaxed), BASE);
     drop(d);
     assert_eq!(server.0.load(Relaxed), 0);
+}
+
+// One invocation owns the process-wide timer used by the join deadlines.
+#[cfg(miri)]
+#[test]
+fn miri_driver() {
+    reset_middle_or_fail_flush_preserves_first_receipt();
+    cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream();
+    shutdown_stops_admission_and_joins();
+    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]
