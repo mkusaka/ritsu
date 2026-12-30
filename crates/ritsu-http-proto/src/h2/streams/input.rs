@@ -591,11 +591,14 @@ impl Streams {
             #[cfg(verus_only)]
             proof! {
                 assert(self.live@ == old(self).live@);
+                assert(keep == 0);
                 assert(self.receive.held == old(self).receive.held);
                 assert(valid(*self));
             }
             return self.reject(id, e);
         }
+        #[cfg(verus_only)]
+        proof! { assert(keep == size); }
         let s = &mut self.live[i];
         assert!(rules::charge(&mut s.receive, wire, size));
         s.received += size;
