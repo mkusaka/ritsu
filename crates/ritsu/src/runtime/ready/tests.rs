@@ -1,9 +1,8 @@
 use super::*;
+use std::sync::mpsc;
 
 #[test]
 fn join_set_retires_the_parent_outside_the_ready_lock() {
-    use std::sync::mpsc;
-
     struct Parent {
         ready: Arc<Ready>,
         retired: mpsc::Sender<bool>,

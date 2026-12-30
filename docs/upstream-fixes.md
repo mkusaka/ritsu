@@ -292,7 +292,7 @@ have no such counterpart. The lock selects h2 0.4.21 and hyper 1.13.1.
 | 0.4.20 refusals bypass reset limit | Refusal and control budgets | `discarded_upload_needs_reset_and_control_capacity`, `resets_ack_and_control_budgets` |
 | 0.4.20 shutdown race | Stop admission, drain or abort and reap | `shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace` |
 | 0.4.20 GOAWAY on nonzero stream | Frame header validated before payload | `error_scope_and_checked_sizes` |
-| 0.4.21 one empty frame after data penalized | No per-stream strike counter | `empty_final_data_after_upload` |
+| 0.4.21 one empty frame after data penalized | Non-final empty DATA uses the shared tiny-frame budget without ending the upload | `d11_validate_before_commit_and_keep_trailers_separate` receives trailers after non-final empty DATA |
 | 0.4.21 newest reset forgotten at capacity | Monotone stream IDs, no eviction list | `retired_frames_preserve_connection_state_without_delivery` |
 | 0.4.21 sensitive value indexed on exact hit | Never index even on match | `sensitive_even_on_exact_matches` |
 | 0.4.21 GOAWAY debug data lost | Codec preserves opaque suffix, no public client diagnostics | `payloads_and_block_lock` |

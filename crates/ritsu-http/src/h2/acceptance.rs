@@ -214,6 +214,8 @@ fn d11_validate_before_commit_and_keep_trailers_separate() {
     d.wire.io.write = 1;
     d.wire.io.frame(1, 4, 1, GET);
     d.wire.io.frame(0, 0, 1, b"body");
+    // Empty DATA without END_STREAM must leave the reader waiting for trailers.
+    d.wire.io.frame(0, 0, 1, b"");
     d.wire.io.frame(1, 5, 1, b"\x00\x01x\x01y");
     pump(&mut d, &h, |_| checked.load(Relaxed) == 1);
     let frames: Vec<_> = d
