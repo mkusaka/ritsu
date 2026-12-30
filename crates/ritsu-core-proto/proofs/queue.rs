@@ -14,6 +14,19 @@ fn main() {}
 verus! {
 broadcast use vstd::multiset::group_multiset_axioms;
 
+// Base case: the very first removal returns the supplied value, not just some value.
+fn round_trip<T>(task:T, pinned:bool, woken:bool) -> (out:T)
+    ensures out == task,
+{
+    let mut q = Queue::new(());
+    let _mark = q.enqueue(0,task,pinned,woken);
+    let ghost sent = q.bag();
+    let y = q.pop().unwrap();
+    assert(q.bag().add(one(Some(y))).count(y) == sent.count(y));
+    assert(sent.count(y) == Multiset::<T>::empty().insert(task).count(y));
+    y
+}
+
 // The owner of a hand is chosen by the pop, not by a premise. Frame all
 // other queues, groups and hands. Until the hand republishes the candidate,
 // no transfer of the remaining bag can make a second pop of it possible.
@@ -42,7 +55,7 @@ fn no_replay<T,R>(q:&mut Queue<T,R>, Ghost(rest):Ghost<Multiset<T>>, Ghost(held)
 // pinned deque, group and hand at each step; all other locations and all
 // completed occurrences are the frame. A new wake is a new occurrence.
 enum Move { Push(bool,bool), Pin, Retry(bool), Steal(usize), Level(usize), Drain(usize),
-            Handoff, Pop, Unpin, Finish }
+            Collect(usize,bool), Deliver, Handoff, Pop, Unpin, Retire(usize), Finish }
 
 spec fn inventory<T,R>(a:&Queue<T,R>, b:&Queue<T,R>, pins:&VecDeque<T>, group:&Vec<T>,
                        hand:Option<T>) -> Multiset<T> {
@@ -71,6 +84,21 @@ fn lifetime<T,R>(a:&mut Queue<T,R>, b:&mut Queue<T,R>, pins:&mut VecDeque<T>, gr
         },
         (Move::Steal(n),h) => { transfer(a,b,j,n,true); (h,None,None) },
         (Move::Level(n),h) => { transfer(a,b,j,n,false); (h,None,None) },
+        // Release the victim lock. The vector may stay in flight across other moves.
+        (Move::Collect(n,half),h) if group.len() == 0 => {
+            proof { group@.to_multiset_ensures(); }
+            assert(group@.to_multiset() =~= Multiset::empty());
+            *group = if half { a.take_half(n) } else { a.take(n) };
+            (h,None,None)
+        },
+        (Move::Deliver,h) => {
+            let mut taken = Vec::new();
+            std::mem::swap(group, &mut taken);
+            let mark = b.haul(j,taken);
+            proof { group@.to_multiset_ensures(); }
+            assert(group@.to_multiset() =~= Multiset::empty());
+            (h,None,Some(mark))
+        },
         (Move::Drain(n),h) => { a.surplus(group,n); (h,None,None) },
         (Move::Handoff,h) => {
             let mark = hand_or_keep(a,b,i,j,group);
@@ -80,6 +108,16 @@ fn lifetime<T,R>(a:&mut Queue<T,R>, b:&mut Queue<T,R>, pins:&mut VecDeque<T>, gr
         },
         (Move::Pop,None) => (a.pop(),None,None),
         (Move::Unpin,None) => (queue::pop_front(pins),None,None),
+        (Move::Retire(live),h) => {
+            let local = queue::pop_front(pins);
+            let (next,_) = a.retire_one(local,live);
+            assert forall|x:T| #[trigger] a.bag().add(pins@.to_multiset()).add(one(next)).count(x)
+                == old(a).bag().add(old(pins)@.to_multiset()).count(x) by {
+                assert(a.bag().add(one(next)).count(x) == old(a).bag().count(x) + one(local).count(x));
+                assert(pins@.to_multiset().add(one(local)).count(x) == old(pins)@.to_multiset().count(x));
+            }
+            (h,next,None)
+        },
         (Move::Finish,h) => (None,h,None),
         (_,h) => (h,None,None),
     };
@@ -87,6 +125,9 @@ fn lifetime<T,R>(a:&mut Queue<T,R>, b:&mut Queue<T,R>, pins:&mut VecDeque<T>, gr
     assert forall|x:T| #[trigger] after.count(x) == before.count(x) by {
         let qa = old(a).bag(); let qb = old(b).bag(); let g = old(group)@.to_multiset();
         assert(a.bag().add(b.bag()).add(one(out.0)).count(x) == a.bag().count(x) + b.bag().count(x) + one(out.0).count(x));
+        assert(qb.add(g).count(x) == qb.count(x) + g.count(x));
+        assert(qa.add(old(pins)@.to_multiset()).count(x) == qa.count(x) + old(pins)@.to_multiset().count(x));
+        assert(a.bag().add(pins@.to_multiset()).add(one(out.1)).count(x) == a.bag().count(x) + pins@.to_multiset().count(x) + one(out.1).count(x));
         assert(qa.add(qb).add(g).count(x) == qa.count(x) + qb.count(x) + g.count(x));
         assert(qa.add(g).count(x) == qa.count(x) + g.count(x));
         assert(a.bag().add(group@.to_multiset()).count(x) == a.bag().count(x) + group@.to_multiset().count(x));

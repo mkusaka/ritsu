@@ -51,8 +51,11 @@ impl<T,R> Queue<T,R> {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<T, R> Queue<T, R> {
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.size() == 0, !out.closed, out.roll == roll))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.size() == 0,
+        out.bag() =~= Multiset::empty(), !out.closed, out.roll == roll))]
     pub(super) fn new(roll: R) -> Self {
+        #[cfg(verus_only)]
+        proof! { Seq::<T>::empty().to_multiset_ensures(); }
         Self {
             movable: VecDeque::new(),
             pinned: VecDeque::new(),
@@ -115,6 +118,22 @@ impl<T, R> Queue<T, R> {
         } else {
             pop_front(&mut self.pinned)
         }
+    }
+
+    /// Retire a local candidate first. Close only after both sources and all pinned owners are gone.
+    #[cfg_attr(verus_only, verus_spec(out => ensures
+        final(self).roll == old(self).roll, final(self).closed == out.1,
+        out.1 == (local.is_none() && old(self).size() == 0 && live == 0),
+        out.0.is_none() == (local.is_none() && old(self).size() == 0),
+        local.is_some() ==> out.0 == local && final(self).bag() == old(self).bag(),
+        final(self).bag().add(one(out.0)) =~= old(self).bag().add(one(local))))]
+    pub(super) fn retire_one(&mut self, local: Option<T>, live: usize) -> (Option<T>, bool) {
+        let next = match local {
+            Some(task) => Some(task),
+            None => self.pop(),
+        };
+        self.closed = next.is_none() && live == 0;
+        (next, self.closed)
     }
 
     #[cfg_attr(verus_only, verus_spec(out => requires old(self).size() <= usize::MAX,
@@ -182,6 +201,7 @@ impl<T, R> Queue<T, R> {
     }
 
     #[cfg_attr(verus_only, verus_spec(out => ensures out.target() == worker, final(self).frame(old(self)),
+        final(self).free() == old(self).free() + taken@,
         final(self).bag() =~= old(self).bag().add(taken@.to_multiset()),
         final(self).size() == old(self).size()+taken@.len()))]
     pub(super) fn haul(&mut self, worker: usize, taken: Vec<T>) -> Queued {

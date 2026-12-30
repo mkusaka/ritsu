@@ -3534,3 +3534,16 @@ both length mutations. `cargo +stable test --locked -p ritsu-http --test client 
 exercised the async path, including a scheme change at a fixed IPv6 host and
 port. The [string contracts](tcb.md#http-redirects) and Rust ownership remain
 boundaries. Can the same history cover lookup and request serialization?
+
+## 2026-12-30 — In-flight steals and retirement
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/queue.rs`
+verified 28 obligations (29 with `--cfg 'feature="wake-slot"'` passed to
+Verus). `python3 scripts/queue-proof.py` rejected 12 changes, including
+rotation without loss. `cargo +stable test --locked -p ritsu-core-proto --test runtime --test shutdown`
+passed 32 tests with and without `--features wake-slot`. The induction
+covers separate collection and delivery and the locked retirement choice,
+not the destructor. No new trusted declarations. Can a receipt link an
+opaque wake to the same live allocation through cancellation? The
+[reduced failures](core-park-proof.md#from-a-queue-value-to-a-task-allocation)
+also separate queue identity from stock accounting.

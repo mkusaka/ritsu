@@ -1164,9 +1164,9 @@ impl Shared {
                 .store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed);
             let mut locked = worker.lock();
             let forgotten = locked.queue.forget(current.ended.take());
-            let next = current.pop_pinned().or_else(|| locked.queue.pop());
-            let done = next.is_none() && current.pinned_count.get() == 0;
-            locked.queue.closed = done;
+            let (next, done) = locked
+                .queue
+                .retire_one(current.pop_pinned(), current.pinned_count.get());
             // W1, if somebody cancels the tasks while another thread still waits for them.
             let toll = done.then(|| locked.queue.roll.tell_pinned_gone());
             drop(locked);
