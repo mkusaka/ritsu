@@ -3840,3 +3840,17 @@ schedules. To recheck the tests, run `cargo +stable test --locked
 guarantee visibility, scheduling or the return of callbacks. No host
 performance result is available. Do the isolated and series probes pass
 their two help limits without losing ordinary p99 or light-load CPU?
+
+## Lookout hold trial
+
+2026-12-31 — [Criteria, replay and free-runner commands](lookout-hold.md).
+The trial arms use fixed holds of 8, 16 and 100. Only a confirmed find
+refreshes the hold. A short rest can carry an unexpired remainder, aged on
+wake without an idle timer. The gate proof checks the executable transitions
+with arbitrary hold and elapsed values; the Loom/Shuttle schedules race
+departures at demotion for each arm. Native service and idle tests are
+separate from those models. Run `python3 perf/lookout_replay.py` for virtual
+sample counts, not CPU or service times. A short Mac smoke exercised the
+active-gap and rest-separated probes; it is not a performance result.
+Does hold 100 meet the 3 ms p99 and the 5% rare-find CPU budget on both
+Linux architectures?
