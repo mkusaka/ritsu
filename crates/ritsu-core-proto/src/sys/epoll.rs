@@ -20,9 +20,9 @@ use std::{
 const NOTIFY: u64 = u64::MAX;
 pub struct Queue {
     epoll: OwnedFd,
-    /// Written to and never read. Each write is an edge.
+    /// Each write is an edge. Read only on saturation.
     bell: OwnedFd,
-    /// Never read either. Each time it goes off is an edge. Miri has none, and then waits
+    /// Never read. Each time it goes off is an edge. Miri has none, and then waits
     /// have a timeout as on macOS.
     timer: Option<OwnedFd>,
     alarm: Alarm,
@@ -114,9 +114,32 @@ impl Queue {
 
     /// Make one present or future `wait` return.
     pub fn notify(&self) {
-        // Full after 2^64 calls. Then there is an edge that nobody has taken.
-        let _ = rustix::io::write(&self.bell, &1u64.to_ne_bytes());
+        use rustix::io::{read, write, Errno};
+        loop {
+            match write(&self.bell, &1u64.to_ne_bytes()) {
+                Ok(_) => return,
+                Err(Errno::INTR) => continue,
+                // The waiter may already have taken the edge that filled the counter.
+                Err(Errno::AGAIN) => {
+                    let _ = read(&self.bell, &mut [0; 8]);
+                }
+                Err(error) => panic!("cannot signal an eventfd: {error}"),
+            }
+        }
     }
+}
+
+#[cfg(all(test, not(miri)))]
+#[test]
+fn notify_after_consuming_the_last_counter_edge() {
+    let queue = Queue::new().unwrap();
+    rustix::io::write(&queue.bell, &(u64::MAX - 1).to_ne_bytes()).unwrap();
+    let mut raw = Queue::buffer(1);
+    queue.wait(&mut raw, &mut Vec::new(), true, || None, None);
+    assert_eq!(raw.len(), 1);
+    queue.notify();
+    queue.wait(&mut raw, &mut Vec::new(), true, || None, None);
+    assert_eq!(raw.len(), 1);
 }
 
 fn go_off_after(timer: &OwnedFd, left: Duration) {

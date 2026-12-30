@@ -7,12 +7,15 @@ use rustix::{
     },
 };
 use std::{
+    collections::HashMap,
     io,
-    os::fd::{AsFd, AsRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, OwnedFd, RawFd},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
-pub struct Queue(OwnedFd);
+// EV_ADD replaces an existing filter's key rather than reporting EEXIST.
+pub struct Queue(OwnedFd, Mutex<HashMap<RawFd, u64>>);
 
 /// Memory for the raw events of one thread.
 pub type Buffer = Vec<kqueue::Event>;
@@ -39,7 +42,7 @@ impl Queue {
         rustix::io::fcntl_setfd(&queue, rustix::io::FdFlags::CLOEXEC)?;
         let bell = Self::bell(UserFlags::empty(), Flags::ADD | Flags::CLEAR);
         kevent(&queue, &[bell], &mut [] as &mut [kqueue::Event], None)?;
-        Ok(Self(queue))
+        Ok(Self(queue, Mutex::default()))
     }
 
     fn bell(trigger: UserFlags, flags: Flags) -> kqueue::Event {
@@ -60,10 +63,25 @@ impl Queue {
     /// the queue when its descriptor is closed.
     pub fn add(&self, source: &impl AsFd, key: u64) -> io::Result<()> {
         let fd = source.as_fd().as_raw_fd();
+        let mut owners = self.1.lock().unwrap();
+        if let Some(&old) = owners.get(&fd) {
+            // Private sources close without deleting. Probe with the original key
+            // so only a number whose filters are both gone can be reused.
+            let missing = i64::from(rustix::io::Errno::NOENT.raw_os_error());
+            if self.change(fd, Flags::ENABLE, old)? != [missing; 2] {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            owners.remove(&fd);
+        }
         let flags = Flags::ADD | Flags::CLEAR;
         let changes = [Filter::Read(fd), Filter::Write(fd)]
             .map(|filter| kqueue::Event::new(filter, flags, data(key)));
-        kevent(&self.0, &changes, &mut [] as &mut [kqueue::Event], None)?;
+        if let Err(error) = kevent(&self.0, &changes, &mut [] as &mut [kqueue::Event], None) {
+            // The first filter may already be installed.
+            let _ = self.change(fd, Flags::DELETE, key);
+            return Err(error.into());
+        }
+        owners.insert(fd, key);
         Ok(())
     }
 
@@ -71,12 +89,21 @@ impl Queue {
     /// more.
     pub fn delete(&self, source: &impl AsFd) {
         let fd = source.as_fd().as_raw_fd();
-        // With receipts one change is made even if the other one fails.
-        let flags = Flags::DELETE | Flags::RECEIPT;
+        let mut owners = self.1.lock().unwrap();
+        let _ = self.change(fd, Flags::DELETE, 0);
+        owners.remove(&fd);
+    }
+
+    fn change(&self, fd: RawFd, flags: Flags, key: u64) -> rustix::io::Result<[i64; 2]> {
         let changes = [Filter::Read(fd), Filter::Write(fd)]
-            .map(|filter| kqueue::Event::new(filter, flags, data(0)));
-        let mut receipts = Vec::with_capacity(changes.len());
-        let _ = kevent(&self.0, &changes, spare_capacity(&mut receipts), None);
+            .map(|filter| kqueue::Event::new(filter, flags | Flags::RECEIPT, data(key)));
+        rustix::io::retry_on_intr(|| {
+            let mut receipts = [std::mem::MaybeUninit::<kqueue::Event>::uninit(); 2];
+            match kevent(&self.0, &changes, &mut receipts, Some(Duration::ZERO))?.0 {
+                [read, write] => Ok([read.data(), write.data()]),
+                _ => Err(rustix::io::Errno::IO),
+            }
+        })
     }
 
     /// See the version for epoll. A kqueue has timers that any thread can move, but they
@@ -106,6 +133,18 @@ impl Queue {
         let event = Self::bell(UserFlags::TRIGGER, Flags::empty());
         let _ = kevent(&self.0, &[event], &mut [] as &mut [kqueue::Event], None);
     }
+}
+
+#[test]
+fn close_without_delete_releases_the_number() {
+    use std::os::unix::net::UnixStream;
+    let queue = Queue::new().unwrap();
+    let (first, _peer) = UnixStream::pair().unwrap();
+    let mut slot = OwnedFd::from(first);
+    queue.add(&slot, 1).unwrap();
+    let (next, _other) = UnixStream::pair().unwrap();
+    rustix::io::dup2(&next, &mut slot).unwrap();
+    queue.add(&slot, 2).unwrap();
 }
 
 /// None for the bell.

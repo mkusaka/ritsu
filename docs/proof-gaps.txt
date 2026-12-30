@@ -50,6 +50,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/source.rs expose
+direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
 direct  crates/ritsu-core-proto/src/task.rs join
 direct  crates/ritsu-core-proto/src/term.rs end
 direct  crates/ritsu-core-proto/src/term.rs portion
