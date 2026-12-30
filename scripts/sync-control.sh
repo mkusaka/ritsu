@@ -693,7 +693,7 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         refill) old='self.tokens -= 1000'; new='self.tokens -= 999'; expected='final(self).tokens +' ;;
         routing) old='self.0[cost as usize]'; new='self.0[0]'; expected='0 <= i < 6 ==> (if i == cost as int' ;;
         progress) old='if n != 0 {'; new='if n == 0 {'; expected='final(self).last ==' ;;
-        deadline) old='now - self.last >= 30_000'; new='now - self.last > 30_000'; expected='now - self.last >= 30000' ;;
+        deadline) old='now - self.last >= pace.stall'; new='now - self.last > pace.stall'; expected='now - self.last >= pace.stall' ;;
         padding) file=rules; old='c.pending += wire - body'; new='c.pending += 0'; expected='final(c).pending + body' ;;
         replay) file=rules; old='through - released'; new='through - through'; expected='received - held + r == through' ;;
         retirement) file=rules; old='if id <= *high'; new='if id < *high'; expected='open == (id > *old(high)' ;;

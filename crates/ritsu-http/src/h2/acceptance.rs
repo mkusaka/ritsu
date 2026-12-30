@@ -1271,3 +1271,60 @@ fn a_response_head_has_one_date_and_trailers_have_none() {
     let end = Headers::from_pairs([("x", "y")]).unwrap();
     assert!(dates(Block::Trailers, block(None, &end).unwrap()).is_empty());
 }
+
+#[test]
+fn configured_deadlines_apply() {
+    let h = Arc::new(hang);
+    let start = |set: &dyn Fn(&mut crate::ServerConfig)| {
+        let (rt, mut d) = setup();
+        let mut config = crate::ServerConfig::default();
+        set(&mut config);
+        d.configure(&config);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        (rt, d)
+    };
+    let reset = |d: &Driver<Socket>| d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..]));
+    let short = Duration::from_secs(5);
+
+    let (_rt, mut d) = start(&|c| c.idle_timeout = short);
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert_eq!(d.turn(&mut cx(), 5000, &h), Err(Error::NoError));
+
+    // An upload without data.
+    let (_rt, mut d) = start(&|c| c.body_timeout = short);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert!(!reset(&d));
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    assert!(reset(&d));
+    let (_rt, mut d) = start(&|c| {
+        (c.idle_timeout, c.body_timeout) = (Duration::MAX, Duration::MAX);
+        c.min_body_rate = None;
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    for now in [0, 40_000, 299_999] {
+        d.turn(&mut cx(), now, &h).unwrap();
+        assert!(!reset(&d));
+    }
+    d.turn(&mut cx(), 300_000, &h).unwrap();
+    assert!(reset(&d));
+
+    // A client without stream credit, then one whose socket takes nothing.
+    let (_rt, mut d) = start(&|c| c.write_timeout = short);
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |d| d.queued_data() != 0);
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert!(!reset(&d));
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    assert!(reset(&d));
+    d.wire.io.write = 0;
+    d.wire.io.frame(6, 0, 0, &[0; 8]);
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    d.turn(&mut cx(), 9999, &h).unwrap();
+    assert_eq!(d.turn(&mut cx(), 10000, &h), Err(FULL));
+}

@@ -1,5 +1,5 @@
 //! Compile the private driver here, where the released peer is already a dev dependency.
-use ritsu_http::{Response, ServeConfig};
+use ritsu_http::{BodyRate, Response, ServeConfig, ServerConfig};
 #[path = "../../ritsu-http/src/transport/futures.rs"]
 mod transport;
 

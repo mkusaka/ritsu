@@ -11,6 +11,13 @@ const MIB: u32 = 1_048_576;
 const MAX: usize = 100;
 #[cfg_attr(verus_only, verus_verify)]
 const LAST: u32 = 0x7fff_ffff;
+/// 30 s without progress, or below 240 B/s after 30 s.
+#[cfg_attr(verus_only, verus_verify)]
+pub const PACE: Pace = Pace {
+    stall: 30_000,
+    grace: 30_000,
+    rate: 240,
+};
 
 /// A command destination. Connection epochs must not be reused while commands exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +36,7 @@ impl Key {
     }
 }
 
-pub use limits::Error;
+pub use limits::{Error, Pace};
 
 /// Exactly one action per input. ACK and reset actions reserve a control slot;
 /// retire it with [`Streams::control_sent`] when selected for output.
@@ -244,12 +251,26 @@ impl Streams {
         proof! { assert(valid(*self)); assert(rows(*old(self), *self, 0, 0, 0, 0)); }
     }
 
-    /// Advance before input or output and on timer expiry. Repeat at the same
-    /// instant until None to drain simultaneous stream cancellations.
+    /// As [Self::tick_with] with [PACE] in both directions.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), clock(*old(self)) <= now,
         ensures passive(*old(self), *final(self), r),
     ))]
     pub fn tick(&mut self, now: u64) -> Result<Action<'static>, Error> {
+        self.tick_with(now, PACE, PACE)
+    }
+
+    /// Advance before input or output and on timer expiry. Repeat at the same
+    /// instant until None to drain simultaneous stream cancellations.
+    /// The limits are for request bodies, and for responses and the transport.
+    #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), clock(*old(self)) <= now,
+        ensures passive(*old(self), *final(self), r),
+    ))]
+    pub fn tick_with(
+        &mut self,
+        now: u64,
+        incoming: Pace,
+        outgoing: Pace,
+    ) -> Result<Action<'static>, Error> {
         assert!(now >= self.now);
         self.now = now;
         #[cfg(verus_only)]
@@ -258,8 +279,8 @@ impl Streams {
             return Err(Error::SettingsTimeout);
         }
         if (self.block.id != 0 && now - self.block.start >= 10_000)
-            || matches!(&self.transport, Some(p) if p.slow(now))
-            || (self.queued != 0 && self.send == 0 && self.download.slow(now))
+            || matches!(&self.transport, Some(p) if p.slow(now, outgoing))
+            || (self.queued != 0 && self.send == 0 && self.download.slow(now, outgoing))
         {
             return Err(Error::EnhanceYourCalm);
         }
@@ -272,8 +293,8 @@ impl Streams {
         while i < self.live.len() {
             let s = &self.live[i];
             if now - s.opened >= 300_000
-                || (!s.ends.remote && s.upload.slow(now))
-                || (s.queued != 0 && s.download.slow(now))
+                || (!s.ends.remote && s.upload.slow(now, incoming))
+                || (s.queued != 0 && s.download.slow(now, outgoing))
             {
                 return self.reject(s.id, Error::Cancel);
             }

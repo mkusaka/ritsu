@@ -1,5 +1,5 @@
 use super::{mail::*, slot::Slot, *};
-use crate::{transport::guarded, ServeConfig};
+use crate::{transport::guarded, BodyRate, ServeConfig, ServerConfig};
 use ritsu::{
     runtime::{AbortHandle, JoinSet, Spawner},
     sync::CancellationToken,
@@ -7,9 +7,9 @@ use ritsu::{
 };
 use ritsu_http_proto::h2::{
     frame::Payload,
-    streams::{Fields, Key, Request},
+    streams::{Fields, Key, Pace, Request, PACE},
 };
-use std::{future::Future, pin::pin, sync::Arc};
+use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
 // The replay clock counts milliseconds here, not the nanoseconds of time::Clock.
 pub(crate) trait Millis {
@@ -101,6 +101,7 @@ impl Drop for Stream {
 pub(crate) struct Driver<S> {
     pub(super) wire: Wire<S>,
     streams: Streams,
+    pace: (Pace, Pace),
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
@@ -119,6 +120,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             wire: Wire::new(io),
             budget,
             streams,
+            pace: (PACE, PACE),
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
@@ -127,6 +129,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
             return_credit: false,
             frames: 0,
         })
+    }
+    /// Take the limits that mean the same as on HTTP/1.1. The others are fixed.
+    pub(super) fn configure(&mut self, config: &ServerConfig) {
+        // Less than one tick would expire before the first poll.
+        let ticks = |d: Duration| d.as_millis().clamp(1, u64::MAX as u128) as u64;
+        let pace = |stall, rate: Option<BodyRate>| Pace {
+            stall: ticks(stall),
+            grace: rate.map_or(0, |r| ticks(r.grace)),
+            rate: rate.map_or(0, |r| r.bytes_per_second),
+        };
+        self.wire.patience = ticks(config.idle_timeout);
+        self.pace = (
+            pace(config.body_timeout, config.min_body_rate),
+            pace(config.write_timeout, config.min_response_rate),
+        );
     }
     #[cfg(test)]
     pub(super) fn queued_data(&self) -> usize {
@@ -444,7 +461,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
-        while let Action::Reset(id, e) = self.streams.tick(now)? {
+        while let Action::Reset(id, e) = self.streams.tick_with(now, self.pace.0, self.pace.1)? {
             self.reset(id, e);
         }
         self.input(cx, now)?;
@@ -522,6 +539,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
+        self.configure(&config.connection);
         let mut grace = None;
         let mut clean = false;
         let result = loop {

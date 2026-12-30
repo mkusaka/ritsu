@@ -286,7 +286,7 @@ Outgoing DATA is unpadded. Call `queue` before
 enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 (including empty END_STREAM), never on short writes. Response field order,
 retained storage, tasks, preface/partial-frame and idle timers belong to the
-driver. The 30 s rate test uses the average since continuous demand began.
+driver. The rate test (30 s and 240 B/s by default) uses the average since continuous demand began.
 A piece queued at the instant of the last commit continues that demand.
 
 On arm64 `size_of` reports 376 bytes for Streams and 112 per live entry.
@@ -333,6 +333,8 @@ accounting. Drop skipped IDs. No scheduling preference from untrusted hints.
 
 Keep H1's 1 MiB default request content limit, 30 s body stall and rate rule,
 60 s idle without requests, 10 s preface/partial frame and 1024 connections.
+The first three and the write limits follow `ServerConfig`. The reader enforces
+the content limit; the stream machine only counts up to 4 GiB.
 Add 5 min absolute stream lifetime and 128 tasks per connection including
 children. Charge actual retained capacities, not slice lengths, against 16 MiB
 protocol storage per connection and by default 512 MiB per server, with control
@@ -417,7 +419,7 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | D11 | A handler answers with connection fields, line breaks or forbidden trailers | Refused as in HTTP/1.1. Request trailers stay apart from the headers |
 | D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
 | D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
-| D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at 30 s the machine cancels even this stream; do not extend the 5 min lifetime |
+| D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at `body_timeout` (30 s) the machine cancels even this stream; do not extend the 5 min lifetime |
 
 ### Loopback acceptance
 

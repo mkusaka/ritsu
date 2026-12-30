@@ -11,6 +11,31 @@ The experiment succeeds if one service works over both protocols, the
 listener shares admission and shutdown, and existing HTTP/1.1 callers need
 no change. It does not establish the [performance or adoption gate](http2-design.md#is-it-worth-maintaining).
 
+## Limits that applications meet
+
+HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
+`max_body_bytes`, `body_timeout`, `min_body_rate`, `write_timeout`,
+`min_response_rate`, `idle_timeout` and `drain_timeout`. A slow body or
+response loses its stream, a stuck transport the connection. Deadlines are
+checked at least once per second.
+
+These values are **fixed**. No field changes them:
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Whole stream, from its request head to the end of the response | **300 s** | Reset with CANCEL. A longer download or upload is cut, however fast it is |
+| One upload, even with `max_body_bytes = None` | 4 GiB less 1 byte | Reset with CANCEL |
+| Preface, one frame, one field block, reply to our SETTINGS | 10 s each | Connection ends |
+| Concurrent streams, handlers | 100, 127 | More are refused |
+| Queued output | 32 KiB per stream, 1 MiB per connection | The sender waits |
+| Protocol memory of a connection | 16 MiB | New work is refused |
+
+`body_total_timeout`, `header_timeout`, `max_connection_age`,
+`max_drain_bytes` and the parser `limits` have no effect on HTTP/2.
+Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
+time in a read: a handler that leaves a full window unread for 30 s loses its
+stream by default. Relax both for such handlers.
+
 ## Bulk results
 
 Server CPU per request divided by hyper on Tokio, host 1 through 4 in order.
@@ -150,11 +175,11 @@ The cost is an explicit finish and runtime checks for invalid call order.
 - `read` returns a piece; zero for a nonempty destination means EOF. Inspect
   `trailers()` then. First read handles `100-continue`. A pending data read
   takes no bytes; cancelling `read_to_end` loses the collected prefix. The
-  default body limit is 1 MiB. `limit_body` and `read_to_end` only lower the
-  remaining allowance. A declared excess or a probe past the allowance tries
-  413 before commitment. The H2 machine independently cancels DATA beyond
-  1 MiB, so raising the H1 limit does not raise H2's ceiling. A reset can
-  preclude an HTTP error response.
+  body limit is `max_body_bytes`, 1 MiB by default. `limit_body` and
+  `read_to_end` only lower the remaining allowance. A declared excess or a
+  probe past the allowance tries 413 before commitment, on both protocols.
+  What nobody reads stays within the H2 stream window of 65,535 bytes. A
+  reset can preclude an HTTP error response.
 - Every response head carries `Date` unless the handler set one, from the same
   cached text as H1. The built-in 500 for a missing reply and 501 for CONNECT
   are fixed bytes without it, which [RFC 9110 §6.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1)
@@ -403,8 +428,8 @@ setup, before parsing. It is not shared across separate calls/listeners.
   independent sizing.
 - Keep the [driver limits](http2-design.md#proposed-defaults-and-boundary-tests),
   including 100 streams, 127 child slots, 1 MiB queued output, 10 s for
-  preface/partial frames, 60 s idle and 300 s absolute stream lifetime.
-  H2 timers and rate limits are fixed, not aliases for H1 parser options.
+  preface/partial frames and 300 s absolute stream lifetime. Idle, stall and
+  rate limits [follow the settings of H1](#limits-that-applications-meet).
   The driver never waits for a free child slot. The runtime must have room
   for connection tasks **and** children.
 - One monotonic origin per H2 connection. Read elapsed milliseconds each
@@ -457,5 +482,10 @@ remain. No new runtime dependency, client, HTTP/3 support or change to the stabl
    h2 for HTTP/2. Keep cleartext prior knowledge on a dedicated listener.
 3. Add RPC profiles? **Not yet.** Start with bounded web requests and test
    saturation and idle timer cost in CI.
-4. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
+4. Which H1 settings should H2 still follow? **Open, for the owner.**
+   `header_timeout` could replace the fixed 10 s, but would then also bound
+   control frames. `body_total_timeout` counts only waiting, the 300 s
+   lifetime everything. `max_connection_age` needs a GOAWAY, not a header.
+   `body_timeout` could stop while a full window waits for the handler.
+5. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
    the linked gate against both hyper arms and unchanged H1 before shipping.

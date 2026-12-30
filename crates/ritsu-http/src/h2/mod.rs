@@ -95,6 +95,7 @@ struct Wire<S> {
     end: usize,
     partial: Option<u64>,
     idle: Option<u64>,
+    patience: u64,
     heard: bool,
     controls: VecDeque<Action<'static>>,
     initial: bool,
@@ -121,6 +122,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             end: 0,
             partial: Some(0),
             idle: Some(0),
+            patience: 60000,
             heard: false,
             controls: VecDeque::with_capacity(128),
             initial: true,
@@ -131,9 +133,10 @@ impl<S: PollRead + PollWrite> Wire<S> {
     }
 
     fn deadline(&self) -> u64 {
-        self.partial
-            .map_or(u64::MAX, |t| t + 10000)
-            .min(self.idle.map_or(u64::MAX, |t| t + 60000))
+        self.partial.map_or(u64::MAX, |t| t + 10000).min(
+            self.idle
+                .map_or(u64::MAX, |t| t.saturating_add(self.patience)),
+        )
     }
 
     // A read opens one batch. Launch nothing from it until the suffix is empty.
