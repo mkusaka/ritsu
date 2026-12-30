@@ -120,7 +120,8 @@ when checking `read_head` alone. At module scope the blank-line mutation
 produced the expected postcondition **and** a resource limit during further
 error search. The suite failed despite identical rejection lines. Keeping
 module scope and raising just that search budget from 10 to 100 let it finish
-in 30.77 s. See [how to repeat a control](checking.md#verifier-controls).
+in 30.77 s. Since then a control passes if it reports the failed obligation,
+even if the search for further errors runs out. See [how to repeat a control](checking.md#verifier-controls).
 
 The live job log, step summary and `verus-times.md` artifact give elapsed
 seconds and peak summed RSS per launcher, including Verus and solver children,
