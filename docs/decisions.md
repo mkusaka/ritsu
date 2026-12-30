@@ -377,6 +377,8 @@ row itself only when new evidence confirms or refines it.
 | 0343 | 2026-12-30 | Reserve SIGTERM when both termination signals are ready | adopted | With 2 interrupts around the first receive, the second interrupt overtook the pending termination on both cores. | [Regression](../crates/ritsu/tests/cases/signal.rs) |
 | 0344 | 2026-12-30 | Guard HTTP setup in place on both server paths | adopted | Boxing setup added one allocation per connection. Linux open counts fell from 11.325 to 10.325 against a 10.5 limit. Guard construction and polling together; keep large handlers boxed. | [Counter](../perf/baseline/src/bin/counts.rs), [panic tests](../crates/ritsu-http/tests/monitor.rs) |
 | 0345 | 2026-12-31 | Trim the TLS receive window to 17 KiB | open | Both cores saved 1024 bytes at the same 95 busy allocation calls, but fragmentation and tail latency remain unmeasured across hosts. | [Idle connections](connection-memory.md) |
+| 0346 | 2026-12-31 | Lend TLS input from worker storage | rejected | A generic suspended read can pin the loan and a short rustls take can retain a suffix of the 18 KiB offer, requiring private storage or another copy. | [Alternatives](tls-idle.md#alternatives) |
+| 0347 | 2026-12-31 | Start established TLS input at 256 bytes, release empty handshake output and box server setup | open | The idle screen passed at 11954 and 10514 bytes with 90 allocation calls over 15 warm pairs in both arms, but after large records 58802 and 57362 bytes remained and Linux CPU and p99 are open. | [Counts](tls-idle.md#counts) |
 
 ## Sources that disagree
 

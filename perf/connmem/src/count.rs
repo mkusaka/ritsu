@@ -98,10 +98,22 @@ pub fn snapshot() -> (usize, usize) {
     println!("{bytes}/{blocks} {hist:?}");
     (calls, grows)
 }
-pub fn end((calls, grows): (usize, usize)) {
+pub fn calls() -> (usize, usize) {
+    let log = LOG.lock().unwrap();
+    (log.calls, log.grows)
+}
+pub fn end((calls, grows): (usize, usize), warm: Option<(usize, usize)>) {
     ON.store(false, Relaxed);
     let log = LOG.lock().unwrap();
     assert!(!log.overflow);
+    if let Some((start, reallocs)) = warm {
+        let retained: usize = log.live.iter().filter(|e| e.0 != 0).map(|e| e.1).sum();
+        print!(
+            "after={retained} warm calls={} reallocs={} ",
+            log.calls - start,
+            log.grows - reallocs
+        );
+    }
     println!(
         "busy calls={} reallocs={}",
         log.calls - calls,

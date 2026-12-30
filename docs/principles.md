@@ -147,6 +147,10 @@ For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just
 move allocations to the next request. Separate shared table growth from
 per-connection reservations; see the [idle connection counts](connection-memory.md).
+Check the largest suspended phase too: setup can determine the size of the
+whole future long after it finishes. A temporary box helps only if another
+phase does not need the same space, and costs an allocation at setup
+([TLS example](tls-idle.md#counts)).
 
 ## 6. Count who can run, not who exists
 
