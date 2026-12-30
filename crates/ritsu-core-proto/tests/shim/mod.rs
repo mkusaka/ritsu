@@ -13,6 +13,8 @@ pub mod io {
         UnixListener, UnixStream,
     };
 }
+pub use ritsu::{channel, coop, sync, Cancelled, Task};
+pub use ritsu_core_proto::LocalExecutor;
 use ritsu_core_proto::{
     group::TaskGroup,
     runtime::{self, Builder},
@@ -20,20 +22,7 @@ use ritsu_core_proto::{
 };
 #[cfg(unix)]
 pub use ritsu_core_proto::{process, signal};
-use std::{convert::Infallible, future::Future, io::Result, sync::OnceLock};
-
-/// The tests make a new executor for each step and go on with the same signal or child. A source of
-/// the new core stays with the runtime in which it first waited, so all steps share one.
-pub struct LocalExecutor(&'static runtime::Runtime);
-impl LocalExecutor {
-    pub fn new() -> Self {
-        static SHARED: OnceLock<runtime::Runtime> = OnceLock::new();
-        Self(SHARED.get_or_init(|| Builder::new(2).build().unwrap()))
-    }
-    pub fn run_until<F: Future>(&self, future: F) -> F::Output {
-        self.0.block_on(future)
-    }
-}
+use std::{convert::Infallible, future::Future, io::Result};
 
 pub struct Runtime(runtime::Runtime);
 impl Runtime {

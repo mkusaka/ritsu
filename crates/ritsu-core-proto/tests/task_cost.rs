@@ -38,6 +38,71 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+// Compare warmed owner allocations, not thread setup or the peer. Every read
+// must first return Pending, so a ready byte cannot bypass the wait.
+#[test]
+#[cfg(all(unix, not(miri)))]
+fn local_wait_costs() {
+    use std::{
+        future::poll_fn,
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+    };
+    fn count(mut f: impl FnMut()) -> usize {
+        for _ in 0..4 {
+            f();
+        }
+        let before = COUNT.get().0;
+        for _ in 0..32 {
+            f();
+        }
+        COUNT.get().0 - before
+    }
+    macro_rules! costs {
+        ($executor:path, $sleep:path, $socket:path) => {{
+            let ex = <$executor>::new();
+            let spawn = count(|| ex.run_until(ex.spawn_local(async { 1 })).map(drop).unwrap());
+            let timer = count(|| {
+                ex.run_until($sleep(Duration::from_millis(1)));
+            });
+            let (reader, mut writer) = UnixStream::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            let reader = <$socket>::new(reader).unwrap();
+            let socket = count(|| {
+                let mut read = std::pin::pin!(reader.read_with(|mut fd| fd.read(&mut [0])));
+                let mut sent = false;
+                let n = ex
+                    .run_until(poll_fn(|cx| {
+                        let result = read.as_mut().poll(cx);
+                        if !sent {
+                            assert!(result.is_pending());
+                            writer.write_all(&[1]).unwrap();
+                            sent = true;
+                        }
+                        result
+                    }))
+                    .unwrap();
+                assert_eq!(n, 1);
+            });
+            [spawn, timer, socket]
+        }};
+    }
+    let present = costs!(
+        ritsu::LocalExecutor,
+        ritsu::time::sleep,
+        ritsu::io::Async<UnixStream>
+    );
+    let new = costs!(
+        ritsu_core_proto::LocalExecutor,
+        ritsu_core_proto::source::sleep,
+        ritsu_core_proto::io::Async<UnixStream>
+    );
+    println!("owner allocations / 32 [spawn, timer, socket]: present {present:?}, new {new:?}");
+    for (old, new) in present.into_iter().zip(new) {
+        assert!(new <= old);
+    }
+}
+
 /// As large as the header of the scheduler: a pointer and two small fields.
 struct Header(#[allow(dead_code)] [usize; 2]);
 impl Schedule for Header {
