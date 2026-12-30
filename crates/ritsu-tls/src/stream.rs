@@ -82,8 +82,7 @@ pub struct TlsReadHalf<S: Transport> {
 /// Dropping it neither sends `close_notify` nor closes the inner writer, which
 /// lives as long as either half. Call [`shutdown`](Self::shutdown) first.
 pub struct TlsWriteHalf<S: Transport> {
-    complete: steps::Complete,
-    shared: Arc<Shared<S::Writer>>,
+    complete: steps::Complete<Arc<Shared<S::Writer>>>,
 }
 
 struct Shared<W> {
@@ -405,16 +404,16 @@ impl<W: AsyncWrite + 'static> Shared<W> {
     }
 
     fn poll_parts(
-        &self,
-        complete: &steps::Complete,
+        complete: &steps::Complete<Arc<Self>>,
         cx: &mut Context<'_>,
         parts: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let Poll::Ready(ref mut loan) = self.sending(cx) else {
+        let shared = complete.shared();
+        let Poll::Ready(ref mut loan) = shared.sending(cx) else {
             return Poll::Pending;
         };
         let mut batch = Batch {
-            shared: self,
+            shared,
             sender: loan.sender.as_mut().unwrap(),
             cx,
             side: Side::Write,
@@ -450,7 +449,7 @@ pub(crate) async fn handshake<S: Transport>(
     sender: Sender<S::Writer>,
     conn: Connection,
 ) -> io::Result<TlsStream<S>> {
-    let shared = Arc::new(Shared {
+    let mut shared = Arc::new(Shared {
         sender: Mutex::new(SendSlot::new(sender)),
         session: Mutex::new(Session {
             conn,
@@ -464,14 +463,14 @@ pub(crate) async fn handshake<S: Transport>(
         shared: shared.clone(),
     };
     let complete = loop {
-        let flight = {
+        let flight = steps::flight(shared, |shared| {
             let session = shared.session.lock().unwrap();
             let handshaking = session.conn.is_handshaking();
             let server = matches!(session.conn, Connection::Server(_));
             let version = session.conn.protocol_version();
             let tickets = server && version == Some(ProtocolVersion::TLSv1_3);
-            steps::flight(handshaking, tickets, session.failure.is_some())
-        };
+            (handshaking, tickets, session.failure.is_some())
+        });
         let next = match flight {
             steps::Flight::Tickets(complete) => {
                 // The client may never read the tickets.
@@ -481,17 +480,17 @@ pub(crate) async fn handshake<S: Transport>(
             steps::Flight::Flush(next) => next,
         };
         // This also sends an alert queued by a failure.
-        let sent = shared.flush().await;
-        shared.failure()?;
+        let sent = next.shared().flush().await;
+        next.shared().failure()?;
         match steps::resume(next, sent) {
-            Ok(Some(complete)) => break complete,
-            Ok(None) => (),
+            Ok(steps::Resume::Done(complete)) => break complete,
+            Ok(steps::Resume::Read(handle)) => shared = handle,
             Err(error) => {
                 // The peer may have explained why it closed the connection.
                 while let Ok(1..) = read.process().await {
-                    shared.failure()?;
+                    read.shared.failure()?;
                 }
-                shared.failure()?;
+                read.shared.failure()?;
                 return Err(error);
             }
         }
@@ -503,10 +502,10 @@ pub(crate) async fn handshake<S: Transport>(
             ));
         }
     };
-    let facts = Facts::new(&shared.session.lock().unwrap().conn);
+    let facts = Facts::new(&complete.shared().session.lock().unwrap().conn);
     Ok(TlsStream {
         read,
-        write: TlsWriteHalf { shared, complete },
+        write: TlsWriteHalf { complete },
         facts,
     })
 }
@@ -593,7 +592,7 @@ impl<S: Transport> TlsWriteHalf<S> {
             return Ok(0);
         }
         ritsu::coop::checkpoint().await;
-        poll_fn(|cx| self.shared.poll_parts(&self.complete, cx, parts)).await
+        poll_fn(|cx| Shared::poll_parts(&self.complete, cx, parts)).await
     }
 
     /// As [`TlsStream::write_all`].
@@ -603,17 +602,17 @@ impl<S: Transport> TlsWriteHalf<S> {
 
     /// As [`TlsStream::flush`].
     pub async fn flush(&mut self) -> io::Result<()> {
-        self.shared.flush().await
+        self.complete.shared().flush().await
     }
 
     /// As [`TlsStream::shutdown`].
     pub async fn shutdown(&mut self) -> io::Result<()> {
-        poll_fn(|cx| self.shared.poll_shutdown(cx)).await
+        poll_fn(|cx| self.complete.shared().poll_shutdown(cx)).await
     }
 
     /// As [`TlsStream::close_write`].
     pub async fn close_write(&mut self) -> io::Result<()> {
-        poll_fn(|cx| self.shared.poll_close(cx)).await
+        poll_fn(|cx| self.complete.shared().poll_close(cx)).await
     }
 }
 
@@ -736,7 +735,15 @@ impl<S: Transport> TlsStream<S> {
     /// ahead. Read until `Ok(0)` before, or a connection cut by an attacker looks
     /// like a complete one.
     pub fn into_inner(self) -> Result<(S::Reader, S::Writer), Box<Self>> {
-        if !self.write.shared.sender.lock().unwrap().extractable() {
+        if !self
+            .write
+            .complete
+            .shared()
+            .sender
+            .lock()
+            .unwrap()
+            .extractable()
+        {
             return Err(Box::new(self));
         }
         let Self { read, write, facts } = self;
@@ -744,7 +751,7 @@ impl<S: Transport> TlsStream<S> {
             receiver, shared, ..
         } = read;
         drop(shared);
-        let writer = Arc::into_inner(write.shared)
+        let writer = Arc::into_inner(write.complete.into_shared())
             .and_then(|shared| shared.sender.into_inner().unwrap().extract().into_inner());
         drop(facts);
         let writer = writer.expect("an idle sender owned by its two halves");
@@ -760,7 +767,7 @@ impl<S: Transport> TlsStream<S> {
 
 impl<S: Transport> fmt::Debug for TlsStream<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let shared = &self.write.shared;
+        let shared = self.write.complete.shared();
         let mut output = f.debug_struct("TlsStream");
         output
             .field("protocol", &self.facts.version)

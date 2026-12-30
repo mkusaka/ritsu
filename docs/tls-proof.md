@@ -379,13 +379,30 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   and `resume` are production steps. `publication` checks an arbitrary iteration:
   only completed, nonfailed handshakes can issue `Complete`, and only server
   TLS 1.3 tickets can skip a successful flush. The driver first checks sticky
-  failure after flushing. The private zero-sized value moves into `TlsWriteHalf`;
-  both poll and async paths must borrow it for `output::write`. On success
+  failure after flushing. `flight` now lends its owned handle to the observer.
+  The ticket, flush, retry and publication paths preserve that exact value.
+  `Complete` owns the writer's existing `Arc`, not a separate permission next
+  to a selectable handle. Both write paths call `Shared::poll_parts` with
+  only the completion, from which it borrows the sender and session. The
+  publication control passes another handle with identical observations.
+  On success
   the collected history contains the entire guarded `encoded` queue for the
   accepted prefix after any previous drain. The control skipping `first_batch`
   fails even if it returns the right count. No extra wait, lock, buffer or
-  transport call. Rust ownership and review, not Verus, connect the observations,
-  value and concrete writer to one session. The wire marker test is not secrecy.
+  transport call. This proves handle flow, not allocation identity or stability
+  of the rustls object behind the lock. The observer, driver and `Batch`
+  adapter still need review. Even replacing the session with an immutable-by-
+  convention numeric identity fails `ensures r` with the shared `std_specs`
+  lock contracts. Two successful acquisitions may observe different protected
+  values unless every mutation preserves the identity. Poison is excluded
+  here only to isolate that obligation. The wire marker test is not secrecy.
+
+  ```rust
+  fn same(m: &Arc<Mutex<u64>>) -> (r: bool) ensures r {
+      let a = match m.lock() { Ok(g) => *g, Err(_) => return true };
+      match m.lock() { Ok(g) => a == *g, Err(_) => true }
+  }
+  ```
 - **C — cancellation of the concrete send, limits and shutdown on the wire.**
   `Pin<Box<dyn Future<Output=T> + Send>>` failed with `Verus does not currently
   support dyn with more than one trait`. `Transfer::new` and `write_all` also
@@ -413,8 +430,21 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   one inner write may have moved bytes before reporting a count. `perform`
   still owns the same pinned future and buffer; no second cursor, allocation,
   lock, poll or change to batching. The [poll contract](tcb.md) remains an
-  assumption about that future. Next relate its hidden progress to the confirmed
-  count and the transport's flush and close effects, including failure.
+  assumption about that future. With `op: &mut Pin<Box<F>>`, even before
+  erasure, `op.as_mut().poll(cx)` is rejected at `Pin::as_mut` (unsupported).
+  Removing the projection as in `cut` above still fails both clauses below
+  for integer observations `confirmed` (Transfer position) and `physical`
+  (bytes acted on by the writer). A poll contract must bound hidden progress
+  and preserve it over suspension, including when the next caller resumes.
+  A final count or a pinning contract alone cannot establish this. Flush,
+  close and physical progress on failure also remain external.
+
+  ```rust
+  // Same cut, with an additional n: usize argument for the batch length.
+  requires old(op).obeys_future_laws(), 0 <= confirmed(*old(op)) <= physical(*old(op)) <= n,
+  ensures p is Pending ==> confirmed(*old(op)) <= confirmed(*final(op)) <= physical(*final(op)) <= n,
+          p is Pending ==> physical(*old(op)) <= physical(*final(op)),
+  ```
 - **D — session failure visibility.** `packet_and_poll` composes the
   [session steps](../crates/ritsu-tls/src/stream/session_steps.rs) with
   `Window::consume` and `report` from arbitrary previous state. Ingest failure

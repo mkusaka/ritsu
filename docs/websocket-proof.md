@@ -116,6 +116,25 @@ Idle wins ties. An output retry can bring the next wake
 forward but cannot delay it. Closing preempts keepalive. Disabled limits
 and clock overflow (`checked_add` returns `None`) do not imply finite waits.
 
+`Closing::start` and `server` arm separate slots for the close handshake
+and client EOF. Each preserves the other's slot and never renews a stored
+instant. `Phase::Ending` carries the shutdown deadline with its decision,
+so resuming a cancelled shutdown takes both from one observation. In the
+undivided reader `receive_expired` rejects an earlier output retry even if
+service is late enough that the receive deadline has now passed. Equal
+instants count for receive. These checks cover the production decisions,
+not timer registration.
+
+`Outcome::report` and `usable` return the [public enum](../crates/ritsu-ws/src/public_error.rs).
+The `distinguish` client proves equality of reports **iff** the inputs are
+identical, separately for all seven receive variants and the four writer
+stops plus no stop. Normal receive closure is `Ok(None)`, never EOF. The
+protocol payload and I/O kind survive; the original I/O object was already
+reduced to its kind before storage. This is not a claim about the later
+conversion of public errors into `io::Error`, where multiple timeouts
+intentionally have the same kind. Controls conflate idle and message expiry,
+replace I/O with EOF, or treat a stalled writer as closed.
+
 **Open:** [clock and transport assumptions](tcb.md#websocket-transport)
 are not a refinement proof for the generated futures. In particular, the
 clients do not prove that every `Link::wait`, blocked-send read-ahead
@@ -126,9 +145,21 @@ on the pinned verifier is below. The destructor verifies; `cancel` fails
 its postcondition. The same missing link applies to `Stopwatch` charging
 and lease return. A separate `async fn service() { core::future::pending::<()>().await; }`
 needs specifications for `Pending` and `pending`; verifying selection alone
-would still not prove registration, drop or repoll. The outer `Outcome::report`
-conversion to public errors, including `io::Error`, is tested, not verified.
-No new production body is admitted.
+would still not prove registration, drop or repoll. In `time/limit.rs`,
+`Limited::poll` projects the operation and passes the running timer to
+`poll_race`. Even isolating just its timer poll fails the following
+postcondition (`armed` is an uninterpreted deadline observation). Future
+laws alone do not say which deadline survives Pending. Linking each phase,
+including opening handshake and read-ahead, to its actual registration
+needs a timer poll and cancellation contract. No production body is admitted.
+
+```rust,ignore
+fn wait<F: Future<Output=()> + Unpin>(timer: &mut F, cx: &mut Context<'_>, deadline: u128)
+    -> (p: Poll<()>)
+    requires old(timer).obeys_future_laws(), armed(*old(timer)) == Some(deadline),
+    ensures p is Pending ==> armed(*final(timer)) == Some(deadline),
+{ Pin::new(timer).poll(cx) }
+```
 
 ```rust,ignore
 struct Lease<'a>(&'a mut bool);

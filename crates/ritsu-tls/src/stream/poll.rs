@@ -88,17 +88,17 @@ impl<S: Transport> PollWrite for TlsWriteHalf<S> {
             return Poll::Ready(Ok(0));
         }
         ready!(poll_checkpoint(cx));
-        self.shared.poll_parts(&self.complete, cx, src)
+        Shared::poll_parts(&self.complete, cx, src)
     }
     fn poll_flush(&mut self, _: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.shared.poll_flush(cx, Side::Write)
+        self.complete.shared().poll_flush(cx, Side::Write)
     }
     fn poll_close_write(
         &mut self,
         _: &mut PollState,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
-        self.shared.poll_close(cx)
+        self.complete.shared().poll_close(cx)
     }
 }
 

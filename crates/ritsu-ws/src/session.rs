@@ -14,7 +14,7 @@ use ritsu::{
 use std::{
     collections::VecDeque,
     future::Future,
-    io::{self, ErrorKind},
+    io::{self, Error as IoError, ErrorKind},
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
@@ -281,17 +281,19 @@ mod shutdown;
 pub(crate) use shutdown::Stop;
 use shutdown::{Outcome, Phase, Shutdown};
 
-impl Outcome {
-    fn report(self) -> Result<Option<Message>, Error> {
-        Err(match self {
-            Self::Closed => return Ok(None),
-            Self::Protocol(error) => Error::Protocol(error),
-            Self::Eof => Error::Eof,
-            Self::Io(kind) => io::Error::from(kind).into(),
-            Self::CloseTimeout => Error::CloseTimeout,
-            Self::IdleTimeout => Error::IdleTimeout,
-            Self::MessageTimeout => Error::MessageTimeout,
-        })
+#[test]
+fn terminal_errors_keep_the_stream_kind() {
+    for kind in [
+        ErrorKind::ConnectionReset,
+        ErrorKind::TimedOut,
+        ErrorKind::UnexpectedEof,
+    ] {
+        assert!(
+            matches!(Outcome::Io(kind).report(io::Error::from), Err(Error::Io(e)) if e.kind() == kind)
+        );
+        assert!(
+            matches!(shutdown::usable(Some(Stop::Io(kind)), io::Error::from), Err(Error::Io(e)) if e.kind() == kind)
+        );
     }
 }
 
@@ -309,9 +311,7 @@ pub(crate) struct Outbound {
     in_flight: usize,
     last_ping: Option<Instant>,
     close_sent: bool,
-    close_deadline: Option<Instant>,
-    /// End of the wait for the server to close the stream.
-    eof_deadline: Option<Instant>,
+    closing: waits::Closing,
     pub(crate) accepted: u64,
     /// Accepted messages that the stream has taken completely.
     delivered: u64,
@@ -335,8 +335,7 @@ impl Outbound {
             in_flight: 0,
             last_ping: None,
             close_sent: false,
-            close_deadline: None,
-            eof_deadline: None,
+            closing: waits::Closing::new(),
             accepted: 0,
             delivered: 0,
             written: 0,
@@ -355,13 +354,7 @@ impl Outbound {
     }
 
     fn usable(&self) -> Result<(), Error> {
-        Err(match self.shutdown.stop {
-            None => return Ok(()),
-            Some(Stop::Io(kind)) => io::Error::from(kind).into(),
-            Some(Stop::Stalled) => Error::SendTimeout,
-            Some(Stop::CloseTimeout) => Error::CloseTimeout,
-            Some(Stop::Ended) => Error::Closed,
-        })
+        shutdown::usable(self.shutdown.stop, io::Error::from)
     }
 
     /// Whether a message may be accepted. False asks for a flush first.
@@ -471,12 +464,13 @@ impl Outbound {
     fn end(&mut self, outcome: Outcome) {
         self.halt(Stop::Ended);
         let least = Instant::now().checked_add(LEAVE);
-        self.shutdown.decide(outcome, least, self.close_deadline);
+        self.shutdown
+            .decide(outcome, least, self.closing.deadline());
     }
 
     /// The limit on output, once either side started to close.
     pub(crate) fn output_deadline(&self) -> Option<Instant> {
-        self.close_deadline.filter(|_| !self.stopped())
+        self.closing.deadline().filter(|_| !self.stopped())
     }
 
     /// Whether the peer was told about the close, as far as it still listens.
@@ -495,7 +489,7 @@ impl Outbound {
     }
 
     fn arm_close(&mut self) {
-        waits::arm(&mut self.close_deadline, self.close_timeout, Instant::now);
+        self.closing.start(self.close_timeout, Instant::now);
     }
 
     fn apply(&mut self, event: Event) -> Option<Message> {
@@ -733,14 +727,8 @@ pub(crate) trait Link: Send {
 async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
     let end = link.with_out(|out| {
         let wait = out.role == Role::Client && !out.server_close_timeout.is_zero();
-        if wait {
-            waits::arm(
-                &mut out.eof_deadline,
-                out.server_close_timeout,
-                Instant::now,
-            );
-        }
-        out.eof_deadline
+        out.closing
+            .server(wait, out.server_close_timeout, Instant::now)
     });
     while end.is_some_and(|end| Instant::now() < end) {
         ritsu::coop::checkpoint().await;
@@ -768,10 +756,9 @@ pub(crate) async fn receive<L: Link>(
                 Progress::Again => continue,
                 Progress::End(outcome) => outcome,
             },
-            Phase::Over(outcome) => return outcome.report(),
-            Phase::Ending(outcome) => {
+            Phase::Over(outcome) => return outcome.report(io::Error::from),
+            Phase::Ending(outcome, end) => {
                 // Without this a TLS stream looks truncated.
-                let end = link.with_out(|out| out.shutdown.end_deadline);
                 let _ = timeout_at(end, link.close_write()).await;
                 link.with_out(|out| out.shutdown.finished(outcome));
                 continue;
@@ -833,7 +820,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         inbound.keepalive.plan(
             now,
             rest,
-            out.frames.closing.then_some(out.close_deadline),
+            out.frames.closing.then_some(out.closing.deadline()),
             &mut out.last_ping,
             &mut out.frames.ping,
         )

@@ -483,9 +483,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         let end = waits::earlier(wake, retry);
         match timeout_at(end, unconstrained(input.read(&mut self.stream))).await {
             Ok(result) => Waited::Read(result),
-            Err(_) if wake.is_some_and(|wake| wake <= Instant::now()) && end == wake => {
-                Waited::Expired
-            }
+            Err(_) if waits::receive_expired(wake, end, Instant::now) => Waited::Expired,
             Err(_) => Waited::Changed,
         }
     }

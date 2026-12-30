@@ -12,6 +12,14 @@ use message::{CloseCode, CloseFrame, Message};
 mod frame;
 use frame::{rules, ProtocolError};
 type ErrorKind = u32;
+// Observe an I/O error by kind. Handshake payloads are unreachable here.
+type IoError = ErrorKind;
+type HandshakeError = ();
+type HeadError = ();
+type Rejection = ();
+#[path = "../src/public_error.rs"]
+mod public_error;
+use public_error::Error;
 type Instant = u128;
 type Duration = u128;
 #[path = "../src/shutdown.rs"]
@@ -35,6 +43,17 @@ use frame::{Decoder, Event, Role, Opcode};
 fn main() {}
 
 verus! {
+// Compare outcomes within each API: receive and send can both report a close timeout.
+fn distinguish(a: Outcome, b: Outcome, x: Option<shutdown::Stop>, y: Option<shutdown::Stop>) {
+    let io = |k: ErrorKind| -> (e: IoError) ensures e == k { k };
+    let left = a.report(io);
+    let right = b.report(io);
+    assert((left == right) == (a == b));
+    let first = shutdown::usable(x, io);
+    let second = shutdown::usable(y, io);
+    assert((first == second) == (x == y));
+}
+
 fn receive(d: &mut Decoder, input: &mut [u8], f: &mut Frames)
     requires old(d).wf(), old(f).wf(),
     ensures final(f).wf(), final(f).queue == old(f).queue,

@@ -25,9 +25,84 @@ pub(crate) fn earlier(a: Option<Instant>, b: Option<Instant>) -> Option<Instant>
     }
 }
 
+/// An earlier output retry is not expiry of the receive timer, even on a late poll.
+#[cfg_attr(verus_only, verus_spec(r => requires call_requires(now, ()), ensures
+    wake.is_none() || end != wake ==> !r,
+    wake.is_some() ==> exists|t: Instant| #[trigger] call_ensures(now, (), t) && r == (due(wake, t) && end == wake),
+))]
+pub(crate) fn receive_expired<F: FnOnce() -> Instant>(
+    wake: Option<Instant>,
+    end: Option<Instant>,
+    now: F,
+) -> bool {
+    match wake {
+        Some(at) => at <= now() && end == wake,
+        None => false,
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(r => ensures r == after(start,span)))]
 fn deadline(start: Instant, span: Option<Duration>) -> Option<Instant> {
     start.checked_add(span?)
+}
+
+/// The close handshake and the client's subsequent EOF wait can both be resumed.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Closing {
+    close: Option<Instant>,
+    eof: Option<Instant>,
+}
+
+#[cfg(verus_only)]
+verus! {
+impl Closing {
+    pub(crate) closed spec fn handshake(&self) -> Option<Instant> { self.close }
+    pub(crate) closed spec fn stream_end(&self) -> Option<Instant> { self.eof }
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Closing {
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.handshake().is_none(), r.stream_end().is_none()))]
+    pub(crate) fn new() -> Self {
+        Self {
+            close: None,
+            eof: None,
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == self.handshake()))]
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.close
+    }
+
+    #[cfg_attr(verus_only, verus_spec(requires call_requires(now, ()), ensures
+        final(self).stream_end() == old(self).stream_end(),
+        old(self).handshake().is_some() ==> final(self).handshake() == old(self).handshake(),
+        old(self).handshake().is_none() ==> exists|t: Instant| #[trigger] call_ensures(now, (), t)
+            && final(self).handshake() == after(t, Some(span)),
+    ))]
+    pub(crate) fn start<F: FnOnce() -> Instant>(&mut self, span: Duration, now: F) {
+        arm(&mut self.close, span, now);
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires call_requires(now, ()), ensures
+        final(self).handshake() == old(self).handshake(), r == final(self).stream_end(),
+        !wait || old(self).stream_end().is_some() ==> r == old(self).stream_end(),
+        wait && old(self).stream_end().is_none() ==> exists|t: Instant| #[trigger] call_ensures(now, (), t)
+            && r == after(t, Some(span)),
+    ))]
+    pub(crate) fn server<F: FnOnce() -> Instant>(
+        &mut self,
+        wait: bool,
+        span: Duration,
+        now: F,
+    ) -> Option<Instant> {
+        if wait {
+            arm(&mut self.eof, span, now);
+        }
+        self.eof
+    }
 }
 
 // Take the clock sample lazily: resuming a wait needs no new sample.
