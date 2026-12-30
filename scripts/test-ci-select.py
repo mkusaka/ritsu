@@ -448,6 +448,17 @@ class Coverage(unittest.TestCase):
             for step in steps:
                 self.assertIn('shell: bash', step, name)
 
+    def test_quota_setup_checks_runner_access(self):
+        workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
+        step = next(s for s in workflow.split('\n      - ') if 'sudo mktemp -d "$root/ritsu-swap.XXXXXX"' in s)
+        self.assertIn('shell: bash', step)
+        self.assertIn('grep -qw cpu "$root/cgroup.controllers"', step)
+        self.assertIn('sudo tee "$root/cgroup.subtree_control"', step)
+        self.assertIn('sudo chmod 755 "$group"', step)
+        self.assertIn('for name in cpu.max cpu.stat cgroup.procs', step)
+        self.assertIn('[[ ! -r "$group/$name" ]]', step)
+        self.assertIn("grep -q '^nr_throttled ' ", step)
+
     def test_connection_census_dispatch(self):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]

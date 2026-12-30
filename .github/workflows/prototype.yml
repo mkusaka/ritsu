@@ -160,10 +160,30 @@ jobs:
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
       - if: matrix.group == 'quota'
+        shell: bash
         run: |
-          group=$(sudo mktemp -d /sys/fs/cgroup/ritsu-swap.XXXXXX)
-          printf '50000 100000\n' | sudo tee "$group/cpu.max"
+          root=/sys/fs/cgroup
+          if ! grep -qw cpu "$root/cgroup.controllers"; then
+            echo '::error::The cgroup v2 CPU controller is unavailable at /sys/fs/cgroup' >&2
+            exit 1
+          fi
+          if ! grep -qw cpu "$root/cgroup.subtree_control"; then
+            printf '+cpu\n' | sudo tee "$root/cgroup.subtree_control" >/dev/null
+          fi
+          group=$(sudo mktemp -d "$root/ritsu-swap.XXXXXX")
           printf 'BASELINE_SERVER_CGROUP=%s\n' "$group" >> "$GITHUB_ENV"
+          sudo chmod 755 "$group"
+          for name in cpu.max cpu.stat cgroup.procs; do
+            if [[ ! -r "$group/$name" ]]; then
+              echo "::error::Quota cgroup file $name is missing or unreadable to the runner" >&2
+              exit 1
+            fi
+          done
+          printf '50000 100000\n' | sudo tee "$group/cpu.max"
+          if [[ $(< "$group/cpu.max") != '50000 100000' ]] || ! grep -q '^nr_throttled ' "$group/cpu.stat"; then
+            echo '::error::The child cgroup did not expose the configured quota and throttle counters' >&2
+            exit 1
+          fi
       - env:
           GROUP: ${{ matrix.group }}
           HOST: ${{ matrix.host }}
