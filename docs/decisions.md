@@ -336,6 +336,7 @@ row itself only when new evidence confirms or refines it.
 | 0302 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
 | 0303 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
 | 0304 | 2026-12-30 | Require a zero-sized completion value for TLS application writes | adopted | Two verified handshake exits supply the write half without adding a future, lock or allocation. | [Handshake publication](tls-proof.md#open-compositions-and-attempted-checks) |
+| 0305 | 2026-12-30 | Check the TLS send slot with a generic operation and an erased byte cursor | adopted | One pinned send survives cancellation, and four controls reject losing its state or reporting an incomplete send as complete. | [Suspended writes](tls-proof.md#open-compositions-and-attempted-checks) |
 
 ## Sources that disagree
 

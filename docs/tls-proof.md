@@ -11,7 +11,7 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Completion and guarded record collection proved conditionally; async binding open B; protection assumed | Obtain confidential bytes |
 | Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, async result, exact slice and cut proved; cancellation open A | Desynchronize records or cause panic |
 | Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
-| Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
+| Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write, drain and retained slot proved under batch and poll contracts; concrete future open C | Duplicate a request or exhaust memory |
 | One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
@@ -359,10 +359,28 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   lawful future's eventual result, not its partial I/O. Even before erasure,
   polling `F: Future<Output=usize> + Unpin` with the future-law premise fails
   both prefix growth of `sent` and conservation of `sent + unsent` on Pending
-  for independent byte-history observations. Next
-  verify a generic slot before type erasure with a retained byte cursor and
-  relate it to the actual `Transfer` and close/flush sequence. Do not remove
-  `Send` or replace the retained future with a fresh write on each poll.
+  for independent byte-history observations. Minimal failing body and clause
+  (`delivered` is an uninterpreted observation returning `Seq<u8>`):
+
+  ```rust
+  fn cut<F: Future<Output=usize> + Unpin>(op:&mut F, cx:&mut Context<'_>) -> (p:Poll<usize>)
+      requires old(op).obeys_future_laws(),
+      ensures p is Pending ==> delivered(*old(op)).is_prefix_of(delivered(*final(op))),
+  { Pin::new(op).poll(cx) }
+  ```
+
+  The production [slot](../crates/ritsu-tls/src/stream/transfer_slot.rs)
+  is now generic over the operation. `advance` polls once. Pending must retain
+  that operation and batch, with the old wire plus unsent suffix unchanged.
+  Ready restores the writer and batch; success discharges the entire tail.
+  [Cancellation](../crates/ritsu-tls/proofs/suspended_send.rs) composes arbitrary
+  cuts: the wire grew by precisely the interval between the two byte cursors.
+  The ghost cursor counts physical progress, **not** just `Transfer::position()`:
+  one inner write may have moved bytes before reporting a count. `perform`
+  still owns the same pinned future and buffer; no second cursor, allocation,
+  lock, poll or change to batching. The [poll contract](tcb.md) remains an
+  assumption about that future. Next relate its hidden progress to the confirmed
+  count and the transport's flush and close effects, including failure.
 - **D — session failure visibility.** `packet_and_poll` composes the
   [session steps](../crates/ritsu-tls/src/stream/session_steps.rs) with
   `Window::consume` and `report` from arbitrary previous state. Ingest failure
@@ -394,8 +412,10 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
 ## Reproduce
 
 ```sh
-python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history}.rs
+python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history,suspended_send}.rs
 bash scripts/tls-control.sh
+bash scripts/tls-send-control.sh
+cargo +stable test --locked -p ritsu-compat --features hyper --test requests
 cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test tls
 cargo +stable test --locked -p ritsu-tls --features test-clock,ritsu/internals \
   --lib --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream
