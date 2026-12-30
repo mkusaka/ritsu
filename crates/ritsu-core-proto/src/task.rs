@@ -563,15 +563,13 @@ where
         waker: &Waker,
         side: &mut Option<Side<Option<Waker>>>,
     ) -> Poll<Result<F::Output, JoinError>> {
-        let own = side.take().unwrap_or_else(|| broken());
         // `will_wake` is no code of a user. `clone` is, so it runs outside the access, and its
         // panic keeps the handle whole.
         let same = |old: &Waker| old.will_wake(waker);
         let clone = || catch_unwind(AssertUnwindSafe(|| waker.clone()));
-        match self.cells.wait(own, same, clone) {
-            Waited::Pending(armed, old) => {
+        match self.cells.wait(side, same, clone) {
+            Waited::Pending(old) => {
                 discard(old);
-                *side = Some(armed);
                 Poll::Pending
             }
             Waited::Ready(stage, old, left) => {
@@ -579,10 +577,7 @@ where
                 discard(left);
                 Poll::Ready(output(stage))
             }
-            Waited::Failed(kept, panic) => {
-                *side = Some(kept);
-                resume_unwind(panic);
-            }
+            Waited::Failed(panic) => resume_unwind(panic),
         }
     }
 
@@ -604,9 +599,9 @@ where
         if self.cells.is_done() {
             return None;
         }
-        match self.cells.forget(side.take()?) {
-            Ok((kept, waker)) => {
-                *side = Some(kept);
+        side.as_ref()?;
+        match self.cells.forget(side) {
+            Ok(waker) => {
                 discard(waker);
                 None
             }

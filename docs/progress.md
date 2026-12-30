@@ -3239,3 +3239,13 @@ stable permutation and first choices over the production steps; suppressing
 the switch failed verification. This trusts the standard family query and
 does not prove async scheduling. How often do isolated server failures rather
 than family failures determine the remaining deadline in deployments?
+
+## 2026-12-30 — Receiver slots and supervisor runs
+
+[Proofs and commands](core-scopes-proof.md#reproduce): Verus checks restoration
+of the task receiver, disposal on either side of finish, supervisor phase
+changes and the sliding budget. Twelve new negative controls were refused.
+`groups`, `rights`, `supervise` and `supervisor` passed; `group_check` checks
+bounded schedules. Neither the ready-key contract nor a reported run end
+proves concrete payload or destruction identity. Next carry that identity
+through the waker, saved result and spawned-run adapters.

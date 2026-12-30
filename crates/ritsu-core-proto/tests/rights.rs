@@ -274,7 +274,7 @@ fn no_waker_stays_behind_after_the_end() {
             "let side = wait(&t, side, Ok(mark.clone()));
              let mut run = Some(t.begin().0);
              let end = || { drop(run.take().unwrap().end(1, |_| ())); Ok::<_, ()>(mark.clone()) };
-             let Waited::Ready(..) = t.wait(side, |_| false, end) else { panic!() };",
+             let Waited::Ready(..) = t.wait(&mut Some(side), |_| false, end) else { panic!() };",
         ),
         // The same, and the present waker will do.
         (
@@ -282,7 +282,7 @@ fn no_waker_stays_behind_after_the_end() {
             "let side = wait(&t, side, Ok(mark.clone()));
              let mut run = Some(t.begin().0);
              let end = |_: &Mark| { drop(run.take().unwrap().end(1, |_| ())); true };
-             let Waited::Ready(..) = t.wait(side, end, || Ok::<_, ()>(mark.clone())) else { panic!() };",
+             let Waited::Ready(..) = t.wait(&mut Some(side), end, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
         // The new waker cannot be made. The old one stays, but the end does not know of it.
         (
@@ -290,29 +290,30 @@ fn no_waker_stays_behind_after_the_end() {
             "let side = wait(&t, side, Ok(mark.clone()));
              let side = wait(&t, side, Err(()));
              drop(t.begin().0.end(1, |_| ()));
-             let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
+             let Waited::Ready(..) = t.wait(&mut Some(side), |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
         (
             "ends-after-a-failure-and-forget",
             "let side = wait(&t, side, Ok(mark.clone()));
              let side = wait(&t, side, Err(()));
              drop(t.begin().0.end(1, |_| ()));
-             assert!(t.forget(side).is_err());",
+             assert!(t.forget(&mut Some(side)).is_err());",
         ),
         // The end takes it.
         (
             "ends-while-it-waits",
             "let side = wait(&t, side, Ok(mark.clone()));
              assert!(t.begin().0.end(1, |_| ()).0.is_some());
-             let Waited::Ready(..) = t.wait(side, |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
+             let Waited::Ready(..) = t.wait(&mut Some(side), |_| false, || Ok::<_, ()>(mark.clone())) else { panic!() };",
         ),
     ] {
         let program = format!(
             "type Mark = std::rc::Rc<()>;
              type Cell = Cells<u8, Option<Mark>>;
              fn wait(t: &Cell, side: Side<Option<Mark>>, new: Result<Mark, ()>) -> Side<Option<Mark>> {{
-                 match t.wait(side, |_| false, || new) {{
-                     Waited::Pending(side, _) | Waited::Failed(side, _) => side,
+                 let mut slot = Some(side);
+                 match t.wait(&mut slot, |_| false, || new) {{
+                     Waited::Pending(_) | Waited::Failed(_) => slot.unwrap(),
                      Waited::Ready(..) => panic!(),
                  }}
              }}

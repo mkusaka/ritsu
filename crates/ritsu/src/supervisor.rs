@@ -32,6 +32,8 @@ use std::{
     time::Duration,
 };
 
+mod restarts;
+use restarts::Phase;
 pub(crate) mod spawned;
 
 /// When to start a child again after it returned.
@@ -327,14 +329,10 @@ impl History {
             _ => return Err(Reason::Completed),
         }
         if let Some(RestartLimit { max, window }) = spec.limit {
-            let old = |at: &Duration| now.saturating_sub(*at) >= window;
-            while self.recent.front().is_some_and(old) {
-                self.recent.pop_front();
-            }
-            if self.recent.len() >= max as usize {
+            let old = |at| now.saturating_sub(at) >= window;
+            if !restarts::charge(&mut self.recent, now, max as usize, old) {
                 return Err(Reason::Exhausted);
             }
-            self.recent.push_back(now);
         }
         if now.saturating_sub(started) >= spec.healthy_after {
             self.streak = 0;
@@ -801,29 +799,16 @@ where
     }
 }
 
-enum Phase {
-    /// Not running. Start at this time.
-    Waiting(Duration),
-    Running {
-        stop: CancellationToken,
-        since: Duration,
-    },
-    /// Cancelled by the supervisor and not finished yet.
-    Stopping,
-}
-
 struct Child<E> {
     spec: ChildSpec,
     start: Member<BoxStart<E>>,
     history: History,
     progress: Progress<E>,
-    phase: Phase,
+    phase: Phase<Duration, CancellationToken>,
 }
 impl<E> Child<E> {
     fn stop(&mut self) {
-        if let Phase::Running { stop, .. } = &self.phase {
-            let stop = stop.clone();
-            self.phase = Phase::Stopping;
+        if let Some(stop) = self.phase.stop() {
             stop.cancel();
         }
     }
@@ -895,15 +880,13 @@ where
         }
         let one_for_one = self.strategy == Strategy::OneForOne;
         for (id, child) in &mut self.children {
-            match child.phase {
-                Phase::Waiting(at) if at <= now || !one_for_one => {}
-                _ => continue,
-            }
-            child.progress.restart();
-            let stop = CancellationToken::new();
-            child.phase = Phase::Running {
-                stop: stop.clone(),
-                since: now,
+            let due = |at| at <= now || !one_for_one;
+            let Some(stop) = child.phase.begin(now, due, || {
+                child.progress.restart();
+                let stop = CancellationToken::new();
+                (stop.clone(), stop)
+            }) else {
+                continue;
             };
             let start = child.start.0.as_mut().unwrap();
             let started = caught(|| start(stop.clone()));
@@ -929,19 +912,17 @@ where
         };
         let failed = end.result.is_err();
         child.progress.record(end);
-        let next = match child.phase {
-            Phase::Running { since, .. } => child.history.next(&child.spec, failed, since, now),
-            _ if self.closing => Err(Reason::Shutdown),
-            _ if child.spec.restart == Restart::Never => Err(Reason::Stopped),
-            // Stopped with its group, which decides when to start.
-            _ => {
-                child.phase = Phase::Waiting(now);
-                return;
-            }
+        let stopped = if self.closing {
+            Some(Reason::Shutdown)
+        } else if child.spec.restart == Restart::Never {
+            Some(Reason::Stopped)
+        } else {
+            None
         };
-        match next {
-            Ok(at) => {
-                child.phase = Phase::Waiting(at);
+        let next = |since| child.history.next(&child.spec, failed, since, now);
+        match child.phase.finish(now, stopped, next) {
+            Ok(None) => (), // Stopped with its group, which decides when to start.
+            Ok(Some(at)) => {
                 if let (Some(callback), Some(last)) = (&mut self.on_restart, &child.progress.last.0)
                 {
                     let event = Restarting {

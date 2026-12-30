@@ -36,5 +36,23 @@ WRONG = [
 ]
 
 
+def receiver_controls():
+    for routine, wrong in [
+        ("detach", [("late detach loses the output", "if done {", "if false {")]),
+        ("finish", [("finish takes but loses a detached output", "let own = Owned::new(&cells.stage);\n            stage = Some(own);", "let _own = Owned::new(&cells.stage);\n            stage = None;")]),
+        ("wait", [
+            ("pending loses the receiver", "*slot = Some(side);", ""),
+            ("clone panic loses the receiver", "*slot = Some(own.keep());\n                    return", "return"),
+        ]),
+        ("forget", [
+            ("abandoned join loses the receiver", "*slot = Some(own.keep());\n                Ok(waker)", "Ok(waker)"),
+            ("abandoned join discards a raced result", "Err(missed) => Err(missed.open()),", "Err(_) => Ok(None),"),
+        ]),
+    ]:
+        refuse("crates/ritsu-core-proto", "src/task/rights.rs", "proofs/task_rights.rs", wrong,
+               "--verify-only-module", "rights", "--verify-function", f"*{routine}", also=["src/state.rs"])
+
+
 if __name__ == "__main__":
+    receiver_controls()
     refuse("crates/ritsu-core-proto", "src/task/rights.rs", "proofs/task_rights.rs", WRONG, also=["src/state.rs"])

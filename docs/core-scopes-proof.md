@@ -19,8 +19,8 @@ An open row is not established by its tests. Paths refer to
 | No premature successful group drain; dropped waits keep children | `TaskGroup::{join_next,join_all}`, `JoinSet::join_next`, `Handle::drop` | P ordered drain on normal return; open on drop; M `group_check` (ready set), T `groups` | Caller reclaims resources still in use or hangs waiting for a lost child |
 | Refusal returns the unpolled future and both places; no limit exceeded or credit stranded | `Scope::{try_spawn,reserve,charge,block}`, `Spawner::spawn_charged`, `Place`, `Permit` and `Charge` drops | P refusal routing and handoff, open room accounting; T `scopes`, `limit` | One client exhausts another's capacity or bypasses a quota |
 | Inherited work shares the right term; cancellation and waiter delivery happen once in order | `Scope::current`, `Limit::stop`, `Term::portion`, `Over::{poll,drop}`, `Rest::finish` | P waiter transfer and cursor, open through abort delivery; M `term_check`, T `scopes`, `scope_time` | A nested task evades its limit or a waiter never learns of expiry |
-| Supervisor terminates a run before restarting | `supervise::add_spawned`, `watch` | Open; T `supervise` | Two runs act on the same resource |
-| Exactly one result receiver or disposer, including detached and aborted tasks | `Handle::poll_member`, `JoinSet::add`, `TaskGroup::join_next`, `DetachOnDrop::drop` | Open; P separate [task and ready-set steps](proof-coverage.md#children-of-a-joinset), T `groups` | Lost or duplicated completion, payload retained indefinitely |
+| Supervisor terminates a run before restarting | `supervise::add_spawned`, `watch` | P run phases and restart budget, open through settlement; T `supervise`, `supervisor` | Two runs act on the same resource |
+| Exactly one result receiver or disposer, including detached and aborted tasks | `Handle::poll_member`, `JoinSet::add`, `TaskGroup::join_next`, `DetachOnDrop::drop` | P receiver slot and both disposal decisions, [ready-set steps](proof-coverage.md#children-of-a-joinset); open through callbacks, identity and destruction; T `groups`, `rights` | Lost or duplicated completion, payload retained indefinitely |
 | A slab never issues a live index twice | `Slab::{insert,remove,get,has_room}` | P insert/remove and mutable borrow under index bound; M `closing_check` indirectly | A stale removal or a new admission displaces another live task |
 
 ## Proof boundary
@@ -62,17 +62,59 @@ sequence of received outputs. Their lengths sum to the initial count. The
 last return leaves no handle and returns those outputs in order. Six controls
 break insertion, emptiness, retirement, counting, order or final handoff.
 
-**Open: cancellation and result identity.** Checkpoint is a stutter on the
-deque; the proof does not execute guard drop or prove that `Handle` returns
-the right task's output. The concrete poll adapter needs specs for `Waker`,
-`Context::waker` and `Poll::is_ready`. Next connect the task's linear side
-right to the ready-set callback and carry it through `unregister` (including
-its saved `Ended` result), detach and drop. The ready set is not the FIFO.
-**Open: supervisor restart.** `watch` uses a function pointer for panic
-conversion, unsupported by Verus. Separate abort-and-await from panic
-conversion in the shared supervisor, then require a retirement witness
-before each restart. The generic conversion probe still needs `dyn Any` and
-unwinding. `supervise` tests that ordering, not all schedules.
+## Result ownership
+
+[Task rights](../crates/ritsu-core-proto/proofs/task_rights.rs) checks the
+[receiver slot](../crates/ritsu-core-proto/src/task/rights.rs) used by `join`
+and `unregister`. Starting with the unique matching `Side`, `wait` restores
+one for the same cells on Pending or clone failure. `forget` restores it on
+successful withdrawal. The other exits empty the slot and return exclusive
+access to those cells' output. At detach the returned stage is present exactly
+when DONE was set; at finish it is present exactly when HANDLE was clear.
+Thus whichever of detach and finish comes second gets the disposal right.
+Abort alone is not a take. Six controls lose a side, a raced output or a
+returned disposal right.
+
+**Open: callback, identity and destruction.** The smallest poll probe,
+`cx.waker(); result.is_ready()` for `&mut Context` and `Poll<T>`, fails on
+`Waker`, `Context::waker` and `Poll::is_ready` in pinned Verus. The ready-set
+`Member` premise covers signal rights, not payload identity. The FIFO proves
+head removal on return, not the effect of dropping `Wait`. A plain `Drop`
+probe with `if let Some(task) = self.0.take() { task.detach(); }` requires
+`opens_invariants none`; even `Option::take` lacks that contract, and detach
+needs a non-unwinding call through the task interface. Next carry one identity
+from allocation through the key, callback, stage conversion and the saved
+`Ended` mutex slot on a raced unregister. Prove transfer to the caller or
+`discard`, including final Arc drop. Do not assume every added handle is
+fresh: `detach_on_either_side_of_finish_and_join_after_take` inserts an
+already polled handle. Its new entry yields cancellation, not another payload.
+Eventual disposal also requires no leaked receiver and service of the task.
+
+## Supervisor runs
+
+[Run proof](../crates/ritsu/proofs/supervisor_runs.rs) checks the shared
+[production transitions](../crates/ritsu/src/supervisor/restarts.rs) used
+by `Group::start_due`, `Child::stop`, `Group::finish` and `History::next`.
+Only Waiting can start. Cancellation moves Running to Stopping, not Waiting.
+The client composes the steps over arbitrary finite sequences for one child:
+starts minus ends is one in either occupied phase and zero in Waiting. Only
+delivery of the outstanding end permits another start. A refused restart
+ends that trace. The budget loop removes only an expired prefix and appends
+exactly one timestamp iff the remaining count is below the limit, including
+zero. These are decisions, not actual start times after backoff. A sibling
+stopped for a group restart does not use its own budget. Six controls break
+start exclusion, cancellation, shutdown, expiry, recording or the limit.
+
+**Open: settlement before end delivery.** The client is not `run_with`'s
+select loop. Even `fn convert<J>(f: fn(J) -> Result<Box<dyn Any + Send>, J>,
+j: J) { let _ = f(j); }` fails on the function pointer in `watch`. Separately,
+calling `&mut Box<dyn FnMut(()) -> T + Send>` as in the start table fails on
+`dyn` with multiple traits. The proof cannot equate `runs.next()` with a
+unique destruction of the same spawned task. `watch` awaits after requesting
+abort; `run_once` can instead drop a run after the closing cleanup timeout
+or a failing hook. Next carry a per-run retirement witness through the race,
+panic containment and id dispatch, or establish that an unsettled exit cannot
+restart. Shutdown cleanup is not itself a retirement witness.
 
 ## Reservation and refusal
 
@@ -122,8 +164,11 @@ proof's cardinality adapter are not part of this theorem.
 ## Reproduce
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{term,ordered_group,scope_places,slab}.rs scripts/scopes-proof.py`
-with the pinned Verus. `library-proofs` includes the roots and their production
-mutations. For the bounded orders and native paths, run
+with the pinned Verus. For the receiver and supervisor also run
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/task_rights.rs crates/ritsu/proofs/{children,supervisor_runs}.rs scripts/rights-proof.py` and
+`cargo +stable test --locked -p ritsu --test supervisor`. `runtime-proofs`
+includes the shared runtime roots; `library-proofs` includes the core roots
+and both control scripts. For the bounded orders and native paths, run
 `cargo +stable test --locked -p ritsu-core-proto --test term_check --test group_check --test closing_check --test groups --test scopes --test scope_time --test limit --test supervise`
 and `cargo +stable test --locked -p ritsu-core-proto --lib -- scope::tests term::tests driver::tests`.
 
