@@ -374,6 +374,7 @@ row itself only when new evidence confirms or refines it.
 | 0340 | 2026-12-30 | Call nobody for spare work while a worker searches | open | The searcher can find other work and stop without a call, so the second offer waits for the 1 ms watcher; a call at that point would cost a wake and is not measured. | [Audit](core-skipped-wakes.md#open-the-muted-call-for-spare-work) |
 | 0341 | 2026-12-30 | Always serve scope grants before public capacity retries | rejected | With one seat, a fresh scope waiter before each return takes every grant and an older retry receives zero notifications. | [Admission review](progress.md#mixed-capacity-waits), [rehearsal](task-core-stage2.md#what-the-trial-showed) |
 | 0342 | 2026-12-30 | Let the 10 ms lookout replace 1 ms patrols by sleeping workers | open | CPU/reply fell 29–31% on x64 at 5k singles, but blocked-worker p99 rose 62.65× on x64 and 13.74× on ARM64 against a 2× limit, so keep the default pending the owner's decision. | [Three-host screen](research-light-load.md#one-lookout-clock-for-sleeping-workers) |
+| 0343 | 2026-12-31 | Count only the 1,024 buffers that one call takes when a transfer looks short | adopted | A TCP read into 2,000 one-byte buffers took 1,024 bytes, counted as short and cleared READY with 976 left, so the next read waited forever; counting too few costs one extra call at most. | [Regression](../crates/ritsu-core-proto/tests/split.rs), [conditions](../crates/ritsu-core-proto/src/source.rs) |
 
 ## Sources that disagree
 
