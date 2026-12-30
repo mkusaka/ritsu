@@ -1,7 +1,8 @@
 # Can a worker miss work?
 
 A token protects a worker once a publisher reaches its seat. That is only
-one part of proving that every queued task gets service.
+one part of proving that every queued task gets service. Where a wake is skipped because of a
+value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsible.
 
 | Obligation | Production path | Evidence at baseline | Consequence of failure |
 | --- | --- | --- | --- |

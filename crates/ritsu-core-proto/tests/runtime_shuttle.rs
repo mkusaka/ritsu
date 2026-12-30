@@ -680,6 +680,47 @@ simulate!(
     }
 );
 
+// Two long turns offer work at the same time. The second one calls nobody while the worker that
+// was called for the first still searches. That one can find a third long turn, and then only the
+// watcher is left to look at the second queue.
+simulate!(
+    an_offer_during_a_search_is_not_forgotten,
+    (100, 15),
+    CALM,
+    |world, _| {
+        let runtime = Builder::new(4).build().unwrap();
+        let clock = Clock::start(&world, runtime.spawner());
+        let gate = Arc::new((Mutex::new(false), shuttle::sync::Condvar::new()));
+        let parents = [false, true].map(|opens| {
+            let gate = gate.clone();
+            runtime.spawn(async move {
+                let here = Spawner::current().unwrap();
+                let children = [true, false].map(|first| {
+                    let gate = gate.clone();
+                    here.spawn(async move {
+                        if opens {
+                            *gate.0.lock().unwrap() = true;
+                            gate.1.notify_all();
+                        } else if first {
+                            block_until(&gate);
+                        }
+                    })
+                });
+                block_until(&gate);
+                for child in children {
+                    child.await.unwrap();
+                }
+            })
+        });
+        block_on(async {
+            for parent in parents {
+                parent.await.unwrap();
+            }
+        });
+        clock.stop();
+    }
+);
+
 // One worker is blocked by a task that waits for a thing that only a socket of the same
 // worker brings. A sleeper has to look after it.
 simulate!(
