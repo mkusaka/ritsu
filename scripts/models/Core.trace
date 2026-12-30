@@ -1,0 +1,37 @@
+ParkA Park Run Empty Idle Open 1 FALSE
+ParkB Park Park Empty Idle Open 1 FALSE
+Look Park Park Empty Idle Open 10 TRUE
+Look Park Park Empty Idle Open 0 TRUE
+Publish Park Park Publish Idle Open 0 TRUE
+Queue Bell Park Queue Idle Open 0 TRUE
+WakeA Run Park Queue Idle Open 1 FALSE
+Poll Run Park Done Idle Open 1 FALSE
+Shutdown Run Park Done Idle Closing 1 FALSE
+Deadline Run Park Done Idle Ended 1 FALSE
+
+StopA Stop Run Empty Idle Open 1 FALSE
+ParkB Stop Park Empty Idle Open 1 FALSE
+Publish Stop Park Publish Idle Open 1 FALSE
+Queue Stop Park Queue Idle Open 1 FALSE
+Patrol Stop Bell Queue Idle Open 1 FALSE
+WakeB Stop Run Queue Idle Open 1 FALSE
+Steal Stop Run Done Idle Open 1 FALSE
+ResumeA Run Run Done Idle Open 1 FALSE
+Shutdown Run Run Done Idle Closing 1 FALSE
+Deadline Run Run Done Idle Ended 1 FALSE
+
+StopA Stop Run Empty Idle Open 1 FALSE
+StopB Stop Stop Empty Idle Open 1 FALSE
+Ready Stop Stop Empty Ready Open 1 FALSE
+Look Stop Stop Empty Ready Open 10 FALSE
+Look Stop Stop Empty Sent Open 10 FALSE
+ResumeB Stop Run Empty Sent Open 10 FALSE
+Shutdown Stop Run Empty Sent Closing 10 FALSE
+Deadline Stop Run Empty Sent Ended 10 FALSE
+
+StopA Stop Run Empty Idle Open 1 FALSE
+StopB Stop Stop Empty Idle Open 1 FALSE
+Publish Stop Stop Publish Idle Open 1 FALSE
+Ready Stop Stop Publish Ready Open 1 FALSE
+Shutdown Stop Stop Publish Ready Closing 1 FALSE
+Deadline Stop Stop Cancel Closed Ended 1 FALSE

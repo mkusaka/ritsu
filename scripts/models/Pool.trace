@@ -1,0 +1,16 @@
+Checkout Probe None 0 FALSE FALSE
+Stray Discard Data 0 FALSE FALSE
+
+Checkout Probe None 0 FALSE FALSE
+End Discard EOF 0 FALSE FALSE
+
+Checkout Probe None 0 FALSE FALSE
+Interrupt Probe Unknown 1 FALSE FALSE
+Interrupt Probe Unknown 2 FALSE FALSE
+Borrow Upload Unknown 2 FALSE FALSE
+Finish Returned Unknown 2 FALSE TRUE
+
+Checkout Probe None 0 FALSE FALSE
+Borrow Upload Unknown 0 FALSE FALSE
+HalfClose Upload Unknown 0 TRUE FALSE
+Finish Returned Unknown 0 TRUE TRUE
