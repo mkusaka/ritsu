@@ -180,7 +180,7 @@ jobs:
           if-no-files-found: ignore
   protocols:
     if: inputs.protocol_candidate != ''
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -199,8 +199,8 @@ jobs:
           fetch-depth: 0
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Compare checked protocol cells on three cores
+        shell: bash
         run: |
-          set -o pipefail
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
           mkdir -p results
           { git rev-parse HEAD; git rev-parse --verify "$CANDIDATE^{commit}"; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt

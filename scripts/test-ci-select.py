@@ -443,8 +443,10 @@ class Coverage(unittest.TestCase):
         for name in ('baseline', 'defaults', 'prototype', 'receive', 'multicore'):
             workflow = (select['ROOT'] / f'.github/workflows/{name}.yml').read_text()
             marker = 'cat spread/rehearsal/' if name == 'multicore' else 'tee results/environment.txt'
-            step, = [step for step in workflow.split('\n      - ') if marker in step]
-            self.assertIn('shell: bash', step, name)
+            steps = [step for step in workflow.split('\n      - ') if marker in step]
+            self.assertEqual(len(steps), 2 if name == 'prototype' else 1, name)
+            for step in steps:
+                self.assertIn('shell: bash', step, name)
 
     def test_tracing_and_measurements_stay_on_github(self):
         workflows = select["ROOT"] / ".github/workflows"
@@ -465,9 +467,12 @@ class Coverage(unittest.TestCase):
             workflow = (root / f".github/workflows/{name}.yml").read_text()
             self.assertIn("type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm]", workflow)
             # API dispatch must not pass a label through even if it bypasses the menu.
-            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), [
-                "${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"
-            ])
+            expected = ["${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"]
+            if name == 'prototype':
+                expected.append("${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}")
+                protocols = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
+                self.assertIn('timeout-minutes: 55', protocols)
+            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), expected)
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
         top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))
