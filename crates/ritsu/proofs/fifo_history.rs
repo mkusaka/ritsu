@@ -208,8 +208,9 @@ impl<T,W> Channel<T,W> {
                         && forall|j:u128| #[trigger] q.contains_key(j) ==> t.unwrap()<=j}
             }),
     {
-        if role.ticket.is_none() {
-            role.ticket=if SEND {first(&self.writers)}else{first(&self.readers)};
+        let fresh=role.ticket.is_none();
+        wait_steps::recover(if SEND {&self.writers}else{&self.readers},&mut role.ticket);
+        if fresh {
             proof {
                 let mut history=self.log@;
                 let m=self.owners(SEND);

@@ -3718,3 +3718,16 @@ queue. The first scope alarm can no longer overwrite its successor. See the
 
 When a searcher finds work, is it worth waking another for a second offer
 rather than waiting for the watcher? [Neither policy was timed](core-skipped-wakes.md#open-the-muted-call-for-spare-work).
+
+## 2026-12-30 — Recovery moves a registration, not an input
+
+- **Proof.** [Future loans](record/primitives.md#future-loans-at-the-lock-boundary)
+  follow the production FIFO recovery step, grant and cancellation cuts.
+  Run `python3 scripts/run-proofs.py crates/ritsu/proofs/{fifo_requests,acquire_call,lock_handles,rwlock}.rs`
+  and `bash scripts/history-control.sh`. Returning a share twice fails on a moved right.
+- **Tests.** `cargo +stable test -p ritsu --test native_sync -- poll_cut exclusive_orphan`
+  checks drop points and terminal repolls. The Loom `retry` replacement race
+  now calls the same recovery step. Neither test proves all interleavings.
+- **Boundary.** Can the [poll and scope-exit contracts](tcb.md#channel-and-lock-adapters)
+  transfer each permission through the real wrapper? That association remains
+  assumed, including cleanup on unwind. No runtime fields or allocations added.

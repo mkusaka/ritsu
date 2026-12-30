@@ -84,6 +84,23 @@ pub fn withdraw<W>(map: &mut BTreeMap<u128, W>, id: u128) -> Option<W> {
     map.remove(&id)
 }
 
+/// A new exclusive borrower can reuse a waiting key, never a detached one.
+#[cfg_attr(verus_only, verus_spec(
+    requires btree_map_wf(map),
+    ensures
+        old(ticket).is_some() ==> *final(ticket) == *old(ticket),
+        final(ticket).is_none() ==> map@ == Map::<u128, W>::empty(),
+        old(ticket).is_none() && final(ticket).is_some() ==> {
+            let k = final(ticket).unwrap();
+            map@.contains_key(k) && forall|j: u128| #[trigger] map@.contains_key(j) ==> k <= j
+        },
+))]
+pub fn recover<W>(map: &BTreeMap<u128, W>, ticket: &mut Option<u128>) {
+    if ticket.is_none() {
+        *ticket = first(map);
+    }
+}
+
 /// The ticket that has waited longest.
 #[cfg_attr(verus_only, verus_spec(out =>
     requires btree_map_wf(map),

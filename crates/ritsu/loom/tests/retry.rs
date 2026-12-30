@@ -681,7 +681,9 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
             let mut state = owner.lock().unwrap();
             let (items, overdue, waiting) = &mut *state;
             let mut older = Some(0);
-            assert!(overdue.remove(&0));
+            assert!(overdue.contains(&0));
+            reservation::release(overdue, 0);
+            assert!(!overdue.contains(&0));
             let (stale, selected) = cancel_retry!(
                 abandon(waiting, &mut older),
                 retry_ready(false, false, items.len(), 2),
@@ -697,7 +699,9 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
                 assert_eq!(consume(items, false), Ok(17));
                 false
             } else {
-                assert!(overdue.insert(1));
+                assert!(!overdue.contains(&1));
+                reservation::mark(overdue, 1);
+                assert!(overdue.contains(&1));
                 assert!(rejoin(waiting, 1, 21));
                 true
             }
@@ -714,7 +718,8 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
         let (items, overdue, waiting) = &mut *state;
         if restored {
             assert!(reservation::admits(items.len(), overdue.range(..1).count()));
-            assert!(overdue.remove(&1));
+            assert!(overdue.contains(&1));
+            reservation::release(overdue, 1);
             assert_eq!(consume(items, false), Ok(17));
         }
         assert!(items.is_empty() && overdue.is_empty() && waiting.is_empty());
@@ -842,10 +847,10 @@ fn exclusive_replacement_racing_selection_uses_the_live_observer() {
 
                 // The old borrower cannot poll again. Selection may
                 // already have detached its registration under the lock.
-                let mut ticket;
+                let mut ticket = None;
                 let turn = {
                     let mut state = shared.lock().unwrap();
-                    ticket = first(&state.0);
+                    recover(&state.0, &mut ticket);
                     let ready = retry_ready(writer, state.2, state.1.len(), 1);
                     poll_retry(&mut state.0, &mut next, &mut ticket, 2, ready)
                 };

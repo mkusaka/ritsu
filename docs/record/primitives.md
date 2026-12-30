@@ -115,6 +115,38 @@ length but fails the invariant. Admission reserves the shares before unlock;
 an arriving reader either competes before settlement or sees those shares.
 See [adapter limits](../tcb.md#channel-and-lock-adapters).
 
+## Future loans at the lock boundary
+
+The FIFO journal, the runtime and the [replacement race](../../crates/ritsu/loom/tests/retry.rs)
+now call the same [recovery step](../../crates/ritsu/src/primitives/wait_steps.rs).
+An existing ticket stays put. Without one, only the oldest key still in
+that direction's map can be recovered. The [loan client](../../crates/ritsu/proofs/shared/fifo_loans.rs)
+pairs the production `Suspended` fields with a tracked right keyed by
+borrow, **not** ticket. The writer authority equals the journal's private
+inputs. Rebinding invalidates the former assignment without taking the
+forgotten input. `replace_writer` returns the replacement's right and the
+displaced observer. A pending retry keeps the right. Rejection or cancellation
+removes its entry and yields that exact input; cancellation yields it to
+retirement, not to the caller. A successful send appends it instead.
+
+[Acquisition](../../crates/ritsu/proofs/acquire_call.rs) and
+[Mutex](../../crates/ritsu/proofs/lock_handles.rs) carry the matching waiter
+permission across refresh. Collection trades it for a staged charge or
+held guard; explicit cancellation removes the ticket. [RwLock](../../crates/ritsu/proofs/shared/share_loans.rs)
+uses the queued name through selection, and a fresh negative name on immediate
+entry. The right records read versus write and moves to the guard on entry.
+These clients consume a handle by value and return one only on Pending.
+They check serialized steps, not the compiler's implementation of an async
+function. Budget deferral can precede registration. There need not be a
+ticket on the first Pending.
+
+`bash scripts/history-control.sh` breaks recovery, cancellation, input
+identity and share returns, including a second use of a moved right.
+[Native tests](../../crates/ritsu/tests/native_sync.rs) drop before polling,
+after registration, refresh, selection and completion. They also repoll
+after success and after failure on a recovered send. See the [remaining
+adapter obligations](../tcb.md#channel-and-lock-adapters).
+
 ## Semaphore grant histories
 
 FIFO starts when a poll registers, not necessarily when it first returns
