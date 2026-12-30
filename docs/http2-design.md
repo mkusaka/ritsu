@@ -201,6 +201,22 @@ exception list; this is a deliberate difference, not peer agreement.
 
 ### h2spec differences
 
+**Why 6.3/2 needs a live stream.** The [v2.6.0 case](https://github.com/summerwind/h2spec/blob/v2.6.0/http2/6_3_priority.go)
+sends GET with END_STREAM, then writes the PRIORITY frame header and
+its four-byte payload separately. `VerifyStreamError` keeps reading past DATA. On timeout
+it reports the last ordinary frame, not necessarily the first reply.
+The handler can legally finish `hello` before the bad frame is complete.
+With both ends closed, `Streams::close` removes the ID; `streams/input.rs`
+then does minimal processing (RFC 9113 §5.1), not a reset on a closed stream.
+On a live stream the same length error requires FRAME_SIZE_ERROR (§6.3).
+
+Only final five-byte DATA on stream 1 in that case can take the race path.
+Every run also repeats the request with initial stream window zero, waits
+for response HEADERS, then sends the same bad PRIORITY. The gate requires
+RST_STREAM on stream 1 with code 6. A timeout, disconnect, DATA or another
+error fails this replay. It tests the live branch, not the timing of the
+original CI run, for which there is no frame trace.
+
 Keep these seven exceptions in [the gate](../scripts/h2spec.py). The numbers
 are [v2.6.0 HTTP/2 cases](https://github.com/summerwind/h2spec/tree/v2.6.0/http2),
 not RFC 9113 section numbers. In the table, S means a stream error, C a

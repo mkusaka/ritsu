@@ -168,8 +168,9 @@ observations, not a price quote or a prediction of queue time.
   These ratios include builds, not just the tests.
 
 The first affected trial (52595003096) **failed** after 7.68 minutes.
-`http2/6.3/2` saw DATA instead of the expected frame error. No h2spec
-exception was added. Miri took 412 seconds including setup; `room_check`
+`http2/6.3/2` saw DATA instead of the expected frame error. The reply can
+retire the stream before PRIORITY arrives. The [live-stream replay](http2-design.md#h2spec-differences)
+now holds back DATA and requires the exact reset. Miri took 412 seconds including setup; `room_check`
 alone took 178 seconds in each model, hence the additional split.
 
 ### Prototype checks
