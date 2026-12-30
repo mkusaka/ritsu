@@ -403,7 +403,12 @@ def records(enough=lambda found: False):
 
 
 def passed(found):
-    return {(suite, value) for record in found for suite, (ok, value) in record["results"].items() if ok}
+    # Records arrive newest first. A fresh failure supersedes an older pass.
+    latest = {}
+    for record in found:
+        for suite, (ok, value) in record["results"].items():
+            latest.setdefault((suite, value), ok)
+    return {pair for pair, ok in latest.items() if ok}
 
 
 def known_passes(wanted):
@@ -537,7 +542,7 @@ def red(source, suites):
 def macos_state(value, found):
     """What is known about these files on macOS, newest record first."""
     runs = [(r["commit"], r["time"], *r["results"]["macos"]) for r in found if "macos" in r["results"]]
-    if any(ok and seen == value for _, _, ok, seen in runs):
+    if ("macos", value) in passed(found):
         return "macOS passed with these files.", True
     text = "macOS has not passed with these files. It runs once a day and for changes of its own code."
     if any(seen == value for *_, seen in runs):

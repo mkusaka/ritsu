@@ -276,6 +276,14 @@ class Records(unittest.TestCase):
         self.assertEqual(self.answer([{"key": name, "ref": "refs/heads/main", "created_at": "1"}], {"stable": "another"}), set())
         self.assertEqual(self.answer([], wanted), set())
 
+    def test_newer_failure_supersedes_same_input_pass(self):
+        rows = [{'commit': at, 'time': at, 'results': {'macos': (ok, 'k')}}
+                for at, ok in [('2', False), ('1', True)]]
+        self.assertEqual(select['passed'](rows), set())
+        self.assertFalse(select['macos_state']('k', rows)[1])
+        self.assertEqual(select['passed'](rows[::-1]), {('macos', 'k')})
+        self.assertTrue(select['macos_state']('k', rows[::-1])[1])
+
     def test_only_trusted_full_dispatch_can_cover_a_landing(self):
         wanted = {"stable": "compiler-one"}
         push = {"GITHUB_REPOSITORY": "o/r", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": "a" * 40,
