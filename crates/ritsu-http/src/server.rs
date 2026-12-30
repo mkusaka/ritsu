@@ -951,9 +951,12 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                 head,
                 peer,
             };
-            let outcome = guarded(|| async { handler(exchange).await }).await;
+            // Before the next wait, so that the connection does not keep the outcome too.
+            let failure = steps::failure(
+                guarded(|| async { handler(exchange).await }).await,
+                Error::HandlerPanicked,
+            );
             let returned = desk.collect().await;
-            let failure = steps::failure(outcome, Error::HandlerPanicked);
             let Some(returned) = returned else {
                 return failure.map_or(Ok(()), |error| Err((Stage::Handler, error)));
             };
