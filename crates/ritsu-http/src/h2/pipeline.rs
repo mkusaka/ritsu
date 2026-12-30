@@ -872,6 +872,45 @@ fn active_pair_blocks_refill_and_split_grant_keeps_the_allocation() {
 }
 
 #[test]
+fn body_notice_survives_cancellation_after_selection() {
+    for (ty, flags, payload, expected) in [
+        (0, 0, &b"next"[..], Ok(&b"next"[..])),
+        (0, 1, &b""[..], Ok(&b""[..])),
+        (1, 5, &b""[..], Ok(&b""[..])),
+        (3, 0, &[0; 4][..], Err(())),
+    ] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.wire.io.frame(0, 0, 1, b"first");
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let mut x = rx.try_recv().unwrap();
+        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), b"first");
+        let wakes = Arc::new(Wakes::default());
+        let waker = std::task::Waker::from(wakes.clone());
+        {
+            let read = std::pin::pin!(x.read_chunk());
+            assert!(read
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending());
+            d.wire.io.frame(ty, flags, 1, payload);
+            d.turn(&mut cx(), 1, &h).unwrap();
+            assert_eq!(wakes.0.load(Relaxed), 1);
+        }
+        // The selected wait was dropped without a repoll. No second frame or timer.
+        assert_eq!(
+            std::pin::pin!(x.read_chunk()).poll(&mut cx()),
+            Poll::Ready(expected.map(<[u8]>::to_vec))
+        );
+    }
+}
+
+#[test]
 fn chunk_wait_rechecks_after_cancellation_and_mixed_reads() {
     let (_rt, _d, mut x, _server) = replay(0);
     let mail = x.mail.clone();

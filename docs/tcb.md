@@ -538,6 +538,29 @@ directly in the output root. The driver must supply the live key paired
 with the current queued suffix, faithful command flags and room for the
 frame. The split-window, half-window and empty-finish replays check examples.
 
+### HTTP/2 request pages
+
+The [body cuts](http2-proof.md#request-body-cuts) assume the driver forwards
+one DATA event once to its keyed mailbox, including the same bytes at the
+front of the wire buffer on a nonempty direct install. The table bounds
+cumulative accepted bytes by `u32::MAX`. Allocation and the budget callback
+must return normally; failed direct reservation must clear and reset rather
+than publish. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
+`shared_page_pressure_resets_only_the_upload` and
+`body_count_survives_window_replenishment_and_never_wraps` exercise these links.
+Assume exclusive mailbox access per cut, no reuse after terminal discard,
+`Vec::drain(..offset)` removing exactly that prefix, and collection reporting
+the same endpoint's absolute `through`. `chunk_wait_rechecks_after_cancellation_and_mixed_reads`
+and `d14_consumption_alone_flushes_both_grants_or_stall_cancels` test these.
+
+A wake argument also needs the [Notify contract](record/primitives.md),
+one active reader, clearing the hint before a competing wait, forwarding a
+selected signal on cancellation, and normal unlock, callback, Drop, join and
+driver service. `body_notice_survives_cancellation_after_selection`,
+`cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream`
+and `data_pages_expire_or_fail_without_waiting` exercise these boundaries.
+No eventual service or independent receive window is inferred.
+
 ### HTTP/2 stream allocation and codec boundaries
 
 The [stream root](../crates/ritsu-http-proto/proofs/h2_streams.rs) supplies the

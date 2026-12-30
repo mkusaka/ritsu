@@ -3718,3 +3718,13 @@ queue. The first scope alarm can no longer overwrite its successor. See the
 
 When a searcher finds work, is it worth waking another for a second offer
 rather than waiting for the watcher? [Neither policy was timed](core-skipped-wakes.md#open-the-muted-call-for-spare-work).
+
+## 2026-12-30 — HTTP/2 request pages and cancellation
+
+`h2_streams` checks the cancelled row's entire held balance and the surviving
+rows. `h2_output` checks the [DATA adapter and page induction](http2-proof.md#request-body-cuts)
+through partial reads, owned chunks and discard. The linked page gives the
+commands and negative controls. Driver tests cover cancellation after a wake;
+a table test fills the shared connection window with 17 unread streams.
+Neither is a liveness proof. Can the [mailbox boundary](tcb.md#http2-request-pages)
+carry a notification obligation through relock or endpoint destruction?

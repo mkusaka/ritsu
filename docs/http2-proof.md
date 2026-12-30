@@ -13,6 +13,7 @@ roll back a frame. The proof starts at codec events, not at wire bytes.
 | Live IDs odd, distinct and at most `high`; idle targets above it; at most 100 combined | `new`, `find`, `active`, `head`, `retire_idle`, `remove`, `process` | `table`, `pushed`, `swapped` and both indexed scans. Admission is increasing, not physical array order. | Unbounded state or request aliasing |
 | At most one dispatch per ID; no later DATA or command effects on a retired stream | `receive`, `process`, `field_block`, `head`, `data`, `stream_control`, keyed commands | `delivery`, `no_replay` and stale-key postconditions, including cancellation between fragments. A stale discard can still spend connection-wide tiny credit. | Duplicate application effects or cross-request delivery |
 | Receive credit conserved and released once | `data`, `consume`, `grant`, `close`, `remove`, `reject`, `discard_data` | `exactly_once`, `payload`, `deletion`, `receipt` and `no_second_release`. Progress by the consumer is not proved. | Memory overcommit or lost credit |
+| Request pages preserve the accepted prefix | `push`, `install`, `read`, `take`, `release_page`, `discard` | [Body induction](#request-body-cuts) through arbitrary mixtures of partial reads and owned pages. Lock and notification delivery remain outside. | Duplicated bytes, a missing suffix or false EOF |
 | Coalescing preserves pending credit and never defers a grant at zero free credit | `grant_due`, `grant_coalesced`, `grant` | `due`, `coalesced` and `granted` cover each selection, not when the driver runs or a peer reads the update. A remotely ended stream cannot send more DATA. | A peer can stall indefinitely |
 | Queued total equals live sum; at most 1 MiB and 65,536 per stream | `queue`, `writable`, `commit`, `close`, `remove` | `changed` and `swapped` prove both sums on the same vector. Successful end commits debit before possible removal. | Bypassed backpressure or underflow |
 | Send windows equal initial credit plus grants and SETTINGS deltas minus commits | `new`, `head`, `process`, `stream_control`, `apply_settings`, `apply_window`, `commit` | `ledger`, `adjusted`, `settings_result`, `committed` and `rows` check the deltas for every surviving row. Connection range [0, 2³¹−1], stream range [−(2³¹−1), 2³¹−1]. | Excess transmission or blocked responses |
@@ -69,6 +70,65 @@ the latest initial window. A failing entry may have changed an exact prefix
 of the vector; the unvisited suffix still reflects the preceding setting.
 The failing adjustment itself does not wrap or change the window.
 
+## Request body cuts
+
+[The consumer client](../crates/ritsu-http/proofs/support/h2_consumer.rs) runs in
+`h2_output`. `receive_data` takes the frame type of the production codec.
+The two roots have different SETTINGS types, so it copies the four DATA
+fields into the table adapter and calls `Streams::receive`. A successful
+step charges the wire length. A DATA action carries exactly the observed
+unpadded bytes, stream ID and end bit. Conversely `delivery` excludes DATA
+from every other frame kind. This does not verify `Wire::next` or the driver
+passing the action to the correct mailbox.
+
+For one readable mailbox, `initial` establishes and `cut` preserves
+`accepted = seen ++ unread(pages, offset)` and `through = len(seen)`.
+This is induction by one arbitrary operation, not a bound on calls. The
+[production copy loop](../crates/ritsu-http/src/h2/request_pages.rs) preserves
+that suffix even when extending the partially read first page. Direct install
+uses the same `append` lemma. `read` delivers exactly the new prefix, leaving
+the rest of the destination intact. `take` transfers the front page and its
+start offset; the proof ends before the caller drains that prefix. Empty reads
+do not advance. A failed reservation in the copy loop clears even a partly
+copied frame. At discard or failure, the unconsumed suffix, including any
+failed input, is exactly what remains after `seen`. These are terminal cuts,
+not permission to reuse a cleared queue with its old offset.
+
+The driver reports `through` at collection, not at every read. Thus held
+credit can include delivered but unreported bytes. `cancelled` proves that
+successful live `cancel` and `discard_data` move **all** remaining held credit
+to connection pending and preserve every other row up to the swap. Together
+with `receipt` and `no_second_release`, a late report cannot release it again.
+Protocol retirement can precede mailbox discard; a credit return need not
+mean the handler has already stopped reading. See the [link assumptions](tcb.md#http2-request-pages).
+
+### Progress limits
+
+- A nonempty byte read waits only on an empty queue before EOF. `readable`
+  rejects loss and closure. `take` sets the next-wait hint only on the last
+  page before EOF. `read_chunk` clears it before a cancellable wait. A stored
+  signal covers arrival before registration; a selected waiter must recheck
+  under the lock. `body_notice_survives_cancellation_after_selection` tests a
+  real wake followed by cancellation before repoll for DATA, empty end,
+  trailers and reset. This is **not** a proof of notification or repoll. On
+  the pinned Verus, even `notified.await; *ready.lock().unwrap()` with
+  `ready: &std::sync::Mutex<bool>` fails on `Mutex`, `MutexGuard`, `lock` and
+  `PoisonError`. The required link is from publication under that same lock
+  through unlock, the stored or selected Notify signal and the next poll or
+  destructor. A signal alone cannot imply readiness: output shares it.
+- Cancelling a read leaves the endpoint usable and cannot discard its future
+  bytes. Endpoint drop sets `returned` and signals; it does not synchronously
+  run `Streams::cancel`. A live child, outstanding reply or blocked writer can
+  delay collection. `retire` checks closure, expiry (including equality) or a
+  joined, returned, finished row. It proves the decision when visited, not
+  that the driver reaches it. Implicit Drop at every await, join, timer and
+  driver service, and peer receipt of grants are not proved.
+- **Unconditional sibling progress is false.** In
+  `unread_streams_can_fill_the_connection_until_one_retires`, 16 streams hold
+  65,535 each and a seventeenth holds 16. At 1 MiB even a forced grant is
+  zero. Cancelling the seventeenth returns exactly 16 once and a sibling can
+  receive them. Isolation of balances is not a reservation of bandwidth.
+
 ## Frame budgets
 
 A successful SETTINGS or ACK pays settings; a peer reset pays reset. An error
@@ -114,10 +174,16 @@ boundary applies to allocation and the external field callback.
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
 and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
-`scripts/streams-control.sh` specifies 38 production mutations
+Also run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`
+and `cargo +stable test --locked -p ritsu-http --lib h2::`.
+`scripts/h2-output-control.sh` rejects wrong tail growth, partial publication
+on failure, replay of a page prefix, missing progress, waiting at EOF, ignored
+closure, false EOF on discard and late expiry.
+`scripts/streams-control.sh` specifies 43 production mutations
 and five false assertions, including withholding the last byte at a stall
 and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
 trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
-wrong payment, a raised cut, a body-only wire debit, control underflow and an
+wrong payment, a raised cut, a lost DATA end, cancellation of the wrong key,
+a body-only wire debit, control underflow and an
 out-of-range index. The padded cancellation
 test also exercises real fragment growth and a moved sibling.

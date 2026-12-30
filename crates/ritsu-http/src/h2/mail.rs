@@ -195,8 +195,7 @@ impl State {
         }
     }
     pub fn discard(&mut self) {
-        self.lost = !self.eof || !self.pages.is_empty();
-        self.pages.clear();
+        self.lost = request_pages::discard(&mut self.pages, self.eof);
     }
     pub fn needs_page(&self) -> bool {
         self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)
@@ -216,43 +215,22 @@ impl State {
         self.eof = end;
         Ok(())
     }
-    pub fn push(&mut self, budget: &Arc<Budget>, mut bytes: &[u8], end: bool) -> Result<(), ()> {
-        while !bytes.is_empty() {
-            if self.needs_page() {
-                let Some(charge) = budget.reserve(PAGE, false) else {
-                    // Never publish a prefix copied into the previous tail before reset.
-                    self.pages.clear();
-                    return Err(());
-                };
-                self.pages.push_back((Vec::with_capacity(PAGE), charge));
-            }
-            let (tail, _) = self.pages.back_mut().unwrap();
-            let n = bytes.len().min(PAGE - tail.len());
-            tail.extend(&bytes[..n]);
-            bytes = &bytes[n..];
-        }
+    pub fn push(&mut self, budget: &Arc<Budget>, bytes: &[u8], end: bool) -> Result<(), ()> {
+        request_pages::push(&mut self.pages, self.offset, bytes, || {
+            budget.reserve(PAGE, false)
+        })?;
         self.eof = end;
         Ok(())
     }
     fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()> {
-        if self.lost || matches!(self.slot, Slot::Closed) {
-            return Err(());
-        }
-        if dst.is_empty() {
-            return Ok(Some(0));
-        }
-        let Some((page, _)) = self.pages.front() else {
-            return Ok(self.eof.then_some(0));
-        };
-        let n = dst.len().min(page.len() - self.offset);
-        dst[..n].copy_from_slice(&page[self.offset..self.offset + n]);
-        self.offset += n;
-        self.through += n as u32;
-        if self.offset == page.len() {
-            self.pages.pop_front();
-            self.offset = 0;
-        }
-        Ok(Some(n))
+        request_pages::readable(self.lost, &self.slot)?;
+        Ok(request_pages::read(
+            &mut self.pages,
+            &mut self.offset,
+            &mut self.through,
+            self.eof,
+            dst,
+        ))
     }
 }
 pub(crate) struct Mail {
@@ -382,9 +360,7 @@ impl Endpoint {
         loop {
             {
                 let mut s = self.mail.lock();
-                if s.lost || matches!(s.slot, Slot::Closed) {
-                    return Err(());
-                }
+                request_pages::readable(s.lost, &s.slot)?;
                 let State {
                     pages,
                     offset,

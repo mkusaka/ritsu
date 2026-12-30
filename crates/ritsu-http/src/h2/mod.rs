@@ -16,6 +16,7 @@ mod ledger;
 mod locked;
 pub(crate) mod mail;
 mod output;
+mod request_pages;
 mod routes;
 /// The fuzz target's scripted connection, only in the test replay crate.
 #[cfg(feature = "scripted-peer")]
@@ -26,7 +27,7 @@ mod slot;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const PAGE: usize = 16384;
+pub(crate) use request_pages::PAGE;
 const FULL: Error = Error::EnhanceYourCalm;
 
 impl output::Payload for mail::Command {
