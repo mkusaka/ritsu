@@ -130,8 +130,13 @@ struct Attempt<'a, T> {
     failure: &'a OnceLock<Errno>,
 }
 
-fn poll_budget(slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> {
-    if coop::poll_checkpoint(cx).is_ready() {
+fn poll_budget(slot: &mut Option<Listener>, cx: &mut Context<'_>, interrupted: bool) -> Poll<()> {
+    let budget = if interrupted {
+        coop::poll_retry_interrupted(cx)
+    } else {
+        coop::poll_checkpoint(cx)
+    };
+    if budget.is_ready() {
         return Poll::Ready(());
     }
     // The checkpoint already scheduled us. Replace a previous caller's
@@ -153,7 +158,7 @@ impl<T> Attempt<'_, T> {
             match op(self.fd, reuse) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     retry_interrupted(self.failure.get().copied())?;
-                    coop::checkpoint().await;
+                    coop::retry_interrupted().await;
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // Even a reused miss must check failure after enrollment.
@@ -196,12 +201,12 @@ impl<T> Attempt<'_, T> {
         cx: &mut Context<'_>,
         mut op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
-        ready!(poll_budget(slot, cx));
+        ready!(poll_budget(slot, cx, false));
         loop {
             match op(self.fd) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     retry_interrupted(self.failure.get().copied())?;
-                    ready!(poll_budget(slot, cx));
+                    ready!(poll_budget(slot, cx, true));
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     // A listener found here was registered before this attempt.
@@ -210,7 +215,7 @@ impl<T> Attempt<'_, T> {
                             *slot = Some(wait);
                             return Poll::Pending;
                         }
-                        ready!(poll_budget(slot, cx));
+                        ready!(poll_budget(slot, cx, false));
                     } else {
                         *slot = Some(self.source.polls.subscribe());
                     }

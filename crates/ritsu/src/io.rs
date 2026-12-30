@@ -43,7 +43,7 @@ pub(crate) mod worker;
 #[cfg(target_os = "macos")]
 pub(crate) use driver::Alert;
 pub use driver::Async;
-pub use polling::{PollRead, PollState, PollWrite};
+pub use polling::{poll_read_some, PollRead, PollState, PollWrite};
 pub(crate) mod interval;
 pub(crate) mod time;
 use crate::time::{now, timeout_at};

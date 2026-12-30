@@ -103,6 +103,24 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     }
 }
 
+// An unconstrained probe bypasses the ordinary budget, but an interruption
+// is not progress. Give control back even when there is no budget to spend.
+pub(crate) async fn retry_interrupted() {
+    if LEFT.get().is_none() {
+        yield_now().await;
+    } else {
+        checkpoint().await;
+    }
+}
+
+pub(crate) fn poll_retry_interrupted(cx: &mut Context<'_>) -> Poll<()> {
+    if LEFT.get().is_none() {
+        defer(cx)
+    } else {
+        poll_checkpoint(cx)
+    }
+}
+
 // Operations that can stay pending over many polls charge only when they
 // complete. Otherwise polling many idle ones would exhaust the budget before
 // reaching the last of them, on every poll.
