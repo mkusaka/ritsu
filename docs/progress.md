@@ -3718,3 +3718,14 @@ queue. The first scope alarm can no longer overwrite its successor. See the
 
 When a searcher finds work, is it worth waking another for a second offer
 rather than waiting for the watcher? [Neither policy was timed](core-skipped-wakes.md#open-the-muted-call-for-spare-work).
+
+## Mixed capacity waits
+
+2026-12-30 — Decision 0341 rejects strict grant priority. By inspection of
+`Room::serve` in `517a45fd`, hold the only seat, park a retry, then queue a
+scope grant. Release the seat and consume the grant. The FIFO step debits
+the seat before retry selection, so the original state recurs with a new
+holder. Repeat with another grant: the retry never gets a wake, even if all
+holders finish promptly. The mixed test instead drops the grant with no
+successor queued. Counting debits and bounding callback chains do not prove
+progress. How can both lines get turns without reserving a seat for a retry?

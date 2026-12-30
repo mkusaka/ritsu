@@ -102,6 +102,15 @@ registration, delivery, fair repoll and non-panicking callbacks are trusted.
 `a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
 and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
 
+For [split waits](websocket-proof.md#suspension-boundaries), `Signals::changed`
+counts one request to `changed.notify_all`, not a receipt. `watch` assumes
+faithful deadline equality and stop snapshots under the mutex, registration
+before recheck and completion of each post-unlock request. It does not time
+that gap. `close_timeout_holds_while_output_is_blocked` and
+`a_blocked_sender_learns_how_the_connection_ended` exercise the wake path.
+`cancelled_reads_keep_the_fragment_charge_and_one_reply` tests preservation
+of the input cursor and decoder across cancelled reads on a scripted pipe.
+
 The [shutdown and wait client](../crates/ritsu-ws/proofs/support/ws_wait.rs)
 uses integer ticks for `Instant` and `Duration` and an opaque numeric label
 for the I/O kind. It assumes monotonic readings, matching comparisons,

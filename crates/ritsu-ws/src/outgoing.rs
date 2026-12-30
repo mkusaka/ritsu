@@ -153,8 +153,29 @@ fn emit(
 }
 
 #[cfg_attr(verus_only, verus_verify)]
+pub(crate) enum Next {
+    Resume,
+    Idle,
+    Load,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 #[allow(clippy::len_zero)] // vstd specifies VecDeque::len but not is_empty.
 impl Frames {
+    #[cfg_attr(verus_only, verus_spec(r => ensures
+        (r is Resume) == !chunk.done(),
+        (r is Idle) == (chunk.done() && !self.pending_spec()),
+        (r is Load) == (chunk.done() && self.pending_spec())))]
+    pub(crate) fn next<T>(&self, chunk: &Chunk<T>) -> Next {
+        if !chunk.is_done() {
+            Next::Resume
+        } else if self.pending() {
+            Next::Load
+        } else {
+            Next::Idle
+        }
+    }
+
     #[cfg_attr(verus_only, verus_spec(r => ensures r.wf(), !r.pending_spec(), !r.closing, r.encoder.side() == role))]
     pub(crate) fn new(role: Role) -> Self {
         Self {

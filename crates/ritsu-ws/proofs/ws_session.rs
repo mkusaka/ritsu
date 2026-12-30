@@ -54,14 +54,14 @@ fn distinguish(a: Outcome, b: Outcome, x: Option<shutdown::Stop>, y: Option<shut
     assert((first == second) == (x == y));
 }
 
-fn receive(d: &mut Decoder, input: &mut [u8], f: &mut Frames)
-    requires old(d).wf(), old(f).wf(),
+fn receive(d: &mut Decoder, input: &mut [u8], start: &mut usize, f: &mut Frames)
+    requires old(d).wf(), old(f).wf(), *old(start) <= old(input).len(),
     ensures final(f).wf(), final(f).queue == old(f).queue,
 {
     let mut closed = false;
     let mut peer = None;
-    match d.decode(input) {
-        Ok((_,Some(e))) => {
+    match d.buffered(input,start) {
+        Ok(Some(e)) => {
             assert(e.bounded(usize::MAX));
             f.apply(e,false,&mut closed,&mut peer);
         },
@@ -171,7 +171,7 @@ fn history(mut events: Vec<Action>, role: Role, size: usize)
                 }
                 proof { if first.is_none() { first = if stopped { Some(None) } else { frames.close }; } }
             },
-            Action::Load(mut keys) => if !stopped && chunk.is_done() && frames.pending() {
+            Action::Load(mut keys) => if !stopped && matches!(frames.next(&chunk), Next::Load) {
                 let reserved = match role { Role::Client => keys.len() >= frames.pongs.len()+2, Role::Server => keys.is_empty() };
                 if reserved {
                     assert(issued == 0);

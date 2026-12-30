@@ -23,16 +23,37 @@ pub(super) fn has_residue(stopped: bool, done: Option<bool>, pending: bool) -> b
 verus! {
 pub uninterp spec fn wakes<S>(s: S) -> Seq<bool>;
 pub uninterp spec fn observed<S>(s: S) -> bool;
+pub uninterp spec fn changes<S>(s: S) -> nat;
 }
 
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) trait Signals: Sized {
+    #[cfg_attr(verus_only, verus_spec(ensures changes(*final(self)) == changes(*old(self)) + 1))]
+    fn changed(&mut self);
     #[cfg_attr(verus_only, verus_spec(ensures wakes(*final(self)) == wakes(*old(self)).push(false)))]
     fn released(&mut self);
     #[cfg_attr(verus_only, verus_spec(ensures wakes(*final(self)) == wakes(*old(self)).push(true)))]
     fn residue(&mut self);
     #[cfg_attr(verus_only, verus_spec(r => ensures r == observed(*self)))]
     fn pending(&self) -> bool;
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == (deadline_changed || before != after)))]
+pub(super) fn stale(deadline_changed: bool, before: bool, after: bool) -> bool {
+    deadline_changed || before != after
+}
+
+#[cfg_attr(verus_only, verus_spec(ensures
+    changes(*final(s)) == changes(*old(s)) + ((deadline_changed || before != after) as int)))]
+pub(super) fn signal_change<S: Signals>(
+    s: &mut S,
+    deadline_changed: bool,
+    before: bool,
+    after: bool,
+) {
+    if stale(deadline_changed, before, after) {
+        s.changed();
+    }
 }
 
 #[cfg_attr(verus_only, verus_spec(ensures exists|mid:S|
