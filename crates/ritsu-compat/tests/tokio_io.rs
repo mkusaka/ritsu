@@ -81,8 +81,19 @@ fn a_borrowed_stream_can_be_wrapped() {
             .await
             .unwrap();
         let (mut server, _) = listener.accept().await.unwrap();
+        let mut wrapped = Compat::new(&mut server);
+        let mut first = [0];
+        assert!(timeout(Duration::ZERO, wrapped.read(&mut first))
+            .await
+            .is_err());
         Compat::new(&mut client).write_all(b"ab").await.unwrap();
         client.write_all(b"c").await.unwrap();
+        wrapped.read_exact(&mut first).await.unwrap();
+        assert_eq!(&first, b"a");
+        let mut rest = [0; 2];
+        wrapped.into_inner().read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"bc");
+        client.write_all(b"abc").await.unwrap();
         let mut bytes = [0; 3];
         Compat::new(&mut server)
             .read_exact(&mut bytes)

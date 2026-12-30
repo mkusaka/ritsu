@@ -4,8 +4,8 @@ use ritsu::io::PollState;
 /// Gives a Ritsu stream or stream half the I/O traits of the enabled
 /// features: `futures_io`, `tokio::io` and `hyper::rt`.
 ///
-/// The wrapper stores the wait registrations. A pending call has transferred
-/// nothing, and dropping the wrapper cancels its waits. Flush, close and
+/// The wrapper stores the wait registrations. A pending single read or write
+/// has transferred no caller bytes. Dropping the wrapper cancels its waits. Flush, close and
 /// shutdown forward to the stream. On sockets flush does nothing, and close and
 /// shutdown send EOF without waiting for the peer. One task can read while another writes
 /// through the split helpers of either ecosystem, or through a wrapper for

@@ -85,8 +85,8 @@ own `CryptoProvider`.
 - The end of input is clean only after `close_notify`. Otherwise reads return
   `UnexpectedEof`, after all plaintext that arrived intact.
 
-A write does not wait for a slow peer. The rest of its records is sent by the
-next write, read, flush or shutdown. Call `flush` before waiting for something
+A write may return before its records are sent. The next write waits for
+pending output; reads, flush and shutdown also drive that output. Call `flush` before waiting for something
 else, and `shutdown` before dropping the stream. Otherwise the end of the last
 write can be lost. A send that fails is reported by that write and by every later
 one. Reads first return what has already arrived, then fail as well.
@@ -102,14 +102,14 @@ the inner stream. `into_inner` returns the inner directions after TLS has ended.
 
 A read returns data even while records are blocked, and sends them meanwhile. Use
 `split` to read and write concurrently in one task, or `into_split` for two tasks.
-Two peers can then send large bodies at once without blocking each other. All the
+Two peers can then send large bodies at once if both keep reading. All the
 guarantees above hold for the halves. Dropping the write half does not end the
 direction. Call `shutdown` or `close_write` first.
 
 This needs the two directions of the inner stream, which the `Transport` trait
 provides. Ritsu's sockets, `TlsStream` itself and any pair of a reader and a writer
 implement it. Wrap other streams in `Unsplit`. Its directions share the stream, so a
-blocked write can continue up to 64 ms late while reads use it too. It drops pending
+blocked write is retried at intervals of up to 64 ms while reads use it too. It drops pending
 writes, which must have written nothing, as `AsyncWrite` requires.
 
 ## hyper and HTTP/2
@@ -133,8 +133,8 @@ of the client includes the handshake.
 
 A server needs no feature. Call `Acceptor::accept` in the setup function of
 `ritsu_http::serve_with`. The handshake then runs in the task of its connection and
-is bounded by `setup_timeout`. It ends each connection with
-`close_notify`, so clients can tell a complete response from a truncated one.
+is bounded by `setup_timeout`. A clean TLS shutdown sends `close_notify`;
+an aborted connection may end without it.
 
 ## Examples and tests
 

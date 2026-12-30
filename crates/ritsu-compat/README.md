@@ -75,10 +75,10 @@ connection open without requests, so bound the lifetime of a connection too.
 
 ## Behavior to know
 
-- `Compat` never reads ahead. A cancelled call has transferred nothing, and
-  `into_inner` loses no data.
-- Close and shutdown send EOF without waiting for the peer. Flush does nothing
-  on sockets.
+- `Compat` never reads ahead. A pending single read or write has transferred
+  nothing to or from the caller. `into_inner` loses no buffered data.
+- Close, shutdown and flush forward to the stream. On sockets close and
+  shutdown send EOF without waiting for the peer, and flush does nothing.
 - hyper offers uninitialized memory. This crate has no unsafe code, so it reads into
   memory of the thread and copies the bytes. A read gets 8 KiB at first and up to
   256 KiB while reads are full. The thread clears that memory after each read and keeps
