@@ -1590,11 +1590,32 @@ mod tests {
     }
 
     #[cfg(not(miri))]
+    fn descriptor_count() -> io::Result<usize> {
+        Ok(std::fs::read_dir("/proc/self/fd")?.count())
+    }
+
+    #[cfg(not(miri))]
     fn resources() -> io::Result<(usize, usize)> {
-        Ok((
-            std::fs::read_dir("/proc/self/fd")?.count(),
-            std::fs::read_dir("/proc/self/task")?.count(),
-        ))
+        let descriptors = descriptor_count()?;
+        let leader = std::process::id().to_string();
+        let mut threads = 0;
+        // Idle kernel io-wq workers share this task directory but are not Ritsu threads.
+        for task in std::fs::read_dir("/proc/self/task")? {
+            let task = task?;
+            // The test binary itself can also have the ritsu- prefix.
+            if task.file_name() == leader.as_str() {
+                continue;
+            }
+            match std::fs::read(task.path().join("comm")) {
+                Ok(name) => threads += usize::from(name.starts_with(b"ritsu-")),
+                // A task can exit between readdir, open and read.
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        || e.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok((descriptors, threads))
     }
 
     #[cfg(not(miri))]
@@ -1644,6 +1665,22 @@ mod tests {
             assert!(std::env::var_os("RITSU_REQUIRE_URING").is_some());
         }
         let before = resources()?;
+        // Both sample threads stay alive during the second snapshot.
+        let (foreign, owned) = thread::Builder::new()
+            .name("iou-wrk-test".into())
+            .spawn(|| -> io::Result<_> {
+                let foreign = resources()?;
+                let owned = thread::Builder::new()
+                    .name("ritsu-test".into())
+                    .spawn(resources)?
+                    .join()
+                    .unwrap()?;
+                Ok((foreign, owned))
+            })?
+            .join()
+            .unwrap()?;
+        assert_eq!(foreign, before, "non-Ritsu thread counted");
+        assert_eq!(owned, (before.0, 1), "expected just the named Ritsu thread");
         let start = Instant::now();
         let mut count = 0u64;
         let mut worst = Duration::ZERO;
@@ -1658,10 +1695,10 @@ mod tests {
             count += 1;
             // Retirement can precede the last reaper dropping its ring.
             // Sample after bounded quiescence, before admitting another wave.
-            let mut fd = resources()?.0;
+            let mut fd = descriptor_count()?;
             while mixed && fd > before.0 && round.elapsed() < Duration::from_secs(5) {
                 thread::sleep(Duration::from_millis(1));
-                fd = resources()?.0;
+                fd = descriptor_count()?;
             }
             worst = worst.max(round.elapsed());
             peak_fd = peak_fd.max(fd);
