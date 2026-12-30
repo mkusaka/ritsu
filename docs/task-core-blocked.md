@@ -52,6 +52,26 @@ One thread beside the workers, as the watchdog of the present core.
 | A waker that blocks | A waker is code of the program. If it blocks, it blocks the lookout, and then nobody is left again. In a worker that costs one worker. This gap stays, as in the present core. Wakers of the same look that were not called yet wait for one that blocks, as today. Tasks that were woken before it do not |
 | Shutdown | It ends after the last worker, or when the limit of the shutdown is over |
 
+### Small-form screen (2026-12-30, before measurement)
+
+Compare `proto` to `proto+9c157bf9` on stable 1.101.0, two workers, same build
+options, seven alternating rounds on each of three hosts per architecture
+(x64 and ARM). Use the prototype echo and skew groups, including serial,
+paced, busy and blocked-worker loads. Report the median paired ratio per
+host, then the median of hosts separately for each architecture. Reject if
+CPU/reply or p99 exceeds 1.03, or busy throughput falls below 0.98, in any
+cell. Missing replies, rate misses, failed checks or a duplicate control
+that differs by over 3% make that comparison inconclusive, not a pass.
+Report p99.9 without gating. Expect no added ready-turn locks, atomic RMWs
+or syscalls; count separately from the cost of ending an idle interval.
+
+Require zero periodic wakes per settled idle second and both foreign waits
+served within 20 ms with 1, 2 and 8 workers all blocked. Run the rescue
+checks without CPU burners. These are service checks, not a real-time OS
+guarantee. Reject lost wakes, delivery despite observed progress, or waiting
+past shutdown's limit for a blocked callback. The larger trial below has
+additional requirements that do not apply to this form.
+
 ### The larger form: the lookout replaces the watcher
 
 By the author of the proof. **Nothing of it is built, modeled or measured.** The lookout is the only thread that sleeps with a limit, and workers sleep without one.

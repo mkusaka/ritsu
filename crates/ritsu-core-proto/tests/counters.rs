@@ -60,9 +60,48 @@ fn an_idle_runtime_with_a_socket_rests() {
         let _client = TcpStream::connect(address.recv().unwrap()).unwrap();
         let looks = || count("looks");
         thread::sleep(Duration::from_millis(300));
-        let before = looks();
-        thread::sleep(Duration::from_millis(300));
-        assert_eq!(looks(), before, "nobody looks while all sleep");
+        let before = (looks(), count("lookout_wakes"));
+        thread::sleep(Duration::from_secs(1));
+        let after = (looks(), count("lookout_wakes"));
+        println!(
+            "idle second: worker looks {}, lookout wakes {}",
+            after.0 - before.0,
+            after.1 - before.1
+        );
+        assert_eq!(after, before, "nobody looks while all sleep");
+    });
+}
+
+#[test]
+fn ready_replies_never_park() {
+    alone(|| {
+        let runtime = Builder::new(1).build().unwrap();
+        runtime
+            .block_on(runtime.spawn(async {
+                let before = counts();
+                let mut replies = 0;
+                poll_fn(|cx| {
+                    if replies == 1000 {
+                        return Poll::Ready(());
+                    }
+                    replies += 1;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                })
+                .await;
+                for ((name, start), (_, end)) in before.into_iter().zip(counts()) {
+                    if end != start && !name.ends_with("_ns") {
+                        println!("{name}: {} per {replies} ready replies", end - start);
+                    }
+                    if matches!(
+                        name,
+                        "sleeps" | "fetches" | "lookout_locks" | "lookout_signals"
+                    ) {
+                        assert_eq!(end, start, "{name}");
+                    }
+                }
+            }))
+            .unwrap();
     });
 }
 
