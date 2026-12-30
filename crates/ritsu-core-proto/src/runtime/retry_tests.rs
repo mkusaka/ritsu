@@ -315,19 +315,68 @@ fn panicking_observers_cannot_strand_the_next_waiter() {
     assert_eq!(rt.block_on(rt.block_on(second)), Ok(7));
 }
 
+struct Release(Option<Seat>);
+impl Wake for Release {
+    fn wake(self: Arc<Self>) {
+        panic!("displaced");
+    }
+}
+impl Drop for Release {
+    fn drop(&mut self) {
+        drop(self.0.take());
+    }
+}
+
+#[test]
+fn a_refund_during_waker_replacement_cannot_lose_the_retry() {
+    for with_successor in [false, true] {
+        let (_rt, pool, held) = one();
+        let mut first = Box::pin(pool.retry_seat());
+        assert!(poll(&mut first, &Arc::new(Release(Some(held))).into()).is_pending());
+        let mut second = with_successor.then(|| Box::pin(pool.retry_seat()));
+        let successor = second.as_mut().map(Count::park);
+        let calls = Arc::<FailOnce>::default();
+        let result = poll(&mut first, &calls.clone().into());
+        if let Some(second) = second.as_mut() {
+            assert!(result.is_pending());
+            assert_eq!(successor.unwrap().calls(), 1);
+            assert_eq!(calls.0.load(SeqCst), 1);
+            let Poll::Ready(Ok(seat)) = poll(second, Waker::noop()) else {
+                panic!("the successor did not receive the refund");
+            };
+            drop(seat);
+            // Only poll after the replacement has been notified again.
+            assert_eq!(
+                calls.0.load(SeqCst),
+                2,
+                "refund left the first waiter unregistered"
+            );
+            assert!(matches!(
+                poll(&mut first, Waker::noop()),
+                Poll::Ready(Ok(_))
+            ));
+        } else {
+            assert!(
+                matches!(result, Poll::Ready(Ok(_))),
+                "refund left a dead ticket pending"
+            );
+            assert_eq!(calls.0.load(SeqCst), 1);
+        }
+        drop(result);
+        assert!(pool.try_seat().is_some());
+    }
+}
+
+#[derive(Default)]
+struct FailOnce(AtomicUsize);
+impl Wake for FailOnce {
+    fn wake(self: Arc<Self>) {
+        assert_ne!(self.0.fetch_add(1, SeqCst), 0, "first delivery failed");
+    }
+}
+
 #[test]
 fn a_release_during_registration_forwards_the_selected_retry() {
-    struct Release(Option<Seat>);
-    impl Wake for Release {
-        fn wake(self: Arc<Self>) {
-            panic!("displaced");
-        }
-    }
-    impl Drop for Release {
-        fn drop(&mut self) {
-            drop(self.0.take());
-        }
-    }
     let (rt, pool, held) = one();
     let mut first = wait(&pool, pending::<()>());
     let mut second = wait(&pool, pending::<()>());

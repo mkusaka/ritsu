@@ -503,81 +503,85 @@ impl Future for Take {
                 return Poll::Ready(Ok(()));
             }
         }
-        // Code of a user, so before the lock. The old one is dropped after it.
-        let waker = context.waker().clone();
-        let delivery = |number| Delivery {
+        let mut waker = context.waker().clone();
+        let delivery = |number, waker| Delivery {
             room: Arc::downgrade(&this.room),
             number,
             units: this.units,
             waker,
         };
         let mut state = this.room.state.lock().unwrap();
-        let old = match this.place {
-            None if state.closed => return Poll::Ready(Err(NoRoom::Closed)),
-            None => {
-                // From here on every unit that comes back goes through the lock.
-                let stock = this.room.stock.as_ref();
-                if let Some(stock) = stock.filter(|_| !this.room.is_stopped(&state)) {
-                    state.free += stock.stop();
-                }
-                if state.take(this.units) {
-                    this.room.go_on(true, &state);
-                    drop(state);
-                    crate::task::discard(delivery);
-                    budget::spend();
-                    return Poll::Ready(Ok(()));
-                }
-                if state.next == u64::MAX {
-                    this.room.go_on(true, &state);
-                    return Poll::Ready(Err(NoRoom::Closed));
-                }
-                let State { waiting, next, .. } = &mut *state;
-                let number = line::join(waiting, next, this.units, delivery(*next));
-                #[cfg(feature = "counters")]
-                {
-                    state.waits = state.waits.wrapping_add(1);
-                }
-                this.place = Some(number);
-                None
-            }
-            Some(number) => {
-                if line::claim(&mut state.served, number) {
-                    this.place = None;
-                    drop(state);
-                    crate::task::discard(delivery);
-                    budget::spend();
-                    return Poll::Ready(Ok(()));
-                }
-                match line::rebind_waiter(&mut state.waiting, number, delivery(number)) {
-                    Ok(old) => Some(old),
-                    Err(unused) => {
-                        this.place = None;
-                        let closed = state.closed;
+        if let Some(number) = this.place {
+            let unused =
+                match line::rebind_waiter(&mut state.waiting, number, delivery(number, waker)) {
+                    Ok(old) => {
                         drop(state);
-                        crate::task::discard(unused);
-                        if closed {
-                            return Poll::Ready(Err(NoRoom::Closed));
+                        crate::task::discard(old);
+                        // The destructor can select, refund or close this ticket. Only park a live one.
+                        state = this.room.state.lock().unwrap();
+                        if state.waiting.contains_key(&number) {
+                            return Poll::Pending;
                         }
-                        // A failed wake refunded this ticket. Rejoin at the tail.
-                        return Pin::new(this).poll(context);
+                        None
                     }
+                    Err(unused) => Some(unused.waker),
+                };
+            this.place = None;
+            let claimed = line::claim(&mut state.served, number);
+            if claimed || state.closed {
+                drop(state);
+                crate::task::discard(unused);
+                if claimed {
+                    budget::spend();
+                    return Poll::Ready(Ok(()));
                 }
-            }
-        };
-        drop(state);
-        if let Some(old) = old {
-            // A displaced waker's destructor can synchronously release a seat.
-            crate::task::discard(old);
-            let mut state = this.room.state.lock().unwrap();
-            if line::claim(&mut state.served, this.place.unwrap()) {
-                this.place = None;
-                budget::spend();
-                return Poll::Ready(Ok(()));
-            }
-            if state.closed {
-                this.place = None;
                 return Poll::Ready(Err(NoRoom::Closed));
             }
+            // The refunded number cannot come back. Use the ordinary fresh enrollment below.
+            waker = match unused {
+                Some(waker) => waker,
+                None => {
+                    drop(state);
+                    let waker = context.waker().clone();
+                    state = this.room.state.lock().unwrap();
+                    waker
+                }
+            };
+        }
+
+        if state.closed {
+            drop(state);
+            crate::task::discard(waker);
+            return Poll::Ready(Err(NoRoom::Closed));
+        }
+        // From here on every unit that comes back goes through the lock.
+        let stock = this.room.stock.as_ref();
+        if let Some(stock) = stock.filter(|_| !this.room.is_stopped(&state)) {
+            state.free += stock.stop();
+        }
+        if state.take(this.units) {
+            this.room.go_on(true, &state);
+            drop(state);
+            crate::task::discard(waker);
+            budget::spend();
+            return Poll::Ready(Ok(()));
+        }
+        if state.next == u64::MAX {
+            this.room.go_on(true, &state);
+            drop(state);
+            crate::task::discard(waker);
+            return Poll::Ready(Err(NoRoom::Closed));
+        }
+        let State { waiting, next, .. } = &mut *state;
+        this.place = Some(line::join(
+            waiting,
+            next,
+            this.units,
+            delivery(*next, waker),
+        ));
+        #[cfg(feature = "counters")]
+        {
+            state.waits = state.waits.wrapping_add(1);
         }
         Poll::Pending
     }

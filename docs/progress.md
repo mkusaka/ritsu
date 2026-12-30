@@ -3748,3 +3748,31 @@ stock hits still take 33 instructions to acquire and 25 to return on arm64
 macOS. No timing claim or proof of the stock atomics or wake delivery.
 Open: [accept Full for an already assigned seat](task-core-stage2.md#owner-decision-capacity-handoff)
 at replacement.
+
+## Capacity handoff during waker replacement
+
+2026-12-31 — Reject `564ff55e`: A's displaced waker owns the only seat.
+Dropping it releases the seat to A, whose replacement waker panics before
+scheduling. Delivery refunds A; the running poll saw neither service nor
+closure and returned `Pending` with a dead number. The new regression was
+red on that revision. The revised poll decides from the locked state after
+foreign code: keep a waiting binding, claim, report closure, or enroll once
+from scratch. No retry loop, priority change, expiry, or change to `Full`.
+
+### Foreign code at the line boundary
+
+| Call outside the room lock | What it can change before control returns |
+| --- | --- |
+| Cooperative `wake_by_ref` before an unregistered take (also in the retry adapter's checkpoint) | Can take or release capacity, enroll or cancel other waits, or close; this operation has no ticket yet, and the budget path supplies its own notification rather than parking a ticket. |
+| `Context` waker clone before locking, including preparation after a refund | A raw clone can run arbitrary code or unwind; it can release, claim or withdraw other tickets, trigger delivery and refund of the saved ticket, or close; the next decision reads the current state under the lock. |
+| Drop of the displaced binding | Can synchronously return a seat, select or refund this ticket, or close; the poll rechecks all of those outcomes after disposal. |
+| Drop of an unused binding after claim, direct take, closure or ticket exhaustion | Can do the same, but the result is already decided and no binding is about to be parked. |
+| `Later::run`, including from a return, rejection, close or cancellation | Wakes can poll or drop other futures, claim or return a selection, enroll new tickets, or close. A successful claim or withdrawal wins over a subsequent failed wake for the same number. A panic hook and the discarded payload's destructor can also reenter before the refund; refund consults the locked state and forwards only live reservations. |
+| Retirement of a withdrawn waker (or a discarded deferred wake) | Its destructor can reenter or panic; removal and forwarding are already decided, and `Take::drop` and `Place::drop` deliver forwarded notices before retiring their own binding. |
+| Destruction of a captured future or of a scope/runtime permit | `Take` contains no user future; the enclosing adapter's destructor can take, release, close, or cancel before or after `Take::drop`. Task and scope cleanup can defer delivery until after internal cleanup. No room lock is held across user destruction. |
+| Scope close/deadline observers polled alongside admission | Separate from the FIFO: their clone, retirement and notification can also reenter. The proof boundary is the room's locked decision, not the whole surrounding future. |
+
+All 22 tests in `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests`
+pass with the repair. Public adapter wiring and
+[the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
+remain open.
