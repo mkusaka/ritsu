@@ -26,9 +26,9 @@ Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) 
 | --- | --- |
 | Every named runtime test passes on the moved core, or the audit names its successor and that test passes. The [list of missing counterparts](audit-gaps.txt) is empty | Open |
 | Recheck each verdict that relied on the present core, including code readings and “not applicable”. Resolve open findings | Open |
-| The default connection scope enforces finite resource limits and deadlines. Tests exceed each limit and deadline | Open |
+| The default connection scope enforces finite resource limits and deadlines. Tests exceed each limit and deadline | [Prototype tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) at 128 tasks, one job, 16 MiB and 900 seconds. Open for the default at accept: the owner is test-only. |
 | Miri passes on the new core itself, including its unsafe task paths | Open |
-| Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | Open |
+| Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | [Shutdown, exhaustion and reuse tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) on macOS. Open beyond the [generation windows](core-readiness-proof.md) and for the remaining proof obligations. |
 
 `python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto`, shared tests (including `#[path]` modules) and individually named [rehearsal commands and reasons](audit-rehearsal.md), not just another test in the same audit row. An empty gap list means all cases have a disposition; the execution gate above stays open until rehearsal. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
 
