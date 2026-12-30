@@ -18,6 +18,7 @@ For current behavior, start with the specification:
 - [Who can take a channel turn](fair-queue.md)
 - [I/O and cancellation](io.md)
 - [What the vacancy proofs cover](vacancy-proof.md)
+- [Correctness fixes in other async libraries, 2024-12-30 to 2026-12-30](upstream-fixes.md)
 - [Known protocol attacks](security-protocols.md)
 - [Known bugs of other runtimes, checked against Ritsu](security-runtime.md)
 - [Security review of the design: what a program has to do itself, and what planned features need](security-design.md)
