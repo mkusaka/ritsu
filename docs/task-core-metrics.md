@@ -37,7 +37,11 @@ Reasons describe observed work, not kernel causality; calls can coalesce.
   `sleep_{event,timer,work,look}` counts actual wait calls by intended duty.
   `wake_` and `empty_` use stop, event, timer, task already queued, look
   deadline, then spare (including role calls and spurious returns), in that
-  order. `lookout` is reserved. `fetches`, `fetch_empty`, `fetch_full` count
+  order. The worker wake reason `lookout` is reserved. `lookout_wakes` counts
+  the separate thread's wait returns, `lookout_events` and `lookout_timers`
+  its socket events and due timers. `lookout_locks` counts worker entries
+  into the gate and `lookout_signals` their requests to end a rest.
+  `fetches`, `fetch_empty`, `fetch_full` count
   queue waits including nonblocking ones by returned event count, not kernel
   calls. `fetch_role_miss` counts unsuccessful nonblocking role requests.
 - `metric-times`: `runnable_us_*`, `poll_us_*`, `awake_ns`, `sample_poll_ns`.

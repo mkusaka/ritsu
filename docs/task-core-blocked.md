@@ -1,21 +1,20 @@
 # When all workers are blocked
 
-A design for the [new task core](task-core.md), for the owner to decide. **Nothing here is built.** Numbers are measured only where that is said.
+The [new task core](task-core.md) now has the small lookout in the shared-queue prototype. The larger replacement and spare workers below are separate proposals. Numbers are measured only where that is said.
 
 ## The case
 
 A task calls something that waits without `.await`: a lock of the standard library, a file, a channel, a foreign `block_on`. Its worker stands still
 until that ends.
 
-| Blocked | New core today | Present core |
+| Blocked | Shared queue before the lookout | Present core |
 | --- | --- | --- |
 | Some of the workers | The others take over, tasks and sockets. Within about 1 ms if one of them sleeps. If all others are busy it [takes longer](task-core.md) | Tasks next to the blocked one wait. Its sockets and timers are served after 10 to 20 ms |
 | **All** of them | **Nothing happens until one returns.** If it waits for a timer of its own runtime, it never does | Sockets and timers after 10 to 20 ms. Tasks wait |
 
 So there are two questions, and they can be answered one after the other:
 
-1. Who serves sockets and timers then? The present core has an answer, the new one has none. A test shows the gap for one worker and a timer. For more workers and
-   for sockets it follows from the code.
+1. Who serves sockets and timers then? The rehearsal exposed both waits; the [regressions](../crates/ritsu-core-proto/tests/lookout.rs) failed for both with 1, 2 and 8 workers.
 2. Who runs tasks then? Neither core has an answer.
 
 ## What others do
@@ -48,9 +47,38 @@ One thread beside the workers, as the watchdog of the present core.
 | Cost under load | 100 looks a second. A sleep that ends by its limit costs [5.6 to 6.5 µs](task-core-balance.md#proposed-design), so about 0.06% of one processor. An estimate |
 | Cost with one request every 20 ms | One more thread is woken for each. This is the worst case and has to be measured |
 | Threads | One more for each runtime |
-| Proof | A new claim: if all workers are awake, the lookout has a limit, or somebody is about to wake it. It changes the rules in duty.rs. That deliveries come from a thread that is not a worker is new there too |
+| Proof | [Production gate steps](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue): when all workers are awake, the lookout cannot rest indefinitely without a wake obligation. The worker watcher is unchanged |
 | A waker that blocks | A waker is code of the program. If it blocks, it blocks the lookout, and then nobody is left again. In a worker that costs one worker. This gap stays, as in the present core. Wakers of the same look that were not called yet wait for one that blocks, as today. Tasks that were woken before it do not |
 | Shutdown | It ends after the last worker, or when the limit of the shutdown is over |
+
+### Shared queue implementation
+
+The builder starts `<prefix>-lookout` last, before publishing the runtime:
+thread creation can still fail the build. No thread is added to the private
+executor. The runtime holds one join handle, a mutex protecting one count
+and three flags and a condition variable. The thread has the standard
+thread stack, two `u32` samples per worker (8–512 bytes of payload) and,
+only on the first rescue, one worker scratch buffer (default 128 kernel
+events, growing event and waker vectors). No task or connection field.
+
+One gate spans the decision to rest through condition-variable registration.
+The first departing worker signals under it; no other worker sees rest
+cleared before the request. The lookout takes a baseline one worker tick
+(1 ms) after startup or rearming, then looks every 10 ms. Sampling immediately
+on startup missed the first turns and four of six bounded checks: two full
+waits left no scheduling margin. Relative waits subtract elapsed time with
+saturation; no unchecked deadline addition. A long callback can cost a
+sample. A sample with zero sleepers and no changed turn authorizes a single
+nonblocking fetch. This cannot exclude progress **after** a read.
+
+Collection finishes under the gate; it excludes entry into worker sleep
+and final driver close, not another nonblocking look. Detached wakers run
+outside it. Each wake schedules directly as an outside caller, not in a
+private worker batch. The last worker stops the lookout before driver
+retirement. Shutdown at its limit also stops it, without waiting for a
+stalled callback. A task dropping its runtime leaves final stop to the
+last worker. No callbacks are preempted and no thread replaces a blocked
+lookout. This is not a guarantee about when a queued task runs.
 
 ### Small-form screen (2026-12-30, before measurement)
 
@@ -71,6 +99,35 @@ checks without CPU burners. These are service checks, not a real-time OS
 guarantee. Reject lost wakes, delivery despite observed progress, or waiting
 past shutdown's limit for a blocked callback. The larger trial below has
 additional requirements that do not apply to this form.
+
+### Counts, not timings
+
+One stable debug `counters` run of the same harness with the production
+files from `ce4c8278` and then with the lookout. `cargo +stable test
+--locked -p ritsu-core-proto --features counters --test counters --
+--test-threads=1 --nocapture`. The socket case echoes 1,000 one-byte
+loopback requests serially after idle, with two workers. The ready case
+self-wakes on one worker, without sockets. Counts vary with scheduling.
+
+| Counter | Before | Small lookout |
+| --- | ---: | ---: |
+| Worker looks / settled idle second | 0 | 0 |
+| Lookout wakes / settled idle second | 0 | 0 |
+| Task queue locks / ready poll | 1.000 | 1.001 |
+| Lookout locks, signals and queue fetches / ready poll | 0 | 0 |
+| Task queue locks / socket reply | 11.188 | 10.081 |
+| Sleeps / socket reply | 3.571 | 3.095 |
+| Fetches / socket reply | 1.950 | 1.771 |
+| Extra worker gate locks / socket reply | 0 | 6.150 |
+| Lookout wakes / socket reply | 0 | 0.006 |
+| Requests to end rest / socket reply | 0 | 0.001 |
+
+The extra queue lock in 1,000 ready polls coincided with a worker patrol.
+There is no new operation in the ready loop: the lookout reads the existing
+turn word. Zero added ready-turn RMWs and syscalls follow from the absence
+of gate entries and signals there, **not** an instruction or syscall trace.
+The two mutex acquisitions per sleep attempt (not per kernel wait) are a
+real cost. No CPU or tail-latency conclusion follows from these counts.
 
 ### The larger form: the lookout replaces the watcher
 
@@ -136,7 +193,7 @@ The lookout is the one that can notice. If all workers are stuck, and a task or 
 | Cost while nothing is blocked | None beyond part 1. Loops over the workers have to pass over the numbers that are not in use |
 | Proof | Their number can be fixed from the start: a spare that does not run is a worker that sleeps, and only the lookout may wake it. Its thread starts when it is needed. New are that kind of sleep, and that a spare with tasks of its own does not leave. This follows from reading the rules and is not proved |
 
-## Recommendation
+## Original recommendation for the separate trial
 
 **The larger form of the lookout, if it passes a trial before anything is proved.** It answers five gaps at once that would otherwise need several designs. If it fails the trial, the small lookout of
 part 1 is built, because the new core needs an answer for blocked workers before it can be the default.

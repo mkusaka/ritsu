@@ -239,7 +239,7 @@ Set by the owner, in this form since 2026-12-29. Making the new core the default
 | 2 | CPU for each reply under a small load, with bursts and with single requests: at most the better one | 1 | 0.99 to 1.39 | 1.04 to 1.41 |
 | 3 | Throughput: at least the better one, with busy connections. 8 and 12 workers | 2.0 and 3.0 million replies/s | Comes with the paid run | Comes with the paid run |
 | | The same if all connections start on one worker | 0.23 million | As in the row above | As in the row above |
-| 4 | Sockets and timers within 20 ms while all workers are blocked | 10 to 20 ms by design | | Never, before one returns. A [trial](task-core-blocked.md) repairs it |
+| 4 | Sockets and timers within 20 ms while all workers are blocked | 10 to 20 ms by design | | [Shared-queue lookout](task-core-blocked.md) passes bounded socket and timer cases for 1, 2 and 8 workers; repeat at replacement |
 | 5 | The shutdown is proved, and the long soak has passed | | | No, and not started |
 | 6 | Close every [security row](task-core-stage2.md#security-at-rehearsal): repeat both audits, recheck present-core verdicts, pass each runtime test or its named successor, verify default limits and deadlines, pass Miri and settle shutdown and counter findings | | | Open |
 

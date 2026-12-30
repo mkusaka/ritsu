@@ -10,9 +10,9 @@ The prototype now drives [threads without a runtime](#open-a-thread-without-a-ru
 **The limits for p99, CPU and throughput, and how they are measured, are in [task-core.md](task-core.md).** They have been changed several times, so this page
 does not repeat them.
 
-| The others | State on 2026-12-29 |
+| The others | State on 2026-12-30 |
 | --- | --- |
-| Sockets and timers are served within 20 ms while all workers are blocked | Built in the prototype, and a Linux sample met the limit. Repeat it on the version that replaces. [Design and limits](task-core-blocked.md) |
+| Sockets and timers are served within 20 ms while all workers are blocked | The earlier Linux sample used the experimental driver, not the shared queue that failed rehearsal. The [small lookout](task-core-blocked.md#part-1-a-lookout-for-sockets-and-timers) now passes bounded shared-queue cases with 1, 2 and 8 workers. Repeat on the replacement and both Linux architectures; a blocking waker can still stall delivery. |
 | The shutdown is proved | In part. Roll decisions, creation of the retirement token after output installation, registration, scan and the zero test for the listed counts are verified. Matching tokens to slots is reviewed. [Worker exit, locks and wake delivery](task-core-shutdown.md) are reviewed and tested only |
 | [Repeat both security audits](#security-at-rehearsal) | Open. No replacement while any row below is open |
 | The [long soak](core-soak.md) has passed | Both 9,000 s runs passed on `5884675d`, before the scheduler changes of 29 December. **It counts for the version that replaces,** so it is repeated after the last change of the scheduler |
@@ -150,7 +150,7 @@ Tasks, timers and sockets ran on the new core behind the names of `ritsu`, in a 
 | `ritsu` with io_uring, http, ws, tls, compat, Linux | 1,186 of 1,216 |
 
 - **28 of `ritsu` expected the old core.** Those that check more than the place have a second form since. The others say "Present core only" and why.
-- Two failed because all workers were blocked, see the [conditions](#conditions). Two count the capacity of one worker, and one expects the name of a stuck task.
+- Two failed because all workers were blocked. Both now have [prototype regressions](../crates/ritsu-core-proto/tests/lookout.rs); rerun the original tests after moving the core, see the [conditions](#conditions). Two count the capacity of one worker, and one expects the name of a stuck task.
 - **Rule for the switch: the runtime refuses new tasks before it cancels the old ones.** Otherwise a spawn that waits can get the place of a cancelled task, and
   does not return its future.
 - `ShutdownTimeout` takes the names of stuck tasks from `Stuck::task_names`. The trial dropped them, and two tests show that.

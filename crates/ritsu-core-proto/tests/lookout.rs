@@ -1,9 +1,12 @@
 //! Foreign waits inside the last running turn. No other executor drives the runtime.
 #![cfg(not(miri))]
-use ritsu_core_proto::{net::TcpListener, runtime::Builder, source::sleep};
+#[cfg(unix)]
+use ritsu_core_proto::net::TcpListener;
+use ritsu_core_proto::{runtime::Builder, source::sleep};
+#[cfg(unix)]
+use std::net::TcpStream;
 use std::{
     future::Future,
-    net::TcpStream,
     pin::pin,
     sync::{mpsc, Arc},
     task::{Context, Wake, Waker},
@@ -69,6 +72,7 @@ macro_rules! cases {
                 });
             }
 
+            #[cfg(unix)]
             #[test]
             fn a_foreign_block_on_inside_a_task_makes_progress() {
                 blocked($workers, || {
@@ -91,3 +95,20 @@ macro_rules! cases {
 cases!(one, 1);
 cases!(two, 2);
 cases!(eight, 8);
+
+#[test]
+fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
+    let runtime = Builder::new(1).watch(None).build().unwrap();
+    let spawner = runtime.spawner();
+    thread::sleep(Duration::from_millis(100));
+    let task = spawner.spawn(async move {
+        foreign_block_on(sleep(Duration::from_millis(2)), || {});
+        drop(runtime);
+    });
+    let (send, wait) = mpsc::channel();
+    thread::spawn(move || {
+        send.send(ritsu_core_proto::runtime::block_on(task))
+            .unwrap()
+    });
+    wait.recv_timeout(LIMIT).unwrap().unwrap();
+}

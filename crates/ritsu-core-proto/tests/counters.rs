@@ -51,6 +51,40 @@ async fn listen(address: mpsc::Sender<SocketAddr>) {
     let _ = stream.read(&mut [0]).await;
 }
 
+fn lookouts() -> usize {
+    ritsu_core_proto::metrics::workers()
+        .iter()
+        .filter(|(worker, _)| *worker == usize::MAX)
+        .count()
+}
+
+#[test]
+fn the_limit_stops_the_lookout_before_a_stuck_worker_returns() {
+    alone(|| {
+        let runtime = Builder::new(1).build().unwrap();
+        let (send, entered) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let task = runtime.spawn(async move {
+            send.send(()).unwrap();
+            wait.recv().unwrap();
+        });
+        entered.recv().unwrap();
+        while lookouts() == 0 {
+            thread::yield_now();
+        }
+        assert_eq!(runtime.shutdown(Duration::ZERO).unwrap_err().workers, [0]);
+        while lookouts() != 0 {
+            thread::yield_now();
+        }
+        assert!(!task.is_finished());
+        release.send(()).unwrap();
+        ritsu_core_proto::runtime::block_on(task).unwrap();
+        while !ritsu_core_proto::metrics::workers().is_empty() {
+            thread::yield_now();
+        }
+    });
+}
+
 #[test]
 fn an_idle_runtime_with_a_socket_rests() {
     alone(|| {
@@ -61,6 +95,7 @@ fn an_idle_runtime_with_a_socket_rests() {
         let looks = || count("looks");
         thread::sleep(Duration::from_millis(300));
         let before = (looks(), count("lookout_wakes"));
+        assert_eq!(lookouts(), 1);
         thread::sleep(Duration::from_secs(1));
         let after = (looks(), count("lookout_wakes"));
         println!(
@@ -69,6 +104,53 @@ fn an_idle_runtime_with_a_socket_rests() {
             after.1 - before.1
         );
         assert_eq!(after, before, "nobody looks while all sleep");
+        drop(runtime);
+        assert_eq!(lookouts(), 0);
+    });
+}
+
+#[test]
+fn socket_reply_counts_after_idle() {
+    alone(|| {
+        let runtime = Builder::new(2).build().unwrap();
+        let (send, address) = mpsc::channel();
+        let server = runtime.spawn(async move {
+            let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            send.send(listener.local_addr().unwrap()).unwrap();
+            let mut stream = listener.accept().await.unwrap();
+            for _ in 0..1000 {
+                let mut byte = [0];
+                assert_eq!(stream.read(&mut byte).await.unwrap(), 1);
+                stream.write_all(&byte).await.unwrap();
+            }
+        });
+        let mut client = TcpStream::connect(address.recv().unwrap()).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        let before = counts();
+        for i in 0..1000 {
+            client.write_all(&[i as u8]).unwrap();
+            let mut byte = [0];
+            client.read_exact(&mut byte).unwrap();
+            assert_eq!(byte, [i as u8]);
+        }
+        runtime.block_on(server).unwrap();
+        for ((name, start), (_, end)) in before.into_iter().zip(counts()) {
+            if matches!(
+                name,
+                "locks"
+                    | "sleeps"
+                    | "polls"
+                    | "lookout_wakes"
+                    | "lookout_locks"
+                    | "lookout_signals"
+                    | "fetches"
+            ) {
+                println!("{name}: {} per 1000 socket replies", end - start);
+                if name == "lookout_signals" {
+                    assert!(end > start, "first departure did not end rest");
+                }
+            }
+        }
     });
 }
 
@@ -90,13 +172,14 @@ fn ready_replies_never_park() {
                 })
                 .await;
                 for ((name, start), (_, end)) in before.into_iter().zip(counts()) {
-                    if end != start && !name.ends_with("_ns") {
-                        println!("{name}: {} per {replies} ready replies", end - start);
-                    }
-                    if matches!(
+                    let off_path = matches!(
                         name,
                         "sleeps" | "fetches" | "lookout_locks" | "lookout_signals"
-                    ) {
+                    );
+                    if off_path || (end != start && !name.ends_with("_ns")) {
+                        println!("{name}: {} per {replies} ready replies", end - start);
+                    }
+                    if off_path {
                         assert_eq!(end, start, "{name}");
                     }
                 }
