@@ -37,7 +37,7 @@ pub(crate) struct Upload {
     left: Option<u64>,
     /// The stream refused a write, so the rest was discarded.
     failure: Option<io::Error>,
-    /// When the last byte was sent or discarded.
+    /// When the request was flushed or the remaining output was discarded.
     ended: Option<Instant>,
 }
 
@@ -94,7 +94,7 @@ impl Upload {
                 };
             }
         }
-        if self.is_over() {
+        if self.failure.is_some() {
             self.ended = Some(Instant::now());
         }
     }
@@ -260,7 +260,11 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
         }
         if let Some(written) = written {
             match written {
-                Ok(_) if data.is_none() => (),
+                Ok(_) if data.is_none() => {
+                    if upload.is_over() {
+                        upload.ended = Some(Instant::now());
+                    }
+                }
                 written => upload.settle(written),
             }
             if upload.failure.is_some() {

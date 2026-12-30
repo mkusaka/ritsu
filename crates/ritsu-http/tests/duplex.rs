@@ -269,6 +269,58 @@ fn a_refusal_is_readable_after_the_server_stops_reading() {
 }
 
 #[test]
+fn response_timeout_starts_after_the_request_is_flushed() {
+    use ritsu::{io::AsyncWrite, time::Timer};
+    use std::{io, time::Instant};
+
+    struct Buffered {
+        ready: Option<Instant>,
+        reply: Script,
+        flushed: bool,
+    }
+    impl AsyncRead for Buffered {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            if !self.flushed {
+                std::future::pending::<()>().await;
+            }
+            self.reply.read(dst).await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            Ok(src.len())
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            let ready = *self
+                .ready
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(80));
+            Timer::at(ready).await;
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = Duration::from_millis(20);
+    let (reply, _) = Script::new([Step::Pause(Duration::from_millis(2)), Step::Data(OK.into())]);
+    within(async {
+        let mut c = ClientConnection::new(
+            Buffered {
+                ready: None,
+                reply,
+                flushed: false,
+            },
+            config,
+        );
+        let head = c
+            .send(&Method::Get, "/", &host(), Body::empty())
+            .await
+            .unwrap();
+        assert_eq!(head.status, Status::OK);
+    });
+}
+
+#[test]
 fn blocked_writes_time_out_but_a_slow_source_does_not() {
     let mut config = ConnectionConfig::default();
     config.write_timeout = Duration::from_millis(20);
