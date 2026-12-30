@@ -32,7 +32,7 @@ request that another component has parsed. It returns the response headers or a
 
 It accepts every path. To serve several endpoints or protect one, compare
 `UpgradeRequest::path()` with the paths you know. `target()` can be a whole URI. See
-[Paths](../ritsu-http/README.md#paths) for what stays as the client sent it.
+[Paths](https://github.com/mkusaka/ritsu/blob/main/crates/ritsu-http/README.md#paths) for what stays as the client sent it.
 
 **Changed:** `*`, `admin/x` and other targets without a leading slash used to be
 upgraded, and so were URIs of another host. They now get 400.
@@ -186,6 +186,11 @@ earlier is reported as `Error::Eof`, since data may be missing.
 
 ## Examples
 
+Start [echo_server](examples/echo_server.rs) and run [client](examples/client.rs)
+in another terminal. It prints `hello` and closes. The third command starts a
+separate [HTTP upgrade server](examples/http_server.rs). Run these commands in
+the source workspace.
+
 ```sh
 cargo run -p ritsu-ws --example echo_server -- 127.0.0.1:9001
 cargo run -p ritsu-ws --example client -- 127.0.0.1:9001 hello
@@ -214,7 +219,7 @@ Not covered: sustained load and performance. Compression is not implemented.
 `bash scripts/autobahn.sh` runs the official
 [test suite](https://github.com/crossbario/autobahn-testsuite) in Docker against
 the echo server and the `autobahn_client` example. It fails unless every case
-ends as OK or informational. [CI](../../docs/ci.md)
+ends as OK or informational. [CI](https://github.com/mkusaka/ritsu/blob/main/docs/ci.md)
 runs it on Linux when this crate changes and keeps the reports. The compression groups 12 and 13 are
 excluded. Reports go to `target/autobahn`.
 

@@ -72,7 +72,7 @@ SUITES = {
     "similar": {"group": "quick", "always": True, "scripts": ["scripts/similar.txt"]},
     # The complete run repeats it daily, because new advisories appear without a change here.
     "deny": {"group": "quick", "manifests": True},
-    "stable": {"group": "cargo", "builds": [WORKSPACE], "minutes": 4.5},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "scripts": ["scripts/consumer.rs"], "minutes": 4.5},
     "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 0.8},
     "comparison": {"group": "variants", "builds": ["perf"], "minutes": 0.6},
     "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 2.6},

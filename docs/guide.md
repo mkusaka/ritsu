@@ -9,6 +9,26 @@ states the cancellation behavior of each operation.
 task runs on. In Ritsu, call `detach` for that. See
 [below](#dropping-a-handle-cancels-the-task).
 
+## First hour
+
+Use stable Rust in the source workspace. Until publication, keep the crates together.
+In a separate project, run `cargo add --path ../ritsu/crates/ritsu` if the checkout
+is next to your project. Add the protocol crates you need the same way.
+
+1. [Start two workers, spawn a task, time out and cancel it](../crates/ritsu/README.md).
+   Borrow the handle to wait for cancellation. Pass it by value to cancel on timeout
+   without waiting. [Shut down](#shutting-down) from outside the workers.
+2. Run `cargo run -p ritsu --example roundtrip`. A client sends one byte. The
+   [server](../crates/ritsu/examples/roundtrip.rs) echoes it and both tasks exit.
+3. Run `cargo run -p ritsu-http --example hello_server -- 127.0.0.1:8080 30`.
+   In another terminal run `cargo run -p ritsu-http --example http_load -- 4 1 127.0.0.1:8080`.
+   The server stops accepting after 30 seconds and prints its [drain report](../crates/ritsu-http/README.md#listening).
+   For your own request, call [get](../crates/ritsu-http/README.md#bounded-get) with
+   `http://127.0.0.1:8080/`. It limits the body to 4096 bytes and both attempts together to 1.5 seconds.
+4. [Use a local certificate](../crates/ritsu-tls/README.md#examples-and-tests), then
+   [echo a WebSocket message](../crates/ritsu-ws/README.md#examples). If a bind fails
+   with `AddrInUse`, choose a free port and change it at both ends.
+
 ### Tasks
 
 | Task | Tokio | Ritsu |
@@ -93,16 +113,12 @@ fn main() -> std::io::Result<()> {
 ```
 
 - **Spawning can fail.** Each worker has a fixed capacity, and `spawn` does not
-  wait for room. The error returns your future. `spawn_wait` waits instead,
-  and `spawn_on_wait` waits for one worker.
+  wait for room. The error returns your future. `spawn_wait` waits instead.
 - Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
   panic from cancellation. Unlike in Tokio, dropping the handle cancels the task.
   Use `Spawner::shield` for a step that must finish even if its caller is gone.
   Both `shield` and `spawn_wait` need a free slot for the child. See the
   [listener task budget](../crates/ritsu/src/runtime.rs#L294-L301).
-- `Runtime::new` keeps a task on the worker it was assigned to.
-  `Runtime::builder` offers work stealing and other
-  [options](runtime.md#configuration).
 - Shutting down or dropping the runtime cancels outstanding tasks and joins the
   workers. It blocks the thread, and a task that never yields blocks it forever.
   See [Shutting down](#shutting-down) for the bounded forms.
@@ -316,9 +332,7 @@ fn main() -> std::io::Result<()> {
 
 ## Networking
 
-`io::TcpListener` and `io::TcpStream` cover TCP. The
-[roundtrip example](../crates/ritsu/examples/roundtrip.rs) combines a task group
-and a timeout. The [counter example](../crates/ritsu/examples/counter.rs) is a
+The [counter example](../crates/ritsu/examples/counter.rs) is a
 small server with a bounded queue. [I/O and cancellation](io.md) describes
 partial transfers, UDP and Unix sockets.
 

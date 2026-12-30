@@ -226,14 +226,9 @@ the responsibility of the application:
 
 ## Upgrades
 
-A handshake that maps a method, target and header list to response headers
-needs no knowledge of this crate:
-
-```rust,ignore
-let request = exchange.request();
-let answer = accept(request.method.as_str(), &request.target, request.headers.iter())?;
-let stream = exchange.upgrade(Headers::from_pairs(answer)?).await?;
-```
+Validate the method, target and headers before calling `exchange.upgrade`.
+For WebSocket, use [ritsu_ws::http::accept](https://github.com/mkusaka/ritsu/blob/main/crates/ritsu-ws/README.md#behind-an-http-server)
+with the `http` feature. It handles both rejection and the protocol switch.
 
 `upgrade` answers 101 and returns an `Upgraded` stream, which first yields any
 bytes received after the request. The client side is
@@ -241,6 +236,12 @@ bytes received after the request. The client side is
 consume the connection and return it if the server refuses.
 
 ## Listening
+
+[hello_server](examples/hello_server.rs) takes an address and an optional
+lifetime in seconds. Pass `127.0.0.1:8080 30` to see it drain after 30 seconds.
+For a signal instead of a timer, copy [kv_server](examples/kv_server.rs) and
+enable `ritsu/signal` on Unix. Cancel the server token first, await the report,
+then shut down the runtime. Reversing the order can cancel active requests.
 
 `serve` accepts from a `ritsu::io::TcpListener` and runs each connection as a
 task on a `ritsu::runtime::Spawner`. `serve_with` first converts each stream
@@ -395,6 +396,8 @@ reading, as some TLS implementations do, can still stall.
 
 ## Examples
 
+Run these from the source workspace. Use a second terminal for the client.
+
 ```sh
 cargo run -p ritsu-http --example hello_server -- 127.0.0.1:8080
 cargo run --release -p ritsu-http --example http_load -- 10000 16
@@ -415,7 +418,7 @@ that limits hold, and that a message survives encoding and parsing. Set
 `PROPTEST_CASES` for more cases than the default 256. Commit a failing case that
 appears in `tests/properties.regressions`.
 
-The targets in [fuzz](../../fuzz) check the same properties under libFuzzer.
+The targets in [fuzz](https://github.com/mkusaka/ritsu/tree/main/fuzz) check the same properties under libFuzzer.
 `http_client` sends two requests with redirects to servers with hostile bytes. It checks
 that no response answers another request and that no credential reaches another origin. They
 need `cargo-fuzz` and a nightly compiler:

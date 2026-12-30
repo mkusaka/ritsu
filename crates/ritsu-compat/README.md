@@ -15,19 +15,40 @@ depend on any of them. Each integration is a feature, and none is on by default.
 
 ## Serve HTTP with hyper
 
-```rust,ignore
-let executor = HyperExecutor::new(runtime.spawner());
-loop {
+Enable `hyper` on `ritsu-compat`, and `server` and `http1` on hyper 1.
+This serves one connection with `http-body-util` 0.1.
+
+```rust
+use hyper::{service::service_fn, Response};
+use ritsu::io::TcpListener;
+use ritsu_compat::{Compat, HyperTimer};
+
+async fn serve(listener: TcpListener) -> Result<(), Box<dyn std::error::Error>> {
     let (stream, _) = listener.accept().await?;
-    let connection = hyper::server::conn::http1::Builder::new()
-        .timer(HyperTimer)
-        .serve_connection(Compat::new(stream), service_fn(handler));
-    executor.execute(async move {
-        if let Err(error) = connection.await {
-            eprintln!("connection failed: {error}");
-        }
+    let hello = service_fn(|_| async {
+        Ok::<_, std::convert::Infallible>(Response::new(http_body_util::Full::new(
+            hyper::body::Bytes::from_static(b"hello"),
+        )))
     });
+    hyper::server::conn::http1::Builder::new()
+        .timer(HyperTimer)
+        .serve_connection(Compat::new(stream), hello).await?;
+    Ok(())
 }
+# let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+# let addr = listener.local_addr().unwrap();
+# let client = async {
+#     let mut tcp = ritsu::io::TcpStream::connect(addr).await.unwrap();
+#     tcp.write_all(b"GET / HTTP/1.0\r\n\r\n").await.unwrap();
+#     let mut buf = [0; 512];
+#     let mut n = 0;
+#     while !buf[..n].ends_with(b"hello") {
+#         let read = tcp.read(&mut buf[n..]).await.unwrap();
+#         assert!(read > 0);
+#         n += read;
+#     }
+# };
+# ritsu::LocalExecutor::new().run_until(ritsu::future::join(serve(listener), client)).0.unwrap();
 ```
 
 The [loopback test](tests/hyper.rs) has complete client and server code.
@@ -77,39 +98,14 @@ connection open without requests, so bound the lifetime of a connection too.
 
 ## HTTPS client with HTTP/2
 
-**Put a connection and the task that takes its bodies on one worker.** This is the better
-start for a typical client that downloads:
-
-```rust,ignore
-let worker = 0;
-let executor = HyperExecutor::on_worker(runtime.spawner(), worker);
-let download = runtime.spawner().spawn_on(worker, fetch(uri, executor))?;
-```
-
-hyper reads in the task of the connection and hands each piece to your task. With
-`HyperExecutor::new` they start on different workers, and pieces wake a thread. One
-download over HTTP/2 with TLS against hyper on Tokio, lowest to highest of three hosts:
-
-| | Throughput | CPU time per GiB |
-| --- | ---: | ---: |
-| `on_worker` | 0.90 to 1.00 | 0.91 to 0.99 |
-| `new` | 0.69 to 0.86 | 1.42 to 1.92 |
-
-- **When it hurts:** many large streams at once on one connection, or tasks that compute.
-  All of them share that worker, whatever the others do. Use `new` there, and in a server.
-  This follows from the design and is not measured.
-- Give each connection the next worker if there are several.
-- With HTTP/1.1 over TLS `new` reached 0.72 to 1.37 of Tokio's throughput, with 0.74 to 1.42
-  of the CPU time.
-- A task core whose spawns stay on their worker may make this unnecessary.
+The [client example](examples/https_client.rs) offers HTTP/2 and HTTP/1.1.
+Run it from the source workspace. It trusts the system roots by default. For
+[the local TLS example](https://github.com/mkusaka/ritsu/blob/main/crates/ritsu-tls/README.md#examples-and-tests),
+use `https://localhost:8443/` and pass your own CA file as the second argument.
 
 **Set `adaptive_window(true)` for large downloads.** With a round trip of 20 ms the defaults of
 hyper reached 76 MiB/s and this setting 174. hyper may then hold up to 16 MiB for a consumer
-that is slow. [All numbers and other settings](../../docs/receive.md#settings-over-a-distance)
-
-[examples/https_client.rs](examples/https_client.rs) is a complete client to copy.
-It trusts the roots of the platform and takes HTTP/2 or HTTP/1.1, as the server
-prefers.
+that is slow. [All numbers and other settings](https://github.com/mkusaka/ritsu/blob/main/docs/receive.md#settings-over-a-distance)
 
 ```sh
 cargo run -p ritsu-compat --features hyper --example https_client -- https://example.com/
@@ -126,16 +122,8 @@ cargo run -p ritsu-compat --features hyper --example https_client -- https://exa
 - **Second connection with HTTP/1.1:** hyper-util puts a connection back into its pool in a
   task of its own, not at the end of the body. A request that starts right after a body can
   come first and opens a second connection, with a TLS handshake. This happens on Tokio too,
-  but more often with `HyperExecutor::new`. Both connections then stay in the pool, so it is
-  one more handshake and not one for each request. HTTP/2 shares one connection.
-
-  | 200 new clients, two requests in a row, second connections | Tokio | `new` | `on_worker` |
-  | --- | ---: | ---: | ---: |
-  | Bodies of 100 bytes | 0 | 11 | 0 |
-  | 20 KB | 92 | 200 | 0 |
-  | 100 KB | 0 | 200 | 200 |
-
-  Measured without TLS on a loaded Mac. The numbers depend on timing.
+  and the frequency depends on timing. Both connections then stay in the pool.
+  HTTP/2 shares one connection.
 - **End of a connection:** hyper ends it with `close_notify`. If the peer leaves without
   one, open streams fail and no body looks complete.
 

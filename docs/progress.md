@@ -3415,3 +3415,12 @@ passed three Loom tests; `cargo +stable test --locked -p ritsu-http --test clien
 passed 24 client tests. The [count invariant](http-client-proof.md#open-capacity)
 includes detached streams. Can the [atomic and destructor adapters](tcb.md#http-pool-adapters)
 be connected to the two semaphore grant histories through cancellation?
+
+## 2026-12-30 — Consumer archive rehearsal
+
+`bash scripts/packages.sh` ran 23 example targets and 21 Rust snippets from
+six packaged READMEs and the guide on macOS with stable Rust. The reader also
+called the function-only snippets on loopback. These are tests, not proofs or
+measurements. The [delivery plan](package-delivery.md) lists the local patches,
+private replay manifest and repository fixtures that still separate this from
+a registry install. Which runtime helpers should have their own public names?

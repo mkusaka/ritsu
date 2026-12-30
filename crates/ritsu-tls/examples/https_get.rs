@@ -12,7 +12,20 @@ use std::{
 
 async fn get(host: &str) -> Result<(), Error> {
     let resolver = Arc::new(FileSystem::new(1, 1)?);
-    let config = ritsu_tls::webpki_client_config().map_err(Error::other)?;
+    let config = if let Some(ca) = std::env::args_os().nth(2) {
+        use ritsu_tls::rustls::{
+            pki_types::{pem::PemObject, CertificateDer},
+            RootCertStore,
+        };
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from_pem_file(ca).map_err(Error::other)?)
+            .map_err(Error::other)?;
+        ritsu_tls::client_config(roots)
+    } else {
+        ritsu_tls::webpki_client_config()
+    }
+    .map_err(Error::other)?;
     let connector = HttpsConnector::new(TcpConnector::with_resolver(resolver), config);
     let client = Client::new(connector, ClientConfig::default());
     let mut response = client.get(&format!("https://{host}/")).await?;
@@ -29,7 +42,7 @@ async fn get(host: &str) -> Result<(), Error> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Some(host) = std::env::args().nth(1) else {
-        eprintln!("Usage: https_get HOST");
+        eprintln!("Usage: https_get HOST[:PORT] [trusted-ca.pem]");
         std::process::exit(2);
     };
     LocalExecutor::new()
