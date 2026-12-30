@@ -37,6 +37,17 @@ URL = [
 ]
 
 def pool_boundaries():
+    for routine, reason, old, new in [
+        ("reserve", "leave the increment to the caller after unlock", "counter.increment();", ""),
+        ("reserve", "reserve at the limit", "counter.read() < limit", "counter.read() <= limit"),
+        ("reserve", "lose the victim's place", "Reservation::Transfer(item)", "Reservation::Wait"),
+        ("reserve", "open while every place is closing or used", "Reservation::Wait\n    }", "Reservation::Fresh\n    }"),
+        ("evict", "detach the newest entry", "queue.pop_front()", "queue.pop_back()"),
+        ("release", "forget a release", "counter.decrement();", ""),
+    ]:
+        refuse("crates/ritsu-http", "src/capacity_steps.rs", "proofs/open_bound.rs",
+               [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine,
+               also=("src/idle_steps.rs",))
     for root, routine, reason, old, new in [
         ("idle", "full", "miss a full pool", "count >= limit\n}", "count > limit\n}"),
         ("idle", "elapsed", "lend at the timeout", "age >= timeout\n}", "age > timeout\n}"),

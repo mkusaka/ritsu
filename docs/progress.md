@@ -3390,3 +3390,13 @@ checkout at an exact sampled age, not the map or the clock. The [adapter tests](
 include cancellation during connect and a reset after a stream write. Can a
 reservation be tracked from the locked observation to creation of `Opened`
 while also accounting for deferred drops?
+
+## 2026-12-30 — Client open places
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/open_bound.rs`
+verified 17 obligations. `python3 scripts/http-client-proof.py` rejected six
+new controls. `cargo +stable test --locked -p ritsu-check --test pool_capacity`
+passed three Loom tests; `cargo +stable test --locked -p ritsu-http --test client`
+passed 24 client tests. The [count invariant](http-client-proof.md#open-capacity)
+includes detached streams. Can the [atomic and destructor adapters](tcb.md#http-pool-adapters)
+be connected to the two semaphore grant histories through cancellation?

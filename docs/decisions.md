@@ -336,6 +336,7 @@ row itself only when new evidence confirms or refines it.
 | 0302 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
 | 0303 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
 | 0304 | 2026-12-30 | Check the HTTP authority boundary and decimal port on bytes | adopted | A reverse scan and a bounded decimal fold expose the last colon and the 1–65535 range to Verus without a string allocation. Two controls change the split and the multiplier. | [Authority bytes](http-client-proof.md#authority-bytes) |
+| 0305 | 2026-12-30 | Reserve total and origin places under the idle mutex through stream destruction | adopted | One shared origin account per key lets a victim transfer its place without a second lock or a new allocation. Three Loom checks cover concurrency, return and deferred close. | [Open capacity](http-client-proof.md#open-capacity) |
 
 ## Sources that disagree
 

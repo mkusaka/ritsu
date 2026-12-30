@@ -77,8 +77,8 @@ direct  crates/ritsu-http/src/monitor.rs drop
 direct  crates/ritsu-http/src/monitor.rs report
 direct  crates/ritsu-http/src/monitor.rs request
 direct  crates/ritsu-http/src/pool.rs acquire
-direct  crates/ritsu-http/src/pool.rs drop
-direct  crates/ritsu-http/src/pool.rs new
+direct  crates/ritsu-http/src/pool_open.rs decrement
+direct  crates/ritsu-http/src/pool_open.rs increment
 direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream/loan.rs drop
@@ -135,6 +135,7 @@ no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu-http/src/h2/charges.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs
+no-proof  crates/ritsu-http/src/pool_open.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
 no-proof  crates/ritsu/src/future/shared.rs
