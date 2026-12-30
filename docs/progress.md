@@ -3656,3 +3656,15 @@ request and coalesced body at every write limit. This is a test of the
 [adapters](tcb.md#http-request-bytes), not an end-to-end proof. How can the
 `AsRef` conversion and dropped pending writes be linked without assuming
 their results?
+
+## 2026-12-30 — Blocking worker service
+
+`python3 scripts/run-proofs.py crates/ritsu/proofs/pool.rs` checks
+[worker or pending notice](blocking-proof.md#between-unlock-and-notification)
+and distinct reply positions across claim, settlement and worker return.
+The `unlock_gap` and `elastic_gap` controls fail when the submitter's notice
+is excluded: one job can wait behind one sleeping worker before notification.
+`cargo +stable test --locked -p ritsu --lib blocking::` and `cargo +stable test
+--locked -p ritsu --test blocking` exercise retirement, failed starts, panic
+and shutdown. Can a temporal proof connect eventual notification and returning
+callbacks to the FIFO rank without assuming repeated dequeue?

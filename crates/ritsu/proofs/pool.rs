@@ -1,5 +1,8 @@
 #![feature(proc_macro_hygiene)]
 include!("blocking.rs");
+#[path = "../src/sleeper_steps.rs"]
+mod sleeper_steps;
+include!("support/worker_service.rs");
 #[path = "../src/blocking/elastic_steps.rs"]
 mod steps;
 #[path = "../src/blocking/locked.rs"]
