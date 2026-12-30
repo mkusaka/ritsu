@@ -35,17 +35,22 @@ fn interleave<W,S:Signals>(writer: W, signals: &mut S, mut trace: Vec<(bool,Acti
     let mut closed = false;
     let ghost mut loaded = Seq::<u8>::empty();
     let ghost mut sent = Seq::<u8>::empty();
+    let ghost mut acquisitions = 0int;
     let ghost mut returns = 0int;
     while trace.len() != 0
         invariant one(slot,rx,tx,writer,sent,loaded),
             sent.is_prefix_of(loaded),
+            acquisitions == returns + (rx.is_some() as int) + (tx.is_some() as int),
             wakes(*signals).len() >= wakes(*old(signals)).len() + returns,
         decreases trace.len(),
     {
         let (reader,action) = trace.pop().unwrap();
         let held = if reader { &mut rx } else { &mut tx };
         match action {
-            Action::Acquire => if held.is_none() { *held = take_port(&mut slot); },
+            Action::Acquire => if held.is_none() {
+                *held = take_port(&mut slot);
+                proof { if held.is_some() { acquisitions = acquisitions + 1; } }
+            },
             Action::Cancel => if held.is_some() {
                 let ghost port = *held;
                 restore_port(&mut slot,held);

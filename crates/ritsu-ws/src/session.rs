@@ -644,8 +644,12 @@ impl Inbound {
                 Step::Again => {}
                 Step::NeedInput => {
                     // As in `advance`, a close has a deadline of its own.
-                    let limit = self.message_timeout.filter(|_| !out.frames.closing);
-                    let expired = self.unfinished() && limit.is_some_and(|l| l <= self.waited);
+                    let expired = waits::ahead_expired(
+                        out.frames.closing,
+                        self.unfinished(),
+                        self.message_timeout,
+                        self.waited,
+                    );
                     if expired && self.probed {
                         self.ended = Some(Outcome::MessageTimeout);
                         out.halt(Stop::Ended);
@@ -689,8 +693,9 @@ impl Inbound {
                 }
             }
             Err(error) => {
-                out.shutdown.failure = Some(error);
-                out.start_close(Some(error.close_code().into()));
+                if out.frames.reject(&mut out.shutdown, error) {
+                    out.arm_close();
+                }
                 Step::Again
             }
         }

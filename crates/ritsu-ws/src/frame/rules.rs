@@ -67,6 +67,32 @@ impl CloseCode {
 }
 }
 
+#[cfg(verus_only)]
+verus! {
+impl ProtocolError {
+    pub open spec fn refusal(self) -> u16 {
+        match self {
+            Self::FrameTooBig | Self::MessageTooBig => 1009,
+            Self::InvalidUtf8 => 1007,
+            _ => 1002,
+        }
+    }
+}
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl ProtocolError {
+    /// The status to send when failing the connection.
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.wire() == self.refusal()))]
+    pub fn close_code(self) -> CloseCode {
+        match self {
+            Self::FrameTooBig | Self::MessageTooBig => CloseCode(1009),
+            Self::InvalidUtf8 => CloseCode(1007),
+            _ => CloseCode(1002),
+        }
+    }
+}
+
 impl CloseCode {
     /// The purpose of the connection is fulfilled.
     pub const NORMAL: Self = Self(1000);

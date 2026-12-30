@@ -21,6 +21,9 @@ ws_control() {
         exit 1
     fi
 }
+ws_control close_code 'Self::FrameTooBig | Self::MessageTooBig => CloseCode(1009)' 'Self::FrameTooBig => CloseCode(1009)'
+ws_control close_code 'Self::InvalidUtf8 => CloseCode(1007)' 'Self::InvalidUtf8 => CloseCode(1002)'
+ws_control close_code '_ => CloseCode(1002)' '_ => CloseCode(1009)'
 ws_control bits 'Self::Ping => 0x9' 'Self::Ping => 0xa'
 ws_control is_control 'Self::Close | Self::Ping | Self::Pong' 'Self::Close | Self::Ping'
 ws_control start 'first & 0x70' 'first & 0x60'

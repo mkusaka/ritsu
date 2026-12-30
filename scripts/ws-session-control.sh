@@ -15,7 +15,7 @@ cp -R "$ws/src/frame" "$tmp/ws/src/"
 control() {
     local source=$ws/src/$2.rs dest=$tmp/ws/src/$2.rs
     python3 scripts/mutate.py "$source" "$dest" "$3" "$4"
-    if "$verus" "$tmp/ws/proofs/$1.rs" --verify-only-module "$2" >"$tmp/log" 2>&1 ||
+    if "$verus" "$tmp/ws/proofs/$1.rs" --verify-only-module "$2" ${5:+--verify-function "$5"} >"$tmp/log" 2>&1 ||
         ! grep -Eq 'postcondition not satisfied|assertion failed|invariant not satisfied' "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
@@ -23,12 +23,18 @@ control() {
     cp "$source" "$dest"
     echo "Rejected $2: $3 -> $4"
 }
+control ws_session message 'reason: String::new()' 'reason: String::from("x")' status_only
+control ws_session outgoing 'state.failure = Some(error)' 'state.failure = None' reject
+control ws_session outgoing 'self.start(Some(frame), state.stop.is_some())' 'self.start(None, state.stop.is_some())' reject
+control ws_session outgoing 'self.start(Some(frame), state.stop.is_some())' 'self.start(Some(frame), true)' reject
+control ws_session waits 'Some(l) if l <= waited' 'Some(l) if l < waited' ahead_expired
+control ws_session waits '!closing && unfinished && matches!' 'unfinished && matches!' ahead_expired
 control port chunk 'self.sent += count' 'self.sent += 0'
 control port chunk 'self.sent == self.bytes.len() && !self.unflushed' 'self.sent == self.bytes.len() || !self.unflushed'
 control port chunk 'self.sent..]' '0..]'
 control port chunk '*closed |= self.closes' '*closed = self.closes'
-control port port_steps 'slot.take()' 'None'
-control port port_steps '*slot = held.take()' '*slot = None'
+control port port_steps 'slot.take()' 'None' take_port
+control port port_steps '*slot = held.take()' '*slot = None' restore_port
 control port port_steps 'pending || !finished' 'pending && !finished'
 control port port_steps 's.released();' 's.residue();'
 control port port_steps 'if s.pending()' 'if !s.pending()'

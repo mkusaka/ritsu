@@ -26,7 +26,9 @@
 slot, cursor and notification steps over arbitrary contention, return,
 load, short write and flush sequences. Exactly one of the slot and the two
 holders has the original writer. At every cut `taken + remaining = loaded`;
-return moves the entire cursor without changing either side. Only a drained,
+return moves the entire cursor without changing either side. Successful
+acquisitions equal returns plus currently held leases, so every completed
+transfer balances exactly once, including repeated cancellation cuts. Only a drained,
 flushed chunk is recycled. A failed count (zero or too large) cannot advance
 the cursor. A stop may abandon the suffix; it does not retry it.
 
@@ -72,6 +74,21 @@ keys on successful reservation (no keys on the server). The history supplies
 stream completions and cancellation at synchronous boundaries. It does not
 verify system randomness, generated futures or the mutex adapters.
 
+### Refusal at the decoder boundary
+
+`Inbound::step` calls `Frames::reject` on decode failure. `receive` in the
+session root checks that the same error is latched by the decoder and
+selects `Failed` from a fresh shutdown. `orders` also checks that transition
+from an open read side with arbitrary prior output stops or local close.
+`history` includes refusals between arbitrary writes, cancellations and
+controls. The first refusal while output is live and not closing schedules
+only a status: 1009 for frame or message size, 1007 for invalid UTF-8,
+1002 otherwise. It preserves the queue, including earlier pong obligations.
+An existing close is never replaced; stopped output cannot promise delivery.
+Timeout and transport outcomes are local results, not decoder refusals.
+After a local close, incoming messages can still be delivered until the
+peer closes; `close` drains them. After peer close the decoder discards input.
+
 ### Shutdown and peer waits
 
 [The service clients](../crates/ritsu-ws/proofs/support/ws_wait.rs) use
@@ -93,7 +110,9 @@ interruption. First expiry allows the documented 10 ms chance, never a
 second one. Only completion clears the slot. `quiet` proves that a ping
 uses the later of the last receive and last ping, does not move the idle
 limit, and that charging continuous waits preserves the message deadline
-until expiration. Idle wins ties. An output retry can bring the next wake
+until expiration. For an unfinished message outside closing, the blocked
+send's `ahead_expired` agrees with the receive deadline at every such cut.
+Idle wins ties. An output retry can bring the next wake
 forward but cannot delay it. Closing preempts keepalive. Disabled limits
 and clock overflow (`checked_add` returns `None`) do not imply finite waits.
 
@@ -102,7 +121,22 @@ are not a refinement proof for the generated futures. In particular, the
 clients do not prove that every `Link::wait`, blocked-send read-ahead
 slice, handshake, finish or shutdown poll registers its selected timer,
 that every `Changed` is eventually followed by a serviced cut, or that
-cancellation runs both destructors. No new production body is admitted.
+cancellation runs both destructors. The smallest failing scope-exit check
+on the pinned verifier is below. The destructor verifies; `cancel` fails
+its postcondition. The same missing link applies to `Stopwatch` charging
+and lease return. A separate `async fn service() { core::future::pending::<()>().await; }`
+needs specifications for `Pending` and `pending`; verifying selection alone
+would still not prove registration, drop or repoll. The outer `Outcome::report`
+conversion to public errors, including `io::Error`, is tested, not verified.
+No new production body is admitted.
+
+```rust,ignore
+struct Lease<'a>(&'a mut bool);
+impl Drop for Lease<'_> {
+    fn drop(&mut self) opens_invariants none no_unwind { *self.0 = true; }
+}
+fn cancel(b: &mut bool) ensures *final(b) { let _l = Lease(b); }
+```
 
 ## Decoder invariant and scope
 
@@ -138,7 +172,8 @@ The second term is zero between fragments and during a control frame. The live c
 ## Reproduction
 
 ```
-python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec,port,session}.rs
+python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec,port,ws_session}.rs
+bash scripts/websocket-control.sh
 bash scripts/ws-session-control.sh
 cargo +stable test --locked -p ritsu-ws --features http --lib --test frame --test properties --test connection --test liveness --test corpus --test size
 cargo +stable test --locked --release -p verus-memory --test checked_utf8

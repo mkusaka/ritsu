@@ -88,6 +88,18 @@ pub(crate) fn message(
     now.checked_add(limit?.saturating_sub(waited))
 }
 
+/// A blocked send reads at most once per slice. Closing has its own deadline.
+#[cfg_attr(verus_only, verus_spec(r => ensures r == (!closing && unfinished &&
+    limit.is_some() && waited >= limit.unwrap())))]
+pub(crate) fn ahead_expired(
+    closing: bool,
+    unfinished: bool,
+    limit: Option<Duration>,
+    waited: Duration,
+) -> bool {
+    !closing && unfinished && matches!(limit, Some(l) if l <= waited)
+}
+
 #[cfg_attr(verus_only, verus_spec(r => ensures r == (expired && *old(probed)), *final(probed) == r))]
 pub(crate) fn exhausted(probed: &mut bool, expired: bool) -> bool {
     if !expired {

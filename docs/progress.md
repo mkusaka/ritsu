@@ -3362,3 +3362,14 @@ close fails under the [same-mailbox await contract](tcb.md#http2-driver-replay).
 including 36 reset, close and exit schedules. `driver_poll_counts` still
 reported 3 and 104 polls. Can the std mutex contract carry the checked
 resource through implicit guard drop without an async adapter assumption?
+
+## 2026-12-30 — WebSocket refusals and cancellation cuts
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-ws/proofs/{websocket,text,codec,port,ws_session}.rs`
+passed all five roots. [Session histories](websocket-proof.md#session-obligations)
+now include the production refusal step, the read-ahead expiry comparison and
+an acquisition/return balance. `bash scripts/websocket-control.sh` and
+`bash scripts/ws-session-control.sh` rejected the changed rules. The targeted
+[WebSocket tests](websocket-proof.md#reproduction) passed 64 cases. Can the
+verifier carry the lease return through implicit drop? The minimal scope-exit
+postcondition still fails; destruction and wake delivery remain assumptions.
