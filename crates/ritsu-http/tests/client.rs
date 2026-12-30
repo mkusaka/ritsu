@@ -497,6 +497,29 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
     assert!(!sent.contains("secret") && !sent.contains("Content-Type"));
     assert!(sent.contains("Accept: text/plain\r\nAccept: text/html\r\n"));
 
+    // Network references inherit only the scheme. A fragment is never authority.
+    let hops = [
+        "//[ABCD::1]:080/x#//b",
+        "?q=//b",
+        "HtTpS://[abcd::1]:80/",
+        "//[ABCD::1]/",
+    ]
+    .map(|location| {
+        let text = format!("HTTP/1.1 302 \r\nLocation: {location}\r\nConnection: close\r\n\r\n");
+        vec![Step::Data(text.into())]
+    });
+    let (_, url, opened) = run("http://[abcd::1]/", Method::Get, "", 4, hops.into());
+    assert_eq!(url, "https://[abcd::1]/");
+    assert_eq!(opened.len(), 5);
+    assert!(opened[2].1.starts_with("GET /x?q=//b "));
+    for (i, (_, text)) in opened.iter().enumerate() {
+        assert_eq!(text.matches("secret").count(), if i < 3 { 6 } else { 0 });
+        assert!(text
+            .lines()
+            .filter(|line| line.starts_with("Accept:"))
+            .eq(["Accept: text/plain", "Accept: text/html"]));
+    }
+
     // A different port is another origin.
     let hops = vec![redirect(302, "http://a:81/"), redirect(302, "http://a:82/")];
     let (_, _, opened) = run("http://a/", Method::Get, "", 5, hops);
