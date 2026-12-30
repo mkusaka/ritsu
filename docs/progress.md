@@ -3756,3 +3756,13 @@ The targeted TLS tests passed (67), as did six bounded Loom cases. These
 are not proofs of callback service, pinned I/O effects or the rustls alert
 queue. How can the close request and the ciphertext FIFO share a history
 when rustls may already have queued a fatal alert?
+
+## Idle connection allocation census
+
+2026-12-31 — [Method and owner tables](connection-memory.md). Build the
+isolated `perf/connmem` workspace on stable in release mode and run
+`python3 perf/connmem/check.py`. On macOS arm64 the 17 KiB TLS prototype
+saved 1024 requested bytes on both cores at 95 busy allocation calls in
+either arm. The stream tests passed. These are allocator observations and
+tests, not proofs or speed measurements. The default stays at 18 KiB. Does
+fragmentation change p99 or CPU on Linux x64 and ARM?
