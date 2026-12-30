@@ -11,8 +11,12 @@ fn hpack_integer() {
     let mask = (255u16 >> (8 - width)) as u8;
     if let Some((value, used)) = integer(&input[..len], mask) {
         assert!(used > 0 && used <= len, "HPACK integer consumption");
-        assert_eq!(integer(&input[..used], mask), Some((value, used)));
-        assert_eq!(integer(&input[..used - 1], mask), None);
+        let cut = kani::any_where(|n: &usize| *n <= len);
+        assert_eq!(
+            integer(&input[..cut], mask),
+            (cut >= used).then_some((value, used)),
+            "HPACK integer retained prefix"
+        );
     }
     let n = kani::any::<usize>() >> 1;
     let mut wire = Vec::with_capacity(10);

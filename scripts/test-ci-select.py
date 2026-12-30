@@ -463,7 +463,7 @@ class Coverage(unittest.TestCase):
         self.assertIn("(contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04'", suites)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
-        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
+        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.

@@ -301,7 +301,7 @@ class Tree:
         used = [self.called(suite) for suite in SUITES] + [self.scripts(self.named(p)) for p in workflows]
         # A manifest matters to the suites that build its package. What it changes for others is in Cargo.lock.
         found |= {p for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)}
-        return (found | (workflows - WORKFLOWS) | {CHECK, *BY_HAND} | self.under("scripts/checkers")).union(*used) - ALWAYS
+        return (found | (workflows - WORKFLOWS) | {CHECK, *BY_HAND} | (self.files.keys() & KANI_ROOTS.keys())).union(*used) - ALWAYS
 
     def inputs(self, suite):
         """The files that can change the result of a suite."""
@@ -327,7 +327,9 @@ class Tree:
                 found |= self.under(*(f"crates/{crate}/{part}" for crate in CORE for part in ("src", *PROOFS)))
                 roots = {p for p in self.files if re.match(r"crates/[^/]+/(?:proofs|temporal|irc11)/", p)}
                 found |= roots | self.reach(roots)
-            words = set().union(*(self.named(p) for p in scripts))
+            # The shared runner imports the Kani registry even for Verus jobs,
+            # but only Kani opens its production sources.
+            words = set().union(*(self.named(p) for p in scripts - {"scripts/kani_checks.py"}))
             # Scripts open production files and recorded measurements by name. They mention pages only in messages.
             found |= {p for p in self.files if ("/src/" in p and rule.get("proves") or p.startswith(("perf/", "docs/")) and not p.endswith(".md"))
                       and p.split("/")[-1] in words}

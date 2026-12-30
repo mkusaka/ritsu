@@ -79,6 +79,7 @@ jobs:
           key: kani-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap.sh') }}
       - name: Provision pinned Kani
         if: contains(matrix.needs, 'kani')
+        shell: bash
         env:
           CACHE_HIT: ${{ steps.kani.outputs.cache-hit }}
         run: |

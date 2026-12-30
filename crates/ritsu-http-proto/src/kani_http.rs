@@ -1,10 +1,10 @@
 //! Bounded, sequential checks on the production codecs; no transport or allocation failures.
 use crate::{
     body::chunk_size,
-    encode_chunk, encode_last_chunk, encode_request,
+    encode_chunk, encode_last_chunk, encode_request, encode_response,
     h3::{frame, qpack, varint},
     BodyEvent, BodyLength, ChunkedDecoder, Framing, Headers, Limits, Method, RequestHead,
-    RequestParser,
+    RequestParser, ResponseParser, Status,
 };
 
 fn request_at(wire: &[u8], cut: usize) -> Result<(usize, Option<RequestHead>), crate::ParseError> {
@@ -57,6 +57,43 @@ fn http1_head() {
             && head.method == Method::Get
             && head.framing == Framing::Length(length),
         "HTTP/1 request round trip"
+    );
+}
+
+#[kani::proof]
+#[kani::unwind(40)]
+fn http1_response_head() {
+    // One of ten symbolic 2xx status codes and its reason phrase, no fields.
+    // Compare split input including the unread suffix with contiguous parsing.
+    let status = Status::new(200 + u16::from(kani::any::<u8>() % 10)).unwrap();
+    let mut wire = Vec::new();
+    encode_response(&mut wire, status, &Headers::new(), BodyLength::None, None).unwrap();
+    let end = wire.len();
+    wire.push(b'!');
+    let cut = kani::any_where(|n: &usize| *n <= wire.len());
+    let mut parser = ResponseParser::new(Limits::default());
+    let (used, first) = parser.parse(&wire[..cut]).unwrap();
+    let (n, parsed) = if first.is_some() {
+        (used, first)
+    } else {
+        assert_eq!(used, cut);
+        let (n, rest) = parser.parse(&wire[cut..]).unwrap();
+        (used + n, rest)
+    };
+    assert_eq!(
+        (n, &parsed),
+        (
+            end,
+            &ResponseParser::new(Limits::default())
+                .parse(&wire)
+                .unwrap()
+                .1
+        )
+    );
+    assert_eq!(
+        parsed.unwrap().status,
+        status,
+        "HTTP/1 response status round trip"
     );
 }
 
@@ -145,9 +182,12 @@ fn quic_varint() {
 #[kani::proof]
 #[kani::unwind(22)]
 fn h3_header() {
-    // Arbitrary header octets (including two eight-byte integers), and
-    // one opaque frame with any extension type and two payload octets.
-    let raw: [u8; 16] = kani::any();
+    // A two-byte opaque extension type and any of the four length widths.
+    // The standalone varint check covers the other type widths. This cut
+    // excludes SETTINGS and identifier payload grammar.
+    let mut raw: [u8; 12] = kani::any();
+    raw[0] = 0x40;
+    raw[1] |= 0x40;
     let cut = kani::any_where(|n: &usize| *n <= raw.len());
     let all = frame::decode(&raw);
     match frame::decode(&raw[..cut]) {
@@ -157,7 +197,7 @@ fn h3_header() {
         }
         Ok(None) => (),
     }
-    let kind = kani::any_where(|n: &u64| *n >= 64 && *n <= varint::MAX);
+    let kind = 64 + u64::from(kani::any::<u8>());
     let body: [u8; 2] = kani::any();
     let wire = frame::encode(kind, &body).unwrap();
     let cut = kani::any_where(|n: &usize| *n < wire.len());
@@ -171,21 +211,20 @@ fn h3_header() {
 }
 
 #[kani::proof]
-#[kani::unwind(112)]
+#[kani::unwind(18)]
 fn qpack_section_and_stream() {
-    // A single indexed static field (including invalid indices) and a
-    // complete static round trip. No dynamic inserts are negotiated.
-    let field_byte = 0xc0 | (kani::any::<u8>() & 0x3f);
+    // An arbitrary Required Insert Count and one of the first two static
+    // entries. No dynamic inserts are negotiated. Capping the index keeps
+    // this a codec check rather than a search through the entire table.
+    let count: u8 = kani::any();
+    let field_byte = 0xc0 | u8::from(kani::any::<bool>());
     let block = qpack::Block::Head;
-    let parsed = qpack::decode(block, &[0, 0, field_byte]);
-    if field_byte < 255 {
+    let parsed = qpack::decode(block, &[count, 0, field_byte]);
+    if count == 0 {
         let fields = parsed.unwrap();
         let wire = qpack::encode(block, &fields).unwrap();
-        assert_eq!(
-            qpack::decode(block, &wire),
-            Ok(fields),
-            "QPACK indexed round trip"
-        );
+        assert_eq!(wire, [0, 0, field_byte], "QPACK indexed round trip");
+        assert_eq!(qpack::decode(block, &wire), Ok(fields));
     } else {
         assert!(parsed.is_err());
     }

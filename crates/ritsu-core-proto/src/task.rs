@@ -12,8 +12,11 @@
 //!
 //! What Verus proves is the exclusive access. Pinning, aliasing, unwinding and leaks are
 //! checked by Miri and by review.
+#[path = "task/cell.rs"]
 mod cell;
+#[path = "task/rights.rs"]
 mod rights;
+#[path = "task/word.rs"]
 mod word;
 use crate::base::{panicked, Panic};
 use cell::Owned;
@@ -211,6 +214,7 @@ macro_rules! contain {
         }
     };
 }
+#[path = "task/requests.rs"]
 mod requests;
 pub(crate) use requests::{call, deliver};
 

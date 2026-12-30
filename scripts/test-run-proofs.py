@@ -84,7 +84,7 @@ class Runner(unittest.TestCase):
         for root, cases in MODULE['KANI_ROOTS'].items():
             paths = MODULE['inputs'](MODULE['ROOT'], root, {})
             found = [name for path in paths if path.endswith('.rs')
-                     for name in re.findall(r'#\[kani::proof\](?:\s*#\[.*\])*\s*fn (\w+)',
+                     for name in re.findall(r'#\[kani::proof(?:_for_contract\([^)]*\))?\](?:\s*#\[.*\])*\s*fn (\w+)',
                                             (MODULE['ROOT'] / path).read_text())]
             self.assertCountEqual(found, [case[0] for case in cases], root)
 

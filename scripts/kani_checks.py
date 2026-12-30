@@ -20,6 +20,7 @@ CASES = {
         ("hpack_integer", HTTP + "h2/hpack/encode.rs", "out.push(tag | n as u8);", "out.push(tag | (n as u8 ^ 1));", "HPACK integer round trip"),
         ("hpack_huffman", HTTP + "h2/hpack/bits.rs", "output[written] = octet;", "output[written] = octet ^ 1;", "HPACK Huffman symbol"),
         ("http1_head", HTTP + "encode.rs", "target.as_bytes(),", 'b"/",', "HTTP/1 request round trip"),
+        ("http1_response_head", HTTP + "encode.rs", "let start = status_line(status, &digits);\n    write_head(out, start, false", 'let start = status_line(status, b"200");\n    write_head(out, start, false', "HTTP/1 response status round trip"),
         ("http1_chunks", HTTP + "encode.rs", "write_chunk(out, data);", "write_chunk(out, &data[..data.len().saturating_sub(1)]);", "HTTP/1 chunk split round trip"),
         ("quic_varint", HTTP + "h3/varint.rs", "write(out, n, 1, 0);", "write(out, n ^ 1, 1, 0);", "QUIC integer round trip"),
         ("h3_header", HTTP + "h3/frame.rs", "varint::encode(&mut bytes, kind);", "varint::encode(&mut bytes, kind ^ 1);", "HTTP/3 frame round trip"),
@@ -34,12 +35,16 @@ CASES = {
         ("replace_one_waker_slot", CELL, "&mut *value", "&mut *value.add(1)", "pointer outside object bounds"),
     ],
     "scripts/checkers/task_pin.rs": [
+        ("child_ready_boundary", "crates/ritsu/src/runtime/ready.rs", "self.registered = key.is_none();", "self.registered = false;", "live child waiter is notified once"),
+        ("native_wake_requests", "crates/ritsu-core-proto/src/task/requests.rs", "    waker.wake()", "    drop(waker)", "one call per wake request"),
         ("projected_future_drops_in_place", "crates/ritsu-core-proto/src/task.rs", "running.with(|stage| *stage = Stage::Empty)", "running.with(|stage| drop(mem::replace(stage, Stage::Empty)))", "task destroyed at its pinned address"),
     ],
     "scripts/checkers/runtime_words.rs": [
         ("packed_tickets", "crates/verus-memory/src/word_steps.rs", "ticket >= 128", "false", "ticket byte and metadata"),
         ("ticket_revision_and_stamp", "crates/ritsu/src/primitives/version_steps.rs", "(next, next == u64::MAX, true)", "(next, false, true)", "last revision seals"),
         ("seats_and_credits", "crates/ritsu/src/permit_steps.rs", "(free + 1, false)", "(free, false)", "credit conservation"),
+        ("credit_contract", "crates/ritsu/src/permit_steps.rs", "(free + 1, false)", "(free, false)", "has_waiter"),
+        ("many_refunds", "scripts/checkers/runtime_words.rs", "balance = credit::release_credit(balance, false).0;", "balance = credit::release_credit(balance, true).0;", "loop invariant"),
         ("arena_layout", "crates/verus-memory/src/arena_lookup.rs", "matches_generation(generation, cell.generation) && ", "", "stale generation cannot edit reused slot"),
     ],
     # For std contracts the defect is an incorrect call at the adapter boundary,
@@ -59,16 +64,24 @@ def check(root, cases, *, controls=True):
     tool = ROOT / TOOL
     if not tool.is_file():
         raise SystemExit("Run bash scripts/bootstrap.sh --kani first")
-    env = dict(os.environ, RUSTFLAGS="--edition=2021 --check-cfg=cfg(verus_only,ritsu_model,test) --check-cfg=cfg(feature,values(any()))")
+    env = dict(os.environ, PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}",
+               RUSTFLAGS="--edition=2021 --check-cfg=cfg(verus_only,ritsu_model,test) --check-cfg=cfg(feature,values(any()))")
     if root == HTTP + "lib.rs":
         env["RUSTFLAGS"] += ' --cfg=feature="unstable-h2" --cfg=feature="unstable-h3"'
     with tempfile.TemporaryDirectory(prefix="ritsu-kani-") as temp:
         work = Path(temp)
         args = [tool, "--output-format", "terse", "--target-dir", work / "out",
-                "-Z", "unstable-options", "--harness-timeout", "90s", root]
+                "-Z", "unstable-options", "--harness-timeout", "90s"]
+        if root == "scripts/checkers/runtime_words.rs":
+            args.extend(["-Z", "function-contracts", "-Z", "loop-contracts"])
+        if root == "scripts/checkers/task_pin.rs":
+            args.extend(["-Z", "stubbing"])
+        args.append(root)
         # Run the original in the checkout, not a captured version of the production text.
-        subprocess.run([*args, *(arg for harness, *_ in cases for arg in ("--harness", harness))],
-                       cwd=ROOT, env=env, check=True)
+        result = subprocess.run([*args, *(arg for harness, *_ in cases for arg in ("--harness", harness))],
+                                cwd=ROOT, env=env)
+        if result.returncode:
+            raise SystemExit(f"Kani failed on {root} (exit {result.returncode})")
         if not controls:
             return
         for source in reached([ROOT / root], {}):
@@ -82,10 +95,11 @@ def check(root, cases, *, controls=True):
                 result = subprocess.run([*args, "--harness", harness], cwd=work, env=env,
                                         text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 # A compiler error, timeout or unrelated assertion is not a rejected defect.
-                failures = [line for line in result.stdout.splitlines() if line.startswith("Failed Checks:")]
-                if not result.returncode or not any(expected in line for line in failures):
+                failure = next((line for line in result.stdout.splitlines()
+                                if line.startswith("Failed Checks:") and expected.casefold() in line.casefold()), None)
+                if not result.returncode or failure is None:
                     raise SystemExit(f"{harness}: expected failed check {expected!r}\n{result.stdout}")
-                print(f"Rejected {harness}: {next(line for line in failures if expected in line)}", flush=True)
+                print(f"Rejected {harness}: {failure}", flush=True)
             finally:
                 (work / path).write_text(source)
 

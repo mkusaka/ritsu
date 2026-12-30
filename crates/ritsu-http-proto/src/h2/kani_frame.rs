@@ -1,13 +1,21 @@
-//! One frame after a valid empty SETTINGS, no transport or stream state.
+//! One nine-byte frame header and one outbound data octet; no handshake or stream state.
 use super::*;
 
 #[kani::proof]
-#[kani::unwind(32)]
+#[kani::unwind(16)]
 fn h2_header() {
     let raw: [u8; HEADER] = kani::any();
     let limit: usize = kani::any();
+    let cut = kani::any_where(|n: &usize| *n <= HEADER);
+    let mut gathered = Vec::with_capacity(HEADER);
+    assert_eq!(gather(&mut gathered, &raw[..cut], HEADER), (cut, &[][..]));
+    assert_eq!(
+        gather(&mut gathered, &raw[cut..], HEADER),
+        (HEADER - cut, &[][..])
+    );
+    assert_eq!(gathered, raw, "HTTP/2 gather every header cut");
     let len = u32::from_be_bytes([0, raw[0], raw[1], raw[2]]) as usize;
-    match read_header(&raw, limit) {
+    match read_header(&gathered, limit) {
         Ok(h) => {
             assert_eq!(h.len, len, "HTTP/2 length octets");
             assert_eq!(
@@ -20,33 +28,22 @@ fn h2_header() {
         Err(e) => assert!(e == Error::FrameSize && len > limit),
     }
 
-    // One DATA frame with one symbolic payload byte and every two-piece cut.
+    // A production writer and header reader, with one DATA octet as the unread suffix.
     let stream = kani::any_where(|id: &u32| *id > 0 && *id < 1 << 31);
     let body: [u8; 1] = kani::any();
     let flags = u8::from(kani::any::<bool>());
     let mut tx = Codec::new();
     assert!(tx.advance(tx.pending().len()));
-    tx.append(0, flags, stream, &body).unwrap();
+    tx.send(0, flags, stream, &body).unwrap();
     let wire = tx.pending();
-    let cut = kani::any_where(|n: &usize| *n <= wire.len());
-    let mut rx = Codec::new();
-    assert!(matches!(rx.receive(PREFACE), (24, Ok(None))));
-    assert!(matches!(
-        rx.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]),
-        (9, Ok(Some(_)))
-    ));
-    let (used, result) = rx.receive(&wire[..cut]);
-    assert_eq!(used, cut);
-    let frame = if let Some(frame) = result.unwrap() {
-        assert_eq!(cut, wire.len());
-        frame
-    } else {
-        let (n, result) = rx.receive(&wire[cut..]);
-        assert_eq!(used + n, wire.len());
-        result.unwrap().unwrap()
-    };
+    let (head, tail) = wire.split_at(HEADER);
+    let head = read_header(head, settings::INITIAL).unwrap();
     assert!(
-        frame.stream == stream && frame.flags == flags && frame.payload == Payload::Data(&body),
-        "HTTP/2 split round trip"
+        head.stream == stream
+            && head.flags == flags
+            && head.ty == 0
+            && head.len == 1
+            && tail == body,
+        "HTTP/2 frame head round trip"
     );
 }

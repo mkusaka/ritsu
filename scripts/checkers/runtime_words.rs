@@ -22,6 +22,7 @@ include!("../../crates/verus-memory/src/packed_steps.rs");
 include!("../../crates/verus-memory/src/word_steps.rs");
 
 #[kani::proof]
+#[kani::unwind(12)]
 fn packed_tickets() {
     // Arbitrary bytes in all seven lanes, even the unused lanes. The metadata
     // satisfies the FIFO's precondition (0..=7, optionally marked closed).
@@ -123,6 +124,28 @@ fn seats_and_credits() {
         free as u128 + 1,
         "credit conservation"
     );
+}
+
+#[kani::proof_for_contract(credit::release_credit)]
+fn credit_contract() {
+    credit::release_credit(kani::any(), kani::any());
+}
+
+#[kani::proof]
+#[kani::stub_verified(credit::release_credit)]
+fn many_refunds() {
+    // Arbitrary sequential count, limited only by the machine word. No
+    // outstanding waiter, so the whole returned unit remains in the pool.
+    let (start, returns): (usize, usize) = kani::any();
+    kani::assume(returns <= usize::MAX - start);
+    let (mut balance, mut left) = (start, returns);
+    #[kani::loop_invariant(left <= returns && balance as u128 + left as u128 == start as u128 + returns as u128)]
+    #[kani::loop_decreases(left)]
+    while left > 0 {
+        balance = credit::release_credit(balance, false).0;
+        left -= 1;
+    }
+    assert_eq!(balance, start + returns, "all refunds accumulate");
 }
 
 #[kani::proof]
