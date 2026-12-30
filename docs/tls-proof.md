@@ -170,6 +170,13 @@ CPU duplicates were within .992 to 1.012.
 The small exchange costs about 110 to 250 ns more than 2.3 to 3.0 µs for both ends
 together. The timings do not isolate individual causes.
 
+### Small exchange decisions
+
+| Decision | Status | Reason |
+| --- | --- | --- |
+| 0430 | Open | Borrow the returned TLS loan and detach both wakers together: six fewer moves and four fewer locks per exchange, pending the four-host timing screen. |
+| 0431 | Rejected | Do not force sender acquisition to inline or box the sender: stack copies remained with inlining, and boxing adds an allocation. |
+
 ### Small exchange work counts
 
 On stable 1.101.0 compare the same driver with `835c8ec0` sources, `305d7092`
