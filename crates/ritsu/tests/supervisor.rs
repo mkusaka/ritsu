@@ -52,6 +52,18 @@ fn spec(restart: Restart, limit: Option<(u32, u64)>, backoff: Backoff) -> ChildS
 const NO_DELAY: Backoff = Backoff::constant(Duration::ZERO);
 
 #[test]
+fn shutdown_in_restart_callback_prevents_an_immediate_restart() {
+    let stop = CancellationToken::new();
+    let group = Supervisor::with_clock(stop.clone(), Clock::default()).on_restart(move |_, _| {
+        stop.cancel();
+    });
+    group.add(spec(Restart::OnFailure, None, NO_DELAY), |_| ready(Err(())));
+    let reports = done(poll(&mut Box::pin(group.run())));
+    assert_eq!(reports[0].1.reason, Reason::Shutdown);
+    assert_eq!(reports[0].1.restarts, 0);
+}
+
+#[test]
 fn policies_decide_after_each_result() {
     let cases = [
         (Restart::Never, Ok(()), 1, Reason::Completed),

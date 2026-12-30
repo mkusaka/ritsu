@@ -774,7 +774,7 @@ where
                     group.ended.0.push((child.id, report));
                 }
             }
-            group.start_due();
+            group.start_due(&shutdown);
             // Keep the rest contained if the callback panics.
             group.ended.0.reverse();
             while let Some((id, report)) = group.ended.0.pop() {
@@ -873,14 +873,15 @@ where
         times.max()
     }
 
-    fn start_due(&mut self) {
+    fn start_due(&mut self, shutdown: &CancellationToken) {
         let now = self.clock.now();
         if self.next_start().is_none_or(|at| at > now) {
             return;
         }
         let one_for_one = self.strategy == Strategy::OneForOne;
         for (id, child) in &mut self.children {
-            let due = |at| at <= now || !one_for_one;
+            // A restart callback or an earlier start may have requested shutdown.
+            let due = |at| (at <= now || !one_for_one) && !shutdown.is_cancelled();
             let Some(stop) = child.phase.begin(now, due, || {
                 child.progress.restart();
                 let stop = CancellationToken::new();
