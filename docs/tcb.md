@@ -413,9 +413,23 @@ buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset
 `pair_releases_each_owner_and_receipt_at_its_own_cut` exercises a cut inside
 the second header and `warm_download_counts` checks the plain and TLS writers.
 
-The driver must match completed IDs to live rows on this connection, restore
-a split command only to its original stream, and subtract space once under
-the mailbox lock (sum both amounts only for the same ID). `active` must
+[Driver row histories](http2-output-proof.md#driver-row-reuse) check dispatch,
+split restoration and removal on the production deque. Assume std
+`VecDeque::rotate_left(n)` returns the suffix followed by the first n rows;
+a right rotation uses the complementary cut. `hundred_ready_replies` and
+`reset_middle_or_fail_flush_preserves_first_receipt` exercise rotation and
+removal. `issuer` denotes the fresh `Mail::new` allocation's stream key;
+`launch` must pass a clone of this Arc, not a sibling's. The scoped ID is
+never an address. `seeded_terminal_relock_after_reset_close_or_exit` checks
+Arc distinction at actual address reuse. Assume Rust runs row Drop on
+removal or driver destruction, calling `Mail::close` on that row before
+aborting its child; `shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace`
+and `close_between_last_write_and_flush_never_reports_success` exercise it.
+
+The async loop must forward each action, ID, current index and flush frontier
+faithfully to the checked steps. It must not reuse a connection epoch with
+outstanding keys. It must subtract space once under the mailbox lock (sum
+both amounts only for the same ID). `active` must
 include all wire owners before `activate`; `room` observes the same queue as
 `enqueue`. `active_pair_blocks_refill_and_split_grant_keeps_the_allocation`
 and `hundred_large_replies_wait_for_output_space` test these links. As below,
