@@ -4,6 +4,9 @@ use crate::{
     time::timeout,
     LocalExecutor,
 };
+#[cfg(not(miri))]
+#[path = "removal_tests.rs"]
+mod removal;
 #[path = "deadline_tests.rs"]
 mod timers;
 use std::{

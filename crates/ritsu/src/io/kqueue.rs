@@ -446,7 +446,7 @@ impl<T: AsFd> Async<T> {
 
     fn deregister(&mut self) -> Option<T> {
         let fd = self.fd.take()?;
-        self.home.remove(fd.as_fd());
+        self.home.remove(fd.as_fd(), &self.interest);
         Some(fd)
     }
 

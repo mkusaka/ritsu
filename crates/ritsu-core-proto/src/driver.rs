@@ -193,6 +193,8 @@ impl Driver {
                 let slot = key::slot(event.key);
                 match sources.live.get(slot) {
                     Some((number, source, _)) if key::matches(event.key, *number) => {
+                        #[cfg(all(test, not(ritsu_model), unix, not(miri)))]
+                        removal::after_lookup(source);
                         source.set(&event, &mut scratch.wakers);
                     }
                     // The source was removed after the kernel reported it.
@@ -512,6 +514,10 @@ impl Driver {
 #[cfg(all(test, not(ritsu_model)))]
 #[path = "driver_tests.rs"]
 mod driver_tests;
+
+#[cfg(all(test, not(ritsu_model), unix, not(miri)))]
+#[path = "removal_tests.rs"]
+mod removal;
 
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {

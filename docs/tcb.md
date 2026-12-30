@@ -404,6 +404,11 @@ See `spawned_children_are_aborted_after_the_grace_period_and_destroyed_first`,
 
 ### Recent ownership and service boundaries
 
+- [Socket teardown](driver.md#socket-removal-during-delivery) relies on exclusive
+  descriptor ownership and dispatch upgrading under the registration lock.
+  No later dispatch can acquire a removed entry. Failure can retain a weak
+  snapshot but notifies both directions. Detachment before waker drop and
+  service of the self-wake are tested, not verified.
 - Optional inline readiness relies on a descriptor-local mutex and
   OnceLock overflow path. Both paths require syscall recheck. The
   generation checks do not establish kernel event delivery.

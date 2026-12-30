@@ -59,6 +59,38 @@ checks the pending error and peer address. For multiple addresses the
 and its original deadline when starting a second one. It only builds the
 set of concurrent attempts when they overlap. See [I/O cancellation](io.md).
 
+## Socket removal during delivery
+
+A write event could make the owner drop the last **read** waker. Started tasks
+cannot move in this core. In `LocalExecutor::dispatch`, a self-wake is still
+`Notified` during the look between poll and `Pending`. If that destructor
+waits for the next poll, the owner cannot put the task back in its FIFO.
+
+`PollState` owns its listener queue. An ordinary borrowed read cancels its
+listener on drop. But forgetting a pending read leaves the waker in the
+socket's `Interest`. Dispatch upgrades a weak reference under the registry
+lock, then releases that lock. If another thread drops or extracts the
+socket during write notification, dispatch can have the last reference.
+
+After invalidating the key, `Home::remove` checks for another strong
+reference. If there is one, the removing thread detaches abandoned borrowed
+listeners on both sides and drops their wakers outside the locks. Exclusive
+teardown rules out a live borrower. This adds one count read at teardown,
+not on readiness or dispatch. Moving a live registration does **not** retire
+its listeners. This cannot protect against a callback already selected by
+an event, or make an arbitrary blocking callback return.
+
+The [native replay](../crates/ritsu/src/io/removal_tests.rs) holds dispatch
+in a write callback while another thread drops, extracts, promotes, evicts
+or fails the queue and retires the socket. It checks both owned and forgotten
+borrowed waits. The [destructor](../crates/ritsu/src/io/removal_probe.rs)
+waits for the owner's next poll, reporting a wrong-thread drop instead of
+hanging. With the original removal body both listener implementations failed
+on the forgotten read. Run `cargo +stable test --locked -p ritsu --lib removal_during_delivery`
+with and without `--features inline-readiness`. These are schedule tests;
+the [registration proof](io.md#registration-proof-boundary) does not prove
+reference lifetimes or callback progress.
+
 ## Watchdog
 
 The shared reactor samples active owners at 10 ms intervals. If an attended,

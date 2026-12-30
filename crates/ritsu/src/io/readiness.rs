@@ -46,6 +46,14 @@ pub(super) struct Direction {
 }
 
 impl Direction {
+    #[cfg(all(test, not(miri)))]
+    pub(super) fn abandon(&self, cx: &mut Context<'_>) {
+        // Forget the borrowed registration just as forgetting a pending read would.
+        let mut wait = self.futures.listen();
+        assert!(Pin::new(&mut wait).poll(cx).is_pending());
+        std::mem::forget(wait);
+    }
+
     pub(super) fn notify_guarded(&self) {
         self.futures.notify_guarded();
         self.polls.notify_guarded();
@@ -61,6 +69,12 @@ pub(super) struct Interest {
 }
 
 impl Interest {
+    // Exclusive teardown precludes live borrowers. PollState owns its queue.
+    pub(super) fn retire_abandoned(&self) {
+        self.readers.futures.retire();
+        self.writers.futures.retire();
+    }
+
     pub(super) fn fail(&self, error: Errno) {
         let _ = self.failure.set(error);
         self.readers.notify_guarded();

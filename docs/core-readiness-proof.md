@@ -117,9 +117,43 @@ repeat a generation, truncate either field or allow an older event.
 This is not unconditional non-reuse. At one full period the bit pattern can
 repeat. Both `deliver` and `remove_with` check the generation under the
 source lock. Delivery now calls `set` under that lock without cloning a source.
-The lock order is fetch, sources, waiter table. A sink there may only move
-wakers into the batch. Neither this call discipline nor a bound on how long
-a worker retains an event follows from the arithmetic.
+The lock order here is sources, then waiter table. A sink there may only
+move wakers into the batch. Neither this call discipline nor a bound on how
+long a worker retains an event follows from the arithmetic.
+
+## Socket removal during delivery
+
+**The prototype cannot hide a movable self-wake this way.** In the
+[experimental replay](https://github.com/mkusaka/ritsu/blob/exp/price-of-help/docs/price-of-help.md#socket-removal-during-inspection)
+(seed 188, order 3), worker 2 was stopped in a timer destructor. Worker 0
+held its task's self-wake after turn 14. Still inside fetch, it cloned a
+source for a write event and unlocked the table. Worker 1 removed the
+socket. Worker 0 then released the last reference, blocking in the opposite
+read waker's destructor before the task reached a queue. Worker 1 found no
+work. The missing runnable was not the socket reader.
+
+Here `Driver::look` returns raw events and releases the queue role. With
+events, `Shared::work` publishes and offers the movable `again` **before**
+`deliver` looks up a source. With nothing to deliver it skips delivery
+rather than risk a newly due timer. `deliver` borrows through `set`, so
+removal cannot take the table reference during collection. The [local
+executor](local-executor-new-core.md) has no stealable work but shares this
+second safeguard. The [present core](driver.md#socket-removal-during-delivery)
+needed a different fix for forgotten borrowed waits.
+
+`cargo +stable test --locked -p ritsu-core-proto --lib removal_during_delivery -- --nocapture`
+runs the [native schedules](../crates/ritsu-core-proto/src/removal_tests.rs).
+One self-waking task forces its own thread to deliver a write edge. At
+lookup the worker queue already contains one movable task and the remover
+cannot take the source lock. It then drops, extracts or closes; a foreign
+wait also promotes a private watch. Close is exercised directly, not a
+claim that normal shutdown overlaps this look. The read destructor waits
+for repoll. Retaining a clone past the lock in the control puts the last
+drop on the dispatcher and must fail that assertion, even though publication
+still precedes it. These are tests, not a proof of scheduling or a bound
+on callbacks. The [`edge_calls` proof](../crates/ritsu-core-proto/proofs/readiness.rs)
+covers the [rows and drain](#what-happens-under-the-source-lock), not these
+lifetimes.
 
 ## Open compositions and next checks
 

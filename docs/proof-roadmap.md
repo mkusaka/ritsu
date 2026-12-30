@@ -62,7 +62,7 @@ cover cancellation, failure and shutdown, not just the successful transition.
 | [Present core](worker-induction.md) | Worker induction and [vacancy projections](vacancy-proof.md) cover admission, retry and close batches. | [FIFO progress](temporal.md) is conditional model evidence; full dispatch linkage open. |
 | [New core](core-park-proof.md) | SC seat steps, locked FIFO debits, [receiver and restart decisions](core-scopes-proof.md) and [shutdown projections](shutdown-proof.md) checked. | Stock races tested; unbounded conservation, callback delivery and payload identity open. |
 | [Timers](core-timers-proof.md) | Issued keys before exhaustion protect replacements; due positions reach one direct request after guard release on normal drain. | Loom races renewal and fire; concurrent alarm coverage and driver service open. |
-| [Network I/O](core-readiness-proof.md) | SC reports, ticket rows, ordered scratch requests and deferred deque drain checked; keys separate before wrap. | Migration tested; source lifetime and retry coverage open. |
+| [Network I/O](core-readiness-proof.md) | SC reports, ticket rows, ordered scratch requests and deferred deque drain checked; keys separate before wrap. | Migration and [removal during delivery](core-readiness-proof.md#socket-removal-during-delivery) tested; source lifetime and retry coverage open. |
 | [Channels and sync](p0.md) | FIFO transfer, permit withdrawal and mutex restoration checked. | Loom samples races; callback resolution and repoll assumed. |
 | [Blocking](blocking-proof.md) | Queue places and reply settlement checked with supplied outcomes. | Timeout and panic tested; worker service and cross-pool permit conservation assumed. |
 

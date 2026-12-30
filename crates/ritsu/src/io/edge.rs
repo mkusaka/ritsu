@@ -30,6 +30,15 @@ pub(super) enum Registration<'a> {
 }
 
 impl Edge {
+    pub(super) fn retire(&self) {
+        // Overflow listeners own their queue. Only the direct slot borrows.
+        let held = {
+            let State { high, slot } = &mut *self.state.lock().unwrap();
+            detach_edge(slot, *high)
+        };
+        crate::primitives::retire_committed(held);
+    }
+
     pub(super) fn listen(&self) -> Registration<'_> {
         let id = {
             let mut state = self.state.lock().unwrap();

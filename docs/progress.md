@@ -3424,3 +3424,17 @@ called the function-only snippets on loopback. These are tests, not proofs or
 measurements. The [delivery plan](package-delivery.md) lists the local patches,
 private replay manifest and repository fixtures that still separate this from
 a registry install. Which runtime helpers should have their own public names?
+
+## 2026-12-30 — Socket removal during delivery
+
+The [prototype](core-readiness-proof.md#socket-removal-during-delivery) already
+publishes a movable self-wake before source lookup. The [present core](driver.md#socket-removal-during-delivery)
+could drop a forgotten read waker on the owner before requeueing its task.
+Both listener implementations failed with the old removal body. Teardown
+now takes those wakers when dispatch holds another reference.
+
+`cargo +stable test --locked -p ritsu -p ritsu-core-proto --lib removal_during_delivery -- --nocapture`
+passed on macOS, including the expected failure with a retained clone.
+Repeat for `-p ritsu --features inline-readiness`. These are native schedules,
+not proofs; they assume kernel service and returning selected callbacks.
+Can the checked batch history cover the last source reference through removal?
