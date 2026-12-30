@@ -1,7 +1,10 @@
-//! Changes of the retry line under the room lock. No selection spends a unit.
-use std::collections::BTreeMap;
+//! Locked admission steps. Selecting a grant spends a seat; selecting a retry does not.
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(verus_only)]
-use vstd::{prelude::*, std_specs::btree::btree_map_wf};
+use vstd::{
+    prelude::*,
+    std_specs::btree::{btree_map_wf, btree_set_wf},
+};
 
 #[cfg_attr(verus_only, verus_spec(old_wake =>
     requires btree_map_wf(old(line)), old(place).is_none() ==> *old(next) < u64::MAX,
@@ -77,6 +80,53 @@ pub(super) fn credit(free: &mut usize, units: usize) -> usize {
     let before = *free;
     *free += units;
     before
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Choice<G, R> {
+    Grant(G),
+    Retry(u64, R),
+}
+
+// Only the runtime seat room mixes lines. Every grant there costs one.
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires btree_map_wf(old(grants)), btree_map_wf(old(retries)), btree_set_wf(old(served)),
+        !old(grants)@.dom().is_empty(), !old(retries)@.dom().is_empty(), *old(free) > 0,
+        super::super::separate(old(grants)@,old(served)@),
+        forall|k:u64| #[trigger] old(grants)@.contains_key(k) ==> old(grants)@[k].0 == 1,
+    ensures btree_map_wf(final(grants)), btree_map_wf(final(retries)), btree_set_wf(final(served)),
+        super::super::separate(final(grants)@,final(served)@),
+        super::contest(old(grants)@,old(retries)@,*old(retry_next),
+            final(grants)@,final(retries)@,*final(retry_next),out),
+        match out {
+            Choice::Retry(_,_) => *final(free) == *old(free) && final(served)@ == old(served)@,
+            Choice::Grant(_) => *final(free) + 1 == *old(free) &&
+                final(served)@ == old(served)@.union(old(grants)@.dom().difference(final(grants)@.dom())),
+        },
+))]
+pub(super) fn contest<G, R>(
+    grants: &mut BTreeMap<u64, (usize, G)>,
+    retries: &mut BTreeMap<u64, R>,
+    served: &mut BTreeSet<u64>,
+    free: &mut usize,
+    retry_next: &mut bool,
+) -> Choice<G, R> {
+    if *retry_next {
+        *retry_next = false;
+        let (id, binding) = first(retries).unwrap();
+        Choice::Retry(id, binding)
+    } else {
+        *retry_next = true;
+        let (id, (units, wake)) = first(grants).unwrap();
+        *free -= units;
+        served.insert(id);
+        #[cfg(verus_only)]
+        proof! {
+            assert(served@ =~= old(served)@.union(old(grants)@.dom().difference(grants@.dom())));
+            assert(super::removed(old(grants)@,grants@,id,(units,wake)));
+        }
+        Choice::Grant(wake)
+    }
 }
 
 // Several returns to one stopped word can settle under one lock. Do not

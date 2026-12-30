@@ -8,7 +8,7 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | --- | --- | --- | --- |
 | A publication prevents sleep or leaves a call outstanding | `runtime::give` → `tell`, `Marks::take_asleep`, `Duty::park`, `Marks::{try_park,set_token,take_token}` | `watch.rs` proves duty with substitute marks; `runtime_loom` tests production races | A request can strand a worker indefinitely |
 | Exactly one queue or hand owns each live runnable until poll or retirement | `push`, `push_woken`, `take_half`, `steal`, `hand_or_keep`, `distribute`, pinned push/pop | Runtime tests; task rights cover poll authority, not location | Lost requests or duplicate execution attempts |
-| Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{try_take,refill,settle}`, `State::serve`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
+| Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{attempt,refill,settle}`, `State::release`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
 | Each placement charges exactly one destination; no exclusive slot issued twice | `Batch::place`, runtime `place` | `proofs/place.rs` proves choice and saturating update, not reservation | Overcommit if a load estimate is used as a permit |
 
 ## Second pass: obligations before implementation
@@ -275,7 +275,7 @@ checks the calls connecting the phase decision, refusal and worker loop;
 | A fitting head has a server, even during cancellation | `Take::{poll,leave}`, `Room::{give_back,settle,serve}` | Locked FIFO proved given valid tickets; stop versus return tested | A client can strand other requests despite available units |
 | Close hands every registered waiter and observer to notification | `Room::close`, `Closed::poll`, `Later::run` | Tested in part; callback progress assumed | Shutdown can leave a client asleep |
 
-[Locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
+For grants alone, [locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
 new request when closed, when anyone waits or when it does not fit. Each
 iteration removes the minimum key, charges the exact request, records its
 reservation and appends its waker. It stops at the first request that does
@@ -301,15 +301,36 @@ unbounded concurrent refills or returns.
 `Spawner::retry_seat` is the internal wait for the public adapter at replacement.
 It is **not** `wait_for_seat` or the prototype's scope-aware `spawn_wait`.
 Those keep FIFO reservations. The first retry caller stops the stock under
-its existing lock and checks again. A return serves grants first, then
-notifies at most one retry per newly free place. Only a successful poll
-spends a place. A competitor can take it first; a loser rearms with the
-same ticket. As in the present core there is no bound against competitors,
-and keeping a notified future idle can delay the next wake, not hold capacity.
+its existing lock and checks again. Only runtime seats mix the lines; each
+request costs one. When both wait, **alternate per returned seat**, starting
+with a grant. A single line does not change the turn. This includes refunds
+of uncollected grants and every seat in a stock settlement. Either fixed
+priority can starve the other line. One shared arrival order also fails: a
+retry can lose to an immediate submission and rearm under its old number
+before each return, indefinitely passing the same grant.
 
-The [retry line](../crates/ritsu-core-proto/src/room/retry.rs) removes the
-binding before deferring a callback. Cancellation hands a selected retry to
-the oldest parked ticket. A failed callback advances strictly through the
+A grant spends a seat. A retry removes just its binding. An immediate caller
+can still take that seat, even before delivery. While grants wait, the
+[room](../crates/ritsu-core-proto/src/room/retry.rs) tracks these free offers
+by ticket and binding identity. Grants can spend new returns, not an earlier
+offer. A take retires one offer. Cancellation or a panicking callback hands
+a still-free offer to the first grant. No user callback runs under the lock.
+
+With one seat there need never be another event. In the [present core](../crates/ritsu/src/runtime/vacancy.rs)
+a live but unpolled receiver can leave the next waiter asleep until a new
+return, cancellation or close. Retries alone keep that behavior. A **mixed**
+notification instead fails if its offer is still outstanding 10 ms after the
+wake returns. The process timer then passes it to a grant (immediately if
+the timer driver cannot start). The timeout is a grace period, not a measured
+poll bound. A slow receiver can lose and rearm. A stale timer keeps no room
+alive and cannot spend a new offer. This costs a timer per outstanding mixed
+notification, including a later check even if already taken. There is one
+initial call per seat at most; a failed attempt, including expiry, can add a
+handoff. Without an expiry, a second call after a successful wake could be
+forbidden only by accepting that a silent receiver can strand a grant.
+
+Without an outstanding mixed offer, cancellation forwards a selected retry
+to the oldest parked ticket. A failed callback advances strictly through the
 original cohort, reading current bindings. Both compete for one handoff bit
 per binding. A rearm after selection gets a fresh bit. A displaced waker
 can release a place synchronously: register first, discard outside the lock,
@@ -317,7 +338,7 @@ then check again. If selected in that window, pass the signal even on
 success. Close detaches every parked binding; already selected calls are
 still due. Fresh tickets fail closed on exhaustion rather than wrap.
 
-Lock acquisitions / user capacity wakes per return, by code inspection:
+Lock acquisitions / user capacity wakes per return with retries alone, by code inspection:
 
 | Uncontended case | Present core | Prototype retry |
 | --- | --- | --- |
@@ -340,10 +361,27 @@ failed delivery and close. A cut composes credit, real FIFO service, retry
 selection and a possible debit. Induction over arbitrary finite histories
 balances credits against grants and takes, and bounds initial notifications
 by returns. Another induction bounds failure chains by the remaining ticket
-range even with arbitrary intervening changes. Ten retry controls supplement
-the six FIFO controls. The return credit, ticket identity, locked range
-minimum, handoff swap, stock transitions, adapter wiring and callback progress
-are premises or outside the proof. No fairness or weak-memory claim.
+range even with arbitrary intervening changes.
+
+`contest` checks the production choice, minimum removal, turn change and
+exact grant debit or unchanged free count. `overtakes` uses that same
+postcondition in an induction over unbounded histories. With `a` older
+bindings in the same line, rank is `2a` plus one if the other line has the
+turn. Each returned seat while the binding remains parked reduces rank by
+at least one. Fresh arrivals cannot raise it. Each older retry rearming can
+add two. Thus at most `2(a + r) + 1` seats pass the binding with `r` such
+rearms (zero for grants). A head with no returning predecessor loses at most
+one turn, even if the other line is refilled before every release. The twelve
+retry controls include both fixed priorities, in addition to six FIFO controls.
+
+This bounds **selection**, not successful admission against an unlimited
+stream of immediate takes. Even with prompt polls, letting a competitor win
+every race can force infinitely many rearms, also with retries alone. Progress
+assumes returning holders, eventual lock and callback service, timer delivery
+and finite older losses for a retry. Projection of batches and intervening
+changes, valid credits, unit grants, non-repeating tickets, range minima,
+stock operations, handoff bits, expiry and adapter wiring are not proved.
+Loom injects expiry at the callback boundary, not through the timer driver.
 
 ### Why the stock proof is still open
 

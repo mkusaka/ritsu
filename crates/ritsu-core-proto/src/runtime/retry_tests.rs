@@ -87,6 +87,115 @@ fn retry_waits_do_not_displace_scope_grants() {
     assert!(pool.try_seat().is_some());
 }
 
+// Refill the other line before *each* return, including in a room with
+// several circulating seats. Never rescue a sleeping victim by polling it.
+fn flood(seats: usize, victim_is_retry: bool) {
+    let room = Arc::new(crate::room::Room::with_batch(seats, 2, 1));
+    assert!(room.try_take(seats));
+    let wait = |retry: bool| {
+        let room = room.clone();
+        async move {
+            if retry {
+                room.retry().await
+            } else {
+                room.take(1).await
+            }
+        }
+    };
+    // Poll inside delivery so the test never races the idle deadline.
+    let mut victim = Box::pin(wait(victim_is_retry));
+    let wake = Arc::new(Callback(Mutex::new(None)));
+    assert!(poll(&mut victim, &wake.clone().into()).is_pending());
+    let (send, recv) = mpsc::channel();
+    *wake.0.lock().unwrap() = Some(Box::new(move || {
+        send.send(poll(&mut victim, Waker::noop())).unwrap();
+    }));
+    for part in [0, 1] {
+        let mut fresh = Box::pin(wait(!victim_is_retry));
+        let calls = Count::park(&mut fresh);
+        room.give_back_at(part).run();
+        if let Ok(result) = recv.try_recv() {
+            assert_eq!(calls.calls(), 0);
+            assert_eq!(result, Poll::Ready(Ok(())));
+            assert_eq!(room.used(), seats);
+            return;
+        }
+        assert_eq!(calls.calls(), 1);
+        assert_eq!(poll(&mut fresh, Waker::noop()), Poll::Ready(Ok(())));
+    }
+    panic!("two overtakes with {seats} seats, retry victim: {victim_is_retry}");
+}
+
+#[test]
+fn grant_flood_one_seat() {
+    flood(1, true);
+}
+#[test]
+fn grant_flood_several_seats() {
+    flood(3, true);
+}
+#[test]
+fn retry_flood_one_seat() {
+    flood(1, false);
+}
+#[test]
+fn retry_flood_several_seats() {
+    flood(3, false);
+}
+
+#[test]
+fn a_mixed_offer_can_be_stolen_but_a_loser_cannot_pass_the_grant_twice() {
+    let room = Arc::new(crate::room::Room::with_batch(1, 1, 1));
+    assert!(room.try_take_at(0));
+    let mut retry = Box::pin(room.retry());
+    let first = Count::park(&mut retry);
+    let mut head = room.take(1);
+    let granted = Count::park(&mut head);
+    let mut next = room.take(1);
+    let behind = Count::park(&mut next);
+    room.give_back_at(0).run();
+    assert_eq!(granted.calls(), 1);
+    assert_eq!(poll(&mut head, Waker::noop()), Poll::Ready(Ok(())));
+    let delivery = room.give_back_at(0);
+    assert_eq!(room.used(), 0);
+    assert!(room.try_take_at(0));
+    delivery.run();
+    assert_eq!((first.calls(), behind.calls()), (1, 0));
+    assert!(poll(&mut retry, &first.clone().into()).is_pending());
+    room.give_back_at(0).run();
+    assert_eq!((first.calls(), behind.calls()), (1, 1));
+    drop(next); // Refund of an uncollected grant is another return.
+    assert_eq!(first.calls(), 2);
+    assert_eq!(poll(&mut retry, Waker::noop()), Poll::Ready(Ok(())));
+}
+
+#[test]
+fn an_idle_mixed_receiver_cannot_strand_the_last_grant() {
+    let (_rt, pool, held) = one();
+    let mut retry = Box::pin(pool.retry_seat());
+    let notice = Count::park(&mut retry);
+    let mut first = pool.wait_for_seat().unwrap();
+    let granted = Count::park(&mut first);
+    let mut next = pool.wait_for_seat().unwrap();
+    let (send, recv) = mpsc::channel();
+    assert!(poll(&mut next, &callback(move || send.send(()).unwrap())).is_pending());
+    drop(held);
+    assert_eq!(granted.calls(), 1);
+    drop(first);
+    assert_eq!(notice.calls(), 1);
+    // No further release, cancellation, or poll can rescue the scope here.
+    recv.recv_timeout(LIMIT).unwrap();
+    assert!(pool.try_seat().is_none());
+    assert_eq!(poll(&mut next, Waker::noop()), Poll::Ready(Ok(())));
+    assert!(poll(&mut retry, &notice.clone().into()).is_pending());
+    drop(pool.taken_seat());
+    assert_eq!(notice.calls(), 2);
+    assert!(matches!(
+        poll(&mut retry, Waker::noop()),
+        Poll::Ready(Ok(_))
+    ));
+}
+
 #[test]
 fn retry_refusal_precedes_cancellation_and_wakes_everyone() {
     let (rt, pool, held) = one();

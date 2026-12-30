@@ -8,8 +8,8 @@
 //!   dropped, holds them**, and others wait for those units.
 //! - No code of a user runs under the lock.
 //!
-//! Public runtime admission has a separate retry line. It is told about newly free places
-//! after grants, without taking them away from other callers. See `room/retry.rs`.
+//! Runtime seats alternate grants and non-reserving retries when both lines wait.
+//! An offered seat stays open to immediate submission. See `room/retry.rs`.
 //!
 //! **With a stock** a room serves callers that mostly take one unit, such as the tasks of a
 //! runtime. Each part, one for each worker, keeps some free units in a word of its own. So
@@ -83,6 +83,9 @@ struct State {
     waiting: BTreeMap<u64, (usize, Waker)>,
     issued: u64,
     retries: BTreeMap<u64, retry::Binding>,
+    retry_next: bool,
+    // Free seats offered while a grant waits. A competing take retires an offer.
+    offers: BTreeMap<u64, Arc<crate::sys::sync::atomic::AtomicBool>>,
     #[cfg(feature = "counters")]
     waits: u64,
     /// Calls that have their units and were not polled since.
@@ -94,11 +97,6 @@ struct State {
 impl State {
     fn take(&mut self, units: usize) -> bool {
         line::take(&self.waiting, self.closed, &mut self.free, units)
-    }
-
-    /// Serve the calls at the front that fit. The caller wakes them after the lock.
-    fn serve(&mut self) -> Vec<Waker> {
-        line::serve(&mut self.waiting, &mut self.served, &mut self.free)
     }
 }
 
@@ -204,6 +202,8 @@ impl Room {
                 waiting: BTreeMap::new(),
                 issued: 0,
                 retries: BTreeMap::new(),
+                retry_next: false,
+                offers: BTreeMap::new(),
                 #[cfg(feature = "counters")]
                 waits: 0,
                 served: BTreeSet::new(),
@@ -269,7 +269,9 @@ impl Room {
     fn refill(&self, part: usize) -> bool {
         let stock = self.stock();
         let mut state = self.state.lock().unwrap();
-        // Somebody waits, or the room is closed.
+        if !state.offers.is_empty() {
+            return state.compete(None);
+        }
         if state.closed || !state.waiting.is_empty() {
             return false;
         }
@@ -305,10 +307,9 @@ impl Room {
     /// Serve the line and end the lock. Parts that were stopped for the line go on without one.
     fn serve(&self, mut state: MutexGuard<'_, State>, units: usize) -> Later {
         let before = self.is_stopped(&state);
-        let free = retry_steps::credit(&mut state.free, units);
-        let mut wake = state.serve();
-        state.notify(free, &mut wake);
+        let wake = state.release(units);
         self.go_on(before, &state);
+        drop(state);
         wake.into_iter().collect()
     }
 
@@ -349,10 +350,16 @@ impl Room {
         })
     }
 
-    /// Take units without waiting. This also fails after the close, and while a call waits whose
-    /// units are not there yet.
+    /// Take units without waiting. An immediate submission can race a notified retry.
     pub fn try_take(&self, units: usize) -> bool {
+        self.attempt(units, true)
+    }
+
+    fn attempt(&self, units: usize, compete: bool) -> bool {
         let mut state = self.state.lock().unwrap();
+        if compete && units == 1 && !state.offers.is_empty() {
+            return state.compete(None);
+        }
         if let Some(stock) = self.stock.as_ref().filter(|_| !self.is_stopped(&state)) {
             // Nothing leaves the room meanwhile. So these units are enough at one moment, or
             // too few at the moment of the last look.
@@ -395,6 +402,7 @@ impl Room {
         }
         let watching = std::mem::take(&mut state.watching);
         let waiting = std::mem::take(&mut state.waiting);
+        state.offers.clear();
         let retries = retry_steps::close(&mut state.retries);
         drop(state);
         let waiting = waiting.into_values().map(|(_, waker)| waker);
@@ -460,7 +468,7 @@ impl Future for Take {
         if this.place.is_none() {
             // Before it takes anything. A call that waits is served by others and never yields.
             ready!(budget::poll_available(context));
-            if this.room.try_take(this.units) {
+            if this.room.attempt(this.units, false) {
                 budget::spend();
                 return Poll::Ready(Ok(()));
             }
@@ -519,15 +527,23 @@ impl Take {
         };
         let mut state = self.room.state.lock().unwrap();
         let stopped = self.room.is_stopped(&state);
-        let State {
-            waiting,
-            served,
-            free,
-            ..
-        } = &mut *state;
-        let before = *free;
-        let (mut wake, old) = line::leave(waiting, served, free, number, self.units);
-        state.notify(before, &mut wake);
+        let (wake, old) = if state.retries.is_empty() && state.offers.is_empty() {
+            let State {
+                waiting,
+                served,
+                free,
+                ..
+            } = &mut *state;
+            line::leave(waiting, served, free, number, self.units)
+        } else {
+            let old = state.waiting.remove(&number);
+            let units = if state.served.remove(&number) {
+                self.units
+            } else {
+                0
+            };
+            (state.release(units), old)
+        };
         self.room.go_on(stopped, &state);
         drop(state);
         (wake.into_iter().collect(), old.map(|(_, waker)| waker))

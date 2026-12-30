@@ -11,6 +11,8 @@ WRONG = [
 ]
 
 RETRY = [
+    ("grants always first", "if *retry_next {", "if false {"),
+    ("retries always first", "if *retry_next {", "if true {"),
     ("requeue behind newcomers", "Some(id) => id,", "Some(id) => *next,"),
     ("lose cancellation handoff", "!closed && !passed && old.is_none()", "false"),
     ("wake on withdrawal before selection", "!passed && old.is_none()", "!passed"),
