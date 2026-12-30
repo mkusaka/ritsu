@@ -417,6 +417,7 @@ BALANCE = [
     ("single-20000", 1000, SMALL, "=20000", "plain"),
     ("single-5000-64", 64, SMALL, "=5000", "plain"),
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
+    ("rest-burst-64", 64, SMALL, "=rest-burst", "plain"),
 ]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
 BLOCKED_HELP = {f"blocked-worker-{part}": f"rescue-{part}" for part in ("first", "series")}
@@ -558,8 +559,10 @@ def socket_sample(case, runtime, cpus):
             row["near"] = float(line[2])
         elif line[0] == "average":
             row["mean_us"], row["p90_us"] = map(float, line[1:])
-        elif line[0] == "lag" and float(line[3]) > 100:
-            raise defaults.Failure(f"the client was late, {line[3]} us at p99")
+        elif line[0] == "lag":
+            row["launch_p99_us"] = float(line[3])
+            if row["launch_p99_us"] > 100:
+                raise defaults.Failure(f"the client was late, {line[3]} us at p99")
         elif line[0] == "latency" and "." in line[2]:
             # The other client has no owners.
             row |= {name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[2:])}
@@ -569,6 +572,8 @@ def socket_sample(case, runtime, cpus):
                 continue
             prefix = "" if line[1] == "all" else line[1] + "_"
             row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[3:])}
+    if load == "=rest-burst" and not (79.2 <= row.get("per_second", 0) <= 80.8 and row.get("near", 0) >= .75):
+        raise defaults.Failure("rest bursts did not deliver 80 replies/s with at least 75% close arrivals")
     return row
 
 
@@ -823,7 +828,8 @@ def prototype_counts(options):
     """Counts of the prototype beside those of Ritsu and Tokio. They have no limits yet."""
     build()
     # The allocation binary has no builder switch; prototype-work counts the join.
-    names = [name for name in options.runtimes if is_prototype(name) and name != SHARDS]
+    names = [name for name in options.runtimes if is_prototype(name)
+             and name.partition("@")[0].partition("+")[0] != SHARDS]
     build_prototypes(names)
     build_prototypes(names, counters=True)
     rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]

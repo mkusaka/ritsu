@@ -30,5 +30,30 @@ has at most eight outstanding exchanges; it has no guarantee against parking.
 The deciding screen uses the [adaptive rules](adaptive-lookout.md) and
 [join guardrails](shard-lookout.md#screen-fixed-before-timing-on-x64-and-arm64).
 Use paired free hosts on both Linux architectures, with CPU/reply and p99 on
-the same rows; report p99.9 and service checks separately. Do not adopt an arm
-from the instruction counts.
+the same rows; report p99.9 and service checks separately. The rest workload
+schedules eight requests together every 100 ms across 64 connections. Require
+80 replies/s ±1%, launch p99 ≤100 µs and at least 75% of arrivals within 25 µs
+of the preceding one. Compare the entire burst against the unchanged joined
+arm: at most 3% more CPU/reply or p99. The first- and series-help tests are
+separate from these burst results. Do not adopt an arm from the counts.
+
+## Dispatch (integrator only)
+
+Publish the integrated ref with `c33085b0` available as the unchanged joined
+control. Verify `LONG_RUNNER` is unset or free. Use eight rotating rounds on
+three hosts per architecture; the duplicate adaptive control detects drift.
+
+```sh
+for runner in ubuntu-24.04 github-arm64; do
+  gh workflow run prototype.yml --repo mkusaka/ritsu --ref "$REF" -f runner="$runner" \
+    -f groups='["any"]' -f hosts='[1,2,3]' -f rounds=8 -f workers=2 -f window=10000 -f checks=true \
+    -f runtimes='ritsu,tokio,proto-lazy,proto-lazy-adaptive,proto-lazy-adaptive@w2,proto-lazy-shards+c33085b0,proto-lazy-shards' \
+    -f only='^(single-(5000|20000)(-64)?|rest-burst-64|closed-64-64|busy-worker|even-paced|paced-64|blocked-worker(-first|-series)?)$'
+done
+```
+
+Download each architecture's artifacts separately; compare shared rounds by
+host and scenario. Require at least three qualified matches on each host and
+check the existing adaptive-reference CPU and service limits before ranking
+arms. Keep raw rows, environment, throughput, lag and p99.9. If the result
+qualifies, run the separate same-depth replay screen before any paid run.
