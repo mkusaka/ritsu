@@ -328,8 +328,9 @@ fn main() -> std::io::Result<()> {
   drained and shut down.
 - Operations wait when the queue is full. The capacity bounds queued work, not the
   number of callers.
-- A cancelled operation may still happen. A cancelled read can move the file
-  position and lose the data.
+- A cancelled operation may still happen. An admitted `read_owned` or
+  `read_vectored` can advance the cursor and lose the data. `AsyncRead::read`
+  seeks back on cancellation, which cannot recover bytes on a pipe.
 - `File` borrows the `FileSystem`. A spawned task can own a file opened through
   `shared`. With a private service, own an `Arc<FileSystem>` and open the file in
   the task.
