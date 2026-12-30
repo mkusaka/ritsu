@@ -12,6 +12,8 @@ mod reply;
 mod shield;
 mod shutdown;
 mod spawn_error;
+#[cfg(test)]
+mod wait_body;
 mod vacancy;
 pub use builder::RuntimeBuilder;
 pub use context::NoRuntime;
