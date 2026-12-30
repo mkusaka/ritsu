@@ -107,6 +107,14 @@ fn supervisor_defaults_and_cooperative_budget() {
     assert_eq!(spec.healthy_after, Duration::from_secs(60));
     assert_eq!(spec.grace, Some(Duration::from_secs(60)));
     assert_eq!(spec.cleanup, Some(Duration::from_secs(5)));
+
+    // An immediate failure charges the restart window before the delay.
+    for (seconds, count) in [(10, 7), (60, 12)] {
+        let window = Duration::from_secs(seconds);
+        let before: Duration = (0..count - 1).map(|n| spec.backoff.delay(n)).sum();
+        assert!(before < window);
+        assert!(before + spec.backoff.delay(count - 1) >= window);
+    }
 }
 
 #[test]

@@ -284,7 +284,8 @@ fn jitter_covers_its_inclusive_range() {
     assert_eq!(Jitter::Full.apply(delay, &mut high), delay);
     assert_eq!(Jitter::Equal.apply(delay, &mut low), ns(51));
     assert_eq!(Jitter::Equal.apply(delay, &mut high), delay);
-    assert!(Jitter::Full.apply(Duration::MAX, &mut high) <= Duration::MAX);
+    assert_eq!(Jitter::Full.apply(Duration::MAX, &mut high), ns(u64::MAX));
+    assert_eq!(Jitter::Full.apply(Duration::MAX, &mut low), ns(0));
     // Reference output of SplitMix64 with seed zero.
     let mut random = SplitMix64::new(0);
     assert_eq!(random.next_u64(), 0xe220_a839_7b1d_cdaf);
