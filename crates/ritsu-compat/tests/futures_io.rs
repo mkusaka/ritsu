@@ -79,6 +79,10 @@ fn cancelled_read_keeps_data_and_the_stream_can_be_unwrapped() {
 
 #[test]
 fn futures_stream_gets_ritsu_traits() {
+    let mut wrapper = FromFutures::new(vec![1]);
+    wrapper.get_mut().push(2);
+    assert_eq!(wrapper.get_ref(), &[1, 2]);
+    assert_eq!(wrapper.into_inner(), [1, 2]);
     within(async {
         let source = FromFutures::new(Cursor::new(b"line one\nrest".to_vec()));
         let mut lines = BufReader::with_capacity(4, source).unwrap();

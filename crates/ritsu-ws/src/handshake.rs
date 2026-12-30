@@ -53,8 +53,8 @@ impl fmt::Debug for UpgradeRequest<'_> {
 }
 
 impl<'a> UpgradeRequest<'a> {
-    /// Header names are compared without case. Values carry no surrounding
-    /// whitespace. Repeated headers are separate entries.
+    /// Header names are compared without case. Supply values without
+    /// surrounding whitespace and repeated headers as separate entries.
     pub fn new(
         method: &'a str,
         target: &'a str,

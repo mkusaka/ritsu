@@ -9,6 +9,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[test]
 fn both_directions_work_without_a_tokio_runtime() {
+    let mut nested = FromTokio::new(Compat::new(vec![1]));
+    nested.get_mut().get_mut().push(2);
+    assert_eq!(nested.get_ref().get_ref(), &[1, 2]);
+    assert_eq!(nested.into_inner().into_inner(), [1, 2]);
     const TOTAL: usize = 1 << 20;
     let ex = LocalExecutor::new();
     ex.run_until(timeout(Duration::from_secs(20), async {

@@ -48,3 +48,41 @@ fn documented_frame_buffer_and_timer_defaults() {
     assert_eq!(c.idle_timeout, Some(Duration::from_secs(60)));
     assert_eq!(c.message_timeout, Some(Duration::from_secs(300)));
 }
+
+#[test]
+fn control_opcodes_and_message_boundaries() {
+    use ritsu_ws::frame::{Decoder, Limits, Opcode, Role};
+    use ritsu_ws::{CloseCode, CloseFrame};
+    for op in [Opcode::Ping, Opcode::Pong, Opcode::Close] {
+        assert!(op.is_control());
+    }
+    for op in [Opcode::Continuation, Opcode::Text, Opcode::Binary] {
+        assert!(!op.is_control());
+    }
+    let mut decoder = Decoder::new(Role::Client, Limits::default());
+    assert!(decoder.is_idle());
+    decoder.decode(&mut [0x01, 1, b'a']).unwrap();
+    assert!(!decoder.is_idle());
+    decoder.decode(&mut [0x80, 0]).unwrap();
+    assert!(decoder.is_idle());
+    let reason = format!("{}x", "é".repeat(61));
+    let frame = CloseFrame::new(CloseCode::NORMAL, &reason).unwrap();
+    assert_eq!(frame.reason(), reason);
+    assert_eq!(frame.to_bytes().len(), 125);
+    assert!(CloseFrame::new(CloseCode::NORMAL, "é".repeat(62)).is_err());
+}
+
+#[test]
+fn handshake_accessors_keep_case_target_and_repeated_fields() {
+    use ritsu_ws::handshake::{ClientRequest, UpgradeRequest};
+    let fields = [("X", b"1".as_slice()), ("x", b"2".as_slice())];
+    let request = UpgradeRequest::new("Get", "/a?b", fields);
+    assert_eq!(request.method(), "Get");
+    assert_eq!(request.target(), "/a?b");
+    assert_eq!(request.headers().collect::<Vec<_>>(), fields);
+    let client = ClientRequest::new("example.org", "/a?b").start().unwrap();
+    assert_eq!(client.target(), "/a?b");
+    assert!(client
+        .headers()
+        .any(|(name, value)| name.eq_ignore_ascii_case("host") && value == "example.org"));
+}
