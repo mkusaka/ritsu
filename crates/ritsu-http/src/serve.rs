@@ -1,7 +1,7 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
     monitor::{Event, Monitor, Stage},
-    transport::now,
+    transport::{guarded, now},
     Error, Exchange, ServerConfig, ServerConnection,
 };
 use ritsu::{
@@ -190,10 +190,14 @@ where
             let (setup, handler, config) = &*shared;
             // Responses are written whole, so delaying them gains nothing.
             let _ = stream.set_nodelay(true);
-            let ready = timeout(config.setup_timeout, setup(stream));
+            let ready = timeout(config.setup_timeout, guarded(|| setup(stream)));
             let stream = match either(ready, closing.cancelled()).await {
-                Either::Left(Ok(Ok(stream))) => stream,
-                Either::Left(Ok(Err(error))) => return Err((Stage::Setup, error.into())),
+                Either::Left(Ok(Some(Ok(stream)))) => stream,
+                Either::Left(Ok(Some(Err(error)))) => return Err((Stage::Setup, error.into())),
+                Either::Left(Ok(None)) => {
+                    let error = io::Error::other("the setup function panicked");
+                    return Err((Stage::Setup, error.into()));
+                }
                 Either::Left(Err(_)) => {
                     return Err((Stage::Setup, Error::Timeout("connection setup")));
                 }
