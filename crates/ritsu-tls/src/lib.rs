@@ -2,6 +2,7 @@
 //! work. This crate only moves its records over a [`Transport`].
 //!
 //! See [`TlsStream`] for the exact buffering and cancellation guarantees.
+//! Enable `http` for `ritsu_tls::http::HttpsConnector` and its batch example.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

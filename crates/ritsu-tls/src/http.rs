@@ -1,5 +1,30 @@
 //! TLS for the `ritsu-http` client.
 //!
+//! Run at most eight requests through body consumption, not just until
+//! headers arrive. `buffered` retains results in input order, so return
+//! lengths rather than keeping every body. [`HttpsConnector`] also accepts
+//! plain HTTP; this example constructs only HTTPS URLs and disables redirects.
+//!
+//! ```
+//! use ritsu::future::buffered;
+//! use ritsu_http::{Client, ClientConfig, Error, TcpConnector};
+//! use ritsu_tls::{http::HttpsConnector, rustls};
+//!
+//! async fn sizes(tls: rustls::ClientConfig) -> Vec<Result<usize, Error>> {
+//!     let mut config = ClientConfig::default();
+//!     config.max_redirects = 0;
+//!     let client = Client::new(HttpsConnector::new(TcpConnector::new(), tls), config);
+//!     let requests = (0..50).map(|i| {
+//!         let client = &client;
+//!         async move {
+//!             let mut response = client.get(&format!("https://example.org/{i}")).await?;
+//!             Ok(response.read_to_end(1 << 20).await?.len())
+//!         }
+//!     });
+//!     buffered(requests, 8.try_into().unwrap()).await
+//! }
+//! ```
+//!
 //! A server needs nothing from here. Run [`Acceptor::accept`] in the setup
 //! function of `ritsu_http::serve_with`, which also bounds its time.
 //!

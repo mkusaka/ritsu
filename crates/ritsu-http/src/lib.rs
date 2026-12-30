@@ -4,7 +4,29 @@
 //! [ServerConnection] serves one stream of any type implementing
 //! [AsyncRead](ritsu::io::AsyncRead) and [AsyncWrite](ritsu::io::AsyncWrite). [serve]
 //! runs one per accepted TCP connection.
-//! [ClientConnection] and [Client] are the client side.
+//! [ClientConnection] and [Client] are the client side. For HTTPS enable
+//! `ritsu-tls`'s `http` feature and use `ritsu_tls::http::HttpsConnector`.
+//!
+//! Set `config.max_connections` on a mutable [ServeConfig] before calling
+//! [serve]. Bound application work separately from reading and writing.
+//! Here a timeout sends a JSON error but does not stop an admitted job.
+//!
+//! ```
+//! use ritsu::{blocking, io::TcpStream, time::timeout};
+//! use ritsu_http::{proto::Status, Error, Exchange, Response};
+//! use std::time::Duration;
+//!
+//! async fn size(mut ex: Exchange<TcpStream>) -> Result<(), Error> {
+//!     let job = blocking::spawn(|| std::fs::metadata("index.html"));
+//!     let (status, body) = match timeout(Duration::from_secs(1), job).await {
+//!         Ok(Ok(Ok(m))) => (Status::OK, format!(r#"{{"bytes":{}}}"#, m.len())),
+//!         Err(_) => (Status::GATEWAY_TIMEOUT, r#"{"timeout":true}"#.into()),
+//!         _ => (Status::INTERNAL_SERVER_ERROR, "{}".into()),
+//!     };
+//!     let reply = Response::new(status).header("content-type", "application/json")?;
+//!     ex.respond(reply.body(body)).await
+//! }
+//! ```
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

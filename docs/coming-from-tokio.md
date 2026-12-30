@@ -16,7 +16,7 @@ Paths without a crate name start at `ritsu`.
 | `spawn_blocking` | `blocking::spawn(closure)`; poll it to start submission |
 | `tokio::select!` | `ritsu::select!`; put shutdown before a busy receive branch |
 | `tokio::time::timeout` | `time::timeout(duration, f)` starts on first poll and checks `f` first |
-| `sync::mpsc`, oneshot, watch, broadcast | `channel::bounded(n)` (`recv` returns a `Result`), `channel::oneshot`, `channel::watch`, `channel::broadcast` |
+| `sync::mpsc`, oneshot, watch, broadcast | `channel::bounded(n)` (`recv` returns a `Result`), `channel::oneshot`, `channel::watch`, `channel::broadcast::channel(n)` (receivers get `Arc<T>`) |
 | Shared state | `sync::Mutex`, `sync::RwLock`, `sync::CancellationToken` |
 | `tokio::net` | `io::TcpListener::bind(addr)` is synchronous; await `accept` or `io::TcpStream::connect` |
 | `tokio::fs::read` | `fs::FileSystem::shared().read(path)` |
@@ -25,6 +25,56 @@ Paths without a crate name start at `ritsu`.
 | hyper server and client | [ritsu-http](../crates/ritsu-http/README.md): `ritsu_http::serve` takes a shutdown token; use `ritsu_http::Client::request` for pooled requests |
 | tokio-tungstenite | [ritsu-ws](../crates/ritsu-ws/README.md): `ritsu_ws::accept` or `ritsu_ws::connect` over a stream |
 | tokio-rustls | [ritsu-tls](../crates/ritsu-tls/README.md): `ritsu_tls::Acceptor::accept` or `ritsu_tls::Connector::connect`; use `ritsu_tls::rustls` for configuration |
+
+## First programs
+
+- **TCP chat:** call `subscribe()` for each peer; decide whether to disconnect a lagging reader. Race whole read and write loops, not a fresh `read_until` against each outgoing message.
+- **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. See the `ritsu_http` crate docs for a timed blocking lookup.
+- **HTTPS:** enable `http` on **ritsu-tls**, not ritsu-http. See `ritsu_tls::http` for a bounded batch. Pool slots count connections, not unfinished application work.
+- **WebSocket relay:** pass `io::TcpStream::into_split` to `WebSocket::into_split`. Keep both receivers running; see the `ritsu_ws` crate docs.
+
+To stop accepting on Ctrl-C, enable `signal` on Unix. Register **once** so a
+signal cannot fall between listeners. This stops admission, not existing peers.
+
+```rust
+# #[cfg(all(unix, feature = "signal"))]
+async fn accept_until_stop(listener: ritsu::io::TcpListener, mut start: impl FnMut(ritsu::io::TcpStream))
+    -> std::io::Result<()>
+{
+    let mut stop = std::pin::pin!(ritsu::signal::ctrl_c());
+    loop {
+        ritsu::select! {
+            result = &mut stop => return result,
+            conn = listener.accept() => start(conn?.0),
+        }
+    }
+}
+```
+
+For a **file copy**, `File::write_all` takes a `Vec` by value. Use `Transfer` to
+reuse a borrowed buffer (also works with a TCP write half). Check cancellation
+between chunks: dropping an in-flight write does not undo it. Report only
+complete chunks. The destination retains a prefix on cancellation; this is
+not an atomic replacement or a guarantee of durability.
+
+```rust
+use ritsu::{fs::File, io::{AsyncRead, Transfer}, sync::CancellationToken};
+
+async fn copy(src: &mut File<'_>, dst: &mut File<'_>, stop: &CancellationToken)
+    -> std::io::Result<()>
+{
+    let mut buf = [0; 16384];
+    let mut copied = 0u64;
+    while !stop.is_cancelled() {
+        let n = src.read(&mut buf).await?;
+        if n == 0 { return Ok(()); }
+        Transfer::new(&buf[..n]).write_all(dst).await?;
+        copied += n as u64;
+        println!("{copied} bytes copied");
+    }
+    Err(std::io::ErrorKind::Interrupted.into())
+}
+```
 
 ## Decide who stops the work
 

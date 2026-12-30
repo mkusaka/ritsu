@@ -6,6 +6,29 @@
 //!
 //! [`frame`] is a codec without I/O. [`handshake`] turns request headers into
 //! a response and checks the response on the client.
+//!
+//! Relay two accepted sockets until either direction ends. Poll both
+//! receivers: dropping one cuts off its connection. This simple relay drops
+//! the other direction on exit, even if a send is still in progress.
+//!
+//! ```
+//! use ritsu::io::TcpStream;
+//! use ritsu_ws::{Error, WebSocket};
+//!
+//! async fn relay(a: WebSocket<TcpStream>, b: WebSocket<TcpStream>) -> Result<(), Error> {
+//!     let (mut ar, mut aw) = a.into_split(TcpStream::into_split);
+//!     let (mut br, mut bw) = b.into_split(TcpStream::into_split);
+//!     let forward = async {
+//!         while let Some(msg) = ar.recv().await? { bw.send(&msg).await?; }
+//!         Ok(())
+//!     };
+//!     let reverse = async {
+//!         while let Some(msg) = br.recv().await? { aw.send(&msg).await?; }
+//!         Ok(())
+//!     };
+//!     ritsu::future::race(forward, reverse).await
+//! }
+//! ```
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
