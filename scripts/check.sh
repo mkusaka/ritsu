@@ -112,6 +112,8 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib blocking::drain_tests
     ;;
   miri-io)
+    # In-memory HTTP/2 transport; the response Date field needs the wall clock.
+    MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu-http --lib -- --exact h2::tests::acceptance::pipeline::miri_driver
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness edge::tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib committed_poll_survives_panicking_observer_retirement
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib deferred_observer_

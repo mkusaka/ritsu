@@ -89,7 +89,7 @@ SUITES = {
     "miri-memory": {"group": "miri", "builds": ["crates/verus-memory"], "minutes": 1.4},
     "miri-tasks": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 5.0},
     "miri-sync": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.4},
-    "miri-io": {"group": "miri", "builds": ["crates/ritsu"], "minutes": 2.0},
+    "miri-io": {"group": "miri", "builds": ["crates/ritsu", "crates/ritsu-http"], "minutes": 2.0},
     "stress-thread": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 2.5},
     "stress-worker": {"group": "stress", "builds": ["crates/ritsu-stress"], "minutes": 1.9},
     "worker-stress": {"group": "release-stress", "builds": ["crates/ritsu-stress", "crates/ritsu"], "minutes": 3.1},

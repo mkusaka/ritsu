@@ -76,8 +76,9 @@ class Table(unittest.TestCase):
     def test_records_that_code_reads(self):
         # These pages are included in the crate documentation, so they hold doc tests.
         # The counts measure the HTTP and WebSocket crates.
-        for crate in ("http", "ws"):
-            self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz"}, edit=[f"crates/ritsu-{crate}/README.md"])
+        both = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
+        self.check(both | {"miri-io"}, edit=["crates/ritsu-http/README.md"])
+        self.check(both, edit=["crates/ritsu-ws/README.md"])
         self.check(WHOLE | STRESS | DEMO | {"fuzz"}, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
@@ -85,15 +86,16 @@ class Table(unittest.TestCase):
     def test_one_crate(self):
         # Nothing below the HTTP crate depends on it.
         http = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
-        self.check(http, edit=["crates/ritsu-http/src/serve.rs"])
+        self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
+        self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
         self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
         # The in-memory transport is shared by tests and fuzz targets.
         for name in ("mod", "client"):
-            self.check(WHOLE | {"fuzz"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
-        self.check(WHOLE | {"fuzz"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
+            self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
+        self.check(WHOLE | {"fuzz", "miri-io"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison", "autobahn"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
@@ -164,7 +166,7 @@ class Table(unittest.TestCase):
         self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
         # What a manifest changes for others is in Cargo.lock.
         self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
-        self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm"}, edit=["crates/ritsu-http/Cargo.toml"])
+        self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm", "miri-io"}, edit=["crates/ritsu-http/Cargo.toml"])
         self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
         self.check(ALL - WATCHING, add=["something.unknown"])
         self.check(ALL - WATCHING, add=["crates/ritsu/build.bin"])

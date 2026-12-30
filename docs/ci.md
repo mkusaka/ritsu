@@ -324,8 +324,11 @@ run, and macOS is not covered. Missing evidence means normal selection.
 - A cancelled run records nothing. The next push runs the suite again, however
   many commits later.
 - A suite that builds packages reads them and everything they name by path.
-  Files that they include from elsewhere count too. A change of the HTTP crate
-  selects no Miri suite, because nothing that Miri builds depends on it.
+  Files that they include from elsewhere count too. `miri-io` builds the HTTP
+  library tests for a socket-free HTTP/2 replay: partial output batches with
+  reset or flush failure, cancelled reads and writes, and shutdown. It uses
+  the in-memory transport without worker polling, reads the clock for Date
+  and joins the shared timer after all three cases. It does not test OS I/O.
 - Proofs and their controls read the sources and proofs of the three core
   crates, what the proofs of other crates include, and the scripts that the
   suite starts.
