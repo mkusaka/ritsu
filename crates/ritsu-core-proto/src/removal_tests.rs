@@ -140,7 +140,8 @@ fn removal_during_delivery() {
 }
 
 #[test]
-#[should_panic(expected = "reader dropped on dispatcher")]
 fn removal_during_delivery_with_an_escaped_clone() {
+    // Final withdrawal now takes the reader even if the dispatcher pins the row.
     worker(Removal::Drop, true);
+    worker(Removal::Extract, true);
 }

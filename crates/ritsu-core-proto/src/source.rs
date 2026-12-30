@@ -167,6 +167,7 @@ impl<S: Watch> Io<S> {
     }
 
     /// Stop watching the source before returning it, still nonblocking.
+    /// As on drop, wake outstanding polls so they can observe the missing source.
     pub fn into_inner(mut self) -> io::Result<S> {
         *self.shared.get_mut() = true;
         self.unregister();
@@ -243,6 +244,8 @@ impl<S: Watch> Io<S> {
         } else {
             driver.remove(place.key);
         }
+        // Only final teardown comes here. Promotion keeps the same waiter rows.
+        place.readiness.end_watch(crate::task::call);
     }
 
     #[cold]
@@ -302,11 +305,7 @@ impl<S: Watch> Io<S> {
         });
         if let (Err(error), true) = (added, first) {
             // Others can wait there already.
-            let signs = Signs {
-                broken: true,
-                ..Signs::default()
-            };
-            readiness.refuse(signs, crate::task::call);
+            readiness.end_watch(crate::task::call);
             return Err(error);
         }
         Ok(())

@@ -92,9 +92,10 @@ under the source lock. `edge_calls` composes the selected read and write
 rows with the [scratch drain](../crates/ritsu-core-proto/src/task/requests.rs):
 the log grows by the old scratch contents followed by both rows, in order.
 The driver releases the source lock before draining; the enclosing lock
-scope and source lookup are reviewed, not in this theorem. `refuse` keeps
-the immediate sink path after `add` returns: readers run before writer
-detachment. This path proves sink arguments, not arbitrary callback effects.
+scope and source lookup are reviewed, not in this theorem. `end_watch`
+proves both reports mark the watch broken and send the two batches in order
+on normal return. Readers run before writer detachment. This proves sink
+arguments, not arbitrary callback effects or that teardown calls the sink.
 
 `close` uses the same vector proof with both sides selected. Once `Later`
 hands its deque to `deferred`, every position earns a direct request on
@@ -114,9 +115,18 @@ period if necessary. For every positive distance below 2^40 − 1 allocations,
 the delayed key fails the generation check even if the slot recurs. Controls
 repeat a generation, truncate either field or allow an older event.
 
-This is not unconditional non-reuse. At one full period the bit pattern can
-repeat. Both `deliver` and `remove_with` check the generation under the
-source lock. Delivery now calls `set` under that lock without cloning a source.
+**First alias, proved on the key functions.** At exactly that distance the
+same slot **passes**. Change `delayed_event` to `ensures !accepted` and the
+readiness root fails `postcondition not satisfied` at `key::matches(event,
+live)`. A worker can already have the event in scratch before withdrawal;
+forgetting a descriptor cannot recall that copy. Count driver allocations,
+not reuses of that descriptor. Neither descriptor identity nor a second
+watch adds a discriminator. This is a conditional collision, not a native
+replay of a full period. Unbounded isolation needs non-reuse while any
+copy survives, or a proved bound on event age.
+
+Both `Driver::collect` and `remove_with` check the generation under the
+source lock. Collection calls `set` under that lock without cloning a source.
 The lock order here is sources, then waiter table. A sink there may only
 move wakers into the batch. Neither this call discipline nor a bound on how
 long a worker retains an event follows from the arithmetic.
@@ -148,12 +158,66 @@ lookup the worker queue already contains one movable task and the remover
 cannot take the source lock. It then drops, extracts or closes; a foreign
 wait also promotes a private watch. Close is exercised directly, not a
 claim that normal shutdown overlaps this look. The read destructor waits
-for repoll. Retaining a clone past the lock in the control puts the last
-drop on the dispatcher and must fail that assertion, even though publication
-still precedes it. These are tests, not a proof of scheduling or a bound
+for repoll. Retaining a clone past the lock used to put the last drop on
+the dispatcher. Now even that schedule must retire the reader on the
+removing thread, for both drop and extraction. These are tests, not a proof of scheduling or a bound
 on callbacks. The [`edge_calls` proof](../crates/ritsu-core-proto/proofs/readiness.rs)
 covers the [rows and drain](#what-happens-under-the-source-lock), not these
 lifetimes.
+
+### Extraction is not driver close
+
+**Reachable in both cores.** A borrowed operation keeps the socket borrowed.
+An `Arc` must become unique to extract it; the two non-cloneable owned halves
+must match and reunite. Neither rule covers a hand-written poll: the borrow
+ends on `Pending`. The prototype's `PollState` keeps a readiness Arc and a
+ticket; the present core's keeps a listener. Neither holds the socket. The
+same applies after reuniting or taking the last handle. Duplicating a file
+descriptor does not duplicate its waiter rows. `into_std` uses `into_inner`;
+switching back to blocking mode afterwards cannot deliver a missing wake.
+
+The [shared public test](../crates/ritsu/tests/cases/poll_state.rs)
+`removal_ends_both_pending_polls` fills a socket, leaves its peer idle and
+keeps both registrations outside the owner. Before the fix extraction gave
+0 calls per side in both cores. Now extraction (descriptor still open) and
+drop give 1 each. Removal ends the subscription, not the stream: the caller
+must publish absence before teardown and check it on repoll (`NotConnected`
+in the test). No poll on the consumed socket is possible. Drop the old state
+rather than reuse it for another descriptor.
+
+**Final withdrawal only.** `Io::leave` calls `end_watch` after driver removal,
+not inside `remove_with`. `Home::remove` notifies both poll queues after
+native removal; fallback drops its poll queues after deregistration. Callbacks
+run outside driver and waiter locks. Promotion and relocation withdraw a key
+but retain the rows; worker shutdown reports closure separately and a later
+poll can migrate. In `removal_with_live_registration` a write edge leaves the
+reader for teardown. In `removal_after_read_detachment` the batch already
+owns it. Neither reaches the replacement. These are injected cuts, not kernel
+traces. Run `cargo +stable test --locked -p ritsu-core-proto --lib removal_`.
+The `scripts/readiness-proof.py` control reports read twice instead of write.
+
+**Comparison, Tokio 1.55.0.** [`into_std`](https://docs.rs/crate/tokio/1.55.0/source/src/net/tcp/stream.rs#276)
+uses [`PollEvented::into_inner`](https://docs.rs/crate/tokio/1.55.0/source/src/io/poll_evented.rs#135)
+to deregister. [`Registration::drop`](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/io/registration.rs#253)
+[clears and drops the two poll wakers](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/io/scheduled_io.rs#382)
+without calling them. Shutdown and final `ScheduledIo` drop wake all remaining
+waiters. Ritsu explicitly notifies its independently owned poll states.
+
+**Lifetime, tested not proved.** Before lookup a queued event has a key,
+not a source borrow. During collection the slab guard excludes removal.
+After detachment the batch owns wakers. Close separately clones live Arcs.
+`Registration::at` pins the old readiness (not the descriptor); `Operation`
+borrows the original `Io` or holds the moved Arc. In both replays a weak
+reference upgrades after extraction but not after dropping the state.
+Insert `drop(state.read.take());` before the first upgrade and the read
+case fails `old.upgrade().is_some()`. This tests the last owner at one cut.
+
+Even `fn live<T>(at: &Arc<T>) -> (n: usize) ensures n > 0 {
+Arc::strong_count(at) }` in `verus!` fails with `strong_count ... is not
+supported` on the pinned verifier. A count observation alone would not
+prove the history. Missing are allocation identity and a live borrow or
+owner through each slab guard, migration and implicit drop, including the
+last release. No count axiom was added.
 
 ## Observed empty
 

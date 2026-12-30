@@ -97,6 +97,56 @@ fn data_arriving_before_subscription_is_read_in_the_same_poll() {
 }
 
 #[test]
+fn removal_ends_both_pending_polls() {
+    within(async {
+        for extract in [true, false] {
+            let (mut fd, _peer) = UnixStream::pair().unwrap();
+            fd.set_nonblocking(true).unwrap();
+            let bytes = [0; 4096];
+            loop {
+                if let Err(e) = fd.write_all(&bytes) {
+                    assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                    break;
+                }
+            }
+            let mut owner = Some(Async::new(fd).unwrap());
+            let mut state = PollState::new();
+            let reader = Arc::<Count>::default();
+            let writer = Arc::<Count>::default();
+            let read =
+                |owner: &Option<Async<UnixStream>>, state: &mut PollState, cx: &mut Context<'_>| {
+                    let Some(socket) = owner else {
+                        return std::task::Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
+                    };
+                    socket.poll_read_with(state, cx, |mut s| s.read(&mut [0]))
+                };
+            let r = Waker::from(reader.clone());
+            let w = Waker::from(writer.clone());
+            let mut cx = Context::from_waker(&r);
+            assert!(read(&owner, &mut state, &mut cx).is_pending());
+            let mut write_cx = Context::from_waker(&w);
+            assert!(owner
+                .as_ref()
+                .unwrap()
+                .poll_write_with(&mut state, &mut write_cx, |mut s| s.write(&bytes))
+                .is_pending());
+            assert_eq!((reader.0.load(SeqCst), writer.0.load(SeqCst)), (0, 0));
+            let socket = owner.take().unwrap();
+            let _open = if extract {
+                Some(socket.into_inner().unwrap())
+            } else {
+                drop(socket);
+                None
+            };
+            assert_eq!((reader.0.load(SeqCst), writer.0.load(SeqCst)), (1, 1));
+            assert!(
+                matches!(read(&owner, &mut state, &mut cx), std::task::Poll::Ready(Err(e)) if e.kind() == io::ErrorKind::NotConnected)
+            );
+        }
+    });
+}
+
+#[test]
 fn an_old_state_cannot_cancel_a_reused_descriptor() {
     within(async {
         let (a, mut b) = UnixStream::pair().unwrap();

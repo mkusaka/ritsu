@@ -82,7 +82,12 @@ impl Interest {
         self.readers.notify_guarded();
     }
 
-    // Exclusive teardown precludes live borrowers. PollState owns its queue.
+    // PollState can outlive the descriptor, unlike borrowed operations.
+    pub(super) fn end_polls(&self) {
+        self.readers.polls.notify_guarded();
+        self.writers.polls.notify_guarded();
+    }
+
     pub(super) fn retire_abandoned(&self) {
         self.readers.futures.retire();
         self.writers.futures.retire();

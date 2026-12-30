@@ -134,6 +134,10 @@ def main(only_empty=False):
         ("append instead of replacing a live ticket", "table.put(side, number, waiter)", "table.put(side, None, waiter)"),
         ("return a ticket for the opposite row", "Some(Ticket { side, number })", "Some(Ticket { side: Side::Write, number })"),
     ], "--verify-only-module", "readiness", "--verify-function", "*wait")
+    reject("src/readiness.rs", [
+        ("end a watch without taking writers", "let writers = self.edge(Side::Write, signs);",
+         "let writers = self.edge(Side::Read, signs);"),
+    ], "--verify-only-module", "readiness", "--verify-function", "*end_watch")
     reject("src/source/key.rs", [
         ("skip the worker key after a later promotion", "!worker && promoted", "promoted"),
         ("withdraw a promoted first key twice", "!worker && promoted", "false"),

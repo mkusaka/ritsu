@@ -499,6 +499,8 @@ impl Home {
         if Arc::strong_count(interest) > 1 {
             interest.retire_abandoned();
         }
+        // Unlike a move, final removal ends polls kept separately from the fd.
+        interest.end_polls();
     }
 
     #[cfg(all(test, target_os = "macos"))]

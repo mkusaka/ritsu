@@ -29,8 +29,21 @@ impl Wake for Fanout {
 /// One registered nonblocking descriptor. Wrap only pollable resources.
 pub struct Async<T> {
     inner: async_io::Async<T>,
+    polls: Polls,
+}
+
+// Drops after the inner registration, including when into_inner moves it out.
+#[derive(Default)]
+struct Polls {
     readers: Arc<Fanout>,
     writers: Arc<Fanout>,
+}
+
+impl Drop for Polls {
+    fn drop(&mut self) {
+        self.readers.0.notify_guarded();
+        self.writers.0.notify_guarded();
+    }
 }
 
 #[cfg(unix)]
@@ -54,8 +67,7 @@ impl<T> Async<T> {
     fn wrap(inner: async_io::Async<T>) -> Self {
         Self {
             inner,
-            readers: Arc::default(),
-            writers: Arc::default(),
+            polls: Polls::default(),
         }
     }
 
@@ -65,7 +77,7 @@ impl<T> Async<T> {
     }
 
     /// Remove the registration and return the descriptor, which stays in
-    /// nonblocking mode. Waits kept in a PollState receive no more events.
+    /// nonblocking mode. As on drop, wake pending polls to observe removal.
     pub fn into_inner(self) -> io::Result<T> {
         self.inner.into_inner()
     }
@@ -107,7 +119,7 @@ impl<T> Async<T> {
         mut op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
         let arm = |cx: &mut Context<'_>| self.inner.poll_readable(cx);
-        poll_attempt(&self.readers, &mut state.read, cx, arm, || {
+        poll_attempt(&self.polls.readers, &mut state.read, cx, arm, || {
             op(self.get_ref())
         })
     }
@@ -120,7 +132,7 @@ impl<T> Async<T> {
         mut op: impl FnMut(&T) -> io::Result<R>,
     ) -> Poll<io::Result<R>> {
         let arm = |cx: &mut Context<'_>| self.inner.poll_writable(cx);
-        poll_attempt(&self.writers, &mut state.write, cx, arm, || {
+        poll_attempt(&self.polls.writers, &mut state.write, cx, arm, || {
             op(self.get_ref())
         })
     }
