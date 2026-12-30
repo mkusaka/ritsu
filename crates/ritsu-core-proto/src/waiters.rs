@@ -418,7 +418,31 @@ impl<W> Woken<W> {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl<W> Woken<W> {
-    /// Outside the waiter lock. Under the source lock the sink only collects.
+    /// Move the row into the driver's scratch or shutdown vector without calling user code.
+    #[cfg_attr(verus_only, verus_spec(ensures final(batch)@ == old(batch)@ + self.values()))]
+    pub(crate) fn append(self, batch: &mut Vec<W>) {
+        match self {
+            Self::Nobody => {}
+            Self::One(value) => batch.push(value),
+            Self::All(mut row) =>
+            {
+                #[cfg_attr(verus_only, verus_spec(
+                    invariant batch@ + row@.map_values(|e: (Number, W)| e.1) == old(batch)@ + self.values(),
+                    ensures batch@ == old(batch)@ + self.values(),
+                    decreases row@.len(),
+                ))]
+                while let Some((_, value)) = row.pop_front() {
+                    batch.push(value);
+                    #[cfg(verus_only)]
+                    proof! {
+                        assert(batch@ + row@.map_values(|e: (Number, W)| e.1) =~= old(batch)@ + self.values());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Outside the waiter lock and the source lock.
     #[cfg_attr(verus_only, verus_spec(
         with Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
         requires forall|w: W| wake.requires((w,)),

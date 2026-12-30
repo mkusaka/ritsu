@@ -16,12 +16,17 @@
 // The guard contains the production waiter table and the ghost views of both words.
 //
 // Assumed: sequential consistency, which production asks for with SeqCst. Fewer than 2^27 edges
-// during one operation, because the count starts again then. The report sink accepts each
-// value and returns; actual Waker delivery and kernel events are outside this root. Not covered:
+// during one operation, because the count starts again then. Requests count direct calls,
+// not task service. The refusal sink accepts each value and returns. Not covered:
 // source.rs, which has to try again after each refused wait. See docs/core-readiness-proof.md.
-#![feature(proc_macro_hygiene)]
+#![feature(allocator_ext, proc_macro_hygiene)]
 #![allow(unused_imports, dead_code, unused_variables)]
-use vstd::prelude::*;
+#[path = "../../verus-memory/proofs/support/std_specs.rs"]
+mod std_specs;
+#[path = "support/requests.rs"]
+mod delivery;
+use std::task::Waker;
+use vstd::prelude::{View as _, *};
 use vstd::atomic::*;
 use vstd::invariant::*;
 use vstd::resource::map::{GhostMapAuth, GhostPointsTo};
@@ -659,5 +664,22 @@ fn step<W>(t: &mut Table<W>, side: Side, other: Side, n: Number, action: Action<
 
 #[path = "../src/readiness.rs"]
 mod readiness;
+
+// One selected source, including both sides of a close. Other events and
+// timers can append further suffixes without changing these positions.
+#[verus_spec(
+    with Tracked(read): Tracked<&mut Ghost<Batch<Waker>>>, Tracked(write): Tracked<&mut Ghost<Batch<Waker>>>, Tracked(log): Tracked<&mut delivery::Log>
+    requires source.is_sound(),
+    ensures final(log).calls == old(log).calls + old(out)@ + contents(final(read)@) + contents(final(write)@),
+        final(read)@ is Some <==> readable, final(write)@ is Some <==> writable,
+)]
+fn edge_calls(source: &readiness::Readiness<Waker>, readable: bool, writable: bool,
+              signs: readiness::Signs, out: &mut Vec<Waker>) {
+    proof_with! { Tracked(read), Tracked(write) }
+    source.report(readable, writable, signs, out);
+    proof_with! { Tracked(log) }
+    delivery::requests::deliver(out);
+    proof! { assert(log.calls =~= old(log).calls + old(out)@ + contents(read@) + contents(write@)); }
+}
 
 fn main() {}

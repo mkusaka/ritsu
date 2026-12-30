@@ -9,6 +9,7 @@
 use crate::sys::{
     self,
     sync::{
+        self,
         atomic::{AtomicU64, Ordering::SeqCst},
         Mutex,
     },
@@ -23,6 +24,8 @@ use std::{
 mod deadline;
 use deadline::NEVER;
 
+#[path = "timers/detach.rs"]
+mod detach;
 #[path = "timers/queue.rs"]
 mod queue;
 use queue::Waiting;
@@ -172,9 +175,8 @@ impl<U> Timers<U> {
             if !deadline::possibly_due(self.begin, first, now) {
                 continue;
             }
-            let mut waiting = store.waiting.lock().unwrap();
-            let one = waiting.fire(now, wakers, &mut self.publication(store));
-            drop(waiting);
+            let waiting = store.waiting.lock().unwrap();
+            let one = detach::detach(waiting, now, wakers, &mut self.publication(store));
             one.map(&mut end);
         }
     }

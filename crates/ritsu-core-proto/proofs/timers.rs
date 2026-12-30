@@ -1,5 +1,12 @@
-#![feature(proc_macro_hygiene)]
-use std::collections::BTreeMap;
+#![feature(allocator_ext, proc_macro_hygiene)]
+#[path = "../../verus-memory/proofs/support/std_specs.rs"]
+mod std_specs;
+#[path = "support/requests.rs"]
+mod delivery;
+use std::{collections::BTreeMap, sync, task::Waker};
+use queue::Waiting;
+#[path = "../src/timers/detach.rs"]
+mod detach;
 use vstd::atomic::{PAtomicU64, PermissionU64};
 use vstd::{laws_cmp::obeys_cmp, prelude::*, std_specs::btree::*, std_specs::iter::IteratorSpec};
 
@@ -276,6 +283,70 @@ proof fn delivered<W>(q: Map<Key, W>, r: Map<Key, W>, keys: Seq<Key>, now: Insta
     let i = choose|i: int| 0 <= i < keys.len() && keys[i] == target;
     assert forall|j: int| 0 <= j < keys.len() && j != i implies #[trigger] keys[j] != target by {}
 }
+
+spec fn cut(q: Map<Key, Waker>, now: Instant, base: Seq<Waker>, batch: Seq<Waker>) -> bool {
+    exists|r: Map<Key, Waker>, keys: Seq<Key>| #[trigger] prefix(q, r, keys, now, base, batch) &&
+        forall|k: Key| #[trigger] r.contains_key(k) ==> k.0 > now
+}
+
+// At the driver boundary, base includes earlier stores and readiness; later
+// stores may have appended any suffix. The receipt index, not the Waker,
+// identifies the registration. This theorem takes the caller's log, so an
+// earlier call (even to this very Waker) cannot serve as a receipt.
+spec fn served(q: Map<Key, Waker>, now: Instant, keys: Seq<Key>, start: nat, calls: Seq<Waker>) -> bool {
+    forall|k: Key| #[trigger] q.contains_key(k) && k.0 <= now ==> exists|i: int|
+        0 <= i < keys.len() && #[trigger] keys[i] == k && start <= start + i < calls.len() &&
+        calls[start + i] == q[k] &&
+        forall|j: int| 0 <= j < keys.len() && j != i ==> #[trigger] keys[j] != k
+}
+
+proof fn receipts(q: Map<Key, Waker>, now: Instant, base: Seq<Waker>, batch: Seq<Waker>,
+                  end: int, prior: Seq<Waker>, calls: Seq<Waker>)
+    requires 0 <= end <= batch.len(), cut(q, now, base, batch.take(end)), calls == prior + batch,
+    ensures exists|keys: Seq<Key>| keys.len() + base.len() == end &&
+        #[trigger] served(q, now, keys, prior.len() + base.len(), calls),
+{
+    let (r, keys) = choose|r: Map<Key, Waker>, keys: Seq<Key>| prefix(q, r, keys, now, base, batch.take(end)) &&
+        forall|k: Key| #[trigger] r.contains_key(k) ==> k.0 > now;
+    assert forall|k: Key| #[trigger] q.contains_key(k) && k.0 <= now implies exists|i: int|
+        0 <= i < keys.len() && #[trigger] keys[i] == k &&
+        prior.len() + base.len() <= prior.len() + base.len() + i < calls.len() &&
+        calls[prior.len() + base.len() + i] == q[k] &&
+        forall|j: int| 0 <= j < keys.len() && j != i ==> #[trigger] keys[j] != k by {
+        delivered(q, r, keys, now, base, batch.take(end), k);
+        let i = choose|i: int| 0 <= i < keys.len() && keys[i] == k;
+        assert(batch.take(end)[base.len() + i] == q[k]);
+        assert(calls[prior.len() + base.len() + i] == q[k]);
+    }
+    assert(served(q, now, keys, prior.len() + base.len(), calls));
+}
+}
+
+// The last visited store. For any earlier store apply receipts at its cut:
+// every subsequent cut preserves the entire incoming prefix.
+#[verus_spec(
+    with Tracked(log): Tracked<&mut delivery::Log>
+    requires std_specs::guarded(&guard).valid(), old(p).valid(),
+    ensures final(batch)@.len() == 0,
+        exists|keys: Seq<Key>| final(log).calls.len() == old(log).calls.len() + old(batch)@.len() + keys.len() &&
+            #[trigger] served(std_specs::guarded(&guard).timers@, now, keys,
+                old(log).calls.len() + old(batch)@.len(), final(log).calls),
+)]
+fn dispatch<U>(guard: sync::MutexGuard<'_, Waiting<U, Waker>>, now: Instant,
+               batch: &mut Vec<Waker>, p: &mut Publication) {
+    proof_with! { Tracked(log) }
+    let _released = detach::detach(guard, now, batch, p);
+    proof_decl! { let ghost all = batch@; }
+    proof_with! { Tracked(log) }
+    delivery::requests::deliver(batch);
+    proof! {
+        assert(all.take(all.len() as int) =~= all);
+        receipts(std_specs::guarded(&guard).timers@, now, old(batch)@, all, all.len() as int,
+                 old(log).calls, log.calls);
+    }
+}
+
+verus! {
 
 // Either order of fire and cancellation, followed by a reset at an arbitrary
 // deadline and delayed operations on the old registration.

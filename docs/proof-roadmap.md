@@ -15,11 +15,11 @@ that the linked proof or test cannot close.
 4. **Prevent false success after reset — [`Endpoint::send_piece`](http2-output-proof.md#terminal-command).** After unlock and await, `protects` does not identify the original mailbox authority. First make the guard return and restore that same tracked authority; prove `receipt().is_err()` on the first relock after close.
 5. **Prevent a lost network wake — [`Io::attempt`](core-readiness-proof.md).** `poll_registered` mutably captures the operation, and a competing drain need not wake this task. First pass attempt state explicitly and carry each outstanding report to retry or a covering wake for the current registration, including migration.
 
-**One shared change:** add a task-identity contract for `Waker` to vstd.
-Cloning should preserve the target; calling `wake` should record a notification
-for that target. This would connect detached [readiness](core-readiness-proof.md)
-and [timer](core-timers-proof.md) entries and [pool](http-client-proof.md) grants
-to actual calls, not prove scheduling. The [pinned release](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.27.fb52791)
+**Shared wake boundary:** the [one-line request](tcb.md#waker-identity-is-not-a-call-receipt)
+records one direct call per position for the new core. Carry that evidence
+through `Later` collection and splitting. Relating clones to tasks and
+[pool](http-client-proof.md) grants still needs a target contract, not a
+persistent notification predicate. The [pinned release](https://github.com/verus-lang/verus/releases/tag/release/0.2026.12.27.fb52791)
 has no notes; its [vstd source](https://github.com/verus-lang/verus/tree/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd)
 has no `Waker` specification.
 
@@ -61,8 +61,8 @@ cover cancellation, failure and shutdown, not just the successful transition.
 | [HTTP/2 mailbox](http2-output-proof.md#terminal-command) | Locked FIFO, close and receipt steps preserve closure or coverage under one authority. | Loom covers one slot race, not relock or wake delivery. |
 | [Present core](worker-induction.md) | Worker induction and [vacancy projections](vacancy-proof.md) cover admission, retry and close batches. | [FIFO progress](temporal.md) is conditional model evidence; full dispatch linkage open. |
 | [New core](core-park-proof.md) | SC seat steps, locked FIFO debits, [receiver and restart decisions](core-scopes-proof.md) and [shutdown projections](shutdown-proof.md) checked. | Stock races tested; unbounded conservation, callback delivery and payload identity open. |
-| [Timers](core-timers-proof.md) | Issued keys before exhaustion protect replacements; due entries reach the locked batch once. | Loom races renewal and fire; concurrent alarm coverage and actual wake open. |
-| [Network I/O](core-readiness-proof.md) | SC reports, ticket rows and ordered batch transfer checked; keys separate before wrap. | Migration tested; source lifetime and retry coverage open. |
+| [Timers](core-timers-proof.md) | Issued keys before exhaustion protect replacements; due positions reach one direct request after guard release on normal drain. | Loom races renewal and fire; concurrent alarm coverage and driver service open. |
+| [Network I/O](core-readiness-proof.md) | SC reports, ticket rows, ordered scratch requests and deferred deque drain checked; keys separate before wrap. | Migration tested; source lifetime and retry coverage open. |
 | [Channels and sync](p0.md) | FIFO transfer, permit withdrawal and mutex restoration checked. | Loom samples races; callback resolution and repoll assumed. |
 | [Blocking](blocking-proof.md) | Queue places and reply settlement checked with supplied outcomes. | Timeout and panic tested; worker service and cross-pool permit conservation assumed. |
 

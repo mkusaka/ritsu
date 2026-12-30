@@ -15,6 +15,21 @@ fn signal(tx: &mpsc::Sender<u8>, id: u8) -> Waker {
 }
 
 #[test]
+fn equal_targets_still_receive_one_call_per_timer() {
+    let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let shared = signal(&tx, 1);
+    let now = Instant::now();
+    for waker in [shared.clone(), signal(&tx, 2), shared] {
+        driver.alarm(Some(0), now, waker);
+    }
+    let mut scratch = Scratch::new(1);
+    driver.deliver(&mut scratch);
+    driver.deliver(&mut scratch);
+    assert_eq!(rx.try_iter().collect::<Vec<_>>(), [1, 2, 1]);
+}
+
+#[test]
 fn hostile_wakers_stop_neither_the_owner_nor_other_timers() {
     let driver = Driver::new(1, Duty::new(1, true).0).unwrap();
     let (tx, rx) = mpsc::channel();

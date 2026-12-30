@@ -184,7 +184,7 @@ impl Driver {
                 let slot = key::slot(event.key);
                 match sources.live.get(slot) {
                     Some((number, source, _)) if key::matches(event.key, *number) => {
-                        source.set(&event, |waker| scratch.wakers.push(waker));
+                        source.set(&event, &mut scratch.wakers);
                     }
                     // The source was removed after the kernel reported it.
                     _ => {}
@@ -197,9 +197,7 @@ impl Driver {
         if !scratch.wakers.is_empty() {
             crate::metrics::useful();
         }
-        for waker in scratch.wakers.drain(..) {
-            crate::task::call(waker);
-        }
+        crate::task::deliver(&mut scratch.wakers);
     }
 
     /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one
@@ -469,7 +467,7 @@ impl Driver {
                 closed: true,
                 urgent: false,
             };
-            source.set(&event, |waker| wakers.push(waker));
+            source.set(&event, &mut wakers);
         }
         wakers.into_iter().collect()
     }

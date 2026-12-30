@@ -39,7 +39,7 @@ use std::{
 };
 
 impl Readiness {
-    pub(crate) fn set(&self, event: &Event, wake: impl FnMut(Waker)) {
+    pub(crate) fn set(&self, event: &Event, wake: &mut Vec<Waker>) {
         let signs = Signs {
             closed: event.closed,
             urgent: event.urgent,
@@ -236,7 +236,7 @@ impl<S: Watch> Io<S> {
                 broken: true,
                 ..Signs::default()
             };
-            readiness.report(true, true, signs, crate::task::call);
+            readiness.refuse(signs, crate::task::call);
             return Err(error);
         }
         Ok(())

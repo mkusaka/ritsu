@@ -331,6 +331,8 @@ row itself only when new evidence confirms or refines it.
 | 0297 | 2026-12-30 | Check the input buffer after the idle poll as well as before it | adopted | One length check makes the empty-buffer requirement explicit even on Pending without another poll or allocation. | [Idle decision and five controls](http-client-proof.md#one-poll-input-check) |
 | 0298 | 2026-12-30 | Verify the byte pass inside header retention without narrowing the callback API | adopted | Both closure forms failed on mutable capture, but the complete prefix and final length can be checked in the existing framing root. | [Adapter attempts and two controls](http-client-proof.md#from-retain-to-compact) |
 | 0299 | 2026-12-30 | Compare public APIs outside required Checks | adopted | Eleven local comparisons plus binary setup took 85.6 s, and locked metadata caught the rustls change that all three TLS comparisons missed. | [Controls](one-zero.md#api-comparison), [cost](ci.md#public-api) |
+| 0300 | 2026-12-30 | Count direct requests with an erased positional log at a one-call wrapper | adopted | All 6 delivery controls fail, including two calls instead of one and a target exchange with the same count. No extra runtime storage. | [Wake boundary](tcb.md#waker-identity-is-not-a-call-receipt) |
+| 0301 | 2026-12-30 | Pass the readiness vector explicitly under the source lock | adopted | Verus rejects mutable closure captures. Both rows now prove ordered append, while refusal keeps immediate calls outside both locks. | [Readiness](core-readiness-proof.md#what-happens-under-the-source-lock) |
 
 ## Sources that disagree
 

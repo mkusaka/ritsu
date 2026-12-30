@@ -158,8 +158,25 @@ client uses vstd's Vec contracts; production ordering has no Vec.
 
 ### Waker identity is not a call receipt
 
-No new assumption was installed. The proposed boundary counts **direct
-requests**, not polls or arbitrary callback effects. [RawWaker::new](https://doc.rust-lang.org/core/task/struct.RawWaker.html#method.new)
+The only new external body is [request](../crates/ritsu-core-proto/src/task/requests.rs):
+`waker.wake()`. Its contract appends that exact opaque `Waker` once to a
+caller-owned tracked sequence. This records one **direct request** to its
+target, not a poll, a distinct task or an arbitrary callback effect. Two
+identical values occupy two positions. There is no credit for dropping one.
+The vector and deque loops must extend the incoming log by their whole input.
+
+The checked callback is the block inside `contain!`. In production the macro
+wraps that block in `discard(catch_unwind(AssertUnwindSafe(...)))`; the
+[proof adapter](../crates/ritsu-core-proto/proofs/support/requests.rs) checks
+the block directly. This requires normal return. Passing `Tracked(log)` in
+`|| request(waker)` fails with “closures capturing a mutable reference”.
+There is no assumed contract on containment or recovery. Recheck that the
+wrapper invokes the block once; unwind and payload destruction are tested,
+not verified. `equal_targets_still_receive_one_call_per_timer` observes
+1, 2, 1 through two driver passes, and `a_closed_driver_leaves_no_waker_in_a_source`
+observes four calls to one target across two rows.
+
+[RawWaker::new](https://doc.rust-lang.org/core/task/struct.RawWaker.html#method.new)
 says “For each operation on the `Waker`, the associated function in the
 `vtable` of the underlying `RawWaker` will be called.” The [vtable contract](https://doc.rust-lang.org/core/task/struct.RawWakerVTable.html#method.new)
 requires a clone to wake the same task and both wake operations to wake the
@@ -200,8 +217,9 @@ caller log. Now omit the second call or wake a different target. The old
 predicate still proves the second assertion and the same append, even with
 `target(w) != target(other)`. `assert(false)` after clone, comparison and
 both wake forms failed as expected; that is not a consistency proof. We need
-a fresh effect tied to each actual invocation. Trusting `task::call` to
-append would assume the very call the drop control must check.
+a fresh effect tied to each actual invocation. The one-line wrapper can take
+the erased argument that std cannot. `task::call` itself must prove the
+append; replacing its invocation with a drop fails the postcondition.
 
 ### Standard collections and guards
 

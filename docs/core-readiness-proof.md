@@ -12,8 +12,8 @@ schedules, native tests and assumptions.
 | A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Proved: short-count bound and sticky closed, urgent and broken indications. Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
 | A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: both row representations, promotion and stale-ticket preservation before long-number exhaustion. Tested by `a_table_is_two_plain_rows`. Open: binding tickets to the right source and side across migration. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Proved: key separation before a full period. Generation boundary tested. Open: slab ownership, lifetime and lookup through delivery. | Interfere with another connection after slot reuse. |
-| Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,report,edge}`, `Woken::wake` | Proved: `report` forwards both selected batches. Tested: hostile refusal, shutdown, migration. Open: enumerating all sources and running deferred callbacks. | Keep tasks and their resources alive after failure. |
-| At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: exact transfer at unlock and ordered sink calls. Tested: order, replacement and panicking drop. Open: actual sink, destructor and callback behavior under driver locks. | Amplify wakes or block the driver by reentry. |
+| Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,report,edge}`, `Woken::wake` | Proved: `report` appends both selected batches and `deferred` calls each deque position. Tested: hostile refusal, shutdown, migration. Open: source enumeration and conversion into `Later`. | Keep tasks and their resources alive after failure. |
+| At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: exact transfer at unlock and ordered direct requests for the scratch drain. Tested: order, replacement and panicking drop. Open: driver lock scopes, destructors and panic recovery. | Amplify wakes or block the driver by reentry. |
 
 ## Which reports can a clear consume?
 
@@ -86,12 +86,23 @@ the sink once on normal return, even when two positions hold equal wakers.
 The callback must accept every value. Controls discard the batch after
 unlock, skip writes on close, reverse the order or drop instead of forwarding.
 
-This is a transfer proof, not a proof about arbitrary callback effects or
-unwinding. In `Driver::deliver`, `set` supplies a vector push, **not** a
-waker call. The driver drains it after leaving the source lock. `close`
-collects both directions for later execution; refusal in `Io::enter` uses
-`task::call` directly after `add` returns. Those adapters are reviewed and
-tested. A call here means a sink invocation, not successful task service.
+`set` now passes the vector explicitly to `report`. `Woken::append` proves
+the inline or promoted row extends the vector exactly. There is no callback
+under the source lock. `edge_calls` composes the selected read and write
+rows with the [scratch drain](../crates/ritsu-core-proto/src/task/requests.rs):
+the log grows by the old scratch contents followed by both rows, in order.
+The driver releases the source lock before draining; the enclosing lock
+scope and source lookup are reviewed, not in this theorem. `refuse` keeps
+the immediate sink path after `add` returns: readers run before writer
+detachment. This path proves sink arguments, not arbitrary callback effects.
+
+`close` uses the same vector proof with both sides selected. Once `Later`
+hands its deque to `deferred`, every position earns a direct request on
+normal return. The middle step is open: `fn close<W>(v: Vec<W>) -> (q:
+VecDeque<W>) ensures q@ == v@ { v.into_iter().collect() }` fails its
+postcondition even with the shared collection specs. `VecDeque::from(v)`
+fails the same clause. Do not infer delivery through collection, merging,
+partitioning or abandonment of a `Later` from the drain theorem.
 
 ## How long is a driver key distinct?
 
@@ -113,7 +124,7 @@ a worker retains an event follows from the arithmetic.
 ## Open compositions and next checks
 
 Direct attempts with Verus `0.2026.12.27.fb52791` reached these boundaries.
-The shared mutex and drain contracts do not supply a model of `Waker`.
+The [request contract](tcb.md#waker-identity-is-not-a-call-receipt) does not model task service.
 
 | Open theorem | Where verification stopped | Next step |
 | --- | --- | --- |
@@ -121,7 +132,7 @@ The shared mutex and drain contracts do not supply a model of `Waker`.
 | Correct ticket across sources | `Operation::leave` also needs `OnceLock::get`; `place_after` captures `next` mutably, which the closure verifier rejects. Tickets have no source identity. | Give each live `Arc` a stable ghost identity. Carry it with the ticket, prove withdrawal on the old place before registration on a new one, then check `Registration::drop` against that invariant. |
 | No stale source access | `Slab::remove` uses unsupported `mem::replace`; `deliver` and `remove_with` cross a `Waker`-bearing source. The key itself repeats. | Verify the slab free list with swap and an occupied-slot invariant; relate both generation checks to the locked slot. Specify an event lifetime bound or provide a non-reuse design before claiming unconditional isolation. |
 | All waiters see refusal or shutdown | `Io::enter` mutably captures `first`; `Driver::close` collects live `Arc`s containing `Waker`. `report` does not establish that every source was visited. | Return publication status explicitly and prove a prefix invariant over the locked snapshot: each visited source owes its two batches to `Later` or has already delivered them. |
-| One actual waker call per registration outside locks | [Target equality cannot count calls](tcb.md#waker-identity-is-not-a-call-receipt). A second registration for the same task can reuse the first fact even if dropped. `Driver::deliver` pushes into scratch; `Driver::close` transfers to `Later`. | Track each position through the vector and deferred queue to a fresh call receipt after guard release. Check the panic boundary of `task::call` separately. |
+| Delivery through the entire shutdown path | The vector and deque proofs stop on opposite sides of `collect`. `Later` can also merge and split queues. | Specify order-preserving collection and carry positions through each returned portion until run. |
 | The short-transfer shortcut is sound at each caller | `attempt` cannot yet connect the I/O result to the predicate; the kernel does not certify exhaustion for arbitrary streams. | Track actual offered space through `read_append`, TCP eligibility and an explicit syscall result contract. Retain the Unix passed-descriptor and EOF tests. |
 
 Assumptions: Rust ownership and drop behavior, successful allocation, vstd's

@@ -4,26 +4,52 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=${1:-crates/ritsu-core-proto/proofs/timers.rs}
 verus=${VERUS:-.tools/verus-x86-linux/verus}
-tmp=$(mktemp -d .tools/timers.XXXXXXXX)
-trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/proofs" "$tmp/src/sys"
+work=$(mktemp -d .tools/timers.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+tmp=$work/ritsu-core-proto
+mkdir -p "$tmp/proofs/support" "$tmp/src/sys" "$tmp/src/task" "$work/verus-memory/proofs/support"
+cp crates/verus-memory/proofs/support/std_specs.rs "$work/verus-memory/proofs/support/"
+cp crates/ritsu-core-proto/proofs/support/requests.rs "$tmp/proofs/support/"
+cp crates/ritsu-core-proto/src/task/requests.rs "$tmp/src/task/"
 cp "$root" "$tmp/proofs/"
 src=crates/ritsu-core-proto/src
 cp -R "$src/timers" "$src/time" "$tmp/src/"
 cp -R "$src/sys/alarm" "$tmp/src/sys/"
-source_file=$src/timers/queue.rs
 reject() {
     local copy=$tmp/${source_file#*/ritsu-core-proto/}
     python3 scripts/mutate.py "$source_file" "$copy" "$1" "$2"
-    if "$verus" "$tmp/proofs/timers.rs" >"$tmp/log" 2>&1 ||
+    if "$verus" "$tmp/proofs/timers.rs" "${@:5}" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'verification results::' "$tmp/log" ||
        ! grep -Fq "${4:-postcondition not satisfied}" "$tmp/log" ||
        ! grep -Fq "$3" "$tmp/log"; then
         cat "$tmp/log" >&2
         exit 1
     fi
     cp "$source_file" "$copy"
-    echo "Rejected timer rule: $2"
+    echo "Rejected timer rule: $2 (${4:-postcondition not satisfied}: $3)"
 }
+source_file=$src/task/requests.rs
+only=(--verify-only-module delivery::requests --verify-function)
+invoke=$'#[cfg(verus_only)]\n        proof_with! { Tracked(log) }\n        request(waker);'
+receipt='final(log).calls == old(log).calls.push(waker)'
+reject "$invoke" 'let _dropped = waker;' "$receipt" 'postcondition not satisfied' "${only[@]}" '*call'
+send=${invoke/request(waker)/call(waker)}
+reject "$send" 'let _omitted = waker;' 'log.calls + pending.remaining()' 'invariant not satisfied' "${only[@]}" '*deliver'
+reject "${invoke/request(waker)/call(next)}" 'let _lost = next;' 'log.calls + wakers@' 'invariant not satisfied' "${only[@]}" '*deferred'
+# Only the duplicate mutant needs Clone. No facts about its result are needed.
+echo 'verus! { pub assume_specification[<Waker as Clone>::clone](_w: &Waker) -> Waker; }' >> "$tmp/proofs/support/requests.rs"
+reject 'request(waker);' "request(waker.clone()); $invoke" "$receipt" 'postcondition not satisfied' "${only[@]}" '*call'
+cp crates/ritsu-core-proto/proofs/support/requests.rs "$tmp/proofs/support/"
+# Preserve the count but exchange adjacent targets.
+reject "$send" "if let Some(other) = pending.next() { ${send/call(waker)/call(other)} } $send" \
+    'log.calls + pending.remaining()' 'invariant not satisfied' "${only[@]}" '*deliver'
+source_file=$src/timers/detach.rs
+reject 'waiting.fire(now, batch, p)' 'let one = waiting.fire(now, batch, p);
+    #[cfg(verus_only)]
+    proof_with! { Tracked(log) }
+    super::delivery::requests::deliver(batch);
+    one' 'final(log).calls == old(log).calls' 'postcondition not satisfied' --verify-only-module detach --verify-function '*detach'
+source_file=$src/timers/queue.rs
 reject 'entry.key().0 > now' 'entry.key().0 >= now' 'None => final(map)@'
 reject 'batch.push(waker);' 'let _ = waker;' 'prefix(old(self).timers@' 'invariant not satisfied'
 reject 'first == key' 'first.0 == key.0' 'out.1 == minimum'

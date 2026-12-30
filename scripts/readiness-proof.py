@@ -101,8 +101,20 @@ def check_locks(text):
 def main():
     check_locks((CRATE / "src/readiness.rs").read_text())
     checks = {"src/readiness.rs": WRONG, "src/waiters.rs": STORAGE, "src/source/key.rs": KEYS}
+    support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu-core-proto/src/task/requests.rs",
+               "verus-memory/proofs/support/std_specs.rs"}
+
+    def reject(path, controls, *options):
+        also = support | {f"ritsu-core-proto/{p}" for p in checks.keys() - {path}}
+        refuse("crates", f"ritsu-core-proto/{path}", "ritsu-core-proto/proofs/readiness.rs",
+               controls, *options, also=also)
+
     for path, controls in checks.items():
-        refuse("crates/ritsu-core-proto", path, "proofs/readiness.rs", controls, also=checks.keys() - {path})
+        reject(path, controls)
+    reject("src/waiters.rs", [
+        ("lose the inline wake on the way to scratch", "Self::One(value) => batch.push(value)", "Self::One(value) => drop(value)"),
+        ("reverse promoted wakes on the way to scratch", "row.pop_front()", "row.pop_back()"),
+    ], "--verify-only-module", "storage", "--verify-function", "*append")
 
 
 if __name__ == "__main__":
