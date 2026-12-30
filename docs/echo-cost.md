@@ -40,6 +40,116 @@ of the preceding one. Compare the entire burst against the unchanged joined
 arm: at most 3% more CPU/reply or p99. The first- and series-help tests are
 separate from these burst results. Do not adopt an arm from the counts.
 
+## Forced park changes the instruction bill
+
+At `c33085b0` on Linux ARM64 with stable 1.101.0, a separate peer verified
+256, 512 and 1,024 replies per cell. In forced cells both workers were observed
+in an epoll or futex wait before every exchange, in each of the Callgrind and
+strace runs. The observations are sequential, not a simultaneous snapshot.
+Report `(512−256)/256` and `(1024−512)/512` from the three raw instruction
+totals. The peer, its wait observations and its sleeps are not profiled.
+At 1,024 parked echoes, both joined workers were observed in epoll for all
+2,048 observations in each run. The server and peer are separate processes;
+these are not the screen's fixed CPU placements.
+
+```sh
+COST_TOOLCHAIN=1.101.0 python3 -B perf/echo-cost.py --ref c33085b0 \
+  --mode park --mode train --mode stream > echo-cost.tsv
+for ref in c33085b0 4f2776d8 e1128a4d fc7a735e; do
+  COST_TOOLCHAIN=1.101.0 python3 -B perf/echo-cost.py --ref "$ref" \
+    --core proto-lazy-shards --op echo --mode park > "$ref.tsv"
+done
+```
+
+| Server | Parked echo Ir/reply | Parked WS Ir/reply | Parked timer + echo Ir/reply | Timer minus echo, larger slope |
+| --- | ---: | ---: | ---: | ---: |
+| Present Ritsu | 4,056 → 3,943 | 12,312 → 12,332 | 4,910 → 4,961 | 1,018 |
+| Tokio | 3,388 → 3,420 | 21,405 → 20,920 | 5,227 → 5,250 | 1,830 |
+| Shared lazy | 4,697 → 4,841 | 10,883 → 11,223 | 6,784 → 8,286 | 3,444 (unstable) |
+| Shared adaptive | 3,326 → 3,416 | 9,176 → 9,185 | 5,690 → 5,545 | 2,129 |
+| Joined | 3,239 → 3,265 | 9,158 → 9,012 | 4,516 → 4,385 | 1,120 |
+
+Parked echo drift is 0.8–3.0% across the five arms; the legacy forced timer
+cell drifts 18.1%. WebSocket uses different frame implementations in Ritsu
+and Tokio, so that comparison includes protocol work. In eight-request trains
+Ritsu and joined echo drift 30.6% and 17.4%; the peer is still serial across
+trains and can change how often the server parks. The forced result does not
+reproduce the historical process-wide ordering: shared lazy is 23% above
+present Ritsu, while the joined arm is 17% below it. It is not a throughput
+or CPU result and does not supersede the light-load CPU gate.
+
+| Forced echo (larger slope) | Linked RMW/reply | Identifiable ordered accesses/reply | Outlined lock/wait calls/reply | Server syscalls/reply |
+| --- | ---: | ---: | ---: | ---: |
+| Present Ritsu | 56.98 | 45.11 | 0.000 | 5.22 |
+| Tokio | 27.25 | 46.34 | 0.004 | 4.03 |
+| Shared lazy | 71.03 | 113.29 | 0.000 | 5.58 |
+| Shared adaptive | 41.22 | 64.76 | 0.008 | 4.24 |
+| Joined | 39.03 | 53.28 | 0.004 | 4.19 |
+
+RMW is executed linked-ELF machine instructions, not source-level operations;
+ordered accesses are the identifiable ARM acquire loads and release stores and
+can overlap an LL/SC sequence. Neither counts ordinary-looking relaxed loads
+or atomics in shared libraries. The lock/wait column is named Callgrind arcs,
+not all lock acquisitions: the regular mutex fast paths are inlined or call
+an outlined atomic helper. The separate strace totals include kernel-call
+counts, not kernel instructions. Joined's highest syscall slopes are two
+`recvfrom`, one `sendto` and about 1.1 `epoll_pwait` per forced reply; the two
+reads include the failed attempt to re-enroll for another packet.
+
+### Where the largest joined costs go
+
+Ranked by exclusive instructions per forced reply on the larger slope; the
+present runtime equivalents explain what can and cannot simply be deleted.
+The raw TSV also ranks every function in the other four arms.
+
+| Joined function | Ir/reply | Work and present-core comparison |
+| --- | ---: | --- |
+| `runtime::run_worker` | 382 | Worker turns, queue search and dispatch. The present executor runs a fixed owner loop: no moving already-started tasks or publishing turn progress for a lookout. |
+| `source::Io::poll_until` (read) | 245 | Attempts TCP reads, parks a waiter and handles the next edge. Present Ritsu does this too; `Attempt::poll` read costs 443 Ir in this sample. |
+| `Header::schedule` | 162 | Queues the movable task at its current worker or distributes it. Present Ritsu posts fixed-owner work and does not offer a started task to a thief. |
+| `Readiness::edge` | 117 | Advances the generation and detaches waiters without calling them under the lock. Present has a readiness transition too, with its own wait table. |
+| `Duty::sleep_owned` | 110 | Own work and peer offers are rechecked after marking the seat asleep; it uses a token plus the park gate. Present uses its worker poller/rest protocol, not the movable-scheduler seat. |
+| `Driver::collect` | 109 | Resolves event keys, detaches callback targets and tests due timers. Present pays for its `Reactor::dispatch` (234 Ir) rather than this driver. |
+| `__aarch64_cas4_acq` | 105 | Outlined acquire CAS, used for mutexes and state. Present also pays it (182 Ir); this symbol is not one lock. |
+| `source::Io::poll_until` (write) | 97 | Takes the ready write side and handles short or blocked writes; present also attempts the socket write. |
+| libc `__internal_syscall_cancel` | 87 | Cancellation-point wrapper on socket calls. The present core also enters libc and the kernel; this cost is not all scheduler overhead. |
+| `Instant::now` | 86 | Monotonic clock calls for turn/event pacing, lookout and deadlines. Both runtimes read the clock; present does not run the prototype lookout or its shared worker patrol. |
+
+The legacy-specific debt is larger: `Shared::has_work` alone is 376 Ir/reply,
+`Duty::sleep` 234 and `Duty::park` 148, with the shared wait and patrol limit
+also increasing clock and time-subtraction work. Shared adaptive removes
+most of that sleep-patrol work; joined removes the shared role itself.
+
+## Three cuts on the joined arm
+
+Each row compares one commit to its immediate runtime parent in the forced
+park echo. The whole-server slope includes timed looks and process startup
+noise; refer to the changed function as well as the total. These cuts remove
+work rather than replace it with notification or atomic operations.
+
+| Commit | Exclusive instructions in the changed path, per reply | Whole-server Ir/reply (larger slope) | Linked RMWs at 1,024 replies | Syscalls at 1,024 replies |
+| --- | --- | ---: | ---: | ---: |
+| `4f2776d8`, owned leave | `sleep_owned` + `Duty::leave`: 131 → 109; one fewer ordered load | 3,265 → 3,186 | 40,332 → 40,302 | 4,500 → 4,567 |
+| `e1128a4d`, empty Linux alarm | `Alarm::update`: 56 → 0; one uncontended alarm mutex removed per park | 3,186 → 3,059 | 40,302 → 38,186 | 4,567 → 4,556 |
+| `fc7a735e`, one waker | Waker `Drain::drop`: 16.8 → no positive steady slope; the combined two delivery bodies also fell 0.4 | 3,059 → 3,050 | 38,186 → 38,045 | 4,556 → 4,471 |
+
+The first sample has 50 more `epoll_pwait` and 17 more futex calls at the
+owned-leave step. The old leave branch cannot ring or take a watcher or limit
+on a dedicated queue; the cut removes a check and keeps the same sleep-bit
+release and delivery order. Timed looks, lock contention and kernel scheduling
+are still in the raw totals, so that particular whole-server comparison alone
+cannot qualify the cut. The first smaller alarm slope is also noisy (6.4%
+drift); the disappearing alarm body and mutex are the direct counts, not a
+claim that 127 Ir/reply was all alarm work.
+
+Only the dedicated epoll owner sets its timerfd, so an empty deadline snapshot
+can skip the alarm mutex. A remote new minimum still interrupts the queue;
+no lock is bypassed for a nonempty deadline. The epoll unit test exercises a
+bell on an empty wait and then a timerfd edge. The one-waker cut empties the
+batch before the same callback and leaves the multiple-waker path unchanged;
+its delivery proof checks the ordered callback log. None changes a park-gate
+transition or proves the open joined delivery and retirement boundaries.
+
 ## Dispatch (integrator only)
 
 Publish the integrated ref with `c33085b0` available as the unchanged joined
