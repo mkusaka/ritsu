@@ -752,12 +752,12 @@ def hold_rows(scene, text, count, cpu, counters):
 def measure(options):
     group = options.group
     trace_quota = group == "quota-trace"
+    build()
+    build_prototypes(options.runtimes)
     if trace_quota:
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "server", "--bin", "multicore_client",
             "--features", "quota-trace", "--target-dir", TRACE_BUILD, cwd=HOME)
-    else:
-        build()
-    build_prototypes(options.runtimes, counters=trace_quota, trace=trace_quota)
+        build_prototypes(options.runtimes, counters=True, trace=True)
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample
@@ -777,7 +777,7 @@ def measure(options):
         def take(case, runtime, cpus):
             return socket_sample(case, runtime, (cpus[0][:1], cpus[1]), path if case[0] == "quota-half-cpu" else None)
     elif trace_quota:
-        cases = [("quota-one-cpu", 64, SMALL, "=20000", "busy")]
+        cases = [("quota-trace-one-cpu", 64, SMALL, "=20000", "busy")]
     elif group == "capacity":
         if options.runtimes != CAPACITY_ARMS or WORKERS != 2 or options.rounds != 5 or not LINUX:
             raise SystemExit("capacity needs Linux, two workers, five rounds and " + ",".join(CAPACITY_ARMS))
@@ -840,9 +840,13 @@ def measure(options):
                             row = depth_sample(scene, runtime, cpus)
                         elif trace_quota:
                             from quota_trace import Trace, analyze
+                            place = cpus[0][:1], cpus[1][:1]
+                            control = socket_sample(case, runtime, place)
                             trace = Trace(options.out / f"trace-{runtime}-{number}", cpus[0], cpus[1])
-                            row = socket_sample(case, runtime, (cpus[0][:1], cpus[1][:1]), trace=trace)
+                            row = socket_sample(case, runtime, place, trace=trace)
                             row.update(analyze(trace.path, row["latency_samples"]))
+                            row["untraced_p99_us"] = control["p99_us"]
+                            row["trace_p99_ratio"] = row["p99_us"] / control["p99_us"]
                         else:
                             row = take(case, runtime, cpus)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
