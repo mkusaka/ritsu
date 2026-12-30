@@ -72,7 +72,7 @@ SUITES = {
     "similar": {"group": "quick", "always": True, "scripts": ["scripts/similar.txt"]},
     # The complete run repeats it daily, because new advisories appear without a change here.
     "deny": {"group": "quick", "manifests": True},
-    "stable": {"group": "cargo", "builds": [WORKSPACE], "scripts": ["scripts/consumer.rs"], "minutes": 4.5},
+    "stable": {"group": "cargo", "builds": [WORKSPACE], "scripts": ["scripts/consumer.rs", "perf/queue_choice.csv"], "minutes": 4.5},
     "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 0.8},
     "comparison": {"group": "variants", "builds": ["perf"], "minutes": 0.6},
     "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 2.6},
@@ -107,7 +107,7 @@ SUITES = {
     # A development compiler. New dependencies break it, not new code.
     "ohm": {"group": "ohm", "manifests": True, "minutes": 2.5},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
-    "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "minutes": 6},
+    "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "scripts": ["perf/queue_choice.csv"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.
 AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "variants", "uring")]

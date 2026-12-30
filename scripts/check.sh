@@ -218,7 +218,8 @@ case "${1:-all}" in
       cargo +1.101.0 fmt --all -- --check
       cargo +1.101.0 clippy --locked --release --workspace --all-targets -- -D warnings
       cd go
-      test -z "$(gofmt -l .)"
+      unformatted=$(gofmt -l .)
+      test -z "$unformatted"
       go vet ./...
     )
     python3 perf/multicore/test_measure.py

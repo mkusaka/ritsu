@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -126,6 +127,21 @@ class Table(unittest.TestCase):
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
         self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
+
+    def test_queue_choice_fixture(self):
+        self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
+
+    def test_counts_propagates_formatter_failure(self):
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        # Exercise the suite body without building or measuring anything.
+        stubs = '''set -euo pipefail
+        cargo() { :; }
+        gofmt() { return 17; }
+        go() { :; }
+        python3() { :; }
+        '''
+        result = subprocess.run(['bash', '-c', stubs + source.commands('counts')], cwd=select['ROOT'])
+        self.assertEqual(result.returncode, 17)
 
     def test_measurements(self):
         self.check({"comparison", "features", "macos"}, edit=["perf/src/bin/network.rs"])
