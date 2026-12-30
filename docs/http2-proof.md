@@ -88,6 +88,20 @@ the latest initial window. A failing entry may have changed an exact prefix
 of the vector; the unvisited suffix still reflects the preceding setting.
 The failing adjustment itself does not wrap or change the window.
 
+### One terminal commitment
+
+`one_end` follows a successful END_STREAM commit through any number of
+stream calls. `surviving_output` now supplies both the old suffix proof and
+the local end proof: a surviving key keeps its local half across other
+streams' calls, swaps, settings and input. Removal cannot reopen the ID.
+On the same key no subsequent queue or commit can succeed, including an
+empty END_STREAM. This concerns irreversible selection, not delivery.
+
+`cancel` on that key either finds nothing, fails, or requests precisely
+`NO_ERROR` on the same ID for the unread upload. A successful call leaves
+the key stale. Only the [driver](http2-output-proof.md) knows whether it
+has claimed a covering flush. The reset code alone does not establish that.
+
 ## Frame budgets
 
 A successful SETTINGS or ACK pays settings; a peer reset pays reset. An error
@@ -133,10 +147,11 @@ boundary applies to allocation and the external field callback.
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
 and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
-`scripts/streams-control.sh` specifies 43 production mutations
+`scripts/streams-control.sh` specifies 45 production mutations
 and five false assertions, including withholding the last byte at a stall
 and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
-trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,
+trailers, a second terminal commitment, a wrong cleanup code, DATA on a
+missed lookup, lost unread credit, a stale SETTINGS base,
 wrong payment, a raised cut, a body-only wire debit, control underflow and an
 out-of-range index. The padded cancellation
 test also exercises real fragment growth and a moved sibling.

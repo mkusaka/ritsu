@@ -387,6 +387,9 @@ impl Streams {
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             stale_key(*old(self),key) ==> *final(self) == *old(self) && r == Ok(Action::None),
+            !stale_key(*old(self),key) && r.is_ok() ==> r == Ok(Action::Reset(key_id(key),
+                if local_end(*old(self), key) { Error::NoError } else { Error::Cancel })),
+            valid(*final(self)), r.is_ok() ==> stale_key(*final(self), key),
             reset_cost(*old(self), *final(self), r),
     ))]
     pub fn cancel(&mut self, key: Key) -> Result<Action<'static>, Error> {
