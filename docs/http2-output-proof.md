@@ -184,6 +184,24 @@ pay. `retry` composes `reserve`, `grant` and `refund`: output pressure
 returns no amount, success passes the exact amount and final release
 restores the starting contribution. A wake alone grants nothing.
 
+[Owners](../crates/ritsu-http/proofs/support/budget_owners.rs) checks histories
+of completed ledger calls, not just a stack of amounts. Start with zero net
+contributions above the base. A successful `reserve` gives the returned
+`Amount` a fresh map key and a linear vstd points-to token. Failure leaves
+that map unchanged. `settle` takes any such owner, checks its authority
+and amount, and consumes the token. Shrink reissues it at the same key,
+even at zero. Final `refund` removes the key and gives nothing back. Keys
+never repeat. The two memory contributions equal the sum over live keys;
+queued bytes sum only the output keys. `page` moves the pair through the
+production `install` and `take` before settlement. These contracts compose
+with other live owners; they do not require other charges to end first.
+
+The reader now calls `release_page`, consuming the tuple and returning only
+bytes and offset before unlock. `release_base` checks the final server debit
+in `teardown`. The proof of `page` checks the refund *if invoked*, not that
+leaving `release_page` executes it. The token is a proof client of the same
+ledger functions, not a field of the Rust `Charge`.
+
 The boundary is [Tally and Charge](../crates/ritsu-http/src/h2/charges.rs):
 the proof does not bind a physical RMW to a slot or make Rust run Drop.
 [Three Loom cases](../crates/ritsu-check/tests/h2_budget.rs) run the actual
@@ -197,6 +215,7 @@ and again in a separate run after enqueue but before receipt.
 checks holder unwind and final base release. Normal completion is covered
 by `hundred_large_replies_wait_for_output_space`. These are not proofs of
 cleanup on all executions. Run `bash scripts/h2-refunds-control.sh` for
+slot reuse, stale shrink, double page settlement, a lost offset or base debit,
 skipped and duplicate refunds, a one-update-late cap and a fabricated grant.
 
 On the pinned [std atomic specs](https://github.com/verus-lang/verus/blob/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd/std_specs/atomic.rs),
@@ -209,6 +228,43 @@ link each success to one update, each retry to none and each refund to a
 live contribution. Separately, `drop(charge)` is unsupported; even a
 checked `Drop` body on a borrowed counter does not give its caller the
 post-drop value at scope exit. No assumption was added to bridge either gap.
+
+Minimal failed links (each body separately inside `verus!`, with the vstd
+prelude and `std::sync::atomic::{AtomicUsize, Ordering::Relaxed}` imported):
+
+```rust
+fn claim(a: &AtomicUsize) -> bool {
+    a.try_update(Relaxed, Relaxed, |x| x.checked_add(1)).is_ok()
+}
+fn release() {
+    let a = AtomicUsize::new(1);
+    let old = a.fetch_sub(1, Relaxed);
+    assert(old == 1);
+}
+```
+
+The first needs a linearization point for the accepted closure result, not
+just a specification of the closure. The second needs the old value and
+wrapping subtraction in that address's modification order, so a live token
+can rule out wrap at the update. Neither needs cross-address visibility.
+With `use vstd::atomic_with_ghost;`, applying
+`atomic_with_ghost!(a => fetch_sub(1); ghost g => {})` to `a: &AtomicUsize`
+fails with E0609: the std type has neither `patomic` nor `atomic_inv`.
+
+The independent scope-exit probe verifies the destructor but fails the
+caller's assertion (one verified, one error):
+
+```rust
+struct Debit<'a>(&'a mut usize);
+impl Drop for Debit<'_> {
+    fn drop(&mut self) opens_invariants none no_unwind { *self.0 = 0; }
+}
+fn end() {
+    let mut n = 1usize;
+    { let _charge = Debit(&mut n); }
+    assert(n == 0);
+}
+```
 
 ## Credit and composition
 

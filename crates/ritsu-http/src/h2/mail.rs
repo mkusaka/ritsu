@@ -96,7 +96,7 @@ impl Budget {
 }
 impl Drop for Budget {
     fn drop(&mut self) {
-        Tally(&self.server.0).release(*self.used.get_mut());
+        settlement::release_base(&mut Tally(&self.server.0), *self.used.get_mut());
     }
 }
 
@@ -380,8 +380,8 @@ impl Endpoint {
                     through,
                     ..
                 } = &mut *s;
-                if let Some((mut page, charge, offset)) = ledger::take(pages, offset, through) {
-                    drop(charge);
+                if let Some(taken) = ledger::take(pages, offset, through) {
+                    let (mut page, offset) = settlement::release_page(taken);
                     drop(s);
                     self.mail.signal();
                     page.drain(..offset);

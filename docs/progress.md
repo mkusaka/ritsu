@@ -3520,3 +3520,15 @@ with and without promotion. The per-report assertion fails, not a proof
 of stranded data. Kernel delivery, atomics and the moves map remain
 [boundaries](tcb.md#new-core-attempt-boundary). How should an operation
 retain retry debt after another reader clears readiness?
+
+## 2026-12-30 — HTTP/2 budget owners
+
+`python3 scripts/run-proofs.py crates/ritsu-http/proofs/h2_{refunds,output}.rs`
+checks [live slots](http2-output-proof.md#budget-lifetime) over completed
+ledger calls, including non-LIFO shrink, page handoff and final debit.
+`bash scripts/h2-refunds-control.sh` rejects reusing a slot, retaining the
+old amount or spending a page twice. `cargo +stable test --locked -p ritsu-check --test h2_budget`
+exercises the atomic adapter under bounded Loom, not all histories. Can a
+Relaxed RMW contract open the invariant at the actual successful update?
+The [adapter and implicit destruction](tcb.md#http2-driver-replay) remain
+outside the proof.
