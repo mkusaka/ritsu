@@ -3,8 +3,7 @@
 The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Preparation has started. The owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
-**No reason was found why it cannot work.** One question is larger than the others: the new core has no driver for a thread without a
-runtime, and `LocalExecutor`, used in 203 files, is such a thread. That is [open](#open-a-thread-without-a-runtime).
+The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime has not switched.
 
 ## Conditions
 
@@ -42,18 +41,18 @@ None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on
 | 1. Tests that name no worker | Tests use ordinary submission and total counts unless they check a placement API or the present scheduler or driver. [Present-core cases](#what-the-trial-showed) stay beside portable checks. | Run the portable tests through the prototype shim. It currently includes only selected files, not the whole runtime suite. |
 | 2. Callers use what both cores offer | The demo uses the runtime defaults for I/O and stealing. HTTP `serve` already uses `JoinSet::spawn_wait`. Only `HyperExecutor::on_worker` still needs `spawn_on`; it becomes plain `spawn` at replacement. | No other application caller selects a worker or an `IoDriver`. The stress and duplex tests still exercise both drivers, and measuring programs keep their controls. |
 | 3. Shutdown and sockets in the prototype | Both shutdown forms already exist. Unix descriptors now have `PollState`, `into_inner` and `SocketBuilder` | Shared [shutdown](../crates/ritsu-core-proto/tests/shutdown_compat.rs) and [socket cases](../crates/ritsu-core-proto/tests/socket_builder.rs) pass through the shim. See [rules and remaining checks](task-core-prototype.md#descriptor-waits-at-shutdown) |
-| 4. **`LocalExecutor`, and a foreign `block_on`. Open** | See [below](#open-a-thread-without-a-runtime) | No operation there is slower than on the present core |
+| 4. `LocalExecutor` and foreign `block_on` | [Implemented in the prototype](#open-a-thread-without-a-runtime); native counts and tests below | No operation there is slower than on the present core; check other platforms and blocked-owner service too |
 | 5. Move the files | `ritsu-core-proto/src` goes to `ritsu/src/core`, 9,200 lines. `ritsu` does not name them yet. The old crate stays as a [shell](#what-moves) that compiles them for its tests, Loom and Shuttle | Paths only. No proof, count or test changes |
 | 6. Rehearsal on a branch | The replacement, with all of CI, Windows and macOS, the soak and the baseline through `ritsu`. It is not merged, and it is rebased until the conditions are met | Its list of changed tests is read by somebody else |
 
 ### Open: a thread without a runtime
 
-The new core gives an error where a socket or a timer waits on such a thread. The present core serves it, and nothing may get slower than there.
+The [owner loop, handoff tests and counts](local-executor-new-core.md) cover a borrowing root, local tasks and foreign waits. The three warmed operation counts on macOS are no higher than with the present default. These are not latency results.
 
 | Form | State |
 | --- | --- |
-| The thread waits in an event queue of the new driver itself | **The way to go,** but not built. In a [trial](local-executor-new-core.md) it needs fewer calls and instructions than the present core for sockets and timers. A socket that moves to another executor while the first one is idle failed there. Counts on Linux and Windows and the proof are missing |
-| One runtime for the process, with one worker, that waits for it | **Not enough for `LocalExecutor`:** each wait changes the thread twice. A thread in a foreign `block_on` waits in no queue of ours, so something like it stays possible there |
+| Owner waits in its private event queue | One lazy driver and no worker. An independent Loom model checks publication against sleep, not the kernel or the whole loop. A blocked poll still delays private events. |
+| Foreign poll or shared socket | A lazy process queue without a scheduler. The first cross-owner wait transfers the watch, not the waiter rows. Tested with the first owner idle, busy and dropped. Timers move on repoll. |
 
 ## The replacement
 
