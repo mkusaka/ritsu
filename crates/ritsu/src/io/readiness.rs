@@ -1016,6 +1016,54 @@ mod tests {
         }
     }
 
+    // An idle check of ritsu-http tells the two apart by the wake.
+    #[test]
+    fn unconstrained_reads_wake_in_their_poll_only_if_interrupted() {
+        for polled in [false, true] {
+            // Only the async read retains a miss.
+            let idle = if cfg!(feature = "retained-readiness") && !polled {
+                1
+            } else {
+                2
+            };
+            for (interruptions, ready) in [(0, false), (0, true), (1, true), (2, true), (1, false)]
+            {
+                let (a, mut peer) = UnixStream::pair().unwrap();
+                let a = Async::new(a).unwrap();
+                if ready {
+                    peer.write_all(b"x").unwrap();
+                }
+                let calls = std::cell::Cell::new(0);
+                let read = |fd: &UnixStream| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() <= interruptions {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    byte(fd)
+                };
+                let mut state = PollState::new();
+                let mut read = std::pin::pin!(coop::unconstrained(async {
+                    if polled {
+                        poll_fn(|cx| a.poll_stream_read(&mut state, cx, read)).await
+                    } else {
+                        a.read_with(read).await
+                    }
+                }));
+                let count = Arc::new(Count::default());
+                let waker = Waker::from(count.clone());
+                let mut cx = Context::from_waker(&waker);
+                for done in 1..=interruptions {
+                    assert!(read.as_mut().poll(&mut cx).is_pending());
+                    assert_eq!((calls.get(), count.get()), (done, done));
+                }
+                assert_eq!(read.as_mut().poll(&mut cx).is_ready(), ready);
+                let last = if ready { 1 } else { idle };
+                assert_eq!(calls.get(), interruptions + last);
+                assert_eq!(count.get(), interruptions);
+            }
+        }
+    }
+
     #[cfg(feature = "retained-readiness")]
     #[test]
     fn peer_wait_and_cancellation_cannot_hide_a_report() {
