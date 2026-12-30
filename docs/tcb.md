@@ -2,6 +2,8 @@
 
 The [acceptance ledger](p0.md) distinguishes proof and performance
 evidence. This page records what remains trusted when executing each path.
+The [assumption audit](proof-assumptions.md) classifies each local declaration,
+including the counterexamples, removed assumptions and executable tests.
 The [lexical inventory](unsafe-sites.txt) covers the three production
 source directories. Stable CI compares path, statement and multiplicity.
 It cannot inspect macro expansions, dependency internals, surrounding
@@ -264,7 +266,9 @@ client uses vstd's Vec contracts; production ordering has no Vec.
 ### New core attempt boundary
 
 The [ticketed store](core-readiness-proof.md#one-report-without-a-retry)
-adds no trusted verifier declaration. The loop still relies on kernel watch
+models successful lock and release with a vstd exclusive guard. The proof
+checks the transfer of both rows and their word views, not the native
+mutex implementation, poisoning or Rust's implicit destructor paths. The loop still relies on kernel watch
 installation reporting existing readiness and later edges (`sockets`),
 SeqCst word operations and mutex handoff (`readiness_check`), and stable
 Arc identities through `OnceLock` and the locked moves map. Promotion must
@@ -598,6 +602,11 @@ codecs. See [stream contracts](http2-proof.md).
 
 ### Task result receiver
 
+The word's waker policy is a parameter, instantiated as `Some` for the
+handle, not a global axiom. The [child queue](../crates/ritsu/proofs/children.rs)
+borrows the hand until the wait ends. The contract supplies a matching
+signal right on a completed await, not on future construction.
+
 [Receiver slots](core-scopes-proof.md#result-ownership) require a side paired
 with the same allocation and a truthful `has_output` for the concrete stage.
 The word proof uses its existing atomic invariant, not a native memory-order
@@ -652,6 +661,11 @@ pollers use the process queue with direct notification on each new minimum.
 helper-thread progress nor shutdown service is inferred from a timer hint.
 
 ### Shared queue lookout
+
+[Duty](../crates/ritsu-core-proto/proofs/watch.rs) checks wrapping addition
+under a finite registration credit budget and checks withdrawal after a
+locked zero observation. The native driver must respect that bound and
+provide the matching queue guard. See the [repair evidence](proof-assumptions.md#repaired-and-removed).
 
 The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
 requires one enter/leave pair per worker sleep, including failed park and
