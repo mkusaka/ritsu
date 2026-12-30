@@ -176,7 +176,9 @@ pub async fn yield_now() {
 /// Run a future without a budget, so its checkpoints never yield.
 ///
 /// Use this for a single nonblocking probe, whose pending result must mean
-/// that nothing is ready rather than that the budget is spent. A long loop
+/// that nothing is ready rather than that the budget is spent. The exception is
+/// a read that the system interrupted: it wakes the task and is pending once
+/// instead of trying again in the same poll. A long loop
 /// inside would starve other tasks. The budget of the enclosing task is
 /// neither used nor refilled. Dropping this drops the inner future.
 pub fn unconstrained<F: Future>(future: F) -> impl Future<Output = F::Output> {
