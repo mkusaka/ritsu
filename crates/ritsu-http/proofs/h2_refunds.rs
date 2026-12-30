@@ -4,6 +4,8 @@
 mod ledger;
 #[path = "../src/h2/settlement.rs"]
 mod settlement;
+#[path = "support/budget_owners.rs"]
+mod owners;
 use ledger::{Amount, Counter, net, refunds};
 use vstd::prelude::*;
 

@@ -479,8 +479,15 @@ the successful `try_update` candidate against its actual predecessor;
 retries install nothing. Each Relaxed `fetch_sub` must apply the exact
 debit once to the original account. `h2_budget` runs these bodies under
 Loom; `concurrent_growth_cannot_overbook` tests the native server cap.
-The adapter must bind the returned amount to one original Arc, never
-reuse a retired contribution and call `refund` once on destruction.
+The ledger client proves fresh, non-reusable slots with vstd map tokens,
+including shrink to zero and transfer through `install` and `take`. It
+assumes `Counter` histories, not a specification of `Tally`. The adapter
+must associate each successful amount with that token and its original
+Arc, preserve the association in moves, and call `refund` once on destruction.
+In particular `release_page` consumes the owner before unlock, but scope
+exit does not supply a Verus postcondition. `split_data_moves_the_read_page_and_preserves_the_next_frame`
+checks the actual debit. At `release_base`, the last Arc must imply that
+only the base remains and `used.get_mut()` supplies that exact amount.
 `budget_cancel_at_limit` tests cancellation, unwinding and final Arc
 release; `budget_cancel_at_grant` tests notification and command cleanup.
 Assume normal Rust destruction (no leaks or abort), not eventual delivery

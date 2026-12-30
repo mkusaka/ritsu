@@ -759,7 +759,7 @@ fn teardown<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, base: usiz
     ensures net(*final(server)) == 0, net(*final(used)) == base, net(*final(queued)) == 0,
 {
     account(server, used, queued, limit, requests);
-    server.release(base);
+    settlement::release_base(server, base);
 }
 
 fn abandon<T,M>(mut q: [Option<T>; 2], mut slot: Slot<T>, item: T,key: Key,sender:&M)

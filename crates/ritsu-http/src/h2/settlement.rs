@@ -5,6 +5,22 @@ use ledger::{charges, net, refunds};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// End the charge before unlocking, not when the recipient drops the bytes.
+#[cfg_attr(verus_only, verus_spec(r => ensures r == (taken.0, taken.2)))]
+pub(super) fn release_page<T>(taken: (Vec<u8>, T, usize)) -> (Vec<u8>, usize) {
+    let (page, _charge, start) = taken;
+    (page, start)
+}
+
+#[cfg_attr(verus_only, verus_spec(
+    requires bytes == net(*old(server)),
+    ensures net(*final(server)) == 0, refunds(*final(server)) == refunds(*old(server)).push(bytes),
+        charges(*final(server)) == charges(*old(server)),
+))]
+pub(super) fn release_base<C: Counter>(server: &mut C, bytes: usize) {
+    server.release(bytes);
+}
+
 #[cfg_attr(verus_only, verus_spec(r => ensures
     match attempt { Ok(a) => r == Ok::<Option<Amount>, ()>(Some(a)), _ => true },
     attempt == Err::<Amount, Full>(Full::Output) ==> r == Ok::<Option<Amount>, ()>(None),
