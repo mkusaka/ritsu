@@ -237,26 +237,33 @@ impl Spawner {
     {
         self.wait(None, future)
     }
-    async fn wait<F>(
+    fn wait<F>(
         &self,
         worker: Option<usize>,
         future: F,
-    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
+    ) -> impl Future<Output = Result<RemoteTask<F::Output>, SpawnError<F>>> + use<'_, F>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if worker.is_some_and(|i| i >= self.0.workers()) {
-            return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
-        }
-        let seat = match self.0.retry_seat().await {
-            Ok(seat) => seat,
-            Err(_) => return Err(SpawnError::new(SpawnErrorKind::Closed, future)),
+        let seat = async move {
+            if worker.is_some_and(|i| i >= self.0.workers()) {
+                return Err(SpawnErrorKind::InvalidWorker);
+            }
+            self.0
+                .retry_seat()
+                .await
+                .map_err(|_| SpawnErrorKind::Closed)
         };
-        self.0
-            .submit(future, seat)
-            .map(RemoteTask)
-            .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
+        // The unpolled body occupies one slot even when admission suspends.
+        crate::future::map(seat, move |seat| match seat {
+            Ok(seat) => self
+                .0
+                .submit(future, seat)
+                .map(RemoteTask)
+                .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f)),
+            Err(kind) => Err(SpawnError::new(kind, future)),
+        })
     }
     /// Validate the index, without pinning the task to that worker.
     pub fn spawn_on<F>(

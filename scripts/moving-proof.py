@@ -60,8 +60,7 @@ if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         for name in ('queue', 'token', 'room', 'closing'):
             proof = (PROTO / 'proofs' / (name + '.rs')).read_text()
-            for include, module in INCLUDE.findall(proof):
-                path = include or module
+            for path in INCLUDE.findall(proof):
                 source = (PROTO / 'proofs' / path).resolve()
                 original = source.read_bytes()
                 if source.is_relative_to(PROTO / 'src'):
