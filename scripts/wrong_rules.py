@@ -10,7 +10,7 @@ VERUS = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
 REFUSED = "precondition not satisfied", "postcondition not satisfied", "invariant not satisfied", "assertion failed"
 
 
-def refuse(crate, production, proof, wrong, *options, also=()):
+def refuse(crate, production, proof, wrong, *options, also=(), expected=REFUSED):
     """`wrong` has a reason, a text that occurs once, and what replaces it. The proof reads `also` too."""
     source = (ROOT / crate / production).read_text()
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
@@ -31,7 +31,7 @@ def refuse(crate, production, proof, wrong, *options, also=()):
             if source.count(old) != 1:
                 raise SystemExit(f"review the text of: {reason}")
             result = verify(source.replace(old, new))
-            if (result.returncode == 0 or not any(r in result.stdout for r in REFUSED)
+            if (result.returncode == 0 or not any(r in result.stdout for r in expected)
                     or "verification results::" not in result.stdout):
                 raise SystemExit(f"not refused: {reason}\n{result.stdout}")
             print("Rejected:", reason)
