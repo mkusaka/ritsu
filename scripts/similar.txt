@@ -58,7 +58,6 @@ ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 # Constructors that list the empty value of each field. The types share nothing else.
 ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 
-# Both ignore the case of ASCII letters and are proved, because the comparison of the standard
-# library has no contract. They belong to two crates, one only behind `unstable-h3`, and sharing
-# them would add a public function.
-ritsu-http-proto/h3/fields/check.rs:authority_matches ~ ritsu-http/origin_steps.rs:matches
+# Header lookup and origin checks both prove ASCII case-insensitive equality.
+# Sharing the private comparison across crates would add a public function.
+ritsu-http-proto/packed.rs:matches_name ~ ritsu-http/origin_steps.rs:matches
