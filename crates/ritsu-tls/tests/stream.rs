@@ -35,6 +35,8 @@ fn application_bytes_do_not_reach_the_wire_in_clear() {
 fn single_byte_progress_completes_handshake_transfer_and_shutdown() {
     run(async {
         let (mut client, mut server) = pair(HOSTILE, HOSTILE).await.unwrap();
+        // Pipe::flush suspends. Both ClientHello and the final flight must finish it.
+        assert!(client.get_ref().outgoing().flushes() >= 2);
         let sent = pattern(20_000);
         let mut received = vec![0; sent.len()];
         let send = async {
