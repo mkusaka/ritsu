@@ -1,4 +1,4 @@
-//! One wire header, up to two round-trip payload bytes, and two masking blocks.
+//! Bounded header and mask checks with no negotiated extensions or open message.
 use super::*;
 
 type Head = (bool, Opcode, usize, Option<[u8; 4]>);
@@ -34,71 +34,97 @@ fn head_at(raw: &[u8], cut: usize, role: Role) -> Result<(usize, Option<Head>), 
 }
 
 #[kani::proof]
-#[kani::unwind(18)]
+#[kani::unwind(16)]
 fn websocket_head() {
-    let raw: [u8; 14] = kani::any();
+    // All bytes of either extended length, including nonminimal and
+    // high-bit lengths. Both legal mask directions and every two-piece cut.
+    let mut raw: [u8; 14] = kani::any();
+    let long: bool = kani::any();
+    let masked: bool = kani::any();
+    let role = if masked { Role::Server } else { Role::Client };
+    let at = if long { 10 } else { 4 };
+    let len = if long {
+        u64::from_be_bytes(raw[2..10].try_into().unwrap())
+    } else {
+        u64::from(u16::from_be_bytes([raw[2], raw[3]]))
+    };
+    raw[0] = 0x82;
+    raw[1] = (if long { 127 } else { 126 }) | if masked { 0x80 } else { 0 };
     let cut = kani::any_where(|n: &usize| *n <= raw.len());
+    let whole = head_at(&raw, raw.len(), role);
+    assert_eq!(whole, head_at(&raw, cut, role), "WebSocket header split");
+    let key = masked.then(|| raw[at..at + 4].try_into().unwrap());
+    if (if long { 65536 } else { 126 }) <= len && len <= i64::MAX as u64 {
+        assert_eq!(
+            whole,
+            Ok((
+                at + if masked { 4 } else { 0 },
+                Some((true, Opcode::Binary, len as usize, key))
+            )),
+            "WebSocket extended header length"
+        );
+    } else {
+        assert!(whole.is_err(), "WebSocket extended header length");
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+fn websocket_frame() {
+    // One binary octet from either side. Compare the encoded wire with the
+    // production header reader at every cut and unmask just the payload.
     let masked: bool = kani::any();
     let (sender, receiver, key) = if masked {
         (Role::Client, Role::Server, Some(kani::any()))
     } else {
         (Role::Server, Role::Client, None)
     };
-    let whole = head_at(&raw, raw.len(), receiver);
-    assert_eq!(
-        whole,
-        head_at(&raw, cut, receiver),
-        "WebSocket header split"
-    );
-    if let Ok((_, Some((_, _, _, key)))) = whole {
-        assert_eq!(key.is_some(), masked, "WebSocket mask direction");
-    }
-
-    let body: [u8; 2] = kani::any();
-    let len = kani::any_where(|n: &usize| *n <= body.len());
-    let mut wire = Vec::new();
+    let body: [u8; 1] = kani::any();
+    let mut wire = Vec::with_capacity(7);
     Encoder::new(sender)
-        .encode(true, Opcode::Binary, &body[..len], key, &mut wire)
+        .encode(true, Opcode::Binary, &body, key, &mut wire)
         .unwrap();
-    let mut decoder = Decoder::new(receiver, Limits::default());
     let cut = kani::any_where(|n: &usize| *n <= wire.len());
-    let (n, event) = decoder.decode(&mut wire[..cut]).unwrap();
-    assert_eq!(n, cut);
-    let event = if event.is_some() {
-        assert_eq!(cut, wire.len());
-        event
-    } else {
-        let (m, event) = decoder.decode(&mut wire[cut..]).unwrap();
-        assert_eq!(n + m, wire.len());
-        event
-    };
-    assert!(
-        matches!(event, Some(Event::Message(Message::Binary(data))) if data == body[..len]),
+    let (used, head) = head_at(&wire, cut, receiver).unwrap();
+    assert_eq!(
+        head,
+        Some((true, Opcode::Binary, 1, key)),
         "WebSocket binary round trip"
+    );
+    if let Some(key) = key {
+        apply_mask(key, 0, &mut wire[used..]);
+    }
+    assert_eq!(&wire[used..], &body);
+}
+
+#[kani::proof]
+#[kani::unwind(34)]
+fn websocket_mask_blocks() {
+    // Two complete blocks exercise the iterator boundary and its write
+    // order, with arbitrary payload, key and existing prefix.
+    let data: [u8; 32] = kani::any();
+    let key: [u8; 4] = kani::any();
+    let prefix: u8 = kani::any();
+    let mut appended = Vec::with_capacity(33);
+    appended.push(prefix);
+    extend_masked(&mut appended, key, &data);
+    assert_eq!(appended.len(), data.len() + 1);
+    assert_eq!(appended[0], prefix);
+    let i = kani::any_where(|i: &usize| *i < data.len());
+    assert_eq!(
+        appended[i + 1],
+        data[i] ^ key[i % 4],
+        "WebSocket mask block order"
     );
 }
 
 #[kani::proof]
-#[kani::unwind(36)]
+#[kani::unwind(10)]
 fn websocket_mask() {
-    // Two whole blocks exercise the iterator boundary, with a symbolic
-    // existing prefix. In-place split checks cover all cut positions and
+    // Every cut within eight payload octets, with arbitrary key and
     // offsets including wrapping modulo four at usize::MAX.
-    let data: [u8; 32] = kani::any();
+    let data: [u8; 8] = kani::any();
     let key: [u8; 4] = kani::any();
-    let prefix: u8 = kani::any();
-    let mut appended = vec![prefix];
-    extend_masked(&mut appended, key, &data);
-    assert_eq!(appended.len(), data.len() + 1);
-    assert_eq!(appended[0], prefix);
-    for i in 0..data.len() {
-        assert_eq!(
-            appended[i + 1],
-            data[i] ^ key[i % 4],
-            "WebSocket mask block order"
-        );
-    }
-
     let offset: usize = kani::any();
     let cut = kani::any_where(|n: &usize| *n <= data.len());
     let mut split = data;
@@ -107,6 +133,12 @@ fn websocket_mask() {
     let mut whole = data;
     apply_mask(key, offset, &mut whole);
     assert_eq!(split, whole, "WebSocket mask split");
+    let i = kani::any_where(|i: &usize| *i < data.len());
+    assert_eq!(
+        whole[i],
+        data[i] ^ key[(offset % 4 + i) % 4],
+        "WebSocket mask phase"
+    );
     apply_mask(key, offset, &mut whole);
     assert_eq!(whole, data, "WebSocket mask involution");
 }

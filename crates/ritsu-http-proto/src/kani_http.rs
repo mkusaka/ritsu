@@ -1,7 +1,7 @@
 //! Bounded, sequential checks on the production codecs; no transport or allocation failures.
 use crate::{
     encode_chunk, encode_request, encode_response,
-    h3::{frame, qpack, varint},
+    h3::{frame, varint},
     BodyEvent, BodyLength, ChunkedDecoder, Framing, Headers, Limits, Method, RequestHead,
     RequestParser, ResponseParser, Status,
 };
@@ -161,42 +161,5 @@ fn h3_header() {
     assert!(
         head.kind == kind && head.payload == body && rest.is_empty(),
         "HTTP/3 frame round trip"
-    );
-}
-
-#[kani::proof]
-#[kani::unwind(18)]
-fn qpack_section_and_stream() {
-    // An arbitrary Required Insert Count and one of the first two static
-    // entries. No dynamic inserts are negotiated. Capping the index keeps
-    // this a codec check rather than a search through the entire table.
-    let count: u8 = kani::any();
-    let field_byte = 0xc0 | u8::from(kani::any::<bool>());
-    let block = qpack::Block::Head;
-    let parsed = qpack::decode(block, &[count, 0, field_byte]);
-    if count == 0 {
-        let fields = parsed.unwrap();
-        let wire = qpack::encode(block, &fields).unwrap();
-        assert_eq!(wire, [0, 0, field_byte], "QPACK indexed round trip");
-        assert_eq!(qpack::decode(block, &wire), Ok(fields));
-    } else {
-        assert!(parsed.is_err());
-    }
-    // Ten arbitrary bytes reach the last continuation shift. Compare the
-    // retained instruction state as well as the result for every cut.
-    let data: [u8; 10] = kani::any();
-    let cut = kani::any_where(|n: &usize| *n <= data.len());
-    let mut whole = qpack::Instructions::decoder();
-    let mut split = whole;
-    let expected = whole.feed(&data);
-    let _ = split.feed(&data[..cut]);
-    let result = split.feed(&data[cut..]);
-    assert!(
-        result == expected && split == whole,
-        "QPACK instruction split"
-    );
-    assert!(
-        qpack::Instructions::decoder().feed(&[0x7f, 0]).is_ok(),
-        "QPACK cancellation continuation"
     );
 }

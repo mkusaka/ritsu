@@ -1,16 +1,37 @@
 use super::{chunk_size, ParseError};
 
+fn hex(byte: u8) -> Option<u64> {
+    Some(u64::from(match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'A'..=b'F' => byte - b'A' + 10,
+        b'a'..=b'f' => byte - b'a' + 10,
+        _ => return None,
+    }))
+}
+
+#[kani::proof]
+#[kani::unwind(6)]
+fn http1_chunk_short_size() {
+    // All size strings through two octets, too short to hold a valid extension.
+    let [a, b]: [u8; 2] = kani::any();
+    let raw = [a, b];
+    let len = kani::any_where(|n: &usize| *n <= raw.len());
+    let expected = match len {
+        0 => None,
+        1 => hex(a),
+        _ => hex(a).zip(hex(b)).map(|(hi, lo)| hi * 16 + lo),
+    };
+    assert_eq!(
+        chunk_size(&raw[..len]).ok(),
+        expected.map(|n| (n, 0)),
+        "HTTP/1 short hexadecimal size"
+    );
+}
+
 #[kani::proof]
 #[kani::unwind(19)]
 fn http1_chunk_magnitude() {
-    // Any two wire octets, and the 16-digit maximum followed by any further
-    // hexadecimal digit. Extensions are not generated past two bytes.
-    let line: [u8; 2] = kani::any();
-    let len = kani::any_where(|n: &usize| *n <= line.len());
-    if let Ok((size, ext)) = chunk_size(&line[..len]) {
-        let digits = std::str::from_utf8(&line[..len - ext]).unwrap();
-        assert_eq!(u64::from_str_radix(digits, 16), Ok(size));
-    }
+    // The 16-digit maximum followed by any further hexadecimal digit.
     let mut upper = *b"ffffffffffffffff0";
     upper[16] = b"0123456789abcdef"[(kani::any::<u8>() & 0x0f) as usize];
     assert_eq!(

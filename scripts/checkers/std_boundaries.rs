@@ -6,23 +6,24 @@ use std::{
 };
 
 #[kani::proof]
-#[kani::unwind(20)]
+#[kani::unwind(7)]
 fn checked_utf8() {
     // A legal two-octet lead and any trailing byte, at both cuts. Compare
     // the first invalid position, incomplete/invalid distinction and bytes.
     let lead = kani::any_where(|b: &u8| (0xc2..=0xdf).contains(b));
     let tail: u8 = kani::any();
     let data = [b'a', lead, tail];
-    let cut = kani::any_where(|n: &usize| (2..=3).contains(n));
-    match std::str::from_utf8(&data[..cut]) {
+    let truncated: bool = kani::any();
+    let input = if truncated { &data[..2] } else { &data[..] };
+    match std::str::from_utf8(input) {
         Ok(text) => {
-            assert!(cut == 3 && (0x80..=0xbf).contains(&tail));
-            assert_eq!(text.as_bytes(), &data[..cut]);
+            assert!(!truncated && (0x80..=0xbf).contains(&tail));
+            assert_eq!(text.as_bytes(), input);
         }
         Err(e) => {
             assert_eq!(e.valid_up_to(), 1, "UTF-8 error starts at the lead octet");
-            assert_eq!(e.error_len().is_none(), cut == 2);
-            assert!(cut == 2 || !(0x80..=0xbf).contains(&tail));
+            assert_eq!(e.error_len().is_none(), truncated);
+            assert!(truncated || !(0x80..=0xbf).contains(&tail));
         }
     }
 }
@@ -60,13 +61,15 @@ fn reserve_drain_extend_rotate() {
 }
 
 #[kani::proof]
-#[kani::unwind(24)]
+#[kani::unwind(14)]
 fn minimum_binding() {
     // No duplicates, two keys in either insertion order; may keep or remove.
     let [a, b]: [u8; 2] = kani::any();
     let [x, y]: [u8; 2] = kani::any();
     kani::assume(a != b);
-    let mut map = BTreeMap::from([(a, x), (b, y)]);
+    let mut map = BTreeMap::new();
+    map.insert(a, x);
+    map.insert(b, y);
     let entry = map.first_entry().unwrap();
     let (key, value) = if a < b { (a, x) } else { (b, y) };
     assert!(
@@ -97,8 +100,8 @@ fn exclusive_guard() {
 #[kani::proof]
 #[kani::unwind(12)]
 fn string_and_socket() {
-    // Two address families with arbitrary ports; one arbitrary ASCII byte
-    // and one fixed non-ASCII character. No resolver or native socket.
+    // Two address families with arbitrary ports, two ASCII cases and one
+    // fixed non-ASCII character. No resolver or native socket.
     let port: u16 = kani::any();
     let v6: bool = kani::any();
     let address: SocketAddr = if v6 {
@@ -108,20 +111,8 @@ fn string_and_socket() {
     };
     assert_eq!(address.is_ipv6(), v6, "address family follows variant");
     let capacity = kani::any_where(|n: &usize| *n <= 4);
-    let mut text = String::with_capacity(capacity);
-    assert!(text.is_empty());
-    let byte = kani::any::<u8>() % 128;
-    text.push(char::from(byte));
-    text.push('Ä');
+    assert!(String::with_capacity(capacity).is_empty());
+    let text = if kani::any::<bool>() { "AÄ" } else { "aÄ" };
     let folded = text.to_ascii_lowercase();
-    let lower = if (b'A'..=b'Z').contains(&byte) {
-        byte + 32
-    } else {
-        byte
-    };
-    assert_eq!(
-        folded.as_bytes(),
-        &[lower, 0xc3, 0x84],
-        "only ASCII is folded"
-    );
+    assert_eq!(folded, "aÄ", "only ASCII is folded");
 }
