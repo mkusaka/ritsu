@@ -394,7 +394,7 @@ The end of a runtime is that of a scope around all its tasks. The forms mean wha
 | Form | What it does |
 | --- | --- |
 | `shutdown_graceful(grace, limit)` | Refuses new tasks, lets the others go on for the grace, then as the next one |
-| `shutdown(limit)` | Refuses, cancels all tasks and waits until the workers have left and no task is listed. A worker inside of a poll at the end of the limit is reported and left alone. So is a task in the hand of a [thread outside](task-core-shutdown.md) |
+| `shutdown(limit)` | Refuses, cancels all tasks and waits until the workers have left and no task is listed. A worker still polling at the limit is reported, not interrupted. [Closing the driver](core-skipped-wakes.md#defects-found) lets a nested socket wait report closure and a timer continue on the process queue. So is a task in the hand of a [thread outside](task-core-shutdown.md) |
 | `shutdown_background()` | Refuses, cancels and waits for nothing |
 | Drop of the runtime | As `shutdown` without a limit, but it does not wait for a thread outside that has a task in its hand |
 
@@ -619,8 +619,10 @@ Everything else reads until the kernel would block.
 
 | System | What ends the wait | An earlier timer is added while somebody waits |
 | --- | --- | --- |
-| Linux | A timerfd in the event queue | Any thread moves it. Nobody wakes up |
-| macOS | The timeout of kevent | The waiter is woken, and waits again with a shorter timeout |
+| Linux | A timerfd in the event queue | The registering thread checks the alarm under its lock and moves it only if needed |
+| macOS | The timeout of kevent | The registering thread requests a token for the waiter to scan again |
+
+In the worker pool, [every new store minimum](core-timers-proof.md#why-every-new-store-minimum-checks-the-waiter) checks for another worker holding the queue role, even if a different store appeared to have an earlier timer.
 
 - **Why a timerfd:** epoll_wait counts milliseconds. epoll_pwait2 has the slack of all timeouts, and
   rustix chooses between the two when it is built, so there is no fallback for old kernels.
