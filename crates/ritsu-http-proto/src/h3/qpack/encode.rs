@@ -51,6 +51,7 @@ fn write(t: &[Entry], f: &Field, out: &mut Vec<u8>) {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(r =>
     requires t.len() == 99, limit <= 65536,
     ensures bounded(fields@,limit) ==> r.is_ok(),

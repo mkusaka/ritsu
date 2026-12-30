@@ -363,7 +363,10 @@ impl Streams {
             }
         }
         #[cfg(verus_only)]
-        proof! { assert(base(*old(self), *self)); }
+        proof! {
+            assert(!present(self.live@, id));
+            assert(base(*old(self), *self));
+        }
         Ok(Action::Reset(id, error))
     }
 
