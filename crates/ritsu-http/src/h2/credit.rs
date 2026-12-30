@@ -100,6 +100,8 @@ pub(super) fn select<P: Command>(
         proof! { streams::selection(*s, key, left(*current, *pos), n as int); }
         n
     };
+    #[cfg(verus_only)]
+    proof! { assert(*pos + n <= bytes(*current).len()); }
     let done = *pos + n == current.data().len();
     let chain = !headers && n >= 256;
     if (gather && !done)
