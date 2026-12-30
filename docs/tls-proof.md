@@ -167,7 +167,7 @@ CPU duplicates were within .992 to 1.012.
 | Download | .996, .997, .922, .997 | .985, .994, .924, .996 | passes |
 | Upload | 1.000, 1.007, .915, .997 | 1.001, 1.011, .912, .990 | passes |
 
-The small exchange costs 110 to 190 ns more of about 2.4 µs for both ends
+The small exchange costs about 110 to 250 ns more than 2.3 to 3.0 µs for both ends
 together. Two more locks do not explain all of it. Reducing it is in work.
 
 ## What the verifier checks
