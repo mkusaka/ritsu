@@ -1,6 +1,8 @@
 """Check that the production exchange gate rejects premature reuse."""
 from wrong_rules import refuse
 
+OBSERVATION = "src/transport/observation.rs"
+
 WRONG = [
     ("stay fresh after starting a request", "=> Phase::Waiting,", "=> Phase::Fresh,"),
     ("accept a nonpersistent head", "Event::Head(true)) =>", "Event::Head(_)) =>"),
@@ -60,7 +62,8 @@ def pool_boundaries():
          "if !unanswered { return None; } let body = prepared.take();"),
     ]:
         refuse("crates/ritsu-http", f"src/{root}_steps.rs", f"proofs/{root}.rs",
-               [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine)
+               [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine,
+               also=(OBSERVATION,) if root == "client" else ())
 
 
 def redirects():
@@ -91,14 +94,27 @@ def redirects():
 if __name__ == "__main__":
     pool_boundaries()
     redirects()
-    refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
+    refuse("crates/ritsu-http", OBSERVATION, "proofs/client.rs", [
+        ("report ready input as pending", "Some(output)", "None"),
+        ("wait again on pending", "Poll::Pending => None,\n", "Poll::Pending => return Poll::Pending,\n"),
+    ], "--verify-only-module", "observation", "--verify-function", "once", also=("src/client_steps.rs",))
+    for routine, changes in [
+        ("observe", [
+            ("ignore return gate", "&& reusable && !stale", "&& !stale"),
+            ("skip idle observation", "!stale(empty, read)", "true"),
+        ]),
+        ("ready", [("begin without idle permit", "Phase::Answered => idle.is_some()", "Phase::Answered => true")]),
+    ]:
+        refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", changes,
+               "--verify-only-module", "steps", "--verify-function", routine, also=(OBSERVATION,))
+    refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG, also=(OBSERVATION,))
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", [
         ("ignore buffered input after the probe", "!empty || read.is_some()", "read.is_some()"),
         ("admit data", "read.is_some()", "!matches!(read, None | Some(Ok(1..)))"),
         ("admit EOF", "read.is_some()", "!matches!(read, None | Some(Ok(0)))"),
         ("admit a read error", "read.is_some()", "matches!(read, Some(Ok(_)))"),
         ("reject a pending read", "read.is_some()", "true"),
-    ], "--verify-only-module", "steps", "--verify-function", "stale")
+    ], "--verify-only-module", "steps", "--verify-function", "stale", also=(OBSERVATION,))
     refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)
     refuse("crates/ritsu-http", "src/idle_steps.rs", "proofs/idle.rs", IDLE)
     refuse("crates/ritsu-http", "src/url_steps.rs", "proofs/url.rs", URL)

@@ -213,7 +213,7 @@ impl Response {
     }
 }
 
-use crate::server_steps::{self as steps, Next, Route, Sending, Slot, Write};
+use crate::server_steps::{self as steps, Route, Sending, Slot, Write};
 #[path = "server_wait.rs"]
 mod wait;
 
@@ -276,12 +276,13 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// Return None on a clean end between requests.
     async fn next_head(
         &mut self,
+        permit: wait::Head,
         parser: &mut RequestParser,
-    ) -> Result<Option<RequestHead>, Error> {
+    ) -> Result<Option<(RequestHead, wait::Parsed)>, Error> {
         if self.io.buffered().is_empty() {
             self.io.relax();
             let shutdown = self.shutdown.clone();
-            let first = timeout(wait::head(&self.config, true), self.io.fill());
+            let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
             match either(first, shutdown.cancelled()).await {
                 Either::Left(Ok(Ok(1..))) => (),
                 Either::Left(Ok(_)) => return Ok(None),
@@ -293,13 +294,13 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 }
             }
         }
-        let limit = wait::head(&self.config, false);
+        let (limit, parsed) = wait::scan(permit, &self.config);
         let head = async {
             loop {
                 let (used, head) = parser.parse(self.io.buffered())?;
                 self.io.consume(used);
-                if head.is_some() {
-                    return Ok(head);
+                if let Some(head) = head {
+                    return Ok(Some((head, parsed)));
                 }
                 if self.io.fill().await? == 0 {
                     return match parser.is_partial() {
@@ -345,7 +346,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         }
         // An earlier read may have been dropped while sending permission.
         if self.sending == Sending::NotStarted {
-            self.io.resume(self.config.write_timeout).await?;
+            self.io.resume(wait::write(&self.config)).await?;
         }
         let limit = self.body_limit();
         let result = {
@@ -452,7 +453,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             Sending::Discard => &[],
             _ => &body[..],
         };
-        self.io.send(body, self.config.write_timeout).await?;
+        self.io.send(body, wait::write(&self.config)).await?;
         self.sending = Sending::Complete;
         Ok(())
     }
@@ -474,11 +475,11 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.sending = sending;
         self.until_close = true;
         self.keep_alive = false;
-        self.io.flush(self.config.write_timeout).await
+        self.io.flush(wait::write(&self.config)).await
     }
 
     async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
-        let limit = self.config.write_timeout;
+        let limit = wait::write(&self.config);
         match self
             .sending
             .debit(data.len() as u64)
@@ -496,19 +497,21 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     async fn finish(&mut self, trailers: &Headers) -> Result<(), Error> {
         if self.sending.finish().map_err(Error::InvalidState)? {
             encode_last_chunk(&mut self.io.out, trailers)?;
-            self.io.flush(self.config.write_timeout).await?;
+            self.io.flush(wait::write(&self.config)).await?;
         }
         self.sending = Sending::Complete;
         Ok(())
     }
 
-    /// Conclude an exchange. Returns true if another request may follow, or
-    /// a failure that the handler has not seen.
-    async fn conclude(&mut self, clean: bool) -> Result<bool, (Stage, Error)> {
+    /// Return the next head permit only after a clean exchange and drain.
+    async fn conclude(
+        &mut self,
+        clean: Option<wait::Clean>,
+    ) -> Result<Option<wait::Head>, (Stage, Error)> {
         if self.sending == Sending::NotStarted {
             let status = self.failure.unwrap_or(Status::INTERNAL_SERVER_ERROR);
             self.refuse(status).await;
-        } else if clean {
+        } else if clean.is_some() {
             // Any failure leaves the response visibly truncated.
             if let Err(error) = self.finish(&Headers::new()).await {
                 let stage = match error {
@@ -518,29 +521,29 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 return Err((stage, error));
             }
         }
-        let next = self.sending.conclude(
+        let next = wait::conclude(
+            clean,
+            self.sending,
             self.gone,
             self.io.is_broken(),
             self.io.is_unflushed(),
-            clean,
             self.keep_alive,
             self.config.max_drain_bytes,
         );
-        if matches!(next, Next::Stop) {
-            return Ok(false);
+        if matches!(next, wait::After::Stop) {
+            return Ok(None);
         }
         self.answered = Some(Instant::now());
-        let mut result = Ok(false);
-        if let Next::Drain(left) = next {
-            match self.drain(left).await {
-                // Shutdown can arrive during a streamed response or the drain.
-                Ok(done) if steps::reuse(done, self.shutdown.is_cancelled()) => return Ok(true),
+        let mut result = Ok(None);
+        if let wait::After::Drain(drain, left) = next {
+            match self.drain(drain, left).await {
+                Ok(Some(head)) => return Ok(Some(head)),
                 Err(error @ Error::Parse(_)) => {
                     self.lost = true;
                     result = Err((Stage::Body, error));
                 }
                 // The response is complete, so the client lost nothing.
-                Ok(_) | Err(_) => (),
+                Ok(None) | Err(_) => (),
             }
         }
         self.close(self.config.drain_timeout).await;
@@ -556,8 +559,12 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     /// Discard the rest of the request body within the configured bounds.
-    async fn drain(&mut self, mut left: u64) -> Result<bool, Error> {
-        let drained = timeout(self.config.drain_timeout, async {
+    async fn drain(
+        &mut self,
+        drain: wait::Drain,
+        mut left: u64,
+    ) -> Result<Option<wait::Head>, Error> {
+        let drained = timeout(wait::drain_limit(&drain, &self.config), async {
             loop {
                 if let Some(reuse) = self.io.drain_body(&mut self.body, &mut left)? {
                     return Ok(reuse);
@@ -567,7 +574,9 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 }
             }
         });
-        drained.await.unwrap_or(Ok(false))
+        let done = drained.await.unwrap_or(Ok(false))?;
+        // Shutdown can arrive during a streamed response or the drain.
+        Ok(wait::resume(drain, done, self.shutdown.is_cancelled()))
     }
 
     /// End the connection after complete output. Closing a socket with
@@ -580,7 +589,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// dropped. It is dropped at once, unless input is known to be unread and
     /// the response has its own end.
     async fn close(&mut self, linger: Duration) {
-        let half_closed = match self.io.close_write(self.config.write_timeout).await {
+        let half_closed = match self.io.close_write(wait::write(&self.config)).await {
             Ok(half_closed) => half_closed,
             Err(_) => return,
         };
@@ -776,7 +785,7 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     ) -> Result<(), Error> {
         let core = self.core();
         core.begin(status, headers, length, true)?;
-        core.io.flush(core.config.write_timeout).await
+        core.io.flush(wait::write(&core.config)).await
     }
 
     /// Send a piece of the response body. It is ignored for HEAD.
@@ -905,8 +914,9 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             core: Mutex::new(Slot::Lent),
             returned: Notify::new(),
         });
+        let mut permit = wait::first();
         loop {
-            let head = match core.next_head(&mut parser).await {
+            let (head, parsed) = match core.next_head(permit, &mut parser).await {
                 Ok(Some(head)) => head,
                 Ok(None) => {
                     core.close_idle().await;
@@ -922,7 +932,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                     core.head_only = false;
                     core.lost = true;
                     core.failure = Some(status);
-                    let _ = core.conclude(false).await;
+                    let _ = core.conclude(None).await;
                     return Err((Stage::Head, error));
                 }
             };
@@ -930,20 +940,22 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             let unknown = |value: &[u8]| !value.eq_ignore_ascii_case(b"100-continue");
             let connect = head.method == Method::Connect;
             let unknown = !connect && core.expect && head.headers.get_all("expect").any(unknown);
-            let refusal = match steps::route(connect, unknown) {
-                Route::Connect => {
-                    // Bytes after CONNECT could be tunnel data.
-                    core.lost = true;
-                    Some((Status::NOT_IMPLEMENTED, "CONNECT"))
+            let handling = match wait::dispatch(parsed, connect, unknown) {
+                Ok(handling) => handling,
+                Err(refusal) => {
+                    let (status, what) = match refusal {
+                        Route::Connect => {
+                            // Bytes after CONNECT could be tunnel data.
+                            core.lost = true;
+                            (Status::NOT_IMPLEMENTED, "CONNECT")
+                        }
+                        Route::Unsupported => (Status::EXPECTATION_FAILED, "expectation"),
+                    };
+                    core.failure = Some(status);
+                    let _ = core.conclude(None).await;
+                    return Err((Stage::Head, Error::Unsupported(what)));
                 }
-                Route::Unsupported => Some((Status::EXPECTATION_FAILED, "expectation")),
-                Route::Handle => None,
             };
-            if let Some((status, what)) = refusal {
-                core.failure = Some(status);
-                let _ = core.conclude(false).await;
-                return Err((Stage::Head, Error::Unsupported(what)));
-            }
             let request = monitor.request();
             let exchange = Exchange {
                 core: Some(core),
@@ -957,24 +969,28 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
                 Error::HandlerPanicked,
             );
             let returned = desk.collect().await;
-            let Some(returned) = returned else {
+            let Some((returned, settled)) = wait::settle(handling, returned) else {
                 return failure.map_or(Ok(()), |error| Err((Stage::Handler, error)));
             };
             core = returned;
             drop(request);
-            if let Some(error) = failure {
-                let stage = match error {
-                    Error::HandlerPanicked => Stage::Handler,
-                    _ if core.io.is_broken() => Stage::Response,
-                    _ if core.gone || core.failure.is_some() => Stage::Body,
-                    _ => Stage::Handler,
-                };
-                let _ = core.conclude(false).await;
-                return Err((stage, error));
-            }
-            if !core.conclude(true).await? {
+            let clean = match wait::complete(settled, failure) {
+                Ok(clean) => clean,
+                Err(error) => {
+                    let stage = match error {
+                        Error::HandlerPanicked => Stage::Handler,
+                        _ if core.io.is_broken() => Stage::Response,
+                        _ if core.gone || core.failure.is_some() => Stage::Body,
+                        _ => Stage::Handler,
+                    };
+                    let _ = core.conclude(None).await;
+                    return Err((stage, error));
+                }
+            };
+            let Some(next) = core.conclude(Some(clean)).await? else {
                 return Ok(());
-            }
+            };
+            permit = next;
         }
     }
 }

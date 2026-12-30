@@ -11,13 +11,7 @@ use std::{
 /// an argument in addition to the place where it is polled.
 pub(crate) async fn now<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
     let mut future = pin!(unconstrained(make()));
-    poll_fn(|cx| {
-        Poll::Ready(match future.as_mut().poll(cx) {
-            Poll::Ready(output) => Some(output),
-            Poll::Pending => None,
-        })
-    })
-    .await
+    poll_fn(|cx| super::observation::once(future.as_mut().poll(cx))).await
 }
 
 /// Run a future to completion and destroy it. None reports a panic.

@@ -137,20 +137,6 @@ pub(super) enum Write {
 pub(super) enum Route {
     Connect,
     Unsupported,
-    Handle,
-}
-
-#[cfg_attr(verus_only, verus_spec(out => ensures
-    out == if connect { Route::Connect } else if unknown { Route::Unsupported } else { Route::Handle },
-))]
-pub(super) fn route(connect: bool, unknown: bool) -> Route {
-    if connect {
-        Route::Connect
-    } else if unknown {
-        Route::Unsupported
-    } else {
-        Route::Handle
-    }
 }
 
 impl Sending {

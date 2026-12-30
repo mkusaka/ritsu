@@ -13,7 +13,7 @@ verus! {
 type Duration = u128;
 struct ServerConfig {
     idle_timeout: Duration, header_timeout: Duration,
-    body_timeout: Duration, body_total_timeout: Duration,
+    body_timeout: Duration, body_total_timeout: Duration, drain_timeout: Duration, write_timeout: Duration,
 }
 
 // A sample covers only time inside the body wait. A new rate credit
@@ -121,10 +121,16 @@ enum Call<'a> {
     Decode(Option<u64>, bool),
 }
 
+enum Cursor {
+    Head(wait::Head),
+    Active(wait::Handler),
+    Draining(wait::Drain, u64),
+}
+
 // Cuts before and after every handler call, including repeated, rejected
 // and out-of-phase calls. A successful in-memory send is Begin, Write,
 // Finish without an intervening handler call. A failed one poisons output.
-fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
+fn connection(calls: &[Call], budget: u64, config: &ServerConfig) -> (counts: (usize, usize))
     ensures counts.1 <= counts.0 <= counts.1 + 1,
 {
     let mut admitted = 0usize;
@@ -134,7 +140,7 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
     let mut expect = false;
     let mut keep = false;
     let mut broken = false;
-    let mut next = Some(Next::Reuse);
+    let mut next = Cursor::Head(wait::first());
     let mut i = 0usize;
     let ghost mut interim = false;
     let ghost mut suppressed = false;
@@ -154,7 +160,7 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
             interim ==> !expect,
             suppressed ==> sending == Sending::Discard || sending == Sending::Complete,
             retired ==> !keep,
-            next.is_none() ==> drained == 0,
+            next is Active ==> drained == 0,
             sending == Sending::NotStarted ==> written == 0,
             declared.is_some() ==> sending is Fixed || sending == Sending::Complete,
             match sending {
@@ -162,24 +168,28 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                 Sending::Complete => declared.is_some() ==> written == declared.unwrap(),
                 _ => true,
             },
-            next.is_some() ==> sending == Sending::Complete && !broken && !retired && flushed,
-            next == Some(Next::Reuse) ==> ended && drained <= budget,
+            !(next is Active) ==> sending == Sending::Complete && !broken && !retired && flushed,
+            next is Head ==> ended && drained <= budget,
             match next {
-                Some(Next::Drain(left)) => drained + left == budget,
-                Some(Next::Reuse) | None => true,
-                _ => false,
+                Cursor::Draining(_, left) => drained + left == budget,
+                _ => true,
             },
         decreases calls.len() - i,
     {
         let call = calls[i];
         i += 1;
         match (next, call) {
-            (Some(Next::Reuse), Call::Admit { connect, unknown, head: h, expect: e, persistent }) => {
-                if !matches!(route(connect, unknown), Route::Handle) { break; }
+            (Cursor::Head(permit), Call::Admit { connect, unknown, head: h, expect: e, persistent }) => {
+                let idle = wait::idle(&permit, config);
+                let (limit, parsed) = wait::scan(permit, config);
+                assert(idle == config.idle_timeout && limit == config.header_timeout);
+                let active = match wait::dispatch(parsed, connect, unknown) {
+                    Ok(active) => active, Err(_) => break,
+                };
                 assert(!connect && !unknown);
                 assert(finals == admitted && flushed && ended && drained <= budget && accepted == offered);
                 admitted += 1;
-                next = None;
+                next = Cursor::Active(active);
                 sending = Sending::NotStarted;
                 head = h;
                 expect = e;
@@ -189,15 +199,15 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                     written = 0; ended = false; flushed = false; drained = 0;
                 }
             },
-            (None, Call::Read(empty)) => {
+            (Cursor::Active(active), Call::Read(empty)) => {
                 if let Ok(true) = sending.permission(&mut expect, empty) {
                     assert(!interim && empty && finals < admitted);
                     proof { interim = true; }
                 }
-                next = None;
+                next = Cursor::Active(active);
             },
-            (None, Call::Begin { code, length, modern, streamed, shutdown, young, remaining, encoded }) => {
-                next = None;
+            (Cursor::Active(active), Call::Begin { code, length, modern, streamed, shutdown, young, remaining, encoded }) => {
+                next = Cursor::Active(active);
                 if let Ok(plan) = sending.plan(code, length, modern) {
                     if encoded {
                         assert(finals + 1 == admitted && code >= 200);
@@ -213,8 +223,8 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                     }
                 }
             },
-            (None, Call::Write(n)) => {
-                next = None;
+            (Cursor::Active(active), Call::Write(n)) => {
+                next = Cursor::Active(active);
                 if let Ok(action) = sending.debit(n) {
                     assert(finals == admitted && (!suppressed || action == Write::Skip));
                     if !matches!(action, Write::Skip) {
@@ -222,34 +232,38 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                     }
                 }
             },
-            (None, Call::Finish) => {
-                next = None;
+            (Cursor::Active(active), Call::Finish) => {
+                next = Cursor::Active(active);
                 if let Ok(chunk) = sending.finish() {
                     assert(!suppressed || !chunk);
                     sending = Sending::Complete;
                 }
             },
-            (None, Call::Switch(offered, done)) => {
+            (Cursor::Active(active), Call::Switch(offered, done)) => {
                 if let Ok(plan) = sending.switch(offered, done) {
                     assert(offered && done && plan == Sending::UntilClose && finals < admitted);
+                    let returned = wait::settle(active, None::<usize>);
+                    assert(returned.is_none());
                 }
                 break;
             },
-            (None, Call::Reject) => {
-                next = None;
+            (Cursor::Active(active), Call::Reject) => {
+                next = Cursor::Active(active);
                 let mut status = None;
                 reject(&mut status, &mut keep, 408u16);
                 assert(status == Some(408u16));
                 proof { retired = true; }
             },
-            (None, Call::InterimFlush(success)) => {
-                next = None;
+            (Cursor::Active(active), Call::InterimFlush(success)) => {
+                next = Cursor::Active(active);
                 transport_steps::after_flush(&mut broken, success);
                 assert(!success ==> broken);
             },
-            (None, Call::Send { queued, sent, tail, counts, flushed: ok }) => {
+            (Cursor::Active(active), Call::Send { queued, sent, tail, counts, flushed: ok }) => {
                 if sent > queued.len() { break; }
-                next = None;
+                next = Cursor::Active(active);
+                let limit = wait::write(config);
+                assert(limit == config.write_timeout);
                 let mut bytes = Vec::new();
                 bytes.extend_from_slice(queued);
                 let receipt = output(bytes, sent, tail, counts, ok, &mut broken);
@@ -258,31 +272,48 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                     accepted = accepted + receipt@;
                 }
             },
-            (None, Call::Conclude { outcome, gone, unflushed }) => {
-                let clean = failure(outcome, ()).is_none();
+            (Cursor::Active(active), Call::Conclude { outcome, gone, unflushed }) => {
+                let returned = wait::settle(active, Some(admitted));
+                let settled = match returned {
+                    Some((request, settled)) => { assert(request == admitted); settled },
+                    None => { assert(false); break; },
+                };
+                let clean = match wait::complete(settled, failure(outcome, ())) {
+                    Ok(clean) => Some(clean),
+                    Err(_) => None,
+                };
                 // A clean return can supply the missing finish, including
                 // the terminal chunk on a successful flush.
-                if clean && !matches!(sending, Sending::NotStarted) {
+                if clean.is_some() && !matches!(sending, Sending::NotStarted) {
                     if sending.finish().is_err() { break; }
                     sending = Sending::Complete;
                 }
-                let result = sending.conclude(gone, broken, unflushed, clean, keep, budget);
-                if !matches!(result, Next::Drain(_)) { break; }
-                assert(outcome.is_some() && outcome.unwrap().is_ok());
-                assert(clean && !gone && !broken && !unflushed && !retired && finals == admitted);
-                proof { flushed = true; }
-                next = Some(result);
-            },
-            (Some(Next::Drain(left)), Call::Decode(data, shutdown)) => {
-                let result = drain(left, data);
-                if !matches!(result, Next::Drain(_)) {
-                    if !reuse(matches!(result, Next::Reuse), shutdown) { break; }
-                    assert(!shutdown && data.is_none());
+                match wait::conclude(clean, sending, gone, broken, unflushed, keep, budget) {
+                    wait::After::Drain(drain, left) => {
+                        assert(outcome.is_some() && outcome.unwrap().is_ok());
+                        assert(!gone && !broken && !unflushed && !retired && finals == admitted);
+                        let limit = wait::drain_limit(&drain, config);
+                        assert(limit == config.drain_timeout);
+                        proof { flushed = true; }
+                        next = Cursor::Draining(drain, left);
+                    },
+                    _ => break,
                 }
+            },
+            (Cursor::Draining(permit, left), Call::Decode(data, shutdown)) => {
+                next = match drain(left, data) {
+                    Next::Drain(rest) => Cursor::Draining(permit, rest),
+                    result => match wait::resume(permit, matches!(result, Next::Reuse), shutdown) {
+                        None => break,
+                        Some(head) => {
+                            assert(!shutdown && data.is_none());
+                            Cursor::Head(head)
+                        },
+                    },
+                };
                 proof {
                     match data { None => ended = true, Some(n) => drained = drained + n as int }
                 }
-                next = Some(result);
             },
             _ => break,
         }

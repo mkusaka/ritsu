@@ -15,7 +15,6 @@ SERVER = [
      "&& young && (streamed || remaining <= budget)\n}"),
     ("ignore age", "!shutdown && young && (streamed || remaining <= budget)\n}",
      "!shutdown && (streamed || remaining <= budget)\n}"),
-    ("handle CONNECT", "if connect {\n", "if false {\n"),
     ("repeat continue", "*expect = false;", "*expect = true;"),
     ("switch with unread input", "else if !done {", "else if false {"),
     ("start twice", 'return Err("the response has already started");', 'return Ok(Self::Chunked);'),
@@ -52,7 +51,21 @@ if __name__ == "__main__":
     sources = {"steps": "src/server_steps.rs", "transport_steps": "src/transport_steps.rs",
                "wait": "src/server_wait.rs"}
     for module, routine, changes in [
-        ("wait", "head", [("exchange header and idle", "if idle {", "if !idle {")]),
+        ("wait", "idle", [("scan before input", "    config.idle_timeout\n", "    config.header_timeout\n")]),
+        ("wait", "scan", [("idle during a scan", "(config.header_timeout, Parsed", "(config.idle_timeout, Parsed")]),
+        ("wait", "dispatch", [("handle CONNECT", "if connect {\n", "if false {\n"),
+                              ("admit unsupported expectation", "else if unknown {", "else if false {")]),
+        ("wait", "settle", [("lose a returned core", "Some((returned?, Returned(())))", "None")]),
+        ("wait", "complete", [("settle a failed handler as clean", "Some(error) => Err(error)",
+                              "Some(error) => Ok(Clean(()))")]),
+        ("wait", "write", [("use body limit for output", "    config.write_timeout\n", "    config.body_timeout\n")]),
+        ("wait", "conclude", [
+            ("drain without a final", "match sending.conclude", "match steps::Sending::Complete.conclude"),
+            ("drain a failed exchange", "unflushed, clean.is_some(), keep", "unflushed, true, keep"),
+        ]),
+        ("wait", "drain_limit", [("restart idle during drain", "    config.drain_timeout\n", "    config.idle_timeout\n")]),
+        ("wait", "resume", [("return before body end", "steps::reuse(done, shutdown)", "steps::reuse(true, shutdown)"),
+                            ("reopen at shutdown", "steps::reuse(done, shutdown)", "steps::reuse(done, false)")]),
         ("wait", "body", [
             ("restart accumulated wait", ".saturating_sub(waited)", ".saturating_sub(0)"),
             ("ignore total limit", ".body_total_timeout\n        .min(rate)", ".body_timeout\n        .min(rate)"),

@@ -1,5 +1,8 @@
 #[path = "../src/client_steps.rs"]
 mod steps;
+#[path = "../src/transport/observation.rs"]
+mod observation;
+use std::task::Poll;
 use steps::*;
 use vstd::prelude::*;
 fn main() {}
@@ -46,19 +49,27 @@ fn prefix(events: &[Event], sent: bool, unflushed: bool, done: bool, empty: bool
 }
 
 // A used connection must pass both the return gate and the one-poll probe.
-// None is Pending from an unconstrained fill, not a budgeted poll.
+// Start at the Poll returned by the unconstrained fill.
 fn checkout<E>(sent: bool, unflushed: bool, done: bool, before: bool, after: bool,
-    read: Option<Result<usize,E>>) -> (next: Phase)
+    poll: Poll<Result<usize,E>>) -> (next: Phase)
     ensures
-        (next == Phase::Waiting) <==> sent && !unflushed && done && before && after && read.is_none(),
-        (next == Phase::Closed) <==> sent && !unflushed && done && before && (!after || read.is_some()),
+        (next == Phase::Waiting) <==> sent && !unflushed && done && before && after && poll == Poll::Pending,
+        (next == Phase::Closed) <==> sent && !unflushed && done && before && (!after || poll != Poll::Pending),
 {
-    if !clean(Phase::Answered,sent,unflushed,done,before) {
-        Phase::Answered
-    } else if stale(after,read) {
-        advance(Phase::Answered,Event::Fail)
+    let phase = Phase::Answered;
+    let reusable = clean(phase, sent, unflushed, done, before);
+    if !reusable { return phase; }
+    let read = match observation::once(poll) {
+        Poll::Ready(read) => read,
+        Poll::Pending => { assert(false); return phase; },
+    };
+    let idle = observe(phase, reusable, after, read);
+    assert(idle.is_some() == (sent && !unflushed && done && before && after && poll == Poll::Pending));
+    if idle.is_none() { return advance(phase, Event::Fail); }
+    if ready(phase, clean(phase, sent, unflushed, done, after), idle) {
+        advance(phase, Event::Begin)
     } else {
-        advance(Phase::Answered,Event::Begin)
+        phase
     }
 }
 

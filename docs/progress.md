@@ -3497,3 +3497,14 @@ verified 301 obligations including direct acquisition and a stale signal;
 [Wake delivery](http2-output-proof.md) remains an adapter assumption.
 Can page consumption cost fewer probes without relying on the next caller
 being another read?
+
+## 2026-12-30 — HTTP/1 connection permits
+
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/{http_server,client}.rs scripts/http-{server,client}-proof.py`
+for the [server history](http-server-proof.md#across-requests) and
+[checkout from Poll](http-client-proof.md#one-poll-input-check).
+`cargo +stable test --locked -p ritsu-http --test server --test close --test upgrade --test client --test duplex`
+exercises async wiring, not all schedules. The TCP future layout check is
+separate from CI's idle memory limits. Can a coroutine contract relate the
+pinned, unconstrained read to the same stream on cancellation? Actual polls,
+timers, panic capture and decoder observations remain adapter obligations.

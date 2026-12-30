@@ -48,6 +48,38 @@ pub(super) fn clean(phase: Phase, sent: bool, unflushed: bool, done: bool, empty
     matches!(phase, Phase::Fresh | Phase::Answered) && sent && !unflushed && done && empty
 }
 
+/// A used connection needs a new observation for every attempt.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Idle(());
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out.is_some() == (phase == Phase::Answered && reusable && empty && read.is_none()),
+))]
+pub(super) fn observe<E>(
+    phase: Phase,
+    reusable: bool,
+    empty: bool,
+    read: Option<Result<usize, E>>,
+) -> Option<Idle> {
+    if matches!(phase, Phase::Answered) && reusable && !stale(empty, read) {
+        Some(Idle(()))
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(ok => ensures
+    ok == (reusable && (phase == Phase::Fresh || (phase == Phase::Answered && idle.is_some()))),
+))]
+pub(super) fn ready(phase: Phase, reusable: bool, idle: Option<Idle>) -> bool {
+    reusable
+        && match phase {
+            Phase::Fresh => true,
+            Phase::Answered => idle.is_some(),
+            _ => false,
+        }
+}
+
 /// A failed write is the earlier sign of the same problem.
 #[cfg_attr(verus_only, verus_spec(out => ensures
     match write {
