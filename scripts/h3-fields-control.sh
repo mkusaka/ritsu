@@ -6,10 +6,11 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 http=crates/ritsu-http-proto
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# framing.rs reads steps of the server, so keep the place of both crates.
+# framing.rs reads server steps and the shared UTF-8 contract.
 mkdir -p "$tmp/ritsu-http-proto"
 cp -R "$http/src" "$http/proofs" "$tmp/ritsu-http-proto/"
 ln -s "$PWD/crates/ritsu-http" "$tmp/ritsu-http"
+ln -s "$PWD/crates/verus-memory" "$tmp/verus-memory"
 reject() {
     local src=src/h3/fields/$1.rs
     python3 scripts/mutate.py "$http/$src" "$tmp/ritsu-http-proto/$src" "$2" "$3"

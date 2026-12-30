@@ -369,6 +369,7 @@ impl<T> Head<T> {
         result
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(out =>
         requires old(self).wf(), forall|s:&[u8]| call_requires(start, (s,)),
             forall|s:&[u8], r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> action(start)(s@) == r,

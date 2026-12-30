@@ -1,4 +1,4 @@
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, allocator_ext)]
 // framing.rs, hpack.rs and h3_frame.rs are roots too. Checking them again here
 // exceeded the solver limit on Linux in a lemma that passes in its own root.
 // verify-module: length
@@ -9,7 +9,7 @@
 // verify-module: join
 #[path = "framing.rs"]
 mod http;
-use http::{checked as framing, collect, packed, parse};
+use http::{checked as framing, collect, compact, packed, parse};
 #[path = "../src/h3/fields/length.rs"]
 mod length;
 #[path = "hpack.rs"]

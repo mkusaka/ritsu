@@ -1,5 +1,4 @@
 //! Storage for the head and trailer scanners.
-use super::super::compact;
 use super::{fmt, Entries, Headers, PREFIX};
 #[cfg(verus_only)]
 use crate::packed::{fields, valid};
@@ -7,23 +6,6 @@ use crate::packed::{fields, valid};
 use vstd::prelude::*;
 
 impl Headers {
-    /// Move the entries to keep over the others. The first argument is where
-    /// an entry began.
-    #[cfg_attr(verus_only, verus_spec(
-        requires old(self).wf(), forall|i:usize, s:&[u8]| keep.requires((i,s)),
-        ensures final(self).end == final(self).text.len(),
-            final(self).sensitive == old(self).sensitive,
-            forall|p:spec_fn(Seq<u8>)->bool| #[trigger] compact::agrees(keep,p) ==>
-                final(self).wf() && fields(final(self).raw_bytes()) ==
-                    fields(old(self).raw_bytes()).filter(|x:(Seq<u8>,Seq<u8>)| p(x.0)),
-    ))]
-    pub(super) fn keep(&mut self, keep: impl FnMut(usize, &[u8]) -> bool) {
-        compact::compact(&mut self.text, self.end, keep);
-        self.end = self.text.len();
-        #[cfg(verus_only)]
-        proof! { assert(self.raw_bytes() =~= self.text@); }
-    }
-
     /// As [iter](Self::iter), without looking at the names.
     #[cfg_attr(verus_only, verus_spec(out => requires self.wf(), ensures out.0@ == self.raw_bytes(), valid(out.0@)))]
     pub(crate) fn raw(&self) -> Entries<'_> {
@@ -53,10 +35,7 @@ impl fmt::Debug for Incoming {
 
 #[cfg(verus_only)]
 verus! {
-impl Headers {
-    pub(crate) closed spec fn raw_bytes(&self) -> Seq<u8> { self.text@.take(self.end as int) }
-    pub(crate) closed spec fn wf(&self) -> bool { self.end <= self.text.len() && valid(self.raw_bytes()) }
-}
+broadcast use {super::selection::storage, super::selection::well_formed};
 impl Incoming {
     pub(crate) closed spec fn content(&self) -> Seq<u8> { self.headers.text@ }
     pub(crate) closed spec fn base(&self) -> usize { self.line }

@@ -1,7 +1,12 @@
 //! The part of URL syntax an HTTP client needs.
 #[path = "url_steps.rs"]
 mod steps;
-use ritsu_http_proto::{valid_host, without_query};
+use ritsu_http_proto::{valid_host, without_query, Headers};
+#[path = "location.rs"]
+mod location;
+pub use location::Url;
+#[path = "follow.rs"]
+pub(crate) mod follow;
 use std::fmt;
 
 #[path = "origin_steps.rs"]
@@ -54,16 +59,6 @@ impl fmt::Display for InvalidUrl {
 }
 impl std::error::Error for InvalidUrl {}
 
-/// An absolute http or https URL without its fragment.
-///
-/// Display writes the whole URL, which can be parsed again. A query can carry
-/// a token, so use Debug for logs, which leaves the query out.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Url {
-    origin: Origin,
-    target: String,
-}
-
 impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let scheme = self.origin.scheme.name();
@@ -85,63 +80,18 @@ impl Url {
     /// are written as `%2e`. Nothing else is decoded, so a server may still read
     /// `..%2f` or a backslash as a way up.
     pub fn parse(text: &str) -> Result<Self, InvalidUrl> {
-        let text = text.split('#').next().unwrap_or_default();
-        let (scheme, rest) = text.split_once("://").ok_or(InvalidUrl)?;
-        let scheme = [Scheme::Http, Scheme::Https]
-            .into_iter()
-            .find(|known| scheme.eq_ignore_ascii_case(known.name()))
-            .ok_or(InvalidUrl)?;
-        let end = rest.find(['/', '?']).unwrap_or(rest.len());
-        let (authority, target) = rest.split_at(end);
-        if !valid_host(authority.as_bytes()) {
-            return Err(InvalidUrl);
-        }
-        let (host, suffix) = authority.split_at(steps::host_end(authority.as_bytes()));
-        let explicit = match suffix.as_bytes() {
-            [] | [b':'] => None,
-            [_, digits @ ..] => Some(steps::explicit_port(digits).ok_or(InvalidUrl)?),
-        };
-        let port = origins::port(scheme, explicit);
-        let target = match target.starts_with('/') {
-            true => target.to_owned(),
-            false => format!("/{target}"),
-        };
-        if host.is_empty() {
-            return Err(InvalidUrl);
-        }
-        let target = normal(target)?;
-        let origin = Origin {
-            scheme,
-            host: host.to_ascii_lowercase(),
-            port,
-        };
+        let (origin, end) =
+            location::resolve(text.as_bytes(), None, valid_host).ok_or(InvalidUrl)?;
+        let target = resolve_target("", text, end)?;
         Ok(Self { origin, target })
     }
 
     /// Resolve a reference such as the value of a Location field.
     pub fn join(&self, reference: &str) -> Result<Self, InvalidUrl> {
-        let reference = reference.split('#').next().unwrap_or_default();
-        if let Some(rest) = reference.strip_prefix("//") {
-            return Self::parse(&format!("{}://{rest}", self.origin.scheme.name()));
-        }
-        let first = reference.split(['/', '?']).next().unwrap_or_default();
-        if first.contains(':') {
-            return Self::parse(reference);
-        }
-        let base = self.target.split('?').next().unwrap_or_default();
-        let merged = match reference.as_bytes().first() {
-            None => self.target.clone(),
-            Some(b'/') => reference.to_owned(),
-            Some(b'?') => format!("{base}{reference}"),
-            Some(_) => {
-                let directory = base.rfind('/').map_or("/", |end| &base[..=end]);
-                format!("{directory}{reference}")
-            }
-        };
-        Ok(Self {
-            origin: self.origin.clone(),
-            target: normal(merged)?,
-        })
+        let (origin, end) = location::resolve(reference.as_bytes(), Some(&self.origin), valid_host)
+            .ok_or(InvalidUrl)?;
+        let target = resolve_target(&self.target, reference, end)?;
+        Ok(Self { origin, target })
     }
 
     /// Where to connect.
@@ -153,6 +103,31 @@ impl Url {
     pub fn target(&self) -> &str {
         &self.target
     }
+}
+
+pub(crate) fn resolve_target(
+    current: &str,
+    reference: &str,
+    end: usize,
+) -> Result<String, InvalidUrl> {
+    let reference = reference[end..].split('#').next().unwrap_or_default();
+    if end != 0 {
+        return normal(if reference.starts_with('/') {
+            reference.to_owned()
+        } else {
+            format!("/{reference}")
+        });
+    }
+    let base = current.split('?').next().unwrap_or_default();
+    normal(match reference.as_bytes().first() {
+        None => current.to_owned(),
+        Some(b'/') => reference.to_owned(),
+        Some(b'?') => format!("{base}{reference}"),
+        Some(_) => {
+            let directory = base.rfind('/').map_or("/", |end| &base[..=end]);
+            format!("{directory}{reference}")
+        }
+    })
 }
 
 /// Check a target and remove the dot segments of its path. The query stays as it is.

@@ -1,5 +1,5 @@
 """Check that the production exchange gate rejects premature reuse."""
-from wrong_rules import refuse
+from wrong_rules import REFUSED, refuse
 
 OBSERVATION = "src/transport/observation.rs"
 
@@ -71,6 +71,31 @@ def redirects():
     policy = "ritsu-http/src/origin_steps.rs"
     compact = "ritsu-http-proto/src/compact.rs"
     packed = "ritsu-http-proto/src/packed.rs"
+    location = "ritsu-http/src/location.rs"
+    follow = "ritsu-http/src/follow.rs"
+    selection = "ritsu-http-proto/src/selection.rs"
+    sources = (policy, compact, packed, location, follow, selection, "ritsu-http/src/url_steps.rs",
+               "verus-memory/proofs/support/std_specs.rs")
+
+    def reject(source, module, routine, *changes, expected=REFUSED):
+        refuse("crates", source, root, changes, "--verify-only-module", module,
+               "--verify-function", routine, also=tuple(s for s in sources if s != source), expected=expected)
+
+    reject(location, "location", "scan", ("swallow the query into authority", "b == b'?'", "false"))
+    reject(location, "location", "resolve",
+           ("change the scheme of a network reference", "(base?.scheme, 2)", "(Scheme::Http, 2)"),
+           ("ignore an absolute scheme", "raw[i] != b':'", "true"),
+           ("change a relative port", "port: b.port", "port: 80"))
+    reject(location, "location", "parse",
+           ("discard a nondefault explicit port", "origins::port(scheme, explicit)", "origins::port(scheme, None)"),
+           ("fold only the first host byte", "&raw[..k]", "&raw[..1]"))
+    reject(follow, "follow", "Sent::locate", ("compare the new key with itself", "origin.same_as(&url.origin)", "origin.same_as(&origin)"))
+    reject(follow, "follow", "Pending::advance",
+           ("bypass selection", "if origins::filter_needed(get, moved)", "if false"))
+    reject(follow, "follow", "Pending::advance",
+           ("hide a move from the text callback", "name.as_bytes(), get, moved", "name.as_bytes(), get, false"),
+           expected=("unable to prove post-condition of closure",))
+    reject(selection, "selection", "Headers::retain", ("skip the packed pass", "self.keep(filter);", ""))
     for routine, reason, old, new in [
         ("omit_port", "omit a nondefault Host port", "value == port(scheme, None)", "true"),
         ("port", "default HTTPS to 80", "Scheme::Https => 443", "Scheme::Https => 80"),
@@ -83,12 +108,12 @@ def redirects():
         ("forward", "forward unknown fields on a move", "!moved || is_preference(name)", "true"),
         ("filter_needed", "skip filtering a move without GET", "moved || get", "get"),
     ]:
-        refuse("crates", policy, root, [(reason, old, new)], "--verify-only-module", "steps",
-               "--verify-function", routine, also=(compact, packed))
-    refuse("crates", compact, root, [
+        reject(policy, "origins", routine, (reason, old, new))
+    reject(compact, "compact", "compact",
+        ("substitute a different text name", "Ok(name) => f(name)", 'Ok(name) => f("accept")'),
         ("discard accepted duplicates", "if retain {", "if retain && to == 0 {"),
         ("leave the discarded suffix for the next hop", "text.truncate(to);", "text.truncate(end);"),
-    ], "--verify-only-module", "compact", "--verify-function", "compact", also=(policy, packed))
+    )
 
 
 if __name__ == "__main__":

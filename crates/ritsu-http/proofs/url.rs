@@ -6,21 +6,6 @@ use vstd::prelude::*;
 fn main() {}
 
 verus! {
-proof fn overflow(d: Seq<u8>, k: int)
-    requires 0 <= k <= d.len(), decimal(d.take(k)) > 65535,
-        forall|j:int| 0 <= j < d.len() ==> 48 <= #[trigger] d[j] <= 57,
-    ensures decimal(d) > 65535,
-    decreases d.len(),
-{
-    if k == d.len() {
-        assert(d.take(k) =~= d);
-    } else {
-        assert(d.drop_last().take(k) =~= d.take(k));
-        overflow(d.drop_last(), k);
-        assert(d[d.len() - 1] >= 48);
-    }
-}
-
 // The iterator supplies segment boundaries and a stable classification.
 // Terminal dot segments contribute an ordinary empty segment. If the input
 // is already normal (in particular on a second pass), every segment survives.

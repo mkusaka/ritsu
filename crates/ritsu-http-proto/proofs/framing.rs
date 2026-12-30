@@ -1,4 +1,6 @@
-#![feature(proc_macro_hygiene)]
+#![feature(proc_macro_hygiene, allocator_ext)]
+#[path = "../../verus-memory/proofs/support/std_specs.rs"]
+mod std_specs;
 // The protocol modules call these same bodies. Check each serialized
 // decision, then compose line scans and body windows across input splits.
 use vstd::prelude::*;
@@ -16,7 +18,7 @@ mod declared;
 #[path = "../src/field_line.rs"]
 mod field_line;
 #[path = "../src/compact.rs"]
-mod compact;
+pub(crate) mod compact;
 #[path = "../src/headers.rs"]
 mod headers;
 #[path = "../src/message.rs"]

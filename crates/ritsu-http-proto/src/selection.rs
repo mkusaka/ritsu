@@ -1,0 +1,93 @@
+//! In-place field selection for both byte and text callbacks.
+use crate::compact;
+#[cfg(verus_only)]
+use crate::packed::{fields, valid};
+#[cfg(verus_only)]
+use vstd::{
+    prelude::*,
+    utf8::{encode_utf8, valid_utf8},
+};
+
+/// Header fields in wire order. Names compare without case. Every stored
+/// field has been validated, so encoding one cannot inject another line.
+///
+/// Debug output hides the values of Authorization, Proxy-Authorization, Cookie,
+/// Set-Cookie, Sec-WebSocket-Protocol and names passed to
+/// [mark_sensitive](Self::mark_sensitive). It shows all others.
+#[derive(Clone, Default)]
+#[cfg_attr(verus_only, verus_verify)]
+pub struct Headers {
+    /// Entries in order, each with three lengths in front. A
+    /// parser also collects the next line behind them.
+    pub(super) text: Vec<u8>,
+    /// Bytes of complete entries.
+    pub(super) end: usize,
+    /// Further names whose values Debug hides.
+    pub(super) sensitive: Box<[String]>,
+}
+
+#[cfg(verus_only)]
+verus! {
+#[verifier::prophetic]
+pub open spec fn accepts<F:FnMut(&str)->bool>(keep:F, p:spec_fn(Seq<u8>)->bool) -> bool {
+    forall|s:&str,r:bool| keep.ensures((s,),r) ==> r == p(encode_utf8(s@))
+}
+pub(super) broadcast proof fn storage(h:Headers)
+    ensures #[trigger] h.raw_bytes() == h.text@.take(h.end as int),
+{}
+pub(super) broadcast proof fn well_formed(h:Headers)
+    ensures #[trigger] h.wf() == (h.end <= h.text.len() && valid(h.raw_bytes())),
+{}
+impl Headers {
+    pub closed spec fn marks(&self) -> Box<[String]> { self.sensitive }
+    pub closed spec fn raw_bytes(&self) -> Seq<u8> { self.text@.take(self.end as int) }
+    pub closed spec fn wf(&self) -> bool { self.end <= self.text.len() && valid(self.raw_bytes()) }
+}
+}
+
+impl Headers {
+    #[cfg_attr(verus_only, verus_spec(
+        requires old(self).wf(), compact::total(keep),
+        ensures final(self).end == final(self).text.len(),
+            final(self).sensitive == old(self).sensitive,
+            forall|p:spec_fn(Seq<u8>)->bool| #[trigger] compact::agrees(keep,p) ==>
+                final(self).wf() && fields(final(self).raw_bytes()) ==
+                    fields(old(self).raw_bytes()).filter(|x:(Seq<u8>,Seq<u8>)| p(x.0)),
+    ))]
+    pub(super) fn keep<B: FnMut(usize, &[u8]) -> bool, T: FnMut(&str) -> bool>(
+        &mut self,
+        keep: compact::Keep<B, T>,
+    ) {
+        compact::compact(&mut self.text, self.end, keep);
+        self.end = self.text.len();
+        #[cfg(verus_only)]
+        proof! { assert(self.raw_bytes() =~= self.text@); }
+    }
+
+    /// Keep only fields whose name is accepted.
+    #[cfg_attr(verus_only, verus_spec(
+        requires old(self).wf(), forall|s:&str| keep.requires((s,)),
+        ensures final(self).marks() == old(self).marks(),
+            forall|p:spec_fn(Seq<u8>)->bool| #[trigger] accepts(keep,p) ==>
+                final(self).wf() && fields(final(self).raw_bytes()) ==
+                    fields(old(self).raw_bytes()).filter(|x:(Seq<u8>,Seq<u8>)| valid_utf8(x.0) && p(x.0)),
+    ))]
+    pub fn retain(&mut self, keep: impl FnMut(&str) -> bool) {
+        let filter = compact::text(keep);
+        self.keep(filter);
+        #[cfg(verus_only)]
+        proof! {
+            assert forall|p:spec_fn(Seq<u8>)->bool| #[trigger] accepts(keep,p) implies
+                self.wf() && fields(self.raw_bytes()) == fields(old(self).raw_bytes()).filter(|x:(Seq<u8>,Seq<u8>)| valid_utf8(x.0) && p(x.0)) by {
+                let test = |n:Seq<u8>| valid_utf8(n) && p(n);
+                assert forall|s:&str,r:bool| keep.ensures((s,),r) implies r == test(encode_utf8(s@)) by {
+                    vstd::utf8::encode_utf8_valid_utf8(s@);
+                }
+                assert(compact::agrees(filter,test));
+                let check = |x:(Seq<u8>,Seq<u8>)| test(x.0);
+                assert(fields(self.raw_bytes()) == fields(old(self).raw_bytes()).filter(check));
+                assert(check =~= (|x:(Seq<u8>,Seq<u8>)| valid_utf8(x.0) && p(x.0)));
+            }
+        }
+    }
+}

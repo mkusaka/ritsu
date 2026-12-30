@@ -3520,3 +3520,17 @@ with and without promotion. The per-report assertion fails, not a proof
 of stranded data. Kernel delivery, atomics and the moves map remain
 [boundaries](tcb.md#new-core-attempt-boundary). How should an operation
 retain retry debt after another reader clears readiness?
+
+## 2026-12-30 — Location bytes to the next request
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/{redirects,url}.rs crates/ritsu-http-proto/proofs/framing.rs`
+verified 84, 11 and 284 obligations respectively. The [redirect history](http-client-proof.md#redirect-fields)
+uses the production parser, permits, text closure and packed pass. The shared
+framing context exhausted the solver budget in `read_head`; a separate solver
+for that routine passed without changing its contract or budget.
+`python3 scripts/http-client-proof.py` rejected 67 changes, including hiding
+an origin change from the closure. `bash scripts/http1-control.sh` rejected
+both length mutations. `cargo +stable test --locked -p ritsu-http --test client redirect`
+exercised the async path, including a scheme change at a fixed IPv6 host and
+port. The [string contracts](tcb.md#http-redirects) and Rust ownership remain
+boundaries. Can the same history cover lookup and request serialization?
