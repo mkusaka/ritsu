@@ -3704,3 +3704,26 @@ verified 22 obligations and rejected six FIFO and ten retry controls. See
 [locked history claims, assumptions and operation counts](core-park-proof.md#retry-admission).
 The public runtime is unchanged. Will all ten original cases pass through
 the adapter at the next rehearsal, including result and cleanup ordering?
+
+## Mixed capacity waits
+
+2026-12-30 — The grant-first rule above failed the review schedule: queue a
+fresh grant before each return and an older retry never wakes. The opposite
+priority starves grants. With one and three seats, `cargo +stable test --locked
+-p ritsu-core-proto --lib flood_` failed both grant floods under the first
+rule and both retry floods under the second. Alternating contested seats
+passed all four. `--lib retry_tests` passed 18 cases including the ten ports,
+a stolen offer and an idle receiver. `--test scopes --test scope_time --test
+limit` passed 28. `--test room_loom retry_ -- --nocapture --test-threads 1`
+explored 228 executions across eight races, including expiry versus poll,
+stale expiry and failure versus cancellation. The model supplies the timer
+callback; the idle regression uses the real process timer.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 28 obligations and rejected 18 controls including both fixed
+priorities. The [selection bound](core-park-proof.md#retry-admission) assumes
+valid locked inputs and counts older rearmed retries, not successful
+admissions or elapsed time. The stock scan formerly in `try_take` remains
+unverified under `attempt`; the handoff bit set by `compete` when another
+caller spends an offer is also outside Verus. Is the cost of expiring mixed
+offers acceptable at the adapter rehearsal? No performance result yet.

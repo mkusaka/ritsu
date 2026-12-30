@@ -282,6 +282,112 @@ fn retry_two_returns_never_offer_an_old_free_place_again() {
     });
 }
 
+fn queued_grant(room: &Arc<Room>) -> (ritsu_core_loom::room::Take, Arc<Calls>) {
+    let mut wait = room.take(1);
+    let calls = Arc::new(Calls(AtomicUsize::new(0)));
+    let waker = Waker::from(calls.clone());
+    assert!(Pin::new(&mut wait)
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    (wait, calls)
+}
+
+#[test]
+fn retry_mixed_returns_and_expiry_race_the_selected_poll() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(2, 1, 1));
+        assert!(room.try_take(2));
+        let (mut retry, r) = parked(&room);
+        let (_first, a) = queued_grant(&room);
+        let (second, b) = queued_grant(&room);
+        let other = room.clone();
+        let release = thread::spawn(move || other.give_back_at(0).run());
+        room.give_back_at(0).run();
+        release.join().unwrap();
+        assert_eq!(
+            (r.0.load(SeqCst), a.0.load(SeqCst), b.0.load(SeqCst)),
+            (1, 1, 0)
+        );
+        assert_eq!(room.used(), 1);
+        let expiry = room.model_expiry();
+        let expire = thread::spawn(move || expiry.wake());
+        let waker = Waker::from(r.clone());
+        let mut cx = Context::from_waker(&waker);
+        let result = retry.as_mut().poll(&mut cx);
+        expire.join().unwrap();
+        assert_eq!(room.used(), 2);
+        assert_eq!(b.0.load(SeqCst), usize::from(result.is_pending()));
+        drop(second);
+        if result.is_pending() {
+            assert_eq!(r.0.load(SeqCst), 2);
+            assert_eq!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        } else {
+            assert_eq!(result, Poll::Ready(Ok(())));
+        }
+        assert_eq!(room.used(), 2);
+    });
+}
+
+#[test]
+fn retry_mixed_stale_expiry_cannot_spend_a_rearmed_offer() {
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(2, 1, 1));
+        assert!(room.try_take(2));
+        let (mut retry, calls) = parked(&room);
+        let (first, a) = queued_grant(&room);
+        let (_second, b) = queued_grant(&room);
+        let (_third, c) = queued_grant(&room);
+        room.give_back(2).run();
+        assert_eq!((a.0.load(SeqCst), calls.0.load(SeqCst)), (1, 1));
+        let stale = room.model_expiry();
+        assert!(room.try_take(1));
+        let waker = Waker::from(calls.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(retry.as_mut().poll(&mut cx).is_pending());
+        drop(first);
+        assert_eq!(b.0.load(SeqCst), 1);
+        let expire = thread::spawn(move || stale.wake());
+        room.give_back_at(0).run();
+        expire.join().unwrap();
+        assert_eq!((calls.0.load(SeqCst), c.0.load(SeqCst)), (2, 0));
+        assert_eq!(retry.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        assert_eq!(room.used(), 2);
+    });
+}
+
+#[test]
+fn retry_mixed_failed_wake_and_cancel_refund_only_once() {
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Arc<Self>) {
+            panic!("mixed delivery failed")
+        }
+    }
+    exhaustive(|| {
+        let room = Arc::new(Room::with_batch(1, 1, 1));
+        assert!(room.try_take_at(0));
+        let mut retry = Box::pin(room.model_retry());
+        let waker = Waker::from(Arc::new(Fail));
+        assert!(retry
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let (first, a) = queued_grant(&room);
+        let (second, b) = queued_grant(&room);
+        let (_third, c) = queued_grant(&room);
+        room.give_back_at(0).run();
+        assert_eq!(a.0.load(SeqCst), 1);
+        let release = thread::spawn(move || drop(first));
+        drop(retry);
+        release.join().unwrap();
+        assert_eq!((b.0.load(SeqCst), c.0.load(SeqCst)), (1, 0));
+        assert!(!room.try_take_at(0));
+        drop(second);
+        assert_eq!(c.0.load(SeqCst), 1);
+        assert_eq!(room.used(), 1);
+    });
+}
+
 #[test]
 fn retry_close_detaches_the_whole_remaining_line() {
     exhaustive(|| {
