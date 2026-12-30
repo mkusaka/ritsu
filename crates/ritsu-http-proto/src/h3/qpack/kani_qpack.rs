@@ -38,14 +38,14 @@ fn indexed<const FIELD: u8>(name: &[u8], value: &[u8]) {
 }
 
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(12)]
 fn qpack_static_section() {
-    // A complete static section choosing either of the first two entries.
+    // A complete static section choosing either of two short entries.
     // Each case keeps its field octets concrete inside the table lookup.
     if kani::any() {
-        indexed::<0xc0>(b":authority", b"");
-    } else {
         indexed::<0xc1>(b":path", b"/");
+    } else {
+        indexed::<0xc2>(b"age", b"0");
     }
 }
 

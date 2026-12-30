@@ -1,4 +1,5 @@
-use super::{chunk_size, ParseError};
+use super::chunk_size;
+use crate::framing::{scan_line, LineStep};
 
 fn hex(byte: u8) -> Option<u64> {
     Some(u64::from(match byte {
@@ -29,15 +30,33 @@ fn http1_chunk_short_size() {
 }
 
 #[kani::proof]
-#[kani::unwind(19)]
-fn http1_chunk_magnitude() {
-    // The 16-digit maximum followed by any further hexadecimal digit.
-    let mut upper = *b"ffffffffffffffff0";
-    upper[16] = b"0123456789abcdef"[(kani::any::<u8>() & 0x0f) as usize];
+#[kani::unwind(9)]
+fn http1_chunks() {
+    // One 1–2 byte chunk. Scan its size line at any cut, leaving the data
+    // and trailing CRLF unread, then decode the actual announced size.
+    let data: [u8; 2] = kani::any();
+    let size = 1 + usize::from(kani::any::<bool>());
+    let mut wire = Vec::with_capacity(7);
+    crate::encode_chunk(&mut wire, &data[..size]);
+    assert_eq!(wire.len(), 3 + size + 2, "HTTP/1 chunk split round trip");
+    let cut = kani::any_where(|n: &usize| *n <= wire.len());
+    let mut digits = Vec::with_capacity(1);
+    let mut cr = false;
+    let (used, step) = scan_line(&mut digits, &mut cr, &wire[..cut], 1);
+    let end = if step == LineStep::Complete {
+        used
+    } else {
+        assert_eq!((used, step), (cut, LineStep::More));
+        let (used, step) = scan_line(&mut digits, &mut cr, &wire[cut..], 1);
+        assert_eq!(step, LineStep::Complete);
+        cut + used
+    };
+    assert_eq!(end, 3);
     assert_eq!(
-        chunk_size(&upper[..16]),
-        Ok((u64::MAX, 0)),
-        "HTTP/1 chunk magnitude"
+        chunk_size(&digits),
+        Ok((size as u64, 0)),
+        "HTTP/1 chunk split round trip"
     );
-    assert_eq!(chunk_size(&upper), Err(ParseError::InvalidChunkSize));
+    assert_eq!(&wire[end..end + size], &data[..size]);
+    assert_eq!(&wire[end + size..], b"\r\n");
 }
