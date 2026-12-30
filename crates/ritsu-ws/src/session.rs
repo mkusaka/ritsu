@@ -207,6 +207,16 @@ impl Chunk {
 }
 
 #[test]
+fn exhausted_acceptance_count_leaves_the_queue_unchanged() {
+    let mut out = Outbound::new(Role::Server, &Config::default());
+    out.accepted = u64::MAX - 1;
+    out.queue("x".into()).unwrap();
+    assert!(out.queue("y".into()).is_err());
+    assert_eq!(out.accepted, u64::MAX);
+    assert_eq!(out.frames.queue, b"\x81\x01x");
+}
+
+#[test]
 fn invalid_write_counts_stop_without_replaying_the_prefix() {
     for (count, expected) in [
         (0, ErrorKind::WriteZero),
@@ -362,6 +372,9 @@ impl Outbound {
         self.usable()?;
         if !self.frames.accepting() {
             return Err(Error::Closed);
+        }
+        if self.accepted == u64::MAX {
+            return Err(io::Error::other("WebSocket message count exhausted").into());
         }
         Ok(self.in_flight + self.frames.queue.len() < self.write_buffer)
     }

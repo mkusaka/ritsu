@@ -375,6 +375,7 @@ row itself only when new evidence confirms or refines it.
 | 0341 | 2026-12-30 | Always serve scope grants before public capacity retries | rejected | With one seat, a fresh scope waiter before each return takes every grant and an older retry receives zero notifications. | [Admission review](progress.md#mixed-capacity-waits), [rehearsal](task-core-stage2.md#what-the-trial-showed) |
 | 0342 | 2026-12-30 | Let the 10 ms lookout replace 1 ms patrols by sleeping workers | open | CPU/reply fell 29–31% on x64 at 5k singles, but blocked-worker p99 rose 62.65× on x64 and 13.74× on ARM64 against a 2× limit, so keep the default pending the owner's decision. | [Three-host screen](research-light-load.md#one-lookout-clock-for-sleeping-workers) |
 | 0343 | 2026-12-30 | Saturate the hyper rejection count | adopted | After 2^64 refusals a wrapping count reported zero even though further tasks could still be rejected on either admission path. | [Boundary test](../crates/ritsu-compat/src/hyper.rs) |
+| 0344 | 2026-12-30 | Refuse a WebSocket message before its acceptance count would overflow | adopted | At 2^64 messages wrapping loses the public total and saturation would hide acceptance after cancellation, so keep the last batch flushable and reject further data. | [Boundary test](../crates/ritsu-ws/src/session.rs) |
 
 ## Sources that disagree
 
