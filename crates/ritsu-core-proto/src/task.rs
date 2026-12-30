@@ -381,6 +381,7 @@ where
 
 trait Run<H: Schedule>: Send + Sync {
     fn header(&self) -> &H;
+    fn retired(&self) -> bool;
     /// The type of the future. It costs no memory in the task.
     fn kind(&self) -> &'static str;
     fn abort(self: Arc<Self>);
@@ -398,6 +399,10 @@ where
 {
     fn header(&self) -> &H {
         &self.header
+    }
+
+    fn retired(&self) -> bool {
+        self.cells.is_done()
     }
 
     fn kind(&self) -> &'static str {
@@ -505,6 +510,10 @@ impl<H: Schedule> Reference<H> {
     /// The type of its future, such as `my_app::serve::{{closure}}`.
     pub fn kind(&self) -> &'static str {
         self.0.kind()
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.0.retired()
     }
 
     // The task waker is made from a clone of this same Arc in Run::run.

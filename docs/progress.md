@@ -3497,3 +3497,14 @@ verified 301 obligations including direct acquisition and a stale signal;
 [Wake delivery](http2-output-proof.md) remains an adapter assumption.
 Can page consumption cost fewer probes without relying on the next caller
 being another read?
+
+## 2026-12-30 — Immediate shutdown and local event checks
+
+`cargo +stable test --locked -p ritsu-core-proto --lib -- immediate_refusal long_local_turn inventory_excludes hostile_wakers`
+reproduced a queued body running between E1 and E2, a missed local look after
+50 µs, a retired entry counted as live and a panic escaping timer cancellation.
+All four now pass. The local test backdates the last look, not a measurement.
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/closing.rs scripts/closing-proof.py`
+verified 34 obligations and rejected 21 wrong rules. [Worker decisions](task-core-shutdown.md#results-and-remaining-checks)
+assume phase visibility and returning callbacks; the proof does not cover
+worker exit. What do the extra clock reads cost with a busy local queue?
