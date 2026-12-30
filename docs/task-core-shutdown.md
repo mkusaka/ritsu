@@ -48,7 +48,10 @@ handle need not have been reclaimed.
 Use Rust mutex exclusion and unlock/lock visibility. Serialize roll operations
 per queue, not across workers. R1/E2 use SeqCst fetch-max and authoritative
 phase reads are SeqCst; a relaxed hint need not see closure. Do not treat
-publication, callbacks or the entire close as atomic. The bell mutex spans
+publication, callbacks or the entire close as atomic. In the rehearsal, E1 raises
+`Stopping` before R1. A worker that sees it before E2 completes the same
+idempotent refusal itself instead of starting another poll. `Refusing` alone
+still permits a graceful drain. This ordering is tested, not proved. The bell mutex spans
 D's check and registration; taking the waker map uses that same mutex.
 Alert uses its own mutex and atomic release-and-wait with predicate recheck.
 Assume valid slot ownership, no exhaustion of slots, waiter IDs or counters,

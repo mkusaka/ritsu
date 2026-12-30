@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, OnceLock, Weak},
     task::Wake,
     thread,
+    time::Instant,
 };
 
 #[derive(Default)]
@@ -90,6 +91,7 @@ pub struct Poller {
     seat: Arc<Seat>,
     scratch: Option<Scratch>,
     turns: u8,
+    looked: Instant,
 }
 impl base::LocalPoller for Poller {
     fn enter(&self) -> impl Drop + use<> {
@@ -100,16 +102,19 @@ impl base::LocalPoller for Poller {
         self.seat
             .driver()
             .poll_once(self.scratch.get_or_insert_with(|| Scratch::new(64)), false);
+        self.looked = Instant::now();
     }
     fn turn(&mut self) -> bool {
-        self.turns += 1;
-        if self.turns < 32 {
-            return false;
-        }
-        self.turns = 0;
         let Some(driver) = self.seat.0.get() else {
             return false;
         };
+        self.turns += 1;
+        let now = Instant::now();
+        if self.turns < 32 && now.duration_since(self.looked) < super::runtime::LOOK_AFTER {
+            return false;
+        }
+        self.turns = 0;
+        self.looked = now;
         driver.poll_once(self.scratch.get_or_insert_with(|| Scratch::new(64)), true);
         true
     }
@@ -134,6 +139,7 @@ impl Poller {
             seat: seat.clone(),
             scratch: None,
             turns: 0,
+            looked: Instant::now(),
         };
         base::local_executor(poller, bell.into())
     }

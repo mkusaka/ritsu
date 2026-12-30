@@ -336,6 +336,8 @@ row itself only when new evidence confirms or refines it.
 | 0302 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
 | 0303 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
 | 0304 | 2026-12-30 | Rehearsal 0580: switch directly without adopting the candidate | open | A single runtime with a shared limit and 1–64 workers lets existing clients test the candidate without a second scheduler or driver dispatch. | [criteria](task-core.md), [switch](task-core-stage2.md) |
+| 0305 | 2026-12-30 | Rehearsal 0581: distinguish immediate refusal from drain | open | One blocked worker polled 1 queued body instead of 0 when a rejected waiter released it before cancellation. A fourth phase lets that worker complete refusal before retiring. | [shutdown](task-core-shutdown.md), [regression](../crates/ritsu/src/core/runtime/retirement.rs) |
+| 0306 | 2026-12-30 | Rehearsal 0582: check elapsed time between local event polls | open | Looking only every 32 turns let 23 long turns precede a ready reader instead of 3, so reuse the worker's 50 µs threshold when a local queue exists. | [regression](../crates/ritsu/tests/io_driver.rs), [poller](../crates/ritsu/src/core/executor.rs) |
 
 ## Sources that disagree
 

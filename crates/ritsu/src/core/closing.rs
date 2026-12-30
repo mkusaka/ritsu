@@ -48,6 +48,8 @@ pub enum Stage {
     Open,
     /// No task is accepted, and those that are there go on.
     Refusing,
+    /// Stop polling, but finish refusing admission before cancelling anything.
+    Stopping,
     /// What is left is cancelled.
     Ending,
 }
@@ -72,6 +74,7 @@ impl Phase {
         match self.0.load(SeqCst) {
             0 => Stage::Open,
             1 => Stage::Refusing,
+            2 => Stage::Stopping,
             _ => Stage::Ending,
         }
     }

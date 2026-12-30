@@ -35,6 +35,27 @@ impl Drop for Observe {
 }
 
 #[test]
+fn immediate_refusal_does_not_allow_another_poll() {
+    let runtime = Builder::new(1).build().unwrap();
+    let (started, busy) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let active = runtime.spawn(async move {
+        started.send(()).unwrap();
+        wait.recv_timeout(LONG).unwrap();
+    });
+    busy.recv_timeout(LONG).unwrap();
+    let queued = runtime.spawn(async {});
+    // Pause the closer between refusal and E2, as if a notified waiter released the worker.
+    let shared = runtime.spawner.shared();
+    shared.phase.raise(super::Stage::Stopping);
+    shared.refuse();
+    release.send(()).unwrap();
+    block_on(active).unwrap();
+    assert!(block_on(queued).unwrap_err().is_cancelled());
+    runtime.shutdown(LONG).unwrap();
+}
+
+#[test]
 fn listed_through_destruction() {
     for pinned in [false, true] {
         for cancel in [false, true] {

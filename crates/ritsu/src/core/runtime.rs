@@ -67,7 +67,7 @@ const READ_CLOCK: u32 = 32;
 const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
-const LOOK_AFTER: Duration = Duration::from_micros(50);
+pub(super) const LOOK_AFTER: Duration = Duration::from_micros(50);
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back
@@ -547,7 +547,7 @@ impl Sleeper for Asleep<'_> {
             Stage::Open => false,
             // It has to do W1 first. Then it can sleep like before.
             Stage::Refusing => self.current.may_tell(),
-            Stage::Ending => true,
+            Stage::Stopping | Stage::Ending => true,
         }
     }
 
@@ -1188,11 +1188,18 @@ impl Shared {
     #[cold]
     #[inline(never)]
     fn has_to_end(&self, current: &Current) -> bool {
-        let ends = self.phase.now() == Stage::Ending;
-        if !ends {
-            self.tell_pinned_gone(current);
+        match self.phase.now() {
+            Stage::Stopping => {
+                // An admission waiter can unblock this worker before the closer reaches E2.
+                self.close();
+                true
+            }
+            Stage::Ending => true,
+            Stage::Open | Stage::Refusing => {
+                self.tell_pinned_gone(current);
+                false
+            }
         }
-        ends
     }
 
     /// W1. This worker has seen the refusal, so its next pinned spawn sees it as well.
@@ -1227,7 +1234,8 @@ impl Shared {
     }
 
     fn close(&self) {
-        // E1. A task that is cancelled gives its place back, and nobody may get that.
+        // E1. Distinguish cancellation from a graceful drain before exposing refusal.
+        self.phase.raise(Stage::Stopping);
         self.refuse();
         // E2
         self.phase.raise(Stage::Ending);

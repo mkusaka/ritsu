@@ -26,6 +26,7 @@ on:
       - 'crates/ritsu/examples/soak.rs'
       - 'crates/ritsu/tests/builder.rs'
       - 'crates/ritsu/tests/cases/**'
+      - 'crates/ritsu/tests/*driver*.rs'
       - 'crates/ritsu/tests/platform.rs'
       - 'crates/ritsu/tests/process.rs'
       - 'crates/ritsu/tests/signal.rs'
