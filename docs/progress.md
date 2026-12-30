@@ -3817,3 +3817,17 @@ without notifying A. A second waiter would receive the refund but could
 not notify A either. The FIFO proof assumes the watched ticket stays live;
 the test of replacement during seat release uses a nonpanicking callback.
 Can a running poll settle a refund without leaving an unregistered wait?
+
+## Proof assumption audit
+
+2026-12-31 — [Inventory, counterexamples and limits](proof-assumptions.md).
+Of 50 local declarations, ten were removed and one was narrowed to the
+completed child wait. At `usize::MAX` and with a nonempty ghost queue the
+old scheduler stubs each proved `false`; the vstd operations reject both.
+Verus checked `watch` (204), `readiness` (131), `task_rights` (83) and
+`children` (13). Reproduce with `python3 scripts/run-proofs.py --fresh`
+followed by the four root paths. `cargo +stable test --locked -p verus-memory
+--test checked_utf8 --test std_specs` passed eight tests. The new cases
+include truncated UTF-8, zero-sized drains, poison, rotation and wrapping.
+They do not prove std, native lock semantics or progress. Can the driver
+supply each registration credit directly from its source and timer stores?

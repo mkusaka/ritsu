@@ -96,14 +96,9 @@ proof fn bits(w: u32)
 pub fn broken() -> ! { loop { } }
 
 // What the cells of a task hold, for any type. A client says what it means for its own types.
-// The cell with the waker holds one that can be called.
-pub uninterp spec fn rings<W>(waker: W) -> bool;
+pub type Rings<W> = spec_fn(W) -> bool;
 // The stage holds the output.
 pub uninterp spec fn has_output<S>(stage: S) -> bool;
-
-// For the cell of a handle that means: there is a waker.
-#[verifier::external_body]
-pub broadcast axiom fn some_rings<K>(waker: Option<K>) ensures #[trigger] rings(waker) == (waker is Some);
 
 // What the handle knows. Nobody else changes it.
 pub ghost struct View { pub alive: bool, pub waiting: bool, pub taken: bool, pub out: bool }
@@ -247,7 +242,8 @@ pub mod word {
 use super::*;
 use super::cell::*;
 verus! {
-pub ghost struct Ids { pub word: AtomicCellId, pub stage: CellId, pub waker: CellId, pub run: Loc, pub view: Loc, pub ended: Loc }
+#[verifier::reject_recursive_types(W)]
+pub ghost struct Ids<W> { pub rings: Rings<W>, pub word: AtomicCellId, pub stage: CellId, pub waker: CellId, pub run: Loc, pub view: Loc, pub ended: Loc }
 pub tracked struct Shared<S, W> {
     pub word: PermissionU32,
     pub run: GhostVarAuth<bool>,
@@ -262,11 +258,11 @@ pub tracked struct Shared<S, W> {
     pub ended: Option<Ended>,
 }
 pub struct Rules;
-impl<S, W> InvariantPredicate<Ids, Shared<S, W>> for Rules {
-    open spec fn inv(k: Ids, s: Shared<S, W>) -> bool { s.word.id() == k.word && s.holds(k, s.word.value()) }
+impl<S, W> InvariantPredicate<Ids<W>, Shared<S, W>> for Rules {
+    open spec fn inv(k: Ids<W>, s: Shared<S, W>) -> bool { s.word.id() == k.word && s.holds(k, s.word.value()) }
 }
 impl<S, W> Shared<S, W> {
-    pub open spec fn holds(self, k: Ids, w: u32) -> bool {
+    pub open spec fn holds(self, k: Ids<W>, w: u32) -> bool {
         let s = self;
         let v = s.view@;
         &&& s.run.id() == k.run && s.view.id() == k.view
@@ -288,7 +284,7 @@ impl<S, W> Shared<S, W> {
         &&& s.waker is Some ==> s.waker->0.id() == k.waker
         &&& s.given@ ==> bit(w,4)
         &&& bit(w,4) && v.waiting && !v.taken ==> s.given@
-        &&& v.waiting && s.waker is Some ==> rings(*s.waker->0.value())
+        &&& v.waiting && s.waker is Some ==> (k.rings)(*s.waker->0.value())
         &&& bit(w,4) && s.stage is Some ==> has_output(*s.stage->0.value())
         &&& s.given@ && !v.taken && v.alive ==> v.waiting
     }
@@ -297,7 +293,7 @@ impl<S, W> Shared<S, W> {
 proof fn bits_small(w: u32) ensures w < 64 ==> w + 2 <= u32::MAX { }
 
 // Hand over what an operation gives and takes, right after it changed the word from w.
-proof fn settle<S, W>(tracked s: &mut Shared<S, W>, tracked p: &mut Purse<S, W>, k: Ids, op: Op, w: u32)
+proof fn settle<S, W>(tracked s: &mut Shared<S, W>, tracked p: &mut Purse<S, W>, k: Ids<W>, op: Op, w: u32)
     requires
         old(s).holds(k, w), old(s).word.id() == k.word, old(s).word.value() == changed(change_of(op), w), able(k, op, *old(p)),
     ensures final(s).word == old(s).word, final(s).holds(k, final(s).word.value()), after(k, op, *old(p), w, *final(p)),
@@ -339,29 +335,29 @@ proof fn settle<S, W>(tracked s: &mut Shared<S, W>, tracked p: &mut Purse<S, W>,
     }
 }
 
-pub open spec fn sees(k: Ids, view: GhostVar<View>, waiting: bool, out: bool) -> bool {
+pub open spec fn sees<W>(k: Ids<W>, view: GhostVar<View>, waiting: bool, out: bool) -> bool {
     view.id() == k.view && view@ == (View { alive: true, waiting, taken: false, out })
 }
-pub open spec fn holding<S, W>(k: Ids, p: Purse<S, W>) -> bool {
+pub open spec fn holding<S, W>(k: Ids<W>, p: Purse<S, W>) -> bool {
     &&& p.stage is Some ==> p.stage->0.id() == k.stage
     &&& p.waker is Some ==> p.waker->0.id() == k.waker
     &&& p.ended is Some ==> p.ended->0.id() == k.ended
 }
 // What each operation needs.
-pub open spec fn able<S, W>(k: Ids, op: Op, p: Purse<S, W>) -> bool {
+pub open spec fn able<S, W>(k: Ids<W>, op: Op, p: Purse<S, W>) -> bool {
     &&& holding(k, p)
     &&& match op {
         Op::Wake | Op::Abort => true,
         Op::Begin => false,
         Op::Pause | Op::Finish => p.stage is Some && p.run is Some && p.run->0.id() == k.run && p.run->0@ && p.waker is None
             && (op is Finish ==> has_output(*p.stage->0.value())),
-        Op::Join => p.view is Some && sees(k, p.view->0, false, true) && p.waker is Some && rings(*p.waker->0.value()) && p.stage is None,
+        Op::Join => p.view is Some && sees(k, p.view->0, false, true) && p.waker is Some && (k.rings)(*p.waker->0.value()) && p.stage is None,
         Op::Leave => p.view is Some && sees(k, p.view->0, true, false) && p.waker is None && p.stage is None,
         Op::Detach => p.view is Some && sees(k, p.view->0, p.view->0@.waiting, p.waker is Some) && p.stage is None,
     }
 }
 // What each operation gives.
-pub open spec fn after<S, W>(k: Ids, op: Op, p: Purse<S, W>, word: u32, q: Purse<S, W>) -> bool {
+pub open spec fn after<S, W>(k: Ids<W>, op: Op, p: Purse<S, W>, word: u32, q: Purse<S, W>) -> bool {
     let done = bit(word, 4);
     &&& word < 64 && holding(k, q)
     &&& match op {
@@ -370,7 +366,7 @@ pub open spec fn after<S, W>(k: Ids, op: Op, p: Purse<S, W>, word: u32, q: Purse
         Op::Pause => q.stage is None,
         // Exactly who sees JOINING gets the waker, and has to call it.
         Op::Finish => {
-            &&& q.waker is Some == bit(word, 32) && (q.waker is Some ==> rings(*q.waker->0.value()))
+            &&& q.waker is Some == bit(word, 32) && (q.waker is Some ==> (k.rings)(*q.waker->0.value()))
             &&& q.stage is Some == !bit(word, 16) && (q.stage is Some ==> has_output(*q.stage->0.value()))
         },
         // Who comes too late has both.
@@ -380,9 +376,10 @@ pub open spec fn after<S, W>(k: Ids, op: Op, p: Purse<S, W>, word: u32, q: Purse
     }
 }
 
-pub struct Word<S, W> { pub bits: PAtomicU32, pub shared: Tracked<AtomicInvariant<Ids, Shared<S, W>, Rules>> }
+#[verifier::reject_recursive_types(W)]
+pub struct Word<S, W> { pub bits: PAtomicU32, pub shared: Tracked<AtomicInvariant<Ids<W>, Shared<S, W>, Rules>> }
 impl<S, W> Word<S, W> {
-    pub open spec fn k(&self) -> Ids { self.shared@.constant() }
+    pub open spec fn k(&self) -> Ids<W> { self.shared@.constant() }
     pub open spec fn guards(&self, waker: &Cell<W>, stage: &Cell<S>) -> bool {
         self.k().word == self.bits.id() && self.k().stage == stage.place.id() && self.k().waker == waker.place.id()
     }
@@ -412,8 +409,8 @@ impl<S, W> Word<S, W> {
 #[verus_verify]
 impl<S, W> Word<S, W> {
     #[verus_spec(out =>
-        with Tracked(stage): Tracked<PointsTo<S>>, Tracked(waker): Tracked<PointsTo<W>> -> view: Tracked<GhostVar<View>>
-        ensures out.k().word == out.bits.id(), out.k().stage == stage.id(), out.k().waker == waker.id(), out.views(view@, false, false))]
+        with Tracked(stage): Tracked<PointsTo<S>>, Tracked(waker): Tracked<PointsTo<W>>, Ghost(rings): Ghost<Rings<W>> -> view: Tracked<GhostVar<View>>
+        ensures out.k().rings == rings, out.k().word == out.bits.id(), out.k().stage == stage.id(), out.k().waker == waker.id(), out.views(view@, false, false))]
     pub fn new() -> Self {
         let (bits, made) = PAtomicU32::new(START);
         proof_decl! {
@@ -421,7 +418,7 @@ impl<S, W> Word<S, W> {
             let tracked (run_auth, free) = GhostVarAuth::new(false);
             let tracked (view_auth, view) = GhostVarAuth::new(View { alive: true, waiting: false, taken: false, out: false });
             let tracked (ends, _none) = GhostMapAuth::<(), ()>::new(Map::empty());
-            let ghost ids = Ids { word: bits.id(), stage: stage.id(), waker: waker.id(), run: run_auth.id(), view: view_auth.id(), ended: ends.id() };
+            let ghost ids = Ids { rings, word: bits.id(), stage: stage.id(), waker: waker.id(), run: run_auth.id(), view: view_auth.id(), ended: ends.id() };
             let tracked shared = Shared { word: perm, run: run_auth, view: view_auth, free: Some(free), stage: Some(stage), waker: Some(waker), given: Ghost(false), ends, ended: None };
             assert(17u32 < 64 && 17u32 & 1 != 0 && 17u32 & 2 == 0 && 17u32 & 4 == 0 && 17u32 & 16 != 0 && 17u32 & 32 == 0) by(bit_vector);
             assert(1u32 | 16u32 == 17u32) by(bit_vector);
@@ -563,4 +560,14 @@ impl<S, W> Word<S, W> {
 }
 #[path = "../src/task/rights.rs"]
 mod rights;
+
+// Instantiate the generic cell policy used by wait and end, without an axiom about all W.
+#[verus_verify]
+#[verus_spec(out => ensures out.is_sound(), forall|w: Option<K>| #[trigger] out.rings(w) == (w is Some))]
+fn handle_cells<S,K>(stage: S) -> rights::Cells<S, Option<K>> {
+    proof_decl! { let ghost rings = |w: Option<K>| w is Some; }
+    proof_with! { Ghost(rings) }
+    let (cells, _) = rights::Cells::new(stage, None);
+    cells
+}
 fn main() {}

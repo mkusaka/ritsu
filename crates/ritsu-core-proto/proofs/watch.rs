@@ -53,7 +53,8 @@
 //   (`Queued::by_itself`).
 // - driver.rs: `add` and `alarm` look after the role when the source or timer is there. Whoever
 //   waits in the queue notices a new source by the kernel, and an earlier timer by `hasten`.
-// - Fewer than 2^64 sources and timers exist at once.
+// - The driver supplies a distinct credit for each live or provisional source or timer.
+//   Credits bound concurrent uses by usize::MAX, not the lifetime number of additions.
 // - A sleep with a limit ends, a worker that is on its way gets the processor, and a token
 //   ends the sleep of its owner. So condition variables, the event queue of the kernel, clocks
 //   and the fairness of the system are outside.
@@ -1534,7 +1535,12 @@ pub struct Use { pub debt: Tracked<GhostPointsTo<nat, Owed>> }
 pub struct Ring { pub worker: usize, pub debt: Tracked<GhostPointsTo<nat, Owed>> }
 pub struct RingAt { pub worker: usize, pub in_queue: bool, pub debt: Tracked<GhostPointsTo<nat, Owed>> }
 
+pub type Capacity = GhostMapAuth<nat, ()>;
+pub type Credit = GhostPointsTo<nat, ()>;
+pub tracked struct Refund { pub slot: Option<Credit> }
+
 pub ghost struct Ids {
+    pub capacity: Loc,
     pub tokens: Seq<int>, pub beds: Seq<int>,
     pub asleep: int, pub deep: int, pub limited: int, pub watcher: int, pub resting: int, pub searching: int, pub used: int, pub role: int, pub offered: int, pub places: Loc, pub debts: Loc, pub n: nat, pub watched: bool }
 
@@ -1546,6 +1552,7 @@ pub tracked struct Shared {
     pub resting: PermissionUsize,
     pub searching: PermissionU64,
     pub used: PermissionUsize,
+    pub free: Capacity,
     pub role: PermissionUsize,
     pub offered: PermissionU64,
     pub tokens: Map<nat, PermissionU8>,
@@ -1567,6 +1574,7 @@ impl Shared {
         &&& self.resting.value() == number(s.resting)
         &&& forall|w: nat| #[trigger] bit(self.searching.value(), w) <==> s.searching.contains(w)
         &&& self.used.value() == s.used
+        &&& self.free@.dom().len() + s.used <= usize::MAX
         &&& self.role.value() == number(s.role)
         &&& forall|w: nat| #[trigger] bit(self.offered.value(), w) <==> s.offered.contains(w)
         &&& self.places@ == spots(s)
@@ -1602,6 +1610,7 @@ proof fn bed_of(k: Ids, s: Shared, w: nat)
 pub struct Rules;
 impl InvariantPredicate<Ids, Shared> for Rules {
     open spec fn inv(k: Ids, s: Shared) -> bool {
+        &&& s.free.id() == k.capacity
         &&& s.asleep.id() == k.asleep && s.deep.id() == k.deep && s.limited.id() == k.limited
         &&& s.watcher.id() == k.watcher && s.resting.id() == k.resting && s.searching.id() == k.searching && s.used.id() == k.used && s.role.id() == k.role && s.offered.id() == k.offered && s.places.id() == k.places && s.debts.id() == k.debts
         &&& tokens_match(k, s.tokens, s.state@.token, s.state@.parked)
@@ -1642,6 +1651,7 @@ pub proof fn step(tracked shared: &mut Shared, tracked place: &mut GhostPointsTo
         !(step is MakeBed) ==> final(shared).state@.in_queue == old(shared).state@.in_queue,
         final(shared).asleep == old(shared).asleep, final(shared).deep == old(shared).deep, final(shared).limited == old(shared).limited,
         final(shared).watcher == old(shared).watcher, final(shared).resting == old(shared).resting,
+        final(shared).free == old(shared).free,
         final(shared).debts == old(shared).debts, final(shared).searching == old(shared).searching,
         final(shared).used == old(shared).used, final(shared).role == old(shared).role, final(shared).offered == old(shared).offered,
         final(shared).tokens == old(shared).tokens, final(shared).beds == old(shared).beds,
@@ -1666,15 +1676,6 @@ fn take_debt(by: &mut Option<Attend>) -> (out: (bool, Tracked<Option<GhostPoints
         None => (false, Tracked(None)),
     }
 }
-// Add one to a number that never reaches the largest one.
-#[verifier::external_body]
-#[verifier::atomic]
-fn add_one(of: &PAtomicUsize, Tracked(perm): Tracked<&mut PermissionUsize>) -> (out: usize)
-    requires of.id() == old(perm).id(),
-    ensures final(perm).id() == old(perm).id(), out == old(perm).value(), final(perm).value() == out + 1,
-    opens_invariants none
-    no_unwind
-{ unimplemented!() }
 // The same for a step that changes no place, and one debt.
 proof fn pay(tracked shared: &mut Shared, tracked debt: &mut GhostPointsTo<nat, Owed>, w: nat, step: Step)
     requires
@@ -1686,6 +1687,7 @@ proof fn pay(tracked shared: &mut Shared, tracked debt: &mut GhostPointsTo<nat, 
         final(shared).state@ == old(shared).state@.next(w, step), holds(final(shared).state@),
         final(shared).places@ == spots(final(shared).state@), final(shared).places == old(shared).places,
         final(shared).debts@ == final(shared).state@.owed, final(shared).debts.id() == old(shared).debts.id(),
+        final(shared).free == old(shared).free,
         final(debt).id() == old(debt).id(), final(debt).key() == old(debt).key(), final(debt).value() is Done,
         keeps_tokens(step) ==> final(shared).state@.token == old(shared).state@.token && final(shared).state@.parked == old(shared).state@.parked,
         !(step is MakeBed) ==> final(shared).state@.in_queue == old(shared).state@.in_queue,
@@ -1714,6 +1716,7 @@ proof fn show(tracked shared: &mut Shared, tracked debt: &mut GhostPointsTo<nat,
         final(shared).state@ == old(shared).state@.next(w, step), holds(final(shared).state@),
         final(shared).places@ == spots(final(shared).state@), final(shared).places == old(shared).places,
         final(shared).debts@ == final(shared).state@.owed, final(shared).debts.id() == old(shared).debts.id(),
+        final(shared).free == old(shared).free,
         final(debt).id() == old(debt).id(), final(debt).value() == Owed::Offered(w),
         final(shared).state@.token == old(shared).state@.token && final(shared).state@.parked == old(shared).state@.parked && final(shared).state@.in_queue == old(shared).state@.in_queue,
         final(shared).asleep == old(shared).asleep, final(shared).deep == old(shared).deep, final(shared).limited == old(shared).limited,
@@ -1731,16 +1734,17 @@ proof fn show(tracked shared: &mut Shared, tracked debt: &mut GhostPointsTo<nat,
     assert(spots(t) =~= spots(shared.state@));
     shared.state = Ghost(t);
 }
-// Whoever has an Empty holds the lock of that queue, and nobody can add a task meanwhile. The
-// lock is not modelled, so this is assumed.
-#[verifier::external_body]
-#[verifier::atomic]
-fn clear_in_lock(of: &PAtomicU64, Tracked(perm): Tracked<&mut PermissionU64>, mask: u64, empty: &Empty<'_>, Ghost(movable): Ghost<Map<nat, nat>>)
-    requires of.id() == old(perm).id(),
-    ensures final(perm).id() == old(perm).id(), final(perm).value() == old(perm).value() & !mask, movable[empty.worker as nat] == 0,
-    opens_invariants none
-    no_unwind
-{ unimplemented!() }
+proof fn refund(tracked free: &mut Capacity) -> (tracked credit: Credit)
+    requires old(free)@.dom().len() < usize::MAX,
+    ensures final(free).id() == old(free).id(), credit.id() == final(free).id(),
+        final(free)@.dom().len() == old(free)@.dom().len() + 1,
+{
+    let all = Set::<nat>::range(0, usize::MAX as nat);
+    lemma_range(usize::MAX as nat);
+    if all.subset_of(free@.dom()) { vstd::set_lib::lemma_len_subset(all, free@.dom()); }
+    let k = choose|k:nat| #[trigger] all.contains(k) && !free@.dom().contains(k);
+    free.insert(k, ())
+}
 proof fn at_most_all(s: State)
     requires holds(s),
     ensures s.limited <= s.n,
@@ -1823,9 +1827,9 @@ impl Marks {
         me.place@.id() == self.k().places && me.place@.key() == me.index && me.index < self.k().n
     }
 
-    pub fn make(workers: usize, Ghost(watched): Ghost<bool>) -> (out: (Self, Vec<Me>))
-        requires 1 <= workers <= 64,
-        ensures
+    pub fn make(workers: usize, Ghost(watched): Ghost<bool>, Tracked(free): Tracked<Capacity>) -> (out: (Self, Vec<Me>))
+        requires 1 <= workers <= 64, free@.dom().len() <= usize::MAX,
+        ensures out.0.k().capacity == free.id(),
             out.0.is_sound(), out.0.workers() == workers, out.0.watched() == watched, out.1.len() == workers,
             forall|w: int| 0 <= w < workers ==> (#[trigger] out.1[w]).index == w && out.0.has(&out.1[w]) && out.1[w].pc() is Awake && out.1[w].seen() == (Seen { bit: false, queue: false, quiet: false }),
     {
@@ -1872,8 +1876,8 @@ impl Marks {
         }
         let tracked (auth, mut all) = GhostMapAuth::new(spots(state));
         let tracked (debts, none) = GhostMapAuth::new(state.owed);
-        let ghost ids = Ids { tokens: token_ids, beds: bed_ids, asleep: asleep.id(), deep: deep.id(), limited: limited.id(), watcher: watcher.id(), resting: resting.id(), searching: searching.id(), used: used.id(), role: role.id(), offered: offered.id(), places: auth.id(), debts: debts.id(), n, watched };
-        let tracked shared = Shared { asleep: a, deep: d, limited: l, watcher: h, resting: r, searching: c, used: u, role: o, offered: f, tokens, beds, places: auth, debts, state: Ghost(state) };
+        let ghost ids = Ids { capacity: free.id(), tokens: token_ids, beds: bed_ids, asleep: asleep.id(), deep: deep.id(), limited: limited.id(), watcher: watcher.id(), resting: resting.id(), searching: searching.id(), used: used.id(), role: role.id(), offered: offered.id(), places: auth.id(), debts: debts.id(), n, watched };
+        let tracked shared = Shared { free, asleep: a, deep: d, limited: l, watcher: h, resting: r, searching: c, used: u, role: o, offered: f, tokens, beds, places: auth, debts, state: Ghost(state) };
         proof {
             reveal(tokens_match);
             reveal(beds_match);
@@ -2492,12 +2496,15 @@ impl Marks {
         let mask = 1u64 << (empty.worker as u64);
         open_atomic_invariant!(self.shared.borrow() => s => {
             let ghost x = s.offered.value();
-            clear_in_lock(&self.offered, Tracked(&mut s.offered), mask, &empty, Ghost(s.state@.movable));
+            self.offered.fetch_and(Tracked(&mut s.offered), !mask);
             proof {
                 bits_cleared(x, empty.worker as u64);
                 let ghost w = empty.worker as nat;
-                kept(s.state@, w, Step::Withdraw);
-                let ghost t = s.state@.next(w, Step::Withdraw);
+                // Reconcile the last removal at the locked empty cut, before clearing the bit.
+                kept(s.state@, w, Step::Taken(0));
+                let ghost drained = s.state@.next(w, Step::Taken(0));
+                kept(drained, w, Step::Withdraw);
+                let ghost t = drained.next(w, Step::Withdraw);
                 assert(spots(t) =~= spots(s.state@));
                 s.state = Ghost(t);
             }
@@ -3016,14 +3023,20 @@ impl Marks {
         });
         out
     }
-    pub fn add(&self) -> (out: (Use, Attend))
-        requires self.is_sound(),
+    pub fn charge(&self, Tracked(credit): Tracked<Credit>) -> (out: (Use, Attend))
+        requires self.is_sound(), credit.id() == self.k().capacity,
         ensures self.is_use(&out.0), self.attends(Some(out.1)),
     {
         let tracked mut one = None;
         let tracked mut attend = None;
         open_atomic_invariant!(self.shared.borrow() => s => {
-            let _ = add_one(&self.used, Tracked(&mut s.used));
+            proof {
+                credit.agree(&s.free);
+                assert(s.free@.dom().contains(credit.key()));
+                assert(s.free@.dom().remove(credit.key()).len() + 1 == s.free@.dom().len());
+                s.free.delete_points_to(credit);
+            }
+            self.used.fetch_add_wrapping(Tracked(&mut s.used), 1);
             proof {
                 bounds(s.state@);
                 let ghost i = s.state@.made;
@@ -3041,9 +3054,11 @@ impl Marks {
         });
         (Use { debt: Tracked(one.tracked_unwrap()) }, Attend { debt: Tracked(attend.tracked_unwrap()) })
     }
-    pub fn remove(&self, one: Use)
+    pub fn release(&self, one: Use) -> (out: Tracked<Credit>)
         requires self.is_sound(), self.is_use(&one),
+        ensures out@.id() == self.k().capacity,
     {
+        let tracked credit;
         let Use { debt: Tracked(debt) } = one;
         let tracked mut debt = debt;
         open_atomic_invariant!(self.shared.borrow() => s => {
@@ -3056,8 +3071,10 @@ impl Marks {
                 assert(s.state@.used > 0) by { reveal(holds); some_use(s.state@, debt.key()); }
                 let ghost which = Step::Remove(debt.key());
                 pay(&mut s, &mut debt, 0, which);
+                credit = refund(&mut s.free);
             }
         });
+        Tracked(credit)
     }
 }
 
@@ -3075,6 +3092,19 @@ proof fn counts_me(s: State, w: nat)
 
 #[verus_verify]
 impl marks::Marks {
+    #[verus_spec(out => with Tracked(credit): Tracked<marks::Credit>
+        requires self.is_sound(), credit.id() == self.k().capacity,
+        ensures self.is_use(&out.0), self.attends(Some(out.1)))]
+    pub fn add(&self) -> (marks::Use, marks::Attend) { verus_exec_expr!(self.charge(Tracked(credit))) }
+
+    #[verus_spec(with Tracked(r): Tracked<&mut marks::Refund>
+        requires self.is_sound(), self.is_use(&one), old(r).slot is None,
+        ensures final(r).slot is Some, final(r).slot->0.id() == self.k().capacity)]
+    pub fn remove(&self, one: marks::Use) {
+        let credit = self.release(one);
+        proof! { r.slot = Some(credit.get()); }
+    }
+
     #[verus_spec(out =>
         with Tracked(held): Tracked<Option<&marks::Me>>
         requires self.is_sound(), held.is_some() ==> self.knows(held.unwrap()) && held.unwrap().at() == Place::Queue,
@@ -3083,12 +3113,12 @@ impl marks::Marks {
     pub fn waiter(&self) -> usize { verus_exec_expr!(self.read_role(Tracked(held))) }
 
     #[verus_spec(out =>
-        with Ghost(watched): Ghost<bool>
-        requires 1 <= workers <= 64,
-        ensures
+        with Ghost(watched): Ghost<bool>, Tracked(free): Tracked<marks::Capacity>
+        requires 1 <= workers <= 64, free@.dom().len() <= usize::MAX,
+        ensures out.0.k().capacity == free.id(),
             out.0.is_sound(), out.0.workers() == workers, out.0.watched() == watched, out.1.len() == workers,
             forall|w: int| 0 <= w < workers ==> (#[trigger] out.1[w]).index == w && out.0.has(&out.1[w]) && out.1[w].pc() is Awake && out.1[w].seen() == (Seen { bit: false, queue: false, quiet: false }))]
-    pub fn new(workers: usize) -> (Self, Vec<marks::Me>) { verus_exec_expr!(Self::make(workers, Ghost(watched))) }
+    pub fn new(workers: usize) -> (Self, Vec<marks::Me>) { verus_exec_expr!(Self::make(workers, Ghost(watched), Tracked(free))) }
 }
 
 // Link the locked cuts to the duty state. The caller supplies the guard of
@@ -3100,6 +3130,28 @@ use super::marks::Queued;
 use std::sync::MutexGuard;
 use super::physical::Queue;
 verus! {
+// Witness the offer precondition: two more movable tasks create a real Offer debt.
+fn grew(marks: &Marks, worker: usize) -> (out: Pile)
+    requires marks.is_sound(), worker < marks.workers(),
+    ensures out.spare, out.worker == worker, marks.is_piled(&out),
+{
+    let tracked debt;
+    open_atomic_invariant!(marks.shared.borrow() => s => {
+        proof {
+            let ghost w = worker as nat;
+            let ghost i = s.state@.made;
+            let ghost change = Step::Pile(s.state@.movable[w] + 2);
+            bounds(s.state@);
+            kept(s.state@, w, change);
+            assert(!s.state@.owed.dom().contains(i));
+            debt = s.debts.insert(i, Owed::Offer(w));
+            let ghost t = s.state@.next(w, change);
+            assert(spots(t) =~= spots(s.state@));
+            s.state = Ghost(t);
+        }
+    });
+    Pile { worker, spare: true, debt: Tracked(debt) }
+}
 // Look into the own queue under its lock. Then nobody can add a task at that moment.
 fn has_work<T,R>(marks: &Marks, me: &mut Me, g:&MutexGuard<Queue<T,R>>) -> (out: bool)
     requires marks.is_sound(), marks.has(old(me)), std_specs::guarded(g).size() <= usize::MAX,
@@ -3208,4 +3260,21 @@ fn publish<T,R>(d:&duty::Duty, marks:&Marks, worker:usize, g:MutexGuard<Queue<T,
 #[path = "../src/duty.rs"]
 mod duty;
 
+// A real caller can create, spend and reuse the last credit.
+#[verus_verify]
+fn one_place() {
+    proof_decl! {
+        let tracked (free, mut pool) = marks::Capacity::new(Map::empty().insert(0nat, ()));
+        let tracked credit = pool.split_points_to(0nat);
+        let tracked mut r = marks::Refund { slot: None };
+    }
+    proof_with! { Tracked(free) }
+    let (d, _) = duty::Duty::new(1, false);
+    proof_with! { Tracked(credit) }
+    let (one, _) = d.add();
+    proof_with! { Tracked(&mut r) }
+    d.remove(one);
+    proof_with! { Tracked(r.slot.tracked_unwrap()) }
+    let _again = d.add();
+}
 fn main() {}
