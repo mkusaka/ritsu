@@ -4217,3 +4217,15 @@ production boundaries, not arbitrary interleavings. P sampled 20 schedules
 48 stream states and detected an omitted release. The remaining question is
 whether splitting enqueue from the sleeper claim exposes a new fair cycle
 when several publishers and user callbacks can overlap.
+
+## Shared poll and work rules
+
+2026-12-31 — [Proof kit](proof-kit.md). Four clients share two proof-only
+modules: a TLS read and a permit acquire say what one poll establishes, and
+HTTP/2 control replies and task wakes bound their work for every prefix. The
+production change is limited to ghost code in the TLS steps. Run
+`bash scripts/proof-kit-control.sh`: each deliberate fault fails its intended
+obligation, and a source limited to one interruption accepts a loop that the
+real contract rejects. Lock adapters, complete inventories and wake delivery
+remain premises. Can the HTTP idle probe use the poll rule once its contract
+separates a wait from an interruption?

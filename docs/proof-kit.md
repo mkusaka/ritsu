@@ -12,6 +12,9 @@ is not empty. Both kinds of Pending mean **Unknown**: neither a wait nor a
 budget interruption permits reuse, idle or end. Show the current observer
 is stored or its wake already committed. `permits` is necessary, not
 sufficient: even confirmed TLS EOF does not make a connection reusable.
+The idle probe of the HTTP client is not a client of this rule. It takes a
+wait without a wake as leave to try the connection, which input arriving just
+after the probe can still spoil, and it refuses repeated interruption.
 
 At each suspension, project every outstanding resource by identity. Prove
 `returned` at cancellation from the actual receipt and remaining ownership.
