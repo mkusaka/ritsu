@@ -51,6 +51,9 @@ pub struct ServerConfig {
     /// [idle_timeout](Self::idle_timeout) as before.
     pub max_connection_age: Duration,
     /// Longest time from the first byte of a request to the end of its head.
+    /// A skipped empty line normally leaves the connection idle. If its CR and
+    /// LF arrive in separate reads, the CR starts this timeout and the LF does
+    /// not reset it.
     pub header_timeout: Duration,
     /// Largest request body, counted in decoded bytes, so without the sizes
     /// and extensions of chunks. The default is 1 MiB. A read that finds a
