@@ -54,6 +54,61 @@ fn private_services_reject_either_zero_dimension() {
     }
 }
 
+#[cfg(feature = "diagnostics")]
+#[test]
+fn nested_labels_restore_the_enclosing_name() {
+    use ritsu::{diagnostics::instrument, internal::Labels};
+    let labels = Labels::default();
+    labels.publish();
+    let inner = async { assert_eq!(labels.innermost(), Some("inner")) };
+    let outer = async {
+        instrument("inner", inner, |_, _| {}).await;
+        assert_eq!(labels.innermost(), Some("outer"));
+    };
+    LocalExecutor::new().run_until(instrument("outer", outer, |_, _| {}));
+    assert_eq!(labels.innermost(), None);
+}
+
+#[cfg(all(unix, feature = "signal"))]
+#[test]
+fn forbidden_signals_return_invalid_input() {
+    use ritsu::signal::{Signal, SignalKind};
+    use signal_hook::consts::{SIGFPE, SIGILL, SIGKILL, SIGSEGV, SIGSTOP};
+    for number in [SIGKILL, SIGSTOP, SIGILL, SIGFPE, SIGSEGV] {
+        let kind = SignalKind::from_raw(number);
+        assert_eq!(kind.as_raw(), number);
+        assert_eq!(
+            Signal::new(kind).err().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn multicast_defaults_and_invalid_groups() {
+    use ritsu::io::UdpSocket;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    assert_eq!(socket.multicast_ttl_v4().unwrap(), 1);
+    if let Ok(socket) = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0).into()) {
+        assert!(socket.join_multicast_v6(Ipv6Addr::LOCALHOST, 0).is_err());
+        assert!(socket.leave_multicast_v6(Ipv6Addr::LOCALHOST, 0).is_err());
+    }
+}
+
+#[cfg(all(unix, feature = "process"))]
+#[test]
+fn child_directory_and_environment_follow_the_builder() {
+    let mut cmd = ritsu::process::Command::new("/bin/sh");
+    cmd.env("BEFORE", "discarded").env_clear().current_dir("/");
+    cmd.as_std_mut().env("AFTER", "kept");
+    cmd.args(["-c", "printf '%s:%s:' \"$BEFORE\" \"$AFTER\"; pwd"]);
+    let output = LocalExecutor::new().run_until(cmd.output()).unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b":kept:/\n");
+}
+
 #[test]
 fn channels_reject_reserved_capacities() {
     for n in [0, usize::MAX] {

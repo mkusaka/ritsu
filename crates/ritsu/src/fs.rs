@@ -656,6 +656,7 @@ mod tests {
     fn a_stuck_lookup_does_not_hold_the_others_and_nobody_repeats_what_they_gave_up() {
         use crate::{time::timeout, LocalExecutor};
         const LONG: Duration = Duration::from_secs(60);
+        assert_eq!(LOOKUP, Duration::from_secs(30));
         let (fs, ex) = (FileSystem::new(1, 4).unwrap(), LocalExecutor::new());
         let mut cx = Context::from_waker(Waker::noop());
         let (release, gate) = mpsc::channel::<()>();
