@@ -3594,3 +3594,11 @@ of a pinned poll. [WebSocket reports](websocket-proof.md#shutdown-and-peer-waits
 preserve distinctions by I/O kind; the adapter and actual timer service are
 tested. Can a poll contract relate the registered deadline and physical
 progress before and after cancellation, rather than just the final result?
+
+## 2026-12-30 — HTTP/2 upload probes
+
+`cargo +stable test --locked -p ritsu-http --lib warm_upload_counts -- --nocapture`
+replays a [warm POST](http2-native-turns.md#one-less-probe-between-upload-pages)
+with 63 fewer mailbox locks. `python3 scripts/run-proofs.py crates/ritsu-http/proofs/h2_output.rs`
+checks when the last page may give a wait hint, not delivery by `Notify`.
+Does that saving register on both architectures with real window remainders?

@@ -743,12 +743,13 @@ fn handover<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usi
         ledger::install(&mut pages, buf, replacement, len, a);
         let mut offset = start;
         let mut through = start as u32;
-        let (page, mut held, skip) = ledger::take(&mut pages,&mut offset,&mut through).unwrap();
+        let (page, mut held, skip, wait) = ledger::take(&mut pages,&mut offset,&mut through,false).unwrap();
+        assert(wait);
         assert(page@ == old(buf)@.take(len as int) && held == a && held.n == 16384);
         assert(skip == start && through == len && offset == 0);
         let ghost prior = ledger::refunds(*used);
         ledger::shrink(server, used, queued, &mut held, 0);
-        let again = ledger::take(&mut pages,&mut offset,&mut through);
+        let again = ledger::take(&mut pages,&mut offset,&mut through,false);
         assert(again.is_none() && ledger::refunds(*used) == prior.push(16384));
     }
 }

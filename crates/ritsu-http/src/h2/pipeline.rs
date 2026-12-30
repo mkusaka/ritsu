@@ -870,7 +870,47 @@ fn active_pair_blocks_refill_and_split_grant_keeps_the_allocation() {
 }
 
 #[test]
+fn chunk_wait_rechecks_after_cancellation_and_mixed_reads() {
+    let (_rt, _d, mut x, _server) = replay(0);
+    let mail = x.mail.clone();
+    let deliver = |bytes: &[u8], end| {
+        mail.lock().push(&mail.budget, bytes, end).unwrap();
+        mail.changed.notify_one();
+    };
+    deliver(b"a", false);
+    assert_eq!(
+        std::pin::pin!(x.read_chunk()).poll(&mut cx()),
+        Poll::Ready(Ok(vec![b'a']))
+    );
+    // Consume the stale notification, register, then cancel before delivery.
+    assert!(std::pin::pin!(x.read_chunk()).poll(&mut cx()).is_pending());
+    deliver(b"b", false);
+    assert_eq!(
+        std::pin::pin!(x.read_chunk()).poll(&mut cx()),
+        Poll::Ready(Ok(vec![b'b']))
+    );
+    {
+        // A byte read can consume the signal while leaving a queued suffix.
+        let mut buf = [0];
+        let mut read = std::pin::pin!(x.read(&mut buf));
+        assert!(read.as_mut().poll(&mut cx()).is_pending());
+        deliver(b"cd", true);
+        assert_eq!(read.poll(&mut cx()), Poll::Ready(Ok(1)));
+    }
+    assert_eq!(
+        std::pin::pin!(x.read_chunk()).poll(&mut cx()),
+        Poll::Ready(Ok(vec![b'd']))
+    );
+    assert_eq!(
+        std::pin::pin!(x.read_chunk()).poll(&mut cx()),
+        Poll::Ready(Ok(vec![]))
+    );
+}
+
+#[test]
 fn warm_upload_counts() {
+    type Previous = (ritsu_http_proto::h2::streams::Request, Arc<Mail>, bool);
+    assert_eq!(size_of::<Endpoint>(), size_of::<Previous>());
     let (rt, mut d) = setup();
     let (tx, rx) = std::sync::mpsc::channel();
     let h = Arc::new(move |x: Endpoint| {
@@ -921,11 +961,13 @@ fn warm_upload_counts() {
     let io = &d.wire.io;
     let locks = d.budget.locks.load(Relaxed);
     let signals = d.budget.signals.load(Relaxed);
+    let updates = io.frames().iter().filter(|f| f.0 == 8).count();
     eprintln!(
-        "upload MiB: reads={} writes={} handler=66 wakes=65 signals={signals} locks={locks}",
+        "upload MiB: reads={} writes={} handler=66 wakes=65 signals={signals} locks={locks} updates={updates}",
         io.reads, io.writes
     );
-    assert!(locks <= 268);
+    assert!(locks <= 205);
+    assert_eq!((io.reads, io.writes, signals, updates), (131, 34, 65, 33));
     assert_eq!(io.frames().last().unwrap(), &(0, 1, 1, &[][..]));
     assert_eq!(d.budget.used.load(Relaxed), BASE);
 }

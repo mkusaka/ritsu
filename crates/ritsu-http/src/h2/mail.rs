@@ -334,6 +334,8 @@ pub(crate) struct Endpoint {
     pub request: Request,
     pub mail: Arc<Mail>,
     pub started: bool,
+    // Only the endpoint uses this hint. Shared sends can consume the same signal.
+    pub(super) wait_for_page: AtomicBool,
 }
 impl Drop for Endpoint {
     fn drop(&mut self) {
@@ -356,6 +358,7 @@ impl Drop for Pending<'_> {
 }
 impl Endpoint {
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, ()> {
+        *self.wait_for_page.get_mut() = false;
         loop {
             let n = self.mail.lock().read(dst)?;
             if let Some(n) = n {
@@ -368,6 +371,10 @@ impl Endpoint {
         }
     }
     pub async fn read_chunk(&mut self) -> Result<Vec<u8>, ()> {
+        // DATA, trailers and close all leave a signal. Clear before a cancellable wait.
+        if std::mem::take(self.wait_for_page.get_mut()) {
+            self.mail.changed.notified().await;
+        }
         loop {
             {
                 let mut s = self.mail.lock();
@@ -378,10 +385,14 @@ impl Endpoint {
                     pages,
                     offset,
                     through,
+                    eof,
                     ..
                 } = &mut *s;
-                if let Some(taken) = ledger::take(pages, offset, through) {
-                    let (mut page, offset) = settlement::release_page(taken);
+                if let Some((page, charge, offset, wait)) =
+                    ledger::take(pages, offset, through, *eof)
+                {
+                    *self.wait_for_page.get_mut() = wait;
+                    let (mut page, offset) = settlement::release_page((page, charge, offset));
                     drop(s);
                     self.mail.signal();
                     page.drain(..offset);
@@ -429,6 +440,7 @@ impl Endpoint {
         Ok(())
     }
     async fn send_piece(&self, headers: bool, end: bool, mut data: Piece<'_>) -> Result<(), ()> {
+        self.wait_for_page.store(false, Relaxed);
         // Failure after a previous chunk is just as terminal as cancellation.
         let mut pending = Pending(&self.mail);
         let receipt = loop {

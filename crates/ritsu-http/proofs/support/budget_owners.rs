@@ -136,7 +136,7 @@ impl<C: Counter> Owners<C> {
         ledger::install(&mut pages,buf,replacement,len,h);
         let mut offset = start;
         let mut through = start as u32;
-        let (_,owner,_) = ledger::take(&mut pages,&mut offset,&mut through).unwrap();
+        let (_,owner,_,_) = ledger::take(&mut pages,&mut offset,&mut through,false).unwrap();
         assert(owner.ticket@.key() == h.ticket@.key() && pages@.len() == 0);
         self.settle(owner,None);
     }
