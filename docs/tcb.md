@@ -134,11 +134,13 @@ The [redirect proof](http-client-proof.md#redirect-fields) starts after authorit
 splitting, scheme recognition, host lowercasing and numeric port parsing. It
 trusts `Url::join` to supply the next parsed key and the pool's derived Eq and
 Hash to compare normalized keys. `redirects_and_pool_keys_agree` checks lookup,
-including explicit defaults and bracketed IPv6. `Headers::retain` must pass
-complete packed entries, convert validated names to text and back without
-changing bytes, and install the truncated length. The callback used for the
-proof is a pure name predicate; arbitrary stateful callbacks need not satisfy
-it. `retention_preserves_bytes_and_visits_repeated_names_in_order` checks the
+including explicit defaults and bracketed IPv6. [Headers::keep](http-client-proof.md#from-retain-to-compact)
+checks the complete prefix and installs the truncated length given well-formed
+storage. We trust `Headers::retain` to pass the callback through once per name,
+`as_text` to receive validated ASCII tokens and preserve their bytes through
+`from_utf8` and `as_bytes`, and the redirect callback to return `forward` for
+those bytes and the current hop. Arbitrary stateful callbacks need not agree
+with a pure predicate. `retention_preserves_bytes_and_visits_repeated_names_in_order` checks the
 adapter and opaque values. `redirects_are_opt_in_and_shed_credentials_across_origins`
 checks that `follow` reuses the filtered list, including after returning to the
 first origin, and passes the right rewrite and move decisions. The proofs do

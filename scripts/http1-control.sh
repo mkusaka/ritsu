@@ -148,7 +148,7 @@ http_parser_control() {
         scope+=(--rlimit 100)
     fi
     shift
-    local src=$1 diagnostic=$4
+    local src=${1##*::} diagnostic=$4
     python3 scripts/mutate.py "$proto/src/$src.rs" "$tmp/http/src/$src.rs" "$2" "$3"
     if "$verus" "$tmp/http/proofs/framing.rs" "${scope[@]}" >"$tmp/log" 2>&1 ||
         ! grep -Fq "$diagnostic" "$tmp/log" || ! grep -Fq "$src.rs:" "$tmp/log"; then
@@ -158,6 +158,8 @@ http_parser_control() {
     cp "$proto/src/$src.rs" "$tmp/http/src/"
     echo "Rejected HTTP/1 $src mutation: $2"
 }
+http_parser_control Headers::keep headers::incoming 'self.end = self.text.len();' 'self.end = 0;' 'assertion failed'
+http_parser_control Headers::keep headers::incoming 'compact(&mut self.text, self.end, keep)' 'compact(&mut self.text, 0, keep)' 'postcondition not satisfied'
 http_parser_control content_length declared 'number(item, 10)' 'number(item, 16)' 'postcondition not satisfied'
 http_parser_control content_length declared '!consistent(length, value)' 'false' 'assertion failed'
 http_parser_control coding declared 'chunked || is_token(item)' 'true' 'postcondition not satisfied'

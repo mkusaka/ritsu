@@ -3287,3 +3287,11 @@ verified 10 obligations and rejected five new [idle controls](http-client-proof.
 an exhausted checkpoint deferred but the first poll rejected waiting bytes.
 The read and budget adapter is tested, not verified. Can a poll contract
 show that the read itself supplied Pending?
+
+## 2026-12-30 — Retained header storage
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/framing.rs`
+verified 274 obligations, including [Headers::keep](http-client-proof.md#from-retain-to-compact).
+Both new length controls failed as expected. `cargo +stable test --locked -p ritsu-http-proto --test proto retention_preserves`
+passed, as did the client return-hop test. The name adapter still needs a
+contract for mutable closure capture and the byte-to-text round trip.
