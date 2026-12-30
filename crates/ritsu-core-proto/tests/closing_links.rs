@@ -1,12 +1,10 @@
 //! Bounded checks of the production drain cursor and bell, not a replica of either.
-#![cfg(not(miri))]
 use ritsu_core_proto::closing::{done, refuse, wait, Alone, Bell, Roll, Rolls};
 use std::{
     cell::RefCell,
     future::Future,
     pin::pin,
-    sync::Arc,
-    task::{Context, Wake, Waker},
+    task::{Context, Waker},
     time::Instant,
 };
 
@@ -81,17 +79,19 @@ fn every_prefix_and_resume() {
     }
 }
 
-#[derive(Default)]
-struct Calls(std::sync::atomic::AtomicUsize);
-impl Wake for Calls {
-    fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
+#[cfg(not(miri))]
 #[test]
 fn final_ring_races_replacement_with_another_closer() {
     use ritsu_core_loom::closing::{done, refuse, Alone, Bell, Roll, Rolls};
+    use std::{sync::Arc, task::Wake};
+
+    #[derive(Default)]
+    struct Calls(std::sync::atomic::AtomicUsize);
+    impl Wake for Calls {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     loom::model(|| {
         let rolls = Arc::new(Alone::<()>::new(1));
         let bell = Arc::new(Bell::default());

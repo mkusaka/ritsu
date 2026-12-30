@@ -1,13 +1,23 @@
 //! Worker-independent shutdown tests shared with the public runtime.
-#![cfg(not(miri))]
 mod shim;
 use ritsu_core_proto::task::{Handle, JoinError};
-use shim::{self as ritsu, LocalExecutor};
+use shim as ritsu;
 use std::{
     future::{pending, Future},
     sync::{mpsc, Arc},
     time::Duration,
 };
+
+// No sockets here: avoid the shim's process-wide runtime, which outlives Miri's tests.
+struct LocalExecutor;
+impl LocalExecutor {
+    fn new() -> Self {
+        Self
+    }
+    fn run_until<F: Future>(&self, future: F) -> F::Output {
+        ritsu_core_proto::runtime::block_on(future)
+    }
+}
 
 const SHORT: Duration = Duration::from_millis(5);
 fn bounded(body: impl FnOnce() + Send + 'static) {

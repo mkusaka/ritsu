@@ -31,8 +31,8 @@ impl std::error::Error for InvalidHeader {}
 /// Header fields in wire order. Names compare without case. Every stored
 /// field has been validated, so encoding one cannot inject another line.
 ///
-/// Debug output hides the values of Authorization, Proxy-Authorization, Cookie
-/// and Set-Cookie, and of names passed to
+/// Debug output hides the values of Authorization, Proxy-Authorization, Cookie,
+/// Set-Cookie, Sec-WebSocket-Protocol and names passed to
 /// [mark_sensitive](Self::mark_sensitive). It shows all others.
 #[derive(Clone, Default)]
 #[cfg_attr(verus_only, verus_verify)]
@@ -61,11 +61,12 @@ impl PartialEq for Headers {
 }
 impl Eq for Headers {}
 
-const SECRET: [&str; 4] = [
+const SECRET: [&str; 5] = [
     "authorization",
     "proxy-authorization",
     "cookie",
     "set-cookie",
+    "sec-websocket-protocol",
 ];
 
 impl fmt::Debug for Headers {

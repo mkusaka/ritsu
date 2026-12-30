@@ -97,7 +97,8 @@ class Run(unittest.TestCase):
             for line in runs:
                 self.assertIn("-Zmiri-strict-provenance 900 cargo +nightly miri test --locked -p ritsu-core-proto", line)
             self.assertCountEqual([arg.split()[0] for line in runs for arg in line.split("--test ")[1:]],
-                                  "task_history runtime groups group_check room_check scopes term_check".split())
+                                  ("task_history runtime groups group_check room_check scopes term_check "
+                                   "blocking_wakers shutdown shutdown_compat threads closing_check closing_links").split())
 
     def test_known_passes(self):
         code, text, record, summary = self.job("stable", "features", known=["features"])

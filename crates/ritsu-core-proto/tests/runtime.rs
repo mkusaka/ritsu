@@ -55,8 +55,9 @@ impl Drop for Count {
 
 #[test]
 fn many_tasks_from_inside_and_outside() {
-    within(|| {
-        for workers in [1, 2, 4] {
+    // Miri charges instructions to virtual time. Give each worker count its own limit.
+    for workers in [1, 2, 4] {
+        within(move || {
             let runtime = runtime(workers);
             let handles: Vec<_> = (0..if cfg!(miri) { 5 } else { 100usize })
                 .map(|id| {
@@ -84,8 +85,8 @@ fn many_tasks_from_inside_and_outside() {
                 }
             });
             runtime.shutdown(LIMIT).unwrap();
-        }
-    });
+        });
+    }
 }
 
 #[test]
@@ -185,8 +186,8 @@ fn a_waker_can_fire_while_and_after_its_executor_is_dropped() {
 
 #[test]
 fn dropping_the_runtime_destroys_every_future_once() {
-    within(|| {
-        for workers in [1, 3] {
+    for workers in [1, 3] {
+        within(move || {
             let runtime = runtime(workers);
             let dropped = Arc::new(AtomicUsize::new(0));
             let mut handles = Vec::new();
@@ -216,8 +217,8 @@ fn dropping_the_runtime_destroys_every_future_once() {
             }
             let late = spawner.spawn(pending::<()>());
             assert!(matches!(block_on(late), Err(JoinError::Closed)));
-        }
-    });
+        });
+    }
 }
 
 #[test]

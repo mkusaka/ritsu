@@ -33,6 +33,7 @@ fn credentials_in_known_fields_are_hidden() {
         "PROXY-AUTHORIZATION",
         "cookie",
         "Set-Cookie",
+        "Sec-WebSocket-Protocol",
     ] {
         let head = parse_request(&format!(
             "GET / HTTP/1.1\r\nHost: a\r\n{name}: Bearer {SECRET}\r\nAccept: text/html\r\n\r\n"

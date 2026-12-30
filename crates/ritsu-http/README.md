@@ -56,9 +56,10 @@ before it reaches a file. The test `hostile_requests_are_refused` lists the atte
 
 ## Credentials in logs
 
-Debug output hides the values of Authorization, Proxy-Authorization, Cookie and
-Set-Cookie, those of names passed to `Headers::mark_sensitive`, and the query of
-targets and URLs. It shows a body as its length. Everything else is visible, so
+Debug output hides the values of Authorization, Proxy-Authorization, Cookie,
+Set-Cookie, Sec-WebSocket-Protocol and names passed to `Headers::mark_sensitive`.
+Browser clients sometimes send tokens in Sec-WebSocket-Protocol. Debug also hides
+the query of targets and URLs and shows only the body length. Everything else is visible, so
 mark a field such as `X-Api-Key` that carries a secret of your own.
 
 ## Dependencies

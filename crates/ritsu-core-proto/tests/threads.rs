@@ -1,8 +1,9 @@
 //! Work on threads that are not workers: blocking jobs, files, names, standard streams and
 //! io_uring. It needs only a waker, so the code is that of `ritsu`, and so are most tests.
-#![cfg(not(miri))]
+#[cfg(not(miri))]
 mod shim;
 
+#[cfg(not(miri))]
 macro_rules! cases {
     ($($(#[$attribute:meta])* $name:ident $file:literal,)*) => {$(
         $(#[$attribute])*
@@ -12,6 +13,7 @@ macro_rules! cases {
         }
     )*};
 }
+#[cfg(not(miri))]
 cases! {
     pool "../../ritsu/tests/blocking.rs",
     files "../../ritsu/tests/files.rs",
@@ -72,6 +74,8 @@ fn a_task_gets_the_result_the_panic_or_leaves_the_job() {
     assert_eq!(answer, 42);
     assert_eq!(dropped.recv_timeout(LONG).unwrap(), thread);
     rt.shutdown(LONG).unwrap();
+    #[cfg(miri)]
+    wait_for_pool_exit();
 }
 
 #[test]
@@ -93,4 +97,12 @@ fn shutdown_does_not_wait_for_a_job_and_its_late_result_harms_nothing() {
     let next = Builder::new(1).build().unwrap();
     assert!(next.block_on(task).err().unwrap().is_cancelled());
     next.shutdown(LONG).unwrap();
+    #[cfg(miri)]
+    wait_for_pool_exit();
+}
+
+// The process-wide pool retires idle threads after ten seconds of virtual time.
+#[cfg(miri)]
+fn wait_for_pool_exit() {
+    thread::sleep(Duration::from_secs(11));
 }
