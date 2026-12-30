@@ -285,6 +285,12 @@ mod on_proto {
             } else {
                 sleep(Duration::from_millis(pause)).await;
             }
+            if work == "rescue-first" {
+                // Clear the fast rearm sample without offering a child. Sweep one
+                // slow interval before starting the poll that actually needs help.
+                thread::sleep(Duration::from_micros(12_000 + 100 * (round as u64 % 100)));
+                ritsu::coop::yield_now().await;
+            }
             let before = marks();
             waits.push(child());
             let after = marks();
