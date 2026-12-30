@@ -201,6 +201,17 @@ The tests of the old core are not run again after the replacement. Its last comp
 
 ## What the trial showed
 
+**Keep the present core.** The [third rehearsal](progress.md#2026-12-31--third-public-core-rehearsal)
+exercised the repaired FIFO through public `ritsu`. The failed-waker progress
+regression passed, but that does not decide the assigned-seat contract above.
+MacOS, TLS and other local results do not replace native Linux ring, Windows
+fallback, audit or shutdown evidence on the final candidate. Retire fixed-only
+assertions only after a portable test covers the obligation that survives;
+indexed runtime and Hyper placement must be retired together, not silently
+turned into affinity shims.
+
+### Second trial (historical)
+
 The second rehearsal on macOS passed 1,403 of 1,442 executed tests across `ritsu`, HTTP, TLS, WebSocket and compat after adjusting the driver fixture. Both blocked-worker cases passed. Ten failures concern capacity waits: a wake reserves a place instead of inviting a retry, so a panicking waker can strand the next waiter. The other 29 concern fixed-scheduler internals or [contracts that change](#second-rehearsal-placement-and-capacity-tests-to-replace). Three skipped tests are not counted.
 
 ### First trial (historical)

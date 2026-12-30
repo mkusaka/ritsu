@@ -6,7 +6,8 @@ both current Ritsu and Tokio. **Current Ritsu remains the default.**
 
 - [Goals](#goals-for-stages-1-and-2) and [replacement criteria](#conditions-for-replacing-the-present-core) define success.
 - [Queue model](task-core-queues.md) → [measured p99 gap](task-core-tail.md) → [per-worker experiment](task-core-shards.md) traces the hypothesis and the results.
-- [Next experiments](task-core-shards.md#next-experiments) address CPU per reply. The [roadmap](plan.md#direction-from-2026-12-27) and [replacement plan](task-core-stage2.md) cover integration.
+- [Route to replacement](#route-to-replacement) describes the joined trial, its limits and the order of checks. See also the [roadmap](plan.md#direction-from-2026-12-27) and [replacement plan](task-core-stage2.md).
+- [Mixed task sizes](mixed-task-sizes.md) covers FIFO, long polls and prior art including Go, Tokio, Chromium and PostgreSQL.
 
 The requirements below predate the prototype. See the [security policy](plan.md#security-policy).
 
@@ -196,8 +197,9 @@ The default core of `ritsu` does not change in them. **Since 2026-12-29 stage 2 
 - **Order:** first how workers sleep, wake each other and look after busy ones. The proof of shutdown waits until that
   design stands. Work that does not depend on it, such as `JoinSet`, goes on beside it.
 - **Measurements with eight or more cores come early.**
-- A scenario that stays behind Tokio does not stop stage 2. Its cause and what was tried are written down, and the
-  owner gets a new report before the core becomes the default.
+- A scenario that stays behind Tokio does not stop reversible stage 2 work.
+  It does not waive a replacement condition. Report the cause if known, what
+  was tried and the remaining distance to both controls.
 
 **The two rows with 8 and 12 workers weigh more than any with two,** because such a core is made for many workers. They came on
 2026-12-28 from [a machine with whole cores](multicore.md). A change of the rules for sleeping, waking or looking is final only after a cell with 8
@@ -228,7 +230,12 @@ cheaply than in a server ([run](https://github.com/mkusaka/ritsu/actions/runs/52
 
 ### Conditions for replacing the present core
 
-Set by the owner, in this form since 2026-12-29. Making the new core the default and deleting the old one stay the owner's decision. Steps that can be taken back need none.
+Set by the owner, in this form since 2026-12-29. Reversible preparation can
+proceed. The owner has authorized the replacement once all six conditions
+and the [blocking replacement checks](task-core-swap-checks.md) pass on the
+exact candidate, including approval of any changed public contracts or
+defaults. If any condition is missed or inconclusive, keep the current core
+and report the gap rather than replacing it.
 
 **The measure in each cell is the better one of the present core and Tokio.** Up to 3% counts as equal. All are measured on the same machine in the same rounds.
 
@@ -256,11 +263,56 @@ Tokio only. The better of these two is the measure for that value in that cell, 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. So equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.
 
+## Route to replacement
+
+**Keep the current core.** The next experiment joins an event queue per worker
+with one adaptive lookout. Per-worker queues alone remove shared fetch and
+redistribution from the ordinary path but leave periodic patrols and missed
+the light-load CPU target in the [controlled trial](task-core-shards.md).
+A slower shared lookout alone saved light-load CPU but missed the
+[blocked-worker p99 limit](research-light-load.md#one-lookout-clock-for-sleeping-workers)
+and leaves the shared delivery cost behind the [busy-tail hypothesis](busy-tail.md).
+The joined trial keeps sockets and timers on their registration queue, keeps
+movable tasks stealable and lets one adaptive lookout check awake shards
+without holding the park gate through callbacks. It replaces shared role
+selection, batch redistribution and peer patrols. This is an opt-in trial,
+not the replacement. The wider hold is meant to help recurring stalls;
+neither a short series nor two virtual observations promises elapsed-time
+service under throttling, arbitrary gap lengths or a blocking callback.
+
+1. **Replay and challenge the model.** The joined ARM64 projection was
+   547/368 µs at 8/12 workers against limits of about 530/357 µs. This is a
+   model, not a measured miss; the fit relies on one qualified two-worker
+   high-connection host. Do not close the design on a roughly 3% miss with
+   that calibration. Refit using free two-worker cells at 166 and 250
+   connections (roughly matching connections per worker) and check both
+   Linux architectures. No qualified recalibrated projection is available
+   yet. Require both first-stall and recurring-stall checks, active gaps and
+   rest, and light-load CPU, not only a busy average. The joined lane records
+   the experiment at `70b06424`.
+2. **Close correctness gaps and run free screens first.** Settle sleep, wake
+   and lookout rules before the final shutdown proof. Check registration and
+   single delivery, timers, callback boundaries, blocked-worker help and
+   shutdown. Rehearse the public switch on native platforms, run both audits,
+   and use present Ritsu and Tokio as paired controls. A prototype result or
+   a rehearsal is not evidence on the public replacement.
+3. **Use paid whole-core runs only after replay and free screens show a
+   credible path.** Measure 8/12-worker busy p99 and throughput and small-load
+   CPU (bursts and singles); finish the long soak on the exact final candidate.
+   If the evidence does not pass, report what failed, the distance to each
+   control and what was tried. Otherwise replace the core in one revertible
+   range, with no dual backend in the public runtime.
+
+The [twelve replacement checks](task-core-swap-checks.md) cover full-stack
+protocols, deeper tails and first bursts, CPU shortage, contended primitives,
+memory, idle activity, overload recovery, repeated start and shutdown, native
+platforms, carried-over evidence, public contracts and rollback. They do not
+change the six conditions or turn report-only measurements into gates.
+
 ### Checked beside the conditions
 
-The [replacement checks](task-core-swap-checks.md) cover real services, resource
-use, compatibility, evidence that moves with the core, and rollback. They do
-not change the six conditions above.
+See the [replacement check table](task-core-swap-checks.md) for the workloads,
+limits, required evidence and commands.
 
 ### Two principles
 

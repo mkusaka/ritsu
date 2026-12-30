@@ -2990,7 +2990,7 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
   projection and the script rejected seven controls. These cover the retry
   protocol, not the decision to reuse the result.
 
-Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
+Next: can a generation check [replace the subscription retry](http2-cpu.md#original-proposals-before-the-short-read-trial)
 without adding more work than one receive costs?
 
 ## 2026-12-30 — HTTP/2 stream rate bounds
@@ -4077,6 +4077,32 @@ path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
 with the same binary directory passed for all three arms: the launched server
 joined the fixture's process list, the statistics parsed and the echo burst
 returned 16 replies. Fixture files do not validate kernel throttling. The next questions
-are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
-closes the public retry gap in a new rehearsal, and the matched protocol/CPU
-rows on the actual replacement.
+were whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
+closed the public retry gap and whether the replacement passes the matched
+protocol/CPU rows. The third rehearsal answers only part of the first question.
+
+## 2026-12-31 — Third public core rehearsal
+
+Keep the present core. On macOS, the all-feature public rehearsal with the
+repaired FIFO passed 1,565 tests, failed 44, timed out in two and skipped
+three. The 46 non-passes were classified as 24 fixed-core internals, 17
+contract differences, one adapter defect, two resource-fixture baselines and
+two harness cutoffs. TLS, WebSocket and demo suites passed, as did the public
+failed-waker progress regression. The assigned-seat behavior remains a
+[public decision](task-core-stage2.md#owner-decision-capacity-handoff).
+
+At `5fc67d48` the waiting adapter stores the submitted future once. The
+original wrapper needed 2,168 bytes against the unchanged 1,184-byte limit for
+a 1,024-byte future; `wrappers_store_their_futures_once` passes with the repair.
+Warm the lazy event queue and rescue batch before comparing exact resource
+counts (`cf9661bf`); the HTTP heap and descriptor equalities pass unchanged.
+The two scripted peers passed unchanged in isolation after the concurrent
+run hit the harness deadline. This is not a liveness or performance bound.
+
+Reproduce on the rehearsal with `cargo +1.101.0 nextest run --locked
+--all-features --no-fail-fast -p ritsu -p ritsu-http -p ritsu-tls -p ritsu-ws
+-p ritsu-compat -p ritsu-demo`, keeping per-test results. Run the two scripted
+peer instances separately on Linux. Cross-Clippy is compile evidence only;
+native Linux x64 and ARM64, strict io_uring, Windows, and proof links from
+worker exit through final wake and source reuse remain open. None of these
+observations is a verdict on the [replacement checks](task-core-swap-checks.md).
