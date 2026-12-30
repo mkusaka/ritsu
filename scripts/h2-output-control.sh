@@ -25,6 +25,10 @@ reject() {
     echo "Rejected HTTP/2 output rule: $3"
 }
 reject output '9 + data.len() as u64' '8 + data.len() as u64' '*final(selected) == *old(selected) + 9 + data.len()'
+reject output 'pending(c, p) == 0' 'pending(c, p) <= 1' 'ok == (remaining(*c,*p).len() == 0)'
+reject output 'p.is_none() && pending(c, p) <= limit' 'pending(c, p) <= limit' 'ok == (p.is_none()'
+reject output 'if c.pending().is_empty()' 'if !c.pending().is_empty()' 'reserved output' 'precondition not satisfied'
+reject output 'c.data_prefix(id, end, len)' 'c.data_prefix(id, !end, len)' 'remaining(*final(c), *final(p)) == header'
 reject output '*p = Some((cmd, offset));' '*p = None;' 'valid(*final(c), *final(p))'
 reject output '*pos += n - header;' '*pos += 0;' 'assert(remaining(*c, *p)' 'assertion failed'
 reject output 'c.advance(header)' 'c.advance(0)' 'assert(remaining(*c, *p)' 'assertion failed'

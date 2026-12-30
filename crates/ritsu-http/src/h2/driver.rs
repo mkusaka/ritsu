@@ -454,7 +454,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         let mut bytes = 0;
         let mut remaining = 32;
         while remaining != 0 {
-            if self.wire.pending() == 0 {
+            if output::begin(&self.wire.codec, &self.wire.payload) {
                 if !self.select(&mut remaining)? {
                     break;
                 }
@@ -462,8 +462,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 while remaining != 0
                     && self.live.len() > 1
                     && self.wire.controls.is_empty()
-                    && self.wire.payload.is_none()
-                    && self.wire.pending() <= PAGE - CHUNK
+                    && output::gather(&self.wire.codec, &self.wire.payload, PAGE - CHUNK)
                 {
                     if !self.select(&mut remaining)? {
                         break;

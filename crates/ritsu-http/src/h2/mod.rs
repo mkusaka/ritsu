@@ -38,25 +38,6 @@ impl credit::Command for mail::Command {
     }
 }
 
-impl output::Batch for Codec {
-    fn pending(&self) -> &[u8] {
-        self.pending()
-    }
-    fn advance(&mut self, n: usize) -> bool {
-        self.advance(n)
-    }
-    fn encode(&mut self, ty: u8, flags: u8, id: u32, data: &[u8]) {
-        if self.pending().is_empty() {
-            self.send(ty, flags, id, data).expect("reserved output");
-        } else {
-            self.append(ty, flags, id, data).expect("reserved batch");
-        }
-    }
-    fn data_header(&mut self, id: u32, end: bool, len: usize) {
-        self.data_prefix(id, end, len).expect("reserved DATA");
-    }
-}
-
 struct Writer<'a, 'b, S>(&'a mut S, &'a mut PollState, &'a mut Context<'b>);
 impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
     fn write(&mut self, first: &[u8], second: &[u8]) -> Result<Option<usize>, ()> {

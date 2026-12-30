@@ -754,8 +754,9 @@ for rule in no_padding double_release stale withhold lost_credit; do
     echo "Rejected HTTP/2 stream control: $rule"
 done
 
-mkdir -p "$tmp/codec/proofs" "$tmp/codec/src/h2"
+mkdir -p "$tmp/codec/proofs/support" "$tmp/codec/src/h2"
 cp crates/ritsu-http-proto/proofs/h2_frame.rs "$tmp/codec/proofs/"
+cp crates/ritsu-http-proto/proofs/support/h2_frame.rs "$tmp/codec/proofs/support/"
 cp crates/ritsu-http-proto/src/h2/{frame,frame_bytes,settings}.rs "$tmp/codec/src/h2/"
 codec_control() {
     local file=${3:-frame_bytes}.rs expected=${4:-postcondition not satisfied}

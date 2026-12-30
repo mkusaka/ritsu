@@ -351,6 +351,30 @@ impl Codec {
 
     pub closed spec fn suffix(&self) -> Seq<u8> { self.output@.skip(self.written as int) }
 
+    pub closed spec fn debt(&self) -> int { self.owed as int }
+
+    // The driver sends one initial SETTINGS and no fragmented field blocks.
+    pub closed spec fn phase(&self) -> bool {
+        self.out_block.is_none() && (self.sending.is_some() ==> self.suffix().len() > 0)
+    }
+
+    pub open spec fn writing(&self) -> bool { self.valid() && self.phase() }
+
+    pub closed spec fn fresh(&self) -> bool { self.sending.is_none() && self.written == 0 }
+
+    pub open spec fn entry(&self) -> bool {
+        self.writing() && (self.suffix().len() == 0 || self.fresh())
+    }
+
+    pub open spec fn extends(&self, a: &Self, ty: u8, flags: u8, stream: u32, d: Seq<u8>, ok: bool) -> bool {
+        self.entry() && self.suffix().len() + d.len() <= 16384 && crate::shape(ty,flags,stream,d)
+            && (ty != 4 || self.debt() > 0) ==> {
+                &&& ok && a.entry()
+                &&& a.suffix() == self.suffix() + crate::wire_header(ty,flags,stream,d.len() as int) + d
+                &&& a.debt() == self.debt() - (if ty == 4 { 1int } else { 0 })
+            }
+    }
+
     pub closed spec fn advanced(&self, a: &Self, n: usize, ok: bool) -> bool {
         let done = ok && n == self.suffix().len() && self.sending.is_some();
         &&& ok == (n <= self.suffix().len())
@@ -484,9 +508,11 @@ impl Default for Codec {
     }
 }
 
+#[cfg_attr(verus_only, verus_verify)]
 impl Codec {
     /// Commit the server preface first: 100 concurrent streams and
     /// SETTINGS_NO_RFC7540_PRIORITIES=1. No input-sized allocation.
+    #[cfg_attr(verus_only, verus_spec(c => ensures c.writing(), c.debt() == 0, c.suffix().len() == 21))]
     pub fn new() -> Self {
         initial_codec()
     }
@@ -536,6 +562,11 @@ impl Codec {
         requires old(self).valid(),
         ensures final(self).valid(), r.0 <= input.len(), old(self).received(final(self), r.1, r.0),
             r.1 == Ok(None) ==> r.0 == input.len(),
+            final(self).suffix() == old(self).suffix(),
+            old(self).writing() ==> final(self).writing() && (old(self).entry() ==> final(self).entry()),
+            r.1.is_ok() ==> final(self).debt() == old(self).debt() + match r.1 {
+                Ok(Some(f)) if f.payload is Settings => 1int, _ => 0int,
+            },
             old(self).refines(final(self), input@, r.1, r.0),
     ))]
     pub fn receive(&mut self, input: &[u8]) -> (usize, Result<Option<Frame<'_>>, Error>) {
@@ -639,6 +670,9 @@ impl Codec {
     #[must_use]
     #[cfg_attr(verus_only, verus_spec(ok => requires old(self).valid(),
         ensures final(self).valid(), old(self).advanced(final(self), count, ok),
+            ok == (count <= old(self).suffix().len()),
+            ok ==> final(self).suffix() == old(self).suffix().skip(count as int),
+            old(self).writing() ==> final(self).writing() && final(self).debt() == old(self).debt(),
     ))]
     pub fn advance(&mut self, count: usize) -> bool {
         if !advance(&mut self.written, count, self.output.len()) {
@@ -688,6 +722,7 @@ impl Codec {
     /// A failed call does not replace the pending bytes.
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
         ensures final(self).valid(), old(self).sent(final(self), ty, flags, stream, data@, r.is_ok()),
+            old(self).suffix().len() == 0 ==> old(self).extends(final(self),ty,flags,stream,data@,r.is_ok()),
     ))]
     pub fn send(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
         if !self.pending().is_empty() {
@@ -700,6 +735,9 @@ impl Codec {
     /// selecting any further output, even after a short write.
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
         ensures final(self).valid(), old(self).prefixed(final(self), stream, end, len, r.is_ok()),
+            old(self).entry() && old(self).suffix().len() == 0 && 0 < stream <= 2147483647 && len <= 16384 ==>
+                r.is_ok() && final(self).entry() && final(self).debt() == old(self).debt() &&
+                final(self).suffix() == crate::wire_header(0,if end { 1 } else { 0 },stream,len as int),
     ))]
     pub fn data_prefix(&mut self, stream: u32, end: bool, len: usize) -> Result<(), SendError> {
         if len > self.peer.max_frame_size {
@@ -726,6 +764,7 @@ impl Codec {
     /// Add to an unstarted batch, never to a partial write or local SETTINGS.
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).valid(),
         ensures final(self).valid(), old(self).appended(final(self), ty, flags, stream, data@, r.is_ok()),
+            old(self).suffix().len() != 0 ==> old(self).extends(final(self),ty,flags,stream,data@,r.is_ok()),
     ))]
     pub fn append(&mut self, ty: u8, flags: u8, stream: u32, data: &[u8]) -> Result<(), SendError> {
         if self.written != 0
@@ -744,6 +783,7 @@ impl Codec {
             let h = Header { ty, flags, stream, len: data.len() };
             &&& r.is_ok() == (old(self).legal(h, data@) && (ty != 4 || (flags == 1 && old(self).owed > 0)))
             &&& old(self).batch(final(self), h, data@, r.is_ok())
+            &&& old(self).extends(final(self),ty,flags,stream,data@,r.is_ok())
             &&& old(self).owed == final(self).owed + (if r.is_ok() && ty == 4 { 1int } else { 0 })
             &&& old(self).suffix().len() == 0 ==> old(self).sent(final(self), ty, flags, stream, data@, r.is_ok())
         }),
@@ -757,6 +797,10 @@ impl Codec {
         proof! {
             let h = Header { ty, flags, stream, len: data.len() };
             if old(self).suffix().len() == 0 { assert(self.output@ =~= h.wire(data@)); }
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.suffix() =~= old(self).suffix() + crate::wire_header(ty, flags, stream, data.len() as int) + data@);
         }
         if ty == 4 {
             #[cfg(verus_only)]

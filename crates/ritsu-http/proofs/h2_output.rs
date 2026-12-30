@@ -2,6 +2,8 @@
 #[path = "../../ritsu-http-proto/proofs/h2_streams.rs"]
 mod streams;
 use streams::{h2, Key, Streams};
+include!("../../ritsu-http-proto/proofs/support/h2_frame.rs");
+use frame::Codec;
 use vstd::prelude::*;
 #[path = "../src/h2/credit.rs"]
 mod credit;
@@ -19,14 +21,37 @@ use output::*;
 fn main() {}
 
 verus! {
+proof fn response_shape(ty: u8, flags: u8, id: u32, d: Seq<u8>)
+    requires 0 < id <= 2147483647, d.len() <= 16384,
+        ty == 0 && (flags == 0 || flags == 1) || ty == 1 && id % 2 == 1 && (flags == 4 || flags == 5),
+    ensures shape(ty,flags,id,d),
+{
+    assert(flags & 8 == 0 && (ty == 0 ==> flags & !9u8 == 0)
+        && (ty == 1 ==> flags & !45u8 == 0 && flags & 4 != 0 && flags & 32 == 0)) by(bit_vector)
+        requires ty == 0 && (flags == 0 || flags == 1) || ty == 1 && (flags == 4 || flags == 5);
+}
+
+proof fn grant_shape(id: u32, n: u32)
+    requires id <= 2147483647, 0 < n <= 2147483647,
+    ensures shape(8,0,id,octets(n)),
+{
+    assert((((n >> 24) as u8 as u32 * 256 + (n >> 16) as u8 as u32) * 256
+        + (n >> 8) as u8 as u32) * 256 + n as u8 as u32 == n) by(bit_vector);
+    assert(be(octets(n)) == n);
+    assert(0u8 & !0u8 == 0) by(bit_vector);
+    let h = Header { ty: 8, flags: 0, stream: id, len: 4 };
+    assert(h.outgoing(octets(n)));
+    assert(h.decision(None).is_ok());
+}
+
 // Induction at an arbitrary poll cut. No assumption that either slice
 // finished, or that the previous flush reached the previous write.
-fn poll<C: Batch, P: Payload, W: Transport>(c: &mut C, p: &mut Option<(P, usize)>, io: &mut W,
+fn poll<P: output::Payload, W: Transport>(c: &mut Batch, p: &mut Option<(P, usize)>, io: &mut W,
     selected: u64, flushed: &mut u64, mut dirty: bool, try_flush: bool) -> bool
     requires valid(*old(c), *old(p)),
         selected == accepted(*old(io)).len() + remaining(*old(c), *old(p)).len(),
         *old(flushed) == covered(*old(io)) <= accepted(*old(io)).len(),
-    ensures valid(*final(c), *final(p)),
+    ensures valid(*final(c), *final(p)), final(c).debt() == old(c).debt(),
         accepted(*old(io)).is_prefix_of(accepted(*final(io))),
         accepted(*final(io)) + remaining(*final(c), *final(p)) == accepted(*old(io)) + remaining(*old(c), *old(p)),
         selected == accepted(*final(io)).len() + remaining(*final(c), *final(p)).len(),
@@ -44,10 +69,93 @@ fn poll<C: Batch, P: Payload, W: Transport>(c: &mut C, p: &mut Option<(P, usize)
     !try_flush || !dirty || flush(io, selected, pending(c, p), flushed, &mut dirty).is_ok()
 }
 
+// At a driver cut, fuel counts remaining selection opportunities, not writes.
+// A turn spends at most 32, plus one final GOAWAY on failure.
+spec fn positions<P,W>(c: Batch,p: Option<(P,usize)>,io: W,selected: u64,flushed: u64,
+    collecting: bool, fuel: int) -> bool {
+    &&& valid(c,p) && (collecting && p.is_none() ==> c.entry())
+    &&& selected == accepted(io).len() + remaining(c,p).len()
+    &&& flushed == covered(io) <= accepted(io).len()
+    &&& 0 <= fuel && selected + 16393 * fuel <= u64::MAX
+}
+
+fn preface_positions<P,W: Transport>(io: &W, turns: u64)
+    requires accepted(*io).len() == 0, covered(*io) == 0,
+        21 + 16393 * (32 * turns + 1) <= u64::MAX,
+{
+    let c = Codec::new();
+    let selected = c.pending().len() as u64;
+    assert(positions::<P,W>(c,None,*io,selected,0,false,32*turns+1));
+    assert(c.debt() == 0);
+}
+
+// A read can interrupt a partial write. A successfully decoded SETTINGS
+// adds precisely one ACK obligation, even with an outgoing suffix.
+fn input_cut<P,W>(c: &mut Batch,p: &Option<(P,usize)>,io: &W,input: &[u8],selected: u64,
+    flushed: u64,collecting: bool, fuel: u64) -> (r: Result<bool,()> )
+    requires positions(*old(c),*p,*io,selected,flushed,collecting,fuel as int),
+    ensures positions(*final(c),*p,*io,selected,flushed,collecting,fuel as int),
+        r.is_ok() ==> final(c).debt() == old(c).debt() + if r == Ok(true) { 1int } else { 0 },
+{
+    match c.receive(input).1 {
+        Ok(Some(f)) => Ok(matches!(f.payload, Payload::Settings(_))),
+        Ok(None) => Ok(false),
+        Err(_) => Err(()),
+    }
+}
+
+enum Choice<P> {
+    Reply(Key,P,usize), Grant(Option<Key>,bool), Ack, Pong([u8;8]), Reset(u32,[u8;4]), GoAway([u8;8]),
+}
+
+// This induction step includes the production gates, not just the append.
+// A transport attempt ends collection; only an empty suffix reopens it.
+fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,usize)>,io: &mut W,
+    s: &mut Streams,selected: &mut u64,flushed: &mut u64,collecting: bool,fuel: u64,
+    event: Option<Choice<P>>) -> (more: bool)
+    requires positions(*old(c),*old(p),*old(io),*old(selected),*old(flushed),collecting,fuel as int),
+        streams::valid(*old(s)), event.is_some() ==> fuel > 0,
+        match event {
+            Some(Choice::Reply(k,a,pos)) => pos <= bytes(a).len() <= 16384 && (credit::headers(a) ==> pos == 0)
+                && streams::suffix(*old(s),k,credit::left(a,pos)),
+            Some(Choice::Ack) => old(c).debt() > 0,
+            Some(Choice::Reset(id,_)) => 0 < id <= 2147483647,
+            Some(Choice::GoAway(b)) => be(b@) <= 2147483647,
+            _ => true,
+        },
+    ensures positions(*final(c),*final(p),*final(io),*final(selected),*final(flushed),more,
+            fuel - if event.is_some() { 1int } else { 0 }),
+        streams::valid(*final(s)), *old(selected) <= *final(selected), *old(flushed) <= *final(flushed),
+        final(c).debt() == old(c).debt() - if more && event == Some(Choice::Ack) { 1int } else { 0 },
+{
+    let Some(action) = event else {
+        let _ = poll(c,p,io,*selected,flushed,true,true);
+        return false;
+    };
+    if collecting {
+        if !gather(c,p,16384 - 8192) { return false; }
+    } else if !begin(c,p) { return false; }
+    assert(c.entry() && p.is_none() && prefix(*c).len() <= 8192);
+    assert(*selected + 16393 <= u64::MAX);
+    assert(1u8 & !1u8 == 0 && 0u8 & !0u8 == 0 && 1u8 & 1u8 == 1) by(bit_vector);
+    match action {
+        Choice::Reply(k,a,mut pos) => {
+            let mut cmd = Some(a);
+            let _ = credit::select(c,p,selected,s,(k,false),&mut cmd,&mut pos);
+        },
+        Choice::Grant(key,force) => { let _ = credit::grant(c,selected,s,key,force); },
+        Choice::Ack => send(c,selected,4,1,0,&[]),
+        Choice::Pong(b) => send(c,selected,6,1,0,&b),
+        Choice::Reset(id,b) => send(c,selected,3,0,id,&b),
+        Choice::GoAway(b) => send(c,selected,7,0,0,&b),
+    }
+    true
+}
+
 // Arbitrary polls after selection. A close can precede publication under
 // the lock, even after the driver claimed the byte offset. At the final
 // cut force teardown rather than assume a stalled transport makes progress.
-fn settle<T, C: Batch, P: Payload, W: Transport>(initial_c: C, initial_p: Option<(P, usize)>, io: &mut W,
+fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Option<(P, usize)>, io: &mut W,
     selected: u64, mut flushed: u64, end: u64, initial: Slot<T>, turns: usize,
     close_at: usize, race: bool) -> (success: bool)
     requires valid(initial_c, initial_p), selected == accepted(*old(io)).len() + remaining(initial_c, initial_p).len(),
@@ -99,11 +207,11 @@ fn settle<T, C: Batch, P: Payload, W: Transport>(initial_c: C, initial_p: Option
 
 // A terminal command through the actual queue, both wire layouts, any
 // number of short polls, and resolution. No credit operation during retry.
-fn terminal_command<C: Batch, P: credit::Command, W: Transport, A: Counter>(
-    mut c: C, item: P, key: Key, streams: &mut Streams, io: &mut W,
+fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
+    mut c: Batch, item: P, key: Key, streams: &mut Streams, io: &mut W,
     server: &mut A, used: &mut A, queued: &mut A, limit: usize,
     mut selected: u64, flushed: u64, turns: usize, close_at: usize, race: bool) -> (success: bool)
-    requires prefix(c).len() == 0, selected == accepted(*old(io)).len(),
+    requires c.entry(), prefix(c).len() == 0, selected == accepted(*old(io)).len(),
         flushed == covered(*old(io)) <= selected, selected + 9 + bytes(item).len() <= u64::MAX,
         credit::terminal(item), 0 < bytes(item).len() <= 16384,
         streams::valid(*old(streams)), streams::suffix(*old(streams),key,credit::left(item,0)),

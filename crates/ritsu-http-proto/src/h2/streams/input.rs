@@ -306,6 +306,11 @@ impl Streams {
             }
             self.block.count += 1;
         }
+        #[cfg(verus_only)]
+        proof! {
+            assert(self.block.start <= self.now && self.block.count <= 16);
+            assert(valid(*self));
+        }
         if bytes.len() > 65_536 - self.block.bytes.len() {
             return Err(Error::EnhanceYourCalm);
         }
@@ -325,6 +330,8 @@ impl Streams {
                 assert(self.block.count == old(self).block.count + 1);
             }
             assert(fragment_cost(*old(self),*self,*f));
+            assert(self.block.bytes.len() <= 65536);
+            assert(valid(*self));
         }
         Ok(())
     }
@@ -574,7 +581,14 @@ impl Streams {
         s.received += size;
         s.upload.record(self.now, size);
         #[cfg(verus_only)]
-        proof! { changed(*old(self), *self, i as int); }
+        proof! {
+            changed(*old(self), *self, i as int);
+            assert(self.receive.held == old(self).receive.held + size);
+            assert(total(self.live@,true) == self.receive.held);
+            assert(total(self.live@,false) == self.queued);
+            assert(valid(*self));
+            assert(kept(*old(self), *self, 0));
+        }
         if end {
             self.close(i, false, true);
         }

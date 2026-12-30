@@ -36,10 +36,21 @@ with `flush`: the successful frontier is monotone and never above accepted.
 The final best-effort GOAWAY now also advances by its actual short count;
 there is still one write attempt and no retry on terminal error.
 
-This is conditional on the [adapter contracts](tcb.md#http2-driver-replay),
-room in the u64 lifetime count and legal selections. The driver loop's
-admission of each batch, exclusion of appends after partial progress and the
-codec adapter are not proved by `poll`. The replay manifest compiles these
+`Batch` is the concrete `Codec`. The [shared frame contracts](../crates/ritsu-http-proto/proofs/support/h2_frame.rs)
+check the nine encoded bytes, not an uninterpreted header. `begin` requires
+an empty suffix; `gather` runs only during collection before a write, with
+no chained body and at most 8,192 bytes pending. `batch_cut` proves this
+permits a first send or an append, never an append to local SETTINGS or a
+partial write. `input_cut` preserves the output across reads and adds one
+ACK debt per decoded SETTINGS. An ACK selection requires and spends one.
+The control queue must match that debt and supply legal IDs and payloads.
+
+`positions` starts at the 21-byte preface. It maintains the selected and
+flushed frontiers and reserves 16,393 bytes per remaining selection, not
+per write. A trace of T turns fits when `21 + 16393 * (32*T + 1) <= u64::MAX`;
+the extra frame allows a final GOAWAY. This is an induction over driver
+cuts under the [transport contract](tcb.md#http2-driver-replay), not a
+lifetime limit enforced by the async loop or a proof about infinite traffic. The replay manifest compiles these
 same sources, but the coverage scanner treats `cfg(any(test, feature = ...))`
 as test-only; `no-production` records that distinction.
 

@@ -36,12 +36,13 @@ pub(super) trait Command: Payload {
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
-    requires old(cmd).is_some(), old(p).is_none(), valid(*old(c), *old(p)),
+    requires old(c).entry(), old(cmd).is_some(), old(p).is_none(), valid(*old(c), *old(p)),
         streams::valid(*old(s)), streams::suffix(*old(s),key,left(old(cmd).unwrap(),*old(pos))),
         *old(pos) <= bytes(old(cmd).unwrap()).len() <= 16384,
         headers(old(cmd).unwrap()) ==> *old(pos) == 0,
         *old(selected) + 9 + bytes(old(cmd).unwrap()).len() - *old(pos) <= u64::MAX,
-    ensures valid(*final(c), *final(p)), streams::valid(*final(s)),
+    ensures valid(*final(c), *final(p)), streams::valid(*final(s)), final(c).debt() == old(c).debt(),
+        final(p).is_none() ==> final(c).entry(),
         r.is_none() ==> *final(s) == *old(s) && *final(cmd) == *old(cmd) && *final(pos) == *old(pos)
             && *final(c) == *old(c) && *final(p) == *old(p) && *final(selected) == *old(selected),
         r.is_some() ==> ({
@@ -69,8 +70,8 @@ pub(super) trait Command: Payload {
             &&& r.is_some() ==> *final(selected) == *old(selected) + 9 + n
         }),
 ))]
-pub(super) fn select<C: Batch, P: Command>(
-    c: &mut C,
+pub(super) fn select<P: Command>(
+    c: &mut Batch,
     p: &mut Option<(P, usize)>,
     selected: &mut u64,
     s: &mut Streams,
@@ -114,6 +115,8 @@ pub(super) fn select<C: Batch, P: Command>(
     } else {
         let ty = if headers { 1u8 } else { 0u8 };
         let flags = 4 * ty + if end { 1 } else { 0 };
+        #[cfg(verus_only)]
+        proof! { crate::response_shape(ty, flags, id, bytes(*current).subrange(*pos as int, *pos + n)); }
         send(c, selected, ty, flags, id, &current.data()[*pos..*pos + n]);
     }
     if done {
@@ -126,8 +129,8 @@ pub(super) fn select<C: Batch, P: Command>(
 }
 
 #[cfg_attr(verus_only, verus_spec(sent =>
-    requires prefix(*old(c)).len() + 4 <= 16384, *old(selected) + 13 <= u64::MAX, streams::valid(*old(s)),
-    ensures streams::valid(*final(s)),
+    requires old(c).entry(), prefix(*old(c)).len() + 4 <= 16384, *old(selected) + 13 <= u64::MAX, streams::valid(*old(s)),
+    ensures streams::valid(*final(s)), final(c).entry(), final(c).debt() == old(c).debt(),
         if sent {
             exists|n: u32| #[trigger] streams::coalesced(*old(s),*final(s),key,force,n) && n > 0 && {
                 let stream = if key.is_some() { streams::key_id(key.unwrap()) } else { 0u32 };
@@ -140,8 +143,8 @@ pub(super) fn select<C: Batch, P: Command>(
             &&& *final(c) == *old(c) && *final(selected) == *old(selected)
         },
 ))]
-pub(super) fn grant<C: Batch>(
-    c: &mut C,
+pub(super) fn grant(
+    c: &mut Batch,
     selected: &mut u64,
     s: &mut Streams,
     key: Option<Key>,
@@ -158,6 +161,8 @@ pub(super) fn grant<C: Batch>(
         None => 0,
     };
     let increment = [(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8, n as u8];
+    #[cfg(verus_only)]
+    proof! { crate::grant_shape(stream, n); }
     send(c, selected, 8, 0, stream, &increment);
     true
 }

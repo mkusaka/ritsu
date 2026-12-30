@@ -72,7 +72,8 @@ fn main() {}
 verus! {
 // std allocation boundary only. Unlike reserve, reserve_exact is not in vstd.
 pub assume_specification<T, A: std::alloc::Allocator>[Vec::<T,A>::reserve_exact](v: &mut Vec<T,A>, additional: usize)
-    requires old(v).len() + additional <= 65536,
+    requires old(v).len() + additional <= 65536 ||
+        (std::mem::size_of::<T>() == 1 && old(v).len() + additional <= isize::MAX),
     ensures final(v)@ == old(v)@;
 
 spec fn present(v: Seq<Stream>, id: u32) -> bool {
@@ -354,7 +355,7 @@ pub closed spec fn progress(a: Streams,b: Streams,k: Key,n: u32,end: bool) -> bo
 
 pub proof fn header_room(a: Streams,k: Key)
     requires valid(a), suffix(a,k,0),
-    ensures 0 < key_id(k) <= 2147483647, room(a,k,0),
+    ensures 0 < key_id(k) <= 2147483647, key_id(k) % 2 == 1, room(a,k,0),
 {}
 
 pub proof fn loaded(a: Streams,b: Streams,k: Key,n: u32)
