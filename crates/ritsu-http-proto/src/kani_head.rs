@@ -11,7 +11,8 @@ fn check_start_line(raw: &[u8]) {
     let cut = kani::any_where(|n: &u8| usize::from(*n) < raw.len()) as usize;
     let text = raw.len() - 2;
     let mut bytes = Vec::with_capacity(24);
-    bytes.extend_from_slice(&raw[..cut.min(text)]);
+    bytes.extend_from_slice(&raw[..text]);
+    bytes.truncate(cut.min(text));
     let mut cr = cut == text + 1;
     let expected = if cr {
         LineStep::Complete
@@ -27,13 +28,18 @@ fn check_start_line(raw: &[u8]) {
     }
 }
 
+fn get_wire(octet: u8) -> [u8; 19] {
+    let mut raw = *b"GET /a HTTP/1.1\r\n\r\n";
+    raw[5] = octet;
+    raw
+}
+
 #[kani::proof]
 #[kani::unwind(23)]
 fn http1_head() {
     // GET with a symbolic target octet, below the separate Host policy.
     let octet = kani::any_where(|b: &u8| b.is_ascii_lowercase());
-    let mut raw = *b"GET /a HTTP/1.1\r\n\r\n";
-    raw[5] = octet;
+    let raw = get_wire(octet);
     let mut wire = Vec::with_capacity(32);
     outgoing::write_request(
         &mut wire,
@@ -48,10 +54,19 @@ fn http1_head() {
     assert_eq!(wire.len(), raw.len(), "HTTP/1 request round trip");
     let i = kani::any_where(|n: &u8| usize::from(*n) < raw.len()) as usize;
     assert_eq!(wire[i], raw[i], "HTTP/1 request round trip");
+}
+
+#[kani::proof]
+#[kani::unwind(23)]
+fn http1_request_line() {
+    // The same wire domain as the writer, so the two cuts compose.
+    let octet = kani::any_where(|b: &u8| b.is_ascii_lowercase());
+    let raw = get_wire(octet);
     check_start_line(&raw[..17]);
     let (method, target, version) = request_line(&raw[..15]).unwrap();
     assert!(
-        method == Method::Get && target.as_bytes() == &[b'/', octet] && version == Version::Http11
+        method == Method::Get && target.as_bytes() == &[b'/', octet] && version == Version::Http11,
+        "HTTP/1 request line matches the wire"
     );
 }
 
