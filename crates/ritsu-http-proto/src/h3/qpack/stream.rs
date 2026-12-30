@@ -90,7 +90,10 @@ pub(super) fn section(w: &[u8]) -> Result<&[u8], Error> {
         invariant 2 <= i <= w.len(), i <= 11, w[0] == 0, w[1] == 127,
         decreases 11 - i,
     ))]
-    while i < w.len() && i < 11 {
+    while i < w.len()
+        // Two prefix bytes and at most nine continuation digits.
+        && i < 11
+    {
         state = step(state, w[i]);
         i += 1;
         match state {
