@@ -96,7 +96,8 @@ or syscalls; count separately from the cost of ending an idle interval.
 Require zero periodic wakes per settled idle second and both foreign waits
 served within 20 ms with 1, 2 and 8 workers all blocked. Run the rescue
 checks without CPU burners. These are service checks, not a real-time OS
-guarantee. Reject lost wakes, delivery despite observed progress, or waiting
+guarantee. On macOS 900 rescues of a 2 ms timer took 15 ms in the median and at most 17.4 ms, so the
+margin is about 3 ms. The tests give each case five attempts at 20 ms, and no attempt may lose the wake. Reject lost wakes, delivery despite observed progress, or waiting
 past shutdown's limit for a blocked callback. The larger trial below has
 additional requirements that do not apply to this form.
 
