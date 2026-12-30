@@ -322,10 +322,16 @@ and a timeout. The [counter example](../crates/ritsu/examples/counter.rs) is a
 small server with a bounded queue. [I/O and cancellation](io.md) describes
 partial transfers, UDP and Unix sockets.
 
+For HTTPS, use [`serve_with` and `Acceptor`](../crates/ritsu-tls/README.md#https)
+with a [shutdown token](../crates/ritsu-http/README.md#listening). Only the client
+needs `ritsu-tls/http` for `HttpsConnector`. Bound the [whole GET](../crates/ritsu-http/README.md#bounded-get), including the body and retries.
+
 [ritsu-ws](../crates/ritsu-ws/README.md) adds WebSocket. With its `http` feature,
 `ritsu_ws::http::accept` turns a request handled by
 [ritsu-http](../crates/ritsu-http/README.md) into a connection. `recv` can be
-dropped in a `select!` without losing a message.
+dropped in a `select!` without losing a message. For chat, a `channel::bounded`
+per peer limits queued messages, not bytes. Keep receiving while a [split sender](../crates/ritsu-ws/README.md#behind-an-http-server)
+waits for a slow reader.
 
 ## Current limits
 
