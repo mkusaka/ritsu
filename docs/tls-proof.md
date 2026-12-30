@@ -174,7 +174,7 @@ together. The timings do not isolate individual causes.
 
 | Decision | Status | Reason |
 | --- | --- | --- |
-| 0295 | Open | Borrow the returned TLS loan and detach both wakers together: six fewer moves and four fewer locks per exchange, pending the four-host timing screen. |
+| 0295 | Adopted | Borrow the returned TLS loan and detach both wakers together: six fewer moves and four fewer locks per exchange. The 16 KiB reply now clears the [screen](#small-exchange-timing); the small one still costs 4% to 9% more CPU than before the sender loan. |
 | 0296 | Rejected | Do not force sender acquisition to inline or box the sender: stack copies remained with inlining, and boxing adds an allocation. |
 
 ### Small exchange work counts
@@ -230,6 +230,26 @@ bytes. One 500-exchange run reported 4,003 rather than 4,000 allocations
 for the revised arm; the repeat and four instrumented runs gave 4,000.
 The three extra process-wide allocations are unexplained. These are work
 counts, not evidence that the timing gap has closed.
+
+### Small exchange timing
+
+[Result](https://github.com/mkusaka/ritsu/actions/runs/52663652829) at `a8df1ac0` with the same arms
+and rules as the [warm comparison](#warm-tls-comparison), current/old by host
+(Xeon 6975P-C, EPYC 9V74, Xeon 6975P-C, Xeon 6975P-C). All CPU duplicates
+were within .992 to 1.006.
+
+| Cell | CPU | p99 | Screen |
+| --- | --- | --- | --- |
+| Small | 1.043, 1.091, 1.057, 1.050 | 1.056, 1.100, 1.005, 1.059 | fails on all hosts |
+| 16 KiB reply | 1.006, 1.015, 1.004, 1.003 | 1.041, 1.012, 1.022, 1.030 | passes on three hosts |
+| Download | 1.001, .997, .998, .996 | 1.015, .962, .995, 1.001 | passes |
+| Upload | 1.000, 1.003, 1.001, 1.000 | .995, .996, 1.002, 1.000 | passes |
+
+The two runs used different hosts, so their difference is not a paired
+measurement of this change. The small cell has no network system call. Its
+remaining cost pays for a sender that never holds a lock while it polls the
+transport, which reentrant wakers need. Accept it and revisit with a profile
+of a service whose exchanges are this small.
 
 ## What the verifier checks
 

@@ -37,7 +37,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 | --- | --- | --- |
 | HTTP/2 uses more CPU than hyper on Tokio for one request at a time | Medians on x64 and ARM without TLS: 19% and 12% more for serial small replies, 9% and 15% for a download of 1 MiB, 11% and 9% for an upload ([screen](http2-measure.md#bulk-replay)) With bursts of 100 small replies it uses less, about 15% on x64 and 25% on ARM, but by the rules that is no proven win ([screen](http2-measure.md#paced-100-stream-results)) | Private until the owner decides |
 | Small masked WebSocket messages cost more than before the proof | About 10% more CPU at 125 bytes and 3% at 4 KiB on x64, none at 1 MiB ([measurement](http-framing.md#mask-and-chunk-follow-up-obligations)) | Accepted, below 10 ns for each message |
-| Small TLS exchanges cost more than before the proof | 5% to 8% more CPU at 125 bytes on four x64 hosts, none at 1 MiB ([measurement](tls-proof.md#warm-tls-comparison)) | A change that saves four locks and six moves is merged, its measurement runs |
+| Small TLS exchanges cost more than before the proof | 4% to 9% more CPU at 125 bytes on four x64 hosts, without any system call in the count. 16 KiB and 1 MiB pass ([measurement](tls-proof.md#small-exchange-timing)) | Accepted. Revisit with a profile of a service with such small exchanges |
 | Uses that need care, limits still to come | See the page | [Design review](security-design.md) |
 | Inherited descriptors on macOS, permits of forgotten waiters | A child process can keep a socket. `mem::forget` on a waiting acquire loses its permit | Limits, see the [audit](security-runtime.md) |
 
