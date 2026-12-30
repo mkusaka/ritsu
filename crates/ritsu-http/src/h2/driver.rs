@@ -1,4 +1,4 @@
-use super::{mail::*, slot::Slot, *};
+use super::{mail::*, *};
 use crate::{transport::guarded, BodyRate, ServeConfig, ServerConfig};
 use ritsu::{
     runtime::{AbortHandle, JoinSet, Spawner},
@@ -213,18 +213,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
                     routes::admit(
                         &mut self.live,
-                        Stream {
-                            key,
-                            mail,
-                            request,
-                            child: None,
-                            command,
-                            offset: 0,
-                            receipt: None,
-                            finished: false,
-                            draining: false,
-                            expires: now + 300000,
-                        },
+                        routes::open(key, mail, request, command, now + 300000),
                     );
                     self.wire.idle = None;
                 }
@@ -306,11 +295,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     refused = true;
                     s.mail.close();
                     s.mail.revisit();
-                    if let Action::Reset(id, _) = self.streams.cancel(key)? {
-                        self.wire
-                            .controls
-                            .push_back(Action::Reset(id, Error::Refused));
-                    }
+                    routes::cancel(&mut self.streams, &mut self.wire.controls, key, true)?;
                 }
             }
         }
@@ -322,7 +307,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
     pub(super) fn joined(&mut self, key: Key) {
         if let Some(i) = routes::keyed(&self.live, key) {
             let s = &mut self.live[i];
-            s.child = None;
+            routes::joined(s);
             s.mail.revisit();
         }
     }
@@ -341,30 +326,22 @@ impl<S: PollRead + PollWrite> Driver<S> {
             if self.streams.consume(key, state.through) != 0 && s.draining {
                 self.return_credit = true;
             }
-            let returned = s.child.is_none() && state.returned;
-            let closed =
-                matches!(state.slot, Slot::Closed) || now >= s.expires || (returned && s.finished);
-            // A queued or selected 100 Continue still needs a final response.
-            if !closed && returned && !state.started && matches!(state.slot, Slot::Empty) {
+            let plan = routes::collect(s, &state.slot, now, state.returned, state.started);
+            if plan.fallback {
                 state
                     .slot
                     .publish(Command::fixed(b"\x8e"))
                     .map_err(|_| FULL)?;
             }
-            let load = !closed
-                && s.command.is_none()
-                && s.offset == 0
-                && s.receipt.is_none()
-                && !s.finished;
-            let next = load.then(|| state.take_command(output::held(&self.wire.payload, key.id())));
+            let next = plan
+                .load
+                .then(|| state.take_command(output::held(&self.wire.payload, key.id())));
             drop(state);
             if let Some(next) = next {
                 s.load(&mut self.streams, next)?;
             }
-            if closed {
-                if let Action::Reset(id, e) = self.streams.cancel(key)? {
-                    self.wire.controls.push_back(Action::Reset(id, e));
-                }
+            if plan.close {
+                routes::cancel(&mut self.streams, &mut self.wire.controls, key, false)?;
                 routes::retire_row(&mut self.live, i);
             } else {
                 i += 1;
@@ -512,16 +489,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     state.returned
                 };
                 mail.changed.notify_one();
-                if let Action::Reset(id, e) = self.streams.cancel(s.key)? {
-                    self.wire.controls.push_back(Action::Reset(id, e));
-                }
+                routes::cancel(&mut self.streams, &mut self.wire.controls, s.key, false)?;
                 // Built-in replies (including CONNECT's 501) have no child to wake us.
-                if s.child.is_none() && returned {
+                if routes::done(s, returned) {
                     routes::retire_row(&mut self.live, i);
                     continue;
                 }
-                // Keep the abort right and the receipt until return and join.
-                s.finished = true;
             }
             i += 1;
         }

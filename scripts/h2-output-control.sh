@@ -10,7 +10,7 @@ ln -s "$PWD/crates/ritsu-http-proto" "$tmp/ritsu-http-proto"
 work=$tmp/driver
 mkdir -p "$work/proofs/support" "$work/src/h2"
 cp "$root" "$work/proofs/"
-cp "$(dirname "$root")/support/h2_routes.rs" "$work/proofs/support/"
+cp "$(dirname "$root")/support/"{h2_routes,h2_outcomes}.rs "$work/proofs/support/"
 src=crates/ritsu-http/src/h2
 cp "$src"/{output,locked,slot,ledger,credit,settlement,routes}.rs "$work/src/h2/"
 reject() {
@@ -28,6 +28,17 @@ reject() {
     if [[ -n ${6:-} ]]; then grep -F -e 'postcondition not satisfied' -e "$4" "$tmp/log"; fi
     echo "Rejected HTTP/2 output rule: $3"
 }
+for rule in count_cleanup replace_reply; do
+    expected='assert(result@.len() == 2);'
+    if [[ $rule == replace_reply ]]; then expected='assert(result@[0] is ConnectionLost);'; fi
+    if "$verus" "$work/proofs/h2_output.rs" --cfg "h2_$rule" --verify-only-module outcomes \
+        --verify-function "$rule" --triggers-mode silent >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'assertion failed' "$tmp/log" || ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected HTTP/2 outcome assertion: $expected"
+done
 reject routes '*last = Some(s.stop());' 's.stop(); *last = Some(0);' '*final(last) == Some(streams::dispatched' '' stop
 reject routes 'if !*closed {' 'if true {' '*final(last) == *old(last)' '' stop
 reject routes 'Some(t) if now >= t' 'Some(t) if now > t' 'r == (abort ||' '' expired
@@ -42,6 +53,15 @@ reject routes 'live.remove(i)' 'live.remove(0)' 'old(live)@[i as int]' '' retire
 reject routes 'pending && live[i].receipt.is_none()' 'pending' 'r == Some(old(live)@[j])' '' reset_row
 reject routes 'live.pop_front()' 'live.pop_back()' 'Some(old(live)@[0])' '' exit
 reject routes 'exit(live)' 'if live.len() == 1 { None } else { exit(live) }' 'ensures live@.len() == 0' 'loop invariant not satisfied' teardown
+reject routes '        finished: false,' '        finished: true,' 'finished: false, offset: 0' '' open
+reject routes 'row.child = None;' 'row.child = None; row.receipt = None;' '*final(row) == (Row { child: None' '' joined
+reject routes '    row.child.is_none() && returned' '    row.child.is_none()' 'r == (row.child.is_none() && returned)' '' done
+reject routes '|| (returned && row.finished);' '|| returned;' 'r.close == ' '' collect
+reject routes 'fallback: !close && returned' 'fallback: !close' 'r.fallback == ' '' collect
+reject routes '&& row.receipt.is_none()' '&& true' 'r.load == ' '' collect
+reject routes '&& !row.finished,' '&& true,' 'r.load == ' '' collect
+reject routes 'row.finished = true;' 'row.finished = false;' 'receipt: None, finished: true' '' claim
+reject routes 'if refused { Error::Refused } else { error }' 'if refused { Error::Refused } else { Error::Cancel }' 'final(q)@ == old(q)@.push(Action::Reset' '' cancel
 reject routes 'locked::take_covered(&mut row.receipt, flushed)' 'locked::take_covered(&mut row.receipt, u64::MAX)' 'old(row).receipt.unwrap() <= flushed' '' claim
 reject slot 'Self::Closed => Err(())' 'Self::Closed => Ok(true)' 'r == Ok(true)' '' receipt
 reject locked 'if n <= flushed' 'if n.saturating_sub(1) <= flushed' 'r == (old(end).is_some()' '' take_covered
@@ -64,7 +84,9 @@ reject output 'done.second = advance(&mut p.second, n - header - first);' 'done.
 reject output 'if a.pos == a.end' 'if a.pos + 1 >= a.end' 'assert(transfer(*old(part)' 'assertion failed' advance
 reject output 'if a.end == n' 'if a.end <= n' 'r.unwrap().1 ==' '' finish
 # Use the batch end when the next command is a 256-byte DATA frame.
-reject credit '*receipt = Some(*selected);' '*receipt = Some(selected.saturating_add(265));' '*final(receipt) ==' '' select
+reject credit 'complete(cmd, pos, receipt, end, *selected);' 'complete(cmd, pos, receipt, end, selected.saturating_add(265));' '*final(receipt) ==' '' select
+reject credit '*receipt = Some(selected);' '*receipt = None;' '*final(receipt) ==' '' complete
+reject credit '*cmd = None;' 'let _ = cmd;' 'final(cmd).is_none()' '' complete
 reject output '*flushed = selected - pending as u64;' '*flushed = selected;' '*final(flushed) == covered'
 reject locked 'if n <= flushed' 'if n >= flushed' 'r == (old(end).is_some()'
 reject locked '*end = None;' '*end = Some(n);' '*final(end) == if r'

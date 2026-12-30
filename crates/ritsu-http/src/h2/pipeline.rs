@@ -310,6 +310,8 @@ fn close_between_last_write_and_flush_never_reports_success() {
             drop(finish);
             d.turn(&mut cx(), 0, &h).unwrap();
             assert_eq!(x.mail.lock().slot.receipt(), Err(()));
+            // Both halves ended at selection. Local cancellation has no live ID to reset.
+            assert!(!d.wire.io.frames().iter().any(|f| f.0 == 3 && f.2 == 1));
             drop(d);
         } else {
             if cause == "peer" {

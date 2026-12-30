@@ -1178,6 +1178,51 @@ fn d12_early_success_flushes_before_65_no_error_resets() {
 }
 
 #[test]
+fn cleanup_and_late_join_leave_one_early_reply() {
+    use std::task::Poll;
+
+    for join_first in [false, true] {
+        let (rt, mut d) = setup();
+        let base = d.budget.used.load(Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let x = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if join_first {
+            join(&rt, &mut d);
+        }
+        {
+            let mut send = std::pin::pin!(x.send(true, true, b"\x89"));
+            assert!(send.as_mut().poll(&mut cx()).is_pending());
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert!(!d.wire.io.frames().iter().any(|f| f.0 == 3));
+            // The peer reset crosses the cleanup reset before the sender repolls.
+            d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes());
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(send.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+        }
+        drop(x);
+        if !join_first {
+            join(&rt, &mut d);
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.budget.used.load(Relaxed), base);
+        let frames: Vec<_> = d
+            .wire
+            .io
+            .frames()
+            .into_iter()
+            .filter(|f| f.2 == 1)
+            .collect();
+        assert_eq!(frames, [(1, 5, 1, &b"\x89"[..]), (3, 0, 1, &[0; 4][..])]);
+    }
+}
+
+#[test]
 fn d13_one_goaway_before_settings_ack_and_finish_admitted_requests() {
     let (rt, mut d) = setup();
     let h = Arc::new(ok);
