@@ -296,6 +296,55 @@ capacity alone does not bound the low field. The automatic batch and the
 room's capacity are unchanged. The tests exercise these two cases, not
 unbounded concurrent refills or returns.
 
+### Retry admission
+
+`Spawner::retry_seat` is the internal wait for the public adapter at replacement.
+It is **not** `wait_for_seat` or the prototype's scope-aware `spawn_wait`.
+Those keep FIFO reservations. The first retry caller stops the stock under
+its existing lock and checks again. A return serves grants first, then
+notifies at most one retry per newly free place. Only a successful poll
+spends a place. A competitor can take it first; a loser rearms with the
+same ticket. As in the present core there is no bound against competitors,
+and keeping a notified future idle can delay the next wake, not hold capacity.
+
+The [retry line](../crates/ritsu-core-proto/src/room/retry.rs) removes the
+binding before deferring a callback. Cancellation hands a selected retry to
+the oldest parked ticket. A failed callback advances strictly through the
+original cohort, reading current bindings. Both compete for one handoff bit
+per binding. A rearm after selection gets a fresh bit. A displaced waker
+can release a place synchronously: register first, discard outside the lock,
+then check again. If selected in that window, pass the signal even on
+success. Close detaches every parked binding; already selected calls are
+still due. Fresh tickets fail closed on exhaustion rather than wrap.
+
+Lock acquisitions / user capacity wakes per return, by code inspection:
+
+| Uncontended case | Present core | Prototype retry |
+| --- | --- | --- |
+| No waiter | 0 / 0 | 0 / 0, or 1 / 0 for a stock spill |
+| One eligible line, normal delivery | 1 / 1 | 1 / 1 |
+| First callback panics, second succeeds | 2 / 2 | 2 / 2 |
+| First receiver cancels after delivery, second succeeds | 3 / 2 | 2 / 2 |
+
+These counts include the cancellation, not the retry poll, scheduling,
+result delivery or user code. The present core can also take an inbox
+lock and wake a parked worker, and offers independently to a pinned line.
+The prototype has one global line. A stopped-word settlement may collect
+several returns; later empty settlements do not repeat calls. This is not
+a timing result. The deferred call and the shared handoff bit cost allocations.
+
+The [room proof](../crates/ritsu-core-proto/proofs/support/retry_wait.rs)
+checks [the locked steps](../crates/ritsu-core-proto/src/room/retry_steps.rs)
+for registration, replacement, credit, ordered selection, cancellation,
+failed delivery and close. A cut composes credit, real FIFO service, retry
+selection and a possible debit. Induction over arbitrary finite histories
+balances credits against grants and takes, and bounds initial notifications
+by returns. Another induction bounds failure chains by the remaining ticket
+range even with arbitrary intervening changes. Ten retry controls supplement
+the six FIFO controls. The return credit, ticket identity, locked range
+minimum, handoff swap, stock transitions, adapter wiring and callback progress
+are premises or outside the proof. No fairness or weak-memory claim.
+
 ### Why the stock proof is still open
 
 Both pinned versions of `std_specs/atomic.rs` lack a value specification

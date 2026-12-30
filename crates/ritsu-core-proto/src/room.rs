@@ -8,6 +8,9 @@
 //!   dropped, holds them**, and others wait for those units.
 //! - No code of a user runs under the lock.
 //!
+//! Public runtime admission has a separate retry line. It is told about newly free places
+//! after grants, without taking them away from other callers. See `room/retry.rs`.
+//!
 //! **With a stock** a room serves callers that mostly take one unit, such as the tasks of a
 //! runtime. Each part, one for each worker, keeps some free units in a word of its own. So
 //! a unit that is taken and given back at the same part changes only that word, twice.
@@ -46,6 +49,8 @@ use std::{
 
 #[path = "room/line.rs"]
 mod line;
+mod retry;
+mod retry_steps;
 
 /// Why a call for units ended without them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +81,8 @@ struct State {
     /// The number of the next call that waits.
     next: u64,
     waiting: BTreeMap<u64, (usize, Waker)>,
+    issued: u64,
+    retries: BTreeMap<u64, retry::Binding>,
     #[cfg(feature = "counters")]
     waits: u64,
     /// Calls that have their units and were not polled since.
@@ -195,6 +202,8 @@ impl Room {
                 closed: false,
                 next: 0,
                 waiting: BTreeMap::new(),
+                issued: 0,
+                retries: BTreeMap::new(),
                 #[cfg(feature = "counters")]
                 waits: 0,
                 served: BTreeSet::new(),
@@ -264,6 +273,10 @@ impl Room {
         if state.closed || !state.waiting.is_empty() {
             return false;
         }
+        // Stopped for retries only: compete centrally, without restocking a stopped part.
+        if !state.retries.is_empty() {
+            return state.take(1);
+        }
         if state.free == 0 {
             state.free = stock.collect_or_prove();
         }
@@ -279,20 +292,22 @@ impl Room {
     /// The word is stopped or has too many.
     #[cold]
     fn settle(&self, part: usize) -> Later {
-        let mut state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap();
         let stopped = self.is_stopped(&state);
-        state.free += self.stock().parts[part].clear(stopped);
-        self.serve(state)
+        let units = self.stock().parts[part].clear(stopped);
+        self.serve(state, units)
     }
 
     fn is_stopped(&self, state: &State) -> bool {
-        state.closed || !state.waiting.is_empty()
+        state.closed || !state.waiting.is_empty() || !state.retries.is_empty()
     }
 
     /// Serve the line and end the lock. Parts that were stopped for the line go on without one.
-    fn serve(&self, mut state: MutexGuard<'_, State>) -> Later {
+    fn serve(&self, mut state: MutexGuard<'_, State>, units: usize) -> Later {
         let before = self.is_stopped(&state);
-        let wake = state.serve();
+        let free = retry_steps::credit(&mut state.free, units);
+        let mut wake = state.serve();
+        state.notify(free, &mut wake);
         self.go_on(before, &state);
         wake.into_iter().collect()
     }
@@ -314,11 +329,12 @@ impl Room {
         sample: &mut crate::metrics::Sample,
     ) -> (usize, std::collections::HashSet<*const ()>) {
         let state = self.state.lock().unwrap();
-        sample.waiting = state.waiting.len();
+        sample.waiting = state.waiting.len() + state.retries.len();
         sample.waits = state.waits;
         let mut callers = std::collections::HashSet::new();
         if sample.waiting >= self.most {
             callers.extend(state.waiting.values().map(|(_, waker)| waker.data()));
+            callers.extend(state.retries.values().map(|binding| binding.waker.data()));
         }
         (self.most, callers)
     }
@@ -366,9 +382,7 @@ impl Room {
 
     /// Give units back that were taken before. The result tells those who got them.
     pub fn give_back(&self, units: usize) -> Later {
-        let mut state = self.state.lock().unwrap();
-        state.free += units;
-        self.serve(state)
+        self.serve(self.state.lock().unwrap(), units)
     }
 
     /// Give out nothing any more. Calls that wait end with an error, and the result tells them. Units
@@ -381,9 +395,14 @@ impl Room {
         }
         let watching = std::mem::take(&mut state.watching);
         let waiting = std::mem::take(&mut state.waiting);
+        let retries = retry_steps::close(&mut state.retries);
         drop(state);
         let waiting = waiting.into_values().map(|(_, waker)| waker);
-        waiting.chain(watching.into_values()).collect()
+        let retries = retries.into_values().map(|binding| binding.waker);
+        waiting
+            .chain(watching.into_values())
+            .chain(retries)
+            .collect()
     }
 }
 
@@ -454,7 +473,7 @@ impl Future for Take {
             None => {
                 // From here on every unit that comes back goes through the lock.
                 let stock = this.room.stock.as_ref();
-                if let Some(stock) = stock.filter(|_| state.waiting.is_empty()) {
+                if let Some(stock) = stock.filter(|_| !this.room.is_stopped(&state)) {
                     state.free += stock.stop();
                 }
                 if state.take(this.units) {
@@ -506,7 +525,9 @@ impl Take {
             free,
             ..
         } = &mut *state;
-        let (wake, old) = line::leave(waiting, served, free, number, self.units);
+        let before = *free;
+        let (mut wake, old) = line::leave(waiting, served, free, number, self.units);
+        state.notify(before, &mut wake);
         self.room.go_on(stopped, &state);
         drop(state);
         (wake.into_iter().collect(), old.map(|(_, waker)| waker))
