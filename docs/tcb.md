@@ -444,6 +444,25 @@ See `spawned_children_are_aborted_after_the_grace_period_and_destroyed_first`,
 `a_group_restart_waits_for_an_aborted_child_until_the_shutdown`,
 `old_restarts_leave_the_window` and `an_explicit_limit_still_stops_the_group`.
 
+### Shared queue lookout
+
+The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+requires one enter/leave pair per worker sleep, including failed park and
+retirement; the same mutex through wake request, collection and stop;
+atomic condition-variable registration on unlock; and a wake request that
+reaches an existing waiter. `lookout_park` explores two departures with
+these transitions. `counters` tests idle rest and the first socket after
+it. The native `lookout` tests use the real queue, monotone clock and
+scheduler, including a departure with the worker watcher disabled. A
+sample describes the observed relaxed turn words only. Inferring a stall
+requires timely observations and no full wrap between them. Nonblocking
+kernel looks can overlap another nonblocking look, not a worker park.
+`net` tests concurrent delivery. Last exit must stop collection before
+closing the driver. `shutdown` and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
+exercise exit and detached callback lifetime. A timely wake additionally
+requires scheduling, returning callbacks and available resources; none of
+those are verifier contracts.
+
 ### Recent ownership and service boundaries
 
 - [Socket teardown](driver.md#socket-removal-during-delivery) relies on exclusive

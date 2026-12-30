@@ -82,6 +82,47 @@ are not a proof of the entire driver. The cuts require the corresponding
 worker lock and seat, normal return, and completion of outstanding calls.
 Actual signal delivery and progress of the worker are outside the proof.
 
+## Rest and rescue on the shared event queue
+
+The lookout is not a worker seat. The `asleep` bits cannot count sleepers
+for this purpose: a publisher can claim one before the worker sees its
+ring. Instead `Asleep::new` enters a separate gate before `Duty::sleep` or
+`sleep_at_end`. Their common `deliver` asks `kept` exactly once, after
+`leave` but **before** any callback. This ends the interval, including on
+an unsuccessful park. Thus collecting at zero intervals cannot steal a
+park ring. Other workers can still make nonblocking looks. The worker
+watcher, role and token rules above do not change.
+
+[The induction](../crates/ritsu-core-proto/proofs/lookout_park.rs) calls
+[the production transitions](../crates/ritsu-core-proto/src/runtime/arming.rs).
+Start with no sleepers, no quiet credit and no indefinite wait. For any
+number of workers in range and any legal next step:
+
+* An unnotified indefinite wait implies `resting`, which implies quiet
+  credit and all workers asleep. Only two all-asleep samples with no
+  intervening departure allow rest. Departure erases credit even if the
+  worker sleeps again before the next sample.
+* The first departure from rest returns a signal obligation. While all
+  workers are awake, the lookout is running or limited, or a wake is owed
+  or requested. The same gate spans the rest decision through atomic
+  unlock-and-wait and the departure through `notify_one`. No second
+  departure can see rest cleared before the request. Stop also requests a
+  wake, is irreversible and excludes further collection.
+* Collection requires zero sleepers and equality of **every** sampled turn.
+  This is a decision at a sample, not exclusion of concurrent progress:
+  relaxed reads can lag, a counter can wrap, and a worker can return during
+  dispatch. There is no lock across user code. The first sample after
+  startup or rest is only a baseline.
+
+[Controls](../scripts/lookout-control.sh) break the production contracts.
+[Separate Loom and Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
+race two departures with registration, including lost signals if the gate
+is split. They model wait registration, not the kernel or elapsed time.
+The general runtime models still omit this clock thread. Pairing the
+adapter calls, locking, sampling and actual notification remain
+[assumptions](tcb.md#shared-queue-lookout). Neither a running callback nor
+an OS thread is proved to finish within 20 ms.
+
 ## Placement: a fresh position in a batch
 
 `place.rs` does not allocate task IDs. Workers can choose the same queue
