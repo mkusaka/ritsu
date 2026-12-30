@@ -1,0 +1,7 @@
+AGET /a HTTP/1.0
+Connection: keep-alive
+
+GET /b HTTP/1.0
+
+GET /c HTTP/1.0
+

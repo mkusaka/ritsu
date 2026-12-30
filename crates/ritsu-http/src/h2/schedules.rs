@@ -1,4 +1,4 @@
-use super::{cx, driver::Driver, mail::*, Error, Socket, PAGE};
+use super::{cx, driver::Driver, mail::*, rng, Error, Socket, PAGE};
 use crate::{Response, ServeConfig};
 use ritsu::{coop::yield_now, sim::Clock, sync::CancellationToken, Runtime};
 use ritsu_http_proto::{Headers, Status};
@@ -9,9 +9,6 @@ use std::{
     },
     time::Duration,
 };
-
-#[path = "../../../ritsu-check/src/rng.rs"]
-mod rng;
 
 const GET: &[u8] = b"\x82\x86\x84\x01\x01x";
 const N: usize = 12;

@@ -47,10 +47,13 @@ impl Output {
     pub fn writes(&self) -> usize {
         self.1.load(Ordering::Relaxed)
     }
-    /// Everything written so far, without the Date lines.
+    /// Everything written so far.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0.lock().unwrap().clone()
+    }
+    /// As text, without the Date lines.
     pub fn text(&self) -> String {
-        let bytes = self.0.lock().unwrap().clone();
-        let text = String::from_utf8(bytes).unwrap();
+        let text = String::from_utf8(self.bytes()).unwrap();
         text.split_inclusive("\r\n")
             .filter(|line| !line.starts_with("Date: "))
             .collect()

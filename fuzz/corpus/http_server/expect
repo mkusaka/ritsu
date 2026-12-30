@@ -1,0 +1,12 @@
+POST /a HTTP/1.1
+Host: a
+Expect: 100-continue
+Content-Length: 2
+
+hiGET /b HTTP/1.1
+Host: a
+Connection: close
+
+GET /c HTTP/1.1
+Host: a
+

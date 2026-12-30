@@ -1,0 +1,11 @@
+POST /a HTTP/1.1
+Host: a
+Transfer-Encoding: chunked
+
+3
+abcd
+0
+
+GET /b HTTP/1.1
+Host: a
+
