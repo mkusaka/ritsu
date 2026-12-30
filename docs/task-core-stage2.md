@@ -1,6 +1,12 @@
 # Plan: the new core replaces the present one
 
-The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Preparation has started. The owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
+Replace the core in one go, without a public release with two backends.
+**Preparation has started; keep the present runtime until the
+[replacement conditions](task-core.md#conditions-for-replacing-the-present-core)
+pass on the exact candidate.** The [replacement](#the-replacement) is already
+authorized on those terms; unresolved changes of public contracts and
+existing defaults still require approval. The earlier plan, both cores
+behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
 The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime has not switched.
