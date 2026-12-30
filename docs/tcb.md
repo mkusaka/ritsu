@@ -139,6 +139,53 @@ about the distribution or uniqueness of addresses is needed. The
 entries and the original index used for errors. Allocation by the proof
 client uses vstd's Vec contracts; production ordering has no Vec.
 
+### Waker identity is not a call receipt
+
+No new assumption was installed. The proposed boundary counts **direct
+requests**, not polls or arbitrary callback effects. [RawWaker::new](https://doc.rust-lang.org/core/task/struct.RawWaker.html#method.new)
+says “For each operation on the `Waker`, the associated function in the
+`vtable` of the underlying `RawWaker` will be called.” The [vtable contract](https://doc.rust-lang.org/core/task/struct.RawWakerVTable.html#method.new)
+requires a clone to wake the same task and both wake operations to wake the
+associated task. [Waker::will_wake](https://doc.rust-lang.org/core/task/struct.Waker.html#method.will_wake)
+says “if this function returns `true`, it is guaranteed that the `Waker`s
+will awaken the same task.” False gives no inequality. Drop releases resources;
+it earns no wake credit, even if a destructor reenters the runtime. A broken
+callback can redirect or lose a request, panic or block the rest of the batch.
+Even lawful wakes can coalesce. `hostile_wakers_stop_neither_the_owner_nor_other_timers`
+tests panic isolation, not task identity or executor progress.
+
+Verus `0.2026.12.27.fb52791` accepted an opaque target with clone equality
+and the one-way `will_wake` implication. Save this minimal failing extension
+as `probe.rs` and run `"$VERUS" probe.rs`:
+
+```rust
+use std::task::Waker;
+use vstd::prelude::*;
+verus! {
+#[verifier::external_type_specification]
+#[verifier::external_body]
+pub struct ExWaker(Waker);
+pub uninterp spec fn target(w: Waker) -> int;
+pub assume_specification[Waker::wake](w: Waker, Tracked(log): Tracked<&mut Ghost<Seq<int>>>)
+    ensures final(log)@ == old(log)@.push(target(w));
+fn main() {}
+}
+```
+
+E0061: `assume_specification` requires an exact signature, `(Waker) -> ()`.
+The same extra argument fails for `wake_by_ref(&Waker)`. A `Tracked<int>`
+receipt instead of `()` fails with E0308. `with` on an external function
+specification still adds an argument. Neither std method has a mutable log.
+
+A pure `ensures notified(target(w))` **accepted both wrong programs**.
+Call `w.wake_by_ref()`, assert that predicate and append the target to a
+caller log. Now omit the second call or wake a different target. The old
+predicate still proves the second assertion and the same append, even with
+`target(w) != target(other)`. `assert(false)` after clone, comparison and
+both wake forms failed as expected; that is not a consistency proof. We need
+a fresh effect tied to each actual invocation. Trusting `task::call` to
+append would assume the very call the drop control must check.
+
 ### Standard collections and guards
 
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)

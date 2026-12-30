@@ -3259,3 +3259,13 @@ restores credentials. `cargo +stable test --locked -p ritsu-http --test client`
 includes a return to the first origin. Authority parsing, text adapters and
 async sequencing remain tested boundaries. Can a contract for derived key
 equality connect canonical host bytes to pool lookup?
+
+## 2026-12-30 — Waker call boundary
+
+The [minimal probe](tcb.md#waker-identity-is-not-a-call-receipt) distinguishes
+identity from a fresh notification. No axiom or runtime change. `python3
+scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{readiness,timers}.rs`
+verified 111 and 41 obligations respectively, still only to sink or batch.
+`cargo +stable test --locked -p ritsu-core-proto --test readiness --test timers_loom`
+passed 5 native and 8 bounded tests. Can external specifications carry a
+linear effect without changing the Rust signature?
