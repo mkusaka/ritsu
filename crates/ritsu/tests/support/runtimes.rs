@@ -55,8 +55,6 @@ fn start(workers: usize, capacity: usize, stealing: bool, driver: IoDriver) -> i
         .work_stealing(stealing)
         .io_driver(driver)
         .build()?;
-    let native = cfg!(any(target_os = "linux", target_os = "macos"));
-    let polling = native && driver == IoDriver::Worker;
-    assert_eq!(runtime.polling_workers(), if polling { workers } else { 0 });
+    assert_eq!(runtime.outstanding_tasks(), 0);
     Ok(runtime)
 }

@@ -1009,11 +1009,8 @@ fn each_cleanup_at_the_end_returns_its_place() {
     end_with_three_tasks(false);
 }
 
-/// Present core only: tasks that have started end before the others.
-#[test]
-fn pending_cleanup_returns_capacity_before_the_unstarted_batch() {
-    end_with_three_tasks(true);
-}
+#[path = "fixed/worker_cleanup.rs"]
+mod fixed;
 
 fn end_with_three_tasks(in_order: bool) {
     use std::{future::poll_fn, task::Poll};
