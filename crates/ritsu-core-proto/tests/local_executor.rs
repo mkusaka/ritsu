@@ -17,6 +17,7 @@ fn moved_timer_and_nested_unwind() {
     }));
     b.run_until(async {
         timer.await;
+        block_on(sleep(Duration::from_millis(1)));
         a.run_until(sleep(Duration::from_millis(1)));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             a.run_until(async {
@@ -61,6 +62,12 @@ mod moved {
 
     #[test]
     fn local_and_foreign_reads() {
+        for local_first in [true, false] {
+            check_reads(local_first);
+        }
+    }
+
+    fn check_reads(local_first: bool) {
         let (socket, peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         let socket = Io::new(socket);
@@ -78,7 +85,9 @@ mod moved {
                 result
             })
         };
-        assert_eq!(LocalExecutor::new().run_until(wait()).unwrap(), 1);
+        if local_first {
+            assert_eq!(LocalExecutor::new().run_until(wait()).unwrap(), 1);
+        }
         assert_eq!(block_on(wait()).unwrap(), 1);
     }
 
@@ -103,17 +112,19 @@ mod moved {
                 let mut watchdog =
                     std::pin::pin!(ritsu::time::Timer::after(Duration::from_secs(5)));
                 let mut sent = false;
-                b.run_until(poll_fn(|cx| {
-                    assert!(watchdog.as_mut().poll(cx).is_pending(), "missed wake");
-                    if !sent {
-                        assert!(read.as_mut().poll(cx).is_pending());
-                        peer.write_all(&[42]).unwrap();
-                        sent = true;
-                        return Poll::Pending;
-                    }
-                    read.as_mut().poll(cx)
-                }))
-                .unwrap();
+                let received = b
+                    .run_until(poll_fn(|cx| {
+                        assert!(watchdog.as_mut().poll(cx).is_pending(), "missed wake");
+                        if !sent {
+                            assert!(read.as_mut().poll(cx).is_pending());
+                            peer.write_all(&[42]).unwrap();
+                            sent = true;
+                            return Poll::Pending;
+                        }
+                        read.as_mut().poll(cx)
+                    }))
+                    .unwrap();
+                assert_eq!(received, 1);
                 drop(done);
             });
             if busy {

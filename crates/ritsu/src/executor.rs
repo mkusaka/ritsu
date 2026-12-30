@@ -41,6 +41,7 @@ pub trait LocalPoller {
     /// Wait for events or a sticky interrupt, then deliver the batch.
     fn park(&mut self);
     /// Check for events during busy dispatch. Return whether callbacks could run.
+    #[cfg(feature = "internals")]
     fn turn(&mut self) -> bool;
 }
 
@@ -48,6 +49,7 @@ impl LocalPoller for Poller {
     fn park(&mut self) {
         Poller::park(self)
     }
+    #[cfg(feature = "internals")]
     fn turn(&mut self) -> bool {
         Poller::turn(self)
     }

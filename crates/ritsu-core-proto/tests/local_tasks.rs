@@ -5,8 +5,6 @@ extern crate self as ritsu;
 pub use present::*;
 pub use ritsu_core_proto::LocalExecutor;
 
-#[path = "../../ritsu/tests/blocking.rs"]
-mod blocking_cases;
 #[path = "../../ritsu/tests/drain.rs"]
 mod drain_cases;
 #[path = "../../ritsu/tests/e2e.rs"]

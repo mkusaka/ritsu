@@ -6,6 +6,37 @@ extern crate self as ritsu;
 pub use present::*;
 pub use ritsu_core_proto::LocalExecutor;
 
+// TestClock::run_until takes the concrete present executor. Drive the same
+// clock with its external-executor hook and the prototype's tick instead.
+#[cfg(feature = "test-clock")]
+pub mod time {
+    use present::internal::test_clock::{drive, Others};
+    pub use present::time::*;
+
+    #[derive(Default)]
+    pub struct TestClock(present::time::TestClock);
+    impl TestClock {
+        pub fn new() -> Self {
+            Self::default()
+        }
+        pub fn run_until<F: std::future::Future>(
+            &self,
+            owner: &super::LocalExecutor,
+            future: F,
+        ) -> F::Output {
+            let others = || {
+                if owner.tick() {
+                    Others::Ran
+                } else {
+                    Others::Idle
+                }
+            };
+            self.0
+                .enter(|| owner.run_until(drive(&self.0, future, others)))
+        }
+    }
+}
+
 #[path = "../../ritsu/tests/abandoned.rs"]
 mod abandoned_cases;
 #[path = "../../ritsu/tests/actor.rs"]

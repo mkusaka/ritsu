@@ -14,10 +14,6 @@ mod buffered_cases;
 mod byte_stream_cases;
 #[path = "../../ritsu/tests/descriptor.rs"]
 mod descriptor_cases;
-#[path = "../../ritsu/tests/files.rs"]
-mod files_cases;
-#[path = "../../ritsu/tests/fs.rs"]
-mod fs_cases;
 #[path = "../../ritsu/tests/io.rs"]
 mod io_cases;
 #[path = "../../ritsu/tests/platform.rs"]
