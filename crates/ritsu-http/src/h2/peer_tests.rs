@@ -102,6 +102,8 @@ struct Stream {
     /// Where the frame with END_STREAM ends.
     ended: Option<usize>,
     reset: bool,
+    /// The peer itself sent RST_STREAM.
+    gone: bool,
 }
 
 /// What a run reached, so that a test notices if it no longer does.
@@ -125,6 +127,8 @@ struct World {
     eof: bool,
     fail_read: bool,
     fail_write: bool,
+    /// The server writes no more. It may still wait for the peer to leave.
+    closed: bool,
     wakers: [Option<Waker>; 2],
     received: Frames,
     sent: Frames,
@@ -180,6 +184,11 @@ impl World {
                         ..Stream::default()
                     });
                     s.uploaded |= ends;
+                }
+                3 if f.data.len() == 4 => {
+                    if let Some(s) = self.streams.get_mut(&f.id) {
+                        s.gone = true;
+                    }
                 }
                 4 if !ends => {
                     let mut initial = *self.initial.last().unwrap();
@@ -318,6 +327,21 @@ impl World {
         Ok(())
     }
 
+    /// Once all output is written, requests beyond 100 open streams are refused.
+    fn check_open(&mut self) {
+        if self.closed || self.fail_write || self.write == 0 || !self.flush {
+            return;
+        }
+        let known = |id: u32| self.last.is_none_or(|last| id <= last);
+        let open = |s: &Stream| !s.reset && !s.gone && !(s.uploaded && s.ended.is_some());
+        let n = self.streams.iter().filter(|(id, s)| known(**id) && open(s));
+        let n = n.count();
+        assert!(n <= 100, "{n} open streams");
+        if n == 100 {
+            self.reached.count("full");
+        }
+    }
+
     fn wake(&mut self) {
         self.wakers
             .iter_mut()
@@ -368,6 +392,7 @@ impl PollWrite for Shared {
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
         let w = &mut *self.lock();
+        assert!(!w.closed, "output after the end");
         if w.fail_write {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         }
@@ -402,6 +427,7 @@ impl PollWrite for Shared {
         Poll::Ready(Ok(()))
     }
     fn poll_close_write(&mut self, _: &mut PollState, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.lock().closed = true;
         Poll::Ready(Ok(()))
     }
 }
@@ -699,10 +725,13 @@ async fn session(data: Vec<u8>, spawner: ritsu::runtime::Spawner) -> Reached {
                     let torn: Vec<u8> = w.sent.bytes.iter().copied().collect();
                     // A client that leaves without an open request is no error.
                     let left = w.eof || w.fail_read || w.fail_write;
-                    assert!(result.is_err() || left || torn.is_empty(), "a torn frame");
+                    // After the idle limit, the last GOAWAY gets a single write.
+                    let head = [0, 0, 8, 7, 0, 0, 0, 0, 0];
+                    let notice = head.starts_with(&torn[..torn.len().min(9)]);
+                    assert!(result.is_err() || left || notice, "a torn frame");
                     // A failure may cut a frame short, but nothing goes into its place.
                     let end = torn.get(torn.len().saturating_sub(17)..);
-                    let inside = end.is_some_and(|e| e.starts_with(&[0, 0, 8, 7, 0, 0, 0, 0, 0]));
+                    let inside = end.is_some_and(|e| e.starts_with(&head));
                     assert!(torn.len() <= 17 || !inside, "GOAWAY inside a frame");
                 }
             }
@@ -711,6 +740,9 @@ async fn session(data: Vec<u8>, spawner: ritsu::runtime::Spawner) -> Reached {
                 break;
             }
             yield_now().await;
+        }
+        if run.is_some() {
+            world.lock().check_open();
         }
         if let Some(fault) = &world.lock().fault {
             panic!("{fault}");

@@ -268,6 +268,7 @@ fn scripted_peers_see_only_legal_output() {
         "confirmed",
         "echoed",
         "errors",
+        "full",
         "interim",
         "late",
         "refusals",
