@@ -13,7 +13,7 @@ on:
         description: Run all checks, seeds only, swaps only, or mutations for one area
         type: choice
         default: all
-        options: [all, seeds, channel, sync, primitives, time, http, swaps]
+        options: [all, seeds, channel, sync, primitives, time, http, swaps, kani]
   schedule:
     - cron: '17 3 * * *'
 # A run by hand waits for nobody
@@ -25,15 +25,41 @@ permissions:
 jobs:
   first:
     timeout-minutes: 360
-    if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds'
+    if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds' || inputs.area == 'kani'
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       seed: ${{ steps.day.outputs.seed }}
+      weekday: ${{ steps.day.outputs.weekday }}
     steps:
       - id: day
-        run: echo "seed=$(($(date +%s) / 86400))000000" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "seed=$(($(date +%s) / 86400))000000" >> "$GITHUB_OUTPUT"
+          echo "weekday=$(date -u +%u)" >> "$GITHUB_OUTPUT"
+  kani:
+    needs: first
+    if: inputs.area == 'kani' || inputs.area == 'all' || (inputs.area == '' && needs.first.outputs.weekday == '7')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the standalone verifier and its matching compiler
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/model-checking/kani/releases/download/kani-0.69.0/kani-0.69.0-x86_64-unknown-linux-gnu.tar.gz -o kani.tgz
+          echo '1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35  kani.tgz' | sha256sum -c -
+          mkdir kani
+          tar xzf kani.tgz --strip-components=1 -C kani
+          compiler=$(<kani/rust-toolchain-version)
+          rustup toolchain install "$compiler" --profile minimal
+          ln -s "$(rustc +"$compiler" --print sysroot)" kani/toolchain
+          ln -s kani-driver kani/bin/kani
+          echo "$RUNNER_TEMP/kani/bin" >> "$GITHUB_PATH"
+      - run: bash scripts/checkers/task-cell.sh
   seeds:
     needs: first
+    if: inputs.area != 'kani'
     strategy:
       fail-fast: false
       matrix:
@@ -89,7 +115,7 @@ jobs:
   # About 1,700 changed lines and those of time, one seventh of them each night. A mutation that no
   # test notices fails the job unless docs/mutation-gaps.txt explains it.
   mutations:
-    if: inputs.area != 'seeds'
+    if: inputs.area != 'seeds' && inputs.area != 'kani'
     strategy:
       fail-fast: false
       matrix:
