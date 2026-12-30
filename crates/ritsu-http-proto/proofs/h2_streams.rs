@@ -143,10 +143,17 @@ pub closed spec fn clock(s: Streams) -> u64 { s.now }
 pub closed spec fn slots(s: Streams) -> int { s.controls as int }
 pub closed spec fn cut(s: Streams) -> u32 { if s.cut.is_some() { s.cut.unwrap() } else { LAST } }
 
+pub closed spec fn stopped(s: Streams) -> bool { s.cut.is_some() }
+pub closed spec fn dispatched(s: Streams) -> u32 { s.dispatched }
+
+spec fn covered(s: Streams) -> bool { s.cut.is_none() || cut(s) == s.dispatched }
+
 spec fn base(a: Streams, b: Streams) -> bool {
     &&& valid(b) && b.connection == a.connection && b.high >= a.high
     &&& b.peer_cut <= a.peer_cut && cut(b) <= cut(a)
+    &&& a.dispatched <= b.dispatched
     &&& (a.cut.is_some() ==> b.cut.is_some())
+    &&& (covered(a) ==> covered(b))
 }
 
 // Every surviving row has a predecessor with the stated ledger deltas.
@@ -193,6 +200,7 @@ pub closed spec fn quiet(a: Streams, b: Streams) -> bool {
 }
 
 spec fn deletion(a: Streams, b: Streams, i: int) -> bool {
+    &&& a.dispatched == b.dispatched
     &&& a.high == b.high && a.peer_cut == b.peer_cut && a.cut == b.cut && a.connection == b.connection
     &&& a.controls == b.controls && a.rates == b.rates && a.probe == b.probe && a.now == b.now
     &&& a.initial == b.initial && a.send == b.send && a.receive.free == b.receive.free
@@ -206,6 +214,7 @@ spec fn deletion(a: Streams, b: Streams, i: int) -> bool {
 spec fn closing(a: Streams, b: Streams, i: int, local: bool, remote: bool) -> bool {
     let s = a.live@[i];
     let ends = Ends { local: local || s.ends.local, remote: remote || s.ends.remote };
+    &&& a.dispatched == b.dispatched
     &&& a.high == b.high && a.peer_cut == b.peer_cut && a.cut == b.cut && a.connection == b.connection
     &&& a.controls == b.controls && a.rates == b.rates && a.probe == b.probe && a.now == b.now
     &&& a.initial == b.initial && a.send == b.send && a.receive.free == b.receive.free
@@ -514,7 +523,7 @@ spec fn head_result(a: Streams,b: Streams,id: u32,r: Result<Action, Error>) -> b
     &&& a.receive.pending <= b.receive.pending
     &&& match r {
         Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) => {
-            &&& a.high < id == b.high && a.cut.is_none() && k.id == id && k.connection == a.connection
+            &&& a.high < id == b.high && a.cut.is_none() && b.dispatched == id && k.id == id && k.connection == a.connection
             &&& b.live.len() == a.live.len()+1 && b.live@.drop_last() == a.live@
             &&& b.live@.last().id == id && b.live@.last().send == a.initial && b.live@.last().received == 0
             &&& b.live@.last().queued == 0 && !b.live@.last().ends.local
@@ -600,7 +609,7 @@ spec fn ledger(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool 
 spec fn delivery(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool {
     match r {
         Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) =>
-            k.connection == a.connection && k.id == f.stream && a.high < k.id == b.high && a.cut.is_none(),
+            k.connection == a.connection && k.id == f.stream && a.high < k.id == b.high && a.cut.is_none() && b.dispatched == k.id,
         Ok(Action::Data(k,_,_)) | Ok(Action::Trailers(k)) =>
             k.id == f.stream && present(a.live@,k.id),
         _ => true,
@@ -626,7 +635,8 @@ pub closed spec fn high(s: Streams) -> u32 { s.high }
 pub proof fn admission(a: Streams,b: Streams,f: Frame,r: Result<(Action,Option<Fields>), Error>)
     requires published(a,b,f,r),
     ensures valid(b), high(a) <= high(b), match r {
-        Ok((Action::Open(k,_),_)) | Ok((Action::NotImplemented(k),_)) => high(a) < key_id(k) == high(b),
+        Ok((Action::Open(k,_),_)) | Ok((Action::NotImplemented(k),_)) =>
+            !stopped(a) && high(a) < key_id(k) == high(b) && dispatched(b) == key_id(k),
         _ => true,
     },
 {}
@@ -852,7 +862,10 @@ proof fn suffix_step(a: Streams,b: Streams,c: Call,k: Key,left: int)
 }
 
 spec fn opens(c: Call,id: u32) -> bool {
-    match c { Call::Receive(_,Ok((Action::Open(k,_),_))) => k.id == id, _ => false }
+    match c {
+        Call::Receive(_,Ok((Action::Open(k,_),_))) | Call::Receive(_,Ok((Action::NotImplemented(k),_))) => k.id == id,
+        _ => false,
+    }
 }
 
 spec fn delivers(c: Call,id: u32) -> bool {
@@ -862,7 +875,7 @@ spec fn delivers(c: Call,id: u32) -> bool {
 proof fn edge(a: Streams,b: Streams,c: Call,id: u32,t: int)
     requires valid(a), post(a,b,c),
     ensures base(a,b), settled(a,id,t) ==> settled(b,id,t),
-        opens(c,id) ==> a.high < id <= b.high, delivers(c,id) ==> present(a.live@,id),
+        opens(c,id) ==> a.high < id <= b.high && a.cut.is_none() && b.dispatched == id, delivers(c,id) ==> present(a.live@,id),
 {
     if settled(a,id,t) {
         match c {
@@ -883,6 +896,9 @@ proof fn interval(states: Seq<Streams>, calls: Seq<Call>, lo: int, hi: int, id: 
     requires trace(states,calls), 0 <= lo <= hi <= calls.len(),
     ensures states[lo].high <= states[hi].high, cut(states[hi]) <= cut(states[lo]),
         states[hi].peer_cut <= states[lo].peer_cut,
+        states[lo].dispatched <= states[hi].dispatched,
+        covered(states[lo]) ==> covered(states[hi]),
+        states[lo].cut.is_some() ==> states[hi].cut.is_some(),
         settled(states[lo],id,t) ==> settled(states[hi],id,t),
     decreases hi-lo,
 {
@@ -890,6 +906,19 @@ proof fn interval(states: Seq<Streams>, calls: Seq<Call>, lo: int, hi: int, id: 
         interval(states,calls,lo,hi-1,id,t);
         edge(states[hi-1],states[hi],calls[hi-1],id,t);
     }
+}
+
+proof fn shutdown(states: Seq<Streams>, calls: Seq<Call>, i: int, j: int, id: u32)
+    requires trace(states,calls), states[0].cut.is_none(), 0 <= i < j <= calls.len(), states[j].cut.is_some(),
+    ensures opens(calls[i],id) ==> id <= cut(states[j]),
+        j < calls.len() ==> !opens(calls[j],id),
+        states[i].cut.is_some() ==> cut(states[i]) == cut(states[j]),
+{
+    edge(states[i],states[i+1],calls[i],id,0);
+    interval(states,calls,i+1,j,id,0);
+    interval(states,calls,0,i,id,0);
+    interval(states,calls,i,j,id,0);
+    if j < calls.len() { edge(states[j],states[j+1],calls[j],id,0); }
 }
 
 proof fn no_replay(states: Seq<Streams>, calls: Seq<Call>, i: int, j: int, id: u32)
@@ -1101,11 +1130,13 @@ fn withhold(mut s: Streams)
     assert(n == 0);
 }
 #[cfg(h2_lost_credit)]
+#[verifier::spinoff_prover]
 fn lost_credit(mut s: Streams)
     requires valid(s), s.receive.free > 0, s.receive.pending == 1,
 {
     let _ = s.grant_coalesced(None, false);
     let ghost pending = s.receive.pending;
+    assert(pending == 1);
     // The deferred octet comes back, so the last claim must fail.
     let next = s.grant_coalesced(None, true);
     assert(next == pending);

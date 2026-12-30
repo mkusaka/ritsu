@@ -247,9 +247,14 @@ impl<S: PollRead + PollWrite> Wire<S> {
     }
 
     fn control(&mut self, streams: &mut Streams) -> bool {
-        let Some(action) = self.controls.pop_front() else {
+        let Some(action) = routes::dequeue(&mut self.controls) else {
             return false;
         };
+        self.send_control(streams, action);
+        true
+    }
+
+    fn send_control(&mut self, streams: &mut Streams, action: Action<'static>) {
         match action {
             Action::Ack => self.send(4, 1, 0, &[]),
             Action::Pong(bytes) => self.send(6, 1, 0, &bytes),
@@ -257,7 +262,6 @@ impl<S: PollRead + PollWrite> Wire<S> {
             _ => unreachable!(),
         }
         streams.control_sent();
-        true
     }
 
     fn pending(&self) -> usize {

@@ -21,6 +21,25 @@ roll back a frame. The proof starts at codec events, not at wire bytes.
 | One bounded encoded field block | `append`, `field_block`, `tick` | 65,536 bytes and 16 continuations. Appending preserves the exact preceding bytes. Decoded fields and allocator capacity are separate contracts. | Retained memory growth |
 | No bad index, arithmetic overflow or failed assertion on legal calls | All above plus `settings_written`, `written` | Verus checks the production indexing, casts with guards, progress clocks and loop bounds. The caller supplies nondecreasing time and a positive control count to `control_sent`. | Connection or worker failure |
 
+## Shutdown boundary
+
+Nonincrease alone permits a cut below an earlier dispatch, risking duplicate
+work. `shutdown` uses `interval` over arbitrary finite histories starting without a local cut. Both `Open`
+and `NotImplemented` record their ID in `dispatched`. That field never
+falls, even on removal. `stop` installs exactly the previous `dispatched`,
+not `high` (which can include refused IDs). An installed cut stays equal to
+that field and never changes. No subsequent admission is possible, even if
+the cut is LAST. The [driver](http2-output-proof.md#shutdown-and-control-selection)
+checks the pending announcement and the row insertion boundary.
+
+**Peer GOAWAY is different.** `process` lowers `peer_cut`, not `cut`, and
+`Driver::input` ignores `Action::GoAway`. In the acceptance fixture, append
+`frame(7, 0, 0, &[0; 8])` then `frame(1, 5, 1, GET)` to `setup()` and call
+`turn` with `hang`. The assertion `d.tasks.len() == 0` fails (one task).
+Stopping admission on receipt would change policy; no local stop or peer
+compliance is inferred from that frame. Likewise, cancellation becomes a
+local stop when `run` observes it, not concurrently in the middle of a turn.
+
 ## From single calls to histories
 
 `post` records the actual return contracts, not another implementation of the
@@ -114,7 +133,7 @@ boundary applies to allocation and the external field callback.
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
 and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
-`scripts/streams-control.sh` specifies 38 production mutations
+`scripts/streams-control.sh` specifies 43 production mutations
 and five false assertions, including withholding the last byte at a stall
 and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
 trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,

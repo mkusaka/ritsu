@@ -550,7 +550,8 @@ def check_h2_park(driver):
         loop {
             let now = clock.ticks();
             if stop.is_cancelled() && grace.is_none()
-    ''', 'if config.abort.is_cancelled() ||', 'let turn = poll_fn(')
+    ''', 'if routes::expired(now, grace, config.abort.is_cancelled()) { break Err(Error::Cancel); }',
+            'let turn = poll_fn(')
     ordered(body(serving, 'if now >= alarm || due < alarm'), 'timer.set(', 'listener = None;')
     wait = body(serving, 'let (joined, resumed) =')
     guard = 'if listener.as_ref().is_none_or(|w| !w.will_wake(cx.waker()))'
@@ -570,13 +571,14 @@ if __name__ == '__main__':
     driver = source('crates/ritsu-http/src/h2/driver.rs')
     check_h2_park(driver)
     for wrong in ('!w.will_wake(cx.waker())', 'grace.is_none()&&shutdown.as_mut().poll(cx).is_ready()',
-                  'config.abort.is_cancelled()', 'letmutshutdown=pin!(stop.cancelled());'):
+                  'config.abort.is_cancelled()', 'routes::expired(now,grace,',
+                  'letmutshutdown=pin!(stop.cancelled());'):
         try:
             check_h2_park(driver.replace(wrong, 'false'))
         except ValueError:
             continue
         raise ValueError(f'HTTP/2 park mutation not detected: {wrong}')
-    print('HTTP/2 retained cancellation waits matched, four mutations rejected')
+    print('HTTP/2 retained cancellation waits matched, five mutations rejected')
 
 
 def check_rate(rate):

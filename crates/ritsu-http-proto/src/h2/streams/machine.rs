@@ -188,7 +188,9 @@ impl Streams {
 
     /// Stop admission. Repeated GOAWAYs cannot increase the retry boundary.
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
-        ensures quiet(*old(self), *final(self)), cut(*final(self)) == r, slots(*final(self)) == slots(*old(self)),
+        ensures quiet(*old(self), *final(self)), valid(*final(self)), cut(*final(self)) == r,
+            stopped(*final(self)), !stopped(*old(self)) ==> r == dispatched(*old(self)),
+            slots(*final(self)) == slots(*old(self)),
     ))]
     pub fn stop(&mut self) -> u32 {
         let last = rules::lower(self.cut.unwrap_or(LAST), self.dispatched);
@@ -336,6 +338,7 @@ impl Streams {
         }
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures passive(*old(self), *final(self), r),
             r.is_ok() ==> r == Ok(Action::Reset(id, error)) && !present(final(self).live@, id),
@@ -346,9 +349,16 @@ impl Streams {
             self.pay(Cost::Local)?;
         }
         self.control()?;
+        #[cfg(verus_only)]
+        proof! {
+            assert(*self == (Streams { controls: self.controls, rates: self.rates, ..*old(self) }));
+            assert(reset_cost(*old(self), *self, Ok(Action::Reset(id, error))));
+        }
         if let Some(i) = self.find(self.key(id)) {
             self.close(i, true, true);
         }
+        #[cfg(verus_only)]
+        proof! { assert(base(*old(self), *self)); }
         Ok(Action::Reset(id, error))
     }
 

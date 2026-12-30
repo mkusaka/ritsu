@@ -293,7 +293,18 @@ impl Streams {
             self.block.trailers = self.find(self.key(id)).is_some();
             // Nobody receives this block, but it costs a full decode.
             if !self.block.trailers && (id <= self.high || self.cut.is_some()) {
+                #[cfg(verus_only)]
+                proof_decl! { let ghost before = *self; }
                 self.pay(Cost::Priority)?;
+                #[cfg(verus_only)]
+                proof! {
+                    if f.flags & 32 != 0 {
+                        assert(paid(*old(self), before, 5));
+                        assert(before.rates.0[5].at == self.now);
+                        assert(self.rates.0[5].tokens <= before.rates.0[5].tokens);
+                    }
+                    assert(paid(*old(self), *self, 5));
+                }
             }
             self.block.count = 0;
             self.block.bytes.clear();
@@ -527,6 +538,7 @@ impl Streams {
         Ok(Action::Open(key, end))
     }
 
+    #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         ensures payload(*old(self), *final(self), id, len, body, end, r),
     ))]
