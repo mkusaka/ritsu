@@ -4054,6 +4054,8 @@ supply the missing parallel driver so both LLVM versions can run all of CTest?
 `python3 scripts/checkers/genmc.py sites` added 13 more two-thread cuts,
 each with two complete executions and a rejected control under each model.
 Eight assume a separate handoff. The [inventory](atomic-accesses.md) maps
-206 non-test operations and identifies 154 test sites. This is not a proof
-of every caller. In particular, the registered `spin-fmutex` counts change
+206 runtime operations and 154 test sites to checkers. The same `sites`
+command groups test operations into 17 additional typed visibility checks;
+each had two complete executions and a rejected handoff control under both
+models. This does not verify the surrounding test or every caller. In particular, the registered `spin-fmutex` counts change
 with newer Clang IR; use GenMC alongside independent checks, not alone.

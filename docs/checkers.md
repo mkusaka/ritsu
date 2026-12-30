@@ -250,6 +250,15 @@ RC11 and IMM, and both rejected the control. Two threads, no wrap or retry:
   concurrent unguarded sample can be stale and fields need not agree.
   These checks do not prove the existence of that handoff in callers.
 
+`sites` also checks the 154 test-only accesses as 17 **instrumentation**
+cuts, not additional runtime protocols. The inventory scanner groups source
+operations by method, ordering and reviewed atomic type. One update changes
+zero to one (or the reverse for subtraction and flag swaps). For a load,
+the harness supplies a relaxed store; for an update, a relaxed load. The
+reader must see the new value after an assumed release/acquire handoff.
+The control relaxes the handoff store. No overlap with a second update,
+no claim about callback execution, polling, or RMW return values.
+
 One spawned thread and the main thread use GenMC's 64-bit create/join ABI.
 Storage is static; no allocator, unwinding or Rust thread runtime. Unexpected
 external declarations fail the check. The seat has no competing taker, spare

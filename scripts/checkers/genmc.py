@@ -139,9 +139,8 @@ def run(name, directory, site=None):
                 raise SystemExit(
                     f"{name}/{memory} weak={weak} exit={result.returncode}\n{out}"
                 )
-            print(
-                name, memory, "control" if weak else "production", verdict, flush=True
-            )
+            scope = "instrumentation" if name.startswith("test_") else "production"
+            print(name, memory, "control" if weak else scope, verdict, flush=True)
 
 
 if __name__ == "__main__":

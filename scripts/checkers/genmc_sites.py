@@ -1,5 +1,6 @@
 """One writer, one reader, no retry or wrap. Reuse the release-cut selectors."""
 
+import atomics
 from herd import C, R, op
 
 
@@ -111,12 +112,39 @@ def sites():
         ),
     ]:
         initial, wanted = ("false", "true") if kind == "Bool" else ("0", "7")
-        body = f"""
-            static DATA: Atomic{kind} = Atomic{kind}::new({initial});
-            static DONE: AtomicBool = AtomicBool::new(false);
-            pub fn send() {{ {send}; DONE.store(true, Release); }}
-            pub fn observe() {{
-                if DONE.load(Acquire) {{ check({read} == {wanted}, c"stale {name}"); }}
-            }}
-        """
-        yield name, body, "Release", "Relaxed", f"stale {name}"
+        yield handoff(name, kind, initial, wanted, send, read)
+
+    # Test counters and fault flags: one representative transition per typed
+    # operation and ordering, not the callbacks or polling loops around it.
+    for (kind, method, order), count in atomics.check().items():
+        name = f"test_{kind}_{method}_{order}"
+        print(f"{name}: {count} test sites", flush=True)
+        initial, wanted = ("false", "true") if kind == "Bool" else ("0", "1")
+        if method in ("swap", "fetch_sub"):
+            initial, wanted = wanted, initial
+        if method == "load":
+            send = f"DATA.store({wanted}, Relaxed)"
+            read = f"DATA.load({order})"
+        else:
+            operand = "1" if method.startswith("fetch_") else wanted
+            send = f"DATA.{method}({operand}, {order})"
+            read = "DATA.load(Relaxed)"
+        yield handoff(name, kind, initial, wanted, send, read)
+
+
+def handoff(name, kind, initial, wanted, send, read):
+    body = f"""
+        static DATA: Atomic{kind} = Atomic{kind}::new({initial});
+        static DONE: AtomicBool = AtomicBool::new(false);
+        pub fn send() {{ {send}; DONE.store(true, Release); }}
+        pub fn observe() {{
+            if DONE.load(Acquire) {{ check({read} == {wanted}, c"stale {name}"); }}
+        }}
+    """
+    return (
+        name,
+        body,
+        "DONE.store(true, Release)",
+        "DONE.store(true, Relaxed)",
+        f"stale {name}",
+    )

@@ -21,50 +21,56 @@ The mutex-based one-shot has no explicit production atomic here: GenMC
 need independent evidence: the registered `spin-fmutex` counts differ with
 new Clang IR. For both herd7 and GenMC, `+handoff`
 assumes a separate release/acquire transfer and **does not** justify relying
-on a racy hint. `none` means no specific weak check credited. `→ GenMC` marks
-candidates, **not results**. Test instrumentation is not a runtime protocol.
+on a racy hint. `→ GenMC` marks candidates, **not results**.
 
-| Site | Operation | Order | Tool or gap | Argument and limit |
+`GenMC test TYPE +handoff` maps a test access to `test_TYPE_METHOD_ORDER`
+in `python3 scripts/checkers/genmc.py sites`. For example, a `Bool` load
+with `Acquire` maps to `test_Bool_load_Acquire`. The source supplies the
+method and ordering; the reviewed row supplies the atomic type. Identical
+operations share a visibility check with representative operands. It does
+not check the surrounding test, actual timing or whether a handoff occurs.
+
+| Site | Operation | Order | Tool | Argument and limit |
 | --- | --- | --- | --- | --- |
-| ritsu/blocking/shared.rs:226 | self.refuse.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:398 | pool.refuse.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:402 | pool.refuse.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:451 | pool.refuse.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:465 | pool.refuse.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:469 | pool.refuse.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:492 | live.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:493 | ran.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:494 | live.fetch_sub | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking/shared.rs:504 | ran.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/blocking.rs:414 | group.failed.load | Acquire | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:194 | self.1.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:220 | signal.1.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:237 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:255 | drops.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:256 | signal.1.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:272 | signal.1.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/oneshot.rs:274 | signal.1.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:319 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:335 | signal.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:373 | observed.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:377 | unlocked.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:432 | signal.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:518 | signal.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel/rendezvous.rs:520 | signal.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1048 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1077 | next.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1080 | next.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1121 | signal.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1145 | signal.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1212 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1217 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1234 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1239 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1265 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1283 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1315 | new.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1317 | old.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/channel.rs:1318 | new.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/blocking/shared.rs:226 | self.refuse.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/blocking/shared.rs:398 | pool.refuse.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:402 | pool.refuse.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:451 | pool.refuse.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:465 | pool.refuse.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:469 | pool.refuse.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:492 | live.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:493 | ran.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:494 | live.fetch_sub | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/blocking/shared.rs:504 | ran.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/blocking.rs:414 | group.failed.load | Acquire | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/oneshot.rs:194 | self.1.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel/oneshot.rs:220 | signal.1.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/oneshot.rs:237 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel/oneshot.rs:255 | drops.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/oneshot.rs:256 | signal.1.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/oneshot.rs:272 | signal.1.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/oneshot.rs:274 | signal.1.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/rendezvous.rs:319 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel/rendezvous.rs:335 | signal.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/rendezvous.rs:373 | observed.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel/rendezvous.rs:377 | unlocked.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/rendezvous.rs:432 | signal.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/rendezvous.rs:518 | signal.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel/rendezvous.rs:520 | signal.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1048 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel.rs:1077 | next.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1080 | next.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1121 | signal.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1145 | signal.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1212 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1217 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1234 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1239 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1265 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1283 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1315 | new.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1317 | old.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/channel.rs:1318 | new.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel_hint.rs:26 | self.misses.load | Relaxed | Loom channel_hint; herd7 +handoff | Miss history only tunes bounded spinning; lock decides. |
 | ritsu/channel_hint.rs:33 | self.misses.store | Relaxed | Loom channel_hint; herd7 +handoff | Miss history only tunes bounded spinning; lock decides. |
 | ritsu/channel_hint.rs:35 | self.misses.store | Relaxed | Loom channel_hint | Miss history only tunes bounded spinning; lock decides. |
@@ -78,30 +84,30 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu/fs/cursor.rs:98 | self.shared.store | SeqCst | herd7 cursor | Sharing invalidates private offset optimization; not the cursor lease proof. |
 | ritsu/fs/cursor.rs:123 | self.shared.load | SeqCst | herd7 cursor | Sharing invalidates private offset optimization; not the cursor lease proof. |
 | ritsu/future/gate_steps.rs:7 | cell.swap | AcqRel | iRC11 future_gate | RMW carries wakes through coalescing and retirement. |
-| ritsu/io/deadline_tests.rs:242 | looks.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/deadline_tests.rs:356 | self.0.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/deadline_tests.rs:367 | called.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/deadline_tests.rs:369 | called.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/deadline_tests.rs:374 | called.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/delayed.rs:14 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/delayed.rs:48 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/delayed.rs:50 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/delayed.rs:52 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/edge.rs:115 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/edge.rs:144 | first.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/edge.rs:145 | second.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/io/deadline_tests.rs:242 | looks.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/deadline_tests.rs:356 | self.0.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/deadline_tests.rs:367 | called.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/deadline_tests.rs:369 | called.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/deadline_tests.rs:374 | called.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/delayed.rs:14 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/delayed.rs:48 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/delayed.rs:50 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/delayed.rs:52 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/edge.rs:115 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/edge.rs:144 | first.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/edge.rs:145 | second.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/io/interrupt.rs:4 | cell.swap | AcqRel | iRC11 interrupt | Chain pending changes through exchange; OS delivery assumed. |
-| ritsu/io/kqueue.rs:528 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/kqueue.rs:580 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/kqueue.rs:603 | deletes.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/kqueue.rs:614 | deletes.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/kqueue.rs:787 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/linux.rs:444 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/linux.rs:502 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/linux.rs:523 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/linux.rs:617 | old.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/linux.rs:618 | live.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/linux.rs:619 | count.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/io/kqueue.rs:528 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/kqueue.rs:580 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/kqueue.rs:603 | deletes.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/kqueue.rs:614 | deletes.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/kqueue.rs:787 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/linux.rs:444 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/linux.rs:502 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/linux.rs:523 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/linux.rs:617 | old.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/linux.rs:618 | live.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/linux.rs:619 | count.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/io/occupancy_access.rs:8 | self.0.store | Relaxed | iRC11 driver_occupancy; herd7 +handoff | Owner adds before checking; concurrent removal may cost an extra look. |
 | ritsu/io/occupancy_access.rs:11 | self.0.load | Relaxed | iRC11 driver_occupancy; herd7 +handoff | Owner adds before checking; concurrent removal may cost an extra look. |
 | ritsu/io/parker.rs:42 | self.0.load | Acquire | Loom io_driver | Acquire the current token before selecting or resuming a wait. |
@@ -110,30 +116,30 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu/io/parker.rs:61 | self.0.store | SeqCst | Loom io_driver | Single owner; announce before scanning, clear on abort. |
 | ritsu/io/parker.rs:74 | fence | SeqCst | Loom io_driver; herd7 watchdog | Single owner; announce before scanning, clear on abort. |
 | ritsu/io/parker.rs:75 | self.0.load | SeqCst | Loom io_driver; herd7 watchdog | Single owner; announce before scanning, clear on abort. |
-| ritsu/io/parker.rs:80 | self.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/io/parker.rs:80 | self.0.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/io/plain.rs:27 | self.chosen.store | Relaxed | Loom io_driver; herd7 plain | Park CAS publishes choice to notifying exchange; late wakes may see next choice. |
 | ritsu/io/plain.rs:42 | self.chosen.load | Relaxed | Loom io_driver; herd7 plain | Park CAS publishes choice to notifying exchange; late wakes may see next choice. |
-| ritsu/io/plain.rs:54 | self.chosen.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/io/plain.rs:54 | self.chosen.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/io/readiness.rs:68 | self.reports.fetch_add | AcqRel | Loom readiness (model); → GenMC | Version ties clear to observation; new edge must survive stale clear. No wrap in cut. |
 | ritsu/io/readiness.rs:70 | self.reports.load | Acquire | Loom readiness (model); → GenMC | Version ties clear to observation; new edge must survive stale clear. No wrap in cut. |
 | ritsu/io/readiness.rs:82 | self.reports.update | AcqRel/Acquire | Loom readiness (model); → GenMC | Version ties clear to observation; new edge must survive stale clear. No wrap in cut. |
 | ritsu/io/readiness.rs:102 | self.stream.update | AcqRel/Acquire | Loom readiness (model); → GenMC | Version ties clear to observation; new edge must survive stale clear. No wrap in cut. |
 | ritsu/io/readiness.rs:303 | stream.load | Acquire | Loom readiness (model); → GenMC | Version ties clear to observation; new edge must survive stale clear. No wrap in cut. |
 | ritsu/io/readiness.rs:313 | stream.compare_exchange | AcqRel/Acquire | Loom readiness (model); → GenMC | Version ties clear to observation; new edge must survive stale clear. No wrap in cut. |
-| ritsu/io/readiness.rs:460 | stream.load | Acquire | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:530 | self.1.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:542 | check.1.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:549 | self.0.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:554 | self.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:576 | self.0.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:581 | self.0.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:602 | count.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:614 | count.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:628 | self.returned.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:662 | pause.returned.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:693 | self.completed.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:712 | nested.completed.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/readiness.rs:1052 | source.reports.store | Release | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/io/readiness.rs:460 | stream.load | Acquire | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:530 | self.1.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:542 | check.1.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:549 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:554 | self.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:576 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:581 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:602 | count.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:614 | count.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:628 | self.returned.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:662 | pause.returned.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:693 | self.completed.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:712 | nested.completed.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs:1052 | source.reports.store | Release | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/io/readiness_steps.rs:68 | flag.store | Release | iRC11 driver_stop; herd7 stop | Publish shutdown before stop is observed; not delivery. |
 | ritsu/io/readiness_steps.rs:69 | flag.load | Acquire | iRC11 driver_stop; herd7 stop | Publish shutdown before stop is observed; not delivery. |
 | ritsu/io/test_clock.rs:217 | self.woken.store | Release | herd7 clock | Exchange consumes published root wake; assumes clock driver service. |
@@ -148,31 +154,31 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu/io/worker.rs:445 | self.place.load | SeqCst | herd7 place → GenMC | Place orders migration and selection; table lock authorizes registration. |
 | ritsu/io/worker.rs:465 | self.place.load | SeqCst | herd7 place → GenMC | Place orders migration and selection; table lock authorizes registration. |
 | ritsu/io/worker.rs:489 | self.place.store | SeqCst | herd7 place → GenMC | Place orders migration and selection; table lock authorizes registration. |
-| ritsu/io/worker_tests.rs:42 | place.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:231 | self.0.attended.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:422 | parker.attended.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:431 | parker.looks.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:433 | parker.looks.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:503 | place.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:624 | looks.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:674 | done.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/io/worker_tests.rs:677 | done.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/io/worker_tests.rs:42 | place.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:231 | self.0.attended.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:422 | parker.attended.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:431 | parker.looks.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:433 | parker.looks.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:503 | place.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:624 | looks.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/worker_tests.rs:674 | done.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/worker_tests.rs:677 | done.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/occupancy_steps.rs:10 | slot.store | Relaxed | iRC11 channel_hint; herd7 +handoff | Stale occupancy affects probe only; lock rechecks. |
 | ritsu/occupancy_steps.rs:13 | slot.load | Relaxed | iRC11 channel_hint; herd7 +handoff | Stale occupancy affects probe only; lock rechecks. |
 | ritsu/primitives/park_atomic.rs:8 | word.fetch_sub | Acquire | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
 | ritsu/primitives/park_atomic.rs:9 | word.load | Acquire | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
 | ritsu/primitives/park_atomic.rs:10 | word.swap | Acquire | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
 | ritsu/primitives/park_atomic.rs:11 | word.swap | Release | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
-| ritsu/primitives.rs:814 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/primitives.rs:825 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/primitives.rs:864 | calls.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/primitives.rs:865 | peer.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/primitives.rs:934 | self.0.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/primitives.rs:949 | flag.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/primitives.rs:951 | flag.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/runtime/reply.rs:379 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/runtime/reply.rs:396 | old.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/runtime/reply.rs:397 | new.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/primitives.rs:814 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/primitives.rs:825 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/primitives.rs:864 | calls.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:865 | peer.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:934 | self.0.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/primitives.rs:949 | flag.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:951 | flag.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/runtime/reply.rs:379 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/runtime/reply.rs:396 | old.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/runtime/reply.rs:397 | new.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/runtime/return_handshake.rs:23 | pending.fetch_add | Release | iRC11 worker_returns; Loom credit | Gate exchange orders pending credit against full scan; reset preserves RMW chain. |
 | ritsu/runtime/return_handshake.rs:24 | parked_full.swap | AcqRel | iRC11 worker_returns; Loom credit | Gate exchange orders pending credit against full scan; reset preserves RMW chain. |
 | ritsu/runtime/return_handshake.rs:31 | pending.load | Acquire | iRC11 worker_returns; Loom credit | Gate exchange orders pending credit against full scan; reset preserves RMW chain. |
@@ -191,21 +197,21 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu/runtime.rs:266 | self.0[index].load | SeqCst | herd7 discovery | Idle and work bits must not both be missed. Locks authorize transfer. |
 | ritsu/runtime.rs:395 | self.cursor.fetch_add | Relaxed | GenMC cursor | Round-robin start only; no task publication. |
 | ritsu/sim/completion.rs:43 | NEXT.try_update | Relaxed/Relaxed | Miri completion_wins_before_cancel | Checked RMW allocates identity only; no reuse on exhaustion. |
-| ritsu/stdio.rs:371 | first.swap | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/stdio.rs:371 | first.swap | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/supervisor.rs:588 | self.next.fetch_add | Relaxed | Miri supervisor | Ticket identity only; uniqueness requires no wrap. |
 | ritsu/sync/token_steps.rs:5 | flag.swap | AcqRel | iRC11 token | Sticky cancellation carries prior writes to observer. |
 | ritsu/sync/token_steps.rs:8 | flag.load | Acquire | iRC11 token | Sticky cancellation carries prior writes to observer. |
 | ritsu/timed/condvar.rs:38 | self.timed.store | Relaxed | Loom timed; herd7 +handoff | Condition lock orders choice; late notification may end another wait early. |
 | ritsu/timed/condvar.rs:43 | self.timed.store | Relaxed | Loom timed | Condition lock orders choice; late notification may end another wait early. |
 | ritsu/timed/condvar.rs:53 | self.timed.load | Relaxed | Loom timed; herd7 +handoff | Condition lock orders choice; late notification may end another wait early. |
-| ritsu/uring/owner.rs:372 | hide_first_drain.swap | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:472 | hide_first_drain.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:838 | self.1.store | Release | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:881 | probe.1.load | Acquire | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:1409 | probe.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:1415 | count.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:1858 | monitor.0.hide_first_drain.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu/uring/owner.rs:1927 | hide_first_drain.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu/uring/owner.rs:372 | hide_first_drain.swap | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/uring/owner.rs:472 | hide_first_drain.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/uring/owner.rs:838 | self.1.store | Release | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/uring/owner.rs:881 | probe.1.load | Acquire | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/uring/owner.rs:1409 | probe.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/uring/owner.rs:1415 | count.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/uring/owner.rs:1858 | monitor.0.hide_first_drain.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/uring/owner.rs:1927 | hide_first_drain.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/uring/wake.rs:9 | self.0.store | SeqCst | Loom uring | Arm then locked inbox recheck or notifier takes the flag. |
 | ritsu/uring/wake.rs:18 | self.0.swap | SeqCst | Loom uring | Arm then locked inbox recheck or notifier takes the flag. |
 | ritsu/uring_transition.rs:47 | self.state.load | Acquire | Loom uring | CAS arbitrates dispatch and cancellation; retry uses observed phase. |
@@ -218,8 +224,8 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu-core-proto/driver.rs:394 | self.closed.load | SeqCst | herd7 driver | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs:500 | self.closed.load | SeqCst | GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs:505 | self.closed.store | SeqCst | herd7 driver; GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
-| ritsu-core-proto/driver.rs:568 | self.0.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/driver.rs:582 | waiter.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/driver.rs:568 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/driver.rs:582 | waiter.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/marks.rs:162 | self.asleep.fetch_and | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/marks.rs:166 | self.asleep.fetch_and | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/marks.rs:173 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
@@ -271,13 +277,13 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu-core-proto/metrics.rs:363 | self.publisher.load | Relaxed | Miri metrics::observations; GenMC publisher +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
 | ritsu-core-proto/metrics.rs:381 | block.2[at].store | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
 | ritsu-core-proto/metrics.rs:394 | slot.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:414 | stamp.ready.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/metrics.rs:415 | stamp.publisher.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/metrics.rs:414 | stamp.ready.store | Relaxed | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/metrics.rs:415 | stamp.publisher.store | Relaxed | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/probe.rs:67 | self.turns.busy.fetch_add | SeqCst | herd7 busy | Busy count orders last departure against idle observation; callbacks require lock. |
 | ritsu-core-proto/probe.rs:79 | self.turns.busy.fetch_sub | SeqCst | GenMC idle | Busy count orders last departure against idle observation; callbacks require lock. |
 | ritsu-core-proto/probe.rs:95 | self.turns.busy.load | SeqCst | herd7 busy; GenMC idle | Busy count orders last departure against idle observation; callbacks require lock. |
-| ritsu-core-proto/probe.rs:146 | self.1.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/probe.rs:159 | dropped.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/probe.rs:146 | self.1.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/probe.rs:159 | dropped.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/readiness.rs:283 | self.word(side).load | SeqCst | Loom publication_loom; Miri; → GenMC | Edge CAS publishes to ready reader. Version wrap and OS reports outside cut. |
 | ritsu-core-proto/readiness.rs:306 | self.word(side).compare_exchange | SeqCst/SeqCst | Loom publication_loom; Miri; → GenMC | Edge CAS publishes to ready reader. Version wrap and OS reports outside cut. |
 | ritsu-core-proto/room.rs:111 | self.0.fetch_or | AcqRel | Loom room_loom; GenMC seat | One stock word binds count, stop and return version. Acquire refreshes retry; no wrap proof. |
@@ -286,32 +292,32 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu-core-proto/room.rs:246 | 0.fetch_add | AcqRel | Loom room_loom; GenMC seat | One stock word binds count, stop and return version. Acquire refreshes retry; no wrap proof. |
 | ritsu-core-proto/room.rs:272 | 0.fetch_add | AcqRel | Loom room_loom; → GenMC | One stock word binds count, stop and return version. Acquire refreshes retry; no wrap proof. |
 | ritsu-core-proto/room.rs:323 | part.0.fetch_and | AcqRel | Loom room_loom; → GenMC | One stock word binds count, stop and return version. Acquire refreshes retry; no wrap proof. |
-| ritsu-core-proto/room.rs:624 | self.0.fetch_add | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/room.rs:641 | line.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/room.rs:642 | watch.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/room.rs:624 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/room.rs:641 | line.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/room.rs:642 | watch.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime/inspect.rs:39 | worker.queued.load | Relaxed | GenMC queued +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:39 | worker.pinned.load | Relaxed | GenMC pinned +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:104 | worker.turns.load | SeqCst | GenMC report +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:161 | turn.load | SeqCst | GenMC turns +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/lookout.rs:75 | worker.turns.load | Relaxed | Loom lookout (model) | Turn changes adjust sampling cadence only, not evidence of service. |
-| ritsu-core-proto/runtime/retirement.rs:158 | slot.store | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retirement.rs:196 | count.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retirement.rs:200 | gone.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retirement.rs:204 | gone.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retirement.rs:221 | count.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retirement.rs:227 | count.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retirement.rs:238 | gone.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:51 | self.0.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:61 | self.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:343 | calls.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:350 | calls.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:363 | calls.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:374 | self.0.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:495 | self.1.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:547 | disposed.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:556 | disposed.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:718 | replacement.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/runtime/retry_tests.rs:736 | replacement.0.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/runtime/retirement.rs:158 | slot.store | SeqCst | GenMC test U32 +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retirement.rs:196 | count.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retirement.rs:200 | gone.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retirement.rs:204 | gone.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retirement.rs:221 | count.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retirement.rs:227 | count.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retirement.rs:238 | gone.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:51 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retry_tests.rs:61 | self.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:343 | calls.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:350 | calls.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:363 | calls.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:374 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retry_tests.rs:495 | self.1.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/runtime/retry_tests.rs:547 | disposed.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:556 | disposed.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:718 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/retry_tests.rs:736 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime.rs:336 | shared.turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
 | ritsu-core-proto/runtime.rs:349 | slot.store | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
 | ritsu-core-proto/runtime.rs:364 | count.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC pinned +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
@@ -343,24 +349,24 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu-core-proto/runtime.rs:1546 | slot.store | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
 | ritsu-core-proto/sleep.rs:60 | bed.store | SeqCst | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
 | ritsu-core-proto/sleep.rs:67 | bed.load | SeqCst | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
-| ritsu-core-proto/source/attempt_tests.rs:17 | self.0.store | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:26 | target.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:75 | target.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:77 | other.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:79 | target.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:85 | other.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:119 | current.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:167 | io.promoted.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:168 | old.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:169 | current.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:173 | current.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:213 | target.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:235 | io.promoted.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:237 | io.promoted.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:240 | current.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:240 | other.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:241 | old.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/source/attempt_tests.rs:241 | cancelled.0.load | Relaxed | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/source/attempt_tests.rs:17 | self.0.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/source/attempt_tests.rs:26 | target.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:75 | target.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:77 | other.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:79 | target.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:85 | other.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:119 | current.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:167 | io.promoted.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:168 | old.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:169 | current.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:173 | current.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:213 | target.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:235 | io.promoted.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:237 | io.promoted.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:240 | current.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:240 | other.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:241 | old.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/source/attempt_tests.rs:241 | cancelled.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/source.rs:161 | self.shared.store | Relaxed | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
 | ritsu-core-proto/source.rs:237 | self.promoted.store | Relaxed | herd7 +handoff; GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu-core-proto/source.rs:243 | self.shared.load | Relaxed | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
@@ -374,9 +380,9 @@ candidates, **not results**. Test instrumentation is not a runtime protocol.
 | ritsu-core-proto/term.rs:63 | self.over.store | SeqCst | Loom publication_loom; Miri; herd7 term | Publish end under lock; fast reader acquires; registration also holds lock. |
 | ritsu-core-proto/term.rs:79 | self.over.load | SeqCst | Loom publication_loom; Miri; herd7 term | Publish end under lock; fast reader acquires; registration also holds lock. |
 | ritsu-core-proto/term.rs:115 | this.term.over.load | SeqCst | Loom publication_loom; Miri | Publish end under lock; fast reader acquires; registration also holds lock. |
-| ritsu-core-proto/term.rs:150 | self.1.fetch_add | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/term.rs:163 | released.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
-| ritsu-core-proto/term.rs:165 | released.load | SeqCst | none (test) | Test observation or fault injection only; not a runtime handoff. |
+| ritsu-core-proto/term.rs:150 | self.1.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/term.rs:163 | released.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/term.rs:165 | released.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/timers.rs:55 | self.first.load | SeqCst | Loom alarm_loom; → GenMC; herd7 alarm | Locked writer publishes first deadline before looking for waiter; no clock proof. |
 | ritsu-core-proto/timers.rs:67 | self.slot.load | SeqCst | Loom alarm_loom; → GenMC | Locked writer publishes first deadline before looking for waiter; no clock proof. |
 | ritsu-core-proto/timers.rs:71 | self.slot.store | SeqCst | Loom alarm_loom; → GenMC; herd7 alarm | Locked writer publishes first deadline before looking for waiter; no clock proof. |

@@ -54,15 +54,24 @@ def check():
             if line.startswith('| ritsu')]
     if not actual or len(actual) != len(rows):
         sys.exit(f'{len(rows)} review rows for {len(actual)} accesses')
+    probes = {}
     for i, (site, row) in enumerate(zip(actual, rows), 1):
         if tuple(row[:3]) != site or len(row) != 5 or not all(row):
             sys.exit(f'Review {DOC} row {i}: expected {site}, found {row}')
         tool = row[3].split('→')[0]
-        if tool != 'none (test)' and not re.search(r'\b(iRC11|Loom|Miri|herd7|GenMC)\b', tool):
+        if not re.search(r'\b(iRC11|Loom|Miri|herd7|GenMC)\b', tool):
             sys.exit(f'No checker for {site}')
-    tests = sum(row[3] == 'none (test)' for row in rows)
-    print(f'{len(actual)} atomic sites = {len(rows)} rows; {tests} test, '
-          f'{len(rows) - tests} mapped to a checker')
+        if tool.startswith('GenMC test'):
+            kind = re.fullmatch(r'GenMC test (Bool|Usize|U32|U64) \+handoff', tool)
+            op = site[1].split('.')[-1]
+            if not kind or op not in ('load', 'store', 'swap', 'fetch_add', 'fetch_sub'):
+                sys.exit(f'Review test cut for {site}')
+            key = kind[1], op, site[2]
+            probes[key] = probes.get(key, 0) + 1
+    tests = sum(probes.values())
+    print(f'{len(actual)} atomic sites = {len(rows)} rows mapped to checkers; '
+          f'{len(rows) - tests} runtime, {tests} test in {len(probes)} GenMC cuts')
+    return probes
 
 
 if __name__ == '__main__':
