@@ -104,6 +104,38 @@ counts, not kernel instructions. Joined's highest syscall slopes are two
 `recvfrom`, one `sendto` and about 1.1 `epoll_pwait` per forced reply; the two
 reads include the failed attempt to re-enroll for another packet.
 
+### Ranked exclusive functions on every arm
+
+Rows are ranked within each column by the later slope. Each cell records
+`function: early → late` in server Ir/reply. These are exclusive counts, not
+sums of caller and callee costs. `read` and `write` distinguish monomorphs.
+
+| Rank | Present Ritsu | Tokio | Shared lazy | Shared adaptive | Joined |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | `Attempt::poll` read: 443→443 | `Context::run`: 288→299 | `run_worker`: 407→411 | `run_worker`: 385→394 | `run_worker`: 377→382 |
+| 2 | `LocalExecutor::run_until_stopped`: 239→239 | `Registration::poll_ready`: 222→222 | `Shared::has_work`: 345→376 | `Io::poll_until` read: 245→245 | `Io::poll_until` read: 245→245 |
+| 3 | `Reactor::dispatch`: 249→234 | `TcpStream::poll_read_priv`: 168→168 | `Io::poll_until` read: 245→245 | `Header::schedule`: 162→162 | `Header::schedule`: 162→162 |
+| 4 | `Signal::transition`: 205→205 | `ScheduledIo::poll_readiness`: 164→164 | `Duty::sleep`: 227→234 | `Readiness::edge`: 117→117 | `Readiness::edge`: 117→117 |
+| 5 | `__aarch64_cas4_acq`: 184→182 | `Instant::now`: 118→118 | `__aarch64_cas4_acq`: 195→207 | `Driver::collect`: 107→109 | `Duty::sleep_owned`: 110→110 |
+| 6 | `EventQueue::notify_guarded`: 179→179 | libc `__internal_syscall_cancel`: 117→117 | `__aarch64_swp4_rel`: 156→166 | `__aarch64_cas4_acq`: 102→104 | `Driver::collect`: 105→109 |
+| 7 | `__aarch64_swp4_rel`: 147→146 | `Context::park_internal`: 100→100 | `Queue::wait`: 160→160 | `Io::poll_until` write: 97→97 | `__aarch64_cas4_acq`: 105→105 |
+| 8 | `Enrollment::poll`: 124→124 | `Timespec::sub_timespec`: 98→98 | `Instant::now`: 151→157 | `Duty::park`: 89→88 | `Io::poll_until` write: 97→97 |
+| 9 | libc `__internal_syscall_cancel`: 116→116 | libm `pow`: 98→98 | `Header::schedule`: 158→157 | `Instant::now`: 80→88 | libc `__internal_syscall_cancel`: 87→87 |
+| 10 | `Instant::now`: 113→94 | `ScheduledIo::wake`: 90→90 | `Duty::park`: 130→148 | libc `__internal_syscall_cancel`: 87→87 | `Instant::now`: 87→86 |
+
+The combined top-ten drift is 1.82%, 0.75%, 3.89%, 1.32% and 0.55%,
+respectively, even though a few individual clock and park rows drift more.
+The controls put readiness checks and scheduling in different bodies rather
+than skipping those obligations. The recurring shared-lazy work that the
+present core does not do is the repeated `Shared::has_work` check inside
+its sleep and offer protocol, electing/handing off the event role in
+`Duty::sleep` and `Duty::park`, and watching peers across timed waits.
+At the larger slope the last three prototype arms' streaming read/write
+polls are all about 100/97 Ir/reply; the present stream costs 83/64 in its
+read/write `Attempt::poll`. Tokio's largest stream row is readiness
+registration (116.5 Ir/reply), not its worker loop. That is why a stream
+cannot recover the cost of repeatedly parking the scheduler.
+
 ### Where the largest joined costs go
 
 Ranked by exclusive instructions per forced reply on the larger slope; the
@@ -187,8 +219,22 @@ for runner in ubuntu-24.04 github-arm64; do
 done
 ```
 
-Download each architecture's artifacts separately; compare shared rounds by
-host and scenario. Require at least three qualified matches on each host and
-check the existing adaptive-reference CPU and service limits before ranking
-arms. Keep raw rows, environment, throughput, lag and p99.9. If the result
-qualifies, run the separate same-depth replay screen before any paid run.
+After the two runs finish, preserve their artifacts separately and apply the
+paired gate. It requires one revision, stable 1.101.0 and all six hosts, at
+least three qualified common rounds per cell and host, the duplicate within
+3%, and the separate attributed help rows. It reports CPU/reply, p99 and
+p99.9 together. An exit of 1 misses a limit; 2 is no verdict. The gate is
+not a substitute for green Actions correctness jobs (including settled-idle
+and socket/timer service checks). If both qualify, run the separate
+same-depth replay screen before any paid run.
+
+```sh
+gh run download "$x64_run" --repo mkusaka/ritsu -D free/x64
+gh run download "$arm64_run" --repo mkusaka/ritsu -D free/arm64
+python3 -B perf/echo-screen.py free
+```
+
+`python3 -B perf/test_echo_screen.py -v` tests the published dispatch with a
+local shell stub, feeds its selected scenarios through the result writer,
+and checks the reader against paired, regressed and missing evidence. It
+does not contact GitHub or run a timing sample.
