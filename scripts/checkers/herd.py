@@ -20,7 +20,7 @@ def op(path, anchor, receiver, method=None, **bindings):
     if len(set(line.strip() for line in lines)) != 1:
         raise ValueError((path, anchor, lines))
     line = lines[0]
-    call = re.search(r'\.(?:store|load|fetch_or|fetch_add|swap|compare_exchange)\(|\bfence\(',
+    call = re.search(r'\.(?:store|load|fetch_or|fetch_and|fetch_add|fetch_sub|swap|compare_exchange)\(|\bfence\(',
                      line[line.index(anchor):])
     start = line.index(anchor) + call.start()
     depth = 0

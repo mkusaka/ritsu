@@ -4050,3 +4050,10 @@ Relaxed take and return exposed stale bytes; relaxed mutex release exposed a
 race. These are two-thread cuts, not proofs of service, std or Rust aliasing.
 The external LLVM 23 port passed 77 unit tests. Can the upstream maintainers
 supply the missing parallel driver so both LLVM versions can run all of CTest?
+
+`python3 scripts/checkers/genmc.py sites` added 13 more two-thread cuts,
+each with two complete executions and a rejected control under each model.
+Eight assume a separate handoff. The [inventory](atomic-accesses.md) maps
+206 non-test operations and identifies 154 test sites. This is not a proof
+of every caller. In particular, the registered `spin-fmutex` counts change
+with newer Clang IR; use GenMC alongside independent checks, not alone.

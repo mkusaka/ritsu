@@ -57,10 +57,12 @@ def check():
     for i, (site, row) in enumerate(zip(actual, rows), 1):
         if tuple(row[:3]) != site or len(row) != 5 or not all(row):
             sys.exit(f'Review {DOC} row {i}: expected {site}, found {row}')
+        tool = row[3].split('→')[0]
+        if tool != 'none (test)' and not re.search(r'\b(iRC11|Loom|Miri|herd7|GenMC)\b', tool):
+            sys.exit(f'No checker for {site}')
     tests = sum(row[3] == 'none (test)' for row in rows)
-    gaps = sum(row[3].startswith('none') for row in rows) - tests
     print(f'{len(actual)} atomic sites = {len(rows)} rows; {tests} test, '
-          f'{len(rows) - tests - gaps} mapped, {gaps} explicit runtime gaps')
+          f'{len(rows) - tests} mapped to a checker')
 
 
 if __name__ == '__main__':

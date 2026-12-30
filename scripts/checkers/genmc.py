@@ -65,8 +65,14 @@ def prepare(name, directory):
     )
 
 
-def run(name, directory):
-    path, old, new, diagnostic = prepare(name, directory)
+def run(name, directory, site=None):
+    if site:
+        body, old, new, message = site
+        path = directory / "site.rs"
+        path.write_text(body)
+        diagnostic = f"Assertion violation: {message}"
+    else:
+        path, old, new, diagnostic = prepare(name, directory)
     # The harness targets GenMC's 64-bit thread ABI, not the host Rust runtime.
     harness = directory / "genmc.rs"
     harness.write_bytes((HERE / harness.name).read_bytes())
@@ -83,7 +89,7 @@ def run(name, directory):
                 "--edition=2021",
                 "--crate-type=lib",
                 "--cfg",
-                name,
+                "site" if site else name,
                 "--cfg",
                 "test",
                 "-Cpanic=abort",
@@ -140,7 +146,7 @@ def run(name, directory):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("park", "seat", "oneshot"))
+    parser.add_argument("model", choices=("park", "seat", "oneshot", "sites"))
     args = parser.parse_args()
     rust = subprocess.check_output(RUSTC + ["-vV"], text=True)
     checker = subprocess.check_output(
@@ -149,4 +155,10 @@ if __name__ == "__main__":
     if "LLVM version: 23." not in rust or "Built with LLVM 23." not in checker:
         raise SystemExit(f"expected rustc and GenMC on LLVM 23\n{rust}{checker}")
     with tempfile.TemporaryDirectory() as tmp:
-        run(args.model, Path(tmp))
+        if args.model == "sites":
+            from genmc_sites import sites
+
+            for name, *site in sites():
+                run(name, Path(tmp), site)
+        else:
+            run(args.model, Path(tmp))

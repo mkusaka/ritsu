@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -62,7 +62,7 @@ jobs:
           rustfmt +stable --edition 2021 --config skip_children=true --check scripts/checkers/genmc.rs
           "$GENMC" --version
           rustc +stable -vV
-          time for model in park seat oneshot; do
+          time for model in park seat oneshot sites; do
             python3 scripts/checkers/genmc.py "$model" || exit 1
           done
       - name: Run all registered tests

@@ -3,7 +3,7 @@
 
 use std::ffi::{c_char, c_void};
 use std::ptr::null_mut;
-#[cfg(not(oneshot))]
+#[cfg(any(park, seat))]
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 unsafe extern "C" {
@@ -34,6 +34,15 @@ pub extern "C" fn main() -> i32 {
     model::observe();
     unsafe { __VERIFIER_thread_join(thread.into()) };
     0
+}
+
+#[cfg(site)]
+mod model {
+    use super::check;
+    use std::sync::atomic::{Ordering::*, *};
+
+    pub fn init() {}
+    include!("site.rs");
 }
 
 #[cfg(park)]

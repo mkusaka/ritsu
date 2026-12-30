@@ -215,10 +215,12 @@ not exhaustive weak-memory exploration.
 
 ## GenMC on stable Rust IR
 
-**Three bounded checks, not a proof of the runtime.** The [driver](../scripts/checkers/genmc.py)
+**Bounded evidence alongside other tools, never alone.** One registered
+test (`spin-fmutex`) counts differently with newer Clang IR; details below.
+The [driver](../scripts/checkers/genmc.py)
 compiles the [harness](../scripts/checkers/genmc.rs) with stable Rust 1.101.0,
 `-O -Cpanic=abort --emit=llvm-ir`. It runs the actual operations, then changes
-one ordering in a temporary source tree and recompiles. For each model it
+one ordering or increment in a temporary source tree and recompiles. For each model it
 requires a completed search with at least one complete execution, then exit
 42 with the specified failure. A compile error or an interpreter crash is not
 a rejected control. The counts below are complete executions per memory model
@@ -229,6 +231,24 @@ on LLVM 23.1.8, not counts of all possible thread schedules.
 | `park` | 3 / 3 | One armed worker, one publisher. `Queued`, `sleep::tell`, set, bed, park CAS, optional ring lookup and take. A park that lost the CAS must see the notification; a ring selects the right bed and a notified take sees the publisher's byte. A timeout can precede the set. | `token::take` swap: `stale token` |
 | `seat` | 2 / 2 | One empty `room::Part`, one `give_back_at` fetch-add and one `Part::take`. Success consumes the unit, preserves the high return count and sees the returner's byte. This tests a visibility edge, not a claim that admission requires that byte. | Return fetch-add: `stale seat` |
 | `oneshot` | 4 / 4 | One `complete(7)` and one `poll_once` on the shared slot with a unit observer. A poll sees empty or 7. The publication edge belongs to the mutex, **not** a separate atomic slot. | Linux std mutex unlock swap: non-atomic race |
+
+`sites` adds [13 cuts](../scripts/checkers/genmc_sites.py) for previously
+unmapped [accesses](atomic-accesses.md). The same selector as herd7 reads
+each operation from Rust. Each case had two complete executions on both
+RC11 and IMM, and both rejected the control. Two threads, no wrap or retry:
+
+* `depart`, `claim`, `closed`, `idle`: a worker stops attending, a worker
+  claims a published bit, a driver closes, or the last busy turn leaves.
+  Observing the change must carry a prior byte; relax the observing load
+  or RMW to expose a stale byte. Not a claim that the caller needs that byte.
+* `cursor`: two visitors to the same zero cursor cannot both get ticket
+  zero. The ordering is already relaxed. Suppress the increment to expose
+  the duplicate. No fairness or distribution claim.
+* `queued`, `pinned`, `report`, `turns`, `count`, `publisher`, `ready`,
+  `promotion`: one sample after a **separate assumed handoff**, no overwrite.
+  Relax the harness release, not a production store already relaxed. A
+  concurrent unguarded sample can be stale and fields need not agree.
+  These checks do not prove the existence of that handoff in callers.
 
 One spawned thread and the main thread use GenMC's 64-bit create/join ABI.
 Storage is static; no allocator, unwinding or Rust thread runtime. Unexpected
@@ -266,7 +286,7 @@ cmake -S "$src" -B "$src/RelWithDebInfo" -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$(llvm-config-23 --prefix)" -DBUILD_TESTS=ON
 cmake --build "$src/RelWithDebInfo" -j2
 export GENMC="$src/RelWithDebInfo/bin/genmc"
-for model in park seat oneshot; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
+for model in park seat oneshot sites; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
 ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
 ```
 
@@ -278,7 +298,9 @@ on both LLVM 22 and 23 and runs all registered tests. **Not a green upstream
 suite:** the release registers `run-parallel` but does not ship
 `scripts/run-parallel.sh`. Also, `MODELS=rc11 scripts/fast-driver.sh` in the
 fork found no safety violation for `spin-fmutex` but counted 6,189 complete
-and 31,200 blocked executions instead of 1,719 and 8,484. Restore the missing
+and 31,200 blocked executions instead of 1,719 and 8,484. The same checker
+matched the old counts on Clang 17 IR, not Clang 23 IR. This isolates an
+input difference, not its cause or the validity of the extra paths. Restore the missing
 driver and compare that case's transformed IR and spin-loop annotations with
 LLVM 22 before trusting the port. Do not drop the test or change the expected
 counts to fit. No hosted timing yet.
