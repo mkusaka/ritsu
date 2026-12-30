@@ -45,7 +45,7 @@ cover cancellation, failure and shutdown, not just the successful transition.
 | [HPACK](hpack-proof.md) | Block loops enforce caps, update the table, latch errors and round-trip ordered fields. | Concrete Huffman paths tested against Appendix B. |
 | [HTTP/2 streams](http2-proof.md) | Live table preserves distinct IDs, single dispatch, credit and queue sums through retirement. | Starts at codec events; consumer progress open. |
 | [HTTP/2 memory](http2-output-proof.md#budget-lifetime) | Reservation, rollback, shrink and page transfer balance per owner. | Grant and final debit proved; RMWs and Drop exercised under bounded Loom. |
-| [HTTP/1.1 server](http-server-proof.md) | Final-head counts, flush and bounded drain gate reuse across requests. | Pipeline tested; async ordering, clock and unwind open. |
+| [HTTP/1.1 server](http-server-proof.md) | Final heads, send prefixes, clean return and bounded drain gate reuse. End preserves the next scan suffix. Wait budgets checked. | Async call order, timer delivery and panic capture tested, not proved. |
 | [HTTP/1.1 client](http-client-proof.md) | Exchange phases gate reuse; parsed-origin histories never restore stripped credentials. | URL and async adapters tested. |
 | [Pool](http-client-proof.md) | Checkout preserves distinctness in an age-ordered deque. | Origin map and clock assumed; permit cancellation and wake tested. |
 | [WebSocket](websocket-proof.md) | Split decoding, masking and queued output preserve payload order through partial writes. | Block append contract assumed; lease drop and wake tested. |

@@ -23,6 +23,27 @@ pub(super) fn account(received: &mut u64, added: u64, remaining: u64, limit: Opt
     }
 }
 
+/// A caught panic is a failure even if the exchange was already returned.
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out.is_none() <==> outcome.is_some() && outcome.unwrap().is_ok(),
+    out == match outcome { None => Some(panicked), Some(Err(e)) => Some(e), Some(Ok(())) => None },
+))]
+pub(super) fn failure<E>(outcome: Option<Result<(), E>>, panicked: E) -> Option<E> {
+    match outcome {
+        Some(Ok(())) => None,
+        Some(Err(error)) => Some(error),
+        None => Some(panicked),
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(ensures
+    *final(failure) == Some(status), !*final(keep),
+))]
+pub(super) fn reject<S>(failure: &mut Option<S>, keep: &mut bool, status: S) {
+    *failure = Some(status);
+    *keep = false;
+}
+
 /// The handler either returns its one connection or takes it out of HTTP.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Slot<T> {

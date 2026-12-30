@@ -48,10 +48,30 @@ INPUT = [
 ]
 
 if __name__ == "__main__":
-    refuse("crates/ritsu-http", "src/server_steps.rs", "proofs/http_server.rs", SERVER,
-           also=["src/transport_steps.rs"])
-    refuse("crates/ritsu-http", "src/transport_steps.rs", "proofs/http_server.rs", TRANSPORT,
-           also=["src/server_steps.rs"])
+    server = "proofs/http_server.rs"
+    sources = {"steps": "src/server_steps.rs", "transport_steps": "src/transport_steps.rs",
+               "wait": "src/server_wait.rs"}
+    for module, routine, changes in [
+        ("wait", "head", [("exchange header and idle", "if idle {", "if !idle {")]),
+        ("wait", "body", [
+            ("restart accumulated wait", ".saturating_sub(waited)", ".saturating_sub(0)"),
+            ("ignore total limit", ".body_total_timeout\n        .min(rate)", ".body_timeout\n        .min(rate)"),
+            ("ignore rate allowance", ".min(rate)", ""),
+            ("ignore piece limit", ".min(config.body_timeout)", ""),
+        ]),
+        ("steps", "failure", [("treat panic as clean", "None => Some(panicked),\n    }", "None => None,\n    }")]),
+        ("steps", "reject", [("keep a timed out request", "*keep = false;", "*keep = true;"),
+                             ("lose rejection status", "*failure = Some(status);", "*failure = None;")]),
+        ("transport_steps", "end_send", [("release on failed resume", "result?;", "let _ = result;")]),
+        ("transport_steps", "buffered", [("replay old input", "&input[start..]", "&input[..]")]),
+    ]:
+        refuse("crates/ritsu-http", sources[module], server, changes,
+               "--verify-only-module", module, "--verify-function", routine,
+               also=[path for name, path in sources.items() if name != module])
+    refuse("crates/ritsu-http", sources["steps"], server, SERVER,
+           also=[sources["transport_steps"], sources["wait"]])
+    refuse("crates/ritsu-http", sources["transport_steps"], server, TRANSPORT,
+           also=[sources["steps"], sources["wait"]])
     root = "ritsu-http-proto/proofs/framing.rs"
     crates = ROOT / "crates"
     files = reached([crates / root], {})

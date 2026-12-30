@@ -214,6 +214,8 @@ impl Response {
 }
 
 use crate::server_steps::{self as steps, Next, Route, Sending, Slot, Write};
+#[path = "server_wait.rs"]
+mod wait;
 
 /// Connection state lent to the handler for one exchange.
 struct Core<S> {
@@ -279,7 +281,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if self.io.buffered().is_empty() {
             self.io.relax();
             let shutdown = self.shutdown.clone();
-            let first = timeout(self.config.idle_timeout, self.io.fill());
+            let first = timeout(wait::head(&self.config, true), self.io.fill());
             match either(first, shutdown.cancelled()).await {
                 Either::Left(Ok(Ok(1..))) => (),
                 Either::Left(Ok(_)) => return Ok(None),
@@ -291,7 +293,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 }
             }
         }
-        let limit = self.config.header_timeout;
+        let limit = wait::head(&self.config, false);
         let head = async {
             loop {
                 let (used, head) = parser.parse(self.io.buffered())?;
@@ -383,17 +385,12 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             Some(rate) => rate.allowance(self.received),
             None => Duration::MAX,
         };
-        config
-            .body_total_timeout
-            .min(rate)
-            .saturating_sub(self.waited)
-            .min(config.body_timeout)
+        wait::body(config, rate, self.waited)
     }
 
     /// Choose the response in case the handler gives up on this request.
     fn reject(&mut self, status: Status) {
-        self.failure = Some(status);
-        self.keep_alive = false;
+        steps::reject(&mut self.failure, &mut self.keep_alive, status);
     }
 
     /// Whether the connection can survive this exchange, judged when the
@@ -956,11 +953,7 @@ impl<S: AsyncRead + AsyncWrite> ServerConnection<S> {
             };
             let outcome = guarded(|| async { handler(exchange).await }).await;
             let returned = desk.collect().await;
-            let failure = match outcome {
-                Some(Ok(())) => None,
-                Some(Err(error)) => Some(error),
-                None => Some(Error::HandlerPanicked),
-            };
+            let failure = steps::failure(outcome, Error::HandlerPanicked);
             let Some(returned) = returned else {
                 return failure.map_or(Ok(()), |error| Err((Stage::Handler, error)));
             };

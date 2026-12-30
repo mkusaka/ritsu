@@ -62,9 +62,12 @@ spec fn wire(buffers: Seq<&[u8]>, i: int) -> Seq<u8>
 // At any cut the handler can stop reading and leave the remainder to
 // drain. Limits may change between calls. Only positive successful reads
 // deliver bytes, including after a previously unlimited prefix.
-fn read_then_drain(body: &mut body::BodyDecoder, buffers: &[&[u8]], dst: &mut [u8],
-    limits: &[Option<u64>], budget: u64)
-    requires old(body).wf(), old(dst).len() > 0,
+fn read_then_drain<T,F:Fn(&[u8])->Result<T,ParseError> + Copy>(body: &mut body::BodyDecoder,
+    buffers: &[&[u8]], dst: &mut [u8], limits: &[Option<u64>], budget: u64,
+    h: &mut scan::Head<T>, line: F)
+    requires old(body).wf(), old(dst).len() > 0, old(h).wf(), old(h).failure.is_none(),
+        forall|s:&[u8]| call_requires(line,(s,)),
+        forall|s:&[u8],r:Result<T,ParseError>| call_ensures(line,(s,),r) ==> scan::action(line)(s@)==r,
 {
     let mut received = 0u64;
     let mut i = 0usize;
@@ -74,6 +77,9 @@ fn read_then_drain(body: &mut body::BodyDecoder, buffers: &[&[u8]], dst: &mut [u
     proof { body.empty_prefix(); }
     while i < buffers.len()
         invariant i <= buffers.len(), j <= limits.len(), body.wf(), dst.len() > 0,
+            h.wf(), h.failure.is_none(),
+            forall|s:&[u8]| call_requires(line,(s,)),
+            forall|s:&[u8],r:Result<T,ParseError>| call_ensures(line,(s,),r) ==> scan::action(line)(s@)==r,
             i < buffers.len() ==> start <= buffers@[i as int].len(),
             received == if delivered <= u64::MAX { delivered } else { u64::MAX as int },
             i < buffers.len() ==> old(body).consumed(*body,
@@ -96,6 +102,11 @@ fn read_then_drain(body: &mut body::BodyDecoder, buffers: &[&[u8]], dst: &mut [u
             }
             if let Ok(Some(true)) = result {
                 assert(body.done() && left <= budget);
+                let next = transport_steps::buffered(input, start);
+                assert(input@.take(start as int) + next@ =~= input@);
+                assert(old(body).consumed(*body, wire(buffers@, i as int) + input@.take(start as int),
+                    delivered+budget-left));
+                let _ = h.feed(next, line);
                 return;
             }
             let ghost middle = *body;
@@ -109,6 +120,9 @@ fn read_then_drain(body: &mut body::BodyDecoder, buffers: &[&[u8]], dst: &mut [u
                     assert(body.done() && balance <= budget &&
                         old(body).consumed(*body, a+b, delivered+budget-balance));
                 }
+                let next = transport_steps::buffered(more[k], cut);
+                assert(more@[k as int]@.take(cut as int) + next@ =~= more@[k as int]@);
+                let _ = h.feed(next, line);
             }
             return;
         }
@@ -193,7 +207,7 @@ fn head_history<T,F:Fn(&[u8])->Result<T,ParseError> + Copy>(h: &mut scan::Head<T
             forall|s:&[u8],r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> scan::action(start)(s@)==r,
         decreases fills.len()-i,
     {
-        let offered = &input[pos..];
+        let offered = transport_steps::buffered(&input, pos);
         let result = h.feed(offered, start);
         assert(h.total <= old(h).limits.head_bytes);
         let Ok((used, done)) = result else { return; };

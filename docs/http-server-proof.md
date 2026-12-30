@@ -34,7 +34,8 @@ checks the adapter with both a complete and a missing final blank line.
 [Controls](../scripts/http-server-proof.py) run in `library-proofs`.
 
 This is safety at call boundaries, not verification of `run_staged`'s
-future. The client counts accepted heads, not bytes observed by the peer.
+future. The client counts accepted heads and compares offered and accepted send
+prefixes, not bytes observed by the peer.
 The encoder, stream and decoder must report their outcomes truthfully;
 a failed encoding leaves the state unchanged. In-memory completion is the
 single successful write of the declared payload followed by finish. A
@@ -48,6 +49,15 @@ take the same one again. `Taken` and `Returned` stay distinct. This assumes
 one settlement per loan, an unpoisoned lock and execution of `Exchange`'s
 destructor on ordinary return. Notification delivery and application tasks
 that retain an exchange are not covered.
+
+`failure` maps a caught panic or error to failure independently of when
+settlement happened. The connection trace requires a successful handler
+outcome before drain, and runs `finish` on clean return. Dropping an
+exchange is not itself a failure: a short fixed response cannot finish,
+but a streamed chunk can be followed by an automatic terminal chunk and
+then another request. `exchange_drop_requires_a_clean_finish_before_another_handler`
+checks both and a panic after settlement. The stronger rule that every
+such drop retires the connection would change this behavior.
 
 ## From bytes to End
 
@@ -75,6 +85,12 @@ consumed bytes, not just an announced remainder. The rate counters
 saturate. An unlimited request has no delivery bound. A rejected call can
 have written into the destination; the limit is on successful delivery,
 not on bytes examined before rejection. Discard has its own budget.
+On End in the current buffer or a later refill, the proof now calls the
+transport's `buffered` and offers the result to the next `Head::feed`.
+The prefix charged through End concatenated with that suffix recovers
+the last buffer exactly. An empty suffix supplies no bytes; `head_history`
+checks the refill case separately. The caller must retain that buffer and
+cursor unchanged between drain and scan.
 
 ## Transport prefixes
 
@@ -92,11 +108,25 @@ interim. The accepted prefix equals the prefix of the concatenated slices.
 A stopped send denies another send and return to parsing. On completion
 the head has been cleared and the transport still needs the successful
 flush path to release admission. The stream must report the actual prefix
-and the async caller must not clear the poison before success. The wire
+and the async caller must pass the actual `resume` result to `end_send`.
+That step releases poison only on success. `connection` carries it through
+all sends: at every admission the concatenation of their receipts equals
+the concatenation offered, including any previously sent interim prefix
+once per send. This assumes the adapter supplies one send record for each
+send in order, with the actual encoded bytes. The proof does not derive
+these records from the handler calls. The wire
 test `head_and_body_leave_in_one_call_and_survive_every_partial_write`
 checks call counts on both copying paths and across vectored writes.
 
 ## Wait and shutdown boundaries
+
+[Wait selection](../crates/ritsu-http/src/server_wait.rs) chooses idle
+before the first byte and header for the scan, given the caller's phase.
+For body reads the result is the largest nonnegative wait allowed by the
+piece limit and the remaining total and rate credit, zero when exhausted.
+`deadline` checks any monotone pair of samples: charging their difference
+cannot increase the same budget, and reaching total or rate leaves zero.
+See the [duration assumptions](tcb.md#http-server-waits-and-return).
 
 `next_head` races idle fill against shutdown, then times the whole scan.
 `read_body` times all framing steps until payload or End. The total and rate
@@ -106,7 +136,12 @@ permission, must flush before waiting for the body. The flush loop, drain,
 write close and final discard each have a timeout. Tests exercise these
 paths; the proof does not establish timer registration. The operation wins
 if ready at expiry. A nonreturning poll cannot be interrupted, and durations
-outside the clock's range need not expire.
+outside the clock's range need not expire. `ready_pipeline_wins_even_with_no_wait_budget`
+gets two successful responses with all four waits set to zero. Thus a
+clock sample alone does not imply close or 408. After a reported body
+timeout, `reject` stores the supplied fallback (408 here) and denies reuse;
+the handler may still answer. A head timeout takes the terminal refusal
+path. The mapping of timer results to those calls is tested, not proved.
 
 The age sample at response start can deny persistence but never cuts a
 response short. It is not an idle timer. There is no request-count limit
@@ -120,9 +155,12 @@ The remaining proof boundary includes the concrete request-line, Host,
 Expect and Upgrade adapters, response serialization around the verified
 [wire operations](http-framing.md), allocation and standard collections,
 stream prefix and flush reports, and the ordering of calls across poll,
-panic and drop. In particular `Instant` arithmetic, duration subtraction,
-`Pin::as_mut` and unwind payloads lack the specifications needed here. No
-proof of end-to-end async service or liveness is claimed.
+panic and drop. Minimal Verus probes: `async fn drive() { async {}.await; }`
+rejects the coroutine type, `std::panic::catch_unwind(|| ())` the closure's
+`UnwindSafe` bound, and `a.saturating_sub(b)` on `std::time::Duration`
+the unsupported method. A proof across these cuts needs coroutine state
+and cancellation semantics, unwind and destructor contracts and a clock
+model for polling. No end-to-end service or liveness proof is claimed.
 
 Recheck the server decisions, scanner composition and negative controls:
 

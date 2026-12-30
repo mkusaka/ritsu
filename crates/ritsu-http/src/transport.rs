@@ -93,7 +93,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     }
 
     pub fn buffered(&self) -> &[u8] {
-        &self.input[self.start..]
+        steps::buffered(&self.input, self.start)
     }
 
     pub fn consume(&mut self, count: usize) {
@@ -161,9 +161,8 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             let count = write_once(&mut self.stream, &mut self.pace, &parts, limit).await?;
             sent += steps::advance(&mut self.sent, head.len(), count);
         }
-        self.resume(limit).await?;
-        self.broken = false;
-        Ok(())
+        let result = self.resume(limit).await;
+        steps::end_send(&mut self.broken, result)
     }
 
     /// Send the pending output. After dropping the future, any later write
