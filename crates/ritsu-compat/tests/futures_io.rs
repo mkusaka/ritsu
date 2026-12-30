@@ -58,6 +58,48 @@ fn transient_read_errors_schedule_a_retry() {
 }
 
 #[test]
+fn persistent_transient_errors_leave_the_worker_available() {
+    use ritsu::io::{PollRead, PollState};
+    use std::{
+        sync::mpsc,
+        task::{Context, Poll},
+    };
+
+    struct Retry(usize, mpsc::Sender<()>);
+    impl PollRead for Retry {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            _: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.0 += 1;
+            if self.0 == 64 {
+                self.1.send(()).unwrap();
+            }
+            let kind = if self.0 % 2 == 0 {
+                ErrorKind::Interrupted
+            } else {
+                ErrorKind::WouldBlock
+            };
+            Poll::Ready(Err(kind.into()))
+        }
+    }
+
+    let rt = ritsu::Runtime::new(1, 4).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let retry = rt
+        .spawn(async move { Compat::new(Retry(0, tx)).read(&mut [0]).await })
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    within(async {
+        rt.spawn(async {}).unwrap().await.unwrap();
+        retry.abort();
+        assert!(retry.await.unwrap_err().is_cancelled());
+    });
+}
+
+#[test]
 fn ritsu_stream_round_trip_through_futures_io() {
     const TOTAL: usize = 1 << 20;
     let ex = LocalExecutor::new();
