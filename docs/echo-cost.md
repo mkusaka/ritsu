@@ -152,6 +152,18 @@ cannot qualify the cut. The first smaller alarm slope is also noisy (6.4%
 drift); the disappearing alarm body and mutex are the direct counts, not a
 claim that 127 Ir/reply was all alarm work.
 
+The 512/1,024/2,048 repeat finds 131→109 Ir for the two park-exit bodies,
+56→0 for the alarm body and 14.4→1.3 for waker-drain destruction. At 2,048
+verified replies the four revisions used **6,946,781 → 6,920,275 → 6,750,293
+→ 6,695,907 Ir** and **80,023 → 79,846 → 75,998 → 75,972 linked RMWs**.
+The strace totals were **8,958 → 8,918 → 9,096 → 8,918**. The step with an
+increase in raw strace totals changes between the two runs; the repeat's
+alarm step has more futex calls and empty event looks, not an added timerfd
+arm on the empty path. The larger whole-server slopes were 3,150→3,161→
+3,053→3,060 Ir/reply. Do not assign the smaller whole-server changes to a
+cut when their signs reverse; use the direct path counts. Across the bundle,
+both largest samples used fewer instructions, atomics and syscalls.
+
 Only the dedicated epoll owner sets its timerfd, so an empty deadline snapshot
 can skip the alarm mutex. A remote new minimum still interrupts the queue;
 no lock is bypassed for a nonempty deadline. The epoll unit test exercises a
