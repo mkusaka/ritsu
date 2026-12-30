@@ -3780,3 +3780,13 @@ of connection credit the reader consumed 65,536 bytes even beside 99.
 Run `cargo +stable test --locked -p ritsu-http-proto --features unstable-h2 --lib h2::streams::tests -- --nocapture`.
 These tests assume storage and peer service, not wire delivery. Is the extra
 memory worth the progress under a measured upload workload?
+
+## Idle connection allocation census
+
+2026-12-31 — [Method and owner tables](connection-memory.md). Build the
+isolated `perf/connmem` workspace on stable in release mode and run
+`python3 perf/connmem/check.py`. On macOS arm64 the 17 KiB TLS prototype
+saved 1024 requested bytes on both cores at 95 busy allocation calls in
+either arm. The stream tests passed. These are allocator observations and
+tests, not proofs or speed measurements. The default stays at 18 KiB. Does
+fragmentation change p99 or CPU on Linux x64 and ARM?
