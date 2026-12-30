@@ -41,7 +41,15 @@ def project(code, poll=False):
         code = once(code, "return Poll::Pending;", "continue;")
         code = once(code, "Poll::Ready(result)", "result")
         code = once(code, "self.source.polls.subscribe()", "self.source.futures.listen()")
-        code = code.replace("ready!(poll_budget(slot, cx));", "coop::checkpoint().await;")
+        code = once(code, "ready!(poll_budget(slot, cx, false)); loop {",
+                    "coop::checkpoint().await; loop {")
+        code = once(code, "continue; } ready!(poll_budget(slot, cx, false));",
+                    "continue; } coop::checkpoint().await;")
+    # An interruption may suspend earlier without a budget, but leaves the
+    # same listener in place. The trace counts attempts, not scheduler polls.
+    retry = "retry_interrupted(self.failure.get().copied())?; "
+    checkpoint = "ready!(poll_budget(slot, cx, true));" if poll else "coop::retry_interrupted().await;"
+    code = once(code, retry + checkpoint, retry + "coop::checkpoint().await;")
     code = once(code, "let mut listener = None;", "let mut listener = None::<usize>;")
     # Keep branches, listener moves and loop control. The trace supplies
     # operation outcomes and the failure observed at each retry check.
@@ -188,8 +196,10 @@ def check_budget(source):
     _, rest = source.split("fn poll_budget(")
     code, _ = rest.split("\n}\n", 1)
     body = " ".join(re.sub(r"//[^\n]*", "", code).split())
-    if body != ("slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> { "
-                "if coop::poll_checkpoint(cx).is_ready() { return Poll::Ready(()); } "
+    if body != ("slot: &mut Option<Listener>, cx: &mut Context<'_>, interrupted: bool) -> Poll<()> { "
+                "let budget = if interrupted { coop::poll_retry_interrupted(cx) } "
+                "else { coop::poll_checkpoint(cx) }; "
+                "if budget.is_ready() { return Poll::Ready(()); } "
                 "if let Some(wait) = slot { let _ = Pin::new(wait).poll(cx); } Poll::Pending"):
         raise ValueError("review deferred refresh")
 

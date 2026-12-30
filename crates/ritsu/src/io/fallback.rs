@@ -73,12 +73,15 @@ impl<T> Async<T> {
     /// Run a nonblocking read operation until it stops returning WouldBlock.
     /// Cancellation removes the wait. The operation never runs while suspended.
     pub async fn read_with<R>(&self, mut op: impl FnMut(&T) -> io::Result<R>) -> io::Result<R> {
+        // async-io's own helper would let a ready socket run unbounded.
+        coop::checkpoint().await;
         loop {
-            // async-io's own helper would let a ready socket run unbounded.
-            coop::checkpoint().await;
             match op(self.get_ref()) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => (),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.inner.readable().await?,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => coop::retry_interrupted().await,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.inner.readable().await?;
+                    coop::checkpoint().await;
+                }
                 result => return result,
             }
         }
@@ -145,10 +148,13 @@ fn poll_attempt<R>(
     mut arm: impl FnMut(&mut Context<'_>) -> Poll<io::Result<()>>,
     mut op: impl FnMut() -> io::Result<R>,
 ) -> Poll<io::Result<R>> {
+    ready!(coop::poll_checkpoint(cx));
     loop {
-        ready!(coop::poll_checkpoint(cx));
         match op() {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                ready!(coop::poll_retry_interrupted(cx));
+                continue;
+            }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
             result => {
                 *slot = None;
@@ -160,12 +166,13 @@ fn poll_attempt<R>(
         let wait = slot.get_or_insert_with(|| source.0.subscribe());
         if Pin::new(wait).poll(cx).is_ready() {
             *slot = None;
+            ready!(coop::poll_checkpoint(cx));
             continue;
         }
         let shared = Waker::from(source.clone());
         match arm(&mut Context::from_waker(&shared)) {
             Poll::Pending => return Poll::Pending,
-            Poll::Ready(Ok(())) => (),
+            Poll::Ready(Ok(())) => ready!(coop::poll_checkpoint(cx)),
             Poll::Ready(Err(e)) => {
                 *slot = None;
                 return Poll::Ready(Err(e));

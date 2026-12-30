@@ -26,6 +26,7 @@ pub(super) struct Socket {
     vectors: usize,
     fail_write: bool,
     interrupt: bool,
+    interrupt_read: bool,
     fail_flush: bool,
 }
 impl Default for Socket {
@@ -44,6 +45,7 @@ impl Default for Socket {
             vectors: 0,
             fail_write: false,
             interrupt: false,
+            interrupt_read: false,
             fail_flush: false,
         }
     }
@@ -79,6 +81,9 @@ impl PollRead for Socket {
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         self.reads += 1;
+        if self.interrupt_read {
+            return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+        }
         if std::mem::take(&mut self.pause_read) {
             return Poll::Pending;
         }
@@ -255,6 +260,20 @@ fn interrupted_write_and_short_final_goaway_keep_the_exact_suffix() {
     assert_eq!(w.pending(), 13);
     w.fail(&mut cx(), 0, Error::Protocol);
     assert_eq!(w.io.writes, 2);
+}
+
+#[test]
+fn interrupted_input_leaves_the_preface_and_its_deadline_in_place() {
+    let mut w = Wire::new(Socket::default());
+    w.io.frame(4, 0, 0, &[]);
+    w.io.interrupt_read = true;
+    w.read(&mut cx(), 0).unwrap();
+    assert!(w.next(0).unwrap().is_none());
+    assert_eq!(w.io.reads, 1);
+    assert_eq!(w.deadline(), 10000);
+    w.io.interrupt_read = false;
+    w.read(&mut cx(), 1).unwrap();
+    assert!(w.next(1).unwrap().is_some());
 }
 
 #[test]

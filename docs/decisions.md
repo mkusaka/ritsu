@@ -381,6 +381,7 @@ row itself only when new evidence confirms or refines it.
 | 0347 | 2026-12-30 | Alternate grants and retries with 10 ms expiry | rejected | With 1 seat an immediate submission can win every retry offer. The older retry rearms ahead of the next on every cycle, so the second gets 0 wakes. | [Schedule](progress.md#repeated-retry-losses) |
 | 0348 | 2026-12-30 | Return to idle after a split HTTP/1.1 empty line | adopted | Keeping the 10 s header timer after the LF caused a spurious 408 during a 20 s idle wait and delayed shutdown, while a lone CR still needs a deadline. | [Wait proof and tests](http-server-proof.md#wait-and-shutdown-boundaries) |
 | 0349 | 2026-12-31 | Do not reopen a failed server request body | adopted | A 1-byte collection limit on a 2-byte chunk could discard the body yet let a later read report success and expose trailers, while an HTTP/1 length rejected before reading can still be retried. | [HTTP/1 and HTTP/2 regression](../crates/ritsu-http/tests/request_body.rs), [HTTP/1 exchange regressions](../crates/ritsu-http/tests/server.rs) |
+| 0350 | 2026-12-31 | Spend the I/O poll budget on interrupted reads | adopted | The existing 64-unit task budget bounds retries in a Ritsu poll, and yielding after one interruption without a budget keeps an unconstrained probe or a foreign executor from spinning. | [checked-read tests](../crates/ritsu/tests/transfer.rs), [HTTP/2 deadline test](../crates/ritsu-http/src/h2/tests.rs) |
 
 ## Sources that disagree
 

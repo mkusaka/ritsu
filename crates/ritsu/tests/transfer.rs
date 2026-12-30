@@ -439,6 +439,79 @@ fn selected_pool_waiter_cancels_inside_its_own_callback() {
 }
 
 #[test]
+fn an_interrupted_unconstrained_read_returns_to_its_caller() {
+    use ritsu::{coop::unconstrained, io::append_some};
+    use std::{pin::pin, task::Poll};
+
+    // A finite script proves the first poll returns control without hanging a test.
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut source = Source(b"a", 0);
+    let mut dst = [0];
+    {
+        let mut read = pin!(unconstrained(read_some(&mut source, &mut dst)));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(read.as_mut().poll(&mut cx), Poll::Ready(Ok(1))));
+    }
+    assert_eq!(&dst, b"a");
+
+    let mut source = Source(b"b", 0);
+    let mut dst = vec![];
+    {
+        let mut read = pin!(unconstrained(append_some(&mut source, &mut dst, 1)));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        assert!(matches!(read.as_mut().poll(&mut cx), Poll::Ready(Ok(1))));
+    }
+    assert_eq!(&dst, b"b");
+}
+
+#[test]
+fn a_polled_read_spends_its_budget_on_interruptions() {
+    use ritsu::{
+        coop::DEFAULT_BUDGET,
+        io::{poll_read_some, PollRead, PollState},
+    };
+    use std::{future::poll_fn, task::Poll};
+
+    struct Reader(u32);
+    impl PollRead for Reader {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.0 == 0 {
+                dst[0] = b'a';
+                return Poll::Ready(Ok(1));
+            }
+            self.0 -= 1;
+            Poll::Ready(Err(io::ErrorKind::Interrupted.into()))
+        }
+    }
+
+    let mut state = PollState::new();
+    let mut dst = [0];
+    let mut source = Reader(1);
+    let cx = &mut Context::from_waker(Waker::noop());
+    assert!(poll_read_some(&mut source, &mut state, cx, &mut dst).is_pending());
+    assert!(matches!(
+        poll_read_some(&mut source, &mut state, cx, &mut dst),
+        Poll::Ready(Ok(1))
+    ));
+
+    let mut source = Reader(2 * DEFAULT_BUDGET);
+    let mut yielded = false;
+    let count = LocalExecutor::new().run_until(poll_fn(|cx| {
+        let result = poll_read_some(&mut source, &mut state, cx, &mut dst);
+        yielded |= result.is_pending();
+        result
+    }));
+    assert!(yielded);
+    assert_eq!(count.unwrap(), 1);
+    assert_eq!(&dst, b"a");
+}
+
+#[test]
 fn one_checked_read_repeats_interruptions_and_refuses_impossible_counts() {
     struct Script(Vec<io::Result<usize>>);
     impl AsyncRead for Script {
