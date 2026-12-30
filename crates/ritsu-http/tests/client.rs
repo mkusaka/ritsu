@@ -492,6 +492,28 @@ fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
 }
 
 #[test]
+fn system_model_pool_interrupted_stray() {
+    for interruptions in [1, 2, 65] {
+        let mut cached = vec![Step::Data(OK.into())];
+        cached.extend((0..interruptions).map(|_| Step::Interrupt));
+        cached.push(Step::Data(OK.replace("ok", "no").into()));
+        let (client, scripts) = Scripts::client(
+            [cached, vec![Step::Data(OK.into())]],
+            ClientConfig::default(),
+        );
+        within(async {
+            fetch(&client, Method::Get, "http://a/1").await.unwrap();
+            assert_eq!(
+                fetch(&client, Method::Post, "http://a/2").await.unwrap(),
+                b"ok"
+            );
+        });
+        assert_eq!(scripts.opened().len(), 2);
+        assert!(!scripts.opened()[0].1.contains("POST"));
+    }
+}
+
+#[test]
 fn system_model_pool() {
     for path in include_str!("../../../scripts/models/Pool.trace")
         .trim()
