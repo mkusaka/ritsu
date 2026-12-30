@@ -3766,3 +3766,15 @@ saved 1024 requested bytes on both cores at 95 busy allocation calls in
 either arm. The stream tests passed. These are allocator observations and
 tests, not proofs or speed measurements. The default stays at 18 KiB. Does
 fragmentation change p99 or CPU on Linux x64 and ARM?
+
+## Private TLS input after setup
+
+2026-12-31 — [Counts, scripts and limits](tls-idle.md). The `ritsu_tls_idle`
+experiment cut the idle census from 36,401 / 34,929 to 11,954 / 10,514
+requested bytes, not a cap after bulk traffic. Both arms took 90 allocation
+calls over the final 15 pairs. Four TLS proof roots passed, including the
+replacement decision and suffix under bounded read contracts. All 68 targeted
+TLS tests passed in each arm, including cancellation with TLS 1.2 and 1.3.
+This is not a proof of inner I/O or a timing result. Keep the default. Does
+the paired Linux screen pass, and is the extra setup work worth the saving
+for connections that have not promoted?

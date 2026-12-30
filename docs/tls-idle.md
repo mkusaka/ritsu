@@ -137,3 +137,43 @@ including one for all three coalesced records. This is not a kernel trace.
 With a fixed readiness schedule the promoted path uses the identical read
 size and calls; a smaller offer can limit a receive only once before promotion.
 The same `read_tls` slice copy remains. See [proof limits](tls-proof.md#what-the-verifier-checks).
+
+## Warm work and Linux comparison
+
+With no experiment flags in the environment, run
+`python3 perf/baseline.py h1cost --only tls-idle --rounds 0`. The driver
+builds the same revision twice, enabling `ritsu_tls_idle` only for `after`.
+The older `--only tls` compares against a pre-proof revision instead and is
+not this experiment. At `d4840b2e` with the new driver, same stable and host
+as above, one uncounted exchange, **both** arms per further exchange from
+(2N − N) / N:
+
+| Request / response bytes | N | Alloc / realloc | Copied bytes | Successful pipe reads |
+| --- | ---: | ---: | ---: | ---: |
+| 125 / 125 | 500 | 8 / 0 | 838 | 2 |
+| 125 / 16384 | 81 | 8 / 4 | 49615 | 2 |
+| 125 / 1048576 | 10 | 149 / 4 | 3148963 | 58 |
+| 1048576 / 125 | 10 | 149 / 4 | 3148963 | 58 |
+| 125 / 16384, 193-byte fragments | 81 | 8 / 4 | 49615 | 87 |
+
+Include both endpoints. Count wire bytes into and out of the pipe plus
+plaintext delivered, not rustls internals. No socket syscalls on this pipe.
+The candidate had **one additional realloc total** in the small and upload
+cells at each of 1, N and 2N, not one per record. The source of that fixed
+cost is not established. An earlier run had four extra process allocations
+in some samples on either arm, not reproduced here. Do not infer a time
+or a universal allocator bound from the counts.
+
+After integration, run both on the same revision:
+
+```sh
+for runner in ubuntu-24.04 ubuntu-24.04-arm; do
+  gh workflow run dissect.yml --ref main -f group=h1cost -f only=tls-idle \
+    -f runner="$runner" -f rounds=6 -f hosts='[1,2,3,4]'
+done
+```
+
+The five cells use the [paired CPU and p99 method](tls-proof.md#warm-tls-comparison).
+They exclude setup and the first exchange. They do not test socket wait
+behavior, blocked-worker help or the price of opening a connection. Review
+those separately and decide whether post-bulk retention rules out adoption.
