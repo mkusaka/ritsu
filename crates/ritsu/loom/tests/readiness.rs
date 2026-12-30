@@ -9,6 +9,14 @@ include!("../../src/io/readiness_steps.rs");
 // Some shared bodies serve only the macOS driver.
 macro_rules! items { ($($i:item)*)=>{$(#[allow(dead_code)] $i)*}; }
 readiness_steps!(items);
+drain_steps!(items);
+
+#[test]
+fn a_new_edge_invalidates_a_short_read() {
+    let drained = drain_read(0, 1, 2).unwrap();
+    assert_eq!(report_read(drained, false), report_read(0, false));
+    assert_ne!(report_read(drained, false), drained);
+}
 
 fn race(recheck: bool) {
     loom::model(move || {

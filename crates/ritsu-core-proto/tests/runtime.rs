@@ -491,6 +491,9 @@ fn a_time_without_an_end_is_no_failure() {
             let scope = Scope::new(runtime.spawner(), limits);
             assert_eq!(block_on(scope.try_spawn(async { 7 }).unwrap()), Ok(7));
             assert!(!nap.is_finished());
+            // A live scope would rearm on the permanent process thread at shutdown.
+            #[cfg(miri)]
+            drop(scope);
             runtime.shutdown(LIMIT).unwrap();
             assert_eq!(block_on(nap), Err(JoinError::Cancelled));
         }
