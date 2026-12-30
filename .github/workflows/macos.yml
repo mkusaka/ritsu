@@ -40,6 +40,7 @@ on:
       - 'crates/ritsu-core-proto/src/sys/kqueue.rs'
       - 'crates/ritsu-core-proto/src/sys/plain.rs'
       - 'crates/ritsu-core-proto/src/unix.rs'
+      - 'crates/ritsu-core-proto/tests/readiness.rs'
       - 'crates/ritsu-core-proto/tests/socket_builder.rs'
       - 'crates/ritsu-core-proto/tests/sockets.rs'
 # Finish the current run, then run the newest pending revision.

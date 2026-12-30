@@ -111,6 +111,10 @@ def main():
 
     for path, controls in checks.items():
         reject(path, controls)
+    reject("src/source/key.rs", [
+        ("skip the worker key after a later promotion", "!worker && promoted", "promoted"),
+        ("withdraw a promoted first key twice", "!worker && promoted", "false"),
+    ], "--verify-only-module", "key", "--verify-function", "first_removed")
     reject("src/waiters.rs", [
         ("lose the inline wake on the way to scratch", "Self::One(value) => batch.push(value)", "Self::One(value) => drop(value)"),
         ("reverse promoted wakes on the way to scratch", "row.pop_front()", "row.pop_back()"),
