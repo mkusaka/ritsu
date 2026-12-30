@@ -89,6 +89,10 @@ def redirects():
     reject(location, "location", "parse",
            ("discard a nondefault explicit port", "origins::port(scheme, explicit)", "origins::port(scheme, None)"),
            ("fold only the first host byte", "&raw[..k]", "&raw[..1]"))
+    reject(follow, "follow", "Sent::parts", ("drop the permit Host", "url.origin.authority()", "String::new()"))
+    reject(policy, "origins", "Origin::authority", ("lose the Host separator", "out.push(':');", "out.push('/');"))
+    reject(policy, "origins", "push_port", ("drop the high digits", "if n >= 10 {", "if false {"),
+           expected=("assertion failed",))
     reject(follow, "follow", "Sent::locate", ("compare the new key with itself", "origin.same_as(&url.origin)", "origin.same_as(&origin)"))
     reject(follow, "follow", "Pending::advance",
            ("bypass selection", "if origins::filter_needed(get, moved)", "if false"))
@@ -122,6 +126,20 @@ def redirects():
 
 
 if __name__ == "__main__":
+    for routine, changes in [
+        ("start", [("discard a coalesced body", "head.extend_from_slice(&bytes);", ""),
+                   ("queue an empty head", "Arc::new(head)", "Arc::new(Vec::new())")]),
+        ("front", [("offer the last piece first", "queue[0].clone()", "queue[queue.len() - 1].clone()")]),
+        ("offer", [("replay the accepted prefix", "&piece[sent..]", "piece")]),
+        ("accept", [
+            ("accept a zero write", "count == 0 || ", ""),
+            ("forget a partial write", "*sent += count;", "*sent = count;"),
+            ("remove the last piece first", "queue.pop_front();", "queue.pop_back();"),
+        ]),
+    ]:
+        refuse("crates/ritsu-http", "src/upload_steps.rs", "proofs/upload_cursor.rs", changes,
+               "--verify-only-module", "steps", "--verify-function", routine,
+               expected=("postcondition not satisfied",))
     pool_boundaries()
     redirects()
     refuse("crates/ritsu-http", OBSERVATION, "proofs/client.rs", [

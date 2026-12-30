@@ -37,15 +37,6 @@ impl Origin {
     pub fn port(&self) -> u16 {
         self.port
     }
-
-    /// The value of a Host field. A default port is omitted.
-    pub fn authority(&self) -> String {
-        if origins::omit_port(self.scheme, self.port) {
-            self.host.clone()
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
-    }
 }
 
 /// The text is not an absolute http or https URL without user information,

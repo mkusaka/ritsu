@@ -2,6 +2,20 @@
 #[cfg(verus_only)]
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
+// At most five digits for a u16, most significant first.
+#[cfg_attr(verus_only, verus_spec(
+    ensures final(out)@ == old(out)@ + decimal_port(n),
+    decreases n,
+))]
+fn push_port(out: &mut String, n: u16) {
+    if n >= 10 {
+        push_port(out, n / 10);
+    }
+    out.push((b'0' + (n % 10) as u8) as char);
+    #[cfg(verus_only)]
+    proof! { assert(out@ =~= old(out)@ + decimal_port(n)); }
+}
+
 /// Transport security of an origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(verus_only, verus_verify)]
@@ -26,6 +40,18 @@ pub struct Origin {
 verus! {
 pub open spec fn effective(scheme: Scheme, port: Option<u16>) -> u16 {
     match port { Some(p) => p, None => if scheme == Scheme::Https { 443 } else { 80 } }
+}
+impl Origin {
+    pub closed spec fn host_value(self) -> Seq<char> {
+        if self.port == effective(self.scheme, None) { self.host@ }
+        else { self.host@.push(':') + decimal_port(self.port) }
+    }
+}
+pub open spec fn decimal_port(n: u16) -> Seq<char>
+    decreases n,
+{
+    let prefix = if n < 10 { Seq::empty() } else { decimal_port((n / 10) as u16) };
+    prefix.push((48 + n % 10) as char)
 }
 pub open spec fn lower(b: u8) -> int { if 65 <= b <= 90 { b + 32 } else { b as int } }
 pub open spec fn same(a: Seq<u8>, b: Seq<u8>) -> bool {
@@ -93,6 +119,20 @@ pub(super) fn matches(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Origin {
+    /// The value of a Host field. A default port is omitted.
+    #[cfg_attr(verus_only, verus_spec(out => ensures out@ == self.host_value()))]
+    pub fn authority(&self) -> String {
+        if omit_port(self.scheme, self.port) {
+            self.host.clone()
+        } else {
+            let mut out = String::with_capacity(self.host.as_str().len().saturating_add(6));
+            out.push_str(&self.host);
+            out.push(':');
+            push_port(&mut out, self.port);
+            out
+        }
+    }
+
     #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.scheme == other.scheme
         && self.port == other.port && same(vstd::utf8::encode_utf8(self.host@), vstd::utf8::encode_utf8(other.host@)))))]
     pub(crate) fn same_as(&self, other: &Self) -> bool {

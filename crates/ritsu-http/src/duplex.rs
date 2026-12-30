@@ -1,4 +1,6 @@
 //! Sending a request while receiving its response on one unsplit stream.
+#[path = "upload_steps.rs"]
+mod steps;
 use crate::{
     body::{Body, Content, Source},
     proto::{encode_chunk, encode_last_chunk, Headers},
@@ -22,8 +24,6 @@ use std::{
 /// First and longest time to wait in one direction before trying the other.
 const SLICE: Duration = Duration::from_millis(2);
 const MAX_SLICE: Duration = Duration::from_millis(64);
-/// Small bodies share a write with their head.
-const COALESCE: usize = 8 * 1024;
 
 /// The unsent part of a request.
 #[derive(Default)]
@@ -41,19 +41,17 @@ pub(crate) struct Upload {
 }
 
 impl Upload {
-    pub fn new(mut head: Vec<u8>, body: Body) -> Self {
+    pub fn new(head: Vec<u8>, body: Body) -> Self {
         let mut upload = Self::default();
-        let mut rest = None;
-        match body.0 {
-            Content::Bytes(bytes) if bytes.len() <= COALESCE => head.extend_from_slice(&bytes),
-            Content::Bytes(bytes) => rest = Some(bytes),
+        let bytes = match body.0 {
+            Content::Bytes(bytes) => Some(bytes),
             Content::Stream { source, length } => {
                 upload.source = Some(source);
                 upload.left = length;
+                None
             }
-        }
-        upload.queue.push_back(Arc::new(head));
-        upload.queue.extend(rest);
+        };
+        steps::start(&mut upload.queue, head, bytes);
         upload
     }
 
@@ -77,16 +75,9 @@ impl Upload {
     }
 
     fn settle(&mut self, written: io::Result<usize>) {
-        let front = self.queue.front().map_or(0, |piece| piece.len());
         match written {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return,
-            Ok(count) if (1..=front - self.sent).contains(&count) => {
-                self.sent += count;
-                if self.sent == front {
-                    self.queue.pop_front();
-                    self.sent = 0;
-                }
-            }
+            Ok(count) if steps::accept(&mut self.queue, &mut self.sent, count) => {}
             other => {
                 let error = match other {
                     Ok(0) => io::ErrorKind::WriteZero.into(),
@@ -196,7 +187,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
     let mut slice = SLICE;
     loop {
         checkpoint().await;
-        let front = upload.queue.front().cloned();
+        let front = steps::front(&upload.queue);
         let settled = front.is_none() && !io.is_unflushed();
         if settled && upload.source.is_none() {
             let (limit, what) = match wait {
@@ -221,7 +212,9 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             continue;
         }
         // Without queued data, the stream still has to be flushed.
-        let data = front.as_deref().map(|piece| &piece[upload.sent..]);
+        let data = front
+            .as_deref()
+            .map(|piece| steps::offer(piece, upload.sent));
         let mut written = now(|| push(io, data)).await;
         if written.is_none() {
             if let Some(filled) = now(|| io.fill()).await {

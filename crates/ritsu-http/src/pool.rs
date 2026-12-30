@@ -423,7 +423,7 @@ impl<C: Connect> Client<C> {
         ticket: Ticket,
         body: Body,
     ) -> Result<(ClientResponse<C::Stream>, Issued), Error> {
-        let (url, headers, issued) = sent.parts(ticket);
+        let (url, headers, host, issued) = sent.parts(ticket);
         let Shared {
             connector,
             config,
@@ -431,7 +431,7 @@ impl<C: Connect> Client<C> {
         } = &*self.0;
         let origin = url.origin();
         let mut headers = headers.clone();
-        headers.append("Host", origin.authority())?;
+        headers.append("Host", host)?;
         let lease = timeout(config.acquire_timeout, pool.acquire(origin))
             .await
             .map_err(|_| Error::Timeout("connection limit"))?;

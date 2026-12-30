@@ -360,6 +360,7 @@ row itself only when new evidence confirms or refines it.
 | 0326 | 2026-12-30 | Wait before probing an HTTP/2 upload queue just drained before EOF | adopted | A warm 1 MiB upload took 205 mailbox locks instead of 268 with the same 131 reads, 34 writes and 65 handler wakes. | [Counts and proof boundary](http2-native-turns.md#one-less-probe-between-upload-pages) |
 | 0327 | 2026-12-30 | Use the packed splitter for first-field lookup | adopted | One pass over complete records proves which duplicate supplies Location without an iterator contract or allocation. | [Redirect fields](http-client-proof.md#redirect-fields) |
 | 0328 | 2026-12-30 | Return the exclusive connection borrow with the idle decision | adopted | One borrow prevents the pool from transferring a permit to another connection without a socket ID or a second poll. | [Idle probe](http-client-proof.md#one-poll-input-check) |
+| 0329 | 2026-12-30 | Write nondefault Host ports as decimal digits | adopted | Formatting did not prove even host-prefix preservation; at most five digits and a colon fit one preallocated string and default ports still use one clone. | [Request bytes](http-client-proof.md#request-bytes) |
 
 ## Sources that disagree
 

@@ -179,9 +179,15 @@ The [capacity proof](http-client-proof.md#open-capacity) uses `Counter` at a ser
 
 `a_detached_place_delays_connect_until_release` checks retry, cancellation and a failed connection. A closing stream retains its charge until destruction; transfer must finish destruction before calling the next connector. A connector must abandon a cancelled call and dispose of its stream on drop. One call may race addresses, so the bound is not on raw descriptors or kernel TCP state. Progress needs terminating destructors and service after a cooperative yield.
 
-`valid_host` supplies ASCII name syntax and digit-only port suffixes. Verus rejects `host.parse::<Ipv6Addr>()` and `host.to_ascii_lowercase()`; even `format!("{}:{}", host, port)` did not establish a longer string than the host. We trust bracket validation, slicing, ASCII folding, formatting and Host serialization. `authority_reaches_connector_and_host_together` checks explicit and empty ports, IPv6, percent text, trailing dots and rejected inputs. `urls_and_hosts_are_checked_before_connecting` covers a supplied Host.
+`valid_host` supplies ASCII name syntax and digit-only port suffixes. Verus rejects `host.parse::<Ipv6Addr>()` and `host.to_ascii_lowercase()`; even `format!("{}:{}", host, port)` did not establish a longer string than the host. We trust bracket validation, slicing and the [request adapters](#http-request-bytes). The production decimal writer replaces `format!`. `authority_reaches_connector_and_host_together` checks explicit and empty ports, IPv6, percent text, trailing dots and rejected inputs. `urls_and_hosts_are_checked_before_connecting` covers a supplied Host.
 
 `Body::replay`, method classification, close classification, the received flag and one call to `prepare` per reused attempt are adapter obligations. `only_unanswered_idempotent_requests_on_reused_connections_repeat`, `no_replay_after_a_stream_write` and `retry_spends_the_only_fresh_attempt` test them, not arbitrary async traces.
+
+### HTTP request bytes
+
+The [redirect root](../crates/ritsu-http/proofs/redirects.rs) assumes `String::with_capacity` returns an empty string on success, not a capacity bound or allocation success. `authority_reaches_connector_and_host_together` and `short_writes_preserve_the_permitted_head_and_coalesced_body` check the exact nondefault authority, including brackets and internal zero digits.
+
+The [request proofs](http-client-proof.md#request-bytes) do not verify the field clone, the literal Host name, `AsRef` conversion, unique Host and target checks, method spelling, or transfer of the resulting vector into the upload. They require complete packed storage, representable field sizes, and valid names, values and start components. `injection_is_rejected_without_output`, `valid_requests_survive_splits_and_encoding` and `urls_and_hosts_are_checked_before_connecting` exercise those adapters. The stream must accept exactly the reported prefix, no bytes on a dropped pending write or interruption, and each successful data count must reach settlement once. The short-write test compares the entire request including a coalesced body at every positive write limit up to its size. `an_early_response_leaves_the_request_unfinished_until_asked` tests early termination, not all schedules.
 
 ### HTTP redirects
 
