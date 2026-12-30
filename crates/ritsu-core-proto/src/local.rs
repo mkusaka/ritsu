@@ -6,7 +6,7 @@
 use crate::{
     runtime::start_pinned,
     slab::Slab,
-    task::{AbortHandle, Handle, JoinError},
+    task::{discard, AbortHandle, Handle, JoinError},
 };
 use pin_project_lite::pin_project;
 use std::{
@@ -114,13 +114,13 @@ impl Drop for Polled {
 
 impl Drop for Number {
     fn drop(&mut self) {
-        release(self.0, |entry| !(entry.ended && entry.wanted));
+        drop(release(self.0, |entry| !(entry.ended && entry.wanted)));
     }
 }
 
-/// Remove an entry if nobody needs it any more. Its value is dropped when the table is
-/// free again.
-fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) {
+/// Remove an entry if nobody needs it any more. The caller drops it, when the table is free
+/// again.
+fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) -> Option<Entry> {
     let removed = JOBS.try_with(|all| {
         let mut all = all.borrow_mut();
         match all.get_mut(number).map(is_over) {
@@ -128,7 +128,7 @@ fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) {
             _ => None,
         }
     });
-    drop(removed);
+    removed.ok().flatten()
 }
 
 /// A task that stays on its worker. Its handle cannot leave the thread either.
@@ -199,14 +199,15 @@ impl<T> LocalTask<T> {
         }
     }
 
+    /// As for every output that nobody takes, a panic of its destructor is reported and stays here.
     fn forget(&self) {
-        release(self.number, |entry| {
+        discard(release(self.number, |entry| {
             if entry.id != self.id {
                 return false;
             }
             entry.wanted = false;
             entry.ended
-        });
+        }));
     }
 }
 

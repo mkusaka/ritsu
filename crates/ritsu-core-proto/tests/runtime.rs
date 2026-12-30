@@ -512,6 +512,30 @@ fn a_local_task_may_panic_in_its_poll_and_in_its_destructors() {
     });
 }
 
+/// As the output of a task that can move.
+#[test]
+fn a_local_output_that_nobody_takes_cannot_hurt_who_drops_the_handle() {
+    within(|| {
+        let runtime = runtime(1);
+        let (done, results) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                for detach in [false, true] {
+                    let task = spawn_local(std::future::ready(Hostile(None::<()>)));
+                    yield_now().await;
+                    let end = || if detach { task.detach() } else { drop(task) };
+                    let end = std::panic::AssertUnwindSafe(end);
+                    done.send(std::panic::catch_unwind(end).is_ok()).unwrap();
+                }
+            })
+            .detach();
+        }))
+        .unwrap();
+        assert_eq!(results.iter().collect::<Vec<_>>(), [true, true]);
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
 /// Not even an `Instant` can be that late.
 #[test]
 fn a_time_without_an_end_is_no_failure() {
