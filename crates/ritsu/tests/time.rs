@@ -33,6 +33,20 @@ fn limiter(clock: &Clock, capacity: u32, period: u64) -> RateLimiter<Clock> {
 }
 
 #[test]
+fn limited_preserves_the_retry_reason_as_an_error() {
+    let rate = limiter(&Clock::default(), 1, 10);
+    rate.try_acquire(1).unwrap();
+    let error: Box<dyn std::error::Error> = rate.try_acquire(1).unwrap_err().into();
+    assert_eq!(error.downcast_ref(), Some(&Limited::RetryAfter(ns(10))));
+    assert!(error.to_string().contains("10ns"));
+    assert_eq!(
+        Limited::ExceedsCapacity.to_string(),
+        ExceedsCapacity.to_string()
+    );
+    assert_ne!(Limited::Queued.to_string(), error.to_string());
+}
+
+#[test]
 fn bucket_accrues_whole_tokens_up_to_capacity() {
     let clock = Clock::default();
     let rate = limiter(&clock, 3, 10);
