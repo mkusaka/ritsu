@@ -71,6 +71,38 @@ at three parallel jobs, excluding queue time. Check matching SHAs in
 `host.txt` before comparing. The `paired` lines add p50 and p99.9 after
 the five native columns. Local check: `python3 perf/h2.py --native --burst100 --smoke`.
 
+## Driver turns, measured
+
+The [change to the driver](http2-native-turns.md#counting-the-driver-after-rearming)
+against its predecessor, by the [native rules](#native-screen-rules-fixed-before-replay):
+`019f21ac` on [x64](https://github.com/mkusaka/ritsu/actions/runs/52666814705) (three Xeon
+8573C, one EPYC 9V74) and [ARM](https://github.com/mkusaka/ritsu/actions/runs/52666820490),
+`4adcd4a8` on [x64](https://github.com/mkusaka/ritsu/actions/runs/52668308995) (three EPYC 7763,
+one Xeon 8573C) and [ARM](https://github.com/mkusaka/ritsu/actions/runs/52668314477). ARM hosts
+are all Neoverse-N1. All cells had at least three complete hosts. Median CPU per request
+against hyper, before → after:
+
+| Workload | Transport | ARM, Tokio | ARM, Ritsu | x64, Tokio | x64, Ritsu |
+| --- | --- | --- | --- | --- | --- |
+| serial | plain | 1.099 → 1.075 | 1.013 → .995 | 1.118 → 1.135 | 1.038 → 1.055 |
+| serial | TLS | 1.107 → 1.073 | 1.036 → 1.044 | 1.177 → 1.171 | 1.074 → 1.122 |
+| idle | plain | 1.097 → 1.110 | 1.022 → 1.013 | 1.137 → 1.154 | 1.063 → 1.110 |
+| idle | TLS | 1.199 → 1.129 | 1.105 → 1.081 | 1.191 → 1.186 | 1.171 → 1.136 |
+| upload | plain | 1.075 → 1.100 | 1.049 → 1.036 | 1.083 → 1.152 | 1.073 → 1.155 |
+| upload | TLS | 1.107 → 1.120 | 1.092 → 1.082 | .962 → 1.215 | 1.043 → 1.157 |
+| download | plain | 1.159 → 1.100 | 1.119 → 1.135 | 1.160 → 1.197 | 1.135 → 1.185 |
+| download | TLS | 1.127 → 1.151 | 1.103 → 1.128 | 1.217 → 1.215 | 1.161 → 1.203 |
+
+- **Halving the turns saved at most a few percent.** ARM is the fairer comparison, with one
+  kind of processor: serial replies went down by 2 to 3 points against Tokio, which is within
+  the spread between hosts. The x64 columns compare different processors.
+- **On ARM most of the serial gap is not HTTP/2.** Against hyper on the same runtime the
+  server is within 5%, so the rest belongs to the runtime under light load.
+- TLS uploads depend on the processor. The one Xeon before the change had 1.27, those after
+  it 1.21 to 1.23, while EPYC hosts had .92 to .96 on both sides.
+- Downloads of 1 MiB cost 10% to 22% more CPU everywhere, also against hyper on Ritsu, so
+  that is a cost of this server.
+
 ## Bulk replay
 
 `6f5d44a0` [x64](https://github.com/mkusaka/ritsu/actions/runs/52621528542)

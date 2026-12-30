@@ -1,6 +1,6 @@
 # Where the work stands
 
-Updated 2026-12-30, 11:35 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
+Updated 2026-12-30, 12:20 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
 [decision log](decisions.md), the order of the work in the [roadmap](plan.md), the evidence on the linked pages.
 
 ## The new task core
@@ -24,9 +24,9 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 | Subject | Question | Where |
 | --- | --- | --- |
 | Proofs of whole protocol machines | HTTP/1.1, HTTP/2 [frames](http2-frame-proof.md), [streams](http2-proof.md) and [output](http2-output-proof.md), HPACK, [WebSocket](websocket-proof.md), [TLS](tls-proof.md) and the [client](http-client-proof.md) have proofs of production code. Each page names what is open, mostly cancellation of suspended operations and wakes. The client drops credentials on a change of origin for good, also proved | [Roadmap](proof-roadmap.md) |
-| Proofs of the new core | [Queues, sleep and wake](core-park-proof.md) and [scopes](core-scopes-proof.md) are proved in part, with the open rest named there. In work: that each registration leads to one call of its waker | [Roadmap](proof-roadmap.md) |
-| HTTP/2 server | Complete enough to judge, still behind `unstable-h2` in the protocol crate and private in `ritsu-http`. The failure of h2spec `http2/6.3/2` was a race of the case and is now checked on the wire, and Miri runs the driver. In work: the driver is polled six times for one small reply where hyper needs two ([trace](http2-native-turns.md)) | [Contract](http2-api.md), [measurements](http2-measure.md) |
-| Release preparation | Six user crates list both licences and a README, which a check enforces. Rust 1.95 is the lowest compiler that builds them. A check of the API is proposed. Nothing is published | [Conditions for 1.0](one-zero.md) |
+| Proofs of the new core | [Queues, sleep and wake](core-park-proof.md) and [scopes](core-scopes-proof.md) are proved in part, with the open rest named there. Each due timer leads to one call of its waker, also proved. In work: a `LocalExecutor` for a thread without a runtime, the largest gap before the rehearsal | [Roadmap](proof-roadmap.md) |
+| HTTP/2 server | Complete enough to judge, still behind `unstable-h2` in the protocol crate and private in `ritsu-http`. The failure of h2spec `http2/6.3/2` was a race of the case and is now checked on the wire, and Miri runs the driver. The driver is polled three times for one small reply instead of six, which saved [at most a few percent](http2-measure.md#driver-turns-measured). In work: the cost of large bodies | [Contract](http2-api.md), [measurements](http2-measure.md) |
+| Release preparation | Six user crates list both licences and a README, which a check enforces. Rust 1.95 is the lowest compiler that builds them. An informational job compares the API with main. Nothing is published | [Conditions for 1.0](one-zero.md) |
 | HTTP/3 as an experiment | [Framing, field rules](http3-proof.md) and [QPACK](qpack-proof.md) without a dynamic table exist with proofs behind `unstable-h3`. A transport waits for the owner's decision | [Comparison](proof-roadmap.md) |
 | Looking outside | Scheduler, HTTP/2 output, limits for each connection, I/O and ways to prove, against other systems and papers, each with a prototype | [Scheduler](research-scheduler.md), [HTTP/2 output](research-http2.md), [limits for each connection](research-isolation.md), [I/O](research-io.md), [ways to prove](research-verification.md) |
 | A socket removed during delivery | On an experimental driver this hid a runnable task. Does the driver on main allow it? | [Replay](https://github.com/mkusaka/ritsu/blob/exp/price-of-help/docs/price-of-help.md) |
@@ -35,7 +35,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 | Problem | Effect | State |
 | --- | --- | --- |
-| HTTP/2 uses more CPU than hyper on Tokio for one request at a time | Medians on x64 and ARM without TLS: 19% and 12% more for serial small replies, 9% and 15% for a download of 1 MiB, 11% and 9% for an upload ([screen](http2-measure.md#bulk-replay)) With bursts of 100 small replies it uses less, about 15% on x64 and 25% on ARM, but by the rules that is no proven win ([screen](http2-measure.md#paced-100-stream-results)) | Private until the owner decides |
+| HTTP/2 uses more CPU than hyper on Tokio for one request at a time | Medians on x64 and ARM without TLS: 14% and 8% more for serial small replies, 20% and 10% for a download of 1 MiB, 15% and 10% for an upload ([screen](http2-measure.md#driver-turns-measured)). On ARM most of the serial gap is the runtime, not HTTP/2. With bursts of 100 small replies it uses less, about 15% on x64 and 25% on ARM, but by the rules that is no proven win ([screen](http2-measure.md#paced-100-stream-results)) | Private until the owner decides |
 | Small masked WebSocket messages cost more than before the proof | About 10% more CPU at 125 bytes and 3% at 4 KiB on x64, none at 1 MiB ([measurement](http-framing.md#mask-and-chunk-follow-up-obligations)) | Accepted, below 10 ns for each message |
 | Small TLS exchanges cost more than before the proof | 4% to 9% more CPU at 125 bytes on four x64 hosts, without any system call in the count. 16 KiB and 1 MiB pass ([measurement](tls-proof.md#small-exchange-timing)) | Accepted. Revisit with a profile of a service with such small exchanges |
 | Uses that need care, limits still to come | See the page | [Design review](security-design.md) |
