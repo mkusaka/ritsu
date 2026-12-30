@@ -1,0 +1,59 @@
+name: Function cost map
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Optional base commit to compare to the selected ref
+      n:
+        description: N for the N/2N map samples
+        default: '200'
+permissions:
+  contents: read
+env:
+  COST_TOOLCHAIN: 1.101.0
+  CARGO_INCREMENTAL: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  costs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind strace binutils
+          rustup toolchain install "$COST_TOOLCHAIN" --profile minimal
+          python3 perf/test_cost_map.py -v
+      - name: Map all eight operations per core
+        env:
+          BASE: ${{ inputs.base }}
+          N: ${{ inputs.n }}
+        run: |
+          set -o pipefail
+          { git rev-parse HEAD; rustc +"$COST_TOOLCHAIN" -Vv; valgrind --version; lscpu; } > host.txt
+          python3 perf/cost-map.py --n "$N" | tee cost-map.tsv
+          if [[ -n "$BASE" ]]; then
+            python3 perf/cost-map.py --n "$N" --compare "$BASE" HEAD | tee comparison.tsv
+          fi
+      - name: Count activations, lookout trips and worker parks
+        run: |
+          set -o pipefail
+          python3 perf/cost-map.py --wake-counts --n 100 | tee wake-counts.txt
+          python3 perf/cost-map.py --wake-counts --n 100 --core proto-lazy --patrol-ms 4 | tee wake-trial.txt
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: cost-map-${{ matrix.os }}
+          path: |
+            host.txt
+            cost-map.tsv
+            comparison.tsv
+            wake-counts.txt
+            wake-trial.txt

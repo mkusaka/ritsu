@@ -188,6 +188,7 @@ dependencies = [
  "hyper-util",
  "rcgen",
  "ritsu",
+ "ritsu-compat",
  "ritsu-core-proto",
  "ritsu-http-replay",
  "ritsu-tls",
@@ -760,6 +761,14 @@ dependencies = [
  "rustix",
  "verus-async",
  "verus-memory",
+]
+
+[[package]]
+name = "ritsu-compat"
+version = "0.1.0"
+dependencies = [
+ "ritsu",
+ "tokio",
 ]
 
 [[package]]

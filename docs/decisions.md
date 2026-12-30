@@ -418,6 +418,7 @@ row itself only when new evidence confirms or refines it.
 | 0384 | 2026-12-31 | Tokenize the entire capacity history | rejected | A one-ticket experiment adds 51 proof lines and checks receipt identity, but cannot replace the set proof of FIFO order and refunds. | [Handoff](core-park-proof.md) |
 | 0385 | 2026-12-31 | Verify locked decisions before modelling the surrounding calls | adopted | Borrow prophecies, effect bounds and bit vectors connect 3 more production decisions in 51 added proof lines without assuming callback delivery or native atomic histories. | [Trials](verus-features.md#four-production-trials) |
 | 0386 | 2026-12-31 | Commit a stock credit only against the checked word | adopted | Two conserved cuts lost 2^31 available units when credit carried into the stop bit. Use one load and strong CAS or keep the credit centrally. This removes the carry without lowering room capacity; contested updates can take the room lock. | [Stock proofs and tests](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check) |
+| 0387 | 2026-12-31 | Lengthen the prototype worker patrol from 1 ms to 4 ms to reduce activations after rest | rejected | In the count trial it removed 53 activations over 100 one-peer bursts but added 173 over 100 eight-peer bursts without reducing lookout returns, and the longer interval spends worker-help latency. | [Cost map and wake counts](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler) |
 
 ## Sources that disagree
 
