@@ -256,6 +256,12 @@ Tokio only. The better of these two is the measure for that value in that cell, 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. So equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.
 
+### Checked beside the conditions
+
+The [replacement checks](task-core-swap-checks.md) cover real services, resource
+use, compatibility, evidence that moves with the core, and rollback. They do
+not change the six conditions above.
+
 ### Two principles
 
 From the owner, on 2026-12-29:
