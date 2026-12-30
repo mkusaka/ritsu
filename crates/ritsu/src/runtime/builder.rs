@@ -45,7 +45,9 @@ impl RuntimeBuilder {
     /// for their own sockets.
     pub fn new() -> Self {
         Self {
-            workers: thread::available_parallelism().map_or(1, usize::from),
+            workers: thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(64),
             capacity: DEFAULT_CAPACITY,
             stealing: false,
             name: "ritsu".into(),

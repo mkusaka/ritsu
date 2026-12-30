@@ -1,11 +1,10 @@
 //! A borrowing root and local FIFO with one permanent owner of the event queue.
-use crate::{
+use super::{
     base,
     driver::{Driver, Scratch},
 };
 use std::{
     cell::RefCell,
-    future::Future,
     io,
     sync::{Arc, OnceLock, Weak},
     task::Wake,
@@ -87,12 +86,15 @@ impl Wake for Interrupt {
     }
 }
 
-struct Poller {
+pub struct Poller {
     seat: Arc<Seat>,
     scratch: Option<Scratch>,
     turns: u8,
 }
 impl base::LocalPoller for Poller {
+    fn enter(&self) -> impl Drop + use<> {
+        Restore(HERE.replace(Some(self.seat.clone())))
+    }
     fn park(&mut self) {
         self.turns = 0;
         self.seat
@@ -120,62 +122,27 @@ impl Drop for Poller {
     }
 }
 
-/// Runs non-Send tasks on the caller. Only scheduling signals cross threads.
-pub struct LocalExecutor {
-    tasks: base::LocalExecutor,
-    seat: Arc<Seat>,
-}
-impl Default for LocalExecutor {
-    fn default() -> Self {
-        Self::new()
+#[cfg(all(test, unix, not(miri)))]
+use std::future::Future;
+impl Poller {
+    pub(crate) fn owner() -> base::LocalQueue<Self> {
+        Self::with_seat(Arc::default())
     }
-}
-impl LocalExecutor {
-    /// Create a local queue. No worker or helper thread is started.
-    pub fn new() -> Self {
-        let seat = Arc::new(Seat::default());
+    fn with_seat(seat: Arc<Seat>) -> base::LocalQueue<Self> {
         let bell = Arc::new(Interrupt(Arc::downgrade(&seat), thread::current().id()));
         let poller = Poller {
             seat: seat.clone(),
             scratch: None,
             turns: 0,
         };
-        Self {
-            tasks: base::local_executor(poller, bell.into()),
-            seat,
-        }
-    }
-
-    /// Queue without polling. Dropping the handle cancels unless detached.
-    pub fn spawn_local<T: 'static>(
-        &self,
-        future: impl Future<Output = T> + 'static,
-    ) -> base::Task<T> {
-        self.tasks.spawn_local(future)
-    }
-
-    /// Run one queued task. A standalone tick promises no further event service.
-    pub fn tick(&self) -> bool {
-        let _restore = suspend();
-        self.tasks.tick()
-    }
-
-    /// Drive to completion. A panic unwinds through the caller.
-    pub fn run_until<F: Future>(&self, future: F) -> F::Output {
-        self.run_until_with_spin_budget(future, 0)
-    }
-
-    /// As `run_until`, probing for remote publications before sleep.
-    pub fn run_until_with_spin_budget<F: Future>(&self, future: F, budget: u16) -> F::Output {
-        let _restore = Restore(HERE.replace(Some(self.seat.clone())));
-        self.tasks.run_until_with_spin_budget(future, budget)
+        base::local_executor(poller, bell.into())
     }
 }
 
 #[cfg(all(test, unix, not(miri)))]
 #[test]
 fn plain_thread_drives_both_waits_without_a_runtime() {
-    use crate::{
+    use super::{
         runtime,
         source::{sleep, Io},
     };
@@ -189,13 +156,14 @@ fn plain_thread_drives_both_waits_without_a_runtime() {
 
     thread::spawn(|| {
         let caller = thread::current().id();
-        let owner = LocalExecutor::new();
+        let seat = Arc::new(Seat::default());
+        let owner = Poller::with_seat(seat.clone());
         let (socket, mut peer) = UnixStream::pair().unwrap();
         socket.set_nonblocking(true).unwrap();
         let socket = Io::new(socket);
         owner.run_until(async {
             assert!(runtime::nearest().is_err());
-            let driver = owner.seat.driver();
+            let driver = seat.driver();
             assert!(here(driver));
             let mut read = std::pin::pin!(socket.read_with(|mut fd| fd.read(&mut [0])));
             poll_fn(|cx| {
@@ -220,7 +188,7 @@ fn plain_thread_drives_both_waits_without_a_runtime() {
             println!("plain thread: no runtime; private source and timer served on caller");
         });
         drop(socket);
-        assert_eq!(owner.seat.driver().count_sources(), 0);
+        assert_eq!(seat.driver().count_sources(), 0);
     })
     .join()
     .unwrap();
@@ -229,7 +197,7 @@ fn plain_thread_drives_both_waits_without_a_runtime() {
 #[cfg(all(test, unix, not(miri)))]
 #[test]
 fn promotion_withdraws_the_private_key_and_keeps_the_other_reader() {
-    use crate::source::Io;
+    use super::source::Io;
     use std::{
         future::poll_fn,
         io::{Read, Write},
@@ -240,19 +208,20 @@ fn promotion_withdraws_the_private_key_and_keeps_the_other_reader() {
     fd.set_nonblocking(true).unwrap();
     let io = Io::new(fd);
     let read = || io.read_with(|mut fd| fd.read(&mut [0]));
-    let a = LocalExecutor::new();
-    let b = LocalExecutor::new();
+    let seat = Arc::new(Seat::default());
+    let a = Poller::with_seat(seat.clone());
+    let b = Poller::owner();
     let mut reader = std::pin::pin!(read());
     a.run_until(poll_fn(|cx| {
         assert!(reader.as_mut().poll(cx).is_pending());
         Poll::Ready(())
     }));
-    assert_eq!(a.seat.driver().count_sources(), 1);
+    assert_eq!(seat.driver().count_sources(), 1);
     b.run_until(poll_fn(|cx| {
         assert!(std::pin::pin!(read()).poll(cx).is_pending());
         Poll::Ready(())
     }));
-    assert_eq!(a.seat.driver().count_sources(), 0);
+    assert_eq!(seat.driver().count_sources(), 0);
     peer.write_all(&[1]).unwrap();
     assert_eq!(a.run_until(reader).unwrap(), 1);
 }

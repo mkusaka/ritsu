@@ -21,25 +21,12 @@
 //! [`Transfer`] to keep their progress.
 mod connect;
 mod connect_steps;
-#[cfg(target_os = "macos")]
-#[path = "io/kqueue.rs"]
-pub(crate) mod driver;
-#[cfg(target_os = "linux")]
-#[path = "io/linux.rs"]
-pub(crate) mod driver;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod driver;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "io/fallback.rs"]
 pub(crate) mod driver;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod parker;
 mod polling;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod readiness;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) mod worker;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-#[path = "io/thread_only.rs"]
-pub(crate) mod worker;
 #[cfg(target_os = "macos")]
 pub(crate) use driver::Alert;
 pub use driver::Async;

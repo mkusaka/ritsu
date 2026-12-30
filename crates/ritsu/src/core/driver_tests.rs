@@ -1,5 +1,5 @@
+use super::super::readiness::Side::Read;
 use super::*;
-use crate::readiness::Side::Read;
 use std::{sync::mpsc, task::Wake, time::Duration};
 
 struct Signal(mpsc::Sender<u8>, u8);
@@ -79,7 +79,7 @@ fn the_farthest_deadline_neither_fires_nor_delays_others() {
     let last = driver.alarm(Some(0), now + far, signal(&tx, 1));
     let never = driver.alarm(
         Some(0),
-        crate::time::later(now, Duration::MAX),
+        super::super::time::later(now, Duration::MAX),
         signal(&tx, 2),
     );
     driver.alarm(Some(0), now, signal(&tx, 3));

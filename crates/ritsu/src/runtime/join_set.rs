@@ -4,18 +4,17 @@ use super::{
 };
 use verus_memory::Key;
 
-impl Observer for Completion {
-    fn signal(self) {
-        Completion::signal(self);
-    }
-}
-impl<T> Member for reply::Handle<T, Completion> {
+impl<T> Member for RemoteTask<T> {
     type Output = Result<T, JoinError>;
     fn poll_member(&mut self, make: impl FnOnce() -> Completion) -> Poll<Self::Output> {
-        reply::Handle::poll_member(self, make)
+        let waker = if self.0.is_finished() {
+            Waker::noop().clone()
+        } else {
+            Waker::from(Arc::new(make()))
+        };
+        Pin::new(self).poll(&mut Context::from_waker(&waker))
     }
 }
-
 /// A cancellation-safe collection. Simultaneously ready children have
 /// no ordering guarantee. Dropping the set aborts its remaining children.
 ///
@@ -23,7 +22,7 @@ impl<T> Member for reply::Handle<T, Completion> {
 /// and the capacity of the runtime does not limit how many.
 pub struct JoinSet<T> {
     spawner: Spawner,
-    tasks: ReadySet<reply::Handle<T, Completion>>,
+    tasks: ReadySet<RemoteTask<T>>,
 }
 impl<T> JoinSet<T> {
     pub(super) fn new(spawner: Spawner) -> Self {
@@ -48,7 +47,7 @@ impl<T: Send + 'static> JoinSet<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))
+        Ok(self.tasks.insert(self.spawner.spawn(future)?))
     }
     /// Start a child, waiting for capacity. See [`Spawner::spawn_wait`].
     ///
@@ -62,19 +61,19 @@ impl<T: Send + 'static> JoinSet<T> {
     where
         F: Future<Output = T> + Send + 'static,
     {
-        let admission = self.spawner.spawn_observed_wait(future);
+        let admission = self.spawner.spawn_wait(future);
         crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
     }
     /// Split off a cancellation right for one child. Unknown or already
     /// joined keys return None.
     pub fn abort_handle(&self, key: Key) -> Option<AbortHandle> {
-        self.tasks.get(key).map(reply::Handle::abort_handle)
+        self.tasks.get(key).map(RemoteTask::abort_handle)
     }
     /// See RemoteTask::compact_abort_handle. Unknown or retired keys return None.
     pub fn compact_abort_handle(&mut self, key: Key) -> Option<AbortHandle> {
         self.tasks
             .get_mut(key)
-            .map(reply::Handle::compact_abort_handle)
+            .map(RemoteTask::compact_abort_handle)
     }
     /// Request cancellation for every child without waiting. Each still
     /// yields one result from join_next, once it has been destroyed. A child

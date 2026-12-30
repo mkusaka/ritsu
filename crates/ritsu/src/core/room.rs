@@ -24,7 +24,7 @@
 //! all were taken or given to somebody in the line. The number of units in a word changes
 //! together with a count of the returns. If all words are empty twice in a row with the same counts,
 //! then they were all empty between the two looks. Under the lock nothing else puts units there.
-use crate::{
+use super::{
     base::budget,
     sys::sync::{
         atomic::{
@@ -311,7 +311,7 @@ impl Room {
     #[cfg(feature = "counters")]
     pub(crate) fn sample(
         &self,
-        sample: &mut crate::metrics::Sample,
+        sample: &mut super::metrics::Sample,
     ) -> (usize, std::collections::HashSet<*const ()>) {
         let state = self.state.lock().unwrap();
         sample.waiting = state.waiting.len();
@@ -406,7 +406,7 @@ impl Future for Closed<'_> {
         let old = state.watching.insert(number, waker);
         drop(state);
         self.1 = Some(number);
-        crate::task::discard(old);
+        super::task::discard(old);
         Poll::Pending
     }
 }
@@ -415,7 +415,7 @@ impl Drop for Closed<'_> {
     fn drop(&mut self) {
         if let Some(number) = self.1 {
             let old = self.0.state.lock().unwrap().watching.remove(&number);
-            crate::task::discard(old);
+            super::task::discard(old);
         }
     }
 }
@@ -486,7 +486,7 @@ impl Future for Take {
             }
         };
         drop(state);
-        crate::task::discard(old);
+        super::task::discard(old);
         Poll::Pending
     }
 }
@@ -517,15 +517,15 @@ impl Drop for Take {
     fn drop(&mut self) {
         let (later, own) = self.leave();
         later.run();
-        crate::task::discard(own);
+        super::task::discard(own);
     }
 }
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 #[path = "room/model.rs"]
 mod model;
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 mod tests {
     use super::*;
 

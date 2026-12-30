@@ -17,10 +17,13 @@ def check(crates, audit, rehearsal=''):
     proto = crates / 'ritsu-core-proto'
     shared = set()
     native = set()
-    for directory in ('tests', 'src'):
+    for directory in ('tests', 'src', '../ritsu/src/core'):
         for source in (proto / directory).rglob('*.rs'):
             code = source.read_text()
             native.update(TEST.findall(code))
+            if source.name == 'lib.rs' and source.parent.name == 'core':
+                for path in re.findall(r'#\[path = "(\.\./[^"\n]+\.rs)"\]', code):
+                    shared.add((source.parent / path).resolve())
             # Direct include!, #[path] modules and cases! in tests/threads.rs.
             for path in re.findall(r'(?m)^\s*(?:include!\(|#\[path = |\w+ )"(\.\./\.\./ritsu/[^"\n]+\.rs)"', code):
                 shared.add((source.parent / path).resolve())

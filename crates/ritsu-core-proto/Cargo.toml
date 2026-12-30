@@ -56,9 +56,9 @@ loom = "0.7.3"
 shuttle = "0.9.12"
 signal-hook = { version = "0.4", default-features = false }
 
-# Verus sets verus_only while it verifies. The models set ritsu_model, see src/sys.rs.
+# Verus sets verus_only while it verifies. The models set ritsu_core_model, see src/sys.rs.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_core_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [package.metadata.cargo-shear]
 # The model builds are packages of their own.

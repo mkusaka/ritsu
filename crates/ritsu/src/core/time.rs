@@ -1,22 +1,20 @@
 //! Time for tasks. With the feature `test-clock`, code that runs under a [`TestClock`] sees that
 //! one, as in `ritsu::time`. Everything else has the clock of the system and the timers of its
 //! runtime. The look at busy workers always goes by the real time.
-use crate::{runtime::Spawner, timers::Alarm};
+use super::{runtime::Spawner, timers::Alarm};
 use std::{
     task::Waker,
     time::{Duration, Instant},
 };
 
 #[cfg(feature = "test-clock")]
-pub use crate::base::{AutoAdvanceHold, TestClock};
-pub use crate::{
-    source::{sleep, Sleep},
-    supervise::Monotonic,
-};
+pub use super::base::{AutoAdvanceHold, TestClock};
+pub use super::source::{sleep, Sleep};
+pub use super::supervise::Monotonic;
 
 /// For the unit tests of the files of `ritsu`.
-#[cfg(all(test, unix, not(ritsu_model)))]
-pub(crate) use crate::base::timeout;
+#[cfg(all(test, unix, not(ritsu_core_model)))]
+pub(crate) use super::base::timeout;
 
 /// The current time for deadlines, on the clock of the caller.
 pub fn now() -> Instant {
@@ -27,7 +25,7 @@ const CENTURY: Duration = Duration::from_secs(100 * 365 * 86_400);
 mod range;
 pub(crate) use range::later;
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 #[test]
 fn a_timeout_near_the_last_instant_saturates() {
     let mut last = Instant::now();
@@ -53,7 +51,7 @@ impl Clock {
     pub(crate) fn current() -> Self {
         Self {
             #[cfg(feature = "test-clock")]
-            test: crate::base::current_test_clock(),
+            test: super::base::current_test_clock(),
         }
     }
 
@@ -62,17 +60,17 @@ impl Clock {
         if let Some(clock) = &self.test {
             return clock.now();
         }
-        crate::sys::time::now()
+        super::sys::time::now()
     }
 
     /// Call this waker once after that time, from a worker or from whoever moves the test clock.
     pub(crate) fn alarm(&self, spawner: &Spawner, after: Duration, waker: Waker) -> Set {
         #[cfg(feature = "test-clock")]
         if let Some(clock) = &self.test {
-            let mut timer = clock.enter(|| crate::base::Timer::after(after));
+            let mut timer = clock.enter(|| super::base::Timer::after(after));
             let mut context = std::task::Context::from_waker(&waker);
             if std::pin::Pin::new(&mut timer).poll(&mut context).is_ready() {
-                crate::task::call(waker);
+                super::task::call(waker);
             }
             return Set::Test(timer);
         }
@@ -84,7 +82,7 @@ impl Clock {
 pub(crate) enum Set {
     Core(Spawner, Alarm),
     #[cfg(feature = "test-clock")]
-    Test(#[allow(dead_code, reason = "it is there to be dropped")] crate::base::Timer),
+    Test(#[allow(dead_code, reason = "it is there to be dropped")] super::base::Timer),
 }
 
 impl Drop for Set {
@@ -113,10 +111,10 @@ use std::future::Future;
 #[cfg(feature = "test-clock")]
 pub fn run_until<F: Future>(
     clock: &TestClock,
-    runtime: &crate::runtime::Runtime,
+    runtime: &super::runtime::Runtime,
     future: F,
 ) -> F::Output {
-    use crate::base::Others;
+    use super::base::Others;
     let spawner = runtime.spawner();
     let probe = spawner.probe();
     let _driven = probe.drive(clock);
@@ -124,7 +122,7 @@ pub fn run_until<F: Future>(
         true => Others::Busy,
         false => Others::Idle,
     };
-    let mut drive = std::pin::pin!(crate::base::drive(clock, future, others));
+    let mut drive = std::pin::pin!(super::base::drive(clock, future, others));
     clock.enter(|| {
         runtime.block_on(std::future::poll_fn(|context| {
             // Before the look at the tasks, so that the last one that ends is not missed.

@@ -2,7 +2,7 @@
 //!
 //! Each row is a sequence of numbers in ascending order, each with a value. The two forms of
 //! [`Table`] only save memory. A test compares it with plain sequences.
-use crate::readiness::Side;
+use super::readiness::Side;
 use std::{
     collections::VecDeque,
     num::{NonZeroU32, NonZeroU64},

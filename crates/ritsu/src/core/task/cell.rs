@@ -1,7 +1,7 @@
 //! The memory of a task that is neither atomic nor constant. The access to a cell and its
 //! `Sync` are two of the three unsafe places of a task.
 #![allow(unsafe_code)]
-use crate::sys::cell::UnsafeCell;
+use super::super::sys::cell::UnsafeCell;
 
 /// The place of a value, to tell tasks apart.
 pub(crate) fn address<T>(of: &T) -> usize {

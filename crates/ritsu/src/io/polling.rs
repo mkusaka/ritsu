@@ -1,47 +1,82 @@
-//! Registrations owned by callers that poll a descriptor by hand.
-use crate::primitives::{Event, Listener};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use crate::core::source::PollState;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub use fallback::PollState;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) use fallback::Waiters;
 use std::{
     io,
-    sync::Mutex,
     task::{Context, Poll},
 };
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod fallback {
+    //! Registrations owned by callers that poll a descriptor by hand.
+    use crate::primitives::{Event, Listener};
+    use std::{
+        io,
+        sync::Mutex,
+        task::{Context, Poll},
+    };
 
-/// Wait state for `Async::poll_read_with` and `Async::poll_write_with`.
-///
-/// Keep one value for the lifetime of a reader or writer and pass it to each
-/// poll. Reads and writes use separate registrations, so one value can serve
-/// both directions of a task. Tasks that poll concurrently need a value each.
-/// Every pending value is notified, so tasks cannot steal a wakeup from each
-/// other. Polling again with another waker replaces the earlier one.
-///
-/// A pending value belongs to the descriptor it was polled with. Use a new
-/// value for another descriptor. Dropping it cancels the registration and
-/// releases the waker, but does not undo any completed operation.
-#[derive(Default)]
-pub struct PollState {
-    pub(super) read: Option<Listener>,
-    // A retained ticket alone need not have passed the post-subscribe retry.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) stream_blocked: bool,
-    pub(super) write: Option<Listener>,
-}
+    /// Wait state for `Async::poll_read_with` and `Async::poll_write_with`.
+    ///
+    /// Keep one value for the lifetime of a reader or writer and pass it to each
+    /// poll. Reads and writes use separate registrations, so one value can serve
+    /// both directions of a task. Tasks that poll concurrently need a value each.
+    /// Every pending value is notified, so tasks cannot steal a wakeup from each
+    /// other. Polling again with another waker replaces the earlier one.
+    ///
+    /// A pending value belongs to the descriptor it was polled with. Use a new
+    /// value for another descriptor. Dropping it cancels the registration and
+    /// releases the waker, but does not undo any completed operation.
+    #[derive(Default)]
+    pub struct PollState {
+        pub(in crate::io) read: Option<Listener>,
+        // A retained ticket alone need not have passed the post-subscribe retry.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        pub(in crate::io) stream_blocked: bool,
+        pub(in crate::io) write: Option<Listener>,
+    }
 
-impl PollState {
-    /// Create a state without registrations. This does not allocate.
-    pub fn new() -> Self {
-        Self::default()
+    impl PollState {
+        /// Create a state without registrations. This does not allocate.
+        pub fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl std::fmt::Debug for PollState {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("PollState")
+                .field("read_pending", &self.read.is_some())
+                .field("write_pending", &self.write.is_some())
+                .finish()
+        }
+    }
+
+    /// Broadcast for one direction, allocated on the first pending poll. The
+    /// mutex orders every subscription before or after a notification. Checking
+    /// for the event without it could miss a subscriber that saw no data yet.
+    #[derive(Default)]
+    pub(in crate::io) struct Waiters(Mutex<Option<Event>>);
+
+    impl Waiters {
+        pub(in crate::io) fn subscribe(&self) -> Listener {
+            self.0
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Event::new)
+                .listen()
+        }
+
+        pub(in crate::io) fn notify_guarded(&self) {
+            let event = self.0.lock().unwrap().clone();
+            if let Some(event) = event {
+                event.notify_guarded();
+            }
+        }
     }
 }
-
-impl std::fmt::Debug for PollState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PollState")
-            .field("read_pending", &self.read.is_some())
-            .field("write_pending", &self.write.is_some())
-            .finish()
-    }
-}
-
 /// Reads for hand-written futures and adapters. Implemented by the socket
 /// streams and their halves. Pending keeps the wait in the given state and
 /// consumes no data. Dropping the state cancels the wait.
@@ -88,27 +123,4 @@ pub trait PollWrite: Send {
         state: &mut PollState,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>>;
-}
-
-/// Broadcast for one direction, allocated on the first pending poll. The
-/// mutex orders every subscription before or after a notification. Checking
-/// for the event without it could miss a subscriber that saw no data yet.
-#[derive(Default)]
-pub(super) struct Waiters(Mutex<Option<Event>>);
-
-impl Waiters {
-    pub(super) fn subscribe(&self) -> Listener {
-        self.0
-            .lock()
-            .unwrap()
-            .get_or_insert_with(Event::new)
-            .listen()
-    }
-
-    pub(super) fn notify_guarded(&self) {
-        let event = self.0.lock().unwrap().clone();
-        if let Some(event) = event {
-            event.notify_guarded();
-        }
-    }
 }

@@ -1,40 +1,43 @@
 //! Everything a checker has to control: the module of `ritsu`, and event queues.
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
 #[path = "../sys/native.rs"]
 mod chosen;
-#[cfg(ritsu_model = "loom")]
+#[cfg(ritsu_core_model = "loom")]
 #[path = "../sys/loom.rs"]
 mod chosen;
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(ritsu_core_model = "shuttle")]
 #[path = "../sys/shuttle.rs"]
 mod chosen;
 pub(crate) use chosen::*;
 
 /// The clock of the simulated world hides the one of the shared module.
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(ritsu_core_model = "shuttle")]
 pub(crate) mod time {
     pub(crate) use ritsu_check::sim::now;
 }
 
-#[cfg(all(not(ritsu_model), target_os = "linux"))]
+#[cfg(all(not(ritsu_core_model), target_os = "linux"))]
 #[path = "sys/epoll.rs"]
 pub mod events;
-#[cfg(all(not(ritsu_model), target_os = "macos", not(miri)))]
+#[cfg(all(not(ritsu_core_model), target_os = "macos", not(miri)))]
 #[path = "sys/kqueue.rs"]
 pub mod events;
 // Miri cannot call kqueue. Socket-free tests can use the condition variable queue.
 #[cfg(all(
-    not(ritsu_model),
+    not(ritsu_core_model),
     not(target_os = "linux"),
     any(not(target_os = "macos"), miri)
 ))]
 #[path = "sys/plain.rs"]
 pub mod events;
-#[cfg(ritsu_model)]
+#[cfg(ritsu_core_model)]
 #[path = "sys/model.rs"]
 pub mod events;
 
-#[cfg(any(all(not(ritsu_model), target_os = "linux"), ritsu_model = "shuttle"))]
+#[cfg(any(
+    all(not(ritsu_core_model), target_os = "linux"),
+    ritsu_core_model = "shuttle"
+))]
 #[path = "sys/alarm.rs"]
 mod alarm;
 
@@ -51,11 +54,11 @@ pub struct Event {
 }
 
 /// Some kernels refuse very long waits. An early return is always allowed.
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
 const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
 
 /// How long a wait may take. A look takes no time.
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
 fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::Duration> {
     if look {
         return Some(std::time::Duration::ZERO);
@@ -67,7 +70,7 @@ fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::
 /// wait early. Whoever waits then looks again at once, so without memory it is busy until the
 /// kernel has some.
 #[cfg(all(
-    not(ritsu_model),
+    not(ritsu_core_model),
     any(target_os = "linux", all(target_os = "macos", any(not(miri), test)))
 ))]
 fn waited<T>(result: rustix::io::Result<T>) {
@@ -78,7 +81,11 @@ fn waited<T>(result: rustix::io::Result<T>) {
     }
 }
 
-#[cfg(all(test, not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    test,
+    not(ritsu_core_model),
+    any(target_os = "linux", target_os = "macos")
+))]
 mod tests {
     use super::waited;
     use rustix::io::Errno;

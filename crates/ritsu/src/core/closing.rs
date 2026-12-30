@@ -18,7 +18,7 @@
 //! - Work of the runtime itself, a [`Kind::Sweep`], is accepted until the worker ends, also at a roll
 //!   that was done. The wait can miss it, but then no task of a user is left either.
 //! - The refusal counts the list of each worker once, under its lock.
-use crate::{
+use super::{
     slab::Slab,
     sys::{
         self,
@@ -414,7 +414,7 @@ pub fn join(threads: Vec<sys::thread::JoinHandle<()>>, deadline: Option<Instant>
         }
     };
     // The models have no such values.
-    let Some(deadline) = deadline.filter(|_| cfg!(not(ritsu_model))) else {
+    let Some(deadline) = deadline.filter(|_| cfg!(not(ritsu_core_model))) else {
         return all(threads);
     };
     if threads.is_empty() {

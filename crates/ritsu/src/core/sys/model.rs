@@ -5,7 +5,7 @@ use std::{io, time::Instant};
 
 pub type Buffer = ();
 
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(ritsu_core_model = "shuttle")]
 pub struct Queue {
     queue: ritsu_check::sim::Queue,
     /// With an alarm that any thread can move, as on Linux, or without, as on macOS.
@@ -16,7 +16,7 @@ pub struct Queue {
 
 /// The simulated queue has one notification and a deadline that is fixed when a wait
 /// begins. So a new alarm ends the wait inside of `wait`, which then begins another one.
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(ritsu_core_model = "shuttle")]
 #[derive(Default)]
 struct State {
     /// `notify` was called.
@@ -27,7 +27,7 @@ struct State {
     moved: bool,
 }
 
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(ritsu_core_model = "shuttle")]
 impl Queue {
     pub fn new() -> io::Result<Self> {
         use shuttle::rand::Rng;
@@ -105,10 +105,10 @@ impl Queue {
     }
 }
 
-#[cfg(ritsu_model = "loom")]
+#[cfg(ritsu_core_model = "loom")]
 #[derive(Default)]
 pub struct Queue(super::sync::Mutex<bool>, super::sync::Condvar);
-#[cfg(ritsu_model = "loom")]
+#[cfg(ritsu_core_model = "loom")]
 impl Queue {
     pub fn new() -> io::Result<Self> {
         Ok(Self::default())

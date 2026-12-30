@@ -1,5 +1,5 @@
+use super::super::task::discard;
 use super::{budget, Io, Readiness, Side, Ticket, Watch};
-use crate::task::discard;
 use std::{
     io,
     sync::Arc,

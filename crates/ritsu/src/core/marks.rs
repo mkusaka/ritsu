@@ -3,7 +3,7 @@
 //!
 //! All are SeqCst. The rules need that one of two workers in a race sees the other, and
 //! weaker orderings do not promise this.
-use crate::sys::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
+use super::sys::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
 use std::marker::PhantomData;
 
 /// One worker in the rules of its sleep. Made once for each, and neither cloned nor copied.
@@ -262,7 +262,7 @@ impl Marks {
     pub(crate) fn offer(&self, pile: Pile) -> Attend {
         self.offered.0.fetch_or(1 << pile.worker, SeqCst);
         #[cfg(feature = "counters")]
-        crate::metrics::add(18, 1);
+        super::metrics::add(18, 1);
         Attend(())
     }
     pub(crate) fn is_offered(&self, empty: &Empty<'_>) -> bool {
@@ -271,7 +271,7 @@ impl Marks {
     pub(crate) fn withdraw(&self, empty: Empty<'_>) {
         self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);
         #[cfg(feature = "counters")]
-        crate::metrics::add(19, 1);
+        super::metrics::add(19, 1);
     }
     /// The bits of all others.
     pub(crate) fn offers(&self, me: &mut Me) -> u64 {
@@ -358,14 +358,14 @@ impl Marks {
         sleep::find(&self.seats[ring.worker].in_queue, ring)
     }
 
-    #[cfg(any(ritsu_model, feature = "diagnostics"))]
+    #[cfg(any(ritsu_core_model, feature = "diagnostics"))]
     pub(crate) fn describe_seat(&self, worker: usize) -> String {
         let seat = &self.seats[worker];
         format!("{:?} in queue {:?}", seat.token, seat.in_queue)
     }
 
     /// Each value is read on its own, so they do not belong to one moment.
-    #[cfg(any(ritsu_model, feature = "diagnostics"))]
+    #[cfg(any(ritsu_core_model, feature = "diagnostics"))]
     pub(crate) fn describe(&self) -> String {
         format!(
             "asleep {:?} searching {:?} limited {:?} deep {:?} watcher {:?} resting {:?} used {:?} role {:?} offered {:?}",

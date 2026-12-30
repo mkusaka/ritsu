@@ -18,7 +18,7 @@
 //! | More than 0 and less than 1 GiB | 0 is the end, and the kernel cuts very long transfers |
 //! | No end of the stream was reported | It came in the same edge, and none follows |
 //! | No urgent data was reported | A read stops there |
-use crate::{
+use super::{
     base::budget,
     driver::{Alarm, Driver},
     readiness::{self, Signs, Ticket},
@@ -49,7 +49,7 @@ impl Readiness {
     }
 }
 
-pub use crate::readiness::Side;
+pub use super::readiness::Side;
 
 pub(crate) type Readiness = readiness::Readiness<Waker>;
 
@@ -71,22 +71,22 @@ pub struct Io<S: Watch> {
 #[derive(Clone)]
 enum Owner {
     Worker(Shared<Home>),
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     Local(Arc<Driver>),
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     Foreign(Arc<Driver>),
 }
 
 impl Owner {
     fn nearest() -> io::Result<(Self, Option<usize>)> {
-        #[cfg(not(ritsu_model))]
-        if let Some(driver) = crate::executor::current() {
+        #[cfg(not(ritsu_core_model))]
+        if let Some(driver) = super::executor::current() {
             return Ok((Self::Local(driver), Some(0)));
         }
         let worker = runtime::nearest().map(|(home, worker)| (Self::Worker(home), worker));
-        #[cfg(not(ritsu_model))]
+        #[cfg(not(ritsu_core_model))]
         if worker.is_err() {
-            return Ok((Self::Foreign(crate::executor::fallback()?), None));
+            return Ok((Self::Foreign(super::executor::fallback()?), None));
         }
         worker
     }
@@ -94,15 +94,15 @@ impl Owner {
     fn driver(&self) -> &Driver {
         match self {
             Self::Worker(home) => &home.shared.driver,
-            #[cfg(not(ritsu_model))]
+            #[cfg(not(ritsu_core_model))]
             Self::Local(driver) | Self::Foreign(driver) => driver,
         }
     }
 
     fn away(&self) -> bool {
-        #[cfg(not(ritsu_model))]
+        #[cfg(not(ritsu_core_model))]
         if let Self::Local(driver) = self {
-            return !crate::executor::here(driver);
+            return !super::executor::here(driver);
         }
         false
     }
@@ -115,7 +115,7 @@ pub(crate) struct Place {
     readiness: Arc<Readiness>,
 }
 
-pub(crate) use crate::readiness::is_short;
+pub(crate) use super::readiness::is_short;
 
 /// What a source needs to be watched.
 pub trait Watch {
@@ -124,7 +124,7 @@ pub trait Watch {
     #[doc(hidden)]
     fn forget(&self, queue: &Queue);
 }
-#[cfg(all(unix, not(ritsu_model)))]
+#[cfg(all(unix, not(ritsu_core_model)))]
 impl<S: std::os::fd::AsFd> Watch for S {
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
@@ -133,7 +133,7 @@ impl<S: std::os::fd::AsFd> Watch for S {
         queue.delete(self);
     }
 }
-#[cfg(ritsu_model = "shuttle")]
+#[cfg(ritsu_core_model = "shuttle")]
 impl Watch for ritsu_check::sim::Socket {
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
@@ -154,7 +154,7 @@ impl<S: Watch> Io<S> {
     }
 
     /// For a descriptor that this crate made and that nobody else has seen.
-    #[cfg(all(unix, not(ritsu_model)))]
+    #[cfg(all(unix, not(ritsu_core_model)))]
     pub(crate) fn own(source: S) -> Self {
         let mut io = Self::new(source);
         *io.shared.get_mut() = false;
@@ -162,7 +162,7 @@ impl<S: Watch> Io<S> {
     }
 
     /// The descriptor is about to be given out.
-    #[cfg(all(unix, not(ritsu_model)))]
+    #[cfg(all(unix, not(ritsu_core_model)))]
     pub(crate) fn share(&mut self) -> &mut Self {
         *self.shared.get_mut() = true;
         self
@@ -170,7 +170,7 @@ impl<S: Watch> Io<S> {
 
     /// An AsFd borrower can duplicate the file. Exclusive teardown observes
     /// every completed borrow, so the flag needs no ordering of its own.
-    #[cfg(all(unix, not(ritsu_model)))]
+    #[cfg(all(unix, not(ritsu_core_model)))]
     pub(crate) fn expose(&self) -> &S {
         self.shared.store(true, Relaxed);
         self.get_ref()
@@ -221,7 +221,7 @@ impl<S: Watch> Io<S> {
 
     // A private queue need not be driven again. Keep both waiter rows and their
     // tickets; attach the same readiness to a permanent queue before deleting A's key.
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     #[cold]
     fn promote(&self, old: &Place) -> io::Result<()> {
         let driver = old.home.driver();
@@ -232,7 +232,7 @@ impl<S: Watch> Io<S> {
         if old.readiness.is_broken() {
             return Err(io::Error::other("the source cannot be watched"));
         }
-        let next = crate::executor::fallback()?;
+        let next = super::executor::fallback()?;
         let readiness = old.readiness.clone();
         let key = next.add(readiness.clone(), |queue, key| {
             self.get_ref().watch(queue, key)
@@ -271,9 +271,9 @@ impl<S: Watch> Io<S> {
     }
 
     /// Watch the source now if this runs inside of a runtime.
-    #[cfg(all(unix, not(ritsu_model)))]
+    #[cfg(all(unix, not(ritsu_core_model)))]
     pub(crate) fn watch_if_possible(&self) -> io::Result<()> {
-        if crate::executor::current().is_some() || runtime::nearest().is_ok() {
+        if super::executor::current().is_some() || runtime::nearest().is_ok() {
             self.place()?;
         }
         Ok(())
@@ -300,7 +300,7 @@ impl<S: Watch> Io<S> {
             };
             // Only this thread registers in its private queue. Install before
             // publication so promotion cannot delete a not-yet-installed key.
-            #[cfg(not(ritsu_model))]
+            #[cfg(not(ritsu_core_model))]
             if matches!(home, Owner::Local(_)) {
                 first = true;
                 self.get_ref().watch(queue, key)?;
@@ -323,7 +323,7 @@ impl<S: Watch> Io<S> {
                 broken: true,
                 ..Signs::default()
             };
-            readiness.refuse(signs, crate::task::call);
+            readiness.refuse(signs, super::task::call);
             return Err(error);
         }
         Ok(())
@@ -436,7 +436,7 @@ impl<S: Watch> Io<S> {
             let place = moved.as_deref().unwrap_or(first);
             let readiness = &place.readiness;
             let Some(seen) = readiness.may_try(side) else {
-                #[cfg(not(ritsu_model))]
+                #[cfg(not(ritsu_core_model))]
                 if place.home.away() && !place.promoted.load(Relaxed) {
                     self.promote(place)?;
                 }
@@ -574,7 +574,7 @@ impl<S: Watch, F> Drop for Operation<'_, S, F> {
 /// Waits until a time has passed. See [`sleep`].
 pub struct Sleep {
     due: Instant,
-    alarm: Option<(Owner, Alarm)>,
+    alarm: Option<SystemAlarm>,
     #[cfg(feature = "test-clock")]
     test: Test,
 }
@@ -587,7 +587,7 @@ enum Test {
     /// The clock of the system.
     No,
     /// The test clock under which it was made or polled first.
-    Yes(crate::base::Timer),
+    Yes(super::base::Timer),
 }
 
 /// Wait at least this long.
@@ -596,8 +596,8 @@ pub fn sleep(duration: Duration) -> Sleep {
         due: later(time::now(), duration),
         alarm: None,
         #[cfg(feature = "test-clock")]
-        test: match crate::base::current_test_clock() {
-            Some(_) => Test::Yes(crate::base::Timer::after(duration)),
+        test: match super::base::current_test_clock() {
+            Some(_) => Test::Yes(super::base::Timer::after(duration)),
             None => Test::Open(duration),
         },
     }
@@ -610,8 +610,8 @@ impl Future for Sleep {
         #[cfg(feature = "test-clock")]
         {
             if let Test::Open(duration) = self.test {
-                self.test = match crate::base::current_test_clock() {
-                    Some(_) => Test::Yes(crate::base::Timer::after(duration)),
+                self.test = match super::base::current_test_clock() {
+                    Some(_) => Test::Yes(super::base::Timer::after(duration)),
                     None => Test::No,
                 };
             }
@@ -620,33 +620,37 @@ impl Future for Sleep {
             }
         }
         if time::now() >= self.due {
-            self.cancel();
+            self.alarm = None;
             return Poll::Ready(());
         }
-        if let Some((home, alarm)) = &self.alarm {
-            if !home.away() && home.driver().renew(*alarm, context.waker()) {
-                return Poll::Pending;
-            }
-        }
-        self.cancel();
-        let (home, current) = Owner::nearest().expect("timer driver");
-        let waker = context.waker().clone();
-        let alarm = home.driver().alarm(current, self.due, waker);
-        self.alarm = Some((home, alarm));
+        let due = self.due;
+        SystemAlarm::enroll(&mut self.alarm, due, context.waker());
         Poll::Pending
     }
 }
 
-impl Sleep {
-    fn cancel(&mut self) {
-        if let Some((home, alarm)) = self.alarm.take() {
-            home.driver().cancel(alarm);
+pub(crate) struct SystemAlarm(Owner, Alarm);
+impl SystemAlarm {
+    pub(crate) fn enroll(slot: &mut Option<Self>, due: Instant, waker: &Waker) {
+        if let Some(Self(home, alarm)) = slot {
+            if !home.away() && home.driver().renew(*alarm, waker) {
+                return;
+            }
         }
+        *slot = None;
+        let (home, current) = Owner::nearest().expect("timer driver");
+        let alarm = home.driver().alarm(current, due, waker.clone());
+        *slot = Some(Self(home, alarm));
+    }
+    #[cfg(all(feature = "test-clock", not(ritsu_core_model)))]
+    pub(crate) fn relay(due: Instant, waker: Waker) -> Self {
+        let driver = super::executor::fallback().expect("test clock driver");
+        let alarm = driver.alarm(None, due, waker);
+        Self(Owner::Foreign(driver), alarm)
     }
 }
-
-impl Drop for Sleep {
+impl Drop for SystemAlarm {
     fn drop(&mut self) {
-        self.cancel();
+        self.0.driver().cancel(self.1);
     }
 }

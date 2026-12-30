@@ -3,9 +3,9 @@
 use super::{sync::Mutex, time};
 use std::time::{Duration, Instant};
 
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
 use super::DAY;
-#[cfg(ritsu_model)]
+#[cfg(ritsu_core_model)]
 const DAY: Duration = Duration::from_secs(86_400);
 
 #[path = "alarm/arm.rs"]

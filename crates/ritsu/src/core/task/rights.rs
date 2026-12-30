@@ -31,6 +31,7 @@
 //!
 //! A [`Side`] on the wrong task can only come from a fault of this crate, since users never
 //! see one. It ends the process.
+use super::state::{self, Op};
 use super::{
     broken,
     cell::{address, Cell, Owned, Token},
@@ -41,7 +42,6 @@ use super::{
     cell::{did, Rest, Rights},
     *,
 };
-use crate::state::{self, Op};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

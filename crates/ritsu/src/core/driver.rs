@@ -9,7 +9,7 @@
 //!   limit ends takes the role. See `duty`, which `proofs/watch.rs` covers.
 //!
 //! The steps of a sleep are in `duty`. Here is what each of them does with the kernel.
-use crate::{
+use super::{
     duty::Duty,
     marks::{Attend, Me, RingAt, Use, Wake},
     runtime::{count, lock_counted, Count},
@@ -27,8 +27,8 @@ use crate::{
 };
 use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
 
-pub(crate) use crate::timers::Alarm;
-use crate::{
+pub(crate) use super::timers::Alarm;
+use super::{
     source::{
         key::{self, SLOT_BITS},
         Place, Readiness,
@@ -37,13 +37,19 @@ use crate::{
 };
 
 /// The sleep of a worker that does not wait in the event queue.
-#[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
+#[cfg(not(any(
+    ritsu_core_model = "shuttle",
+    all(not(ritsu_core_model), target_os = "macos")
+)))]
 #[derive(Default)]
 struct Bell {
     lock: Mutex<()>,
     rung: sys::sync::Condvar,
 }
-#[cfg(not(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos"))))]
+#[cfg(not(any(
+    ritsu_core_model = "shuttle",
+    all(not(ritsu_core_model), target_os = "macos")
+)))]
 impl Bell {
     fn new() -> io::Result<Self> {
         Ok(Self::default())
@@ -75,9 +81,15 @@ impl Bell {
 /// On macOS a condition variable with a limit ended up to 160 ms late, and the watcher has a
 /// limit of a millisecond. In Shuttle it never times out, while a queue sleeps by the clock of
 /// the simulated world.
-#[cfg(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos")))]
+#[cfg(any(
+    ritsu_core_model = "shuttle",
+    all(not(ritsu_core_model), target_os = "macos")
+))]
 struct Bell(Queue);
-#[cfg(any(ritsu_model = "shuttle", all(not(ritsu_model), target_os = "macos")))]
+#[cfg(any(
+    ritsu_core_model = "shuttle",
+    all(not(ritsu_core_model), target_os = "macos")
+))]
 impl Bell {
     fn new() -> io::Result<Self> {
         Queue::new().map(Self)
@@ -149,7 +161,7 @@ impl Driver {
         Self::build(workers, workers, duty)
     }
 
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     pub(crate) fn single() -> io::Result<Self> {
         Self::build(1, 0, Duty::new(1, false).0)
     }
@@ -184,7 +196,7 @@ impl Driver {
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
-            crate::metrics::useful();
+            super::metrics::useful();
             // Under the lock, because a reference of its own could be the last one after it. Then the waker
             // of the other side would be dropped here, which is code of a user, before the wakes of this
             // batch. `set` only moves wakers and neither calls nor drops one.
@@ -204,17 +216,17 @@ impl Driver {
         self.timers.take_due(&mut scratch.wakers, end);
         #[cfg(feature = "counters")]
         if !scratch.wakers.is_empty() {
-            crate::metrics::useful();
+            super::metrics::useful();
         }
-        crate::task::deliver(&mut scratch.wakers);
+        super::task::deliver(&mut scratch.wakers);
     }
 
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     pub(crate) fn interrupt(&self) {
         self.queue.notify();
     }
 
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     pub(crate) fn poll_once(&self, scratch: &mut Scratch, look: bool) {
         if look {
             if self.duty.is_used() {
@@ -254,7 +266,7 @@ impl Driver {
             self.queue
                 .wait(raw, events, false, || self.timers.first(), limit);
             #[cfg(feature = "counters")]
-            crate::metrics::fetched(events.len(), scratch.capacity);
+            super::metrics::fetched(events.len(), scratch.capacity);
         } else {
             let is_parked = || self.duty.is_parked(worker);
             self.bells[worker].0.wait(is_parked, limit, scratch);
@@ -268,7 +280,7 @@ impl Driver {
                 .timers
                 .first()
                 .is_some_and(|due| limit.is_none_or(|end| due <= end));
-        crate::metrics::sleep(events, timer, limit.is_some());
+        super::metrics::sleep(events, timer, limit.is_some());
     }
 
     #[cfg(feature = "counters")]
@@ -279,7 +291,7 @@ impl Driver {
         stopping: bool,
         queued: bool,
     ) {
-        use crate::metrics::{wake, Wake};
+        use super::metrics::{wake, Wake};
         wake(if stopping {
             Wake::Stop
         } else if !scratch.events.is_empty() {
@@ -330,14 +342,14 @@ impl Driver {
     pub(crate) fn look(&self, me: &mut Me, scratch: &mut Scratch) -> bool {
         if !self.duty.take_role(me) {
             #[cfg(feature = "counters")]
-            crate::metrics::add(66, 1);
+            super::metrics::add(66, 1);
             return false;
         }
         self.queue
             .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
         self.duty.end_role(me);
         #[cfg(feature = "counters")]
-        crate::metrics::fetched(scratch.events.len(), scratch.capacity);
+        super::metrics::fetched(scratch.events.len(), scratch.capacity);
         true
     }
 
@@ -456,7 +468,7 @@ impl Driver {
         }
     }
 
-    #[cfg(ritsu_model)]
+    #[cfg(ritsu_core_model)]
     pub(crate) fn describe(&self, worker: usize) -> String {
         self.duty.describe_seat(worker)
     }
@@ -470,7 +482,7 @@ impl Driver {
     }
 
     /// How late the first timer is, if its time has passed.
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     pub(crate) fn overdue(&self) -> Option<std::time::Duration> {
         let late = sys::time::now().checked_duration_since(self.timers.first()?)?;
         (!late.is_zero()).then_some(late)
@@ -509,11 +521,11 @@ impl Driver {
     }
 }
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 #[path = "driver_tests.rs"]
 mod driver_tests;
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 mod tests {
     use super::*;
 
@@ -536,7 +548,7 @@ mod tests {
     /// So whoever drops the last reference to a source after that runs no code of a user.
     #[test]
     fn a_closed_driver_leaves_no_waker_in_a_source() {
-        use crate::readiness::Side::{Read, Write};
+        use super::super::readiness::Side::{Read, Write};
         use std::sync::atomic::AtomicUsize;
         struct Calls(AtomicUsize);
         impl std::task::Wake for Calls {

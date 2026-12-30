@@ -6,7 +6,7 @@
 //! - The members are stopped in portions, because there can be any number of them.
 //! - Members that the end stopped stay in the list until they are gone. So what is left there
 //!   after the end does not let itself be stopped, and can be named.
-use crate::{
+use super::{
     sys::sync::{
         atomic::{AtomicBool, Ordering::SeqCst},
         Mutex,
@@ -131,7 +131,7 @@ impl<T> Drop for Over<T> {
     }
 }
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 mod tests {
     use super::*;
     use std::{sync::atomic::AtomicUsize, task::Wake};

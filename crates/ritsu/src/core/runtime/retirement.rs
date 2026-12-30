@@ -1,9 +1,9 @@
 //! Look inside the last destructor, before the worker can report retirement.
-use super::{block_on, current, Builder, Header, Kind, Rolls, Runtime, UNLISTED};
-use crate::{
+use super::super::{
     local::spawn_local,
     task::{self, Handle, JoinError, Runnable},
 };
+use super::{block_on, current, Builder, Header, Kind, Rolls, Runtime, UNLISTED};
 use std::{
     future::{pending, poll_fn},
     sync::{

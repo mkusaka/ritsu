@@ -4,7 +4,7 @@
 //! - A task holds its place from before its spawn to the destruction of its future. What it
 //!   spawns belongs to the same scope, on whatever worker it runs, also from a `block_on` inside
 //!   it and also after its handle was detached.
-//! - Whoever waits for room is served in strict order, see [`crate::room`].
+//! - Whoever waits for room is served in strict order, see [`super::room`].
 //! - Without a limit a spawn never fails and never waits, and it costs a test of a pointer.
 //!   A limit that is not set costs nothing either.
 //!
@@ -22,7 +22,7 @@
 //! **A wait for room can last forever** if those who have the room wait for the caller. A task that
 //! waits in its own scope keeps its place meanwhile, so leave room for the children of as many tasks
 //! as may spawn at once.
-use crate::{
+use super::{
     base::{blocking, yield_now},
     room::{NoRoom, Room, Take},
     runtime::{current_limit, Header, Seat, Spawner},
@@ -85,7 +85,7 @@ impl Wake for Bell {
 
 /// The most tasks and waiting calls that one turn stops or wakes at the end of a scope. Whoever
 /// fills a scope decides how many there are, and must not decide how long a turn takes.
-const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
+const PORTION: usize = if cfg!(ritsu_core_model) { 2 } else { 64 };
 
 /// What is left to do at the end of a scope. The tasks are stopped first. Whoever waits is told
 /// after that and always in a task, because a waker can block.
@@ -104,7 +104,7 @@ impl Rest {
         };
         // The references leave the lock before they are used.
         let tasks = time.term.portion(self.last, PORTION);
-        let more = crate::term::advance(&mut self.last, &tasks, PORTION);
+        let more = super::term::advance(&mut self.last, &tasks, PORTION);
         tasks.into_iter().for_each(|(_, task)| task.abort());
         more
     }
@@ -563,7 +563,7 @@ impl Spawner {
     /// task which never started, [`JoinError::Full`].
     ///
     /// **Tasks that all wait here wait for each other**, because each keeps its own place. See
-    /// [`Builder::limit`](crate::runtime::Builder::limit).
+    /// [`Builder::limit`](super::runtime::Builder::limit).
     ///
     /// Dropping the wait drops the future, which was not polled.
     // An async function would store the future twice. The result is a handle that nobody awaited.
@@ -598,13 +598,13 @@ impl Spawner {
     }
 }
 
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 mod tests {
-    use super::*;
-    use crate::{
+    use super::super::{
         runtime::{block_on, Builder},
         time,
     };
+    use super::*;
     use std::{sync::mpsc, task::Context};
 
     fn hour(limits: Limits) -> Limits {
@@ -623,7 +623,7 @@ mod tests {
     struct Connection(Scope);
 
     impl Connection {
-        fn new(runtime: &crate::runtime::Runtime, age: Duration) -> Self {
+        fn new(runtime: &super::super::runtime::Runtime, age: Duration) -> Self {
             Self(Scope::new(
                 runtime.spawner(),
                 Limits {

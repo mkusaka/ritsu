@@ -56,7 +56,7 @@ fn start(workers: usize, capacity: usize, stealing: bool, driver: IoDriver) -> i
         .io_driver(driver)
         .build()?;
     let native = cfg!(any(target_os = "linux", target_os = "macos"));
-    let polling = native && driver == IoDriver::Worker;
-    assert_eq!(runtime.polling_workers(), if polling { workers } else { 0 });
+    // Both compatibility settings use the same native event queue.
+    assert_eq!(runtime.polling_workers(), if native { workers } else { 0 });
     Ok(runtime)
 }

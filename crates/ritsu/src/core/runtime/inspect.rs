@@ -1,11 +1,11 @@
 //! What a runtime holds and what its workers do. For tests that look for leaks, and for a program
 //! that got stuck. Nothing here costs anything until it is called.
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
+use super::super::sys::sync::{atomic::Ordering::SeqCst, TryLockError};
+#[cfg(not(ritsu_core_model))]
 use super::Shared;
 use super::Spawner;
-#[cfg(not(ritsu_model))]
-use crate::sys::sync::{atomic::Ordering::SeqCst, TryLockError};
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
 use std::{
     collections::BTreeMap,
     fmt::Write,
@@ -29,10 +29,10 @@ impl Spawner {
     /// Unstable queue and admission sample. A cancelled call leaves the line on drop.
     /// The warning can miss wrapped wakers and cannot rule out alternate progress.
     #[cfg(feature = "counters")]
-    pub fn metrics(&self) -> crate::metrics::Sample {
+    pub fn metrics(&self) -> super::super::metrics::Sample {
         use std::sync::atomic::Ordering::Relaxed;
         let shared = self.shared();
-        let mut sample = crate::metrics::Sample::queues(
+        let mut sample = super::super::metrics::Sample::queues(
             shared
                 .workers
                 .iter()
@@ -82,7 +82,7 @@ impl Spawner {
     /// contradict each other without a fault. In a real hang nothing changes any more.
     ///
     /// The words of the scheduler and the names of futures need the feature `diagnostics`.
-    #[cfg(not(ritsu_model))]
+    #[cfg(not(ritsu_core_model))]
     pub fn report(&self) -> String {
         let shared = self.shared();
         let mut text = String::new();
@@ -146,7 +146,7 @@ impl Spawner {
     }
 }
 
-#[cfg(not(ritsu_model))]
+#[cfg(not(ritsu_core_model))]
 fn turns(shared: &Shared) -> Vec<u32> {
     let turns = shared.workers.iter().map(|worker| &worker.turns);
     turns.map(|turn| turn.load(SeqCst)).collect()

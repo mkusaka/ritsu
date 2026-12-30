@@ -13,7 +13,7 @@
 //! A worker that ends hands everything over first. See `Shared::retire`. The end of the whole runtime
 //! has the steps R, W, F, D and E of `docs/task-core-prototype.md`, and the rules are in
 //! `closing`.
-use crate::{
+use super::{
     base::budget,
     closing::{self, Bell, Exits, Kind, Phase, Roll, Rolls, Stage, Toll},
     driver::{Driver, Scratch},
@@ -49,7 +49,7 @@ use std::{
 
 mod inspect;
 mod queue;
-#[cfg(all(test, not(ritsu_model)))]
+#[cfg(all(test, not(ritsu_core_model)))]
 mod retirement;
 pub use inspect::Inventory;
 
@@ -59,7 +59,7 @@ const HAUL: usize = 32;
 /// Events taken from the kernel at once.
 const BATCH: usize = 128;
 /// Tasks that a worker cancels at its end without a pause.
-const PORTION: usize = if cfg!(ritsu_model) { 2 } else { 64 };
+const PORTION: usize = if cfg!(ritsu_core_model) { 2 } else { 64 };
 /// Turns after which a worker without sockets and timers reads the clock.
 const READ_CLOCK: u32 = 32;
 /// A busy worker looks for events after this many turns or this time, whichever is
@@ -132,12 +132,12 @@ pub enum Count {
 }
 
 #[cfg(feature = "counters")]
-pub use crate::metrics::counts;
+pub use super::metrics::counts;
 
 #[inline(always)]
 pub(crate) fn count(_what: Count, _by: usize) {
     #[cfg(feature = "counters")]
-    crate::metrics::add(_what as usize, _by as u64);
+    super::metrics::add(_what as usize, _by as u64);
 }
 
 /// Lock, and count it and whether somebody else had the lock.
@@ -165,7 +165,7 @@ const UNLISTED: u32 = u32::MAX;
 /// What each task knows about the runtime.
 pub(crate) struct Header {
     #[cfg(feature = "counters")]
-    pub(crate) stamp: crate::metrics::Stamp,
+    pub(crate) stamp: super::metrics::Stamp,
     home: Arc<Home>,
     /// Its place in the list of its home. Written once, before anyone else has the
     /// task.
@@ -1266,7 +1266,7 @@ impl Spawner {
     }
 
     /// The words of the scheduler, for a test that got stuck.
-    #[cfg(ritsu_model)]
+    #[cfg(ritsu_core_model)]
     pub fn state(&self) -> String {
         let shared = self.shared();
         let mut text = shared.driver.duty.describe();
@@ -1506,6 +1506,12 @@ impl Spawner {
                 return handle;
             }
         };
+        self.publish(locked, task, slot, here);
+        handle
+    }
+
+    fn publish(&self, mut locked: Locked<'_>, task: Runnable<Header>, slot: u32, here: bool) {
+        let shared = self.shared();
         task.header().slot.store(slot, Relaxed);
         shared.probe.gained();
         #[cfg(feature = "metric-times")]
@@ -1519,7 +1525,60 @@ impl Spawner {
         } else {
             shared.tell(queued, movable);
         }
-        handle
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "public adapter not used by the standalone model and test builds"
+)]
+impl Spawner {
+    /// Unlike the scope API, public submission must return the original future on refusal.
+    pub(crate) fn submit<F>(&self, future: F, seat: Seat) -> Result<Handle<F::Output>, F>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let current = current();
+        let (home, here) = self.home_near(current.as_deref());
+        let mut locked = self.shared().workers[home.worker].lock();
+        // R2 holds this lock after raising the phase. Linearize before pinning F.
+        if !self.is_open() {
+            return Err(future);
+        }
+        let header = Header {
+            home: home.clone(),
+            slot: AtomicU32::new(UNLISTED),
+            pinned: false,
+            seated: true,
+            limit: None,
+            #[cfg(feature = "counters")]
+            stamp: Default::default(),
+        };
+        seat.keep();
+        let (task, handle) = task::new(future, header);
+        let Ok(slot) = locked.queue.roll.admit(task.reference(), Kind::Task) else {
+            unreachable!("open roll")
+        };
+        self.publish(locked, task, slot, here);
+        Ok(handle)
+    }
+    pub(crate) fn listed(&self, worker: usize) -> Option<usize> {
+        self.shared()
+            .workers
+            .get(worker)
+            .map(|w| w.lock().queue.roll.iter().count())
+    }
+    pub(crate) fn workers(&self) -> usize {
+        self.0.len()
+    }
+    pub(crate) fn entered() -> Option<Self> {
+        Self::current().or_else(|| {
+            OUTSIDE
+                .try_with(|slot| slot.borrow().clone().map(Self))
+                .ok()
+                .flatten()
+        })
     }
 }
 
@@ -1594,7 +1653,7 @@ where
 pub struct Stuck {
     /// The numbers of the workers that are left. Each is in a poll or a destructor.
     pub workers: Vec<usize>,
-    /// Sum of the listed tasks, excluding [local](crate::local) ones. The lists are read in turn,
+    /// Sum of the listed tasks, excluding [local](super::local) ones. The lists are read in turn,
     /// not as one snapshot. A retired task can still be awaiting removal. Once all workers have
     /// left, a thread outside can still hold a runnable or be destroying its future; it will not
     /// poll that future.
@@ -1736,7 +1795,7 @@ impl Builder {
     }
 
     /// The most tasks at a time, from the spawn until the future is destroyed. None by default
-    /// in this prototype. A [local](crate::local) task does not count, and neither does the future of a
+    /// in this prototype. A [local](super::local) task does not count, and neither does the future of a
     /// `block_on`.
     ///
     /// A spawn on a full runtime fails with [`JoinError::Full`], and [`Spawner::spawn_wait`] waits.
@@ -1828,7 +1887,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
     }
     let _fatal = Fatal;
     #[cfg(feature = "counters")]
-    let _metrics = crate::metrics::register(me.worker());
+    let _metrics = super::metrics::register(me.worker());
     let current = Rc::new(Current {
         pinned: RefCell::default(),
         pinned_live: RefCell::default(),
@@ -1932,10 +1991,10 @@ impl Runtime {
     /// and wait for the workers for at most `limit`.
     ///
     /// - Everybody is refused, also a task that is still running. Its spawn ends with
-    ///   [`JoinError::Closed`], and [`Scope::try_spawn`](crate::scope::Scope::try_spawn) returns the
+    ///   [`JoinError::Closed`], and [`Scope::try_spawn`](super::scope::Scope::try_spawn) returns the
     ///   future. Whoever waits for a place gets the same error.
     /// - A task that was accepted before runs, also if it has not begun yet. This includes
-    ///   [local](crate::local) tasks. The call goes on as soon as all are done.
+    ///   [local](super::local) tasks. The call goes on as soon as all are done.
     /// - A task that never ends takes the whole grace. To ask tasks to end, cancel a
     ///   `CancellationToken` first. A supervisor whose children fail tries to start them again until
     ///   then, so stop it as well.
@@ -1961,7 +2020,7 @@ impl Runtime {
     }
 
     /// The number of the current thread, if it is a worker of this runtime. Also inside of a `block_on`.
-    fn own_worker(&self) -> Option<usize> {
+    pub(crate) fn own_worker(&self) -> Option<usize> {
         let own = sys::thread::current().id();
         let is_own = |thread: &Option<sys::thread::JoinHandle<()>>| {
             thread.as_ref().is_some_and(|it| it.thread().id() == own)
@@ -2042,8 +2101,8 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 
 fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
     // A nested block_on parks on its signal, not the suspended local queue.
-    #[cfg(not(ritsu_model))]
-    let _local = crate::executor::suspend();
+    #[cfg(not(ritsu_core_model))]
+    let _local = super::executor::suspend();
     struct Outside(
         Option<Rc<Current>>,
         Option<Homes>,

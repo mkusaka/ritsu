@@ -15,7 +15,10 @@
 mod cell;
 mod rights;
 mod word;
-use crate::base::{panicked, Panic};
+use super::{
+    base::{panicked, Panic},
+    state,
+};
 use cell::Owned;
 pub use rights::Retired;
 use rights::{Cells, Finished, Running, Side, Waited};
@@ -419,7 +422,7 @@ where
         // Only successful Begin, never a cancellation turn. The header type is
         // static, so the compiler can discard this for other schedulers.
         #[cfg(feature = "counters")]
-        let _measurement = crate::metrics::poll(&self.header);
+        let _measurement = super::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
         let polled = catch_unwind(AssertUnwindSafe(|| {
@@ -431,7 +434,7 @@ where
             })
         }));
         #[cfg(feature = "metric-times")]
-        crate::metrics::end_turn(_measurement);
+        super::metrics::end_turn(_measurement);
         match polled {
             Ok(Poll::Pending) => {
                 let kept = running.pause();

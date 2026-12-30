@@ -1,5 +1,5 @@
 //! The sleep of a thread that is not a worker, with a token that remembers a wake.
-use crate::sys::sync::{Condvar, Mutex};
+use super::sys::sync::{Condvar, Mutex};
 
 #[derive(Default)]
 pub(crate) struct Parker {

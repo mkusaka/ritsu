@@ -3,10 +3,7 @@
 //! **Unstable.** Names and behavior can change in any version. The feature `internals`
 //! opens this module and is off by default. If your program needs something from here,
 //! please open an issue.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use crate::io::driver::shutdown_idle_reactor;
 pub use crate::{
-    io::time::shutdown_idle_timer,
     primitives::{
         registration::{AtomicWaker, WaitQueue},
         signals::{Parker, Unparker},
@@ -15,17 +12,12 @@ pub use crate::{
     stream::simulated::from_sim_interval,
 };
 
-pub use crate::executor::LocalPoller;
-
-/// Reuse the local task queue with another event loop and its sticky interrupt.
-pub fn local_executor(
-    poller: impl LocalPoller + 'static,
-    interrupt: std::task::Waker,
-) -> crate::LocalExecutor {
-    crate::LocalExecutor::external(poller, interrupt)
+pub use crate::executor::{LocalPoller, LocalQueue};
+/// Use the same local FIFO with the model shell’s private driver.
+pub fn local_executor<P: LocalPoller>(poller: P, interrupt: std::task::Waker) -> LocalQueue<P> {
+    LocalQueue::external(poller, interrupt)
 }
-
-/// The budget of [`crate::coop`] for a scheduler and for operations of its own.
+/// Access to cooperative budget accounting.
 pub mod budget {
     use std::task::{Context, Poll};
 

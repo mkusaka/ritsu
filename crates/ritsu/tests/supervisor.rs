@@ -737,8 +737,6 @@ fn runtime_children_restart_and_drain() {
     };
     assert_eq!(reports.iter().filter(stuck).count(), 1);
     rt.shutdown();
-    // Miri reports a timer thread that outlives the process.
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -943,7 +941,6 @@ fn spawned_children_run_as_tasks_and_report_every_kind_of_failure() {
     );
     assert!(matches!(reports[0].1.last, Some(Ok(()))));
     runtime.shutdown();
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -989,5 +986,4 @@ fn spawned_children_are_aborted_after_the_grace_period_and_destroyed_first() {
         .unwrap();
     assert_eq!(reports[0].1.reason, Reason::Failed);
     assert!(matches!(reports[0].1.last, Some(Err(Failure::Error(_)))));
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }

@@ -65,6 +65,7 @@ pub struct Completion {
     key: Key,
     ready: Arc<Ready>,
 }
+#[cfg(feature = "internals")]
 impl Completion {
     /// The output of the child can be taken.
     pub fn signal(self) {

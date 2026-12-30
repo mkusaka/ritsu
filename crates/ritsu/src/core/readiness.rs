@@ -20,7 +20,7 @@
 //!
 //! `proofs/readiness.rs` proves both for any number of threads. It reads this file as it is
 //! compiled. So a function that takes the lock ends it with `unlock`, on each way out.
-use crate::sys::sync::{
+use super::sys::sync::{
     atomic::{AtomicU32, Ordering::SeqCst},
     Mutex, MutexGuard,
 };
@@ -30,8 +30,8 @@ use super::*;
 #[cfg(verus_only)]
 use vstd::prelude::{View as _, *};
 
-pub use crate::waiters::Woken;
-use crate::waiters::{Number, Table};
+pub use super::waiters::Woken;
+use super::waiters::{Number, Table};
 
 /// Which half of a source an operation uses.
 #[cfg_attr(verus_only, verus_verify)]

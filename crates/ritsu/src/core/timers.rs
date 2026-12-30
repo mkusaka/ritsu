@@ -6,7 +6,7 @@
 //! **Whoever waits for events reads the first deadline of each store without a
 //! lock.** That deadline is written under the lock and before the driver looks for the waiter, so
 //! one of the two sees the other.
-use crate::sys::{
+use super::sys::{
     self,
     sync::{
         self,

@@ -2,7 +2,7 @@
 //!
 //! All of them are SeqCst, so that the next owner of a cell sees what the last one wrote.
 //! Weaker ones have the same instructions, see `docs/task-core-prototype.md`.
-use crate::{
+use super::super::{
     state::{self, Change, Op},
     sys::sync::atomic::{AtomicU32, Ordering::SeqCst},
 };

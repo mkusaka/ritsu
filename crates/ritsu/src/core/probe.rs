@@ -1,7 +1,7 @@
 //! What tools and tests get to know about the workers. Without the features `diagnostics` and
 //! `test-clock` this has no size, and its functions are empty.
 #[cfg(feature = "test-clock")]
-use crate::{base::TestClock, sys::sync::Mutex};
+use super::{base::TestClock, sys::sync::Mutex};
 #[cfg(feature = "test-clock")]
 use std::{
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
@@ -11,7 +11,7 @@ use std::{
 pub(crate) struct Probe {
     /// The names of the futures that each worker polls or destroys.
     #[cfg(feature = "diagnostics")]
-    labels: Box<[crate::base::Labels]>,
+    labels: Box<[super::base::Labels]>,
     #[cfg(feature = "test-clock")]
     turns: Turns,
 }
@@ -80,9 +80,9 @@ impl Probe {
             let idle = self.turns.driven.lock().unwrap().idle.clone();
             if let Some(idle) = idle {
                 use std::panic::{catch_unwind, AssertUnwindSafe};
-                crate::task::discard(catch_unwind(AssertUnwindSafe(|| idle.wake_by_ref())));
+                super::task::discard(catch_unwind(AssertUnwindSafe(|| idle.wake_by_ref())));
                 // The callback may have replaced the registration, leaving us the last owner.
-                crate::task::discard(idle);
+                super::task::discard(idle);
             }
         }
         again
@@ -98,7 +98,7 @@ impl Probe {
     pub(crate) fn call_when_idle(&self, waker: &Waker) {
         let waker = std::sync::Arc::new(waker.clone());
         let old = self.turns.driven.lock().unwrap().idle.replace(waker);
-        crate::task::discard(old);
+        super::task::discard(old);
     }
 
     /// All turns run under this clock until the result is dropped.
@@ -110,7 +110,7 @@ impl Probe {
         impl Drop for Release<'_> {
             fn drop(&mut self) {
                 let driven = std::mem::take(&mut *self.0.turns.driven.lock().unwrap());
-                crate::task::discard(driven);
+                super::task::discard(driven);
             }
         }
         let mut driven = self.turns.driven.lock().unwrap();
@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn idle_waker_drop_can_reenter_and_panic() {
-        use crate::runtime::{Builder, Spawner};
+        use super::super::runtime::{Builder, Spawner};
         use std::{sync::Arc, task::Wake, time::Duration};
 
         struct Replace(Spawner, Arc<AtomicUsize>);

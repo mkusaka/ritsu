@@ -1551,7 +1551,6 @@ mod tests {
             }
         }
         if let Some(expected) = before {
-            crate::io::time::shutdown_idle_timer()?;
             let end = Instant::now();
             loop {
                 let observed = resources()?;
@@ -1670,7 +1669,6 @@ mod tests {
                 break;
             }
         }
-        crate::io::time::shutdown_idle_timer()?;
         let end = Instant::now();
         loop {
             let after = resources()?;
