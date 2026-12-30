@@ -105,13 +105,15 @@ impl Streams {
                     if self.idle.len() + self.live.len() == MAX {
                         return Err(Error::Protocol);
                     }
+                    #[cfg(verus_only)]
+                    proof_decl! { let ghost before = *self; }
                     if self.idle.is_empty() {
                         self.idle.reserve_exact(MAX);
                     }
                     self.idle.push(target);
+                    #[cfg(verus_only)]
+                    proof! { idle_insert(before, *self, target); }
                 }
-                #[cfg(verus_only)]
-                proof! { assert(valid(*self)); }
             }
             Payload::Skipped(_) => self.pay(Cost::Tiny)?,
             Payload::WindowUpdate(n) if id == 0 => {
@@ -124,14 +126,7 @@ impl Streams {
                     return Err(Error::FlowControl);
                 }
                 #[cfg(verus_only)]
-                proof! {
-                    assert forall|i: int| 0 <= i < self.live.len() implies self.live@[i].id != 0 by {
-                        assert(self.live@[i].id % 2 == 1);
-                    }
-                    assert(window_result(*old(self), *self, id, n, Ok(Action::None)));
-                    connection_change(before, *self);
-                    assert(base(*old(self),*self));
-                }
+                proof! { connection_grant(*old(self), before, *self, f, n); }
             }
             Payload::Data(body) => {
                 return self.data(id, f.len, body, end);

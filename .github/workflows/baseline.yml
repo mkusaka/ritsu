@@ -46,6 +46,7 @@ jobs:
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
       - name: Record the revision, compilers and CPU topology beside the samples
+        shell: bash
         run: |
           mkdir -p results
           {

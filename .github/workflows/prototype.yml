@@ -147,7 +147,8 @@ jobs:
           go-version: 1.24.3
           cache: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: |
+      - shell: bash
+        run: |
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
       - env:

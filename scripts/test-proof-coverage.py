@@ -97,6 +97,13 @@ class Workspace(unittest.TestCase):
             "missing-source  crates/ritsu/proofs/isolated.rs -> ../src/renamed.rs", Coverage(self.root).gaps()
         )
 
+    def test_raw_include_and_path(self):
+        self.write('crates/ritsu/proofs/isolated.rs',
+                   'include ! (r#"missing.rs"#); #[path = r"../src/driver.rs"] mod shared;')
+        coverage = Coverage(self.root)
+        self.assertIn('missing-source  crates/ritsu/proofs/isolated.rs -> missing.rs', coverage.gaps())
+        self.assertNotIn('no-source  crates/ritsu/proofs/isolated.rs', coverage.gaps())
+
     def test_a_plain_test_clears_no_production_code(self):
         before = Coverage(self.root).gaps()
         self.write("crates/ritsu/src/helper.rs", "fn submit(n: u64) {}")

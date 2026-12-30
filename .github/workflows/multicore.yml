@@ -67,7 +67,8 @@ jobs:
       - run: python3 perf/multicore/spread.py run --shared --rounds 1 --out spread/rehearsal
       - run: python3 perf/multicore/measure.py run --shared --early --rounds 1 --out results/rehearsal
         if: always()
-      - run: cat spread/rehearsal/report.md results/rehearsal/report.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - shell: bash
+        run: cat spread/rehearsal/report.md results/rehearsal/report.md | tee -a "$GITHUB_STEP_SUMMARY"
         if: always()
   probe:
     needs: plan
