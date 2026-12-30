@@ -174,6 +174,60 @@ impl LocalExecutor {
 
 #[cfg(all(test, unix, not(miri)))]
 #[test]
+fn plain_thread_drives_both_waits_without_a_runtime() {
+    use crate::{
+        runtime,
+        source::{sleep, Io},
+    };
+    use std::{
+        future::poll_fn,
+        io::{Read, Write},
+        os::unix::net::UnixStream,
+        task::Poll,
+        time::Duration,
+    };
+
+    thread::spawn(|| {
+        let caller = thread::current().id();
+        let owner = LocalExecutor::new();
+        let (socket, mut peer) = UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let socket = Io::new(socket);
+        owner.run_until(async {
+            assert!(runtime::nearest().is_err());
+            let driver = owner.seat.driver();
+            assert!(here(driver));
+            let mut read = std::pin::pin!(socket.read_with(|mut fd| fd.read(&mut [0])));
+            poll_fn(|cx| {
+                assert!(read.as_mut().poll(cx).is_pending());
+                assert_eq!(driver.count_sources(), 1);
+                peer.write_all(&[1]).unwrap();
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(read.await.unwrap(), 1);
+            let mut timer = std::pin::pin!(sleep(Duration::from_millis(20)));
+            poll_fn(|cx| {
+                assert!(timer.as_mut().poll(cx).is_pending());
+                assert_eq!(driver.count_timers(), 1);
+                Poll::Ready(())
+            })
+            .await;
+            timer.await;
+            assert_eq!(driver.count_timers(), 0);
+            assert_eq!(thread::current().id(), caller);
+            assert!(runtime::nearest().is_err());
+            println!("plain thread: no runtime; private source and timer served on caller");
+        });
+        drop(socket);
+        assert_eq!(owner.seat.driver().count_sources(), 0);
+    })
+    .join()
+    .unwrap();
+}
+
+#[cfg(all(test, unix, not(miri)))]
+#[test]
 fn promotion_withdraws_the_private_key_and_keeps_the_other_reader() {
     use crate::source::Io;
     use std::{
