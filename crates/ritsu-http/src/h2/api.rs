@@ -7,6 +7,7 @@ use crate::{
     },
     proto::{Framing, Headers, Method, Status, Version},
     serve::accept_loop,
+    transport::guarded,
     Error, Exchange, Response, ServeConfig, ServeReport, ServerConnection, Stage,
 };
 use ritsu::{
@@ -391,9 +392,19 @@ where
         async move {
             let (setup, handler, config, spawn, server) = &*shared;
             let _ = socket.set_nodelay(true);
-            let ready = timeout(config.setup_timeout, setup(socket));
+            // Call setup inside the guarded poll: constructing the future can panic too.
+            let ready = timeout(
+                config.setup_timeout,
+                guarded(|| async { setup(socket).await }),
+            );
             let (io, protocol) = match either(ready, closing.cancelled()).await {
-                Either::Left(Ok(result)) => result.map_err(|e| (Stage::Setup, Error::Io(e)))?,
+                Either::Left(Ok(Some(result))) => {
+                    result.map_err(|e| (Stage::Setup, Error::Io(e)))?
+                }
+                Either::Left(Ok(None)) => {
+                    let error = io::Error::other("the setup function panicked");
+                    return Err((Stage::Setup, error.into()));
+                }
                 Either::Left(Err(_)) => {
                     return Err((Stage::Setup, Error::Timeout("connection setup")))
                 }

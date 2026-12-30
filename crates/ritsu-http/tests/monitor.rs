@@ -12,6 +12,54 @@ use ritsu_http::{
 };
 use std::{io, net::SocketAddr, time::Duration};
 
+#[test]
+fn request_setup_panic_is_a_setup_failure() {
+    use ritsu_http_replay::{requests::serve_requests, Error, Event, Monitor, ServeConfig, Stage};
+
+    let runtime = Runtime::new(2, 64).unwrap();
+    for on_call in [true, false] {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (monitor, mut events) = Monitor::with_events(1);
+        let mut config = ServeConfig::default();
+        config.monitor = monitor.clone();
+        let stop = CancellationToken::new();
+        let serving = serve_requests::<_, _, TcpStream, _, _>(
+            listener,
+            runtime.spawner(),
+            config,
+            stop.clone(),
+            move |_| {
+                assert!(!on_call, "setup call");
+                async { panic!("setup poll") }
+            },
+            |_| async { unreachable!() },
+        );
+        let task = runtime.spawn(serving).unwrap();
+        within(async {
+            let client = TcpStream::connect(address).await.unwrap();
+            let event = events.recv().await.unwrap();
+            stop.cancel();
+            let report = task.await.unwrap().unwrap();
+            match event {
+                Event::Failed {
+                    peer,
+                    stage: Stage::Setup,
+                    error: Error::Io(_),
+                } => {
+                    assert_eq!(peer, client.local_addr().unwrap());
+                }
+                other => panic!(
+                    "{other:?}, failed={}, aborted={}",
+                    report.failed, report.aborted
+                ),
+            }
+            assert_eq!((report.accepted, report.failed, report.aborted), (1, 1, 0));
+            assert_eq!(monitor.stats().failed, 1);
+        });
+    }
+}
+
 struct Server {
     runtime: Runtime,
     address: SocketAddr,
