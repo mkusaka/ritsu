@@ -305,6 +305,10 @@ row itself only when new evidence confirms or refines it.
 | 0271 | 2026-12-30 | Guard the last legal 16-byte mask start rather than widen the slice or append in pieces | open | The x86_64 append loop covers 64 bytes per branch, while 64 and 128 byte slices lost vector XOR and 1 KiB pieces repeated both passes. | [Assembly and counts](http-framing.md#mask-and-chunk-follow-up-obligations) |
 | 0272 | 2026-12-30 | Inline the HTTP/1 head wrapper with reservation and finish | open | Avoiding the intermediate result reduces the request parser stack adjustment by 96 bytes on x86_64 and 112 on arm64, with CPU still unmeasured. | [Assembly and counts](http-framing.md#mask-and-chunk-follow-up-obligations) |
 | 0273 | 2026-12-30 | Run fresh I/O controls in a separate proof pool | adopted | On four CPUs, nine isolated scripts cut the suite from 1557 s to 280 s while keeping all 303 rejection lines and failing on mixed resource-limit diagnostics. | [Checks](ci.md#parallel-io-controls) |
+| 0274 | 2026-12-30 | Move the first alternate family to second by default | rejected | With 400 ms left this rescues a broken family in 260 ms but loses a 260 ms success when only the first server is broken. | [Dial trial](dial.md) |
+| 0275 | 2026-12-30 | Add a second resolver share or raise its limit | rejected | DNS already has 8 independent workers and 64 queue places; 16 workers still saturate under 80 slow calls and can retain twice as many abandoned calls. | [Saturation](dial.md#2-resolver-pressure) |
+| 0276 | 2026-12-30 | Automatically hold virtual time for blocking jobs | rejected | A job waiting for a one-hour virtual timer would prevent its own release. | [Clock test](dial.md#4-virtual-time) |
+| 0277 | 2026-12-30 | Duplicate list dialing in the prototype | rejected | The prototype takes one address and the HTTP client already uses an eight-attempt race in the default runtime. | [Call paths](dial.md#1-deadlines-and-broken-families) |
 
 ## Sources that disagree
 

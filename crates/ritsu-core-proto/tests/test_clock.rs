@@ -104,6 +104,26 @@ fn time_stands_still_while_a_task_can_run() {
 }
 
 #[test]
+fn a_running_blocking_job_does_not_hold_virtual_time() {
+    with(1, |clock, runtime| {
+        let start = clock.now();
+        let (started, ready) = oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        run_until(clock, runtime, async {
+            let job = runtime.spawn(ritsu::blocking::spawn(move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(LIMIT).unwrap();
+            }));
+            ready.await.unwrap();
+            sleep(HOUR).await;
+            assert_eq!(now(), start + HOUR);
+            release.send(()).unwrap();
+            job.await.unwrap().unwrap();
+        });
+    });
+}
+
+#[test]
 fn a_hold_stops_automatic_time_until_external_work_finishes() {
     with(2, |clock, runtime| {
         let start = clock.now();
