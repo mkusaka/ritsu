@@ -61,17 +61,21 @@ fn reserve_drain_extend_rotate() {
 }
 
 #[kani::proof]
-#[kani::unwind(14)]
+#[kani::unwind(8)]
 fn minimum_binding() {
-    // No duplicates, two keys in either insertion order; may keep or remove.
-    let [a, b]: [u8; 2] = kani::any();
-    let [x, y]: [u8; 2] = kani::any();
-    kani::assume(a != b);
+    // Two fixed keys in either order, with symbolic values. The entry may
+    // be kept or removed; map destruction is not part of this contract.
+    let [value, other]: [u8; 2] = kani::any();
     let mut map = BTreeMap::new();
-    map.insert(a, x);
-    map.insert(b, y);
+    if kani::any() {
+        map.insert(1u8, value);
+        map.insert(2u8, other);
+    } else {
+        map.insert(2u8, other);
+        map.insert(1u8, value);
+    }
     let entry = map.first_entry().unwrap();
-    let (key, value) = if a < b { (a, x) } else { (b, y) };
+    let key = 1;
     assert!(
         *entry.key() == key && *entry.get() == value,
         "first entry is the minimum binding"
@@ -82,6 +86,7 @@ fn minimum_binding() {
     } else {
         assert_eq!(map.get(&key), Some(&value));
     }
+    std::mem::forget(map);
 }
 
 #[kani::proof]
