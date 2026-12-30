@@ -21,7 +21,13 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 | 11 | User contract. Both rehearsals and the [API comparison](ci.md#public-api) find names, trait impls and feature/identity changes but cannot detect behavior from signatures. | A: run `RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py "$BASE"` against the exact predecessor (six crates, both TLS providers), then review the [contract ledger](#contract-to-carry-over), each rustdoc/feature delta and all replay failures. `cargo +stable test --locked -p ritsu --test spawn panicking_observers_cannot_strand_the_next_waiter` must match and pass, not disappear. On the prototype, `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests` runs the ported cases; it does not replace the public test. | **Block** on an unexplained break, retry or shutdown-progress failure, missing migration notes or unapproved changed public behavior. Semver tool success alone is not a pass. |
 | 12 | Rollback. [Stage 2](task-core-stage2.md#old-against-new-afterwards) built two package versions from separate trees; the same version conflicts and the Cargo Git dependency cannot read this repository format. | Run `git revert --no-commit "$BASE..$SWAP"` on a disposable **integrator** checkout using [the rollback recipe](#rollback), then verify the reverted tree equals the predecessor. Build both cores against the same client with `BASELINE_FIXED="$BASE" python3 perf/baseline.py micro --runtimes fixed,tokio,ritsu --only spawn-outside-1 --rounds 1` after porting the paired build from the rehearsal. | **Block** unless a single contiguous non-merge range reverts, the restored core builds/tests, and both references build side by side. No dual backend in the public runtime; one week without changes that depend on the swap. |
 
-## Later fixture evidence
+## Later screen and fixture evidence
+
+With two workers sharing one CPU, the preliminary ARM64 screen measured
+new-core p99 of 846–862 µs against 190–210 µs for the reference, across two
+host medians. The CPU-shortage row remains open; this is not a verdict on
+cgroup quota or on the repaired candidate. See the
+[screen and its revision limits](research-light-load.md#preliminary-arm64-adaptive-screen).
 
 The three-core protocol harness (`bb059242`) checked 960 replies across 80
 combinations and three arms against each of two rehearsal setups. It checks

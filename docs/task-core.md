@@ -296,6 +296,9 @@ clock, a scheduled lookout, visible stable work and returning callbacks.
 Retries cannot renew the hold. Its changed demotion boundary can delay a
 stall first seen on the last fast look, so earlier latency results do not
 carry over. This is not a bound on CPU, native delivery or time to poll.
+The [preliminary ARM64 screen](research-light-load.md#preliminary-arm64-adaptive-screen)
+saved light-load CPU before the repair but missed the recurring-help limit
+on both hosts. It is not a verdict on the repaired cadence.
 
 1. **Replay and challenge the model.** The joined ARM64 projection was
    547/368 µs at 8/12 workers against limits of about 530/357 µs. This is a

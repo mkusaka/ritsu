@@ -257,6 +257,18 @@ and timer tests at 1, 2 and 8 workers require a result within 20 ms in
 at least one of five attempts, not a bound on every attempt or a proof
 of progress. A blocked callback on the lookout can still delay help.
 
+## Preliminary ARM64 adaptive screen
+
+Before the budget repair, the adaptive lookout saved 14–24% CPU per reply
+against `proto-lazy` under light load (two host medians). First-stall p99 was
+11.2 ms. Series p99 was 2.4 and 2.5 ms, or 2.2× and 2.3× the control,
+above the 2× screen limit on both hosts. These are preliminary measurements,
+not a verdict or evidence about the repaired cadence. Repeat the same
+first-stall and series cells on the repaired revision before judging it;
+a CPU saving cannot excuse the series miss.
+[Run 52834281913](https://github.com/mkusaka/ritsu/actions/runs/52834281913),
+[run 52845587334](https://github.com/mkusaka/ritsu/actions/runs/52845587334).
+
 ## Check the sleep bit before locking
 
 Keep the default. An opt-in trial at `650e209f` skips the queue lock when an
