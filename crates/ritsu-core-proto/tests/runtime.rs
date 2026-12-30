@@ -476,6 +476,42 @@ fn a_late_handle_leaves_the_next_local_task_alone() {
     });
 }
 
+/// Panics when it is dropped, and before that in its poll if it has no output.
+struct Hostile<T>(Option<T>);
+impl<T> Drop for Hostile<T> {
+    fn drop(&mut self) {
+        panic!("dropped");
+    }
+}
+impl<T: Unpin> Future for Hostile<T> {
+    type Output = T;
+    fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<T> {
+        Poll::Ready(self.0.take().expect("polled"))
+    }
+}
+
+/// Each destructor of a user runs alone, as for a task that can move. Two panics at once would
+/// end the process.
+#[test]
+fn a_local_task_may_panic_in_its_poll_and_in_its_destructors() {
+    within(|| {
+        let runtime = runtime(1);
+        let (done, results) = mpsc::channel();
+        block_on(runtime.spawn(async move {
+            spawn_local(async move {
+                let polled = spawn_local(Hostile(None::<()>)).await;
+                done.send(polled.unwrap_err().is_panic()).unwrap();
+                let ended = spawn_local(Hostile(Some(Hostile(None::<()>)))).await;
+                done.send(ended.err().unwrap().is_panic()).unwrap();
+            })
+            .detach();
+        }))
+        .unwrap();
+        assert_eq!(results.iter().collect::<Vec<_>>(), [true, true]);
+        runtime.shutdown(LIMIT).unwrap();
+    });
+}
+
 /// Not even an `Instant` can be that late.
 #[test]
 fn a_time_without_an_end_is_no_failure() {
