@@ -39,6 +39,7 @@ on:
       - 'crates/ritsu-compat/tests/h2_driver.rs'
       - 'crates/ritsu-core-proto/src/driver.rs'
       - 'crates/ritsu-core-proto/src/source.rs'
+      - 'crates/ritsu-core-proto/src/split.rs'
       - 'crates/ritsu-core-proto/src/sys.rs'
       - 'crates/ritsu-core-proto/src/sys/kqueue.rs'
       - 'crates/ritsu-core-proto/src/sys/plain.rs'
