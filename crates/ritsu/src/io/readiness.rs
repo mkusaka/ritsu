@@ -994,6 +994,84 @@ mod tests {
     }
 
     #[test]
+    fn io_probe_does_not_add_a_recv_on_the_normal_path() {
+        for ready in [false, true] {
+            let expected = if ready || cfg!(feature = "retained-readiness") {
+                1
+            } else {
+                2
+            };
+            for probe in [false, true] {
+                let (fd, mut peer) = UnixStream::pair().unwrap();
+                let fd = Async::new(fd).unwrap();
+                if ready {
+                    peer.write_all(b"x").unwrap();
+                }
+                let calls = std::cell::Cell::new(0);
+                let mut read = std::pin::pin!(coop::unconstrained(fd.read_with(|mut fd| {
+                    calls.set(calls.get() + 1);
+                    fd.read(&mut [0])
+                })));
+                let mut cx = Context::from_waker(Waker::noop());
+                let mut poll = || read.as_mut().poll(&mut cx);
+                let result = if probe {
+                    coop::probe_io(poll)
+                } else {
+                    match poll() {
+                        Poll::Ready(result) => Some(result),
+                        Poll::Pending => None,
+                    }
+                };
+                let calls = calls.get();
+                eprintln!(
+                    "{}: {} Unix socket read calls with {}",
+                    if probe { "new probe" } else { "original poll" },
+                    calls,
+                    if ready { "data ready" } else { "no data" },
+                );
+                assert_eq!(result.transpose().unwrap(), ready.then_some(1));
+                assert_eq!(calls, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn io_probe_bounds_interruptions_in_a_polled_read() {
+        for interruptions in 0..=2 {
+            let (fd, mut peer) = UnixStream::pair().unwrap();
+            let fd = Async::new(fd).unwrap();
+            peer.write_all(b"x").unwrap();
+            let mut state = PollState::new();
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut calls = 0;
+            let result = coop::probe_io(|| {
+                let mut poll = || {
+                    fd.poll_stream_read(&mut state, &mut cx, |mut fd| {
+                        calls += 1;
+                        if calls <= interruptions {
+                            return Err(io::ErrorKind::Interrupted.into());
+                        }
+                        fd.read(&mut [0])
+                    })
+                };
+                match poll() {
+                    Poll::Pending => poll(),
+                    ready => ready,
+                }
+            });
+            assert_eq!(calls, (1 + interruptions).min(2));
+            if interruptions == 2 {
+                assert_eq!(
+                    result.unwrap().unwrap_err().kind(),
+                    io::ErrorKind::Interrupted
+                );
+            } else {
+                assert_eq!(result.transpose().unwrap(), Some(1));
+            }
+        }
+    }
+
+    #[test]
     fn async_idle_repolls_already_wait_without_receiving() {
         let (a, _peer) = UnixStream::pair().unwrap();
         let a = Async::new(a).unwrap();

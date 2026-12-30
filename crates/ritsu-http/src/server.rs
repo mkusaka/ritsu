@@ -6,7 +6,7 @@ use crate::{
         Framing, Headers, InvalidHeader, Limits, Method, ParseError, RequestHead, RequestParser,
         Status, Version,
     },
-    transport::{guarded, now, Stopwatch, Transport},
+    transport::{guarded, Stopwatch, Transport},
     upgrade::Upgraded,
     Error,
 };
@@ -301,7 +301,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                     wait::Arrival::Close => return Ok(None),
                     // About to close. Answer a request that has already arrived.
                     wait::Arrival::Probe => {
-                        if !matches!(now(|| self.io.fill()).await, Some(Ok(1..))) {
+                        if !matches!(self.io.probe().await, Some(Ok(1..))) {
                             return Ok(None);
                         }
                     }

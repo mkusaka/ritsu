@@ -3907,3 +3907,19 @@ TLS tests passed in each arm, including cancellation with TLS 1.2 and 1.3.
 This is not a proof of inner I/O or a timing result. Keep the default. Does
 the paired Linux screen pass, and is the extra setup work worth the saving
 for connections that have not promoted?
+
+## Interrupted HTTP/1 idle probes
+
+2026-12-31 — Scripted server and client tests reproduced a dropped arrived
+request and a write to a closed idle connection. Both now use one bounded
+read probe: one interruption is retried, while a second leaves the result
+unknown and prevents client reuse. The server does not extend its idle wait.
+The pool test also replaces an inconclusive connection before sending a POST.
+
+Run `cargo +stable test --locked -p ritsu-http --test server --test client`
+and `cargo +stable test --locked -p ritsu --lib io_probe` with and without
+`--features retained-readiness`. The native counting test calls Unix socket
+`read` once with data, and twice without data (once with retained readiness),
+with and without the new probe. The HTTP tests count scripted attempts, not
+kernel calls. Neither test measures latency or proves OS or adapter behavior.
+The remaining check is the Linux execution of these cases in CI.

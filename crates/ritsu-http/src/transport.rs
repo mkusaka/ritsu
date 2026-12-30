@@ -130,6 +130,18 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         append_some(&mut self.stream, &mut self.input, limit).await
     }
 
+    /// Look for input without waiting or treating an interruption as empty.
+    pub async fn probe(&mut self) -> Option<io::Result<usize>> {
+        use std::{
+            future::{poll_fn, Future},
+            pin::pin,
+            task::Poll,
+        };
+
+        let mut fill = pin!(self.fill());
+        poll_fn(|cx| Poll::Ready(ritsu::coop::probe_io(|| fill.as_mut().poll(cx)))).await
+    }
+
     /// Send the pending output. The limit applies to each partial write.
     /// Dropping the future breaks the stream.
     pub async fn flush(&mut self, limit: Duration) -> Result<(), Error> {
