@@ -31,20 +31,19 @@ fn quic_varint() {
 #[kani::proof]
 #[kani::unwind(10)]
 fn h3_header() {
-    // One two-octet extension type with either of two small lengths; the
-    // varint and frame limit checks cover the other wire widths and lengths.
-    let kind = 64;
-    let body: [u8; 2] = kani::any();
-    let size = 1 + usize::from(kani::any::<bool>());
-    let mut wire = frame::encode(kind, &body[..size]).unwrap();
-    let end = wire.len();
-    wire.push(b'!');
-    let cut = kani::any_where(|n: &usize| *n < end);
-    // The stateless API keeps the prefix rather than parsing the suffix alone.
-    assert!(frame::decode(&wire[..cut]) == Ok(None));
-    let (head, rest) = frame::decode(&wire).unwrap().unwrap();
-    assert!(
-        head.kind == kind && head.payload == &body[..size] && rest == b"!",
-        "HTTP/3 frame round trip"
-    );
+    // One two-octet extension type, a symbolic data octet and an unread
+    // suffix. The varint and frame-limit cuts cover all length widths.
+    let body: [u8; 1] = kani::any();
+    let raw = [0x40, 0x40, 1, body[0], b'!'];
+    let wire = frame::encode(64, &body).unwrap();
+    assert_eq!(wire.as_slice(), &raw[..4], "HTTP/3 frame round trip");
+
+    let cut = kani::any_where(|n: &usize| *n <= raw.len());
+    let decoded = frame::decode(&raw[..cut]).unwrap();
+    if cut < 4 {
+        assert!(decoded.is_none());
+    } else {
+        let (head, rest) = decoded.unwrap();
+        assert!(head.kind == 64 && head.payload == &body && rest == &raw[4..cut]);
+    }
 }
