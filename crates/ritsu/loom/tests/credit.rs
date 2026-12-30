@@ -77,6 +77,150 @@ fn two_releases_and_a_cancellation_conserve_two_independent_grants() {
     });
 }
 
+// Keep the real detached dispatch and Rust destructors; replace the pool
+// lock and the callback's request record with Loom synchronization.
+#[path = "../../src/sync/grant_request.rs"]
+mod grant_request;
+use std::{
+    sync::Arc as Target,
+    task::{Wake, Waker},
+};
+
+fn wake_selected(w: Waker) {
+    w.wake();
+}
+
+type Line = Arc<Mutex<(BTreeMap<u128, Waker>, usize)>>;
+struct Pending(Line, Option<u128>);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let (old, next) = {
+            let mut state = self.0.lock().unwrap();
+            let (queue, free) = &mut *state;
+            cancel_credit(queue, &mut self.1, free, false)
+        };
+        grant_request::request_grant(next);
+        drop(old);
+    }
+}
+
+struct Observer(usize, Arc<Mutex<Vec<usize>>>);
+impl Wake for Observer {
+    fn wake(self: Target<Self>) {
+        self.1.lock().unwrap().push(self.0);
+        if self.0 == 0 {
+            panic!("head wake");
+        }
+    }
+}
+
+fn enroll<const N: usize>(
+    queue: &mut BTreeMap<u128, Waker>,
+    next: &mut u128,
+    ids: [usize; N],
+    calls: &Arc<Mutex<Vec<usize>>>,
+) -> [Option<u128>; N] {
+    ids.map(|id| {
+        let mut ticket = None;
+        let w = Waker::from(Target::new(Observer(id, calls.clone())));
+        assert!(!poll_credit(queue, next, &mut ticket, &mut 0, w).0);
+        ticket
+    })
+}
+
+fn detach_grant(line: &Line) -> Option<(u128, Waker)> {
+    let mut state = line.lock().unwrap();
+    let (queue, free) = &mut *state;
+    give(queue, free, false)
+}
+
+#[test]
+fn dropping_head_races_a_panicking_detached_request() {
+    loom::model(|| {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut queue = BTreeMap::new();
+        let tickets = enroll(&mut queue, &mut 0, [0, 1], &calls);
+        let line = Arc::new(Mutex::new((queue, 0)));
+        let first = Pending(line.clone(), tickets[0]);
+        let second = Pending(line.clone(), tickets[1]);
+        let remote = line.clone();
+        let release = thread::spawn(move || {
+            let wake = detach_grant(&remote);
+            let selected_head = wake.as_ref().unwrap().0 == 0;
+            let result = std::panic::catch_unwind(|| grant_request::request_grant(wake));
+            assert_eq!(result.is_err(), selected_head);
+            selected_head
+        });
+        drop(first);
+        let head = release.join().unwrap();
+        drop(second);
+        let mut seen = calls.lock().unwrap();
+        seen.sort_unstable();
+        assert_eq!(*seen, if head { vec![0, 1] } else { vec![1] });
+        let state = line.lock().unwrap();
+        assert!(state.0.is_empty());
+        assert_eq!(state.1, 1);
+    });
+}
+
+#[test]
+fn observer_drop_unwinds_a_staged_grant_while_the_next_waiter_cancels() {
+    struct Delivery(Option<Line>);
+    impl Drop for Delivery {
+        fn drop(&mut self) {
+            if let Some(line) = &self.0 {
+                grant_request::request_grant(detach_grant(line));
+            }
+        }
+    }
+    struct Fail;
+    impl Wake for Fail {
+        fn wake(self: Target<Self>) {
+            drop(self);
+        }
+    }
+    impl Drop for Fail {
+        fn drop(&mut self) {
+            panic!("unused observer");
+        }
+    }
+    loom::model(|| {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut queue = BTreeMap::new();
+        let (mut next, mut free) = (0, 0);
+        let [mut head, peer, last] = enroll(&mut queue, &mut next, [1, 2, 3], &calls);
+        grant_request::request_grant(give(&mut queue, &mut free, false));
+        let (ready, unused) = poll_credit(
+            &mut queue,
+            &mut next,
+            &mut head,
+            &mut free,
+            Target::new(Fail).into(),
+        );
+        assert!(ready && head.is_none());
+        let line = Arc::new(Mutex::new((queue, free)));
+        let peer = Pending(line.clone(), peer);
+        let last = Pending(line.clone(), last);
+        let cancel = thread::spawn(move || drop(peer));
+        let mut source = Some(line.clone());
+        let delivery = Delivery(stage_lease(&mut source, ready));
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _armed = delivery;
+            drop(unused);
+        }))
+        .unwrap_err();
+        assert_eq!(error.downcast_ref::<&str>(), Some(&"unused observer"));
+        cancel.join().unwrap();
+        drop(last);
+        let mut seen = calls.lock().unwrap();
+        seen.sort_unstable();
+        assert!(*seen == [1, 3] || *seen == [1, 2, 3]);
+        let state = line.lock().unwrap();
+        assert!(state.0.is_empty());
+        assert_eq!(state.1, 1);
+    });
+}
+
 #[test]
 fn selected_signal_cancellation_merges_with_concurrent_set() {
     loom::model(|| {

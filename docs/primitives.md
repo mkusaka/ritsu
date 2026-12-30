@@ -28,7 +28,8 @@ permits, grants reserved for selected waiters and permits held by callers
 together account for that supply. `available_permits` counts only the first
 group. A semaphore created with zero permits cannot grant one.
 
-Semaphore and Notify queue on the first pending poll. Selection gives the
+Semaphore and Notify queue when a poll registers for lack of a free unit.
+A budget-only deferral does not register. Selection gives the
 oldest waiter a grant **before** its callback runs. A new caller cannot
 steal it. Dropping a queued wait removes its ticket. Dropping a selected
 wait passes the grant on or returns it to storage. Notify merges a returned
@@ -40,7 +41,9 @@ not delay collecting an existing grant. See the [credit proof](../crates/ritsu/p
 [Loom races](../crates/ritsu/loom/tests/credit.rs). The proof needs live
 waiters to retain their tickets. Progress needs callbacks to return and
 selected waits to be polled or dropped. Keeping a selected future alive
-without polling it can withhold a resource indefinitely.
+without polling it can withhold a resource indefinitely. Forgetting a
+queued wait can have the same effect once selected. See the [grant history
+and dispatch boundaries](record/primitives.md#semaphore-grant-histories).
 
 ## Mutex value storage
 

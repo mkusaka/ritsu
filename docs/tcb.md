@@ -263,6 +263,48 @@ a fresh effect tied to each actual invocation. The one-line wrapper can take
 the erased argument that std cannot. `task::call` itself must prove the
 append; replacing its invocation with a drop fails the postcondition.
 
+### Semaphore dispatch
+
+The [history proof](record/primitives.md#semaphore-grant-histories) uses
+`requests::call` for the normal `Waker::wake` payload of `wake_selected`,
+not for its panic policy. No second external body. The link from that
+adapter to `finish_observer` is trusted. [Source checks](../scripts/fair-queue.py)
+pin both release and cancellation to drop the pool guard, dispatch the
+unchanged selection once and only then retire any displaced observer.
+They check the `Waker::wake` argument and the ordinary and isolated arms,
+not the semantics of the lock or of containment. Assume each wrapper calls
+its payload once, a faithful clone, one pool per handle, a live ticket
+until collection or cancellation, and normal lock and allocation success.
+The proof does not turn a request into a poll or prove Rust runs Drop.
+
+`callbacks_run_outside_queue_lock` reenters the pool. `panicking_replacement_leaves_both_grants_cancellable`
+checks the refreshed target, repeated target and post-panic capacity.
+`failed_retirement_and_peer_wake_still_allow_selected_cancellation` checks
+the original unwind. The [Loom credit tests](../crates/ritsu/loom/tests/credit.rs)
+race dropping the head against a panicking wake and dropping a peer against
+staged rollback. They use production credit and dispatch steps with model
+guards and direct `Wake`, not production panic containment.
+
+Minimal stops on the pinned verifier, inside `verus!` with the prelude
+(run separately; the mutex example also uses `std_specs` as in the root):
+
+```rust
+struct Right<'a>(&'a mut usize);
+impl Drop for Right<'_> {
+    fn drop(&mut self) opens_invariants none no_unwind { *self.0 = 1; }
+}
+fn release(n:&mut usize) ensures *final(n)==1 { let _right = Right(n); }
+
+fn unlock(m:&std::sync::Mutex<usize>) { drop(m.lock().unwrap()); }
+
+fn recover(w:std::task::Waker) { let _ = std::panic::catch_unwind(|| w.wake()); }
+```
+
+The destructor body verifies but the scope-exit postcondition fails.
+`core::mem::drop` is unsupported even with the guard contract. The catch
+fails on the closure's `UnwindSafe` bound. A normal-return contract would
+not establish the cleanup path on panic.
+
 ### Standard collections and guards
 
 [Shared specifications](../crates/verus-memory/proofs/support/std_specs.rs)

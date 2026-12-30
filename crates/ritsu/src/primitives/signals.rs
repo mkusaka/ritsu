@@ -61,8 +61,8 @@ impl Notify {
         release(&self.0);
     }
 
-    /// Wait for a signal and consume it. The future joins the queue on its first
-    /// pending poll.
+    /// Wait for a signal and consume it. A poll registers when no signal is
+    /// stored. Budget deferral alone does not register.
     ///
     /// A future that was woken and is then only kept, neither polled nor dropped, keeps its
     /// signal from the others. Drop a pending wait, instead of keeping it across other work.
@@ -111,8 +111,8 @@ impl AutoResetEvent {
         self.0.notify_one();
     }
 
-    /// Wait for the flag and clear it. The future joins the queue on its first
-    /// pending poll. Cancellation passes a reserved signal on.
+    /// Wait for the flag and clear it. A poll registers when the flag is clear.
+    /// Cancellation passes a reserved signal on.
     ///
     /// A future that was released and is then only kept, neither polled nor dropped, keeps
     /// its signal from the others. Drop a pending wait, instead of keeping it across other

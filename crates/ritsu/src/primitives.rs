@@ -47,6 +47,9 @@ mod subscription_steps;
 use subscription_steps::poll_retry;
 mod reset_steps;
 use reset_steps::{enter, merge_signal, raise, reset_flag, take_signal};
+#[path = "sync/grant_request.rs"]
+mod grant_request;
+use grant_request::request_grant;
 mod credit_steps;
 use credit_steps::{cancel_credit, give, needs_budget, poll_credit};
 mod lease_steps;
@@ -466,9 +469,7 @@ fn release(pool: &Shared) {
     } = &mut *state;
     let wake = give(&mut queue.pending, free, *coalesce);
     drop(state);
-    if let Some((_, w)) = wake {
-        wake_selected(w);
-    }
+    request_grant(wake);
 }
 
 // A grant already removed from the pool must survive an unwind from
@@ -486,8 +487,9 @@ impl Drop for Delivery {
 /// A fixed number of permits shared by all clones.
 ///
 /// A returned permit goes directly to the oldest waiting acquisition, so new
-/// callers cannot overtake the queue. The order is that of the first pending
-/// poll, not of the call to [`Semaphore::acquire`]. The number of permits
+/// callers cannot overtake the queue. Order starts at registration, not at
+/// the call to [`Semaphore::acquire`]. A poll deferred by the cooperative
+/// budget while a permit is free does not register. The number of permits
 /// cannot change and the semaphore cannot be closed.
 ///
 /// ```
@@ -530,7 +532,8 @@ impl Semaphore {
         take_signal(&mut state.free).then(|| OwnedPermit(self.0.clone()))
     }
 
-    /// Wait for a permit. The future joins the queue on its first pending poll.
+    /// Wait for a permit. The future joins the queue when a poll registers
+    /// it because no permit is free.
     ///
     /// A permit that is given back goes to the oldest waiter. If that future is then only
     /// kept, neither polled nor dropped, nobody else gets the permit. Drop a pending
@@ -588,7 +591,7 @@ impl Acquire {
                 .expect("completed acquisition")
                 .lock()
                 .unwrap();
-            if state.free > 0 && crate::coop::exhausted() {
+            if needs_budget(this.ticket, state.free) && crate::coop::exhausted() {
                 drop(state);
                 return crate::coop::defer(cx);
             }
@@ -645,9 +648,7 @@ impl Drop for Acquire {
             } = &mut *state;
             let (old, wake) = cancel_credit(&mut queue.pending, &mut self.ticket, free, *coalesce);
             drop(state);
-            if let Some((_, w)) = wake {
-                wake_selected(w);
-            }
+            request_grant(wake);
             retire_observer(old);
         }
     }
@@ -866,6 +867,22 @@ mod lease_tests {
             }
             f();
         });
+    }
+
+    #[test]
+    fn budget_deferral_precedes_registration() {
+        let semaphore = Semaphore::new(1);
+        let mut first = semaphore.acquire();
+        let mut cx = Context::from_waker(Waker::noop());
+        exhausted(|| assert!(Pin::new(&mut first).poll(&mut cx).is_pending()));
+        assert!(first.ticket.is_none());
+        let held = semaphore.try_acquire().unwrap();
+        exhausted(|| assert!(Pin::new(&mut first).poll(&mut cx).is_pending()));
+        assert!(first.ticket.is_some());
+        drop(held);
+        assert!(semaphore.try_acquire().is_none());
+        drop(first);
+        assert_eq!(semaphore.available_permits(), 1);
     }
 
     #[test]

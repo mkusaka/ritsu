@@ -12,8 +12,8 @@ operations listed here. It does not implement every adapter extension.
 | AtomicWaker::register | Replace the sole observer | None | take removes the current registration |
 | WaitQueue::register | At call time | None | Unregister the listener or discard its selected edge |
 | Event::listen | At call time | None | Unregister one listener |
-| Notify::notified | First pending poll | One coalesced signal | Forward a selected signal or merge with a buffered signal |
-| Semaphore::acquire | First pending poll | All available credits | Remove an unselected waiter or return the grant |
+| Notify::notified | Registration without a stored signal | One coalesced signal | Forward a selected signal or merge with a buffered signal |
+| Semaphore::acquire | Registration without a free permit | All available credits | Remove an unselected waiter or return the grant |
 | Parker::park | Blocking call on one consumer | One coalesced signal | The claim or final swap consumes a signal |
 
 Event broadcasts detach the inline listener and the overflow map under the mutex.
@@ -61,6 +61,67 @@ polled without budget. The [budget proof](../../crates/verus-async/proofs/budget
 bounds charged completions in a finite poll trace, including reentrant calls
 that see the updated balance. Blocked probes can occur without a charge.
 The trace excludes unmetered calls and delivery of existing reservations.
+
+## Semaphore grant histories
+
+FIFO starts when a poll registers, not necessarily when it first returns
+`Pending`. With capacity one, exhaust the budget before polling a fresh
+acquisition. It returns `Pending`, yet `try_acquire().is_none()` fails:
+the permit is still free. `budget_deferral_precedes_registration` checks
+both that case and registration at zero free with the same empty budget.
+On a race while cloning a waker, the second locked observation decides.
+There is no multi-unit request, add, close or resizing operation.
+
+The [history root](../../crates/ritsu/proofs/semaphore_history.rs) checks
+induction over the [production steps](../../crates/ritsu/src/primitives/credit_steps.rs).
+`start` has all units free. At each locked boundary, the queue is a subset
+of the live tickets. Its complement within those tickets is the set of
+reserved grants. Free plus reserved plus held equals initial capacity;
+held includes staged deliveries. The [handle proof](../../crates/ritsu/proofs/credit_handles.rs)
+requires separate linear rights to return a charge or cancel a live ticket.
+A staged charge either becomes the exposed permit or pays for rollback,
+not both. `try_now` changes neither queue nor ticket history and succeeds
+only with an empty queue. Deferral without registration changes neither.
+
+`register` preserves the complete sequence of selected IDs across arrivals,
+waker replacements and collection. `relinquish` checks returning one held
+unit or cancelling one live ticket. A queued cancellation removes only its
+entry. A selected cancellation, even before wake or after wake but before
+collection, returns one unit: increment free or select exactly the oldest
+remaining entry. Every selected live ticket occurs in the history, which
+is strictly increasing even after collection and cancellation. No order is
+required of independent wake calls or permit collections. Registration
+requires an unexhausted `u128` ticket source; refresh and return do not.
+
+Forgetting is not returning. Forgetting an unregistered future leaks its
+pool reference but no charge. A forgotten queued waiter remains eligible
+and can permanently reserve one unit on selection. A forgotten selected
+waiter or permit retains one reservation or held charge forever. Thus
+balance does not imply that all capacity can be recovered.
+
+`dispatch` relates the detached pair to the map **at selection**. The
+[production branch](../../crates/ritsu/src/sync/grant_request.rs) appends
+that exact waker once to the direct request log on normal return, nothing
+for an empty selection. The [adapter boundary](../tcb.md#semaphore-dispatch)
+is essential: this does not verify guard destruction, implicit cleanup,
+callback recovery or execution by the notified task.
+
+### Which queues share this result?
+
+- Notify and AutoResetEvent use the same acquisition, cancellation and
+  dispatch, but merge stored signals. The buffer pool uses the counted
+  steps under its own inventory lock, not this dispatch adapter.
+- Mutex shares ticket registration, refresh, oldest removal and withdrawal;
+  its reserved value replaces a count. RwLock uses the ordered map steps
+  with its own admission of reader groups and writers.
+- CancellationToken, Barrier, CountdownLatch, WaitGroup, Condvar and
+  ManualResetEvent use ticket operations for waiting or detachment. Event
+  and WaitQueue distinguish an inline head from overflow. These do not
+  inherit a conserved permit or a wake for every cancellation.
+- Channel reader and writer queues and rendezvous readers use fair retry
+  tickets. Rendezvous offers use ordered map operations; the priority
+  channel also uses minimum-key extraction for payloads. Neither a retry
+  nor an extracted payload is a semaphore grant.
 
 ## Verification boundary
 

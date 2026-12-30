@@ -81,7 +81,7 @@ def check_withdrawal(primitives, locks):
         let Pool{coalesce,free,queue,}=&mut *state;
         let wake=give(&mut queue.pending,free,*coalesce);
         drop(state);
-        if let Some((_,w))=wake{wake_selected(w);}
+        request_grant(wake);
     """)
     exact(body(primitives, "impl Drop for Acquire"), "fn drop(", """
         if let (Some(pool),Some(_))=(&self.pool,self.ticket){
@@ -89,7 +89,7 @@ def check_withdrawal(primitives, locks):
             let Pool{coalesce,free,queue,}=&mut *state;
             let(old,wake)=cancel_credit(&mut queue.pending,&mut self.ticket,free,*coalesce);
             drop(state);
-            if let Some((_,w))=wake{wake_selected(w);}
+            request_grant(wake);
             retire_observer(old);
         }
     """)
@@ -470,11 +470,15 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             Some(id)=>!waiting.contains_key(&id)&&(closed||admits(available,older)),
         }
     """)
+    exact(primitives, "fn try_acquire(", """
+        let mut state=self.0.lock().unwrap();
+        take_signal(&mut state.free).then(||OwnedPermit(self.0.clone()))
+    """)
     exact(primitives, "fn poll_grant(", """
         let this=self.get_mut();
         if this.ticket.is_none(){
             let mut state=this.pool.as_ref().expect("completed acquisition").lock().unwrap();
-            if state.free>0&&crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}
+            if needs_budget(this.ticket,state.free)&&crate::coop::exhausted(){drop(state);return crate::coop::defer(cx);}
             if take_signal(&mut state.free){
                 drop(state); crate::coop::spend(); return Poll::Ready(commit_lease(&mut this.pool));
             }
@@ -922,11 +926,12 @@ if __name__ == "__main__":
         (1, "release(pool);", ""),
         (1, "release(&self.0);", ""),
         (1, "free,*coalesce);drop(state);", "free,false);drop(state);"),
-        (1, "drop(state);ifletSome((_,w))=wake{wake_selected(w);}retire_observer(old);",
-         "retire_observer(old);drop(state);ifletSome((_,w))=wake{wake_selected(w);}"),
-        (1, "ifletSome((_,w))=wake{wake_selected(w);}retire_observer(old);",
-         "retire_observer(old);ifletSome((_,w))=wake{wake_selected(w);}"),
-        (1, "wake_selected(w);", "drop(w);"),
+        (1, "drop(state);request_grant(wake);retire_observer(old);",
+         "retire_observer(old);drop(state);request_grant(wake);"),
+        (1, "request_grant(wake);retire_observer(old);",
+         "retire_observer(old);request_grant(wake);"),
+        (1, "drop(state);request_grant(wake);", "request_grant(wake);drop(state);"),
+        (1, "request_grant(wake);", "drop(wake);"),
         (1, "(removed,next.map(|(_,w)|w))", "(next.map(|(_,w)|w),removed)"),
         (1, "finish_observer(waker,Waker::wake)", "finish_observer(waker,drop)"),
         (1, "crate::blocking::isolated(||finish(waker))", "finish(waker)"),
@@ -947,7 +952,8 @@ if __name__ == "__main__":
         (0, "self.overdue.insert(id);", ""),
         (0, "self.waiting.restore(id,waker)", "self.waiting.restore(id+1,waker)"),
         (0, "self.overdue.remove(id);", ""),
-        (1, "state.free>0&&crate::coop::exhausted()", "false"),
+        (1, "take_signal(&mutstate.free).then", "true.then"),
+        (1, "needs_budget(this.ticket,state.free)&&crate::coop::exhausted()", "false"),
         (1, "needs_budget(this.ticket,*free)", "false"),
         (1, "ifready{crate::coop::spend();}", ""),
         (1, "rejoin(&mutself.pending,ticket,waker)", "rejoin(&mutself.pending,self.next,waker)"),
