@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 
-from proof_inputs import reached, shared
+from proof_inputs import reached, shared, verifier_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = shared(ROOT) / ".tools/proof-cache/verus"
@@ -97,17 +97,14 @@ class Names:
 
 
 def identity(verifier):
-    folder, total = Path(verifier).resolve().parent, hashlib.sha256()
-    for name in ("version.json", "version.txt", "vstd.vir", "z3"):
-        if (folder / name).is_file():
-            total.update(hashlib.sha256((folder / name).read_bytes()).digest())
-    if not (folder / "vstd.vir").is_file():
+    folder = Path(verifier).resolve().parent
+    if not (folder / "vstd.vir").is_file() or not os.access(verifier, os.X_OK):
         raise Uncacheable(f"no Verus release at {verifier}")
-    return total.hexdigest()
+    return verifier_identity(verifier, os.environ)
 
 
 def key(verifier, arguments, root, libraries, files, names):
-    lines = [FORMAT, identity(verifier), os.environ.get("VERUS_EXTRA_ARGS", "")]
+    lines = [FORMAT, identity(verifier)]
     lines += [names.hide(a.encode()).decode() for a in (os.getcwd(), *arguments)]
     lines += [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in libraries]
     lines += sorted(

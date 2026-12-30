@@ -6,6 +6,7 @@ import os
 import re
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -126,6 +127,21 @@ class Table(unittest.TestCase):
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
         self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
+
+    def test_queue_choice_fixture(self):
+        self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
+
+    def test_counts_propagates_formatter_failure(self):
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        # Exercise the suite body without building or measuring anything.
+        stubs = '''set -euo pipefail
+        cargo() { :; }
+        gofmt() { return 17; }
+        go() { :; }
+        python3() { :; }
+        '''
+        result = subprocess.run(['bash', '-c', stubs + source.commands('counts')], cwd=select['ROOT'])
+        self.assertEqual(result.returncode, 17)
 
     def test_measurements(self):
         self.check({"comparison", "features", "macos"}, edit=["perf/src/bin/network.rs"])
@@ -259,6 +275,14 @@ class Records(unittest.TestCase):
             self.assertEqual(self.answer([{"key": name, "ref": ref, "created_at": "1"}], wanted), known, ref)
         self.assertEqual(self.answer([{"key": name, "ref": "refs/heads/main", "created_at": "1"}], {"stable": "another"}), set())
         self.assertEqual(self.answer([], wanted), set())
+
+    def test_newer_failure_supersedes_same_input_pass(self):
+        rows = [{'commit': at, 'time': at, 'results': {'macos': (ok, 'k')}}
+                for at, ok in [('2', False), ('1', True)]]
+        self.assertEqual(select['passed'](rows), set())
+        self.assertFalse(select['macos_state']('k', rows)[1])
+        self.assertEqual(select['passed'](rows[::-1]), {('macos', 'k')})
+        self.assertTrue(select['macos_state']('k', rows[::-1])[1])
 
     def test_only_trusted_full_dispatch_can_cover_a_landing(self):
         wanted = {"stable": "compiler-one"}
@@ -413,6 +437,14 @@ class Coverage(unittest.TestCase):
                         part = os.path.normpath(os.path.join(os.path.dirname(path), name))
                         if part in FILES:
                             self.assertTrue(any(s.match(part) for s in starts), f"{part} is missing in macos.yml, {path} includes it")
+
+    def test_measurement_pipelines_propagate_errors(self):
+        # Actions enables pipefail only when bash is requested explicitly.
+        for name in ('baseline', 'defaults', 'prototype', 'receive', 'multicore'):
+            workflow = (select['ROOT'] / f'.github/workflows/{name}.yml').read_text()
+            marker = 'cat spread/rehearsal/' if name == 'multicore' else 'tee results/environment.txt'
+            step, = [step for step in workflow.split('\n      - ') if marker in step]
+            self.assertIn('shell: bash', step, name)
 
     def test_tracing_and_measurements_stay_on_github(self):
         workflows = select["ROOT"] / ".github/workflows"

@@ -74,6 +74,7 @@ jobs:
           GROUP: ${{ matrix.group }}
           HOST: ${{ matrix.host }}
           ROUNDS: ${{ inputs.rounds }}
+        shell: bash
         run: |
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt

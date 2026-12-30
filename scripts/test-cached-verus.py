@@ -121,6 +121,11 @@ class Store(unittest.TestCase):
         self.assertEqual(self.control(), (0, 1))
         self.assertEqual(self.control(), (0, 0))
 
+    def test_rebuilt_verifier(self):
+        self.control()
+        (self.root / 'release/verus').write_text(FAKE + '# rebuilt\n')
+        self.assertEqual(self.control(), (0, 1))
+
     def test_new_module(self):
         self.control("mod late;")
         self.assertEqual(self.control("mod late;"), (0, 0))
