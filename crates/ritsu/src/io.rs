@@ -10,13 +10,13 @@
 //! | [`Transfer`], [`CopyState`] | Transfers that continue after a cancellation |
 //! | [`Async`] | Another nonblocking descriptor |
 //!
-//! Everything here works with any executor and needs no setup. Sockets and timers
-//! may move between threads and runtimes.
+//! Ritsu sockets and timers need no runtime setup and may move between threads
+//! and runtimes. Other streams can have their own executor requirements.
 //!
 //! # Cancellation
 //!
-//! Dropping the future of one read, write, accept or receive loses nothing. Either
-//! it has not happened, or its future had already returned. Calls that take several
+//! Dropping a pending socket read, write, accept or receive transfers nothing.
+//! Other streams can have different cancellation rules. Calls that take several
 //! steps, such as `read_exact` and `write_all`, can stop in the middle. Use
 //! [`Transfer`] to keep their progress.
 mod connect;

@@ -4014,5 +4014,77 @@ not announced again is not established.
 
 The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
-passes with it. No defect of the library was found, but the composed wake path
-has no model or proof. Does the repair pass on the machine type of the failures?
+passes with it. The old client also failed the job with 4 workers in the
+[Checks](https://github.com/mkusaka/ritsu/actions/runs/52824057537) of
+`e20b0e64`. The repaired load ran four times at `d257384e` on the machine
+type of the failures (runs
+[1](https://github.com/mkusaka/ritsu/actions/runs/52824274308),
+[2](https://github.com/mkusaka/ritsu/actions/runs/52824286166),
+[3](https://github.com/mkusaka/ritsu/actions/runs/52824298501),
+[4](https://github.com/mkusaka/ritsu/actions/runs/52824309928)). All eight jobs
+passed. In four of them the client logged the slow mode with its 4096 byte
+buffer, 500 texts in 57 to 64 s. This confirms the mode there. The first
+incident itself has no client record, so its cause is inferred from the later
+ones. No defect of the library was found, but the composed wake path has no
+model or proof.
+
+## Interrupted HTTP/1 idle probes
+
+2026-12-31 — An interrupted read ends its poll and wakes the task. A probe
+that polls once took that for an empty socket: the server dropped a request
+that had arrived at the idle limit, and the client wrote to a connection that
+the server had closed. `Transport::probe` now polls with a waker of its own.
+Pending without a wake means that the read waits, so there is no input. After a
+wake it polls once more, and if that ends the same way the probe fails with
+`Interrupted`. The client then refuses the connection and the server closes it.
+So no number of interruptions counts as no input, also below TLS, where the
+session passes the wake on.
+
+A stream that wakes its own task for another reason is treated the same: at
+worst a usable connection is replaced. Each check allocates one waker. The cost
+was not measured. A first repair kept an allowance for one retry in the
+cooperative budget instead. It avoids the allocation but needs a third budget
+state and a public function.
+
+Run `cargo +stable test --locked -p ritsu-http --test server --test client`
+and `cargo +stable test --locked -p ritsu-tls --features http --test https`.
+A single poll fails four tests, one of them with interruptions below a real TLS
+session. Two polls without the wake fail three of them, at two interruptions.
+The tests go up to 1,000 interruptions in a row. All of them are scripted.
+Input can still arrive just after the probe. Then a client learns of the end of
+the connection from its write, as before.
+
+Idle connections of the client fuzz model now wait for a timer instead of
+waking themselves, since silence must not look like an interruption. The model
+still fails when the client reuses a silent connection with unread input: with
+that check removed on purpose, the stored inputs found a stray answer.
+
+## 2026-12-31 — Busy-worker replay
+
+`python3 -B perf/busy_tail.py` reproduces the archived shortest-queue p99
+within 0.6% / 3.1% at 8 / 12 workers in a calibrated model. Charging the
+fetch winner for other batches is sufficient to recreate the spread, not
+proof of where a real request waited. Resetting after delivery still gave
+597 / 430 µs against 531 / 358 allowed. A 32-event cap missed at eight
+and ran dry at twelve. No runtime change or new timing. [Evidence and
+refutation tests](busy-tail.md): does other-batch time dominate same-depth
+waits on a request-linked trace?
+
+## Extra checks before replacing the task core
+
+The [replacement checks](task-core-swap-checks.md) set limits, distinguish
+open coverage from evidence and order free runs before paid whole-core runs.
+The original six conditions are unchanged. Build `probe` and `server` with
+`cargo +stable build --locked --manifest-path perf/baseline/Cargo.toml
+--features proto --bin probe --bin server`, then run `python3 perf/baseline.py
+swap --smoke perf/baseline/target/debug`. At two and eight workers each
+of the three arms held 64 quiet sockets and far timers, returned 16 burst
+replies and retired the in-flight task in each of two successive runtimes.
+This verifies the fixtures, not timing or shutdown proofs. The Linux quota
+path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
+with the same binary directory passed for all three arms: the launched server
+joined the fixture's process list, the statistics parsed and the echo burst
+returned 16 replies. Fixture files do not validate kernel throttling. The next questions
+are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
+closes the public retry gap in a new rehearsal, and the matched protocol/CPU
+rows on the actual replacement.

@@ -13,9 +13,9 @@ fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     pin!(checkpoint()).poll(cx)
 }
 
-/// As [`TlsStream::read`], but one call goes on while more input is there without
-/// a wait, until `dst` is full. Pending has consumed no plaintext, and wakes the
-/// task for progress of pending records as well.
+/// As [`TlsStream::read`], but one call can read several ready records until
+/// `dst` is full or the cooperative budget runs out. Pending has consumed no
+/// plaintext, and wakes the task for progress of pending records as well.
 impl<S: Transport> PollRead for TlsReadHalf<S>
 where
     S::Reader: PollRead,
@@ -68,7 +68,7 @@ where
 }
 
 /// As the methods of [`TlsStream`] with these names. A pending write has
-/// accepted nothing. A blocked direction never keeps reads from progress.
+/// accepted nothing. A blocked write does not hold the read half.
 impl<S: Transport> PollWrite for TlsWriteHalf<S> {
     fn poll_write(
         &mut self,

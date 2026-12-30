@@ -247,9 +247,10 @@ then shut down the runtime. Reversing the order can cancel active requests.
 task on a `ritsu::runtime::Spawner`. `serve_with` first converts each stream
 inside its own task, which suits a TLS handshake.
 
-- At most `max_connections` are open. Others wait in the listen backlog
+- At most `max_connections` are served at once. A stream kept after its
+  connection task ends no longer counts. Others wait in the listen backlog
 - Running out of descriptors or memory delays the next accept, from
-  `min_backoff` doubling up to `max_backoff`. Open connections continue
+  `min_backoff` first, then doubling up to `max_backoff`. Open connections continue
 - A runtime at capacity delays an accepted connection instead of dropping it
 - `ServeConfig::monitor` counts open connections and running requests, and
   `Monitor::with_events` also queues every failure with the address of the

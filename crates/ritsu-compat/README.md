@@ -119,13 +119,13 @@ cargo run -p ritsu-compat --features hyper --example https_client -- https://exa
 - **Pool for many hosts:** the legacy client of hyper-util works with `HyperExecutor`,
   `HyperTimer` and a small connector. [tests/pool.rs](tests/pool.rs) has all of it. Its
   `HttpConnector` and `TokioExecutor` need a Tokio runtime, so do not use those.
-- **Second connection with HTTP/1.1:** hyper-util puts a connection back into its pool in a
-  task of its own, not at the end of the body. A request that starts right after a body can
-  come first and opens a second connection, with a TLS handshake. This happens on Tokio too,
-  and the frequency depends on timing. Both connections then stay in the pool.
+- **Second connection with HTTP/1.1:** if the sender is not ready, hyper-util waits in a
+  separate task before returning the connection to its pool. A request just after a body
+  can arrive first and open a second connection, with another handshake for TLS. This can
+  happen on Tokio too. The pool can keep both connections.
   HTTP/2 shares one connection.
-- **End of a connection:** hyper ends it with `close_notify`. If the peer leaves without
-  one, open streams fail and no body looks complete.
+- **End of a connection:** graceful TLS shutdown sends `close_notify`. If the peer leaves
+  without one, an unfinished HTTP/2 body can fail instead of reaching EOF.
 
 ## HTTP/2
 

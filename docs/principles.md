@@ -125,6 +125,8 @@ on every report.
   take what has already arrived, commit once. A burst of eight had paid for eight chains of `fsync`, about 4 ms each. Merging at the sender was tried there and gained nothing, because no queue forms on that side.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
 
+**Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
+
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 
 ## 5. Let a measured signal set the amount
@@ -148,6 +150,8 @@ and a safeguard that does not depend on the signal. The CockroachDB authors also
 
 **Next places:** how often a busy worker looks for events (0.38 looks for each reply with 5,000 connections against 0.03 in Tokio), how many workers take part in a small load,
 how many tasks a thief takes, and the size of an io_uring batch. The safeguard for the first is a separate limit for timers and for stuck workers.
+
+Check that yesterday's signal predicts the next decision. In a [ready-burst replay](mixed-task-sizes.md), one deferral cut short p99 by 58% with repeatable polls but lost the gain after shuffling their costs. A bound on overtakes is not a time bound when the next poll can stop.
 
 For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just

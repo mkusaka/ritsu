@@ -65,8 +65,10 @@ pub mod test_clock {
         TestClock::current()
     }
 
-    /// `TestClock::run_until` without its executor. `others` says after each poll what the other
-    /// tasks do. If they are busy, wake the result once they are not.
+    /// Drive a future and advance the clock when idle. Unlike `TestClock::run_until`, this
+    /// does not install the clock. Poll the result under `clock.enter` or `clock.scope`.
+    /// `others` reports whether other tasks can run. If they are busy, wake the result
+    /// once they are not.
     pub fn drive<'a, F: Future + 'a>(
         clock: &'a TestClock,
         future: F,

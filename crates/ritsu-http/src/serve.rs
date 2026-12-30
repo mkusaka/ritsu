@@ -30,9 +30,10 @@ use std::{
 pub struct ServeConfig {
     /// Limits for each connection.
     pub connection: ServerConfig,
-    /// Most connections open at once. Further clients wait in the listen
-    /// backlog. The runtime needs capacity for this many tasks. If it is
-    /// full, an accepted connection waits for a place.
+    /// Most connections served at once. A stream kept after its connection
+    /// task ends, for example after an upgrade, no longer counts. Further
+    /// clients wait in the listen backlog. Allow this many tasks in the
+    /// runtime. If it is full, an accepted connection waits for a place.
     ///
     /// Also keep this below the limit on open files, with room for the files
     /// and connections of the handlers. macOS takes a connection out of the
@@ -64,7 +65,7 @@ pub struct ServeConfig {
     /// First delay after running out of a resource. It doubles up to
     /// max_backoff while the condition lasts.
     pub min_backoff: Duration,
-    /// Longest delay between attempts.
+    /// Cap on subsequent delays. The first delay uses `min_backoff` even if it is larger.
     pub max_backoff: Duration,
     /// Counts connections and requests while serving, and reports failures if
     /// made by [Monitor::with_events].

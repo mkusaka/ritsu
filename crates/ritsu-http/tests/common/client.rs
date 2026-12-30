@@ -151,8 +151,11 @@ impl AsyncRead for Stream {
             };
             // An idle connection is silent. A client that waits for more meets the end,
             // at once behind a blocked flush, where it drops each read after one poll.
+            // It has to wait for a timer: a read that wakes its own task counts as
+            // interrupted in `Transport::probe`, which then refuses the connection.
+            // Bytes that did arrive are earlier steps and never reach this wait.
             if idle {
-                ritsu::coop::yield_now().await;
+                ritsu::time::sleep(std::time::Duration::from_millis(1)).await;
             }
             self.steps.clear();
         }

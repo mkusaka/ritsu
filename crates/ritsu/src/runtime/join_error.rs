@@ -101,7 +101,7 @@ impl JoinError {
 }
 
 impl From<JoinError> for std::io::Error {
-    /// Keep the error as the source of an error of kind Other.
+    /// Wrap the join error in an I/O error of kind `Other`. Retrieve it with `get_ref`.
     fn from(error: JoinError) -> Self {
         Self::other(error)
     }

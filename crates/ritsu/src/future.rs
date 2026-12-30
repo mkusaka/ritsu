@@ -9,11 +9,11 @@
 //! | [`shared`] | Let several tasks wait for one future |
 //!
 //! Nothing here starts a task, so the futures can borrow local values and need not be
-//! `Send`. They take turns on one thread. For work that uses the processor, spawn
+//! `Send`. They take turns in the polling task. For work that uses the processor, spawn
 //! tasks instead.
 //!
-//! Dropping one of these futures drops the futures inside and the results that nobody
-//! has received. An operation that has already been handed to the system or to a
+//! Dropping a combinator drops the futures and results it owns. Borrowed futures
+//! and other clones of `Shared` survive. Work already handed to the system or a
 //! blocking thread can still take effect.
 //!
 //! Unless stated otherwise, do not poll a future again after it completed. It then

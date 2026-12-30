@@ -28,6 +28,10 @@ pub enum Step {
     Drip(Duration, Vec<u8>),
     /// The next step begins after this delay.
     Pause(Duration),
+    /// Stay pending until this read is dropped, then move to the next step.
+    Miss,
+    /// Interrupt just one read.
+    Interrupt,
     /// Never becomes readable again.
     Stall,
     /// Fail the read.
@@ -37,7 +41,7 @@ pub enum Step {
 }
 
 #[derive(Clone, Default)]
-pub struct Output(Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>);
+pub struct Output(Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>, Arc<AtomicUsize>);
 impl Output {
     /// With one recorder and no snapshots, only the stream holds another reference.
     pub fn sole_owner(&self) -> bool {
@@ -46,6 +50,10 @@ impl Output {
     /// Calls that wrote something.
     pub fn writes(&self) -> usize {
         self.1.load(Ordering::Relaxed)
+    }
+    /// Read attempts, including ones that are dropped or interrupted.
+    pub fn reads(&self) -> usize {
+        self.2.load(Ordering::Relaxed)
     }
     /// Everything written so far.
     pub fn bytes(&self) -> Vec<u8> {
@@ -86,6 +94,7 @@ impl Script {
 }
 impl AsyncRead for Script {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        self.output.2.fetch_add(1, Ordering::Relaxed);
         while let Some(Step::Pause(delay)) = self.steps.front() {
             ritsu::time::sleep(*delay).await;
             self.steps.pop_front();
@@ -100,6 +109,14 @@ impl AsyncRead for Script {
         }
         let ready = match self.steps.front() {
             None => return Ok(0),
+            Some(Step::Miss) => {
+                self.steps.pop_front();
+                return pending().await;
+            }
+            Some(Step::Interrupt) => {
+                self.steps.pop_front();
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             Some(Step::Reset) => return Err(io::ErrorKind::ConnectionReset.into()),
             Some(Step::ResetAfter(text)) if self.output.text().contains(text) => {
                 return Err(io::ErrorKind::ConnectionReset.into());

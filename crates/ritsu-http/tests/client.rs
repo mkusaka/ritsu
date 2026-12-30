@@ -79,6 +79,30 @@ fn one_connection_carries_responses_of_every_framing() {
 }
 
 #[test]
+fn idle_probe_refuses_eof_or_repeated_interruptions_without_writing() {
+    for interruptions in [0, 1, 2, 3, 1000] {
+        let (script, output) = Script::new(
+            [Step::Data(OK.into())]
+                .into_iter()
+                .chain(std::iter::repeat_with(|| Step::Interrupt).take(interruptions)),
+        );
+        within(async {
+            let mut c = connection(script);
+            c.send(&Method::Get, "/first", &host(), b"").await.unwrap();
+            assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
+            assert!(c.is_reusable());
+            let reads = output.reads();
+            let writes = output.writes();
+            let result = c.send(&Method::Get, "/never", &host(), b"").await;
+            assert_eq!(output.writes(), writes, "wrote to a closed connection");
+            assert!(matches!(result, Err(Error::InvalidState(_))));
+            assert!(!c.is_reusable());
+            assert_eq!(output.reads() - reads, (1 + interruptions).min(2));
+        });
+    }
+}
+
+#[test]
 fn unusable_connections_are_recognized() {
     let send = |text: &str| {
         within(async {
@@ -495,6 +519,11 @@ fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
 fn a_connection_closed_while_idle_is_replaced_even_for_post() {
     for end in [
         vec![],
+        vec![Step::Interrupt],
+        vec![Step::Interrupt, Step::Interrupt],
+        std::iter::repeat_with(|| Step::Interrupt)
+            .take(1000)
+            .collect(),
         vec![Step::Reset],
         vec![Step::Data(b"HTTP/1.1 200".to_vec())],
     ] {

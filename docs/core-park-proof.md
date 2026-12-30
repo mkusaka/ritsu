@@ -365,6 +365,11 @@ coordination and adapter wiring are not verified by `fifo`. The implementation
 checks registration at the final locked poll decision. A waker that fails
 before scheduling *after* that decision gets its reservation refunded, but
 cannot be made to schedule a new poll; any later poll can enroll anew.
+A future that polls an admission beside other registrations, such as a
+timeout or a select, has the same limit within one poll: a later registration
+can drop the last old waker, whose destructor returns the seat to a new waker
+that panics. `Scope::reserve` looks at its seat again for that reason. A
+caller that combines an admission itself gets no such guarantee.
 
 **Stock hit counts, not timings.** On stable 1.101.0, arm64 macOS, both
 `df213da7` and the handoff build take 33 instructions for `try_take_at`
