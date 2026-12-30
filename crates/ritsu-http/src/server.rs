@@ -231,7 +231,9 @@ struct Core<S> {
     waited: Duration,
     /// Longest body the handler accepts.
     limit: Option<u64>,
-    /// A read beyond the limit has lost its bytes, so no later one may succeed.
+    /// A failed body cannot be read again or expose its trailers.
+    body_failed: bool,
+    /// A read beyond the limit has lost its bytes.
     overrun: bool,
     version: Version,
     head_only: bool,
@@ -264,6 +266,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             received: 0,
             waited: Duration::ZERO,
             limit: None,
+            body_failed: false,
             overrun: false,
             version: Version::Http11,
             head_only: false,
@@ -339,6 +342,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.limit = self.config.max_body_bytes;
         self.received = 0;
         self.waited = Duration::ZERO;
+        self.body_failed = false;
+        self.overrun = false;
         self.version = head.version;
         self.head_only = head.method == Method::Head;
         self.keep_alive = head.wants_keep_alive();
@@ -349,11 +354,30 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.failure = None;
     }
 
+    fn check_body(&self) -> Result<(), Error> {
+        if self.overrun {
+            return Err(Error::BodyTooLarge);
+        }
+        if self.body_failed {
+            return Err(Error::InvalidState("the request body has failed"));
+        }
+        Ok(())
+    }
+
     async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
+        self.check_body()?;
         if dst.is_empty() {
             return Ok(0);
         }
         self.check_limit(0)?;
+        let result = self.read_piece(dst).await;
+        self.body_failed |= result.is_err();
+        let count = result?;
+        self.check_limit(count as u64)?;
+        Ok(count)
+    }
+
+    async fn read_piece(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
         if self
             .sending
             .permission(&mut self.expect, self.io.buffered().is_empty())
@@ -378,7 +402,6 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             }
             self.keep_alive = false;
         }
-        self.check_limit(*result.as_ref().unwrap_or(&0) as u64)?;
         result
     }
 
@@ -390,8 +413,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             self.body.remaining().unwrap_or(0),
             self.limit,
         );
-        if self.overrun || !fits {
-            self.overrun |= added > 0;
+        if !fits {
+            self.overrun = added > 0;
             self.reject(Status::CONTENT_TOO_LARGE);
             return Err(Error::BodyTooLarge);
         }
@@ -758,7 +781,8 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
 
     /// Read a piece of the request body. Zero means the end, or an empty
     /// destination. The first read permits a client waiting for
-    /// `100 Continue` to send its body.
+    /// `100 Continue` to send its body. A failed body cannot be read again,
+    /// except when a known length was rejected without consuming any bytes.
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
         self.core().read(dst).await
     }
@@ -770,6 +794,7 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// Cancellation loses the bytes already read.
     pub async fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error> {
         let core = self.core();
+        core.check_body()?;
         let mut body = Vec::new();
         let known = core.body.remaining().unwrap_or(0);
         let mut fits = known <= limit as u64;
@@ -782,13 +807,16 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
             body.extend_from_slice(&piece[..count]);
             fits = body.len() <= limit;
         }
+        core.overrun = !body.is_empty();
         core.reject(Status::CONTENT_TOO_LARGE);
         Err(Error::BodyTooLarge)
     }
 
-    /// Trailer fields, once a chunked request body has been read to its end.
+    /// Trailer fields of a complete, undamaged chunked request body.
     pub fn trailers(&self) -> Option<&Headers> {
-        self.core.as_ref()?.body.trailers()
+        let core = self.core.as_ref()?;
+        core.check_body().ok()?;
+        core.body.trailers()
     }
 
     /// Send a complete response. The body is omitted for HEAD, keeping its

@@ -410,7 +410,11 @@ impl Endpoint {
         }
     }
     pub fn trailers(&self) -> Option<Headers> {
-        self.mail.lock().trailers.clone()
+        let state = self.mail.lock();
+        if state.lost || !state.pages.is_empty() {
+            return None;
+        }
+        state.trailers.clone()
     }
     pub(crate) async fn send(&self, headers: bool, end: bool, data: &[u8]) -> Result<(), ()> {
         self.send_piece(headers, end, Piece::Copy(data)).await

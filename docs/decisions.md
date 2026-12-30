@@ -380,6 +380,7 @@ row itself only when new evidence confirms or refines it.
 | 0346 | 2026-12-30 | Size the HTTP/2 opening receive grant for 100 stream windows | open | A reader beside 17 unread bodies consumed 65,536 instead of 0 bytes, but the connection could hold 5,504,924 more bytes and upload throughput is unmeasured. | [Window sharing](http2-window-sharing.md) |
 | 0347 | 2026-12-30 | Alternate grants and retries with 10 ms expiry | rejected | With 1 seat an immediate submission can win every retry offer. The older retry rearms ahead of the next on every cycle, so the second gets 0 wakes. | [Schedule](progress.md#repeated-retry-losses) |
 | 0348 | 2026-12-30 | Return to idle after a split HTTP/1.1 empty line | adopted | Keeping the 10 s header timer after the LF caused a spurious 408 during a 20 s idle wait and delayed shutdown, while a lone CR still needs a deadline. | [Wait proof and tests](http-server-proof.md#wait-and-shutdown-boundaries) |
+| 0349 | 2026-12-31 | Do not reopen a failed server request body | adopted | A 1-byte collection limit on a 2-byte chunk could discard the body yet let a later read report success and expose trailers, while an HTTP/1 length rejected before reading can still be retried. | [HTTP/1 and HTTP/2 regression](../crates/ritsu-http/tests/request_body.rs), [HTTP/1 exchange regressions](../crates/ritsu-http/tests/server.rs) |
 
 ## Sources that disagree
 
