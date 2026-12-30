@@ -530,7 +530,7 @@ fn system_model_pool() {
             };
             match op {
                 "Checkout" | "End" => (),
-                "Interrupt" => first.push(Step::Interrupt),
+                "Interrupt" | "Again" => first.push(Step::Interrupt),
                 "Stray" => first.push(Step::Data(OK.replace("ok", "no").into())),
                 "Borrow" if !half_closed => first.push(Step::After("/2", OK.into())),
                 "Borrow" => (),

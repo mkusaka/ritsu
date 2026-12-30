@@ -33,8 +33,8 @@ PATHS = {
         'Refuse Finish',
     ]),
     'Pool': ('phase seen attempts eof sent', [
-        'Checkout Stray', 'Checkout End', 'Checkout Interrupt Interrupt Borrow Finish',
-        'Checkout Borrow HalfClose Finish',
+        'Checkout Stray', 'Checkout End', 'Checkout Interrupt Borrow Finish',
+        'Checkout Interrupt Again', 'Checkout Borrow HalfClose Finish',
     ]),
     'Upgrade': ('phase flushed accepted peer frames', [
         'Reply Flush Switch Local Send Peer Complete',

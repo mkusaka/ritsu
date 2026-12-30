@@ -1,8 +1,9 @@
 ------------------------------ MODULE Pool -------------------------------
 EXTENDS Naturals
-\* One cached connection, one checkout. No inference of silence from Pending:
-\* one or many interrupted polls have the same unknown observation. An idle
-\* check can only reject what it sees. A later response may race it.
+\* One cached connection, one checkout. The probe polls one read at most twice.
+\* Pending without a wake is a waiting read, so the connection is reused. An
+\* interrupted poll says nothing: poll again, and after a second interruption
+\* discard the connection. A later response may still race the probe.
 VARIABLES
     \* @type: Str;
     phase,
@@ -23,9 +24,10 @@ Init == Start(FALSE)
 Defect == Start(TRUE)
 Checkout == /\ phase = "Cached" /\ phase' = "Probe"
             /\ UNCHANGED <<seen,attempts,eof,sent,broken>>
-Interrupt == /\ phase = "Probe" /\ seen' = "Unknown"
-             /\ attempts' = IF attempts < 2 THEN attempts + 1 ELSE attempts
-             /\ UNCHANGED <<phase,eof,sent,broken>>
+Interrupt == /\ phase = "Probe" /\ attempts = 0 /\ seen' = "Unknown"
+             /\ attempts' = 1 /\ UNCHANGED <<phase,eof,sent,broken>>
+Again == /\ phase = "Probe" /\ attempts = 1 /\ phase' = "Discard"
+         /\ attempts' = 2 /\ UNCHANGED <<seen,eof,sent,broken>>
 Reject(kind) == /\ phase = "Probe" /\ phase' = "Discard" /\ seen' = kind
                 /\ UNCHANGED <<attempts,eof,sent,broken>>
 Stray == Reject("Data")
@@ -37,9 +39,10 @@ HalfClose == /\ phase = "Upload" /\ eof' = TRUE
 \* 580800b8: peer EOF during a successful response stopped the request too.
 Finish == /\ phase = "Upload" /\ phase' = "Returned" /\ sent' = ~(broken /\ eof)
           /\ UNCHANGED <<seen,attempts,eof,broken>>
-Next == Checkout \/ Interrupt \/ Stray \/ End \/ Borrow \/ HalfClose \/ Finish
+Next == Checkout \/ Interrupt \/ Again \/ Stray \/ End \/ Borrow \/ HalfClose \/ Finish
 Safe == /\ (seen \in {"Data", "EOF"} => phase = "Discard")
         /\ (phase = "Returned" => sent) /\ attempts <= 2
+        /\ (attempts = 2 => phase = "Discard")
 \* No new upload after observed stray bytes. The peer can delay probes and
 \* writes arbitrarily; progress needs a probe decision and writable output.
 Spec == Init /\ [][Next]_vars /\ WF_vars(Stray \/ End \/ Borrow) /\ WF_vars(Finish)

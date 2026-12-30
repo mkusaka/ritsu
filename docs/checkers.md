@@ -4,8 +4,8 @@
 schedule and fragmented WebSocket comparison in the existing `stable` suite,
 the notification proof and its negative control in `weak-even`, and Kani on
 Sundays in [Deep checks](../.github/workflows/deep-checks.yml). The adaptive
-lookout comparison is manual: the two revisions are not ancestors of every
-checkout. No new tool, download or test suite in `check.sh affected`.
+lookout comparison is manual: it builds two historical revisions and needs
+the full Git history. No new tool, download or test suite in `check.sh affected`.
 An installed weak verifier can check the changed root there as usual.
 Run [System models](system-models.md) separately. Independent checks of the
 same property are wanted, including at boundaries already covered by Verus.
@@ -81,19 +81,19 @@ historical implementations. The ten-fix table above is separate.
 
 | Check and command from the root | Domain, successful run and deliberate fault |
 | --- | --- |
-| [Shuttle](../crates/ritsu-check/tests/idle_probe.rs) `cargo +stable test --locked -p ritsu-check --test idle_probe -- --nocapture` | DFS, one reader, one close thread, 0–2 interruptions and at most two polls of one pinned `append_some`. Two tests passed (0.01 s); dropping after one poll failed `missed data or EOF` with `None` instead of `Some(0)`. Uses the actual `now`, cooperative retry and default append, not a TLS or OS model. |
+| [Shuttle](../crates/ritsu-check/tests/idle_probe.rs) `cargo +stable test --locked -p ritsu-check --test idle_probe -- --nocapture` | DFS, one reader, one close thread, 0–3 interruptions and at most two polls of one pinned `append_some` with a waker that notes a wake. Two tests passed; the old single poll with `now` failed `missed data or EOF`. Uses the actual `now`, cooperative retry and default append, a copy of the loop in `Transport::probe`, not a TLS or OS model. |
 | [Loom](../scripts/checkers/lookout.rs) `bash scripts/checkers/lookout.sh` | One writer advances the turn twice, two relaxed samples, work available, a sleeper assumed, initial slow cadence. `b2a223ef` kept the next tick fast after two retries. `5dd71570` passed (four two-retry executions, 0.01 s); deleting `!self.confirming` in a copy failed `retry renewed fast mode`. This checks `waiting_work`, `sampled` and `millis`, not clocks, worker service or performance. Requires those Git objects. |
 | [proptest](../crates/ritsu-ws/src/frame/mask.rs) `PROPTEST_RNG_SEED=7103 cargo +stable test --locked -p ritsu-ws --lib frame::mask::tests` | Two tests passed (0.01 s). Default 256 generated cases: arbitrary four-byte key, `usize` offset, existing prefix, 1–8 pieces of 0–65 bytes. Compare the complete result to one Verus-checked `apply_mask`. Reversing complete blocks in the trusted iterator failed on the first case and shrank to 32 bytes, last byte 1, zero key and offset. Both paths share XOR and key rotation; not an independent proof of those. |
 | [Kani](../scripts/checkers/task_cell.rs) `bash scripts/checkers/task-cell.sh` | Kani 0.69.0, CBMC 6.11.0, two native `Cell<Option<u32>>` slots, either index, arbitrary old values and replacement, one owner at a time, four replacements including two clears. No unbounded loop. 0/266 failed, six unreachable (0.82 s verifier output). `value.add(1)` instead of `value` in `Owned::with` failed `pointer outside object bounds`. Unsupported caller location and foreign call reported; no reachable unsupported operation passed as checked. |
 | [iRC11](../crates/verus-memory/irc11/core_token.rs) `python3 scripts/run-proofs.py --fresh crates/verus-memory/irc11/core_token.rs` with `IRC11_VERUS` per [memory](memory.md) | 26 verified (5.19 s). One parked seat, any nonempty finite run of sets, one take. `--cfg weak_take` on the root failed exactly `q[last].end.contains(q[i].start)` (25 verified, one error). [Visibility suite](../scripts/memory.sh) checks that diagnostic. A rejected proof is not a concrete stale read. |
 
-**Idle is an observation, not a guarantee.** The base client polls once.
-`4c4b9cca` polls the same read twice. The test composes the same two polls
-below the transport; it does not claim the base caller was changed. A second
-consecutive interruption still gives `None` and no bytes, **not evidence of
-an empty socket**. The earlier allowance in `51bfdaa7` refused reuse in that
-case. See the qualification in `27b8cd8d`. Never infer safe replay of a
-request merely from this result.
+**Idle is an observation, not a guarantee.** The client polled once until
+`be50f3ee` and took an interrupted read for an empty socket. The probe now
+polls the same read at most twice. Pending without a wake means that the read
+waits, so the connection may be reused, also after one interruption. A second
+consecutive interruption is the error `Interrupted`, and the connection is
+refused. Input can still arrive just after the probe, so never infer safe
+replay of a request from its result.
 
 **Scope of the proof.** The new root runs the production `token::set` and
 `take` with one-operation adapters. Given adjacent successful RMWs in one
@@ -129,7 +129,7 @@ Kani, is **not** a proof beyond the stated domain.
 | Tool, version and maintenance | Evidence and memory semantics | Bounds or premises | Ritsu today; missing coverage or reason not to add |
 | --- | --- | --- | --- |
 | [Loom 0.7.3](https://github.com/tokio-rs/loom/tree/v0.7.3) (Nov) | Reduced bounded schedule search, incomplete C11 including weaker treatment of SC | Instrumented threads, steps, preemptions and modeled operations; misses some load reorderings | Runtime park, shared futures and prototype room, alarm, task. No arbitrary destructor or OS; keep small explicit races. |
-| [Shuttle 0.9.12](https://github.com/awslabs/shuttle/tree/v0.9.12) (Dec) | Sampled schedules or finite DFS, SC | Seeds, steps, runnable threads, substituted synchronization | Both model builds, hostile and stalled workers. Not a weak-memory check; add the idle cut. |
+| [Shuttle 0.9.12](https://github.com/awslabs/shuttle/tree/v0.9.12) (Dec) | Sampled schedules or finite DFS, SC | Seeds, steps, runnable threads, substituted synchronization | Both model builds, hostile and stalled workers. Not a weak-memory check. |
 | [Kani 0.69.0](https://github.com/model-checking/kani/releases/tag/kani-0.69.0) (Dec) | Bounded symbolic Rust/CBMC, machine-width arithmetic and pointer checks; sequential here | Harness inputs, loop unwinding, recursion and allocation; require unwinding checks | New weekly native cell; not arbitrary Rust aliasing or the scheduler. |
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
 | [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of supported LLVM executions, RC11 or selected model | Finite threads/loops, supported IR and primitives | Not installed in checks. Upstream lists LLVM 19–22, local compiler uses 23; revisit for `room::change` retries, not a C rewrite. |

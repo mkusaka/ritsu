@@ -6,9 +6,12 @@ End Discard EOF 0 FALSE FALSE
 
 Checkout Probe None 0 FALSE FALSE
 Interrupt Probe Unknown 1 FALSE FALSE
-Interrupt Probe Unknown 2 FALSE FALSE
-Borrow Upload Unknown 2 FALSE FALSE
-Finish Returned Unknown 2 FALSE TRUE
+Borrow Upload Unknown 1 FALSE FALSE
+Finish Returned Unknown 1 FALSE TRUE
+
+Checkout Probe None 0 FALSE FALSE
+Interrupt Probe Unknown 1 FALSE FALSE
+Again Discard Unknown 2 FALSE FALSE
 
 Checkout Probe None 0 FALSE FALSE
 Borrow Upload Unknown 0 FALSE FALSE

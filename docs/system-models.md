@@ -83,16 +83,15 @@ steps may fit inside a single production call.
   at the driver's error. It does not prove the wire codec, fractional refill,
   multi-stream fairness or the native 128-entry queue bound.
 - [Pool](../scripts/models/Pool.tla): one cached connection and checkout,
-  observed unsolicited data or EOF, arbitrarily repeated interruption (count
-  saturates at two) and read half-close during an upload. Assume an eventual
+  observed unsolicited data or EOF, up to two interrupted polls of the probe
+  and read half-close during an upload. The second interruption discards the
+  connection. Assume an eventual
   probe decision and writable peer. `580800b8` forgot the rest of an upload.
   [Replay](../crates/ritsu-http/tests/client.rs) checks replacement versus
-  reuse and the bytes received after half-close. The one-poll client may see
-  only the first interruption; another may occur during response reading.
-  `Unknown` **permits a best-effort attempt**, not a conclusion of silence.
-  The [two-poll experiment](checkers.md#five-positive-checks-and-five-controls)
-  shows why a second interruption still does not certify a clean connection.
-  No guarantee against input arriving after the observation.
+  reuse and the bytes received after half-close. Reuse after no
+  interruption or one needs a poll that waits without a wake; the
+  [two-poll check](checkers.md#five-positive-checks-and-five-controls) runs
+  that loop below the transport. No guarantee against input arriving after the observation.
 - [Upgrade](../scripts/models/Upgrade.tla): one response and one HTTP flush
   in either order. `1f08d75b` let an early answer bypass flush. Require both
   before handoff, at most one close frame, and completion or timeout after
