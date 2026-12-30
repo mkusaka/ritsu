@@ -69,6 +69,45 @@ fn pipelined_requests_answer_in_order_for_every_split() {
 }
 
 #[test]
+fn ready_pipeline_wins_even_with_no_wait_budget() {
+    let mut limits = config();
+    limits.idle_timeout = Duration::ZERO;
+    limits.header_timeout = Duration::ZERO;
+    limits.body_total_timeout = Duration::ZERO;
+    limits.body_timeout = Duration::ZERO;
+    let input = "POST /a HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nxGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (text, result) = run(Script::text(input), limits, echo);
+    result.unwrap();
+    assert_eq!(text, ok("/a:x") + &ok("/b:"));
+}
+
+#[test]
+fn exchange_drop_requires_a_clean_finish_before_another_handler() {
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n".repeat(2);
+    for (length, panic, expected) in [(Some(2), false, 1), (None, true, 1), (None, false, 2)] {
+        let calls = AtomicUsize::new(0);
+        let (text, result) = run(Script::text(&input), config(), |mut exchange| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            async move {
+                exchange.start(Status::OK, Headers::new(), length).await?;
+                exchange.write(b"x").await?;
+                drop(exchange);
+                assert!(!panic, "after settlement");
+                Ok(())
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), expected);
+        assert_eq!(text.matches("HTTP/1.1").count(), expected);
+        assert_eq!(result.is_ok(), expected == 2);
+        assert_eq!(
+            text.matches("0\r\n\r\n").count(),
+            if expected == 2 { 2 } else { 0 }
+        );
+        assert_eq!(matches!(result, Err(Error::HandlerPanicked)), panic);
+    }
+}
+
+#[test]
 fn unread_bodies_are_drained_or_close_the_connection() {
     let request = |n: usize| {
         let body = "x".repeat(n);
