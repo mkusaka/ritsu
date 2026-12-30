@@ -88,8 +88,8 @@ with `--features ritsu/retained-readiness` alone. In `perf/baseline.py`
 restrict `WORK` to `echo` and `accept` and run `system_calls(('ritsu','tokio'))`
 after each build. It differences 1,000 and 500 operations in three rounds
 and reports medians. The new counter costs one word per direction and an
-atomic update on each report. Keep the default until paired multi-host
-measurements cover CPU, tails and blocked-worker help.
+atomic update on each report. The [paired screen](#result-of-the-screen) did
+not justify a new default.
 
 ## Paired Linux screen (fixed before timing)
 
@@ -124,6 +124,26 @@ without agreement is mixed, not a win. Missing, duplicate, invalid or
 incomplete pairs or any help timeout invalidate the screen. These cases
 and no qualifying gain are inconclusive. A complete repeatable loss takes
 precedence over gains or mixed signals elsewhere. No local timing counts.
+
+### Result of the screen
+
+2026-12-31 — [Run 52795358973](https://github.com/mkusaka/ritsu/actions/runs/52795358973)
+at `cab97d32`, three machines per architecture, all pairs valid. The verdict
+is **inconclusive, mixed** on x86_64 and on aarch64. By the rules above the
+feature stays opt-in. Ratios of candidate to control, one for each machine:
+
+| Case and metric | x86_64 | aarch64 |
+| --- | --- | --- |
+| closed-64-64, CPU | 0.944 0.949 0.913 | 0.992 0.939 1.017 |
+| closed-64-64, throughput | 1.060 1.057 1.083 | 1.005 1.067 0.985 |
+| fresh, CPU | 0.902 0.923 0.908 | 0.930 0.946 0.948 |
+| paced-64, p99 | 1.063 1.064 1.007 | 1.013 0.929 1.087 |
+| one-worker-paced, p99 | 1.098 0.966 1.191 | 0.776 0.878 0.763 |
+| http-paced, p99 | 1.002 0.987 1.098 | 1.152 1.079 1.074 |
+
+Fresh connections gain CPU on all six machines, but tails under paced load
+move both ways. Why does paced HTTP on ARM lose p99 on all three machines?
+Answer that before any further trial.
 
 ## Mechanical check
 
