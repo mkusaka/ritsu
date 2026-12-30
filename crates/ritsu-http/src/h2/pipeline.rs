@@ -362,6 +362,37 @@ impl std::task::Wake for Wakes {
 }
 
 #[test]
+#[allow(clippy::field_reassign_with_default)] // ServeConfig is non-exhaustive in the compatibility replay.
+fn earlier_alarm_refreshes_the_waker_and_short_grace_preempts_it() {
+    let (rt, mut d) = setup();
+    d.wire.io.frame(1, 5, 1, GET);
+    let clock = Clock::default();
+    let stop = CancellationToken::new();
+    let mut config = ServeConfig::default();
+    config.grace = Duration::from_millis(7);
+    let mut run = std::pin::pin!(d.run(clock.clone(), stop.clone(), config, Arc::new(hang)));
+    assert!(run.as_mut().poll(&mut cx()).is_pending());
+    clock.advance(500);
+    let wakes = Arc::new(Wakes::default());
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    clock.advance(499);
+    assert_eq!(wakes.0.load(Relaxed), 0);
+    clock.advance(1);
+    assert_eq!(wakes.0.load(Relaxed), 1);
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    stop.cancel();
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    let before = wakes.0.load(Relaxed);
+    clock.advance(6);
+    assert_eq!(wakes.0.load(Relaxed), before);
+    clock.advance(1);
+    assert_eq!(wakes.0.load(Relaxed), before + 1);
+    assert_eq!(rt.block_on(run), (Err(Error::Cancel), 0));
+}
+
+#[test]
 fn hundred_ready_replies() {
     cohort(0);
 }

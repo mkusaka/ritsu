@@ -7,6 +7,40 @@ the other end: hyper can finish that task before the socket write. Ritsu owes
 child completion. Do not run the first user poll on the driver or remove its
 publication signal. Neither is a safe way to eliminate the receipt round trip.
 
+## Counting the driver after rearming
+
+`cargo +stable test --locked -p ritsu-http --lib driver_poll_counts -- --nocapture`
+counts the actual driver future from an idle read through the next idle wait.
+The socket holds one GET or 100 GETs. Each child reads EOF, submits a head,
+64 bytes and an empty end, then waits for its flush receipt. One worker runs
+children between driver polls. Count all driver waker calls including input,
+coalescing them before the next poll. Locks are mailbox acquisitions only.
+With time frozen, count every protocol sleep poll (including refresh) and
+withdrawal, excluding initial registration and connection destruction.
+
+| Requests | Driver | Polls | Wakes (self) | Locks | Timer polls / withdrawals |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | db75c0f7 | 6 | 7 (4) | 14 | 2 / 2 |
+| 1 | Rearm | 3 | 4 (0) | 13 | 0 / 0 |
+| 100 | db75c0f7 | 105 | 107 (104) | 1400 | 2 / 2 |
+| 100 | Rearm | 104 | 105 (101) | 1399 | 0 / 0 |
+
+The three polls now admit and rearm, consume publication and flush, then
+consume return and join before collecting. Return and join still wake
+independently. A handed-off endpoint can outlive its task. A second read
+can fill the same page but cannot start another decode in this poll. A full
+page of input, two expanded heads, a second page and output still fit
+16 + 128 + 16 + 96 KiB. The two-join limit explains why the burst still
+yields often. Rearming inside the single-step replay lost its consumed-page
+position; instead the run loop rearms only when the step has no work left.
+
+An earlier alarm can wake the driver but cannot expire a later deadline.
+Every turn checks the clock. Replace a spent alarm or one later than the
+new minimum of the next one-second tick, frame/idle deadline and shutdown
+grace. Refresh the registration on a waker change. A virtual-clock test
+checks the original wake at 1000 ms and a new 7 ms grace. These are tests,
+not a proof of async wake delivery or evidence about CPU or p99.
+
 ## Comparison boundary
 
 Source walk at `41644f91`, [h2bench](../perf/receive/src/bin/h2bench.rs):39–137,
@@ -23,7 +57,7 @@ The [older socket probes](http2-serial-trace.md) observed the hyper sequence
 on both runtimes, **not** the native driver. No native strace job exists:
 `dissect.yml` runs the native group separately from its tracing tools.
 
-| Work per reply | Native before = retained | hyper on Tokio |
+| Work per reply | Native before rearming | hyper on Tokio |
 | --- | ---: | ---: |
 | Stream spawns | 1 | 1 |
 | D / H polls through write | 3 / 1 | 2 / 1 |

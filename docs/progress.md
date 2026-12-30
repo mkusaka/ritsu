@@ -3308,3 +3308,13 @@ verified 274 obligations, including [Headers::keep](http-client-proof.md#from-re
 Both new length controls failed as expected. `cargo +stable test --locked -p ritsu-http-proto --test proto retention_preserves`
 passed, as did the client return-hop test. The name adapter still needs a
 contract for mutable closure capture and the byte-to-text round trip.
+
+## 2026-12-30 — HTTP/2 driver rearming
+
+`cargo +stable test --locked -p ritsu-http --lib driver_poll_counts -- --nocapture`
+[counted](http2-native-turns.md#counting-the-driver-after-rearming) 3 instead of 6
+polls and no new timer operations per warm serial reply. At 100 streams it
+counted 104 instead of 105 polls. The seeded schedules and TCP/TLS tests
+exercise async sequencing; the output proof and controls cover synchronous
+steps, not wake delivery. Does the lower serial count help CPU without
+hurting p99 on both architectures?
