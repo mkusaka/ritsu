@@ -1,7 +1,7 @@
 //! Usage: https_server [address]
 //!
 //! Serves a greeting with a new certificate for localhost and writes the
-//! authority that signed it to ritsu-ca.pem in the temporary directory.
+//! authority that signed it to a new file in the temporary directory.
 //! This example runs until killed. For graceful shutdown pass a clone of
 //! `stop` to [the signal handler](https://github.com/mkusaka/ritsu/blob/main/crates/ritsu-http/examples/kv_server.rs)
 //! before serving, with the `ritsu/signal` feature enabled.
@@ -33,11 +33,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let runtime = Runtime::new(4, 1024)?;
     let listener = TcpListener::bind(address)?;
-    let roots = std::env::temp_dir().join("ritsu-ca.pem");
-    std::fs::write(&roots, ca.pem())?;
+    let roots = std::env::temp_dir().join(format!("ritsu-ca-{}.pem", std::process::id()));
+    std::io::Write::write_all(&mut std::fs::File::create_new(&roots)?, ca.pem().as_bytes())?;
     let port = listener.local_addr()?.port();
     println!(
-        "curl --cacert {} https://localhost:{port}/",
+        "Listening on https://localhost:{port}/ with CA {}",
         roots.display()
     );
 

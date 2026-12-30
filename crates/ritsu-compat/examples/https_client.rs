@@ -1,5 +1,5 @@
 //! An HTTPS client with hyper on Ritsu. It speaks HTTP/2 if the server does, and
-//! HTTP/1.1 otherwise. The operating system decides which certificates to trust.
+//! HTTP/1.1 otherwise. Trust the system roots or a single supplied CA.
 //!
 //! cargo run -p ritsu-compat --features hyper --example https_client -- https://example.com/
 use bytes::Bytes;
@@ -29,7 +29,17 @@ enum Connection {
 /// Create the connector once and share it. It keeps the TLS sessions, so that
 /// later connections start faster.
 fn tls() -> Result<Connector> {
-    let mut config = ritsu_tls::platform_client_config()?;
+    let mut config = if let Some(ca) = std::env::args_os().nth(2) {
+        use ritsu_tls::rustls::{
+            pki_types::{pem::PemObject, CertificateDer},
+            RootCertStore,
+        };
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_file(ca)?)?;
+        ritsu_tls::client_config(roots)?
+    } else {
+        ritsu_tls::platform_client_config()?
+    };
     // Without this no server chooses HTTP/2.
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Connector::new(Arc::new(config)))
@@ -121,7 +131,7 @@ async fn fetch(uri: Uri, executor: HyperExecutor) -> Result<()> {
 
 fn main() -> Result<()> {
     let Some(url) = std::env::args().nth(1) else {
-        eprintln!("Usage: https_client URL");
+        eprintln!("Usage: https_client https://HOST[:PORT]/ [trusted-ca.pem]");
         std::process::exit(2);
     };
     let runtime = Runtime::new(2, 256)?;

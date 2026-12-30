@@ -5,7 +5,7 @@ does all protocol and cryptographic work. This crate contains no unsafe code.
 Use the `ritsu_tls::rustls` re-export below so your configuration types match
 those accepted by `Connector` and `Acceptor`.
 
-```rust,no_run
+```rust
 use ritsu::io::{TcpListener, TcpStream};
 use ritsu_tls::{rustls, Acceptor, Connector};
 use std::{io, sync::Arc};
@@ -116,7 +116,7 @@ writes, which must have written nothing, as `AsyncWrite` requires.
 
 `TlsStream` implements `PollRead` and `PollWrite`, so `ritsu_compat::Compat` gives it
 to hyper. HTTP/2 needs `h2` in `alpn_protocols`. See the [README of
-ritsu-compat](../ritsu-compat/README.md#https-client-with-http2).
+ritsu-compat](https://github.com/mkusaka/ritsu/blob/main/crates/ritsu-compat/README.md#https-client-with-http2).
 
 ## Known issue
 
@@ -138,11 +138,19 @@ is bounded by `setup_timeout`. It ends each connection with
 
 ## Examples and tests
 
+From the source workspace, start [the server](examples/https_server.rs). In a
+second terminal run [the client](examples/https_get.rs). Replace `CA.pem` with
+the path printed by your server. Expect `Hello over TLS`.
+
 ```sh
 cargo run -p ritsu-tls --example https_server
-cargo run -p ritsu-tls --features http,webpki-roots --example https_get -- example.com
-cargo test -p ritsu-tls --all-features
+cargo run -p ritsu-tls --features http,webpki-roots --example https_get -- localhost:8443 CA.pem
 ```
+
+The file replaces the public roots for this request. Trust only your own file.
+Use `localhost`, not the IP address: the certificate must match the name. A new
+server creates a new CA, so update the path after a restart. Delete the file
+when done. Omit the path for a public server.
 
 The tests use loopback sockets and in-memory streams. They check interoperability
 with `openssl s_client` and `curl` if they are installed.

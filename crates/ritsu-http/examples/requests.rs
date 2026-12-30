@@ -1,4 +1,4 @@
-//! Replay-only example: `--example requests [-- h2c]`.
+//! Replay-only example: `--example requests [-- http1|h2c [port]]`.
 use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
 use ritsu_http_replay::{
     proto::Status,
@@ -16,12 +16,17 @@ async fn echo(mut x: RequestExchange) -> Result<(), Error> {
 
 fn main() -> std::io::Result<()> {
     let protocol = match std::env::args().nth(1).as_deref() {
-        None => Protocol::Http11,
+        None | Some("http1") => Protocol::Http11,
         Some("h2c") => Protocol::H2,
         _ => return Err(std::io::ErrorKind::InvalidInput.into()),
     };
     let runtime = Runtime::new(2, 1024)?;
-    let listener = TcpListener::bind(([127, 0, 0, 1], 8080).into())?;
+    let port = std::env::args()
+        .nth(2)
+        .map_or(Ok(8080), |s| s.parse())
+        .map_err(|_| std::io::Error::other("expected a port from 0 to 65535"))?;
+    let listener = TcpListener::bind(([127, 0, 0, 1], port).into())?;
+    println!("Listening on http://{}", listener.local_addr()?);
     runtime.block_on(serve_requests(
         listener,
         runtime.spawner(),

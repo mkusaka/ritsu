@@ -14,12 +14,15 @@ fn main() -> io::Result<()> {
     children
         .spawn(async move {
             let (mut stream, _) = listener.accept().await?;
-            stream.write_all(b"R").await
+            let mut byte = [0];
+            stream.read_exact(&mut byte).await?;
+            stream.write_all(&byte).await
         })
         .unwrap();
     children
         .spawn(async move {
             let mut stream = TcpStream::connect(addr).await?;
+            stream.write_all(b"R").await?;
             let mut byte = [0];
             if stream.read(&mut byte).await? != 1 || byte != *b"R" {
                 return Err(io::ErrorKind::InvalidData.into());
