@@ -35,6 +35,7 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-tls/src/stream/wakers.rs wake` | Detach and routing have checked pieces, not the production lock-to-callback history. |
 | `no-proof  crates/ritsu-tls/src/stream/wakers.rs` | Need identity and reentrancy coverage of the actual fanout adapter, including last callback disposal. |
 | `no-proof  crates/ritsu-tls/src/stream/loan.rs` | The locked decisions are proved, but the real side/lock selection, destructor order, panic and wake delivery are not. |
+| `direct  crates/ritsu-http/src/transport.rs wake` | The flag settles no race: an interrupted read wakes on the polling thread before it returns, and a wake from elsewhere costs one more poll or a refused connection. Tests cover it. A proof needs the read contract to tell a wait from an interruption. |
 | `direct  crates/ritsu-http/src/pool_open.rs decrement` | A relaxed debit requires a live reservation and exactly one RAII retirement. |
 | `direct  crates/ritsu-http/src/pool_open.rs increment` | A relaxed credit needs unique accounting and a representation bound under concurrent acquisition. |
 | `no-proof  crates/ritsu-http/src/pool_open.rs` | Neither checked scalar arithmetic nor another pool model would discharge the actual atomic/RAII boundary. |

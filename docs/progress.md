@@ -4245,7 +4245,7 @@ assuming the right is delivered?
 ## Locked TLS transfers, scheduler marks and stock limits
 
 2026-12-31 — Closed 25 direct rows: five locked unsplit TLS transitions,
-19 marks operations and the foreign-thread unpark token. The other 119
+19 marks operations and the foreign-thread unpark token. The other 120
 rows have [individual dispositions in risk order](proof-gap-review.md).
 For the exact claims see [unsplit TLS](tls-proof.md#unsplit-turn) and
 [scheduler marks](core-park-proof.md#scheduler-mark-transitions). Run
