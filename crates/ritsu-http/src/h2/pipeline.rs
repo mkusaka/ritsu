@@ -752,9 +752,9 @@ fn owned_data_keeps_the_exact_suffix_through_short_writes_and_reset() {
             d.wire.io.write = n;
             d.turn(&mut cx(), 0, &h).unwrap();
             sent += n;
-            let (cmd, pos) = d.wire.payload.as_ref().unwrap();
-            assert_eq!(cmd.bytes.as_ptr(), ptr);
-            assert_eq!(*pos, sent.saturating_sub(9));
+            let part = d.wire.payload.first.as_ref().unwrap();
+            assert_eq!(part.cmd.bytes.as_ptr(), ptr);
+            assert_eq!(part.pos, sent.saturating_sub(9));
             assert_eq!(d.wire.pending(), PAGE + 9 - sent);
             assert_eq!(d.budget.output.load(Relaxed), PAGE);
             assert!(end.as_mut().poll(&mut cx()).is_pending());
@@ -781,11 +781,102 @@ fn owned_data_keeps_the_exact_suffix_through_short_writes_and_reset() {
 }
 
 #[test]
+fn pair_releases_each_owner_and_receipt_at_its_own_cut() {
+    let (rt, mut d, mut first, _) = replay(MIB as u32);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(1, 5, 3, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut second = rx.try_recv().unwrap();
+    first.started = true;
+    second.started = true;
+    let mut a = std::pin::pin!(first.send(false, true, &[1; 256]));
+    let mut b = std::pin::pin!(second.send(false, true, &[3; 256]));
+    assert!(a.as_mut().poll(&mut cx()).is_pending());
+    assert!(b.as_mut().poll(&mut cx()).is_pending());
+    d.wire.io.write = 0;
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let id = d.wire.payload.first.as_ref().unwrap().id;
+    assert_eq!(d.wire.payload.second.as_ref().unwrap().id, 4 - id);
+    for (n, held) in [(264, 512), (1, 256), (4, 256), (5, 256), (255, 256), (1, 0)] {
+        d.wire.io.write = n;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(d.budget.output.load(Relaxed), held);
+        assert_eq!(
+            first.mail.lock().slot.receipt(),
+            Ok(held == 0 || (held == 256 && id == 1))
+        );
+        assert_eq!(
+            second.mail.lock().slot.receipt(),
+            Ok(held == 0 || (held == 256 && id == 3))
+        );
+    }
+    assert_eq!(
+        d.wire.io.frames(),
+        [
+            (0, 1, id, &[id as u8; 256][..]),
+            (0, 1, 4 - id, &[(4 - id) as u8; 256][..])
+        ]
+    );
+    assert_eq!(a.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+    assert_eq!(b.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+}
+
+#[test]
+fn active_pair_blocks_refill_and_split_grant_keeps_the_allocation() {
+    let (rt, mut d, mut x, _) = replay((PAGE + 300) as u32);
+    x.started = true;
+    let bytes = vec![2; PAGE];
+    let ptr = bytes.as_ptr();
+    rt.block_on(x.send(false, false, &[1; PAGE])).unwrap();
+    rt.block_on(x.body(Piece::Keep(bytes.into()), false))
+        .unwrap();
+    let h = Arc::new(hang);
+    d.wire.io.write = 0;
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let part = d.wire.payload.second.as_ref().unwrap();
+    assert_eq!((part.cmd.bytes.as_ptr(), part.end), (ptr, 300));
+    let mut tail = std::pin::pin!(x.send(false, true, &[3; PAGE]));
+    assert!(tail.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 2 * PAGE);
+    d.wire.io.write = PAGE + 9;
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.budget.output.load(Relaxed), PAGE);
+    assert!(tail.as_mut().poll(&mut cx()).is_pending());
+    assert_eq!(d.budget.output.load(Relaxed), 2 * PAGE);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.write = 0;
+    d.wire.io.frame(8, 0, 1, &(2 * PAGE as u32).to_be_bytes());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let part = d.wire.payload.first.as_ref().unwrap();
+    assert_eq!((part.cmd.bytes.as_ptr(), part.pos), (ptr, 300));
+    d.wire.io.write = 64 * 1024;
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(tail.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert_eq!(
+        d.wire.io.frames(),
+        [
+            (0, 0, 1, &[1; PAGE][..]),
+            (0, 0, 1, &[2; 300][..]),
+            (0, 0, 1, &[2; PAGE - 300][..]),
+            (0, 1, 1, &[3; PAGE][..])
+        ]
+    );
+}
+
+#[test]
 fn serial_response_counts() {
     for size in [64, MIB] {
         let (_rt, mut d, mut x, server) = replay(MIB as u32);
         let data: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
         let head = block(Some((Status::OK, Some(size as u64))), &Headers::new()).unwrap();
+        // Accept a complete offer; short writes are exercised separately.
+        d.wire.io.write = 64 * 1024;
         // Count only response publication through receipt, not setup or retirement.
         let before = d.budget.locks.load(Relaxed);
         let signals = d.budget.signals.load(Relaxed);
@@ -811,7 +902,7 @@ fn serial_response_counts() {
         let frames = d.wire.io.frames();
         assert_eq!(
             (d.wire.io.writes, waits),
-            if size == 64 { (1, 1) } else { (66, 33) }
+            if size == 64 { (1, 1) } else { (34, 33) }
         );
         assert_eq!(frames[0], (1, 4, 1, head.as_slice()));
         assert_eq!(frames.len(), size.div_ceil(PAGE) + 2);
@@ -820,7 +911,7 @@ fn serial_response_counts() {
         }
         assert_eq!(*frames.last().unwrap(), (0, 1, 1, &[][..]));
         let vectors = d.wire.io.vectors;
-        assert_eq!(vectors, size / PAGE);
+        assert_eq!(vectors, if size == 64 { 0 } else { 33 });
         let locks = d.budget.locks.load(Relaxed) - before;
         let signals = d.budget.signals.load(Relaxed) - signals;
         eprintln!(

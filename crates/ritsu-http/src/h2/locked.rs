@@ -1,5 +1,5 @@
 //! The terminal slot follows both nonfinal commands in FIFO order.
-use super::slot::Slot;
+use super::{output, slot::Slot};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -20,6 +20,7 @@ pub(super) open spec fn waiting<T>(q: [Option<T>; 2], s: Slot<T>) -> Seq<T> {
     requires packed(*old(q)), *old(s) == Slot::Empty, end || old(q)[1].is_none(),
     ensures r == Ok(if end { Some(mail) } else { None }), packed(*final(q)),
         waiting(*final(q), *final(s)) == waiting(*old(q), *old(s)).push(cmd),
+        stored(*final(q),*final(s)) == stored(*old(q),*old(s)) + output::bytes(cmd).len(),
         if end { *final(q) == *old(q) && *final(s) == Slot::Ready(cmd) } else { *final(s) == Slot::Empty },
 ))]
 pub(super) fn enqueue<'a, T, M>(
@@ -45,6 +46,7 @@ pub(super) fn enqueue<'a, T, M>(
     requires packed(*old(q)),
     ensures packed(*final(q)),
         waiting(*old(q), *old(s)) == one(r) + waiting(*final(q), *final(s)),
+        stored(*old(q),*old(s)) == size(r) + stored(*final(q),*final(s)),
         r.is_none() == (waiting(*old(q), *old(s)).len() == 0),
         old(q)[0].is_none() ==> match *old(s) { Slot::Ready(item) => r == Some(item), _ => r.is_none() },
         *final(s) == if old(q)[0].is_none() && *old(s) is Ready { Slot::Sending } else { *old(s) },
@@ -67,6 +69,55 @@ pub(super) fn close<T>(q: &mut [Option<T>; 2], s: &mut Slot<T>) -> (Slot<T>, [Op
     let mut old = [None, None];
     std::mem::swap(q, &mut old);
     (s.close(), old)
+}
+
+#[cfg(verus_only)]
+verus! {
+pub(super) open spec fn size<P>(p: Option<P>) -> nat {
+    match p { None => 0, Some(a) => output::bytes(a).len() }
+}
+pub(super) open spec fn stored<P>(q: [Option<P>;2], s: Slot<P>) -> nat {
+    size(q[0]) + size(q[1]) + match s { Slot::Ready(a) => output::bytes(a).len(), _ => 0nat }
+}
+}
+
+#[cfg_attr(verus_only, verus_spec(n => ensures n == size(*p)))]
+fn length<P: output::Payload>(p: &Option<P>) -> usize {
+    match p {
+        None => 0,
+        Some(cmd) => cmd.data().len(),
+    }
+}
+
+// Called with an empty terminal slot. Active includes both wire owners.
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires active + stored(*q,Slot::Empty) <= 32768, n <= 16384,
+    ensures r == (active + stored(*q,Slot::Empty) + n <= 32768 && (end || q[1].is_none())),
+))]
+pub(super) fn room<P: output::Payload>(
+    q: &[Option<P>; 2],
+    active: usize,
+    n: usize,
+    end: bool,
+) -> bool {
+    active + length(&q[0]) + length(&q[1]) + n <= 32768 && (end || q[1].is_none())
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires packed(*old(q)), held <= *old(active), *old(active) + stored(*old(q),*old(s)) <= 32768,
+    ensures packed(*final(q)), *final(active) == held + size(r),
+        waiting(*old(q), *old(s)) == one(r) + waiting(*final(q), *final(s)),
+        *final(active) + stored(*final(q),*final(s)) == held + stored(*old(q),*old(s)) <= 32768,
+))]
+pub(super) fn activate<P: output::Payload>(
+    q: &mut [Option<P>; 2],
+    s: &mut Slot<P>,
+    active: &mut usize,
+    held: usize,
+) -> Option<P> {
+    let next = dequeue(q, s);
+    *active = held + length(&next);
+    next
 }
 
 // A notification is not a receipt. Keep the terminal borrow until resolution.

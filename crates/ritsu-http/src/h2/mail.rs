@@ -178,10 +178,17 @@ pub(super) struct State {
     pub returned: bool,
 }
 impl State {
-    pub fn take_command(&mut self) -> (Option<Command>, bool) {
-        let next = locked::dequeue(&mut self.queue, &mut self.slot);
-        self.active = next.as_ref().map_or(0, |c| c.bytes.len());
-        (next, std::mem::take(&mut self.waiting))
+    pub fn take_command(&mut self, held: usize) -> (Option<Command>, bool) {
+        let next = locked::activate(&mut self.queue, &mut self.slot, &mut self.active, held);
+        (next, held == 0 && std::mem::take(&mut self.waiting))
+    }
+    pub fn written(&mut self, len: usize, terminal: bool) -> (Option<Command>, bool) {
+        self.active -= len;
+        if self.active == 0 && !terminal {
+            self.take_command(0)
+        } else {
+            (None, std::mem::take(&mut self.waiting))
+        }
     }
     pub fn discard(&mut self) {
         self.lost = !self.eof || !self.pages.is_empty();
@@ -431,9 +438,7 @@ impl Endpoint {
                     return Err(());
                 }
                 // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
-                let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
-                let fits = state.active + queued + data.as_ref().len() <= 2 * PAGE
-                    && (end || state.queue[1].is_none());
+                let fits = locked::room(&state.queue, state.active, data.as_ref().len(), end);
                 if fits {
                     let command = Command::piece(&self.mail.budget, headers, end, &mut data)?;
                     if let Some(command) = command {

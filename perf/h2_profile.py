@@ -35,14 +35,19 @@ def classify(frames):
     return 'kernel other' if kernel else 'other'
 
 
-def summarize(text, pid):
+def summarize(text, flat, pid):
     groups, leaves = Counter(), Counter()
-    for block in re.split(r'\n\s*\n', text.strip()):
+    # Both passes traverse the same recording in timestamp order. An empty
+    # call chain still has a sampled IP in the pass without unwinding.
+    samples = re.split(r'\n\s*\n', text.strip())
+    ips = (line for line in flat.splitlines() if line.strip())
+    for block, ip in zip(samples, ips, strict=True):
         owner, stack = (block.split(None, 1) + [''])[:2]
-        if owner == str(pid) and not stack:
-            groups['other'] += 1
-            leaves['[no stack]'] += 1
-            continue
+        leaf_pid, leaf = ip.split(None, 1)
+        if leaf_pid != str(pid):
+            raise ValueError('unexpected leaf: ' + ip[:160])
+        if not stack:
+            stack = leaf
         frames = re.findall(r'^\s*[0-9a-f]+\s+(.+) \((.+)\)\s*$', stack, re.M)
         if owner != str(pid) or not frames or len(frames) != len(stack.splitlines()):
             raise ValueError('unexpected perf sample: ' + block[:160])
@@ -63,6 +68,8 @@ def counters(text, n):
     for event in ('context-switches', 'syscalls:sys_enter_futex', 'raw_syscalls:sys_enter'):
         if event not in values:
             raise ValueError('missing ' + event + ': ' + text)
+    values['other syscalls'] = values['raw_syscalls:sys_enter'] - sum(
+        count for name, count in values.items() if name.startswith('syscalls:sys_enter_'))
     return values
 
 
@@ -92,13 +99,20 @@ class Profile:
 
     def start(self, pid):
         self.pid = pid
-        events = 'context-switches,syscalls:sys_enter_futex,raw_syscalls:sys_enter'
+        events = 'context-switches,raw_syscalls:sys_enter'
+        # epoll_wait is absent on arm64; expand just the wait family present.
+        calls = ('futex', 'epoll_*wait*', 'read', 'readv', 'recvfrom', 'recvmsg',
+                 'write', 'writev', 'sendto', 'sendmsg', 'sched_yield')
+        events += ''.join(',syscalls:sys_enter_' + name for name in calls)
         probe = subprocess.run(['perf', 'stat', '-x', ';', '-e', 'cycles,instructions', 'true'],
                                capture_output=True, text=True)
         if not probe.returncode and '<not' not in probe.stderr:
             events += ',cycles,instructions'
         self.stats.touch()
-        self.stat = self.attach(pid, 'stat', '-x', ';', '-o', self.stats, '-e', events)
+        # Exit tracepoints count EAGAIN only; they are not additional entries.
+        empty = [arg for name in ('read', 'readv', 'recvfrom', 'recvmsg')
+                 for arg in ('-e', 'syscalls:sys_exit_' + name, '--filter', 'ret == -11')]
+        self.stat = self.attach(pid, 'stat', '-x', ';', '-o', self.stats, '-e', events, *empty)
         # Fixed CPU-time periods give equally weighted samples even without a PMU.
         self.record = self.attach(pid, 'record', '-o', self.data, '-e', 'cpu-clock',
                                   '-c', '500000', '--call-graph', 'dwarf,8192', '-m', '128')
@@ -122,7 +136,8 @@ class Profile:
         print('per request:', values)
         script = ['perf', 'script', '-i', self.data, '--show-lost-events', '-F']
         text = subprocess.check_output([*script, 'pid,ip,sym,dso'], text=True)
-        groups, leaves = summarize(text, self.pid)
+        flat = subprocess.check_output([*script, 'pid,ip,sym,dso', '--hide-call-graph'], text=True)
+        groups, leaves = summarize(text, flat, self.pid)
         total = groups.total()
         # Check the actual recording independently of stack parsing and unwinding.
         owners = subprocess.check_output([*script, 'pid'], text=True).split()
@@ -155,9 +170,14 @@ def self_check():
     555555555557 tokio::runtime::task::poll (h2bench)
 
     42
+''', '''
+    42 ffffffff81000001 tcp_sendmsg ([kernel.kallsyms])
+    42 7ffa12345678 __memcpy_avx_unaligned (libc.so.6)
+    42 555555555555 core::sync::atomic::atomic_add (h2bench)
+    42 555555555556 aes_gcm (h2bench)
 ''', 42)
-    assert groups == {'kernel network': 1, 'copies': 1, 'budget and mailbox': 1, 'other': 1}
-    assert leaves.total() == 4 and leaves['tcp_sendmsg'] == 1
+    assert groups == {'kernel network': 1, 'copies': 1, 'budget and mailbox': 1, 'crypto': 1}
+    assert leaves.total() == 4 and leaves['tcp_sendmsg'] == leaves['aes_gcm'] == 1
     for symbol, group in [('h2::proto::streams::poll', 'HTTP/2 driver'),
                           ('h2bench::native_reply', 'handler side'),
                           ('ritsu::runtime::poll', 'runtime scheduling'),
@@ -166,8 +186,10 @@ def self_check():
         assert classify([(symbol, 'h2bench')]) == group
     assert classify([('try_to_wake_up', '[kernel.kallsyms]')]) == 'kernel wake and scheduling'
     assert classify([('unknown', 'vmlinux'), ('h2::send', 'h2bench')]) == 'kernel other'
-    values = counters('12;;context-switches;\n4;;syscalls:sys_enter_futex;\n20;;raw_syscalls:sys_enter;\n<not supported>;;cycles;', 4)
-    assert values == {'context-switches': 3, 'syscalls:sys_enter_futex': 1, 'raw_syscalls:sys_enter': 5}
+    values = counters('12;;context-switches;\n4;;syscalls:sys_enter_futex;\n20;;raw_syscalls:sys_enter;\n'
+                      '8;;syscalls:sys_enter_recvfrom;\n4;;syscalls:sys_exit_recvfrom;\n<not supported>;;cycles;', 4)
+    assert values == {'context-switches': 3, 'syscalls:sys_enter_futex': 1, 'raw_syscalls:sys_enter': 5,
+                      'syscalls:sys_enter_recvfrom': 2, 'syscalls:sys_exit_recvfrom': 1, 'other syscalls': 2}
     print('h2 profile self-check passed')
 
 

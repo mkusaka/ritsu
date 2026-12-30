@@ -4,8 +4,14 @@ use ritsu_http::{BodyRate, Response, ServeConfig, ServerConfig};
 mod transport;
 
 mod common;
+use common::bind;
+#[path = "common/tls.rs"]
+mod tls;
 
 mod native {
+    mod counts {
+        include!("native/counts.rs");
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     mod network {
         include!("native/network.rs");

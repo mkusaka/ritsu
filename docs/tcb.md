@@ -370,12 +370,24 @@ of the two std cases, not an assumption about the adapter. Driver cuts
 require the stated lifetime byte budget, control IDs, matching ACK debt
 and key-to-command association. The async loop and callbacks are outside
 that induction. `Payload` borrows immutable
-command bytes. `Transport` accepts exactly the reported prefix of the two
-slices, none on Pending or error, and reports successful local flushes
+command bytes. `Transport` accepts exactly the reported prefix of the five
+slices (the adapter skips only empty slices), none on Pending or error,
+and reports successful local flushes
 truthfully. A terminal transport error precludes replay even if a lower layer
 buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
+`pair_releases_each_owner_and_receipt_at_its_own_cut` exercises a cut inside
+the second header and `warm_download_counts` checks the plain and TLS writers.
+
+The driver must match completed IDs to live rows on this connection, restore
+a split command only to its original stream, and subtract space once under
+the mailbox lock (sum both amounts only for the same ID). `active` must
+include all wire owners before `activate`; `room` observes the same queue as
+`enqueue`. `active_pair_blocks_refill_and_split_grant_keeps_the_allocation`
+and `hundred_large_replies_wait_for_output_space` test these links. As below,
+`refund_cut` assumes the actual Drop runs the refund step once on the
+command's own charge; it does not verify implicit destruction.
 
 **Same-mailbox await.** Across `changed.notified().await`, assume the future
 retains the borrow returned by `enqueue` or `finish`, resumes at the receipt

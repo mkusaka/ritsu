@@ -1,5 +1,5 @@
 use super::*;
-use crate::common::bind;
+use crate::{common::bind, tls};
 use mail::{Server, CHUNK, MIB};
 use ritsu::{
     future::join,
@@ -8,8 +8,6 @@ use ritsu::{
 };
 use std::sync::atomic::Ordering::Relaxed;
 use tests::Socket;
-#[path = "../common/tls.rs"]
-mod tls;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Case {

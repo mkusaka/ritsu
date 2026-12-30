@@ -3451,3 +3451,14 @@ and skipped dispatch. `python3 scripts/fair-queue.py` checks unlock order.
 passed 11 bounded models including panic and cancellation. These do not
 prove implicit Drop, callback containment or scheduling. Can the generated
 cleanup across both HTTP admission waits be connected to these steps?
+
+## 2026-12-30 — Paired HTTP/2 DATA
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`
+verified 301 obligations; `bash scripts/h2-output-control.sh` rejected the
+[output controls](http2-output-proof.md#paired-ownership). Destruction,
+transport and row dispatch remain [adapter obligations](tcb.md#http2-driver-replay).
+The [warm replay](http2-measure.md#warm-download-replay) counted 34 instead
+of 66 writes per MiB plain and below TLS. The serial small and 100-ready
+controls did not grow. Does the native screen show a CPU gain without a
+p99 cost, and which Linux syscall counts change?
