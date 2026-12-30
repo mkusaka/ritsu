@@ -591,6 +591,24 @@ fn dated_response_supplies_only_a_missing_date() {
 }
 
 #[test]
+fn retention_preserves_bytes_and_visits_repeated_names_in_order() {
+    let mut headers = Headers::from_pairs([("X", "drop"), ("Y", "first"), ("Y", "drop")]).unwrap();
+    headers.append("y", [0xff; 64]).unwrap();
+    let mut visited = Vec::new();
+    headers.retain(|name| {
+        visited.push(name.to_owned());
+        visited.len() % 2 == 0
+    });
+    assert_eq!(visited, ["X", "Y", "Y", "y"]);
+    assert_eq!(
+        headers.iter().collect::<Vec<_>>(),
+        [("Y", &b"first"[..]), ("y", &[0xff; 64][..])]
+    );
+    headers.remove("Y");
+    assert!(headers.is_empty());
+}
+
+#[test]
 fn injection_is_rejected_without_output() {
     assert_eq!(InvalidHeader::Name.to_string(), "invalid header name");
     assert_eq!(InvalidHeader::Value.to_string(), "invalid header value");

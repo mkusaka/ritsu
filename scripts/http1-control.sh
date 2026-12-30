@@ -21,7 +21,7 @@ cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/su
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
 mkdir -p "$tmp/ritsu-http/src"
 cp crates/ritsu-http/src/{server_steps,server_input,transport_steps}.rs "$tmp/ritsu-http/src/"
-cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
+cp crates/ritsu-http-proto/src/{plain,packed,compact,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
     sed "$change" crates/ritsu-http-proto/src/framing.rs >"$tmp/http/src/framing.rs"

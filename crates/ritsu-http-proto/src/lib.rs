@@ -16,6 +16,7 @@ mod framing;
 
 mod body;
 mod collect;
+mod compact;
 mod date;
 mod declared;
 mod encode;

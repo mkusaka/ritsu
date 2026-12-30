@@ -15,6 +15,8 @@ pub(crate) mod collect;
 mod declared;
 #[path = "../src/field_line.rs"]
 mod field_line;
+#[path = "../src/compact.rs"]
+mod compact;
 #[path = "../src/headers.rs"]
 mod headers;
 #[path = "../src/message.rs"]
