@@ -390,6 +390,7 @@ row itself only when new evidence confirms or refines it.
 | 0356 | 2026-12-31 | Reserve descriptor numbers per prototype kqueue and probe both filters before reuse | adopted | A second registration replaced the first waiter's key on macOS instead of returning AlreadyExists; after close both filters are absent. | [Regression](../crates/ritsu-core-proto/tests/sockets.rs), [reuse](../crates/ritsu-core-proto/src/sys/kqueue.rs) |
 | 0357 | 2026-12-31 | Mark the HTTP/2 reply finished when claiming its flush | adopted | The existing bit and receipt distinguish one pending end from one claimed flush even if upload cleanup fails, without another field or allocation. | [Outcome proof](http2-output-proof.md#one-logical-outcome) |
 | 0358 | 2026-12-31 | Validate an async WouldBlock across native enrollment with a per-direction generation | open | Echo recvfrom and listener accept4 each fell from 3 to 2 calls per operation, but each report now updates shared state and tails, CPU and worker relief remain unmeasured. | [Invariant and counts](readiness-loop.md#retaining-a-miss-across-enrollment) |
+| 0359 | 2026-12-31 | Hand each runtime seat to the oldest ticket in one FIFO | rejected | One panic during active waker replacement can refund the assigned seat and leave the same future pending with no queue entry or wake. | [Schedule](progress.md#capacity-handoff-during-waker-replacement) |
 
 ## Sources that disagree
 

@@ -3803,3 +3803,17 @@ of connection credit the reader consumed 65,536 bytes even beside 99.
 Run `cargo +stable test --locked -p ritsu-http-proto --features unstable-h2 --lib h2::streams::tests -- --nocapture`.
 These tests assume storage and peer service, not wire delivery. Is the extra
 memory worth the progress under a measured upload workload?
+
+## Capacity handoff during waker replacement
+
+2026-12-31 — Decision 0359 rejects `564ff55e` by inspection. With one seat,
+A's old registered waker owns the seat and releases it on its last drop.
+A's next poll installs a replacement, unlocks, and drops the old waker.
+That release selects A; the replacement callback panics once before
+scheduling it. `Delivery::wake` refunds the selection. The running poll
+then finds neither a grant nor closure, returns `Pending` with a stale
+ticket, and never rejoins. Immediate holders can take and return the seat
+without notifying A. A second waiter would receive the refund but could
+not notify A either. The FIFO proof assumes the watched ticket stays live;
+the test of replacement during seat release uses a nonpanicking callback.
+Can a running poll settle a refund without leaving an unregistered wait?
