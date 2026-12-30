@@ -85,6 +85,7 @@ direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs wake
 direct  crates/ritsu/src/io/parker.rs begin
 direct  crates/ritsu/src/io/plain.rs choose
+direct  crates/ritsu/src/io/readiness.rs generation
 direct  crates/ritsu/src/io/worker.rs attend
 direct  crates/ritsu/src/io/worker.rs check
 direct  crates/ritsu/src/io/worker.rs drop

@@ -534,7 +534,9 @@ mod tests {
         let mut calls = 0;
         let mut op = std::pin::pin!(fd.read_with(|s| {
             calls += 1;
-            if calls == 2 {
+            if calls == 1 {
+                fd.interest.readers.notify_guarded();
+            } else if calls == 2 {
                 reactor.fail(Errno::IO);
             }
             blocked(s)
@@ -554,7 +556,10 @@ mod tests {
         let result: io::Result<()> = crate::LocalExecutor::new().run_until(fd.read_with(|s| {
             calls += 1;
             match calls {
-                1 => blocked(s),
+                1 => {
+                    fd.interest.readers.notify_guarded();
+                    blocked(s)
+                }
                 2 => {
                     reactor.fail(Errno::IO);
                     Err(io::ErrorKind::Interrupted.into())

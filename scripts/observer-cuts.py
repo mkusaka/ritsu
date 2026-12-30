@@ -123,6 +123,8 @@ def check_guarded(source, readiness, polling, edge):
     event = body(source.partition("pubstructEvent(")[2], "impl Event")
     exact(event, "fn notify_guarded(", "EventQueue::notify_guarded(&self.0)")
     exact(body(readiness, "impl Direction"), "fn notify_guarded(", """
+        #[cfg(feature = "retained-readiness")]
+        self.reports.update(Ordering::AcqRel, Ordering::Acquire, advance_report);
         self.futures.notify_guarded();
         self.polls.notify_guarded();
     """)
@@ -369,6 +371,7 @@ def main(root):
         (0, "ticket:EventQueue::subscribe(&self.0)", "ticket:0"),
         (0, "EventQueue::notify_guarded(&self.0);", ""),
         (0, "EventQueue::notify_guarded(&self.0)}", "self.notify_all()}"),
+        (1, "self.reports.update(Ordering::AcqRel,Ordering::Acquire,advance_report);", ""),
         (1, "self.futures.notify_guarded();", ""), (1, "self.polls.notify_guarded();", ""),
         (2, ".get_or_insert_with(Event::new)", ".insert(Event::new())"),
         (2, "event.notify_guarded();", "event.notify_all();"),
