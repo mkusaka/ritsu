@@ -4,11 +4,11 @@ use super::{AcqRel, Acquire, StockWord};
 use vstd::prelude::*;
 
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) const STOPPED: u64 = 1 << 31;
+pub(super) const STOPPED: u64 = 0x8000_0000;
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) const UNITS: u64 = STOPPED - 1;
+pub(super) const UNITS: u64 = 0x7fff_ffff;
 #[cfg_attr(verus_only, verus_verify)]
-const RETURN: u64 = 1 << 32;
+const RETURN: u64 = 0x1_0000_0000;
 
 #[cfg(verus_only)]
 verus! {
@@ -51,9 +51,9 @@ pub(super) fn cache_credit(word: &mut StockWord<'_>, credit: u64, limit: Option<
     let next = (seen.wrapping_add(stamp) & !UNITS) | new_low;
     #[cfg(verus_only)]
     proof! {
-        assert(next & UNITS == new_low) by(bit_vector)
+        assert(next & 0x7fff_ffffu64 == new_low) by(bit_vector)
             requires next == (add(seen, stamp) & !0x7fff_ffffu64) | new_low, new_low <= 0x7fff_ffffu64;
-        assert(next & STOPPED == seen & STOPPED) by(bit_vector)
+        assert(next & 0x8000_0000u64 == seen & 0x8000_0000u64) by(bit_vector)
             requires next == (add(seen, stamp) & !0x7fff_ffffu64) | new_low,
                 new_low <= 0x7fff_ffffu64, stamp == 0 || stamp == 0x1_0000_0000u64;
         assert(next >> 32 == add((seen >> 32) as u32, (stamp >> 32) as u32) as u64) by(bit_vector)

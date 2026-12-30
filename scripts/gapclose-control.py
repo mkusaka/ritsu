@@ -38,7 +38,7 @@ def main():
         ("abandon an entitled waiter", "Some(owner) if owner == side", "Some(owner) if owner != side"),
         ("do not return the stream", "exchange(stream, exchange(loan, None))", "exchange(stream, None)"),
         ("return the turn to the wrong side", "*next = Some(opposite);", "*next = Some(side);"),
-        ("miss a completed read", "if reads != seen {", "if reads == seen {"),
+        ("miss a completed read", "if reads != seen {\n        (true", "if reads == seen {\n        (true"),
         ("observe own waiter rather than peer", "match waiting[1 - side]", "match waiting[side]"),
         ("leave the write paused after a read", "exchange(paused, None)\n}", "None\n}"),
     ], "--verify-only-module", "turn", also=(tls + "src/stream/fanout.rs",), expected=post)
