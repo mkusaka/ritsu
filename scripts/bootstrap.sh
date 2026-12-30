@@ -3,6 +3,9 @@
 # On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == --herd ]]; then
+    exec bash scripts/checkers/install-herd.sh
+fi
 if [[ $(uname -s) == Darwin && ${1:-} == --nextest ]]; then
     archive=.tools/nextest-macos.tgz
     digest=0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8
