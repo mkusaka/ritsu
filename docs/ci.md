@@ -110,7 +110,10 @@ By root, framing took 188 s, HTTP/2 frames 161 s and drain batches 128 s.
 The parallel scripts took 248 s for HTTP/1, 203 for ring, 154 for buffer,
 117 for HTTP/2, 103 for sync, 100 for WebSocket, 77 for channel, 60 for
 HPACK and 25 for TLS. They overlap. Later additions to the suite are not
-part of this comparison.
+part of this comparison. Full Checks passed in 28 min 17 s including queue
+and setup, versus 29 min 25 s before. The remaining proof job took 14 min
+14 s (4452 MiB peak); `stable ohm` took 26 min 24 s. I/O no longer set the
+finish time. The four-CPU workflow did not meet a ten-minute target.
 
 The first trial rejected an ambiguous `payload` selector and a solver limit
 when checking `read_head` alone. At module scope the blank-line mutation

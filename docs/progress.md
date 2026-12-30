@@ -3169,3 +3169,13 @@ failed their assertions as intended. These are not production mutation runs.
 The [proof](http2-proof.md) accounts for logical bytes, not storage lifetime.
 Next: can the driver connect each page reservation to its final release
 through cancellation and a short write?
+
+## 2026-12-30 — Parallel negative controls
+
+[Full Checks](ci.md#parallel-io-controls) on four CPUs reduced fresh I/O
+controls from 1557 s to 280 s for the same round-16 workload. Sorting the
+303 rejection lines from both logs gave no difference. A separate test
+with a fake verifier checks that a successful mutant fails the pool. An
+actual mixed solver-limit diagnostic also failed it. These are checks of
+fault detection, not new proofs. The whole workflow still took 28 min 17 s.
+Next: how does the larger round-17 set change the longest script?
