@@ -982,6 +982,30 @@ mod wire_tests {
     }
 
     #[test]
+    fn batch_growth_and_append_limits() {
+        let mut c = Codec::new();
+        assert!(c.advance(c.pending().len()));
+        let data = [0; settings::INITIAL];
+        c.send(0, 0, 1, &data[..32]).unwrap();
+        // Round 41 up to 64, but do not double again at an exact fit.
+        assert_eq!(c.output.capacity(), 64);
+        c.append(0, 0, 1, &data[..14]).unwrap();
+        assert_eq!(c.pending().len(), 64);
+        assert_eq!(c.output.capacity(), 64);
+        assert_eq!(c.append(0, 0, 1, &data), Err(SendError::Busy));
+        assert_eq!(c.pending().len(), 64);
+        assert!(c.advance(64));
+        c.send(0, 0, 1, &data[..140]).unwrap();
+        assert_eq!(c.output.capacity(), 256);
+
+        // The append contract also covers a fresh, empty output buffer.
+        c.output.clear();
+        c.append(0, 0, 1, &data).unwrap();
+        assert_eq!(c.pending().len(), settings::INITIAL + HEADER);
+        assert!(c.output.capacity() < 2 * settings::INITIAL);
+    }
+
+    #[test]
     fn frame_storage_and_wire_limits() {
         let mut c = Codec::new();
         assert!(c.advance(c.pending().len()));
