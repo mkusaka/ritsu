@@ -51,22 +51,32 @@ spec fn clean(h:Headers) -> bool {
     forall|j:int| 0 <= j < f.len() ==> !private_field(#[trigger] f[j].0) && !credential(f[j].0)
 }
 
-fn hop(r:Ready, raw:&[u8], get:bool, target:String, valid:impl Fn(&[u8])->bool) -> (out:Option<Ready>)
-    requires r.list().wf(), forall|b:&[u8]| valid.requires((b,)),
+spec fn location_field(head:Headers) -> Option<Seq<u8>> {
+    selection::first(fields(head.raw_bytes()), vstd::utf8::encode_utf8("location"@))
+}
+
+fn hop(r:Ready, head:&Headers, get:bool, target:String, valid:impl Fn(&[u8])->bool) -> (out:Option<Ready>)
+    requires head.wf(), r.list().wf(), forall|b:&[u8]| valid.requires((b,)),
     ensures out is Some ==> {
         let next = out.unwrap();
         &&& next.list().wf()
-        &&& exists|end:int| #[trigger] location::resolved(raw@,Some(&r.key()),next.key(),end)
+        &&& next.target() == target
+        &&& location_field(*head) is Some
+        &&& exists|end:int| #[trigger] location::resolved(location_field(*head).unwrap(),Some(&r.key()),next.key(),end)
         &&& (clean(r.list()) || changed(r.key(),next.key())) ==> clean(next.list())
     },
 {
+    hide(selection::first);
     let (sent,ticket) = r.dispatch();
     let (url,h,issued) = sent.parts(ticket);
-    assert(url.origin == r.key() && *h == r.list());
-    let (pending,_,end,_) = sent.locate(issued,raw,valid)?;
+    assert(url.origin == r.key() && url.target == r.target() && *h == r.list());
+    let raw = head.get("location")?;
+    let (pending,base,end,_) = sent.locate(issued,raw,valid)?;
+    assert(base == r.target());
     let (moved,_) = pending.policy();
     let next = pending.advance(target,get);
-    assert(location::resolved(raw@,Some(&r.key()),next.key(),end as int));
+    assert(location_field(*head) == Some(raw@));
+    assert(location::resolved(location_field(*head).unwrap(),Some(&r.key()),next.key(),end as int));
     if get || moved {
         let ghost before = fields(r.list().raw_bytes());
         let ghost after = fields(next.list().raw_bytes());
@@ -84,9 +94,10 @@ fn hop(r:Ready, raw:&[u8], get:bool, target:String, valid:impl Fn(&[u8])->bool) 
     Some(next)
 }
 
-type Hop = (Vec<u8>,bool,String);
+type Hop = (Headers,bool,String);
 spec fn link(hop:Hop, a:Origin, b:Origin) -> bool {
-    exists|end:int| #[trigger] location::resolved(hop.0@,Some(&a),b,end)
+    &&& location_field(hop.0) is Some
+    &&& exists|end:int| #[trigger] location::resolved(location_field(hop.0).unwrap(),Some(&a),b,end)
 }
 spec fn chain(keys:Seq<Origin>, hops:Seq<Hop>, first:Origin, out:Ready) -> bool {
     &&& keys.len() == hops.len()+1 && keys[0] == first && keys.last() == out.key()
@@ -95,7 +106,9 @@ spec fn chain(keys:Seq<Origin>, hops:Seq<Hop>, first:Origin, out:Ready) -> bool 
 }
 fn history(url:Url,h:Headers,hops:&[Hop],valid:impl Fn(&[u8])->bool + Copy) -> (out:Option<(Ready,Ghost<Seq<Origin>>)>)
     requires h.wf(), forall|b:&[u8]| valid.requires((b,)),
+        forall|i:int| 0 <= i < hops.len() ==> #[trigger] hops@[i].0.wf(),
     ensures out is Some ==> out.unwrap().0.list().wf(),
+        out is Some ==> out.unwrap().0.target()@ == (if hops.len() == 0 { url.target@ } else { hops@.last().2@ }),
         out is Some ==> chain(out.unwrap().1@,hops@,url.origin,out.unwrap().0),
 {
     let mut r = Ready::start(url,h);
@@ -103,6 +116,8 @@ fn history(url:Url,h:Headers,hops:&[Hop],valid:impl Fn(&[u8])->bool + Copy) -> (
     let mut i = 0;
     while i < hops.len()
         invariant i <= hops.len(), r.list().wf(), forall|b:&[u8]| valid.requires((b,)),
+            forall|j:int| 0 <= j < hops.len() ==> #[trigger] hops@[j].0.wf(),
+            r.target()@ == (if i == 0 { url.target@ } else { hops@[i-1].2@ }),
             keys.len() == i+1, keys[0] == url.origin, keys.last() == r.key(),
             forall|k:int| 0 <= k < i ==> #[trigger] link(hops@[k],keys[k],keys[k+1]),
             (exists|k:int| 0 <= k < i && #[trigger] changed(keys[k],keys[k+1])) ==> clean(r.list()),

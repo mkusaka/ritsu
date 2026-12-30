@@ -95,6 +95,11 @@ def redirects():
     reject(follow, "follow", "Pending::advance",
            ("hide a move from the text callback", "name.as_bytes(), get, moved", "name.as_bytes(), get, false"),
            expected=("unable to prove post-condition of closure",))
+    reject(selection, "selection", "Headers::get",
+           ("return the field name instead of its value", "return Some(value);", "return Some(other);"),
+           ("skip the first matching field", "if matches_name(other, key)", "if false"))
+    reject(follow, "follow", "Pending::advance",
+           ("discard the permitted target", "Url { origin, target }", "Url { origin, target: String::new() }"))
     reject(selection, "selection", "Headers::retain", ("skip the packed pass", "self.keep(filter);", ""))
     for routine, reason, old, new in [
         ("omit_port", "omit a nondefault Host port", "value == port(scheme, None)", "true"),
@@ -128,6 +133,7 @@ if __name__ == "__main__":
             ("ignore return gate", "&& reusable && !stale", "&& !stale"),
             ("skip idle observation", "!stale(empty, read)", "true"),
         ]),
+        ("Checked::is_idle", [("lend an unprobed connection", "        self.idle.is_some()", "        true")]),
         ("ready", [("begin without idle permit", "Phase::Answered => idle.is_some()", "Phase::Answered => true")]),
     ]:
         refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", changes,

@@ -3557,3 +3557,14 @@ All four now pass. The local test backdates the last look, not a measurement.
 verified 34 obligations and rejected 21 wrong rules. [Worker decisions](task-core-shutdown.md#results-and-remaining-checks)
 assume phase visibility and returning callbacks; the proof does not cover
 worker exit. What do the extra clock reads cost with a busy local queue?
+
+## 2026-12-30 — HTTP client lookup and idle ownership
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/redirects.rs crates/ritsu-http/proofs/client.rs scripts/http-client-proof.py`
+checks first-field lookup through redirect histories, target handoff and
+preservation of the supplied owner at idle admission. Controls skip a match,
+change a target and lend without a permit. `cargo +stable test --locked -p ritsu-http --test client -- redirects_are bytes_sent_between`
+tests delivery and budget exhaustion. Rust keeps the exclusive borrow inside
+checkout. [Open attempts](http-client-proof.md#open-composition-obligations) concern Host
+formatting and pinning: how can the actual writes and the poll of `fill`
+be linked to these steps without assuming their results?

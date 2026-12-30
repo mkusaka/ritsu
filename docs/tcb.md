@@ -149,8 +149,10 @@ second panic during unwind, is implied.
 The [idle decision](http-client-proof.md#one-poll-input-check) trusts `now` to poll
 `fill` once under `unconstrained` and deliver that poll to `once`. The
 mapping from `Poll` to the ready callback result is checked. We trust
-`poll_fn` to return it and the adapter to use the permit immediately on
-the same stream. The runtime
+`poll_fn` to return it and `check_idle` to supply that same stream to
+`observe` after its last response. Rust ownership and field privacy keep
+the borrow with the decision across pool checkout. The adapter inside
+`client` must use that borrow immediately in `transact`. The runtime
 installs `with_budget(None, ...)`, so `append_some` cannot defer at its Ritsu
 checkpoint. A budgeted poll would lose this distinction: `Option` carries no
 reason for Pending. Pinning, budget scope and restoration, cancellation-safe
@@ -193,9 +195,10 @@ storage. Token validation supplies ASCII names. A stateful callback need not
 agree with any predicate; the redirect closure does. The test
 `retention_preserves_bytes_and_visits_repeated_names_in_order` covers the
 stateful API and opaque values. `redirects_are_opt_in_and_shed_credentials_across_origins`
-exercises first-value lookup, target merging, method choice, reuse of the
+exercises the proved first-value lookup, target merging, method choice, reuse of the
 filtered list across awaits and serialization, including a return to the first
-origin. We rely on Rust ownership and privacy for the permit moves. Verus does
+origin. `urls_split_into_origin_and_target` checks authority formatting; the
+lookup proof starts at well-formed response storage, not delivery by the peer. We rely on Rust ownership and privacy for the permit moves. Verus does
 not check the generated future, the initial call count, dispatch to the peer,
 or secrets embedded in allowed values.
 

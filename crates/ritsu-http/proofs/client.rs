@@ -50,7 +50,7 @@ fn prefix(events: &[Event], sent: bool, unflushed: bool, done: bool, empty: bool
 
 // A used connection must pass both the return gate and the one-poll probe.
 // Start at the Poll returned by the unconstrained fill.
-fn checkout<E>(sent: bool, unflushed: bool, done: bool, before: bool, after: bool,
+fn checkout<E,T>(connection:T, sent: bool, unflushed: bool, done: bool, before: bool, after: bool,
     poll: Poll<Result<usize,E>>) -> (next: Phase)
     ensures
         (next == Phase::Waiting) <==> sent && !unflushed && done && before && after && poll == Poll::Pending,
@@ -63,10 +63,11 @@ fn checkout<E>(sent: bool, unflushed: bool, done: bool, before: bool, after: boo
         Poll::Ready(read) => read,
         Poll::Pending => { assert(false); return phase; },
     };
-    let idle = observe(phase, reusable, after, read);
-    assert(idle.is_some() == (sent && !unflushed && done && before && after && poll == Poll::Pending));
-    if idle.is_none() { return advance(phase, Event::Fail); }
-    if ready(phase, clean(phase, sent, unflushed, done, after), idle) {
+    let checked = observe(phase, reusable, after, read, connection);
+    assert(checked.connection == connection);
+    assert(checked.idle.is_some() == (sent && !unflushed && done && before && after && poll == Poll::Pending));
+    if !checked.is_idle() { return advance(phase, Event::Fail); }
+    if ready(phase, clean(phase, sent, unflushed, done, after), checked.idle) {
         advance(phase, Event::Begin)
     } else {
         phase

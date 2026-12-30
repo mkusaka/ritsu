@@ -142,12 +142,6 @@ impl Headers {
         }));
     }
 
-    /// First value of this name. Another program can use the last one, so read a
-    /// field that decides about access with [get_only](Self::get_only).
-    pub fn get(&self, name: &str) -> Option<&[u8]> {
-        self.get_all(name).next()
-    }
-
     /// First value of this name if it is valid UTF-8.
     pub fn get_str(&self, name: &str) -> Option<&str> {
         self.get(name).and_then(|v| std::str::from_utf8(v).ok())

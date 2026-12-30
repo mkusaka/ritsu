@@ -445,11 +445,14 @@ impl<C: Connect> Client<C> {
         let mut body = body;
         while let Some(mut pooled) = pool.take(origin) {
             let connection = &mut pooled.connection;
-            let Ok(Some(idle)) = connection.check_idle().await else {
+            let Ok(checked) = connection.check_idle().await else {
                 continue;
             };
+            if !checked.is_idle() {
+                continue;
+            }
             let mut replay = prepare(body.replay(), method.is_idempotent());
-            let result = connection.attempt(Some(idle), method, url.target(), &headers, body);
+            let result = checked.attempt(method, url.target(), &headers, body);
             match result.await {
                 Ok(head) => return Ok((answered(head, pooled, lease), issued)),
                 Err(failed) => match retry_body(&mut replay, failed.unanswered) {
