@@ -93,8 +93,8 @@ fn receipt_trace_matches_flushed_prefix() {
     join(&rt, &mut d);
     let base = d.wire.io.out.len();
     assert_eq!(d.wire.io.flushed_bytes, base);
-    let mut x = rx.try_recv().unwrap();
-    let mut response = std::pin::pin!(x.respond(Response::new(Status::NO_CONTENT), Headers::new()));
+    let x = rx.try_recv().unwrap();
+    let mut response = std::pin::pin!(x.send(true, true, b"\x89"));
     assert!(response.as_mut().poll(&mut cx()).is_pending());
 
     let mut trace = Vec::new();
@@ -1252,4 +1252,22 @@ fn a_connection_that_ends_in_order_did_not_fail() {
     d.wire.fail(&mut cx(), 0, error);
     let frames = d.wire.io.frames();
     assert_eq!(frames.last(), Some(&(7, 0, 0, &[0; 8][..])));
+}
+
+#[test]
+fn a_response_head_has_one_date_and_trailers_have_none() {
+    use ritsu_http_proto::h2::hpack::{Block, Decoder};
+    let dates = |kind, bytes: Vec<u8>| -> Vec<_> {
+        let fields = Decoder::default().decode(kind, &bytes).unwrap();
+        let dates = fields.into_iter().filter(|f| f.name == b"date");
+        dates.map(|f| f.value).collect()
+    };
+    let head = Some((Status::NO_CONTENT, None));
+    let own = Headers::from_pairs([("Date", "mine")]).unwrap();
+    let sent = dates(Block::Head, block(head, &Headers::new()).unwrap());
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].len() == 29 && sent[0].ends_with(b" GMT"));
+    assert_eq!(dates(Block::Head, block(head, &own).unwrap()), [b"mine"]);
+    let end = Headers::from_pairs([("x", "y")]).unwrap();
+    assert!(dates(Block::Trailers, block(None, &end).unwrap()).is_empty());
 }

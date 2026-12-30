@@ -155,6 +155,10 @@ The cost is an explicit finish and runtime checks for invalid call order.
   413 before commitment. The H2 machine independently cancels DATA beyond
   1 MiB, so raising the H1 limit does not raise H2's ceiling. A reset can
   preclude an HTTP error response.
+- Every response head carries `Date` unless the handler set one, from the same
+  cached text as H1. The built-in 500 for a missing reply and 501 for CONNECT
+  are fixed bytes without it, which [RFC 9110 §6.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1)
+  permits for 5xx.
 - `respond` sends the existing `Response`. For a stream use `start(status,
   headers, length)`, `write` and explicitly `finish`, or for unknown length
   `finish_with_trailers`. HEAD suppresses data. Fixed lengths are checked.

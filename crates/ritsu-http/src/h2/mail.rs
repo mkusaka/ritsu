@@ -7,7 +7,7 @@ use ritsu_http_proto::{
         hpack::{encode, Block, Field},
         streams::Request,
     },
-    BodyLength, Headers, Method, Status,
+    write_date, BodyLength, Headers, Method, Status,
 };
 use std::borrow::Cow;
 use std::sync::{
@@ -568,6 +568,15 @@ pub(crate) fn block(
             fields.push(Field {
                 name: b"content-length".to_vec(),
                 value: len.to_string().into_bytes(),
+                sensitive: false,
+            });
+        }
+        if !headers.contains("date") {
+            let mut value = Vec::with_capacity(29);
+            write_date(&mut value);
+            fields.push(Field {
+                name: b"date".to_vec(),
+                value,
                 sensitive: false,
             });
         }

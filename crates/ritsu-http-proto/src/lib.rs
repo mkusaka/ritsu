@@ -35,7 +35,7 @@ mod plain;
 mod scan;
 
 pub use body::{BodyDecoder, BodyEvent, ChunkedDecoder};
-pub use date::http_date;
+pub use date::{http_date, write_date};
 pub use encode::{
     encode_chunk, encode_dated_response, encode_interim, encode_last_chunk, encode_request,
     encode_response,

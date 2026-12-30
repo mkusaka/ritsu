@@ -103,6 +103,8 @@ async fn exercise<S: PollRead + PollWrite + Unpin + 'static>(
         }
     );
     assert_eq!(response.status(), status);
+    let date = response.headers()["date"].to_str().unwrap();
+    assert!(date.len() == 29 && date.ends_with(" GMT"), "{date}");
     if status == 200 {
         assert_eq!(response.headers()["x-protocol"], format!("{protocol:?}"));
         let received = response.into_body().collect().await.unwrap();
