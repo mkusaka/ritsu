@@ -539,6 +539,46 @@ if __name__ == "__main__":
     print("Cancellation and join registration withdrawal matched, two mutations rejected")
 
 
+# Match the park projected by retained_observer in cancellation.rs. The
+# tokens outlive the loop's waits but not the separate linger operation.
+def check_h2_park(driver):
+    run = body(driver, 'pub async fn run<H, F>')
+    serving = body(run, 'let result =')
+    ordered(serving, '''
+        let mut shutdown = pin!(stop.cancelled());
+        let mut abort = pin!(config.abort.cancelled());
+        loop {
+            let now = clock.ticks();
+            if stop.is_cancelled() && grace.is_none()
+    ''', 'if config.abort.is_cancelled() ||', 'let turn = poll_fn(')
+    ordered(body(serving, 'if now >= alarm || due < alarm'), 'timer.set(', 'listener = None;')
+    wait = body(serving, 'let (joined, resumed) =')
+    guard = 'if listener.as_ref().is_none_or(|w| !w.will_wake(cx.waker()))'
+    refresh = body(wait, guard)
+    if not wait.endswith(compact(guard) + '{' + refresh + '}Poll::Pending}).await'):
+        raise ValueError('review HTTP/2 park after refresh')
+    if not refresh.endswith(compact('''
+        if abort.as_mut().poll(cx).is_ready()
+            || (grace.is_none() && shutdown.as_mut().poll(cx).is_ready())
+        { return Poll::Ready((None, false)); }
+        listener = Some(cx.waker().clone());
+    ''')):
+        raise ValueError('review HTTP/2 cancellation refresh')
+
+
+if __name__ == '__main__':
+    driver = source('crates/ritsu-http/src/h2/driver.rs')
+    check_h2_park(driver)
+    for wrong in ('!w.will_wake(cx.waker())', 'grace.is_none()&&shutdown.as_mut().poll(cx).is_ready()',
+                  'config.abort.is_cancelled()', 'letmutshutdown=pin!(stop.cancelled());'):
+        try:
+            check_h2_park(driver.replace(wrong, 'false'))
+        except ValueError:
+            continue
+        raise ValueError(f'HTTP/2 park mutation not detected: {wrong}')
+    print('HTTP/2 retained cancellation waits matched, four mutations rejected')
+
+
 def check_rate(rate):
     charge = body(rate, "fn take(")
     ordered(charge, "arrival.saturating_sub(bucket.since)",

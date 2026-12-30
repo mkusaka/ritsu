@@ -48,6 +48,28 @@ fn poll_token<W>(flag:&PAtomicBool,Tracked(state):Tracked<&PermissionBool>,
         poll_retry(q,next,ticket,observer,false))
 }
 
+// One HTTP/2 park while this token is active. Equal observer IDs mean
+// will_wake identified the same task. A new alarm may force a refresh too.
+fn retained_observer(previous:u64, current:u64, refresh:bool)
+    requires !refresh ==> previous == current,
+{
+    let (flag,Tracked(mut state))=PAtomicBool::new(false);
+    let mut queue=BTreeMap::new();
+    let mut next=0u128;
+    let mut ticket=None;
+    assert(fresh(queue@,next));
+    let first=poll_token(&flag,Tracked(&state),&mut queue,&mut next,&mut ticket,previous);
+    assert(!first.0);
+    let id=ticket.unwrap();
+    if refresh {
+        let updated=poll_token(&flag,Tracked(&state),&mut queue,&mut next,&mut ticket,current);
+        assert(!updated.0 && updated.1==Some(previous));
+    }
+    assert(ticket==Some(id) && next==1);
+    let batch=cancel_once(&flag,Tracked(&mut state),&mut queue).unwrap();
+    assert(batch@.contains_key(id) && batch@[id]==current);
+}
+
 // Either the listener gets its replacement back from withdrawal, or the
 // detached batch alone owns it. Further callers cannot take another batch.
 fn observer_lifetime<T>(initial:T, replacement:T, late:T, withdrawn:bool)
