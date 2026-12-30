@@ -14,9 +14,9 @@ pub use crate::{
     unix::{UnixDatagram, UnixListener, UnixStream},
 };
 
-#[path = "../../ritsu/src/io/net.rs"]
+#[path = "../io/net.rs"]
 mod options;
-#[path = "../../ritsu/src/io/socket_builder.rs"]
+#[path = "../io/socket_builder.rs"]
 mod socket_builder;
 pub use socket_builder::SocketBuilder;
 
@@ -66,7 +66,7 @@ impl<T: AsFd> Async<T> {
     }
 }
 
-include!("../../ritsu/src/io/connection_steps.rs");
+include!("../io/connection_steps.rs");
 macro_rules! connection_items {
     ($($item:item)*) => { $($item)* };
 }

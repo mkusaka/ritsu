@@ -140,7 +140,7 @@ def run(names, arguments, part=0, parts=1):
     baseline(arguments, "baseline.log")
     clocks = {
         ROOT / "crates/ritsu/src/io/test_clock.rs": "ritsu",
-        ROOT / "crates/ritsu-core-proto/src/probe.rs": "ritsu-core-proto",
+        ROOT / "crates/ritsu/src/core/probe.rs": "ritsu-core-proto",
     }
     count = 0
     for path in sources(names):

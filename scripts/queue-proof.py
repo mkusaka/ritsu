@@ -13,6 +13,6 @@ WRONG = [
 ]
 
 if __name__ == "__main__":
-    refuse("crates", "ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/proofs/queue.rs",
+    refuse("crates", "ritsu/src/core/runtime/queue.rs", "ritsu-core-proto/proofs/queue.rs",
            WRONG, "--cfg", 'feature="wake-slot"',
-           also=("ritsu-core-proto/src/publication.rs", "verus-memory/proofs/support/std_specs.rs"))
+           also=("ritsu/src/core/publication.rs", "verus-memory/proofs/support/std_specs.rs"))

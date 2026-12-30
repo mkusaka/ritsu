@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../src/timers.rs"]
+#[path = "../../ritsu/src/core/timers.rs"]
 #[allow(dead_code)]
 mod timers;
 // What it takes from the crate.

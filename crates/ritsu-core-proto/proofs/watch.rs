@@ -70,10 +70,10 @@ use vstd::resource::Loc;
 use vstd::std_specs::bits::*;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/publication.rs"]
+#[path = "../../ritsu/src/core/publication.rs"]
 mod publication;
 use publication::Queued;
-#[path = "../src/runtime/queue.rs"]
+#[path = "../../ritsu/src/core/runtime/queue.rs"]
 mod physical;
 
 
@@ -3187,7 +3187,7 @@ fn publish<T,R>(d:&duty::Duty, marks:&Marks, worker:usize, g:MutexGuard<Queue<T,
 }
 }
 
-#[path = "../src/duty.rs"]
+#[path = "../../ritsu/src/core/duty.rs"]
 mod duty;
 
 fn main() {}

@@ -43,7 +43,7 @@ fn compile(name: &str, program: &str) -> Result<(), String> {
 }
 
 fn build(name: &str, program: &str, kind: &[&str]) -> Result<PathBuf, String> {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ritsu/src/core");
     let text = CRATE
         .replace("STATE", source.join("state.rs").to_str().unwrap())
         .replace("DIRECTORY", source.join("task").to_str().unwrap())
@@ -336,7 +336,7 @@ fn no_waker_stays_behind_after_the_end() {
 /// take a task off it without one. Each has a single place in its file, which the proof or the type covers.
 #[test]
 fn one_place_retires_a_task_and_one_takes_it_off_a_roll() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../ritsu/src/core");
     let count = |file: &str, text: &str| {
         let all = fs::read_to_string(source.join(file)).unwrap();
         all.matches(text).count()
@@ -369,7 +369,7 @@ fn only_the_rights_make_an_access() {
     }
     let mut found = Vec::new();
     search(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../ritsu/src/core"),
         &mut found,
     );
     assert_eq!(found, ["rights.rs"]);

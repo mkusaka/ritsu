@@ -2,10 +2,10 @@
 use vstd::{prelude::*, multiset::Multiset};
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/publication.rs"]
+#[path = "../../ritsu/src/core/publication.rs"]
 mod publication;
 use publication::Queued;
-#[path = "../src/runtime/queue.rs"]
+#[path = "../../ritsu/src/core/runtime/queue.rs"]
 mod queue;
 use queue::{Queue, one};
 use std::collections::VecDeque;

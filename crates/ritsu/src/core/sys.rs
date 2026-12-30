@@ -1,12 +1,12 @@
 //! Everything a checker has to control: the module of `ritsu`, and event queues.
 #[cfg(not(ritsu_model))]
-#[path = "../../ritsu/src/sys/native.rs"]
+#[path = "../sys/native.rs"]
 mod chosen;
 #[cfg(ritsu_model = "loom")]
-#[path = "../../ritsu/src/sys/loom.rs"]
+#[path = "../sys/loom.rs"]
 mod chosen;
 #[cfg(ritsu_model = "shuttle")]
-#[path = "../../ritsu/src/sys/shuttle.rs"]
+#[path = "../sys/shuttle.rs"]
 mod chosen;
 pub(crate) use chosen::*;
 

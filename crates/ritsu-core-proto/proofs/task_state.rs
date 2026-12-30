@@ -27,7 +27,7 @@ use vstd::invariant::*;
 use vstd::resource::ghost_var::*;
 use vstd::resource::Loc;
 
-#[path = "../src/state.rs"]
+#[path = "../../ritsu/src/core/state.rs"]
 mod state;
 use state::*;
 

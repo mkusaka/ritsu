@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 use vstd::prelude::*;
-#[path = "../src/slab.rs"]
+#[path = "../../ritsu/src/core/slab.rs"]
 mod slab;
 use slab::{Entry, Slab};
 fn main() {}

@@ -49,10 +49,10 @@ def receiver_controls():
             ("abandoned join discards a raced result", "Err(missed) => Err(missed.open()),", "Err(_) => Ok(None),"),
         ]),
     ]:
-        refuse("crates/ritsu-core-proto", "src/task/rights.rs", "proofs/task_rights.rs", wrong,
-               "--verify-only-module", "rights", "--verify-function", f"*{routine}", also=["src/state.rs"])
+        refuse("crates", "ritsu/src/core/task/rights.rs", "ritsu-core-proto/proofs/task_rights.rs", wrong,
+               "--verify-only-module", "rights", "--verify-function", f"*{routine}", also=["ritsu/src/core/state.rs"])
 
 
 if __name__ == "__main__":
     receiver_controls()
-    refuse("crates/ritsu-core-proto", "src/task/rights.rs", "proofs/task_rights.rs", WRONG, also=["src/state.rs"])
+    refuse("crates", "ritsu/src/core/task/rights.rs", "ritsu-core-proto/proofs/task_rights.rs", WRONG, also=["ritsu/src/core/state.rs"])

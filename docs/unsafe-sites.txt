@@ -10,15 +10,15 @@ crates/ritsu/src/uring/owner.rs  #[allow(unsafe_code)]
 crates/ritsu/src/uring/owner.rs  if unsafe { sq.push(&marker) }.is_err() {
 crates/ritsu-check/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-compat/src/lib.rs  #![forbid(unsafe_code)]
-crates/ritsu-core-proto/src/lib.rs  #![deny(unsafe_code)]
-crates/ritsu-core-proto/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
-crates/ritsu-core-proto/src/sys/kqueue.rs  #[allow(unsafe_code)]
-crates/ritsu-core-proto/src/sys/kqueue.rs  unsafe { kqueue::kevent(queue, changes, events, limit) }
-crates/ritsu-core-proto/src/task/cell.rs  #![allow(unsafe_code)]
-crates/ritsu-core-proto/src/task/cell.rs  unsafe impl<T: Send> Sync for Cell<T> {}
-crates/ritsu-core-proto/src/task/cell.rs  (self.0).0.with_mut(|value| access(unsafe { &mut *value }))
-crates/ritsu-core-proto/src/task.rs  #[allow(unsafe_code)]
-crates/ritsu-core-proto/src/task.rs  Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(&mut context),
+crates/ritsu/src/core/lib.rs  #![deny(unsafe_code)]
+crates/ritsu/src/core/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
+crates/ritsu/src/core/sys/kqueue.rs  #[allow(unsafe_code)]
+crates/ritsu/src/core/sys/kqueue.rs  unsafe { kqueue::kevent(queue, changes, events, limit) }
+crates/ritsu/src/core/task/cell.rs  #![allow(unsafe_code)]
+crates/ritsu/src/core/task/cell.rs  unsafe impl<T: Send> Sync for Cell<T> {}
+crates/ritsu/src/core/task/cell.rs  (self.0).0.with_mut(|value| access(unsafe { &mut *value }))
+crates/ritsu/src/core/task.rs  #[allow(unsafe_code)]
+crates/ritsu/src/core/task.rs  Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(&mut context),
 crates/ritsu-http/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-http-proto/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-macros/src/lib.rs  #![forbid(unsafe_code)]

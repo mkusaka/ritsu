@@ -1,7 +1,7 @@
 // Each call sees the expiry bit while holding the same lock. See docs/core-scopes-proof.md.
 #![allow(dead_code)]
 use vstd::prelude::*;
-#[path = "../src/term/steps.rs"]
+#[path = "../../ritsu/src/core/term/steps.rs"]
 mod steps;
 use steps::State;
 fn main() {}

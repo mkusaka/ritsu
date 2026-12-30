@@ -5,7 +5,7 @@ mod std_specs;
 mod delivery;
 use std::{collections::BTreeMap, sync, task::Waker};
 use queue::Waiting;
-#[path = "../src/timers/detach.rs"]
+#[path = "../../ritsu/src/core/timers/detach.rs"]
 mod detach;
 use vstd::atomic::{PAtomicU64, PermissionU64};
 use vstd::{laws_cmp::obeys_cmp, prelude::*, std_specs::btree::*, std_specs::iter::IteratorSpec};
@@ -14,13 +14,13 @@ use vstd::{laws_cmp::obeys_cmp, prelude::*, std_specs::btree::*, std_specs::iter
 type Instant = u128;
 type Duration = u128;
 type Key = (Instant, u64);
-#[path = "../src/time/range.rs"]
+#[path = "../../ritsu/src/core/time/range.rs"]
 mod range;
-#[path = "../src/timers/deadline.rs"]
+#[path = "../../ritsu/src/core/timers/deadline.rs"]
 mod deadline;
-#[path = "../src/sys/alarm/arm.rs"]
+#[path = "../../ritsu/src/core/sys/alarm/arm.rs"]
 mod arm;
-#[path = "../src/timers/queue.rs"]
+#[path = "../../ritsu/src/core/timers/queue.rs"]
 mod queue;
 fn main() {}
 

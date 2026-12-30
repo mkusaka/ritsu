@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/room/line.rs"]
+#[path = "../../ritsu/src/core/room/line.rs"]
 mod line;
 fn main() {}
 

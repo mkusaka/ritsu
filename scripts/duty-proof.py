@@ -3,7 +3,7 @@ from pathlib import Path
 import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATE = ROOT / "crates/ritsu-core-proto"
+CRATE = ROOT / "crates/ritsu/src/core"
 refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
 
 RELIEVE = """        if self.watched && self.marks.counted(me) == 0 {
@@ -142,7 +142,7 @@ WRONG = [
 
 def check_pushes():
     """Tasks are added to a queue in one place, which says so to the caller."""
-    text = (CRATE / "src/runtime.rs").read_text()
+    text = (CRATE / "runtime.rs").read_text()
     begin = text.index("impl Locked<'_> {")
     end = text.index("\n}\n", begin)
     outside = text[:begin] + text[end:]
@@ -188,7 +188,7 @@ def check_delivery():
         ],
     }
     for file, paths in cuts.items():
-        lines = (CRATE / "src" / file).read_text().splitlines()
+        lines = (CRATE / file).read_text().splitlines()
         source = " ".join(" ".join(line.partition("//")[0] for line in lines).split())
         for path in paths:
             if source.count(path) != 1:
@@ -199,9 +199,9 @@ def main():
     check_pushes()
     check_delivery()
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
-    refuse("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs", WRONG,
+    refuse("crates", "ritsu/src/core/duty.rs", "ritsu-core-proto/proofs/watch.rs", WRONG,
            "--verify-only-module", "duty",
-           also=("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",
+           also=("ritsu/src/core/runtime/queue.rs", "ritsu/src/core/publication.rs",
                  "verus-memory/proofs/support/std_specs.rs"))
 
 

@@ -7,14 +7,14 @@ use loom::thread::JoinHandle;
 mod sys {
     pub(crate) use loom::sync;
 }
-#[path = "../src/duty.rs"]
+#[path = "../../ritsu/src/core/duty.rs"]
 mod duty;
 // The model has no registered measurement threads.
 #[cfg(feature = "counters")]
 mod metrics {
     pub(crate) fn add(_: usize, _: u64) {}
 }
-#[path = "../src/marks.rs"]
+#[path = "../../ritsu/src/core/marks.rs"]
 mod marks;
 use duty::{Duty, Note, Sleeper};
 use loom::sync::Arc;

@@ -7,16 +7,16 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 work=$(mktemp -d .tools/timers.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 tmp=$work/ritsu-core-proto
-mkdir -p "$tmp/proofs/support" "$tmp/src/sys" "$tmp/src/task" "$work/verus-memory/proofs/support"
+mkdir -p "$tmp/proofs/support" "$work/ritsu/src/core/sys" "$work/ritsu/src/core/task" "$work/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$work/verus-memory/proofs/support/"
 cp crates/ritsu-core-proto/proofs/support/requests.rs "$tmp/proofs/support/"
-cp crates/ritsu-core-proto/src/task/requests.rs "$tmp/src/task/"
+cp crates/ritsu/src/core/task/requests.rs "$work/ritsu/src/core/task/"
 cp "$root" "$tmp/proofs/"
-src=crates/ritsu-core-proto/src
-cp -R "$src/timers" "$src/time" "$tmp/src/"
-cp -R "$src/sys/alarm" "$tmp/src/sys/"
+src=crates/ritsu/src/core
+cp -R "$src/timers" "$src/time" "$work/ritsu/src/core/"
+cp -R "$src/sys/alarm" "$work/ritsu/src/core/sys/"
 reject() {
-    local copy=$tmp/${source_file#*/ritsu-core-proto/}
+    local copy=$work/${source_file#crates/}
     python3 scripts/mutate.py "$source_file" "$copy" "$1" "$2"
     if "$verus" "$tmp/proofs/timers.rs" "${@:5}" >"$tmp/log" 2>&1 ||
        ! grep -Fq 'verification results::' "$tmp/log" ||

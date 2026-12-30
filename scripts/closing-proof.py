@@ -29,4 +29,4 @@ WRONG = [
 
 
 if __name__ == "__main__":
-    refuse("crates/ritsu-core-proto", "src/closing_steps.rs", "proofs/closing.rs", WRONG)
+    refuse("crates", "ritsu/src/core/closing_steps.rs", "ritsu-core-proto/proofs/closing.rs", WRONG)

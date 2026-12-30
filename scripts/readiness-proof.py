@@ -4,7 +4,7 @@ import re
 import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
-CRATE = ROOT / "crates/ritsu-core-proto"
+CRATE = ROOT / "crates/ritsu"
 refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
 
 SETTLE = "        self.settle(side, &mut table);\n"
@@ -99,19 +99,19 @@ def check_locks(text):
 
 
 def main():
-    check_locks((CRATE / "src/readiness.rs").read_text())
-    checks = {"src/readiness.rs": WRONG, "src/waiters.rs": STORAGE, "src/source/key.rs": KEYS}
-    support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu-core-proto/src/task/requests.rs",
+    check_locks((CRATE / "src/core/readiness.rs").read_text())
+    checks = {"src/core/readiness.rs": WRONG, "src/core/waiters.rs": STORAGE, "src/core/source/key.rs": KEYS}
+    support = {"ritsu-core-proto/proofs/support/requests.rs", "ritsu/src/core/task/requests.rs",
                "verus-memory/proofs/support/std_specs.rs"}
 
     def reject(path, controls, *options):
-        also = support | {f"ritsu-core-proto/{p}" for p in checks.keys() - {path}}
-        refuse("crates", f"ritsu-core-proto/{path}", "ritsu-core-proto/proofs/readiness.rs",
+        also = support | {f"ritsu/{p}" for p in checks.keys() - {path}}
+        refuse("crates", f"ritsu/{path}", "ritsu-core-proto/proofs/readiness.rs",
                controls, *options, also=also)
 
     for path, controls in checks.items():
         reject(path, controls)
-    reject("src/waiters.rs", [
+    reject("src/core/waiters.rs", [
         ("lose the inline wake on the way to scratch", "Self::One(value) => batch.push(value)", "Self::One(value) => drop(value)"),
         ("reverse promoted wakes on the way to scratch", "row.pop_front()", "row.pop_back()"),
     ], "--verify-only-module", "storage", "--verify-function", "*append")

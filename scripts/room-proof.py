@@ -11,5 +11,5 @@ WRONG = [
 ]
 
 if __name__ == "__main__":
-    refuse("crates", "ritsu-core-proto/src/room/line.rs", "ritsu-core-proto/proofs/room.rs", WRONG,
+    refuse("crates", "ritsu/src/core/room/line.rs", "ritsu-core-proto/proofs/room.rs", WRONG,
            also=("verus-memory/proofs/support/std_specs.rs",))

@@ -9,7 +9,7 @@ publish = false
 build = "../build.rs"
 
 [lib]
-path = "../../src/lib.rs"
+path = "../../../ritsu/src/core/lib.rs"
 test = false
 doctest = false
 
@@ -30,4 +30,4 @@ unexpected_cfgs = "allow"
 
 [package.metadata.cargo-shear]
 # Reported for the sources of the prototype as well if they are seen from here.
-ignored-paths = ["../../src/**"]
+ignored-paths = ["../../../ritsu/src/core/**"]

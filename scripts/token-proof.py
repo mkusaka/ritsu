@@ -24,7 +24,7 @@ ROUTE = [
 ]
 
 if __name__ == "__main__":
-    src = "ritsu-core-proto/src/"
+    src = "ritsu/src/core/"
     shared = (src + "publication.rs", src + "runtime/queue.rs", "verus-memory/proofs/support/std_specs.rs")
     root = "ritsu-core-proto/proofs/token.rs"
     refuse("crates", src + "publication.rs", root,

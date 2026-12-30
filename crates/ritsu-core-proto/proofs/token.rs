@@ -2,16 +2,16 @@
 use vstd::prelude::*;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/publication.rs"]
+#[path = "../../ritsu/src/core/publication.rs"]
 mod publication;
 use publication::Queued;
-#[path = "../src/runtime/queue.rs"]
+#[path = "../../ritsu/src/core/runtime/queue.rs"]
 mod queue;
 use queue::Queue;
-#[path = "../src/sleep.rs"]
+#[path = "../../ritsu/src/core/sleep.rs"]
 mod sleep;
 use std::sync::Mutex;
-#[path = "../src/token.rs"]
+#[path = "../../ritsu/src/core/token.rs"]
 mod token;
 fn main() {}
 

@@ -34,7 +34,7 @@ use vstd::resource::ghost_var::*;
 use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
 use vstd::resource::Loc;
 
-#[path = "../src/state.rs"]
+#[path = "../../ritsu/src/core/state.rs"]
 mod state;
 use state::*;
 
@@ -561,6 +561,6 @@ impl<S, W> Word<S, W> {
 }
 }
 }
-#[path = "../src/task/rights.rs"]
+#[path = "../../ritsu/src/core/task/rights.rs"]
 mod rights;
 fn main() {}

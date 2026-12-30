@@ -1,7 +1,7 @@
 """Every public type that shares memory between tasks has a specification, or a reason.
 
 Compares docs/concurrent-types.txt with the public structs of crates/ritsu/src, and with those
-of crates/ritsu-core-proto/src under the prefix core/. A file counts if it uses locks or
+of crates/ritsu/src/core under the prefix core/. A file counts if it uses locks or
 atomics, or lies in channel/ or sync/. A line of the list is
 
     path  Type, Type  check TEST::NAME, ...   derived by ritsu-check, in the tests of its crate
@@ -21,7 +21,7 @@ SHARES = re.compile(
 # The prefix in the list, the sources and the tests.
 CRATES = (
     ("", "crates/ritsu/src", "crates/ritsu-check/tests"),
-    ("core/", "crates/ritsu-core-proto/src", "crates/ritsu-core-proto/tests"),
+    ("core/", "crates/ritsu/src/core", "crates/ritsu-core-proto/tests"),
 )
 
 
@@ -31,7 +31,7 @@ def public_types(root):
         for path in sorted(source.rglob("*.rs")):
             name = path.relative_to(source).as_posix()
             # The parts of the prototype that stand for the system are private.
-            if prefix and name.startswith("sys"):
+            if (prefix and name.startswith("sys")) or (not prefix and name.startswith("core/")):
                 continue
             # Test modules come last. The attribute alone can belong to one item.
             text = re.split(r"#\[cfg\(test\)\]\s*mod \w+ \{", path.read_text())[0]

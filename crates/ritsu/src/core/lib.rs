@@ -10,7 +10,7 @@
 mod base;
 pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]
-#[path = "../../ritsu/src/io/datagram.rs"]
+#[path = "../io/datagram.rs"]
 mod datagram;
 mod driver;
 mod duty;
@@ -36,14 +36,14 @@ mod park;
 pub mod place;
 mod probe;
 #[cfg(all(unix, not(ritsu_model)))]
-#[path = "../../ritsu/src/process.rs"]
+#[path = "../process.rs"]
 pub mod process;
 pub mod readiness;
 pub mod room;
 pub mod runtime;
 pub mod scope;
 #[cfg(all(unix, not(ritsu_model)))]
-#[path = "../../ritsu/src/signal.rs"]
+#[path = "../signal.rs"]
 pub mod signal;
 mod slab;
 pub mod source;
