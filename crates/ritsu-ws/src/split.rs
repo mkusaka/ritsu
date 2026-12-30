@@ -63,11 +63,9 @@ impl<W> Shared<W> {
         let mut state = self.lock();
         let before = limits(&state.out);
         let result = run(&mut state.out);
-        let changed = before != limits(&state.out);
+        let after = limits(&state.out);
         drop(state);
-        if changed {
-            self.changed.notify_all();
-        }
+        port_steps::signal_change(&mut &*self, before.0 != after.0, before.1, after.1);
         result
     }
 
@@ -157,6 +155,9 @@ impl<W> Drop for Lease<'_, W> {
 }
 
 impl<W> port_steps::Signals for &Shared<W> {
+    fn changed(&mut self) {
+        self.changed.notify_all();
+    }
     fn released(&mut self) {
         self.released.notify_all();
     }
@@ -424,7 +425,8 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
         let shared = &self.shared;
         let mut changed = pin!(shared.changed.listen());
         // The sender may have changed something since `wake` was computed.
-        if limits(&shared.lock().out) != self.seen {
+        let current = limits(&shared.lock().out);
+        if port_steps::stale(current.0 != self.seen.0, self.seen.1, current.1) {
             return Waited::Changed;
         }
         let mut output = pin!(async {

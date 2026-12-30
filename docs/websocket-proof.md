@@ -20,6 +20,38 @@
 | One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Arbitrary transfers and wake requests proved; actual drop and wake delivery tested | Concurrent writes or a stranded half |
 | A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
 
+### Suspension boundaries
+
+The following extends the cut proofs; it does not identify a generated
+future's suspension points with the cuts. No new future or buffer is needed.
+
+| Operation | Checked production step | What still prevents the end-to-end claim |
+| --- | --- | --- |
+| Cancel a send | `history` now calls `Frames::next`, as does `Outbound::load`. While live, a suffix **or an outstanding flush** forces Resume, even with queued work. Only a done chunk with work selects Load. | Both pumps must call `sent` exactly once for each completed write before suspension. Pending or interrupted I/O must consume nothing. A stop may abandon the suffix. |
+| Split writers | `interleave` transfers the writer and its exact cursor together. | `Lease::drop` must run on cancellation, restore under the same mutex and signal after unlock. A forgotten future need not drop. |
+| Automatic replies | The same resume gate protects the entire loaded batch; an idle result excludes pending replies. `history` checks the FIFO and first close. | Delivery requires continued service and a working stream. Unconditional retention is false: 17 pings before loading evict the first, and a stop may discard replies. |
+| Close and wake | `watch` checks the receiver's `stale` test and arbitrary completed `signal_change` steps. If the recheck permits sleep, later differing limits require at least one changed broadcast request. | The listener must be installed before the recheck, and each unlock followed by its notification. A paused notifier, missing repoll or absent peer with no deadline prevents unconditional progress. Sender close also requests residue directly; it does not itself drive the receiver. |
+| Cancel a read | `Inbound::step` and the `receive` client call `Decoder::buffered`. From any valid offset, success commits exactly the decoded prefix, preserves the suffix and bounds held and delivered bytes under unchanged limits. Failure latches without advancing the offset. | `Input::read` must preserve unread bytes and the same decoder across Pending and drop. `cancelled_reads_keep_the_fragment_charge_and_one_reply` tests cancellation byte by byte up to a 1009 refusal with an intervening ping. |
+
+On the pinned verifier, each of these single polls fails its postcondition
+(`use vstd::future::FutureSpec;`). `cursor` is an uninterpreted observation
+of bytes transferred, `registered` of a live listener. Even before relating
+an operation to the stream or identifying the waiting task, the future laws
+supply neither observation. See also the [implicit drop and timer probes](#shutdown-and-peer-waits).
+
+```rust,ignore
+uninterp spec fn cursor<F>(f: F) -> nat;
+fn attempt<F: Future<Output=usize> + Unpin>(io: &mut F, cx: &mut Context<'_>) -> (p: Poll<usize>)
+    requires old(io).obeys_future_laws(),
+    ensures p is Pending ==> cursor(*final(io)) == cursor(*old(io)),
+{ Pin::new(io).poll(cx) }
+uninterp spec fn registered<F>(f: F) -> bool;
+fn listener<F: Future<Output=()> + Unpin>(event: &mut F, cx: &mut Context<'_>) -> (p: Poll<()>)
+    requires old(event).obeys_future_laws(),
+    ensures p is Pending ==> registered(*final(event)),
+{ Pin::new(event).poll(cx) }
+```
+
 ### The port and write cursor
 
 [The port client](../crates/ritsu-ws/proofs/port.rs) drives the production
@@ -44,7 +76,7 @@ flush and offset handling. Ordering at load is a separate obligation.
 [The session client](../crates/ritsu-ws/proofs/ws_session.rs) runs the
 [production transitions](../crates/ritsu-ws/src/outgoing.rs), including
 `Encoder::encode`, on arbitrary histories. `receive` checks the input
-premise of `apply` directly with `Decoder::decode`. `history` starts with
+premise of `apply` through `Decoder::buffered` and `Decoder::decode`. `history` starts with
 empty frames and a flushed chunk. While output is live, scheduled data
 followed by queued data equals all accepted encoded data. At every cut,
 bytes taken by the stream followed by the exact unsent suffix equal the
