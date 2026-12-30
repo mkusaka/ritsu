@@ -80,3 +80,7 @@ mod timed;
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/guide.md")]
 struct Guide;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/coming-from-tokio.md")]
+struct Migration;
