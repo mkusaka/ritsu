@@ -331,6 +331,7 @@ row itself only when new evidence confirms or refines it.
 | 0297 | 2026-12-30 | Check the input buffer after the idle poll as well as before it | adopted | One length check makes the empty-buffer requirement explicit even on Pending without another poll or allocation. | [Idle decision and five controls](http-client-proof.md#one-poll-input-check) |
 | 0298 | 2026-12-30 | Verify the byte pass inside header retention without narrowing the callback API | adopted | Both closure forms failed on mutable capture, but the complete prefix and final length can be checked in the existing framing root. | [Adapter attempts and two controls](http-client-proof.md#from-retain-to-compact) |
 | 0299 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
+| 0300 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
 
 ## Sources that disagree
 

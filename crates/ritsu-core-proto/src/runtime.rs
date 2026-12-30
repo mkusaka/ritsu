@@ -2041,6 +2041,9 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
 }
 
 fn enter<F: Future>(homes: Option<Homes>, future: F) -> F::Output {
+    // A nested block_on parks on its signal, not the suspended local queue.
+    #[cfg(not(ritsu_model))]
+    let _local = crate::executor::suspend();
     struct Outside(
         Option<Rc<Current>>,
         Option<Homes>,

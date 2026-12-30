@@ -146,6 +146,15 @@ impl Scratch {
 
 impl Driver {
     pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
+        Self::build(workers, workers, duty)
+    }
+
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn single() -> io::Result<Self> {
+        Self::build(1, 0, Duty::new(1, false).0)
+    }
+
+    fn build(workers: usize, bells: usize, duty: Duty) -> io::Result<Self> {
         Ok(Self {
             duty,
             queue: Queue::new()?,
@@ -154,7 +163,7 @@ impl Driver {
                 next: 0,
             }),
             timers: Timers::new(workers),
-            bells: (0..workers)
+            bells: (0..bells)
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
             closed: AtomicBool::new(false),
@@ -200,6 +209,24 @@ impl Driver {
         for waker in scratch.wakers.drain(..) {
             crate::task::call(waker);
         }
+    }
+
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn interrupt(&self) {
+        self.queue.notify();
+    }
+
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn poll_once(&self, scratch: &mut Scratch, look: bool) {
+        if look {
+            if self.duty.is_used() {
+                self.queue
+                    .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
+            }
+        } else {
+            self.wait(0, true, None, scratch);
+        }
+        self.deliver(scratch);
     }
 
     /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one
@@ -363,7 +390,9 @@ impl Driver {
         if registered.is_err() {
             self.remove(key);
         }
-        self.attend(Some(by));
+        if !self.bells.is_empty() {
+            self.attend(Some(by));
+        }
         registered.map(|()| key)
     }
 
@@ -400,6 +429,13 @@ impl Driver {
             by = Some(attend);
             one
         });
+        if self.bells.is_empty() {
+            // Only the process fallback gets alarms from another thread.
+            if first && current.is_none() {
+                self.queue.notify();
+            }
+            return alarm;
+        }
         // Another store can have an earlier one.
         if first && self.timers.first().is_none_or(|first| first >= due) {
             self.hasten(current);
