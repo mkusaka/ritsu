@@ -1,5 +1,6 @@
 //! Independent sequential checks on native integer and layout helpers.
 #![allow(dead_code)]
+#![feature(proc_macro_hygiene, stmt_expr_attributes)]
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "../../crates/ritsu/src/permit_steps.rs"]

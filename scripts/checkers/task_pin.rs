@@ -36,7 +36,7 @@ mod base {
 use std::{
     future::Future,
     marker::PhantomPinned,
-    panic::UnwindSafe,
+    panic::{catch_unwind, UnwindSafe},
     pin::Pin,
     sync::{
         atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed},
@@ -94,7 +94,7 @@ impl task::Schedule for Scheduler {
 }
 
 #[kani::proof]
-#[kani::stub(std::panic::catch_unwind, normal_return)]
+#[kani::stub(catch_unwind, normal_return)]
 #[kani::unwind(12)]
 fn projected_future_drops_in_place() {
     let drops = Arc::new(AtomicUsize::new(0));
@@ -123,7 +123,7 @@ impl Wake for Signal {
 }
 
 #[kani::proof]
-#[kani::stub(std::panic::catch_unwind, normal_return)]
+#[kani::stub(catch_unwind, normal_return)]
 #[kani::unwind(12)]
 fn native_wake_requests() {
     // Two concrete calls, possibly to the same waker target, no hostile callback.
@@ -145,7 +145,7 @@ fn native_wake_requests() {
 }
 
 #[kani::proof]
-#[kani::stub(std::panic::catch_unwind, normal_return)]
+#[kani::stub(catch_unwind, normal_return)]
 #[kani::unwind(20)]
 fn child_ready_boundary() {
     // One real Ready queue, one live key and one waiter, with or without

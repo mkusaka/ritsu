@@ -1,4 +1,7 @@
 //! Incremental body decoding.
+#[cfg(kani)]
+#[path = "kani_chunk_magnitude.rs"]
+mod kani_chunk_magnitude;
 use super::{
     extensions::valid_extensions,
     framing::{
@@ -443,7 +446,7 @@ proof fn prefix_end(b: Seq<u8>, n:int, number:Option<u64>)
         &&& super::framing::bounded(super::framing::magnitude(line@.take(end),16)) == Some(size)
     }, Err(_) => true,
 }))]
-pub(super) fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
+fn chunk_size(line: &[u8]) -> Result<(u64, usize), ParseError> {
     let (number, end) = chunk_prefix(line);
     #[cfg(verus_only)]
     proof! { prefix_end(line@,end as int,number); }

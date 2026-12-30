@@ -354,7 +354,7 @@ def run(checks, names, jobs, fresh=False):
             code, log, elapsed = task.result()
             print(f"Checking {name}", flush=True)
             # Keep results and rejected controls of a pass, and everything of a failure.
-            sys.stdout.buffer.write(log if code or checks.kind(name) == 'control' else b"".join(
+            sys.stdout.buffer.write(log if code or checks.kind(name) in {'control', 'kani'} else b"".join(
                 line for line in log.splitlines(keepends=True) if re.match(rb"verification results|[A-Z]", line)
             ))
             sys.stdout.buffer.flush()
