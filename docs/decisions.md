@@ -377,6 +377,7 @@ row itself only when new evidence confirms or refines it.
 | 0343 | 2026-12-30 | Reserve SIGTERM when both termination signals are ready | adopted | With 2 interrupts around the first receive, the second interrupt overtook the pending termination on both cores. | [Regression](../crates/ritsu/tests/cases/signal.rs) |
 | 0344 | 2026-12-30 | Guard HTTP setup in place on both server paths | adopted | Boxing setup added one allocation per connection. Linux open counts fell from 11.325 to 10.325 against a 10.5 limit. Guard construction and polling together; keep large handlers boxed. | [Counter](../perf/baseline/src/bin/counts.rs), [panic tests](../crates/ritsu-http/tests/monitor.rs) |
 | 0345 | 2026-12-31 | Reset a saturated prototype eventfd and retry the notification | adopted | After consuming the edge at 2^64 − 2, the next notification produced 0 events instead of 1. | [Regression](../crates/ritsu-core-proto/src/sys/epoll.rs) |
+| 0346 | 2026-12-31 | Reserve descriptor numbers per prototype kqueue and probe both filters before reuse | adopted | A second registration replaced the first waiter's key on macOS instead of returning AlreadyExists; after close both filters are absent. | [Regression](../crates/ritsu-core-proto/tests/sockets.rs), [reuse](../crates/ritsu-core-proto/src/sys/kqueue.rs) |
 
 ## Sources that disagree
 

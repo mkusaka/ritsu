@@ -486,6 +486,20 @@ fn a_source_that_cannot_be_watched_is_an_error() {
     });
 }
 
+#[test]
+fn registering_the_same_descriptor_cannot_redirect_a_waiter() {
+    run(|| async {
+        let (socket, mut peer) = std_unix::UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let first = Io::new(&socket);
+        let reading = waits(first.read_with(|_| (&socket).read(&mut [0]))).await;
+        let second = ritsu_core_proto::io::Async::new(&socket);
+        assert!(matches!(second, Err(e) if e.kind() == io::ErrorKind::AlreadyExists));
+        peer.write_all(b"x").unwrap();
+        assert_eq!(reading.await.unwrap(), 1);
+    });
+}
+
 /// The kernel watches the open file, so a duplicate would keep the entry of a source that is
 /// gone. Linux then refuses to add the same descriptor again.
 #[test]
