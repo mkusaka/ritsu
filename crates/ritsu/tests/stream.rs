@@ -203,6 +203,29 @@ fn timeouts_restart_per_item() {
 }
 
 #[test]
+fn a_ready_element_wins_against_its_timeout_without_budget() {
+    run(async {
+        let (tx, rx) = mpsc::unbounded();
+        let source = stream::from_single_receiver(rx);
+        let mut items = pin!(source.timeout_with(Clock::default(), Duration::ZERO));
+        tx.try_send(1).unwrap();
+        for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        assert_eq!(items.next().await, Some(Ok(1)));
+        // The extra turn is the only one, also beside a future that leaves no budget.
+        let busy = async {
+            for _ in 0..100 * ritsu::coop::DEFAULT_BUDGET {
+                ritsu::coop::checkpoint().await;
+            }
+            None
+        };
+        let next = ritsu::future::race(busy, items.next()).await;
+        assert_eq!(next, Some(Err(Elapsed)));
+    });
+}
+
+#[test]
 fn an_elapsed_stream_timeout_does_not_hold_a_source_receive() {
     let (tx, rx) = rendezvous::channel();
     let clock = Clock::default();

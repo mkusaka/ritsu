@@ -201,6 +201,7 @@ pub trait Stream {
             timer: None,
             clock,
             limit,
+            over: false,
         }
     }
 
@@ -539,6 +540,8 @@ pin_project! {
         timer: Option<C::Sleep>,
         clock: C,
         limit: Duration,
+        // The time is up, and the source has one more poll.
+        over: bool,
     }
 }
 impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
@@ -548,6 +551,9 @@ impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
     }
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let mut this = self.project();
+        let last = std::mem::take(this.over);
+        // Without budget a source yields, whether or not it has an element.
+        let spent = crate::coop::exhausted() && !last;
         if let Poll::Ready(next) = this.stream.poll_next(cx) {
             this.timer.set(None);
             return Poll::Ready(next.map(Ok));
@@ -557,6 +563,11 @@ impl<S: Stream, C: Clock> Stream for Timeout<S, C> {
             this.timer.set(Some(this.clock.sleep_until(deadline)));
         }
         ready!(this.timer.as_mut().as_pin_mut().unwrap().poll(cx));
+        if spent {
+            this.timer.set(Some(this.clock.sleep_until(Duration::ZERO)));
+            *this.over = true;
+            return crate::coop::defer(cx);
+        }
         this.timer.set(None);
         Poll::Ready(Some(Err(Elapsed)))
     }
