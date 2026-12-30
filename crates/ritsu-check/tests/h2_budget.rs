@@ -58,7 +58,7 @@ fn exactly_one_owner_at_the_limit() {
 }
 
 #[test]
-fn reserve_during_shrink_and_drop() {
+fn reserve_during_shrink_and_unwind() {
     explore(|| {
         let b = budget(2);
         let mut held = b.reserve(2, true).unwrap();
@@ -67,7 +67,12 @@ fn reserve_during_shrink_and_drop() {
         held.shrink(1);
         // Even a successful reduction by one cannot admit two more.
         assert!(b.server.0.load(Relaxed) <= 2);
-        drop(held);
+        // Unwind the holder without running a panic hook on every schedule.
+        let unwind = std::panic::catch_unwind(move || {
+            let _held = held;
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(unwind.is_err());
         let other = worker.join().unwrap();
         balance(&b, if other.is_some() { 2 } else { 0 });
         drop(other);

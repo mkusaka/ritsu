@@ -138,7 +138,7 @@ the proof does not bind a physical RMW to a slot or make Rust run Drop.
 [Three Loom cases](../crates/ritsu-check/tests/h2_budget.rs) run the actual
 reserve, queue, shrink and Drop bodies with Loom atomics, two threads and
 at most two preemptions. They race two claims at capacity, reserve against
-shrink and destruction, and cancel a retry during output release. The
+shrink and holder unwind, and cancel a retry during output release. The
 fixture supplies only account fields, not notification or base teardown.
 Native `budget_cancel_at_grant` cancels a pending terminal send after wake
 and again in a separate run after enqueue but before receipt.

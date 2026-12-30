@@ -3291,3 +3291,14 @@ On 1.95.0 and stable, `cargo test --locked -p ritsu-http --doc` exercised a
 chat_disconnects_only_the_stalled_reader` used bounded in-memory streams,
 not kernel congestion. Which compiler and feature sets should the
 [release checks](one-zero.md#api-comparison) support?
+
+## 2026-12-30 — HTTP/2 budget refunds
+
+[Budget lifetime](http2-output-proof.md#budget-lifetime) now checks a
+single address's live sum and the production grant and refund steps.
+`python3 scripts/run-proofs.py crates/ritsu-http/proofs/h2_refunds.rs`
+verified 13 obligations; `bash scripts/h2-refunds-control.sh` rejected four
+wrong rules. `cargo +stable test --locked -p ritsu-check --test h2_budget`
+passed three two-thread Loom cases including holder unwind. Can std RMW
+contracts and scope-exit effects connect each actual subtraction to its
+unique contribution without changing Relaxed ordering?
