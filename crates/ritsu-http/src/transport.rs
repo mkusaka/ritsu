@@ -215,6 +215,13 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         self.unflushed = false;
     }
 
+    /// Try once to flush the stream, for callers that count interruptions.
+    pub async fn flush_once(&mut self) -> io::Result<()> {
+        self.stream.flush().await?;
+        self.unflushed = false;
+        Ok(())
+    }
+
     /// Flush the stream itself. Repeat it after dropping the future.
     pub async fn flush_stream(&mut self) -> io::Result<()> {
         loop {

@@ -80,7 +80,6 @@ impl Upload {
 
     fn settle(&mut self, written: io::Result<usize>) {
         match written {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => return,
             Ok(count) if steps::accept(&mut self.queue, &mut self.sent, count) => {}
             other => {
                 let error = match other {
@@ -155,6 +154,11 @@ impl Upload {
     }
 }
 
+/// An interrupted call moved nothing, so it must not extend a limit.
+fn moved_on(written: &io::Result<usize>) -> bool {
+    !matches!(written, Err(error) if error.kind() == io::ErrorKind::Interrupted)
+}
+
 /// Which limit applies once the request has been sent.
 #[derive(Clone, Copy)]
 pub(crate) enum Wait {
@@ -174,7 +178,7 @@ async fn push<S: AsyncRead + AsyncWrite>(
 ) -> io::Result<usize> {
     match data {
         Some(data) => io.write_some(data).await,
-        None => io.flush_stream().await.map(|()| 0),
+        None => io.flush_once().await.map(|()| 0),
     }
 }
 
@@ -236,7 +240,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
         let data = front
             .as_deref()
             .map(|piece| steps::offer(piece, upload.sent));
-        let mut written = now(|| push(io, data)).await;
+        let mut written = now(|| push(io, data)).await.filter(moved_on);
         if written.is_none() {
             if read {
                 if let Some(filled) = now(|| io.fill()).await {
@@ -255,7 +259,8 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                     return Ok(Some(filled?));
                 }
             } else {
-                written = timeout(hold, push(io, data)).await.ok();
+                let pushed = timeout(hold, push(io, data)).await;
+                written = pushed.ok().filter(moved_on);
             }
         }
         if let Some(written) = written {

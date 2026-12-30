@@ -394,3 +394,51 @@ fn a_stalled_upload_looks_for_an_early_response_before_failing() {
         }
     });
 }
+
+#[test]
+fn interrupted_output_does_not_restart_the_write_timeout() {
+    use ritsu::io::AsyncWrite;
+    use std::{io, time::Instant};
+
+    struct Interrupted {
+        flush: bool,
+        until: Instant,
+    }
+    impl Interrupted {
+        fn check(&self, flush: bool) -> io::Result<()> {
+            match self.flush == flush && Instant::now() < self.until {
+                true => Err(io::ErrorKind::Interrupted.into()),
+                false => Ok(()),
+            }
+        }
+    }
+    impl AsyncRead for Interrupted {
+        async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Interrupted {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            self.check(false).map(|()| src.len())
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            self.check(true)
+        }
+    }
+
+    let mut config = ConnectionConfig::default();
+    config.write_timeout = Duration::from_millis(20);
+    config.response_timeout = Duration::from_millis(20);
+    for flush in [false, true] {
+        let until = Instant::now() + Duration::from_millis(300);
+        let result = within(async {
+            ClientConnection::new(Interrupted { flush, until }, config.clone())
+                .send(&Method::Get, "/", &host(), Body::empty())
+                .await
+        });
+        assert!(
+            matches!(result, Err(Error::Timeout("write"))),
+            "{flush}: {result:?}"
+        );
+    }
+}
