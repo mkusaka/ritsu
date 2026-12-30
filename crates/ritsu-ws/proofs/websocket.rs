@@ -95,7 +95,11 @@ fn split_header(h: [u8;14], filled: usize, size: usize, role: rules::Role, open:
     let all = read(bytes,&mut u,&mut a,role,open,&mut x,limits);
     let first = read(&bytes[..cut],&mut v,&mut b,role,open,&mut y,limits);
     let divided = match first {
-        Ok((_,None)) => read(&bytes[cut..],&mut v,&mut b,role,open,&mut y,limits),
+        Ok((_,None)) => {
+            assert(b == filled + cut && y == size);
+            assert(v@.take(b as int) == h@.take(filled as int) + bytes@.take(cut as int));
+            read(&bytes[cut..],&mut v,&mut b,role,open,&mut y,limits)
+        },
         _ => first,
     };
     proof {
