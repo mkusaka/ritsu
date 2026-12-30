@@ -85,7 +85,34 @@ operation_control() {
     cp "crates/ritsu/src/$dir/$file.rs" "$tmp/src/$dir/"
     echo "Rejected a broken operation in $file: $new"
 }
-operation_control credit credit_steps 'if transfer {' 'if false {' 'if old(ticket).is_none() {'
+# Keep the shared request and std contracts at their normal relative paths.
+history=$tmp/history/ritsu
+mkdir -p "$history/src/primitives" "$history/src/sync" "$history/proofs/specs"
+cp crates/ritsu/proofs/{semaphore_history,credit,grant,wait_queue}.rs "$history/proofs/"
+cp crates/ritsu/proofs/specs/{tickets,credits}.rs "$history/proofs/specs/"
+cp crates/ritsu/src/primitives/{credit,grant,wait,reset}_steps.rs "$history/src/primitives/"
+cp crates/ritsu/src/permit_steps.rs "$history/src/"
+cp crates/ritsu/src/sync/grant_request.rs "$history/src/sync/"
+ln -s "$PWD/crates/ritsu-core-proto" "$tmp/history/ritsu-core-proto"
+ln -s "$PWD/crates/verus-memory" "$tmp/history/verus-memory"
+reject_grant() {
+    local file=$1 routine=$2 old=$3 new=$4 expected=$5
+    python3 scripts/mutate.py "crates/ritsu/src/$file.rs" "$history/src/$file.rs" "$old" "$new"
+    if "$verus" "$history/proofs/semaphore_history.rs" --verify-only-module "${file##*/}" \
+        --verify-function "$routine" >"$tmp/log" 2>&1 ||
+        ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq "$expected" "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    cp "crates/ritsu/src/$file.rs" "$history/src/$file.rs"
+    echo "Rejected $routine: $new ($expected)"
+}
+reject_grant permit_steps release_credit '(free + 1, false)' '(free, false)' 'out.0 == if has_waiter'
+reject_grant primitives/reset_steps take_signal 'return false;' 'return true;' 'out==(*old(free)>0)'
+reject_grant primitives/wait_steps first 'iter.next().copied()' 'iter.next(); iter.next().copied()' 'match out'
+reject_grant primitives/credit_steps cancel_credit 'if transfer {' 'if false {' 'if old(ticket).is_none() {'
+reject_grant primitives/wait_steps refresh 'std::mem::swap(old, &mut prior);' 'let _ = old;' 'if old(map)@.contains_key(id)'
+reject_grant sync/grant_request '*request_grant' 'if let Some((_, w)) = selection {' 'if let Some((_, w)) = None::<(u128, Waker)> {' 'final(log).calls == match selection'
 operation_control mutex mutex_steps '*reserved = choice.is_some();' '*reserved = true;' '*final(reserved)==out.is_some()'
 operation_control subscription subscription_steps 'if ready {' 'if false {' 'if old(ticket).is_some() && old(q)@.contains_key(old(ticket).unwrap())'
 

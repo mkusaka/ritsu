@@ -3424,3 +3424,16 @@ called the function-only snippets on loopback. These are tests, not proofs or
 measurements. The [delivery plan](package-delivery.md) lists the local patches,
 private replay manifest and repository fixtures that still separate this from
 a registry install. Which runtime helpers should have their own public names?
+
+## 2026-12-30 — Semaphore selections and requests
+
+`python3 scripts/run-proofs.py crates/ritsu/proofs/semaphore_history.rs`
+verified 53 obligations including dependencies. [Grant histories](record/primitives.md#semaphore-grant-histories)
+are strictly increasing from registration; a budget-only pending poll is
+not registration. `bash scripts/sync-control.sh` rejected lost capacity,
+a free take at zero, skipping the head, dropped forwarding, stale replacement
+and skipped dispatch. `python3 scripts/fair-queue.py` checks unlock order.
+`cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test credit`
+passed 11 bounded models including panic and cancellation. These do not
+prove implicit Drop, callback containment or scheduling. Can the generated
+cleanup across both HTTP admission waits be connected to these steps?
