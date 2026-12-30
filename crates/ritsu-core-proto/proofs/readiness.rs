@@ -361,7 +361,9 @@ impl<W> Table<W> {
 }
 }
 
-pub mod sys { pub mod sync {
+pub mod sys {
+pub use self::sync as table;
+pub mod sync {
 use super::super::*;
 use super::super::waiters::*;
 verus! {
@@ -372,11 +374,7 @@ pub type MutexGuard<'a, T> = T;
 pub struct Mutex<T> { what: core::marker::PhantomData<T> }
 impl<W> Mutex<Table<W>> {
     pub uninterp spec fn guards(&self, a: Ids, b: Ids) -> bool;
-    // The lock is assumed: only one thread has the table, and `unlock` has left it in order.
-    #[verifier::external_body]
-    pub fn lock(&self) -> (out: Result<Table<W>, ()>)
-        ensures out is Ok, out->Ok_0.is_settled(), out->Ok_0.may_step(), forall|a: Ids, b: Ids| #[trigger] self.guards(a, b) ==> out->Ok_0.is_whole(a, b),
-    { unimplemented!() }
+
     // What is assumed of a new mutex: it keeps a table that is in order.
     #[verifier::external_body]
     pub fn new(table: Table<W>, Ghost(a): Ghost<Ids>, Ghost(b): Ghost<Ids>) -> (out: Self)
@@ -384,6 +382,11 @@ impl<W> Mutex<Table<W>> {
         ensures out.guards(a, b),
     { unimplemented!() }
 }
+// Both mutexes give one thread the table left in order by `unlock`.
+#[verifier::external_body]
+pub fn lock<W>(m: &Mutex<Table<W>>) -> (out: Table<W>)
+    ensures out.is_settled(), out.may_step(), forall|a: Ids, b: Ids| #[trigger] m.guards(a, b) ==> out.is_whole(a, b),
+{ unimplemented!() }
 impl<W> Default for Mutex<Table<W>> {
     #[verifier::external_body]
     fn default() -> Self { unimplemented!() }

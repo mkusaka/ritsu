@@ -10,6 +10,12 @@ On a private queue only the owner installs watches, before publishing the place.
 
 The process queue starts one thread on demand for foreign polls and promotions, not one per executor. A sleep leaving a private owner withdraws and registers at its original absolute deadline. Foreign additions that advance the first alarm ring the process queue. As elsewhere, assume successful queue setup, kernel delivery, advancing time and returning callbacks. There is no watchdog for a stuck private poll or a waker blocking the process thread. A poll from another library inside an active local poll cannot be distinguished by thread context alone. No bound on service time follows.
 
+### Space per source
+
+On stable 1.101.0 with the default features, `4c0f1d2d` grew `Io<TcpStream>` from 40 to 56 bytes and `Sleep` from 56 to 64 (the earlier layout held one pointer instead of a tagged owner). The driver now carries its own kind. A worker runtime allocates its driver once in an `Arc`; a socket or alarm keeps that driver alive without keeping the worker queues. `Sleep` is back to 56 bytes. `Io` is 40, including a separate promotion byte beside the sharing flag. On macOS the standard lock put readiness at 64 bytes. A compact table mutex brings it to 56, matching Linux. The [size test](../crates/ritsu-core-proto/tests/readiness.rs) checks the same 96-byte limit on both systems, not allocator overhead or throughput.
+
+A chain has zero or more closed worker places and at most one local place: only workers move on close and promotion ends at the permanent queue. The relaxed promotion store follows insertion under the moves lock. A stale false retries under that lock; true needs no map data to wait on the same readiness. Exclusive teardown sees completed stores. The [first key rule](../crates/ritsu-core-proto/src/source/key.rs) keeps a preceding worker key eligible for removal even when a later local key was promoted. Verus checks the rule given its two inputs, not the chain, atomics or map. `promotion_after_shutdown_still_unregisters_the_worker_key` exercises that chain through `into_inner`.
+
 ### Counts against `LocalExecutor::new()`
 
 Criterion: no increase in any column for a warmed ready spawn and join, one 1 ms sleep or one pending one-byte Unix stream read. Write the byte on the same thread **after** Pending. Exclude construction, first registration, migration, contention and spurious wakes. Official stable 1.101.0, macOS arm64, debug builds. Numbers are present → prototype, not speed.

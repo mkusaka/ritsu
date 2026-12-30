@@ -112,7 +112,17 @@ struct Sources {
 #[repr(align(128))]
 struct OwnLine<T>(T);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Worker,
+    #[cfg(not(ritsu_model))]
+    Local,
+    #[cfg(not(ritsu_model))]
+    Foreign,
+}
+
 pub(crate) struct Driver {
+    pub(crate) kind: Kind,
     /// Who sleeps, and who waits in the queue.
     pub(crate) duty: Duty,
     queue: Queue,
@@ -146,16 +156,17 @@ impl Scratch {
 
 impl Driver {
     pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
-        Self::build(workers, workers, duty)
+        Self::build(Kind::Worker, workers, workers, duty)
     }
 
     #[cfg(not(ritsu_model))]
-    pub(crate) fn single() -> io::Result<Self> {
-        Self::build(1, 0, Duty::new(1, false).0)
+    pub(crate) fn single(kind: Kind) -> io::Result<Self> {
+        Self::build(kind, 1, 0, Duty::new(1, false).0)
     }
 
-    fn build(workers: usize, bells: usize, duty: Duty) -> io::Result<Self> {
+    fn build(kind: Kind, workers: usize, bells: usize, duty: Duty) -> io::Result<Self> {
         Ok(Self {
+            kind,
             duty,
             queue: Queue::new()?,
             sources: Mutex::new(Sources {

@@ -20,9 +20,9 @@
 //!
 //! `proofs/readiness.rs` proves both for any number of threads. It reads this file as it is
 //! compiled. So a function that takes the lock ends it with `unlock`, on each way out.
-use crate::sys::sync::{
-    atomic::{AtomicU32, Ordering::SeqCst},
-    Mutex, MutexGuard,
+use crate::sys::{
+    sync::atomic::{AtomicU32, Ordering::SeqCst},
+    table::{self, Mutex, MutexGuard},
 };
 
 #[cfg(verus_only)]
@@ -236,7 +236,7 @@ impl<W> Readiness<W> {
     #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures out.is_whole(self.k(Side::Read), self.k(Side::Write)), out.is_settled(), out.may_step()))]
     fn lock(&self) -> MutexGuard<'_, Table<W>> {
         // No code of a user runs under this lock, so it is never poisoned.
-        self.table.lock().unwrap()
+        table::lock(&self.table)
     }
 
     /// Before that each side has to be settled. Nothing below ends the lock in another way.
