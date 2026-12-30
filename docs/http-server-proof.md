@@ -81,6 +81,40 @@ then another request. `exchange_drop_requires_a_clean_finish_before_another_hand
 checks both and a panic after settlement. The stronger rule that every
 such drop retires the connection would change this behavior.
 
+## Dropping a suspended connection
+
+The table groups awaits with the same owner. A wrapper such as `run`,
+`read_to_end` or `respond` suspends only at its inner operation. A cut is a
+return of Pending, not a point between synchronous instructions. The
+proof checks the decisions on either side, **not** that Rust stores and
+then destroys precisely these locals.
+
+| Pending operation | State and gate on resumption | Wait |
+| --- | --- | --- |
+| `next_head`: first fill vs shutdown | `Head` borrowed. `arrival` distinguishes positive input, EOF/error and a lost race. `now` probes once and cannot itself suspend the connection. | Idle; none for the probe |
+| Scan, including every header refill | `Scanning` cannot dispatch. Only `scanned` on a successful present head returns `Parsed` with that head. | One header timeout |
+| `guarded` handler; `collect` waiting for settlement | `Handler` and the monitor request guard stay with the loop. No `Clean` on panic, error or transfer. An external borrower may still hold the core. | No handler or settlement timer |
+| Interim `resume`, body `read_body` and refills | Permission already consumed; a cancelled inner read can resume unsent bytes. `charge` adds elapsed body time on stopwatch drop. | Paced write and flush, then piece capped by total and rate |
+| `start`, raw or chunk writes, response, switch, explicit or automatic finish | `begin_send` sets poison before the first checkpoint. Short writes, interruption retries, checkpoints and flush cannot clear it; only successful `end_send` can. A switch transfers only after output. | Progress remainder capped by rate; flush has its own paced wait. Cooperative checkpoints have no peer timer. |
+| `conclude` after head failure, refusal, handler failure or success | `ending` disables persistence before fallback and permits it only without a final. Only clean started output may auto-finish. The same send gates apply. | As above |
+| Drain including refill | `Drain` and remaining debit, no `Head`. `drained` preserves errors and maps expiry to false. Only End without shutdown can resume. | One drain timeout |
+| `close_idle` or final `close`, half-close and `discard_input` refills | Terminal, no admission. `discard_after_close` uses half-close, unread input and close delimitation. | Write timeout, then drain timeout; `linger` subtracts idle time, zero without a prior answer |
+
+The [poll driver](../crates/ritsu-http/tests/server_cuts.rs) replays fresh
+connections through each poll count from zero to Ready. It checks status
+prefixes, the request counter, stream release and unchanged output on drop,
+including a split head, Continue, automatic finish, large writes, a trailer
+split before the next request, incomplete drain, panic, refusals and switch.
+A separate pending collection retains the exchange until after loop drop.
+`cancelling_a_read_does_not_refund_elapsed_body_time` cancels at two seconds
+and observes expiry at five, not seven, on the test clock. These are tests,
+not exhaustive schedules. Inner-operation cancellation can leave a live
+exchange; dropping the entire loop has no continuation. Cancelling a body
+read does not reset its elapsed debit. There is no shared byte reservation
+in this loop: the remaining drain budget is local and the admission permits
+are zero-sized. Monitor decrement, stream destruction and timer removal
+remain [drop assumptions](tcb.md#http-server-waits-and-return).
+
 ## From bytes to End
 
 [The framing root](../crates/ritsu-http-proto/proofs/framing.rs) also loads
@@ -165,7 +199,8 @@ gets two successful responses with all four waits set to zero. Thus a
 clock sample alone does not imply close or 408. After a reported body
 timeout, `reject` stores the supplied fallback (408 here) and denies reuse;
 the handler may still answer. A head timeout takes the terminal refusal
-path. The mapping of timer results to those calls is tested, not proved.
+path. `scanned` propagates the supplied expiry error; its translation into a
+status and the body error adapter are tested, not proved.
 
 The age sample at response start can deny persistence but never cuts a
 response short. It is not an idle timer. There is no request-count limit
@@ -190,6 +225,6 @@ Recheck the server decisions, scanner composition and negative controls:
 
 ```sh
 python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/http_server.rs crates/ritsu-http-proto/proofs/framing.rs scripts/http-server-proof.py
-cargo +stable test --locked -p ritsu-http --test server --test close --test upgrade --test duplex
+cargo +stable test --locked -p ritsu-http --test server --test server_cuts --test close --test upgrade --test duplex
 cargo +stable test --locked -p ritsu-http --features test-clock --test age
 ```

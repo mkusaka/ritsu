@@ -6,6 +6,8 @@ use vstd::prelude::*;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Head(());
 #[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Scanning(());
+#[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Parsed(());
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Handler(());
@@ -26,9 +28,49 @@ pub(super) fn idle(_head: &Head, config: &ServerConfig) -> Duration {
     config.idle_timeout
 }
 
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Arrival {
+    Scan,
+    Close,
+    Probe,
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    (out is Probe) == input.is_none(),
+    (out is Scan) == (match input { Some(Ok(n)) => n > 0, _ => false }),
+))]
+pub(super) fn arrival<E>(input: Option<Result<usize, E>>) -> Arrival {
+    match input {
+        Some(Ok(1..)) => Arrival::Scan,
+        Some(_) => Arrival::Close,
+        None => Arrival::Probe,
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out => ensures out.0 == config.header_timeout))]
-pub(super) fn scan(_head: Head, config: &ServerConfig) -> (Duration, Parsed) {
-    (config.header_timeout, Parsed(()))
+pub(super) fn scan(_head: Head, config: &ServerConfig) -> (Duration, Scanning) {
+    (config.header_timeout, Scanning(()))
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    match result {
+        Ok(Ok(Some(h))) => match out { Ok(Some((v, _))) => v == h, _ => false },
+        Ok(Ok(None)) => out == Ok(None),
+        Ok(Err(e)) => out == Err(e),
+        Err(_) => out == Err(expired),
+    },
+))]
+pub(super) fn scanned<T, E, X>(
+    _scan: Scanning,
+    result: Result<Result<Option<T>, E>, X>,
+    expired: E,
+) -> Result<Option<(T, Parsed)>, E> {
+    match result {
+        Ok(Ok(Some(head))) => Ok(Some((head, Parsed(())))),
+        Ok(Ok(None)) => Ok(None),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(expired),
+    }
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures
@@ -64,6 +106,29 @@ pub(super) fn complete<E>(_returned: Returned, failure: Option<E>) -> Result<Cle
     match failure {
         None => Ok(Clean(())),
         Some(error) => Err(error),
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Ending {
+    Refuse,
+    Finish,
+    Leave,
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    (out is Refuse) == (sending == steps::Sending::NotStarted),
+    (out is Finish) == (sending != steps::Sending::NotStarted && clean.is_some()),
+    *final(keep) == (*old(keep) && sending != steps::Sending::NotStarted),
+))]
+pub(super) fn ending(sending: steps::Sending, clean: &Option<Clean>, keep: &mut bool) -> Ending {
+    if matches!(sending, steps::Sending::NotStarted) {
+        *keep = false;
+        Ending::Refuse
+    } else if clean.is_some() {
+        Ending::Finish
+    } else {
+        Ending::Leave
     }
 }
 
@@ -104,6 +169,60 @@ pub(super) fn write(config: &ServerConfig) -> Duration {
 #[cfg_attr(verus_only, verus_spec(out => ensures out == config.drain_timeout))]
 pub(super) fn drain_limit(_drain: &Drain, config: &ServerConfig) -> Duration {
     config.drain_timeout
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out == Ok(true) <==> result == Ok(Ok(true)),
+    match result { Ok(r) => out == r, Err(_) => out == Ok(false) },
+))]
+pub(super) fn drained<E, X>(result: Result<Result<bool, E>, X>) -> Result<bool, E> {
+    match result {
+        Ok(done) => done,
+        Err(_) => Ok(false),
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out == (half_closed || (unread && !until_close)),
+))]
+pub(super) fn discard_after_close(half_closed: bool, unread: bool, until_close: bool) -> bool {
+    half_closed || (unread && !until_close)
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out <= config.drain_timeout,
+    match elapsed {
+        Some(t) if t < config.drain_timeout => out + t == config.drain_timeout,
+        _ => out == 0,
+    },
+))]
+pub(super) fn linger(config: &ServerConfig, elapsed: Option<Duration>) -> Duration {
+    match elapsed {
+        Some(t) => config.drain_timeout.saturating_sub(t),
+        None => Duration::default(),
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(ensures
+    *final(total) == if *old(total) + elapsed > u128::MAX { u128::MAX as int } else { *old(total) + elapsed },
+))]
+pub(crate) fn charge(total: &mut Duration, elapsed: Duration) {
+    *total = total.saturating_add(elapsed);
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out <= limit,
+    match allowance {
+        Some(t) if blocked < t => out + blocked <= t && (out == limit || out + blocked == t),
+        Some(_) => out == 0,
+        None => out == limit,
+    },
+))]
+pub(crate) fn paced(limit: Duration, allowance: Option<Duration>, blocked: Duration) -> Duration {
+    match allowance {
+        Some(t) => limit.min(t.saturating_sub(blocked)),
+        None => limit,
+    }
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out.is_some() == (done && !shutdown)))]

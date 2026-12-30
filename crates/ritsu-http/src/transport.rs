@@ -1,5 +1,5 @@
 //! A buffered stream shared by both roles, and small future helpers.
-use crate::{proto::BodyDecoder, server_input, BodyRate, Error};
+use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
     coop::checkpoint,
     io::{append_some, AsyncRead, AsyncWrite},
@@ -52,10 +52,11 @@ impl Pace {
 
     /// Longest wait for the next progress.
     fn limit(&self, limit: Duration) -> Duration {
-        match self.rate {
-            Some(rate) => limit.min(rate.allowance(self.sent).saturating_sub(self.blocked)),
-            None => limit,
-        }
+        wait::paced(
+            limit,
+            self.rate.map(|rate| rate.allowance(self.sent)),
+            self.blocked,
+        )
     }
 }
 
@@ -72,9 +73,10 @@ impl<'a> Stopwatch<'a> {
 }
 impl Drop for Stopwatch<'_> {
     fn drop(&mut self) {
-        *self.total = self
-            .total
-            .saturating_add(ritsu::time::now().saturating_duration_since(self.start));
+        wait::charge(
+            self.total,
+            ritsu::time::now().saturating_duration_since(self.start),
+        );
     }
 }
 
@@ -190,7 +192,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             let start = ritsu::time::now();
             let flushed = timeout(limit, self.flush_stream()).await;
             let elapsed = ritsu::time::now().saturating_duration_since(start);
-            self.pace.blocked = self.pace.blocked.saturating_add(elapsed);
+            wait::charge(&mut self.pace.blocked, elapsed);
             steps::after_flush(&mut self.broken, matches!(flushed, Ok(Ok(()))));
             flushed.map_err(|_| Error::Timeout("write"))??;
         }

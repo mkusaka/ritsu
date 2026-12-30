@@ -215,7 +215,7 @@ impl Response {
 
 use crate::server_steps::{self as steps, Route, Sending, Slot, Write};
 #[path = "server_wait.rs"]
-mod wait;
+pub(crate) mod wait;
 
 /// Connection state lent to the handler for one exchange.
 struct Core<S> {
@@ -283,24 +283,28 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             self.io.relax();
             let shutdown = self.shutdown.clone();
             let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
-            match either(first, shutdown.cancelled()).await {
-                Either::Left(Ok(Ok(1..))) => (),
-                Either::Left(Ok(_)) => return Ok(None),
+            let input = match either(first, shutdown.cancelled()).await {
+                Either::Left(result) => result.ok(),
+                Either::Right(()) => None,
+            };
+            match wait::arrival(input) {
+                wait::Arrival::Scan => (),
+                wait::Arrival::Close => return Ok(None),
                 // About to close. Answer a request that has already arrived.
-                Either::Left(Err(_)) | Either::Right(()) => {
+                wait::Arrival::Probe => {
                     if !matches!(now(|| self.io.fill()).await, Some(Ok(1..))) {
                         return Ok(None);
                     }
                 }
             }
         }
-        let (limit, parsed) = wait::scan(permit, &self.config);
+        let (limit, scan) = wait::scan(permit, &self.config);
         let head = async {
             loop {
                 let (used, head) = parser.parse(self.io.buffered())?;
                 self.io.consume(used);
                 if let Some(head) = head {
-                    return Ok(Some((head, parsed)));
+                    return Ok(Some(head));
                 }
                 if self.io.fill().await? == 0 {
                     return match parser.is_partial() {
@@ -310,9 +314,11 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 }
             }
         };
-        timeout(limit, head)
-            .await
-            .unwrap_or(Err(Error::Timeout("request head")))
+        wait::scanned(
+            scan,
+            timeout(limit, head).await,
+            Error::Timeout("request head"),
+        )
     }
 
     /// Reset per-request state for this head.
@@ -508,18 +514,22 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         &mut self,
         clean: Option<wait::Clean>,
     ) -> Result<Option<wait::Head>, (Stage, Error)> {
-        if self.sending == Sending::NotStarted {
-            let status = self.failure.unwrap_or(Status::INTERNAL_SERVER_ERROR);
-            self.refuse(status).await;
-        } else if clean.is_some() {
-            // Any failure leaves the response visibly truncated.
-            if let Err(error) = self.finish(&Headers::new()).await {
-                let stage = match error {
-                    Error::InvalidState(_) if !self.io.is_broken() => Stage::Handler,
-                    _ => Stage::Response,
-                };
-                return Err((stage, error));
+        match wait::ending(self.sending, &clean, &mut self.keep_alive) {
+            wait::Ending::Refuse => {
+                let status = self.failure.unwrap_or(Status::INTERNAL_SERVER_ERROR);
+                self.refuse(status).await;
             }
+            wait::Ending::Finish => {
+                // Any failure leaves the response visibly truncated.
+                if let Err(error) = self.finish(&Headers::new()).await {
+                    let stage = match error {
+                        Error::InvalidState(_) if !self.io.is_broken() => Stage::Handler,
+                        _ => Stage::Response,
+                    };
+                    return Err((stage, error));
+                }
+            }
+            wait::Ending::Leave => (),
         }
         let next = wait::conclude(
             clean,
@@ -552,7 +562,6 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
 
     /// Send an error response that ends the connection, if still possible.
     async fn refuse(&mut self, status: Status) {
-        self.keep_alive = false;
         if !self.gone && !self.io.is_broken() {
             let _ = self.respond(Response::text(status, status.reason())).await;
         }
@@ -574,7 +583,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 }
             }
         });
-        let done = drained.await.unwrap_or(Ok(false))?;
+        let done = wait::drained(drained.await)?;
         // Shutdown can arrive during a streamed response or the drain.
         Ok(wait::resume(drain, done, self.shutdown.is_cancelled()))
     }
@@ -594,7 +603,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             Err(_) => return,
         };
         let unread = !self.body.is_done() || !self.io.buffered().is_empty() || self.lost;
-        if half_closed || (unread && !self.until_close) {
+        if wait::discard_after_close(half_closed, unread, self.until_close) {
             self.io.discard_input(linger).await;
         }
     }
@@ -607,10 +616,10 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// client sees the connection end without any byte of a response, which
     /// permits repeating an idempotent request.
     async fn close_idle(&mut self) {
-        let limit = self.config.drain_timeout;
-        let linger = self.answered.map_or(Duration::ZERO, |answered| {
-            limit.saturating_sub(answered.elapsed())
-        });
+        let linger = wait::linger(
+            &self.config,
+            self.answered.map(|answered| answered.elapsed()),
+        );
         self.close(linger).await;
     }
 }

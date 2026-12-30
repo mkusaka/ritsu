@@ -52,7 +52,25 @@ if __name__ == "__main__":
                "wait": "src/server_wait.rs"}
     for module, routine, changes in [
         ("wait", "idle", [("scan before input", "    config.idle_timeout\n", "    config.header_timeout\n")]),
-        ("wait", "scan", [("idle during a scan", "(config.header_timeout, Parsed", "(config.idle_timeout, Parsed")]),
+        ("wait", "scan", [("idle during a scan", "(config.header_timeout, Scanning", "(config.idle_timeout, Scanning")]),
+        ("wait", "arrival", [("scan at EOF", "Some(Ok(1..))", "Some(Ok(0..))"),
+                             ("skip the shutdown probe", "None => Arrival::Probe", "None => Arrival::Close")]),
+        ("wait", "charge", [("lose prior waits", "*total = total.saturating_add(elapsed);", "*total = elapsed;")]),
+        ("wait", "scanned", [
+            ("discard a parsed head", "Ok(Some((head, Parsed(()))))", "Ok(None)"),
+            ("treat head expiry as EOF", "Err(_) => Err(expired),", "Err(_) => Ok(None),"),
+        ]),
+        ("wait", "ending", [
+            ("attempt a second final", "if matches!(sending, steps::Sending::NotStarted)", "if true"),
+            ("finish after failure", "else if clean.is_some()", "else if true"),
+            ("keep fallback persistent", "*keep = false;", "*keep = true;"),
+        ]),
+        ("wait", "drained", [("report End on expiry", "Err(_) => Ok(false),", "Err(_) => Ok(true),"),
+                             ("report End on drain error", "Ok(done) => done,", "Ok(done) => Ok(true),")]),
+        ("wait", "discard_after_close", [("linger on close-delimited output", "(unread && !until_close)\n}", "unread\n}")]),
+        ("wait", "linger", [("restart idle close", "drain_timeout.saturating_sub(t)", "drain_timeout")]),
+        ("wait", "paced", [("restore blocked credit", "limit.min(t.saturating_sub(blocked))", "limit.min(t)"),
+                           ("ignore write cap", "limit.min(t.saturating_sub(blocked))", "t.saturating_sub(blocked)")]),
         ("wait", "dispatch", [("handle CONNECT", "if connect {\n", "if false {\n"),
                               ("admit unsupported expectation", "else if unknown {", "else if false {")]),
         ("wait", "settle", [("lose a returned core", "Some((returned?, Returned(())))", "None")]),
