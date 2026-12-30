@@ -185,6 +185,7 @@ case "${1:-all}" in
     python3 scripts/test-ci-select.py --changed "${2:-}"
     cargo +stable fmt --all -- --check
     python3 scripts/tcb.py
+    python3 scripts/concurrent-types.py
     python3 scripts/proof-coverage.py --check
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
