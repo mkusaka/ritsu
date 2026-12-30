@@ -110,7 +110,10 @@ On top of the smaller sockets (`2aba2b1a`, eight rounds, four hosts,
 [x64](https://github.com/mkusaka/ritsu/actions/runs/52697460665),
 [ARM](https://github.com/mkusaka/ritsu/actions/runs/52697464974)) all repeated x64 cells passed. On ARM
 p99 was 1.079 with even pacing (hosts 0.905 to 1.194) and 1.065 with a blocked worker (duplicate 1.038).
-A wrong filter left out the 5,000 connections, so these are being measured again. Without the lookout the
+A wrong filter left out the 5,000 connections. Measured
+[again](https://github.com/mkusaka/ritsu/actions/runs/52702993808) on x64 with eleven rounds on four hosts, replies/s were
+1.000 of the base with both sizes and p99 1.002 and 0.989, so the first excess did not repeat. The same
+[run on ARM](https://github.com/mkusaka/ritsu/actions/runs/52702998205) is open. Without the lookout the
 prototype can wait forever, so it stays while that is open; the limits still decide the replacement.
 
 ### Counts, not timings
