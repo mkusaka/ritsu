@@ -26,6 +26,11 @@ class Similar(unittest.TestCase):
         text = function("a").replace("call_3(value);", "call('{', \"}} \\\" {\"); // }")
         self.assertEqual([source + "\n" for _, source, _ in functions(text)], [text])
 
+    def test_production_after_tests_and_block_comments(self):
+        tests = '#[cfg(test)]\nmod tests {\n' + function('fixture') + '}\n'
+        live = function('live').replace('call_0', '/* } */ call_0')
+        self.assertEqual(self.names(tests + live), ['live'])
+
     def test_left_out(self):
         self.assertEqual(self.names(function("fmt") + function("drop")), [])
         for mark in ("#[test]\n", "#[ritsu::test(timeout_ms = 5)]\n#[ignore]\n"):

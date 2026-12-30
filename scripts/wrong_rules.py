@@ -31,7 +31,7 @@ def refuse(crate, production, proof, wrong, *options, also=(), expected=REFUSED)
             if source.count(old) != 1:
                 raise SystemExit(f"review the text of: {reason}")
             result = verify(source.replace(old, new))
-            if (result.returncode == 0 or not any(r in result.stdout for r in expected)
+            if (result.returncode != 1 or not any(r in result.stdout for r in expected)
                     or "verification results::" not in result.stdout):
                 raise SystemExit(f"not refused: {reason}\n{result.stdout}")
             print("Rejected:", reason)

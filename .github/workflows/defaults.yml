@@ -48,6 +48,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Record the revision, compiler and CPU topology beside the samples
+        shell: bash
         run: |
           mkdir -p results
           {
