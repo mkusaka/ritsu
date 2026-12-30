@@ -44,7 +44,7 @@ fn h3_header() {
     assert!(frame::decode(&wire[..cut]) == Ok(None));
     let (head, rest) = frame::decode(&wire).unwrap().unwrap();
     assert!(
-        head.kind == kind && head.payload == body[..size] && rest == b"!",
+        head.kind == kind && head.payload == &body[..size] && rest == b"!",
         "HTTP/3 frame round trip"
     );
 }
