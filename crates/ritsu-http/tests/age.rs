@@ -7,7 +7,7 @@ use ritsu::{
     LocalExecutor,
 };
 use ritsu_http::{
-    proto::{Headers, Status},
+    proto::{Headers, ParseError, Status},
     Error, Exchange, Response, ServerConfig, ServerConnection,
 };
 use std::{future::Future, time::Duration};
@@ -34,6 +34,67 @@ fn run<F: Future<Output = Result<(), Error>>>(
 
 async fn answer(mut exchange: Exchange<Script>) -> Result<(), Error> {
     exchange.respond(Response::new(Status::OK).body("ok")).await
+}
+
+#[test]
+fn split_empty_line_returns_to_idle() {
+    let steps = [
+        data(GET),
+        data("\r"),
+        Step::Pause(Duration::from_secs(1)),
+        data("\n"),
+        Step::Pause(Duration::from_secs(20)),
+        data(GET),
+    ];
+    let (text, result, _) = run(steps, answer);
+    assert_eq!(text, KEPT.repeat(2));
+    result.unwrap();
+}
+
+#[test]
+fn split_empty_line_allows_idle_shutdown() {
+    let (script, output) = Script::new([
+        data(GET),
+        data("\r"),
+        Step::Pause(Duration::from_secs(1)),
+        data("\n"),
+        Step::Stall,
+    ]);
+    let stop = ritsu::sync::CancellationToken::new();
+    let connection = ServerConnection::new(script, ServerConfig::default()).shutdown(stop.clone());
+    TestClock::new().run_until(&LocalExecutor::new(), async {
+        let start = now();
+        let shutdown = async {
+            sleep(Duration::from_secs(2)).await;
+            stop.cancel();
+        };
+        let (result, ()) = ritsu::future::join(connection.run(&answer), shutdown).await;
+        result.unwrap();
+        assert_eq!(now() - start, Duration::from_secs(2));
+    });
+    assert_eq!(output.text(), KEPT);
+}
+
+#[test]
+fn split_empty_line_requires_lf_and_bounds_a_lone_cr() {
+    let (text, result, _) = run([data(GET), data("\r"), data(GET)], answer);
+    assert!(matches!(result, Err(Error::Parse(ParseError::BareCr))));
+    assert!(text.starts_with(&format!("{KEPT}HTTP/1.1 400 ")), "{text}");
+
+    // Neither a lone CR nor a partial request after LF is idle.
+    for suffix in [
+        vec![],
+        vec![Step::Pause(Duration::from_secs(5)), data("\nG")],
+    ] {
+        let steps = [data(GET), data("\r")]
+            .into_iter()
+            .chain(suffix)
+            .chain([Step::Stall]);
+        let (text, result, time) = run(steps, answer);
+        assert!(matches!(result, Err(Error::Timeout("request head"))));
+        assert!(text.starts_with(&format!("{KEPT}HTTP/1.1 408 ")), "{text}");
+        assert!(time <= Duration::from_secs(11), "{time:?}");
+    }
 }
 
 #[test]

@@ -1,7 +1,11 @@
 //! Client connections and the pool, over scripted streams and real sockets.
 mod common;
 use common::{within, Output, Script, Step};
-use ritsu::{io::TcpListener, sync::CancellationToken, Runtime};
+use ritsu::{
+    io::{AsyncWrite, TcpListener},
+    sync::CancellationToken,
+    Runtime,
+};
 use ritsu_http::{
     proto::{Headers, Method, ParseError, Status},
     serve, Body, Client, ClientConfig, ClientConnection, Connect, ConnectionConfig, Error,
@@ -154,6 +158,51 @@ fn timeouts_and_cancellation_retire_the_connection() {
         let sending = c.send(&Method::Get, "/", &headers, b"");
         assert!(ritsu::time::timeout(short, sending).await.is_err());
         assert!(!c.is_reusable());
+    });
+}
+
+#[test]
+fn a_failed_send_leaves_no_earlier_response() {
+    let first =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nT: 1\r\n\r\n";
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = Duration::from_millis(10);
+    within(async {
+        let (script, _) = Script::new([Step::Data(first.into()), Step::Stall]);
+        let mut c = ClientConnection::new(script, config);
+        c.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        assert_eq!(c.read_to_end(9).await.unwrap(), b"abc");
+        assert!(c.trailers().is_some());
+        assert!(c.send(&Method::Get, "/", &host(), b"").await.is_err());
+        assert!(c.read_to_end(9).await.is_err());
+        assert!(c.trailers().is_none());
+        assert!(c.finish_request().await.is_err());
+    });
+}
+
+#[test]
+fn a_body_is_not_complete_behind_bytes_lost_to_a_failed_call() {
+    let start = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n";
+    let end = "3\r\ndef\r\n0\r\n\r\n";
+    let mut config = ConnectionConfig::default();
+    config.body_timeout = Duration::from_millis(10);
+    within(async {
+        for limit in [2, 9] {
+            let (near, mut far) = common::pipe(1000);
+            let mut c = ClientConnection::new(near, config.clone());
+            far.write(start.as_bytes()).await.unwrap();
+            c.send(&Method::Get, "/", &host(), b"").await.unwrap();
+            // Too long for the first limit, too slow for the second.
+            assert!(c.read_to_end(limit).await.is_err());
+            far.write(end.as_bytes()).await.unwrap();
+            let rest = c.read_to_end(9).await;
+            assert!(rest.is_err(), "{limit}: {rest:?}");
+        }
+        // A length beyond the limit fails before any byte, so nothing is lost.
+        let mut c = connection(Script::text(OK).0);
+        c.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        assert!(matches!(c.read_to_end(1).await, Err(Error::BodyTooLarge)));
+        assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
     });
 }
 
