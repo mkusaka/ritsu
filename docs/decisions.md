@@ -324,6 +324,7 @@ row itself only when new evidence confirms or refines it.
 | 0290 | 2026-12-30 | Check the supervisor's three phases and restart window separately from panic conversion | adopted | The production transitions distinguish cancellation from end delivery without another future or a change to the budget. | [Run proof and six controls](core-scopes-proof.md#supervisor-runs) |
 | 0291 | 2026-12-30 | Take another singleton wake shortcut for ARM64 | rejected | Removing about one worker lock per reply still left the sharded trial at 1.123 times the CPU of Tokio on 64 sockets and raised blocked p99 from 51.8 to 57.6 µs in an inconclusive run. | [Light-load counts](research-light-load.md#decision-0291) |
 | 0292 | 2026-12-30 | Select redirect headers in one stable pass | adopted | One predicate combines the 3 content and 6 preference names so the proof covers a simultaneous GET rewrite and origin change without a second compaction or new storage. | [Redirect fields](http-client-proof.md#redirect-fields) |
+| 0293 | 2026-12-30 | Poll a new HTTP/2 handler on the connection driver | rejected | Moving the first poll could cut 4 task switches to 2 but still needs a task for the flush receipt and lets a blocking poll stall every sibling. | [Serial turns](http2-native-turns.md) |
 
 ## Sources that disagree
 
