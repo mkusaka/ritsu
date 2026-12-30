@@ -71,7 +71,7 @@ const READ_CLOCK: u32 = 32;
 const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
-const LOOK_AFTER: Duration = Duration::from_micros(50);
+pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back

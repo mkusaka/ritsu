@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, OnceLock, Weak},
     task::Wake,
     thread,
+    time::Instant,
 };
 
 #[derive(Default)]
@@ -91,6 +92,7 @@ struct Poller {
     seat: Arc<Seat>,
     scratch: Option<Scratch>,
     turns: u8,
+    looked: Instant,
 }
 impl base::LocalPoller for Poller {
     fn park(&mut self) {
@@ -98,20 +100,40 @@ impl base::LocalPoller for Poller {
         self.seat
             .driver()
             .poll_once(self.scratch.get_or_insert_with(|| Scratch::new(64)), false);
+        self.looked = Instant::now();
     }
     fn turn(&mut self) -> bool {
-        self.turns += 1;
-        if self.turns < 32 {
-            return false;
-        }
-        self.turns = 0;
         let Some(driver) = self.seat.0.get() else {
             return false;
         };
+        self.turns += 1;
+        let now = Instant::now();
+        if self.turns < 32 && now.duration_since(self.looked) < crate::runtime::LOOK_AFTER {
+            return false;
+        }
+        self.turns = 0;
+        self.looked = now;
         driver.poll_once(self.scratch.get_or_insert_with(|| Scratch::new(64)), true);
         true
     }
 }
+#[cfg(all(test, not(miri)))]
+#[test]
+fn long_local_turn_checks_events_before_turn_32() {
+    use base::LocalPoller;
+    let mut poller = Poller {
+        seat: Arc::default(),
+        scratch: None,
+        turns: 0,
+        looked: Instant::now(),
+    };
+    poller.seat.driver();
+    poller.looked -= std::time::Duration::from_micros(50);
+    assert!(poller.turn());
+    assert_eq!(poller.turns, 0);
+    assert!(poller.scratch.is_some());
+}
+
 impl Drop for Poller {
     fn drop(&mut self) {
         if let Some(driver) = self.seat.0.get() {
@@ -139,6 +161,7 @@ impl LocalExecutor {
             seat: seat.clone(),
             scratch: None,
             turns: 0,
+            looked: Instant::now(),
         };
         Self {
             tasks: base::local_executor(poller, bell.into()),
