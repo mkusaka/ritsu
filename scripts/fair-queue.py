@@ -539,17 +539,17 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         if self.waiting.contains(id){
             (_,turn.retired)=self.waiting.poll_retry(ticket,waker,false);
         }else if closed||self.admits(id,available){
-            self.overdue.remove(&id);
+            reservation::release(&mut self.overdue,id);
             (turn.granted,turn.retired)=self.waiting.poll_retry(ticket,waker,true);
         }else{
-            self.overdue.insert(id);
+            reservation::mark(&mut self.overdue,id);
             self.waiting.restore(id,waker);
         }
         turn
     """)
     exact(queue, "fn select(", "self.waiting.select().map(|(_,waker)|waker)")
     exact(queue, "fn abandon(", """
-        if let Some(id)=ticket{self.overdue.remove(id);}
+        if let Some(id)=ticket{reservation::release(&mut self.overdue,*id);}
         self.waiting.abandon(ticket)
     """)
     exact(primitives, "fn first(", "first(&self.pending)")
@@ -949,9 +949,9 @@ if __name__ == "__main__":
         (9, "store_hint(&self.occupied,occupied)", "store_hint(&self.occupied,!occupied)"),
         (0, "self.overdue.len()", "0"),
         (0, "range(..ticket)", "range(..=ticket)"),
-        (0, "self.overdue.insert(id);", ""),
+        (0, "reservation::mark(&mutself.overdue,id);", ""),
         (0, "self.waiting.restore(id,waker)", "self.waiting.restore(id+1,waker)"),
-        (0, "self.overdue.remove(id);", ""),
+        (0, "reservation::release(&mutself.overdue,*id);", ""),
         (1, "take_signal(&mutstate.free).then", "true.then"),
         (1, "needs_budget(this.ticket,state.free)&&crate::coop::exhausted()", "false"),
         (1, "needs_budget(this.ticket,*free)", "false"),
