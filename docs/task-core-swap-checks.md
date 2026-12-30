@@ -138,6 +138,23 @@ gh workflow run native-soak.yml --ref "$REF"
 gh workflow run recovery-soak.yml --ref "$REF"
 ```
 
+### WebSocket handoff limit
+
+`cargo +stable test --locked -p ritsu-ws --test http handed_out_websockets_outlive_the_http_admission_seat -- --nocapture`
+checks the present behavior: with `max_connections = 2`, five upgrades remain
+open and carry frames after the handlers return, while the HTTP monitor counts
+zero current HTTP connections. Five is a demonstrated lower bound, not a
+limit on the number of handed-out sockets. Handlers that keep running instead
+of handing off a socket still occupy their HTTP seats.
+
+Proposed application limit (no public contract change): acquire a separate
+bounded WebSocket permit before sending 101, decline the upgrade (for example,
+with 503) if no permit is available, and move the permit with the socket to
+its new owner. Release it on drop and leave file-descriptor headroom for both
+limits. If the owner wants one combined HTTP-plus-upgrades limit, review a
+transferable admission permit at the handoff boundary separately; the current
+HTTP shutdown and reporting behavior must not change implicitly.
+
 ## Coverage to carry over
 
 Use `git diff --name-status "$BASE..$SHA" -- 'crates/*/proofs/*' 'crates/*/temporal/*' 'crates/*/irc11/*' '*loom*' 'fuzz/*' 'scripts/*'` and the changes to `scripts/check.sh`, `scripts/ci-select.py`, `docs/proof-gaps.txt` and `docs/mutation-gaps.txt` as the file inventory. Compare with the same command for the historical rehearsals (`421b9879^..c67a2972` and `bfcf662a..08e05a30`). A removed mechanism may retire its implementation-specific proof; the invariant it enforced still needs a disposition. Review mixed roots per claim, not per file.

@@ -17,7 +17,11 @@ use ritsu_ws::{
     handshake::{ClientRequest, HandshakeError, ServerOptions},
     http, CloseCode, Config, Error, Message, WebSocket,
 };
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 async fn handle(mut exchange: Exchange<TcpStream>) -> Result<(), HttpError> {
     if exchange.request().path() != "/echo" {
@@ -101,6 +105,70 @@ fn an_endpoint_echoes_and_says_goodbye_on_shutdown() {
         assert_eq!(socket.peer_close().unwrap().code(), CloseCode::GOING_AWAY);
     });
     assert_eq!(failed, 0);
+}
+
+#[test]
+fn handed_out_websockets_outlive_the_http_admission_seat() {
+    let runtime = Runtime::new(2, 16).unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut config = ServeConfig::default();
+    let limit = 2;
+    let held = 2 * limit + 1;
+    config.max_connections = limit;
+    let monitor = config.monitor.clone();
+    let stop = CancellationToken::new();
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let handoff = kept.clone();
+    let handler = move |exchange: Exchange<TcpStream>| {
+        let handoff = handoff.clone();
+        async move {
+            let Ok(socket) =
+                http::accept(exchange, &ServerOptions::default(), Config::default()).await?
+            else {
+                return Err(HttpError::InvalidState("upgrade refused"));
+            };
+            handoff.lock().unwrap().push(socket);
+            Ok(())
+        }
+    };
+    run(async {
+        let serving = serve(listener, runtime.spawner(), config, stop.clone(), handler);
+        let clients = async {
+            let mut clients = Vec::new();
+            let request = ClientRequest::new(address.to_string(), "/echo");
+            for _ in 0..held {
+                let tcp = TcpStream::connect(address).await.unwrap();
+                clients.push(connect(tcp, &request, Config::default()).await.unwrap());
+            }
+            while monitor.stats().connections != 0 {
+                ritsu::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(monitor.stats().total_connections, held as u64);
+            stop.cancel();
+            clients
+        };
+        let (report, mut clients) = join(serving, clients).await;
+        let report = report.unwrap();
+        assert_eq!(
+            (report.accepted, report.failed, report.aborted),
+            (held as u64, 0, 0)
+        );
+        assert_eq!(monitor.stats().connections, 0);
+        let mut sockets = std::mem::take(&mut *kept.lock().unwrap());
+        assert_eq!(sockets.len(), held);
+        for client in &mut clients {
+            // Ordering is irrelevant: every handed-out socket still carries data.
+            client.send(&Message::Text("held".into())).await.unwrap();
+        }
+        for socket in &mut sockets {
+            assert_eq!(
+                socket.recv().await.unwrap(),
+                Some(Message::Text("held".into()))
+            );
+        }
+        println!("max_connections={limit}; handed-out live WebSockets={held}; HTTP connections=0");
+    });
 }
 
 #[test]
