@@ -89,7 +89,7 @@ fn broadcast_boundary<W>(original: W, later: W) -> (out:(W,W))
 }
 
 verus! {
-spec fn selected_prefix<W>(q:Map<u128,W>,live:Set<u128>)->bool {
+pub open spec fn selected_prefix<W>(q:Map<u128,W>,live:Set<u128>)->bool {
     // Detached grants form a prefix of the remaining live tickets,
     // even if a selected recipient has not polled or observed its wake.
     forall|i:u128,j:u128| #[trigger] live.contains(i) && #[trigger] q.contains_key(j)

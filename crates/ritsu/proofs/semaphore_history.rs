@@ -6,7 +6,7 @@ use std::task::Waker;
 // Both adapters invoke Waker::wake. Only its normal-return payload is
 // represented here; fair-queue.py pins the actual finish_observer wrapper.
 #[path = "../../ritsu-core-proto/proofs/support/requests.rs"]
-mod payload;
+pub(crate) mod payload;
 use payload::Log;
 #[verus_spec(
     with Tracked(log): Tracked<&mut Log>
@@ -22,7 +22,7 @@ mod grant_request;
 verus! {
 // Keep even the selections whose tickets have since been collected or
 // cancelled. The queue alone no longer contains this information.
-spec fn ordered_grants(q: Map<u128,Waker>, live: Set<u128>, next: u128, grants: Seq<u128>) -> bool {
+pub open spec fn ordered_grants(q: Map<u128,Waker>, live: Set<u128>, next: u128, grants: Seq<u128>) -> bool {
     &&& forall|k:u128| #[trigger] live.contains(k) && !q.contains_key(k) ==> grants.contains(k)
     &&& forall|i:int, j:int| 0 <= i < j < grants.len() ==> grants[i] < grants[j]
     &&& forall|i:int| 0 <= i < grants.len() ==> grants[i] < next
@@ -37,7 +37,13 @@ proof fn start(cap: usize)
     initial(Map::<u128,Waker>::empty(), cap);
 }
 
-fn register(q:&mut BTreeMap<u128,Waker>, next:&mut u128, ticket:&mut Option<u128>,
+pub(crate) fn defer(ticket:Option<u128>, free:usize, exhausted:bool) -> (out:bool)
+    ensures out == (exhausted && ticket.is_none() && free>0),
+{
+    exhausted && needs_budget(ticket,free)
+}
+
+pub(crate) fn register(q:&mut BTreeMap<u128,Waker>, next:&mut u128, ticket:&mut Option<u128>,
     free:&mut usize, observer:Waker, cap:usize, Ghost(live):Ghost<Set<u128>>,
     Ghost(held):Ghost<nat>, Ghost(grants):Ghost<Seq<u128>>) -> (out:(bool,Option<Waker>))
     requires btree_map_wf(old(q)), balanced(old(q)@,live,*old(next),*old(free),held,cap),
@@ -50,18 +56,21 @@ fn register(q:&mut BTreeMap<u128,Waker>, next:&mut u128, ticket:&mut Option<u128
             *final(free),if out.0 {held+1} else {held},cap),
         out.0 == final(ticket).is_none(),
         out.0 ==> admissible(live,*old(ticket),held,cap),
-        !out.0 ==> final(q)@ == old(q)@.insert(final(ticket).unwrap(),observer),
+        out.0 == (if old(ticket).is_none() {*old(free)>0} else {!in_queue(old(q)@,*old(ticket))}),
+        out.0 ==> final(q)@==old(q)@ && *final(next)==*old(next)
+            && *final(free) + (if old(ticket).is_none() {1int} else {0int}) == *old(free),
+        !out.0 ==> *final(free) == 0 && final(q)@ == old(q)@.insert(final(ticket).unwrap(),observer),
 {
     attempt(q,next,ticket,free,observer,Ghost(live),Ghost(held),cap)
 }
 
-spec fn append(grants:Seq<u128>, wake:Option<(u128,Waker)>) -> Seq<u128> {
+pub open spec fn append(grants:Seq<u128>, wake:Option<(u128,Waker)>) -> Seq<u128> {
     match wake {Some((id,_)) => grants.push(id), None => grants}
 }
 
 // One linearization point. None returns a held charge; Some consumes a
 // live waiter. The detached output may be dispatched after further steps.
-fn relinquish(q:&mut BTreeMap<u128,Waker>, ticket:&mut Option<u128>, free:&mut usize,
+pub(crate) fn relinquish(q:&mut BTreeMap<u128,Waker>, ticket:&mut Option<u128>, free:&mut usize,
     next:u128, cap:usize, Ghost(live):Ghost<Set<u128>>, Ghost(held):Ghost<nat>,
     Ghost(grants):Ghost<Seq<u128>>) -> (out:(Option<Waker>,Option<(u128,Waker)>))
     requires btree_map_wf(old(q)), balanced(old(q)@,live,next,*old(free),held,cap),
@@ -104,14 +113,13 @@ fn relinquish(q:&mut BTreeMap<u128,Waker>, ticket:&mut Option<u128>, free:&mut u
 }
 
 #[verus_spec(
-    with Ghost(before): Ghost<Map<u128,Waker>>, Tracked(log): Tracked<&mut Log>
-    requires wake.is_some() ==> before.contains_pair(wake.unwrap().0,wake.unwrap().1),
-    ensures final(log).calls == match wake {
-        None => old(log).calls,
-        Some((id,_)) => old(log).calls.push(before[id]),
+    requires wake.is_some() ==> before@.contains_pair(wake.unwrap().0,wake.unwrap().1),
+    ensures final(log)@.calls == match wake {
+        None => old(log)@.calls,
+        Some((id,_)) => old(log)@.calls.push(before@[id]),
     },
 )]
-fn dispatch(wake: Option<(u128, Waker)>) {
-    proof_with! { Tracked(log) }
+pub(crate) fn dispatch(wake: Option<(u128, Waker)>, before: Ghost<Map<u128, Waker>>, log: &mut Tracked<Log>) {
+    proof_with! { Tracked(log.borrow_mut()) }
     grant_request::request_grant(wake);
 }
