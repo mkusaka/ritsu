@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 
+from mutate import mutate
+
 MODULE = runpy.run_path(str(Path(__file__).with_name("run-proofs.py")))
 VERIFIER = """#!/bin/sh
 for root; do :; done
@@ -87,6 +89,10 @@ class Runner(unittest.TestCase):
                      for name in re.findall(r'#\[kani::proof(?:_for_contract\([^)]*\))?\](?:\s*#\[.*\])*\s*fn (\w+)',
                                             (MODULE['ROOT'] / path).read_text())]
             self.assertCountEqual(found, [case[0] for case in cases], root)
+            for _, path, old, new, _ in cases:
+                self.assertIn(path, paths)
+                source = (MODULE['ROOT'] / path).read_text()
+                self.assertNotEqual(mutate(source, old, new), source)
 
     def test_selects_kani_by_live_inputs_and_driver(self):
         root = 'scripts/checkers/task_cell.rs'

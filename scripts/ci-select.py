@@ -319,6 +319,8 @@ class Tree:
             if suite == "similar":
                 found |= {p for p in self.files if re.fullmatch(r"crates/[^/]+/src/.*\.rs", p)}
             if suite == "stable":
+                # test-run-proofs.py audits the Kani harness/control inventory.
+                found |= self.reach(self.files.keys() & KANI_ROOTS.keys(), include_missing=True)
                 # Package lists and licence comparisons also depend on non-code files.
                 found |= {p for p in self.files if re.fullmatch(r"(?:crates/[^/]+/)?(?:LICENSE-(?:MIT|APACHE)|README\.md)", p)}
             if rule.get("manifests"):
