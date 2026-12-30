@@ -3472,3 +3472,14 @@ refreshed readers sharing a panicking target. `cargo +stable test --locked --man
 passed four bounded races. Neither proves implicit destruction, callback
 containment or repoll. Can the journal track overdue identities through a
 same-ticket retry without treating physical space as admission?
+
+## 2026-12-30 — HTTP/1 connection permits
+
+Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/{http_server,client}.rs scripts/http-{server,client}-proof.py`
+for the [server history](http-server-proof.md#across-requests) and
+[checkout from Poll](http-client-proof.md#one-poll-input-check).
+`cargo +stable test --locked -p ritsu-http --test server --test close --test upgrade --test client --test duplex`
+exercises async wiring, not all schedules. The TCP future layout check is
+separate from CI's idle memory limits. Can a coroutine contract relate the
+pinned, unconstrained read to the same stream on cancellation? Actual polls,
+timers, panic capture and decoder observations remain adapter obligations.

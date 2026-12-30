@@ -124,16 +124,18 @@ checks charging across actual read-ahead polls. Neither test proves fair service
 ### HTTP server waits and return
 
 The [HTTP/1 server proof](http-server-proof.md) loads production wait
-selection with four same-named configuration fields and `u128` nanoseconds
+selection with six same-named configuration fields and `u128` nanoseconds
 for `Duration`. It trusts order, minimum and saturating subtraction on
-representable durations, the supplied rate allowance, correct wait phase
-and monotone elapsed samples. Saturating elapsed addition at Rust's smaller
-maximum still exhausts every representable total. Clock sampling, poll
+representable durations, the supplied rate allowance, installation of the
+selected timeout on the indicated operation and monotone elapsed samples.
+Saturating elapsed addition at Rust's smaller maximum still exhausts every
+representable total. Clock sampling, poll
 priority and timer delivery are not verified. `each_wait_has_its_own_timeout`,
 `ready_pipeline_wins_even_with_no_wait_budget` and
 `slow_but_steady_bodies_hit_the_total_and_rate_limits` test that boundary.
 
-The adapter must report a caught poll panic as `None`, return the core
+The adapter must call `first` only at connection start, advance permits
+on the same connection, report a caught poll panic as `None`, return the core
 once, preserve send order and pass the actual flush result and retained
 input cursor. `exchange_drop_requires_a_clean_finish_before_another_handler`,
 `cancelled_reads_resume_and_cancelled_writes_close` and

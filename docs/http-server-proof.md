@@ -16,6 +16,25 @@ reads and writes alternate through `Exchange` on the shared transport.
 
 ## Across requests
 
+`run_staged` starts with one `Head` permit outside its loop. The
+[production transitions](../crates/ritsu-http/src/server_wait.rs) spend it
+on a scan. Only a parsed head can be dispatched. Only a successful handler
+that returned the core can supply `Clean`. Refusal, handler failure and
+transfer cannot supply it. A complete flushed persistent response with
+that permit can enter `Drain`. Only drain through End without observed
+shutdown gives back `Head`. The permits have private fields, no `Copy` or
+`Clone` and zero payload bytes. The async code passes them by value; it
+stores no list of prior requests.
+
+Layout check, not a timing: on stable 1.101.0 arm64 macOS, compare the
+size of `ServerConnection::new(stream, ServerConfig::default()).run_staged(&handler)`
+for a `TcpStream` and the text handler in `perf/baseline/src/bin/counts.rs`.
+Use `size_of::<F>()` with `F` inferred as the closure return type, no
+optimization, the same dependencies and no HTTP features. It was 1520
+bytes at `7e49c22c`, 1536 passing a separate success flag to settlement,
+and 1504 consuming the optional error in `complete` before awaiting
+conclusion. That sample does not replace the CI allocation and idle limits.
+
 [The connection client](../crates/ritsu-http/proofs/http_server.rs) runs the
 [production decisions](../crates/ritsu-http/src/server_steps.rs) over an
 arbitrary slice of calls. Before each new admission the count of accepted
@@ -33,9 +52,12 @@ Zero progress is not End. The split test `drain_at_the_limit_waits_for_the_last_
 checks the adapter with both a complete and a missing final blank line.
 [Controls](../scripts/http-server-proof.py) run in `library-proofs`.
 
-This is safety at call boundaries, not verification of `run_staged`'s
-future. The client counts accepted heads and compares offered and accepted send
-prefixes, not bytes observed by the peer.
+The proof cursor holds the actual permits across arbitrary call prefixes.
+It counts accepted final heads, not eventual responses: a failed or
+cancelled last request may have none. The caller must start once and use
+the same core, observations and decoder throughout. Verus does not check
+`run_staged`'s generated future. The proof compares offered and accepted
+send prefixes, not bytes observed by the peer.
 The encoder, stream and decoder must report their outcomes truthfully;
 a failed encoding leaves the state unchanged. In-memory completion is the
 single successful write of the declared payload followed by finish. A
@@ -120,8 +142,10 @@ checks call counts on both copying paths and across vectored writes.
 
 ## Wait and shutdown boundaries
 
-[Wait selection](../crates/ritsu-http/src/server_wait.rs) chooses idle
-before the first byte and header for the scan, given the caller's phase.
+[Wait selection](../crates/ritsu-http/src/server_wait.rs) borrows `Head`
+for idle and consumes it for the header scan. `connection` checks these
+budgets, the write budget at send and the drain budget on entry to drain.
+A buffered head skips the idle timer.
 For body reads the result is the largest nonnegative wait allowed by the
 piece limit and the remaining total and rate credit, zero when exhausted.
 `deadline` checks any monotone pair of samples: charging their difference
