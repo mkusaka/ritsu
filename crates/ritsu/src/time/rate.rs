@@ -82,7 +82,8 @@ impl std::fmt::Display for ExceedsCapacity {
 }
 impl std::error::Error for ExceedsCapacity {}
 
-/// Why [RateLimiter::try_acquire] took no tokens.
+/// Why [RateLimiter::try_acquire] took no tokens. Match the variant rather
+/// than parsing the error message to decide when to retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limited {
     /// Enough tokens accrue after this time if nobody else takes them.
@@ -93,6 +94,17 @@ pub enum Limited {
     /// The request can never succeed.
     ExceedsCapacity,
 }
+
+impl std::fmt::Display for Limited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RetryAfter(delay) => write!(f, "rate limited; retry after {delay:?}"),
+            Self::Queued => f.write_str("another task is waiting for tokens"),
+            Self::ExceedsCapacity => ExceedsCapacity.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Limited {}
 
 /// Counts one waiter until it has its tokens or gives up.
 struct Waiting<'a, C: Clock>(&'a RateLimiter<C>);

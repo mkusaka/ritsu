@@ -363,6 +363,9 @@ row itself only when new evidence confirms or refines it.
 | 0329 | 2026-12-30 | Retain HTTP/2 shutdown and abort waits across driver turns | open | Sticky cancellation and waker refresh cut warm token polls from 6 to 0 without changing the 3 driver polls or 4 wakes; CPU and tails remain unmeasured. | [Profile and counts](http2-native-turns.md#retain-the-two-cancellation-waits) |
 | 0330 | 2026-12-30 | Defer HTTP/2 upload wakes to the end of input | rejected | Even with 2 pages ready each full page ends its own decode turn, leaving no duplicate among 64 delivery wakes to remove. | [Ready bursts](http2-native-turns.md#ready-upload-bursts) |
 | 0331 | 2026-12-30 | Receive the next HTTP/2 header in spare space after short upload DATA | adopted | With 32 ready remainders a 1 MiB replay took 160 instead of 192 receives and still sent 33 window updates because decoding waits for collection. | [Counts and limits](http2-native-turns.md#carry-the-next-header-after-a-short-payload) |
+| 0332 | 2026-12-30 | Implement Display and Error for Limited | adopted | Both rate acquisition paths now propagate through `?` without erasing the 3 nonblocking rejection reasons. | [Test](../crates/ritsu/tests/time.rs) |
+| 0333 | 2026-12-30 | Show only the status code in ClientResponse Debug | adopted | One numeric field enables `unwrap_err` without a stream bound or exposure of URL, headers, reason phrase or body. | [Test](../crates/ritsu-http/tests/client.rs) |
+| 0334 | 2026-12-30 | Map HTTP schemes in the WebSocket upgrade example | adopted | Two match arms show how to set SameOrigin without adding a conversion API or making HTTP mandatory for standalone handshakes. | [Doctest](../crates/ritsu-ws/src/http.rs) |
 
 ## Sources that disagree
 

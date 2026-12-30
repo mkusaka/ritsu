@@ -202,6 +202,18 @@ async fn fetch(client: &Client<Scripts>, method: Method, url: &str) -> Result<Ve
 }
 
 #[test]
+fn response_debug_shows_only_the_status() {
+    within(async {
+        let reply = "HTTP/1.1 200 private\r\nX-Key: secret\r\nContent-Length: 4\r\n\r\nbody";
+        let (client, _) =
+            Scripts::client([vec![Step::Data(reply.into())]], ClientConfig::default());
+        let response = client.get("http://a/?token=secret").await.unwrap();
+        assert_eq!(format!("{response:?}"), "ClientResponse { status: 200 }");
+        client.get("http://b/").await.unwrap_err();
+    });
+}
+
+#[test]
 fn the_pool_reuses_only_finished_connections_of_the_same_origin() {
     let twice = || {
         vec![

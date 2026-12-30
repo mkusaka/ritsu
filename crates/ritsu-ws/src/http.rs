@@ -2,12 +2,22 @@
 //!
 //! ```no_run
 //! use ritsu::io::{AsyncRead, AsyncWrite};
-//! use ritsu_http::{Error, Exchange};
-//! use ritsu_ws::{handshake::ServerOptions, http, Config};
+//! use ritsu_http::{Error, Exchange, Scheme as HttpScheme};
+//! use ritsu_ws::handshake::{OriginPolicy, Scheme, ServerOptions};
+//! use ritsu_ws::{http, Config};
+//!
+//! fn same_origin(scheme: HttpScheme) -> OriginPolicy {
+//!     OriginPolicy::SameOrigin(match scheme {
+//!         HttpScheme::Http => Scheme::Http,
+//!         HttpScheme::Https => Scheme::Https,
+//!     })
+//! }
 //!
 //! /// A handler for `ritsu_http::serve`.
 //! async fn echo<S: AsyncRead + AsyncWrite>(exchange: Exchange<S>) -> Result<(), Error> {
-//!     let options = ServerOptions::default();
+//!     let mut options = ServerOptions::default();
+//!     // Use the configured public scheme, not a request header.
+//!     options.origin = same_origin(HttpScheme::Https);
 //!     let Ok(mut socket) = http::accept(exchange, &options, Config::default()).await? else {
 //!         return Ok(());
 //!     };

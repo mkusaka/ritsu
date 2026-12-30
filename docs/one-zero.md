@@ -20,7 +20,7 @@
 | Endurance | **Open** — [older soak](core-soak.md) | Agree on cost and run the replacement for 24 h or more; record leaks, hangs and [overload recovery](overload.md). |
 | Real application | **Open** — [paste and chat service](demo.md#runs) ran on the old core | Repeat sustained load and bounded shutdown on the release build. |
 | Platforms | **Met** — [support matrix](platforms.md): Linux primary, macOS tested, Windows fallback | Refresh CI links and feature exceptions after migration. |
-| Stable API | **Open** — [breaking changes identified](api-review.md) | Finish admission, placement and abort changes together with adapters; freeze features and cancellation contracts. |
+| Stable API | **Open** — [six crates reviewed](api-review.md#before-the-freeze-2026-12-30); extensible configurations and public rustls types settled | Resolve [owner choices](api-review.md#owner-choices). With the new core, preserve future recovery in `try_spawn`, retire placement in runtime and hyper together and keep only `abort_handle`. Recheck cancellation contracts before freezing. |
 | Semver checks | **Informational** — [API comparison](#api-comparison) includes rustls identity | Confirm cold CI cost and review changes before release. |
 | User documentation | **Open** — [first hour](guide.md#first-hour), 21 Rust snippets and 23 example targets tested [outside the checkout](package-delivery.md#what-the-archive-test-establishes); local README links checked | Pin external repository links to the release tag. Repeat on the replacement and publish migration and support notes. |
 | Repository licence | **Met** — [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE) | Keep manifest declarations consistent with [these terms](../README.md#license). |
