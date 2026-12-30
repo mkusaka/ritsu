@@ -25,8 +25,9 @@ proof use them. The [source checks](../../scripts/fair-queue.py) guard
 the count arguments and the calls at selection and restoration. A
 mutation that admits a selected waiter when available supply just
 equals the claims ahead of it fails the production contract.
-The proof models `BTreeSet::range(..ticket).count()` as the size of
-the set of smaller keys. Mutual exclusion, the collection implementation,
+The [FIFO journal](primitives.md#channel-and-lock-histories) checks that
+ordered iteration up to the ticket counts precisely the smaller keys.
+It assumes the same result from `BTreeSet::range(..ticket).count()`. Mutual exclusion, the collection implementation,
 callback delivery and future polls remain assumptions. Closing the queue
 uses a separate broadcast. No bounded wall-clock delay is claimed.
 

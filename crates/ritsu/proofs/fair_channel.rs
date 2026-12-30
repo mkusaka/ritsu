@@ -16,7 +16,7 @@ mod reservation;
 use reservation::{admits, unreserved};
 
 verus! {
-spec fn ahead(overdue:Set<u128>,ticket:u128)->Set<u128> {
+pub open spec fn ahead(overdue:Set<u128>,ticket:u128)->Set<u128> {
     overdue.filter(|k:u128|k<ticket)
 }
 
@@ -53,11 +53,11 @@ spec fn earlier(waiting:Set<u128>,id:u128)->bool {
 
 // A reader gets a distinct retry per available item, while writers
 // pass one retry along while the queue still has space.
-spec fn demand(writer:bool,available:nat)->nat {
+pub open spec fn demand(writer:bool,available:nat)->nat {
     if writer && available>0 {1nat} else {available}
 }
 
-spec fn covers(waiting:Set<u128>,selected:Set<u128>,n:nat)->bool {
+pub open spec fn covers(waiting:Set<u128>,selected:Set<u128>,n:nat)->bool {
     forall|k:u128| #[trigger] waiting.contains(k) ==> n<=ahead(selected,k).len()
 }
 
@@ -75,7 +75,7 @@ proof fn oldest_selected(waiting:Set<u128>,selected:Set<u128>,head:u128,
 
 // A fresh subscriber has no younger reservations. A restored subscriber
 // may have younger reservations but was denied by older ones alone.
-proof fn join_waiting(waiting:Set<u128>,selected:Set<u128>,overdue:Set<u128>,id:u128,n:nat)
+pub(crate) proof fn join_waiting(waiting:Set<u128>,selected:Set<u128>,overdue:Set<u128>,id:u128,n:nat)
     requires covers(waiting,selected,n),overdue.subset_of(waiting.union(selected)),
         n<=ahead(overdue,id).len(),
     ensures covers(waiting.insert(id),selected,n),
@@ -103,7 +103,7 @@ proof fn join_waiting(waiting:Set<u128>,selected:Set<u128>,overdue:Set<u128>,id:
 
 // Consuming a unit or cancelling a selected observer removes at most
 // one preceding retry. If the demand persists, pass it to the minimum.
-proof fn debit(waiting:Set<u128>,selected:Set<u128>,id:u128,n:nat,m:nat)
+pub(crate) proof fn debit(waiting:Set<u128>,selected:Set<u128>,id:u128,n:nat,m:nat)
     requires covers(waiting,selected,n),m+1<=n || m==0,
     ensures covers(waiting,selected.remove(id),m),
 {
@@ -117,7 +117,7 @@ proof fn debit(waiting:Set<u128>,selected:Set<u128>,id:u128,n:nat,m:nat)
     }
 }
 
-proof fn credit(waiting:Set<u128>,selected:Set<u128>,first:u128,n:nat)
+pub(crate) proof fn credit(waiting:Set<u128>,selected:Set<u128>,first:u128,n:nat)
     requires covers(waiting,selected,n),waiting.contains(first),!selected.contains(first),
         forall|j:u128| #[trigger] waiting.contains(j) ==> first<=j,
     ensures covers(waiting.remove(first),selected.insert(first),n+1),
@@ -137,7 +137,7 @@ proof fn credit(waiting:Set<u128>,selected:Set<u128>,first:u128,n:nat)
 // If an older ticket waits, the selections before that one cover the
 // loser and everybody behind it as well. If none waits, the older
 // overdue tickets that beat the loser are all selected.
-fn covered_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
+pub(crate) fn covered_retry<W>(waiting:&mut BTreeMap<u128,W>,id:u128,waker:W,available:usize,
     Ghost(overdue):Ghost<Set<u128>>,Ghost(selected):Ghost<Set<u128>>,Ghost(writer):Ghost<bool>)
     ->(marked:Ghost<Set<u128>>)
     requires btree_map_wf(old(waiting)),!old(waiting)@.contains_key(id),selected.contains(id),

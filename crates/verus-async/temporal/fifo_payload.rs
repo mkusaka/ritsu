@@ -6,9 +6,8 @@ fn selected_offer<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Session
     state:&mut Suspended<PPtr<T>,true>,Tracked(h):Tracked<Token<PPtr<T>>>,wake:W,Ghost(left):Ghost<nat>)
     ->(out:(Option<Result<(),T>>,Tracked<Option<Token<PPtr<T>>>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),bound_token(&old(s).writes,&h,old(state)),
-        may_poll(old(q).writers@,old(state).role.ticket,old(q).wn,old(q).closed,old(q).fifo@.len(),old(q).limit,true),
         old(state).role.ticket.is_some(),!queued(old(q).writers@,old(state).role.ticket),
-        !old(q).closed && old(q).fifo@.len()==old(q).limit ==> left>0,
+        !old(q).ready(true,old(state).role.ticket) ==> left>0,
     ensures coupled(final(q),final(s)),
         retry_step()(Retry::Selected(left),outcome(final(q).writers@,final(state).role.ticket,left)),
         out.0.is_some()==out.1@.is_none(),
@@ -33,9 +32,8 @@ fn selected_receive<T,W>(q:&mut Channel<PPtr<T>,W>,Tracked(s):Tracked<&mut Sessi
     state:&mut Suspended<(),false>,Tracked(h):Tracked<Token<()>>,wake:W,Ghost(left):Ghost<nat>)
     ->(out:(Option<Option<T>>,Tracked<Option<Token<()>>>,Option<W>,Option<(u128,W)>))
     requires coupled(old(q),old(s)),bound_token(&old(s).reads,&h,old(state)),
-        may_poll(old(q).readers@,old(state).role.ticket,old(q).rn,old(q).closed,old(q).fifo@.len(),old(q).limit,false),
         old(state).role.ticket.is_some(),!queued(old(q).readers@,old(state).role.ticket),
-        !old(q).closed && old(q).fifo@.len()==0 ==> left>0,
+        !old(q).ready(false,old(state).role.ticket) ==> left>0,
     ensures coupled(final(q),final(s)),
         retry_step()(Retry::Selected(left),outcome(final(q).readers@,final(state).role.ticket,left)),
         out.0.is_some()==out.1@.is_none(),

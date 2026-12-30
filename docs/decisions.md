@@ -354,6 +354,7 @@ row itself only when new evidence confirms or refines it.
 | 0320 | 2026-12-30 | Check a busy local event queue after 50 µs or 32 turns | adopted | Counting alone skipped the first look after a 50 µs turn; use the worker threshold once the queue exists. | [Local executor](local-executor-new-core.md), [regression](../crates/ritsu-core-proto/src/executor.rs) |
 | 0321 | 2026-12-30 | Contain timer observer destruction on cancellation and during unwinding | adopted | One panicking observer escaped cancellation and a second panic during cleanup could abort the process; normal renewal still propagates the first panic. | [Hostile callbacks](../crates/ritsu-core-proto/src/driver_tests.rs), [timer store](../crates/ritsu-core-proto/src/timers.rs) |
 | 0322 | 2026-12-30 | Exclude retired entries from live task samples, not shutdown accounting | adopted | Sampling from a detached output destructor found 1 task instead of 0 because the owner removes its last retired slot on the next queue visit. | [Regression](../crates/ritsu-core-proto/src/runtime/retirement.rs), [inventory](../crates/ritsu-core-proto/src/runtime/inspect.rs) |
+| 0323 | 2026-12-30 | Keep both overdue ticket sets in the FIFO proof journal | adopted | One free slot with one overdue writer admits no new send, and a count alone cannot identify which retries have priority. | [Channel history](record/primitives.md#channel-and-lock-histories) |
 
 ## Sources that disagree
 

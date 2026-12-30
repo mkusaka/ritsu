@@ -7,7 +7,7 @@ proof fn no_blocked_peer<P,W>(r:&Registry<P>,owners:Owners,key:nat,q:Map<u128,W>
     requires registered_ids(r,owners),r.live@.dom()==set![key],
         covers(q,owners.dom(),next,used as int,limit,closed,send),
         closed || if send {used<limit} else {used>0},
-    ensures q.is_empty(),
+    ensures q.is_empty(),forall|k:u128| #[trigger] owners.contains_key(k) ==> r.live@[key].0==Some(k),
 {
     assert forall|k:u128| #[trigger] owners.contains_key(k)
         implies r.live@[key].0==Some(k) by {
@@ -27,6 +27,15 @@ proof fn no_blocked_peer<P,W>(r:&Registry<P>,owners:Owners,key:nat,q:Map<u128,W>
         assert(outstanding(q,owners.dom())==0);
         assert(false);
     }
+}
+
+proof fn no_predecessor(due:Set<u128>,m:Owners,t:Option<u128>)
+    requires due.subset_of(m.dom()),forall|k:u128| #[trigger] m.contains_key(k) ==> t==Some(k),
+    ensures if t.is_some() {rank::ahead(due,t.unwrap())==Set::empty()}else{due==Set::empty()},
+{
+    assert forall|k:u128| #[trigger] due.contains(k) implies t==Some(k) by {assert(m.contains_key(k));}
+    if let Some(id)=t {assert(rank::ahead(due,id) =~= Set::empty());}
+    else {assert(due =~= Set::empty());}
 }
 
 spec fn exclusive_stage<T,W>(q:&Channel<T,W>,send:bool)->Retry {
@@ -65,6 +74,8 @@ fn sole_send<T,W>(pair:&mut Pair<T,W>,side:&Side<true,true>,call:UniqueCall<PPtr
         let q=&pair.channel;
         no_blocked_peer(&pair.session@.writes,q.log@.wl,call.token@.key(),q.writers@,q.wn,
             q.closed,q.fifo@.len(),q.limit,true);
+        valid_role(&pair.session.borrow().writes,call.token.borrow(),&call.state,q.log@.wl);
+        no_predecessor(q.wd@,q.log@.wl,call.state.role.ticket);
     }
     let UniqueCall{mut state,token,member}=call;
     let (result,_,old_wake,reader,writer)=write_poll(&mut pair.channel,
@@ -92,6 +103,8 @@ fn sole_receive<T,W>(pair:&mut Pair<T,W>,side:&Side<false,true>,call:UniqueCall<
         let q=&pair.channel;
         no_blocked_peer(&pair.session@.reads,q.log@.rl,call.token@.key(),q.readers@,q.rn,
             q.closed,q.fifo@.len(),q.limit,false);
+        valid_role(&pair.session.borrow().reads,call.token.borrow(),&call.state,q.log@.rl);
+        no_predecessor(q.rd@,q.log@.rl,call.state.role.ticket);
     }
     let UniqueCall{mut state,token,member}=call;
     let (result,_,old_wake,writer)=read_poll(&mut pair.channel,

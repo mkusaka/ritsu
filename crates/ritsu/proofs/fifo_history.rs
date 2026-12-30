@@ -1,7 +1,10 @@
 // One induction invariant for live futures, both ordered observer maps,
 // the actual payload deque and the accepted, delivered and discarded
 // histories. Each operation is one mutex cut, in any interleaving.
+#[path = "fair_channel.rs"]
+mod rank;
 include!("suspension.rs");
+include!("shared/fifo_due.rs");
 
 verus! {
 spec fn detached_maps<W>(r:Map<u128,W>,w:Map<u128,W>,
@@ -18,6 +21,8 @@ struct Channel<T,W> {
     closed:bool,
     readers:BTreeMap<u128,W>,
     writers:BTreeMap<u128,W>,
+    rd:BTreeSet<u128>,
+    wd:BTreeSet<u128>,
     rn:u128,
     wn:u128,
     log:Ghost<Journal<T>>,
@@ -70,14 +75,34 @@ proof fn move_offer<T>(m:Owners,f:nat,prior:Option<u128>,next:Option<u128>,value
 }
 
 impl<T,W> Channel<T,W> {
-    // Only a call on the same endpoint direction can take away a
-    // retry opportunity. Opposite calls and closure preserve it.
+    spec fn waiting(self,send:bool)->Map<u128,W> {
+        if send {self.writers@}else{self.readers@}
+    }
+
+    spec fn owners(self,send:bool)->Owners {
+        if send {self.log@.wl}else{self.log@.rl}
+    }
+
+    spec fn ready(self,send:bool,t:Option<u128>)->bool {
+        if send {entitled(self.wd@,t,self.limit-self.fifo@.len(),self.closed)}
+        else {entitled(self.rd@,t,self.fifo@.len() as int,self.closed)}
+    }
+
+    spec fn can_poll(self,send:bool,t:Option<u128>)->bool {
+        t.is_some() || self.ready(send,t) || (if send {self.wn}else{self.rn})<u128::MAX
+    }
+
+    // Physical supply, not admission.
     spec fn accessible(self,send:bool)->bool {
         self.closed || if send {self.fifo@.len()<self.limit} else {self.fifo@.len()>0}
     }
 
     spec fn inv(self)->bool {
         &&& self.limit>0
+        &&& btree_set_wf(&self.rd) && btree_set_wf(&self.wd)
+        &&& self.rd@.subset_of(self.log@.rl.dom()) && self.wd@.subset_of(self.log@.wl.dom())
+        &&& ranked(self.readers@,self.log@.rl.dom(),self.fifo@.len())
+        &&& ranked(self.writers@,self.log@.wl.dom(),if self.fifo@.len()<self.limit {1nat}else{0nat})
         &&& unique(self.log@.rl) && unique(self.log@.wl)
         &&& backed(self.log@.wl,self.log@.private)
         &&& btree_map_wf(&self.readers) && btree_map_wf(&self.writers)
@@ -94,7 +119,8 @@ impl<T,W> Channel<T,W> {
 
     fn empty(limit:usize)->(out:Self)
         requires limit>0,
-        ensures out.inv(),!out.closed,out.limit==limit,out.log@.offered==0,
+        ensures out.inv(),!out.closed,out.limit==limit,out.log@.offered==0,out.wn==0,out.rn==0,
+            out.fifo@.len()==0,out.wd@==Set::empty(),out.rd@==Set::empty(),
             out.log@.rl==Map::<u128,nat>::empty(),out.log@.wl==Map::<u128,nat>::empty(),
             out.log@.private==Map::<nat,T>::empty(),
     {
@@ -102,6 +128,7 @@ impl<T,W> Channel<T,W> {
         let out=Self{
             fifo:VecDeque::new(),limit,closed:false,
             readers:BTreeMap::new(),writers:BTreeMap::new(),rn:0,wn:0,
+            rd:BTreeSet::new(),wd:BTreeSet::new(),
             log:Ghost(Journal{rl:Map::empty(),wl:Map::empty(),offered:zero,
             private:Map::empty(),returned:seq![],cancelled:seq![],
             accepted:seq![],delivered:seq![],discarded:seq![]}),
@@ -132,7 +159,8 @@ impl<T,W> Channel<T,W> {
     fn begin_offer(&mut self,value:T,Ghost(f):Ghost<nat>)->(state:Suspended<T,true>)
         requires old(self).inv(),!old(self).log@.private.contains_key(f),
             assigned(old(self).log@.wl,f,None),
-        ensures final(self).limit==old(self).limit,
+        ensures final(self).limit==old(self).limit,final(self).wn==old(self).wn,final(self).rn==old(self).rn,
+            final(self).rd@==old(self).rd@,final(self).wd@==old(self).wd@,
             old(self).readers@==final(self).readers@,old(self).writers@==final(self).writers@,
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
@@ -154,16 +182,73 @@ impl<T,W> Channel<T,W> {
         suspend::<_,true>(value)
     }
 
+    // Only a new exclusive borrow can establish that the previous owner
+    // cannot poll again. Rebind its waiting key, never its private value.
+    fn recover_exclusive<const SEND:bool>(&mut self,role:&mut RetryRole<SEND>,Ghost(f):Ghost<nat>)
+        requires old(self).inv(),SEND ==> old(self).log@.private.contains_key(f),
+            assigned(old(self).owners(SEND),f,old(role).ticket),
+        ensures final(self).inv(),final(self).fifo@==old(self).fifo@,
+            final(self).readers@==old(self).readers@,final(self).writers@==old(self).writers@,
+            final(self).rd@==old(self).rd@,final(self).wd@==old(self).wd@,
+            final(self).rn==old(self).rn,final(self).wn==old(self).wn,
+            final(self).closed==old(self).closed,final(self).limit==old(self).limit,
+            final(role).ticket.is_some()==(old(role).ticket.is_some() || !old(self).waiting(SEND).is_empty()),
+            ({
+                let q=old(self).waiting(SEND);
+                let m=old(self).owners(SEND);
+                let t=final(role).ticket;
+                let now=update(m,f,None,t);
+                &&& assigned(now,f,t)
+                &&& now.dom()==m.dom()
+                &&& final(self).log@==if SEND {Journal{wl:now,..old(self).log@}}
+                    else {Journal{rl:now,..old(self).log@}}
+                &&& if old(role).ticket.is_some() {t==old(role).ticket && now==m}
+                    else if q.is_empty() {t.is_none() && now==m}
+                    else {t.is_some() && q.contains_key(t.unwrap()) && m[t.unwrap()]!=f
+                        && forall|j:u128| #[trigger] q.contains_key(j) ==> t.unwrap()<=j}
+            }),
+    {
+        if role.ticket.is_none() {
+            role.ticket=if SEND {first(&self.writers)}else{first(&self.readers)};
+            proof {
+                let mut history=self.log@;
+                let m=self.owners(SEND);
+                let now=update(m,f,None,role.ticket);
+                if let Some(id)=role.ticket {
+                    assert(m.contains_key(id));
+                    assert(m[id]!=f);
+                    assert(now.dom() =~= m.dom());
+                    assert forall|k:u128| #[trigger] now.contains_key(k) implies assigned(now,now[k],Some(k)) by {
+                        if k!=id {
+                            assert(m.contains_key(k));
+                            assert(assigned(m,m[k],Some(k)));
+                        }
+                    }
+                }
+                if SEND {history.wl=now;} else {history.rl=now;}
+                self.log=Ghost(history);
+            }
+        } else {
+            proof {
+                let m=self.owners(SEND);
+                assert(update(m,f,None,role.ticket) =~= m);
+            }
+        }
+    }
+
     // The first fast attempt is admitted only for a ready queue.
     // Registration, spurious repolls and selected retry all use waited.
     fn send_turn(&mut self,state:&mut Suspended<T,true>,wake:W,waited:bool,Ghost(f):Ghost<nat>)
         ->(out:(Option<Result<(),T>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
         requires old(self).inv(),old(self).owns(f,*old(state)),
-            may_poll(old(self).writers@,old(state).role.ticket,old(self).wn,old(self).closed,old(self).fifo@.len(),old(self).limit,true),
-            !waited ==> old(state).role.ticket.is_none() &&
-                (old(self).closed || old(self).fifo@.len()<old(self).limit),
+            old(self).can_poll(true,old(state).role.ticket),
+            !waited ==> old(state).role.ticket.is_none() && old(self).ready(true,None),
         ensures final(self).limit==old(self).limit,
             !waited ==> out.3.is_none(),
+            out.0.is_some() || old(state).role.ticket.is_some() ==> final(self).wn==old(self).wn,
+            final(self).rd@==old(self).rd@,
+            final(self).wd@==due_after(old(self).writers@,old(self).wd@,old(state).role.ticket,out.0.is_some()),
+            out.0.is_none() && old(state).role.ticket.is_some() ==> final(state).role.ticket==old(state).role.ticket,
             watch_change(old(self).writers@,final(self).writers@,final(state).role.ticket,Some(wake),out.1,out.3),
             old(self).accessible(false) ==> final(self).accessible(false),
             removal(old(self).readers@,final(self).readers@,out.2),out.0.is_none() ==> out.2.is_none(),
@@ -174,7 +259,7 @@ impl<T,W> Channel<T,W> {
             out.0.is_some()==final(state).role.ticket.is_none(),
             out.0.is_some()==!final(self).log@.private.contains_key(f),
             out.0.is_some()==(!queued(old(self).writers@,old(state).role.ticket)
-                && (old(self).closed || old(self).fifo@.len()<old(self).limit)),
+                && old(self).ready(true,old(state).role.ticket)),
             final(self).log@==(Journal{
                 wl:update(old(self).log@.wl,f,old(state).role.ticket,final(state).role.ticket),
                 accepted:if out.0.is_some() && out.0.unwrap().is_ok() {old(self).log@.accepted.push(old(state).payload.unwrap())}else{old(self).log@.accepted},
@@ -198,9 +283,21 @@ impl<T,W> Channel<T,W> {
         let before=self.wn;
         assert(prior.is_some() ==> self.log@.wl.contains_key(prior.unwrap()));
         assert(!self.log@.wl.contains_key(self.wn));
-        let out=send(&mut self.fifo,self.closed,self.limit,&mut state.payload,
-            &mut self.readers,&mut self.writers,self.rn,&mut self.wn,&mut state.role.ticket,
-            wake,waited,Ghost(self.log@.rl.dom()),Ghost(self.log@.wl.dom()));
+        let used=self.fifo.len();
+        let (grant,observer)=prepare(&mut self.writers,&mut self.wd,&mut self.wn,&mut state.role.ticket,
+            wake,used,self.limit,self.closed,true,Ghost(self.log@.wl.dom()));
+        let out=if grant {
+            let result=send(&mut self.fifo,self.closed,self.limit,&mut state.payload,
+                &mut self.readers,&mut self.writers,self.rn,&mut self.wn,&mut state.role.ticket,
+                observer.unwrap(),waited,Ghost(self.log@.rl.dom()),Ghost(self.log@.wl.dom()));
+            proof {
+                assert(result.0.is_some());
+                rerank(old(self).readers@,self.readers@,self.log@.rl.dom(),None,result.2,used as nat,self.fifo@.len());
+                rerank(old(self).writers@,self.writers@,self.log@.wl.dom(),prior,result.3,
+                    if used<self.limit {1nat}else{0nat},if self.fifo@.len()<self.limit {1nat}else{0nat});
+            }
+            result
+        } else {(None,observer,None,None)};
         let ghost mut history=self.log@;
         proof {
             advance(history.wl,f,prior,state.role.ticket,before);
@@ -231,12 +328,17 @@ impl<T,W> Channel<T,W> {
     fn receive_turn(&mut self,state:&mut Suspended<(),false>,wake:W,Ghost(f):Ghost<nat>)
         ->(out:(Option<Option<T>>,Option<W>,Option<(u128,W)>))
         requires old(self).inv(),old(state).payload.is_some(),
-            may_poll(old(self).readers@,old(state).role.ticket,old(self).rn,old(self).closed,old(self).fifo@.len(),old(self).limit,false),
+            old(self).can_poll(false,old(state).role.ticket),
             assigned(old(self).log@.rl,f,old(state).role.ticket),
         ensures final(self).limit==old(self).limit,
+            final(self).wd@==old(self).wd@,
+            final(self).rd@==due_after(old(self).readers@,old(self).rd@,old(state).role.ticket,out.0.is_some()),
+            out.0.is_some() || old(state).role.ticket.is_some() ==> final(self).rn==old(self).rn,
+            out.0.is_none() && old(state).role.ticket.is_some() ==> final(state).role.ticket==old(state).role.ticket,
             watch_change(old(self).readers@,final(self).readers@,final(state).role.ticket,Some(wake),out.1,None),
             old(self).accessible(true) ==> final(self).accessible(true),
             removal(old(self).writers@,final(self).writers@,out.2),out.0.is_none() ==> out.2.is_none(),
+            out.0.is_some() && old(self).fifo@.len()==old(self).limit && !old(self).writers@.is_empty() ==> out.2.is_some(),
             final(self).inv(),final(self).log@.accepted==old(self).log@.accepted,
             final(self).closed==old(self).closed,final(self).log@.wl==old(self).log@.wl,
             final(self).log@.private==old(self).log@.private,
@@ -247,7 +349,7 @@ impl<T,W> Channel<T,W> {
                 ..old(self).log@}),
             out.0.is_some()==final(state).payload.is_none(),out.0.is_some()==final(state).role.ticket.is_none(),
             out.0.is_some()==(!queued(old(self).readers@,old(state).role.ticket)
-                && (old(self).closed || old(self).fifo@.len()>0)),
+                && old(self).ready(false,old(state).role.ticket)),
             match out.0 {
                 None=>queued(final(self).readers@,final(state).role.ticket) && final(self).fifo@==old(self).fifo@,
                 Some(None)=>old(self).closed && old(self).fifo@.len()==0 && final(self).fifo@==old(self).fifo@,
@@ -261,8 +363,20 @@ impl<T,W> Channel<T,W> {
         let ghost mut history=self.log@;
         assert(prior.is_some() ==> history.rl.contains_key(prior.unwrap()));
         assert(!history.rl.contains_key(self.rn));
-        let out=receive(&mut self.fifo,self.closed,self.limit,&mut self.readers,&mut self.writers,
-            &mut self.rn,self.wn,&mut state.role.ticket,wake,Ghost(history.rl.dom()),Ghost(history.wl.dom()));
+        let used=self.fifo.len();
+        let (grant,observer)=prepare(&mut self.readers,&mut self.rd,&mut self.rn,&mut state.role.ticket,
+            wake,used,self.limit,self.closed,false,Ghost(history.rl.dom()));
+        let out=if grant {
+            let result=receive(&mut self.fifo,self.closed,self.limit,&mut self.readers,&mut self.writers,
+                &mut self.rn,self.wn,&mut state.role.ticket,observer.unwrap(),Ghost(history.rl.dom()),Ghost(history.wl.dom()));
+            proof {
+                assert(result.0.is_some());
+                rerank(old(self).readers@,self.readers@,history.rl.dom(),prior,None,used as nat,self.fifo@.len());
+                rerank(old(self).writers@,self.writers@,history.wl.dom(),None,result.2,
+                    if used<self.limit {1nat}else{0nat},if self.fifo@.len()<self.limit {1nat}else{0nat});
+            }
+            result
+        } else {(None,observer,None)};
         if out.0.is_some() {consume_pending(state);}
         proof {
             advance(history.rl,f,prior,state.role.ticket,before);
@@ -281,6 +395,7 @@ impl<T,W> Channel<T,W> {
     fn batch_turn(&mut self,buffer:&mut VecDeque<T>)->(out:(bool,Option<(u128,W)>))
         requires old(self).inv(),old(buffer)@.len()==0,
         ensures final(self).limit==old(self).limit,
+            final(self).rd@==old(self).rd@,final(self).wd@==old(self).wd@,
             removal(old(self).writers@,final(self).writers@,out.1),old(self).readers@==final(self).readers@,
             old(self).accessible(true) ==> final(self).accessible(true),
             final(self).closed==old(self).closed,
@@ -294,6 +409,8 @@ impl<T,W> Channel<T,W> {
         let result=receive_batch(&mut self.fifo,buffer,self.closed,self.limit,&mut self.writers,
             self.wn,Ghost(history.wl.dom()));
         proof {
+            rerank(old(self).writers@,self.writers@,history.wl.dom(),None,result.1,
+                if buffer@.len()<self.limit {1nat}else{0nat},1);
             history.delivered=history.delivered+buffer@;
             assert(history.accepted =~= history.delivered+self.fifo@+history.discarded);
         }
@@ -305,6 +422,7 @@ impl<T,W> Channel<T,W> {
         ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<VecDeque<T>>))
         requires old(self).inv(),
         ensures final(self).limit==old(self).limit,
+            final(self).rd@==old(self).rd@,final(self).wd@==old(self).wd@,
             detached_maps(old(self).readers@,old(self).writers@,out.0),
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
@@ -337,6 +455,7 @@ impl<T,W> Channel<T,W> {
         ->(out:(T,Option<W>,Option<(u128,W)>))
         requires old(self).inv(),old(self).owns(f,state),
         ensures final(self).limit==old(self).limit,
+            final(self).rd@==old(self).rd@,final(self).wd@==remove_ticket(old(self).wd@,state.role.ticket),
             watch_change(old(self).writers@,final(self).writers@,state.role.ticket,None,out.1,out.2),
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
@@ -356,10 +475,13 @@ impl<T,W> Channel<T,W> {
     {
         let prior=state.role.ticket;
         let ghost mut history=self.log@;
+        if let Some(id)=prior {reservation::release(&mut self.wd,id);}
         let (old_wake,forward)=drop_subscription(&mut state.role,&mut self.readers,&mut self.writers,
             self.wn,self.fifo.len(),self.limit,self.closed,Ghost(history.wl),Ghost(f));
         let value=consume_pending(&mut state);
         proof {
+            let n=if self.fifo@.len()<self.limit {1nat}else{0nat};
+            rerank(old(self).writers@,self.writers@,history.wl.dom(),prior,forward,n,n);
             move_unique(history.wl,f,prior,None);
             move_offer(history.wl,f,prior,None,history.private);
             history.wl=update(history.wl,f,prior,None);
@@ -381,6 +503,7 @@ impl<T,W> Channel<T,W> {
         ->(out:(Option<W>,Option<(u128,W)>))
         requires old(self).inv(),assigned(old(self).log@.rl,f,state.role.ticket),
         ensures final(self).limit==old(self).limit,
+            final(self).wd@==old(self).wd@,final(self).rd@==remove_ticket(old(self).rd@,state.role.ticket),
             watch_change(old(self).readers@,final(self).readers@,state.role.ticket,None,out.0,out.1),
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
@@ -395,9 +518,14 @@ impl<T,W> Channel<T,W> {
     {
         let prior=state.role.ticket;
         let ghost mut history=self.log@;
+        if let Some(id)=prior {reservation::release(&mut self.rd,id);}
         let result=drop_subscription(&mut state.role,&mut self.readers,&mut self.writers,
             self.rn,self.fifo.len(),self.limit,self.closed,Ghost(history.rl),Ghost(f));
-        proof {move_unique(history.rl,f,prior,None);history.rl=update(history.rl,f,prior,None);}
+        proof {
+            rerank(old(self).readers@,self.readers@,history.rl.dom(),prior,result.1,self.fifo@.len(),self.fifo@.len());
+            move_unique(history.rl,f,prior,None);
+            history.rl=update(history.rl,f,prior,None);
+        }
         self.log=Ghost(history);
         result
     }

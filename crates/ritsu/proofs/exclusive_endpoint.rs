@@ -62,10 +62,8 @@ impl<T,W> Pair<T,W> {
         requires old(self).valid(),call.owns(&old(self).session@.writes,side),
             side.rights@.destructor.id()==old(self).groups@.id(),
             action.is_some() && !waited ==> call.state.role.ticket.is_none()
-                && (old(self).channel.closed || old(self).channel.fifo@.len()<old(self).channel.limit),
-            action.is_some() ==> may_poll(old(self).channel.writers@,call.state.role.ticket,
-                old(self).channel.wn,old(self).channel.closed,old(self).channel.fifo@.len(),
-                old(self).channel.limit,true),
+                && old(self).channel.ready(true,None),
+            action.is_some() ==> old(self).channel.can_poll(true,call.state.role.ticket),
         ensures final(self).valid(),final(self).groups==old(self).groups,
             final(self).session@.reads==old(self).session@.reads,
             out.0.valid(&final(self).session@.writes,side,&call),
@@ -101,9 +99,7 @@ impl<T,W> Pair<T,W> {
         ->(out:(ExclusiveTurn<(),false>,Option<Option<T>>,Option<W>,Option<(u128,W)>,Option<(u128,W)>))
         requires old(self).valid(),call.owns(&old(self).session@.reads,side),
             side.rights@.destructor.id()==old(self).groups@.id(),
-            action.is_some() ==> may_poll(old(self).channel.readers@,call.state.role.ticket,
-                old(self).channel.rn,old(self).channel.closed,old(self).channel.fifo@.len(),
-                old(self).channel.limit,false),
+            action.is_some() ==> old(self).channel.can_poll(false,call.state.role.ticket),
         ensures final(self).valid(),final(self).groups==old(self).groups,
             final(self).session@.writes==old(self).session@.writes,
             out.0.valid(&final(self).session@.reads,side,&call),

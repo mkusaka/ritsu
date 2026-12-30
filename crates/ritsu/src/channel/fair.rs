@@ -73,10 +73,10 @@ impl FairQueue {
         if self.waiting.contains(id) {
             (_, turn.retired) = self.waiting.poll_retry(ticket, waker, false);
         } else if closed || self.admits(id, available) {
-            self.overdue.remove(&id);
+            reservation::release(&mut self.overdue, id);
             (turn.granted, turn.retired) = self.waiting.poll_retry(ticket, waker, true);
         } else {
-            self.overdue.insert(id);
+            reservation::mark(&mut self.overdue, id);
             // The remaining units belong to older waiters, and enough of those are
             // awake. So nobody has to be woken. See proofs/fair_channel.rs.
             self.waiting.restore(id, waker);
@@ -91,7 +91,7 @@ impl FairQueue {
     /// Remove a registration, if it is still waiting, and its reservation.
     pub(super) fn abandon(&mut self, ticket: &mut Option<Ticket>) -> (Option<Waker>, bool) {
         if let Some(id) = ticket {
-            self.overdue.remove(id);
+            reservation::release(&mut self.overdue, *id);
         }
         self.waiting.abandon(ticket)
     }

@@ -63,6 +63,7 @@ fn cancel<W>(q:&mut BTreeMap<u128,W>,ticket:&mut Option<u128>,next:u128,
         out.0.is_some()==old(q)@.contains_key(old(ticket).unwrap()),
         out.0.is_some() ==> out.1.is_none(),
         out.1.is_some() ==> !closed && !old(q)@.contains_key(old(ticket).unwrap()),
+        !old(q)@.is_empty() && out.0.is_none() && (if sending {used<limit} else {used>0}) ==> out.1.is_some(),
         if let Some((id,w))=out.1 {
             old(q)@.contains_key(id) && old(q)@[id]==w && final(q)@==old(q)@.remove(id)
             && forall|j:u128| #[trigger] old(q)@.contains_key(j) ==> id<=j
@@ -183,6 +184,9 @@ fn send<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,value:&mut Option<T>,
         may_poll(old(writers)@,*old(ticket),*old(wn),closed,old(fifo)@.len(),limit,true),old(ticket).is_some() ==> waited && wl.contains(old(ticket).unwrap()),
         !waited ==> closed || old(fifo)@.len()<limit,
     ensures !waited ==> out.3.is_none(),
+        out.0.is_some() ==> *final(wn)==*old(wn),
+        out.0.is_some() && !closed && !old(readers)@.is_empty() ==> out.2.is_some(),
+        out.0.is_some() && waited && !closed && final(fifo)@.len()<limit && !old(writers)@.is_empty() ==> out.3.is_some(),
         watch_change(old(writers)@,final(writers)@,*final(ticket),Some(observer),out.1,out.3),
         removal(old(readers)@,final(readers)@,out.2),out.0.is_none() ==> out.2.is_none(),
         btree_map_wf(final(readers)),btree_map_wf(final(writers)),
@@ -229,7 +233,9 @@ fn receive<T,W>(fifo:&mut VecDeque<T>,closed:bool,limit:usize,
         covers(old(readers)@,rl,*old(rn),old(fifo)@.len() as int,limit,closed,false),
         covers(old(writers)@,wl,wn,old(fifo)@.len() as int,limit,closed,true),
         may_poll(old(readers)@,*old(ticket),*old(rn),closed,old(fifo)@.len(),limit,false),old(ticket).is_some() ==> rl.contains(old(ticket).unwrap()),
-    ensures watch_change(old(readers)@,final(readers)@,*final(ticket),Some(observer),out.1,None),
+    ensures out.0.is_some() ==> *final(rn)==*old(rn),
+        out.0.is_some() && old(fifo)@.len()==limit && limit>0 && !old(writers)@.is_empty() ==> out.2.is_some(),
+        watch_change(old(readers)@,final(readers)@,*final(ticket),Some(observer),out.1,None),
         removal(old(writers)@,final(writers)@,out.2),out.0.is_none() ==> out.2.is_none(),
         btree_map_wf(final(readers)),btree_map_wf(final(writers)),
         covers(final(readers)@,revised(rl,*old(ticket),*final(ticket)),*final(rn),
@@ -278,6 +284,7 @@ fn receive_batch<T,W>(fifo:&mut VecDeque<T>,out:&mut VecDeque<T>,closed:bool,lim
         btree_map_wf(final(writers)),covers(final(writers)@,wl,wn,0,limit,closed,true),
         final(fifo)@.len()==0,final(out)@==old(fifo)@,result.0==(old(fifo)@.len()>0),
         result.1.is_some() ==> old(fifo)@.len()==limit,
+        old(fifo)@.len()==limit && limit>0 && !old(writers)@.is_empty() ==> result.1.is_some(),
 {
     let before=fifo.len();
     if !payload_transfer::batch(fifo,out) {return (false,None);}
