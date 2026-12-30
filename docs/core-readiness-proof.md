@@ -43,7 +43,10 @@ source is checked separately, before the operation.
 ## What leaves the table?
 
 The guard holds the actual [Table](../crates/ritsu-core-proto/src/waiters.rs).
-Its counts are lengths of sequences of values, not independent counters.
+In the proof, a vstd write handle transfers the exclusive table and both word
+views on a successful lock and the matching release. This does not prove the
+native mutex, poisoning or unwinding. Its counts are lengths of sequences of
+values, not independent counters.
 `take_all` returns the exact sequence, empties just that row and preserves both
 last numbers. In `Many` it moves the entire numbered deque, not a copy.
 `detach_both` composes two opposite-side takes and a repeat without an

@@ -82,6 +82,8 @@ including the final branch to the event queue or the worker's bell. They
 are not a proof of the entire driver. The cuts require the corresponding
 worker lock and seat, normal return, and completion of outstanding calls.
 Actual signal delivery and progress of the worker are outside the proof.
+An offer is withdrawn only after the matching locked observation of zero
+movable work; clearing the offer bit does not itself prove the queue empty.
 
 ### Timer registrations and the role
 
@@ -99,8 +101,10 @@ park CAS prevents it; a wake after it owes a ring or coalesces. A delayed
 wake can address the old holder, but its successor takes the role **after**
 publication and scans anew, even if the worker number repeats. A nonblocking
 look does not sleep. With no holder, `used` and `attend` cover the need to
-look, not a particular alarm. The lookout below is not a substitute for a
-missing wake. The source checks pin the add, retry, fresh scan and fallback
+look, not a particular alarm. Checked addition uses a finite, refundable
+registration credit; the native driver must supply a distinct credit for
+each live or provisional timer or source. The lookout below is not a
+substitute for a missing wake. The source checks pin the add, retry, fresh scan and fallback
 calls; they do not transfer the tracked borrow between proof roots.
 
 ## Rest and rescue on the shared event queue
