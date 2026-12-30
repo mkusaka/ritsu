@@ -70,7 +70,48 @@ awaits its listener. The extra flag in `PollState` and reliance on eventual
 driver service are costs. The [subscription checks](readiness-loop.md) do
 not prove the new flag invariant or kernel delivery.
 
-## Next experiment, not implemented
+## Linux short-read trial
+
+The [native and hyper trace](http2-native-turns.md) still has two empty
+receives: the first poll after success probes an empty socket, then
+`Attempt::poll_retry` subscribes and probes again to close the race. Decision
+0218 only saves later idle probes. The target here was zero, requiring fewer
+than two and no lost notification. Run `cargo +stable test --locked -p ritsu
+--lib small_request_receives -- --nocapture`. With a deterministic 32-byte
+receive into 4096 bytes and two pending polls, the old and candidate loops
+made **3 → 1 receives, 2 → 0 empty**. This counts callback calls, not Linux
+syscalls or CPU. A delayed report may still cause an extra probe.
+
+Only Linux `PollRead` on streams and their halves uses the new latch. Like
+[the prototype](core-readiness-proof.md), snapshot before receiving and
+clear only that snapshot. For ordinary TCP, rely on the stream rule in
+[epoll(7), Q9](https://man7.org/linux/man-pages/man7/epoll.7.html) for a
+positive partial read with an offer below 1 GiB. Unix streams can stop at
+passed descriptors: require a zero-time input/priority poll confirming no
+readiness as well. That costs one call. RDHUP, HUP, error, priority or
+counter exhaustion permanently disable clearing. Do not infer drain from
+EOF, TLS plaintext, datagrams, generic operations or kqueue.
+
+`Interest` follows the socket across owners. Every epoll read report moves
+the word to a newer even value before waking listeners, even if none exist;
+the last even value stays readable. A successful compare-exchange moves
+an unchanged clearable even value to the following odd value. An intervening
+report defeats that comparison; a later report restores read permission.
+An odd observation acts like WouldBlock, including the subscribed recheck:
+a report before enrollment is visible there, one after enrollment selects
+the ticket. A competing reader may legitimately drain first. Relocation
+adds the new watch before removing the old one and retains the same word.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu/proofs/readiness.rs`
+checks the shared transitions and `racing_report` in both orders. Removing
+`word == seen` fails the preservation assertion; ignoring `stop` fails the
+report postcondition. The atomic modification order, CAS wiring, flag
+translation, syscall contracts and eventual driver service are assumptions,
+not verified by that proof. See the [wait loop](readiness-loop.md) for
+listener coverage. Repeat the Linux serial and loaded screens before adoption:
+the extra atomic update on each read report may outweigh saved calls.
+
+## Original proposals before the short-read trial
 
 1. **Remove the post-subscription receive first.** Keep the first real
    `WouldBlock`. Snapshot a read notification generation before the attempt;

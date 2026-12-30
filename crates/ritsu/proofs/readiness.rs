@@ -48,6 +48,46 @@ macro_rules! check {
 readiness_steps!(check);
 pool_steps!(check);
 
+macro_rules! check_drain {
+    (fn report_read($w:ident:usize,$stop:ident:bool)->usize $report:block
+     fn drain_read($s:ident:usize,$n:ident:usize,$a:ident:usize)->Option<usize> $clear:block) => {
+        verus! {
+            fn report_read($w:usize,$stop:bool)->(out:usize)
+                ensures out % 2 == 0,
+                    $w < usize::MAX - 1 ==> out > $w,
+                    $stop || $w >= usize::MAX - 1 ==> out == usize::MAX - 1,
+            $report
+            fn drain_read($s:usize,$n:usize,$a:usize)->(out:Option<usize>)
+                ensures out.is_some() <==> ($s < usize::MAX - 1 && $s % 2 == 0
+                    && 0 < $n < $a < 1073741824),
+                    out.is_some() ==> out.unwrap() == $s + 1 && out.unwrap() % 2 == 1,
+            $clear
+        }
+    };
+}
+drain_steps!(check_drain);
+
+verus! {
+// One atomic modification order. A later matching drain may consume the report.
+fn racing_report(seen:usize, current:usize, stop:bool, n:usize, asked:usize)
+    requires seen <= current,
+{
+    let reported = report_read(current, stop);
+    let mut word = reported;
+    if let Some(next) = drain_read(seen, n, asked) {
+        if word == seen { word = next; }
+        let after = report_read(next, stop);
+        assert(after % 2 == 0 && after > seen);
+    }
+    assert(word == reported && word % 2 == 0);
+    if stop {
+        let later = report_read(word, false);
+        let drain = drain_read(later, n, asked);
+        assert(drain.is_none());
+    }
+}
+}
+
 verus! {
 fn reuse(stale:u64, previous:u64, listener:u64)
     requires stale <= previous,

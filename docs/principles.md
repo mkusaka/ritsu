@@ -92,6 +92,7 @@ after two weeks: on some kernels, 5.10 among them, a read that was only partly i
 **What stays different:** a task that starts in place delays its parent and does not run beside it. So it is a call of its own, and `spawn` keeps its meaning.
 
 **A repeat is different.** An unrelated wake need not repeat a [stream read](http2-cpu.md) that already blocked after subscription. Refresh the observer instead. This needs a live notification path and the same operation: a caller-supplied callback can change between polls.
+A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct facts: the operation drained the source, and no later report was cleared. A generation comparison supplies only the second. Unix ancillary data can invalidate the first.
 
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 

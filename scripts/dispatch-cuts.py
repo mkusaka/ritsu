@@ -13,12 +13,14 @@ DISPATCH = {
         };
         let bits = event.flags;
         let (read, write) = directions(
-            bits.intersects(Flags::IN | Flags::RDHUP),
+            bits.intersects(Flags::IN | Flags::RDHUP | Flags::PRI),
             bits.contains(Flags::OUT),
             bits.intersects(Flags::ERR | Flags::HUP),
         );
         if read {
-            interest.readers.notify_guarded();
+            interest.report_read(
+                bits.intersects(Flags::RDHUP | Flags::HUP | Flags::ERR | Flags::PRI),
+            );
         }
         if write {
             interest.writers.notify_guarded();
@@ -61,6 +63,23 @@ for name in DISPATCH:
             continue
         raise ValueError(f"accepted {name} mutation at {cut}")
     print(f"Checked {name} event dispatch and rejected three mutations.")
+
+
+# Tie registry::epoll_read and readiness::racing_report to publication and CAS.
+readiness = compact((ROOT / "crates/ritsu/src/io/readiness.rs").read_text())
+for fragment, mutation in (
+    ("""fn report_read(&self, stop: bool) {
+        self.stream.update(Ordering::AcqRel, Ordering::Acquire, |word| {
+            report_read(word, stop)
+        });
+        self.readers.notify_guarded();
+    }""", "report_read(word,stop)"),
+    ("stream.compare_exchange(seen, next, Ordering::AcqRel, Ordering::Acquire)", "seen,"),
+):
+    expected = compact(fragment)
+    if readiness.count(expected) != 1 or expected in readiness.replace(mutation, ""):
+        raise ValueError(f"review stream drain against readiness.rs: {mutation}")
+print("Checked publication before wake and snapshot CAS; rejected two mutations.")
 
 
 RELOCATE = compact("""

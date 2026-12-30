@@ -33,6 +33,8 @@ macro_rules! driver_items {
     };
 }
 readiness_steps!(driver_items);
+#[cfg(any(target_os = "linux", test))]
+drain_steps!(driver_items);
 registry_steps!(driver_items);
 shutdown_steps!(driver_items);
 
@@ -62,6 +64,8 @@ impl Direction {
 
 #[derive(Default)]
 pub(super) struct Interest {
+    #[cfg(any(target_os = "linux", test))]
+    stream: std::sync::atomic::AtomicUsize,
     pub(super) readers: Direction,
     pub(super) writers: Direction,
     // Set before the last notification when the driver has failed.
@@ -69,6 +73,15 @@ pub(super) struct Interest {
 }
 
 impl Interest {
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn report_read(&self, stop: bool) {
+        self.stream
+            .update(Ordering::AcqRel, Ordering::Acquire, |word| {
+                report_read(word, stop)
+            });
+        self.readers.notify_guarded();
+    }
+
     // Exclusive teardown precludes live borrowers. PollState owns its queue.
     pub(super) fn retire_abandoned(&self) {
         self.readers.futures.retire();
@@ -236,6 +249,37 @@ impl<T: AsFd> Async<T> {
             .poll(&mut state.read, cx, op)
     }
 
+    // Recheck the same descriptor latch on both sides of listener enrollment.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn poll_epoll_stream(
+        &self,
+        state: &mut PollState,
+        cx: &mut Context<'_>,
+        asked: usize,
+        mut read: impl FnMut(&T) -> io::Result<usize>,
+    ) -> Poll<io::Result<usize>>
+    where
+        T: 'static,
+    {
+        let stream = &self.interest().stream;
+        self.poll_stream_read(state, cx, |fd| {
+            let seen = stream.load(Ordering::Acquire);
+            if seen % 2 != 0 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let count = read(fd)?;
+            if let Some(next) = drain_read(seen, count, asked) {
+                // Unix ancillary data can split a read with bytes still queued.
+                if std::any::TypeId::of::<T>() == std::any::TypeId::of::<std::net::TcpStream>()
+                    || matches!(check(fd, PollFlags::IN | PollFlags::PRI), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+                {
+                    let _ = stream.compare_exchange(seen, next, Ordering::AcqRel, Ordering::Acquire);
+                }
+            }
+            Ok(count)
+        })
+    }
+
     // Only stream reads can reuse a previous WouldBlock. Feed it through the
     // normal failure and listener checks once, after budget and relocation.
     pub(super) fn poll_stream_read<R>(
@@ -318,6 +362,127 @@ mod tests {
         time::Duration,
     };
     const LIMIT: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn small_request_receives() {
+        let (fd, _peer) = UnixStream::pair().unwrap();
+        let a = Async::new(fd).unwrap();
+        let mut state = PollState::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        for shortcut in [false, true] {
+            let mut calls = 0;
+            let mut receive = |_: &UnixStream| {
+                calls += 1;
+                if calls == 1 {
+                    Ok(32usize)
+                } else {
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
+            };
+            let mut poll = || {
+                if shortcut {
+                    a.poll_epoll_stream(&mut state, &mut cx, 4096, &mut receive)
+                } else {
+                    a.poll_stream_read(&mut state, &mut cx, &mut receive)
+                }
+            };
+            assert!(matches!(poll(), Poll::Ready(Ok(32))));
+            assert!(poll().is_pending());
+            assert!(poll().is_pending());
+            println!(
+                "shortcut={shortcut}: {calls} receives, {} empty/request",
+                calls - 1
+            );
+            assert_eq!(calls, if shortcut { 1 } else { 3 });
+            state = PollState::default();
+        }
+    }
+
+    #[test]
+    fn short_tcp_read_cannot_consume_a_new_report_or_terminal_state() {
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let fd = listener.accept().unwrap().0;
+        peer.write_all(b"a").unwrap();
+        fd.set_read_timeout(Some(LIMIT)).unwrap();
+        assert_eq!(fd.peek(&mut [0]).unwrap(), 1);
+        let a = Async::new(fd).unwrap();
+        let mut state = PollState::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut buf = [0; 8];
+
+        let first = a.poll_epoll_stream(&mut state, &mut cx, 8, |mut fd| {
+            let n = fd.read(&mut buf)?;
+            peer.write_all(b"b").unwrap();
+            a.interest().report_read(false);
+            Ok(n)
+        });
+        assert!(matches!(first, Poll::Ready(Ok(1))));
+        assert_eq!(buf[0], b'a');
+        assert_eq!(a.interest().stream.load(Ordering::Acquire) % 2, 0);
+        a.interest().report_read(true);
+        a.interest().report_read(false);
+        let next = poll_fn(|cx| a.poll_epoll_stream(&mut state, cx, 8, |mut fd| fd.read(&mut buf)));
+        assert_eq!(
+            LocalExecutor::new()
+                .run_until(timeout(LIMIT, next))
+                .unwrap()
+                .unwrap(),
+            1
+        );
+        assert_eq!(buf[0], b'b');
+        assert!(matches!(
+            a.poll_epoll_stream(&mut state, &mut cx, 8, |_| Ok(1)),
+            Poll::Ready(Ok(1))
+        ));
+    }
+
+    #[test]
+    fn drained_waiters_wake_on_half_or_full_close() {
+        for half in [true, false] {
+            let (fd, peer) = UnixStream::pair().unwrap();
+            let a = Async::new(fd).unwrap();
+            let mut states = [PollState::default(), PollState::default()];
+            let (send, wakes) = mpsc::channel();
+            let waker = Waker::from(Arc::new(Signal(send)));
+            let mut cx = Context::from_waker(&waker);
+            assert!(matches!(
+                a.poll_epoll_stream(&mut states[0], &mut cx, 8, |_| Ok(1)),
+                Poll::Ready(Ok(1))
+            ));
+            let mut poll = |state: &mut PollState| {
+                a.poll_epoll_stream(state, &mut cx, 8, |mut fd| fd.read(&mut [0; 8]))
+            };
+            for state in &mut states {
+                assert!(poll(state).is_pending());
+            }
+            if half {
+                peer.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                drop(peer);
+            }
+            // In CI epoll itself must publish the close.
+            #[cfg(target_os = "macos")]
+            a.interest().report_read(true);
+            for state in &mut states {
+                wakes.recv_timeout(LIMIT).unwrap();
+                assert!(matches!(poll(state), Poll::Ready(Ok(0))));
+            }
+        }
+    }
+
+    #[test]
+    fn unix_short_boundary_with_queued_bytes_is_not_a_drain() {
+        let (fd, mut peer) = UnixStream::pair().unwrap();
+        let a = Async::new(fd).unwrap();
+        peer.write_all(b"ab").unwrap();
+        let mut state = PollState::default();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut poll = || a.poll_epoll_stream(&mut state, &mut cx, 8, |mut fd| fd.read(&mut [0]));
+        assert!(matches!(poll(), Poll::Ready(Ok(1))));
+        assert!(matches!(poll(), Poll::Ready(Ok(1))));
+    }
 
     #[test]
     fn failure_is_visible_to_reentrant_reader() {

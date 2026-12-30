@@ -22,6 +22,25 @@ macro_rules! readiness_steps {
     }
 }
 
+// Even: try. Odd: drained. The last even value permanently permits reads.
+// kqueue does not use this step; the readiness proof checks it on both hosts.
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
+macro_rules! drain_steps {
+    ($emit:ident) => {
+        $emit! {
+            fn report_read(word:usize, stop:bool)->usize {
+                if stop || word >= usize::MAX - 2 { usize::MAX - 1 }
+                else if word % 2 == 0 { word + 2 } else { word + 1 }
+            }
+            fn drain_read(seen:usize, count:usize, asked:usize)->Option<usize> {
+                if seen < usize::MAX - 1 && seen % 2 == 0 && count > 0 && count < asked && asked < 1_073_741_824 {
+                    Some(seen + 1)
+                } else { None }
+            }
+        }
+    };
+}
+
 macro_rules! shutdown_steps {
     ($emit:ident) => {
         $emit! {

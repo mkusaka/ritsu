@@ -366,6 +366,7 @@ row itself only when new evidence confirms or refines it.
 | 0332 | 2026-12-30 | Implement Display and Error for Limited | adopted | Both rate acquisition paths now propagate through `?` without erasing the 3 nonblocking rejection reasons. | [Test](../crates/ritsu/tests/time.rs) |
 | 0333 | 2026-12-30 | Show only the status code in ClientResponse Debug | adopted | One numeric field enables `unwrap_err` without a stream bound or exposure of URL, headers, reason phrase or body. | [Test](../crates/ritsu-http/tests/client.rs) |
 | 0334 | 2026-12-30 | Map HTTP schemes in the WebSocket upgrade example | adopted | Two match arms show how to set SameOrigin without adding a conversion API or making HTTP mandatory for standalone handshakes. | [Doctest](../crates/ritsu-ws/src/http.rs) |
+| 0335 | 2026-12-30 | Remember bounded short stream reads on epoll with a checked generation | open | A small fake request makes 0 instead of 2 empty receives without clearing a later report; Unix streams also need a readiness probe and Linux CPU and tails remain open. | [Short-read trial](http2-cpu.md#linux-short-read-trial) |
 
 ## Sources that disagree
 
