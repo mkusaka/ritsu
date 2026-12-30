@@ -3508,3 +3508,15 @@ exercises async wiring, not all schedules. The TCP future layout check is
 separate from CI's idle memory limits. Can a coroutine contract relate the
 pinned, unconstrained read to the same stream on cancellation? Actual polls,
 timers, panic capture and decoder observations remain adapter obligations.
+
+## 2026-12-30 — One report before a new wait
+
+`python3 scripts/run-proofs.py crates/ritsu-core-proto/proofs/readiness.rs`
+checks the exact ticketed store at unlock; `python3 scripts/readiness-proof.py`
+rejects losing a refused ticket, ignoring a live one or returning the wrong
+side. `cargo +stable test --locked -p ritsu-core-proto --lib attempt_tests`
+replays [one intervening clear](core-readiness-proof.md#one-report-without-a-retry)
+with and without promotion. The per-report assertion fails, not a proof
+of stranded data. Kernel delivery, atomics and the moves map remain
+[boundaries](tcb.md#new-core-attempt-boundary). How should an operation
+retain retry debt after another reader clears readiness?

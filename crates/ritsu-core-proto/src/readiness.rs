@@ -189,6 +189,17 @@ pub struct Ticket {
 
 #[cfg(verus_only)]
 verus! {
+pub type Store<W> = Option<(storage::Table<W>, storage::Table<W>, Option<W>)>;
+
+impl Ticket {
+    pub closed spec fn names<W>(self, side: Side, previous: Option<Ticket>, waiter: W, store: Store<W>) -> bool {
+        let number = match previous { Some(t) => Some(t.number), None => None };
+        let (before, after, replaced) = store->0;
+        &&& self.side == side
+        &&& store is Some
+        &&& after.stored(&before, side as int, number, waiter, (self.number, replaced))
+    }
+}
 impl Seen {
     pub closed spec fn bits(self) -> u32 { self.0 }
 }
@@ -432,18 +443,31 @@ impl<W> Readiness<W> {
     /// Wait as one of several, at the end of the row, or in place of its own waiter that is still
     /// there. Refused if the side is ready. Then the old ticket stays as it is.
     #[must_use = "if not, it has to try again"]
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(store): Tracked<&mut Ghost<Store<W>>>
+        requires self.is_sound(),
+        ensures if out {
+            (*final(ticket)) is Some && (*final(ticket))->0.names(side, *old(ticket), waiter, final(store)@)
+        } else { *final(ticket) == *old(ticket) && final(store)@ is None },
+    ))]
     pub fn wait(&self, side: Side, ticket: &mut Option<Ticket>, waiter: W) -> bool {
+        #[cfg(verus_only)]
+        proof! { *store = Ghost(None); }
         let Some(mut table) = self.enter(side) else {
             return false;
         };
+        #[cfg(verus_only)]
+        proof_decl! { let ghost before = table.rows; }
         let number = match ticket {
             Some(ticket) => Some(ticket.number),
             None => None,
         };
         let (number, old) = table.put(side, number, waiter);
         #[cfg(verus_only)]
-        proof! { table.row_has_changed(side as int); }
+        proof! {
+            table.row_has_changed(side as int);
+            *store = Ghost(Some((before, table.rows, old)));
+        }
         self.unlock(table);
         *ticket = Some(Ticket { side, number });
         drop(old);

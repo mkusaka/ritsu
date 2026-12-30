@@ -6,6 +6,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+#[cfg(all(test, unix, not(ritsu_model)))]
+#[path = "attempt_tests.rs"]
+mod attempt_tests;
+
 /// One registration per direction. Keep one state per task and descriptor.
 /// Dropping it cancels both waits without undoing completed I/O.
 #[derive(Default)]
@@ -65,17 +69,17 @@ impl<S: Watch> Io<S> {
         self.poll_registered(&mut state.write, cx, Side::Write, operation)
     }
 
-    fn poll_registered<R>(
+    fn poll_registered<R, F: FnMut(&S) -> io::Result<R>>(
         &self,
         registration: &mut Option<Registration>,
         cx: &mut Context<'_>,
         side: Side,
-        mut operation: impl FnMut(&S) -> io::Result<R>,
+        mut operation: F,
     ) -> Poll<io::Result<R>> {
         // Hand-written polls must try even without a new edge. In particular,
         // the caller can change the operation between two polls.
         let waker = cx.waker();
-        let mut run = |source: &S| loop {
+        let run = |operation: &mut F, source: &S| loop {
             if budget::poll_available(&mut Context::from_waker(waker)).is_pending() {
                 return Ok(Poll::Pending);
             }
@@ -86,7 +90,7 @@ impl<S: Watch> Io<S> {
                 result => return Ok(Poll::Ready(result)),
             }
         };
-        let result = match run(self.get_ref()) {
+        let result = match run(&mut operation, self.get_ref()) {
             Ok(result) => result,
             Err(_) => {
                 let mut subscribed = false;
@@ -106,11 +110,11 @@ impl<S: Watch> Io<S> {
                     });
                     at.wait(side, &mut current.ticket, waker.clone())
                 };
-                match self.attempt(waker, side, wait, &mut run, |_| false) {
+                match self.attempt(waker, side, wait, (&mut operation, run), |_| false) {
                     Poll::Ready(Ok(result)) => result,
                     Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
                     // Data could have arrived between the first try and subscription.
-                    Poll::Pending if subscribed => match run(self.get_ref()) {
+                    Poll::Pending if subscribed => match run(&mut operation, self.get_ref()) {
                         Ok(result) => result,
                         Err(_) => return Poll::Pending,
                     },
