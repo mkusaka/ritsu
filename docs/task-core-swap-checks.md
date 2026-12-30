@@ -23,11 +23,15 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 
 ## Later screen and fixture evidence
 
-With two workers sharing one CPU, the preliminary ARM64 screen measured
-new-core p99 of 846–862 µs against 190–210 µs for the reference, across two
-host medians. The CPU-shortage row remains open; this is not a verdict on
-cgroup quota or on the repaired candidate. See the
-[screen and its revision limits](research-light-load.md#preliminary-arm64-adaptive-screen).
+With two workers sharing one CPU, the archived ARM64 screen measured
+`proto-lazy` p99 of 846–862 µs against 190–210 µs for present Ritsu
+([run 52845587334](https://github.com/mkusaka/ritsu/actions/runs/52845587334)).
+A follow-up review across three hosts found that two exceed the 10% reference
+noise limit; the qualified host still missed at 4.10× present. The half-CPU
+quota cell is separate. The CPU-shortage row remains open; lower activation
+counts do not attribute the delay. Use the request-linked Linux trace trial
+at `3622d2f6` to separate scheduling, event service and time after wake. The
+yield candidate is opt-in and has no qualified matched result.
 
 The three-core protocol harness (`bb059242`) checked 960 replies across 80
 combinations and three arms against each of two rehearsal setups. It checks
