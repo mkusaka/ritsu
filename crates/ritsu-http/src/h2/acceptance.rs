@@ -576,6 +576,68 @@ fn empty_finish_needs_no_budget_reference_at_full_output() {
 }
 
 #[test]
+fn budget_cancel_at_grant() {
+    for retry in [false, true] {
+        let (rt, mut d) = setup();
+        d.wire.io.frame(1, 5, 1, GET);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let x = rx.try_recv().unwrap();
+        let b = &d.budget;
+        let baseline = b.used.load(Relaxed);
+        let full = b.reserve(MIB, true).unwrap();
+        let mut send = Box::pin(x.send(true, true, &[1]));
+        assert!(send.as_mut().poll(&mut cx()).is_pending());
+        assert_eq!(b.used.load(Relaxed), baseline + MIB);
+        drop(full);
+        assert!(b.relieved());
+        x.mail.changed.notify_one();
+        if retry {
+            assert!(send.as_mut().poll(&mut cx()).is_pending());
+            assert_eq!(b.output.load(Relaxed), 1);
+        }
+        drop(send);
+        assert_eq!(b.output.load(Relaxed), 0);
+        assert_eq!(b.used.load(Relaxed), baseline);
+    }
+}
+
+#[test]
+fn budget_cancel_at_limit() {
+    let server = Arc::new(Server(AtomicUsize::new(0), BASE + PAGE));
+    let b = Budget::new(server.clone()).unwrap();
+    let mut holder = Box::pin(async {
+        let _held = b.reserve(PAGE, true).unwrap();
+        pending::<()>().await;
+    });
+    assert!(holder.as_mut().poll(&mut cx()).is_pending());
+    assert!(b.reserve(1, false).is_none());
+    std::thread::scope(|s| {
+        let worker = s.spawn(|| b.reserve(PAGE, true));
+        drop(holder);
+        let held = worker.join().unwrap();
+        let bytes = if held.is_some() { PAGE } else { 0 };
+        assert_eq!(server.0.load(Relaxed), BASE + bytes);
+        assert_eq!(b.output.load(Relaxed), bytes);
+    });
+    let held = b.reserve(PAGE, true).unwrap();
+    assert!(std::panic::catch_unwind(move || {
+        let _held = held;
+        panic!("holder unwound");
+    })
+    .is_err());
+    assert_eq!(b.output.load(Relaxed), 0);
+    assert_eq!(b.used.load(Relaxed), BASE);
+    drop(b);
+    assert_eq!(server.0.load(Relaxed), 0);
+}
+
+#[test]
 fn concurrent_growth_cannot_overbook() {
     use std::sync::Barrier;
     let server = Arc::new(Server::default());
