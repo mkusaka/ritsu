@@ -38,8 +38,8 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.53 #8093 constructor overflows stack with inline timer wheel | No array of wheel levels on constructor stack | `defaults_start_and_invalid_options_are_refused` |
 | 1.53.2 #8562 rejected job destructors under lock | `Elastic::admit` releases state before job captures | `a_failed_thread_start_matters_only_without_any_thread` checks `try_lock` in drop |
 | 1.54 [#8408](https://github.com/tokio-rs/tokio/pull/8408), [issue #8406](https://github.com/tokio-rs/tokio/issues/8406) first blocking thread refused | Elastic counts only its own workers and returns `NoThread` | `a_failed_thread_start_matters_only_without_any_thread` |
-| 1.54.2 #8867 join wake panic escapes task harness | Join notification cannot strand the next observer | `panicking_observers_cannot_strand_the_next_waiter` |
-| 1.54.2 #8868 replaced join waker panics | Replacement commits before retiring the old observer | `replacement_and_withdrawal_dispose_faulty_observers_after_unlock` |
+| 1.54.2 #8867 join wake panic escapes task harness | `reply::resolve` publishes before isolating the wake | `join_observer_panics_cannot_lose_the_result` |
+| 1.54.2 #8868 replaced join waker panics | Replacement commits before retiring the old observer | `join_observer_panics_cannot_lose_the_result` |
 | 1.54.2 #8869 panic payload destructor panics | Secondary failures isolated in task cleanup | `hostile_secondary_payload_cannot_interrupt_a_detached_batch`, `a_panic_ends_one_task_only` (core) |
 | 1.54.2 #8870 local wake panic loses task | Wake and retirement are distinct | `a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic` |
 | 1.54.2 #8880 current-thread driver lost during park | Driver failure wakes remaining listeners | `hostile_callback_cannot_interrupt_failure_broadcast` |
@@ -71,8 +71,8 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.53.2 #8542 permit leaked on panic | Grant has an owner during delivery | `delivery_drop_returns_a_credit_before_exposing_an_owned_permit` |
 | 1.53.2 #8546 mpsc block reclamation wraps | No wrapping block-index reclamation in the FIFO | `fifo_holes_across_nodes_keep_replacement_ownership` |
 | 1.53.2 #8548 impossible permit request | One credit per acquire | `capacity_boundaries` |
-| 1.53.2 #8554 JoinSet observer drop under lock | Parent observer removed before callbacks | `empty_set_releases_parent_before_child_destructor_panics` |
-| 1.53.2 #8558 last receiver wakes under broadcast lock | Observer delivery after publication | `broadcast_wakes_before_eviction` |
+| 1.53.2 #8554 JoinSet observer drop under lock | `Next` retires the parent after unlocking | `join_set_retires_the_parent_outside_the_ready_lock` checks replacement and cancellation |
+| 1.53.2 #8558 last receiver wakes under broadcast lock | No sender-side closed waiter; receiver delivery follows publication | `broadcast_wakes_before_eviction` |
 | 1.53.2 #8560 permit returned twice on panic during send | Commit precedes callbacks | `committed_value_and_turn_survive_failing_callbacks` |
 | 1.53.3 #8618 duplex wakers dropped under lock | Pipe retires observers after unlocking | `pipe_replacement_unlocks_before_retiring` |
 | 1.54 #8371 exhausted budget breaks lock FIFO | Contended locks register even without budget | `blocked_locks_join_the_fifo_on_the_first_exhausted_poll` |

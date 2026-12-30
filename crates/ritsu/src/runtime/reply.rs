@@ -399,6 +399,48 @@ mod tests {
     }
 
     #[test]
+    fn join_observer_panics_cannot_lose_the_result() {
+        use std::{sync::mpsc, task::Wake};
+
+        struct Retired(mpsc::Sender<&'static str>);
+        impl Wake for Retired {
+            fn wake(self: Arc<Self>) {
+                self.0.send("stale wake").unwrap();
+            }
+        }
+        impl Drop for Retired {
+            fn drop(&mut self) {
+                self.0.send("retired").unwrap();
+                panic!("retiring the old observer");
+            }
+        }
+        struct Current(mpsc::Sender<&'static str>);
+        impl Wake for Current {
+            fn wake(self: Arc<Self>) {
+                self.0.send("current wake").unwrap();
+                panic!("waking the new observer");
+            }
+        }
+
+        let (mut worker, mut handle) = pair::<_, Waker>();
+        let (tx, rx) = mpsc::channel();
+        let old = Waker::from(Arc::new(Retired(tx.clone())));
+        let new = Waker::from(Arc::new(Current(tx)));
+        let mut handle = Pin::new(&mut handle);
+        assert!(handle
+            .as_mut()
+            .poll(&mut Context::from_waker(&old))
+            .is_pending());
+        drop(old);
+        let mut cx = Context::from_waker(&new);
+        assert!(handle.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(rx.try_recv().unwrap(), "retired");
+        worker.resolve(Ok(42));
+        assert_eq!(rx.try_recv().unwrap(), "current wake");
+        assert_eq!(handle.poll(&mut cx), Poll::Ready(Ok(42)));
+    }
+
+    #[test]
     fn consuming_a_result_retires_the_receipt_without_dropping_the_handle() {
         let (mut worker, mut handle) = pair::<_, Waker>();
         let before = handle.abort_handle();
