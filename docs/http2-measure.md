@@ -181,7 +181,9 @@ completion. Only stat needs privileged tracepoint access. Sample `cpu-clock`
 every 500,000 CPU ns with 8 KiB DWARF stacks even when hardware is available;
 report missing PMU counts rather than zeros. No client or handshake samples.
 [Classification](../perf/h2_profile.py) assigns one group per sample, leaf
-first, never following a kernel stack back into a user task. Check totals
+first, never following a kernel stack back into a user task. For an empty
+call chain, classify the sampled IP from a second `perf script --hide-call-graph`
+pass in recording order. Require one matching PID per sample. Check totals
 against an independent PID listing from each recording. Multiply each share
 by the server threads' summed `schedstat` CPU delta per request. Inspect the
 40 most frequent leaves and residual groups for inlining, truncation and

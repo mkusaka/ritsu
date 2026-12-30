@@ -35,14 +35,19 @@ def classify(frames):
     return 'kernel other' if kernel else 'other'
 
 
-def summarize(text, pid):
+def summarize(text, flat, pid):
     groups, leaves = Counter(), Counter()
-    for block in re.split(r'\n\s*\n', text.strip()):
+    # Both passes traverse the same recording in timestamp order. An empty
+    # call chain still has a sampled IP in the pass without unwinding.
+    samples = re.split(r'\n\s*\n', text.strip())
+    ips = (line for line in flat.splitlines() if line.strip())
+    for block, ip in zip(samples, ips, strict=True):
         owner, stack = (block.split(None, 1) + [''])[:2]
-        if owner == str(pid) and not stack:
-            groups['other'] += 1
-            leaves['[no stack]'] += 1
-            continue
+        leaf_pid, leaf = ip.split(None, 1)
+        if leaf_pid != str(pid):
+            raise ValueError('unexpected leaf: ' + ip[:160])
+        if not stack:
+            stack = leaf
         frames = re.findall(r'^\s*[0-9a-f]+\s+(.+) \((.+)\)\s*$', stack, re.M)
         if owner != str(pid) or not frames or len(frames) != len(stack.splitlines()):
             raise ValueError('unexpected perf sample: ' + block[:160])
@@ -122,7 +127,8 @@ class Profile:
         print('per request:', values)
         script = ['perf', 'script', '-i', self.data, '--show-lost-events', '-F']
         text = subprocess.check_output([*script, 'pid,ip,sym,dso'], text=True)
-        groups, leaves = summarize(text, self.pid)
+        flat = subprocess.check_output([*script, 'pid,ip,sym,dso', '--hide-call-graph'], text=True)
+        groups, leaves = summarize(text, flat, self.pid)
         total = groups.total()
         # Check the actual recording independently of stack parsing and unwinding.
         owners = subprocess.check_output([*script, 'pid'], text=True).split()
@@ -155,9 +161,14 @@ def self_check():
     555555555557 tokio::runtime::task::poll (h2bench)
 
     42
+''', '''
+    42 ffffffff81000001 tcp_sendmsg ([kernel.kallsyms])
+    42 7ffa12345678 __memcpy_avx_unaligned (libc.so.6)
+    42 555555555555 core::sync::atomic::atomic_add (h2bench)
+    42 555555555556 aes_gcm (h2bench)
 ''', 42)
-    assert groups == {'kernel network': 1, 'copies': 1, 'budget and mailbox': 1, 'other': 1}
-    assert leaves.total() == 4 and leaves['tcp_sendmsg'] == 1
+    assert groups == {'kernel network': 1, 'copies': 1, 'budget and mailbox': 1, 'crypto': 1}
+    assert leaves.total() == 4 and leaves['tcp_sendmsg'] == leaves['aes_gcm'] == 1
     for symbol, group in [('h2::proto::streams::poll', 'HTTP/2 driver'),
                           ('h2bench::native_reply', 'handler side'),
                           ('ritsu::runtime::poll', 'runtime scheduling'),
