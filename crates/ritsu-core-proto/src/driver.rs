@@ -193,6 +193,25 @@ impl Driver {
     /// Deliver what `wait` returned, then the timers that are due. Wakers run without
     /// a lock.
     pub(crate) fn deliver(&self, scratch: &mut Scratch) {
+        self.collect(scratch);
+        crate::task::deliver(&mut scratch.wakers);
+    }
+
+    // The caller excludes park and driver retirement until the wakers are detached.
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn rescue<'a>(&self, scratch: &'a mut Scratch) -> &'a mut Vec<Waker> {
+        self.queue
+            .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
+        #[cfg(feature = "counters")]
+        {
+            crate::metrics::add(43, scratch.events.len() as u64);
+            crate::metrics::fetched(scratch.events.len(), scratch.capacity);
+        }
+        self.collect(scratch);
+        &mut scratch.wakers
+    }
+
+    fn collect(&self, scratch: &mut Scratch) {
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::metrics::useful();
@@ -214,12 +233,14 @@ impl Driver {
             }
         }
         let end = |one| self.duty.remove(one);
+        #[cfg(feature = "counters")]
+        let before = scratch.wakers.len();
         self.timers.take_due(&mut scratch.wakers, end);
         #[cfg(feature = "counters")]
         if !scratch.wakers.is_empty() {
             crate::metrics::useful();
+            crate::metrics::lookout_timers(scratch.wakers.len() - before);
         }
-        crate::task::deliver(&mut scratch.wakers);
     }
 
     #[cfg(not(ritsu_model))]

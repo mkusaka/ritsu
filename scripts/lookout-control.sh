@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# A wrong gate transition must fail its own production contract.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+verus=${VERUS:-.tools/verus-x86-linux/verus}
+work=$(mktemp -d .tools/lookout.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/proofs" "$work/src/runtime"
+cp crates/ritsu-core-proto/proofs/lookout_park.rs "$work/proofs/"
+reject() {
+    python3 scripts/mutate.py crates/ritsu-core-proto/src/runtime/arming.rs "$work/src/runtime/arming.rs" "$2" "$3"
+    if "$verus" "$work/proofs/lookout_park.rs" --verify-only-module arming --verify-function "*$1" >"$work/log" 2>&1 ||
+       ! grep -Fq 'verification results::' "$work/log" ||
+       ! grep -Fq 'postcondition not satisfied' "$work/log" || ! grep -Fq "$4" "$work/log"; then
+        cat "$work/log" >&2
+        exit 1
+    fi
+    echo "Rejected $1: $5 (postcondition not satisfied: $4)"
+}
+reject new 'quiet: false,' 'quiet: true,' '!out.quiet' 'initial quiet credit'
+reject enter 'self.sleepers += 1;' 'self.sleepers += 0;' 'old(self).sleepers + 1' 'missing sleeper'
+reject leave 'let signal = self.resting;' 'let signal = false;' 'signal == old(self).resting' 'arming skipped'
+reject leave 'self.quiet = false;' 'self.quiet = true;' '!final(self).quiet' 'wake forgotten between looks'
+reject look 'all && self.quiet;' 'all;' 'out is Rest' 'rest too early'
+reject look $'if self.sleepers != 0 {\n            return Action::Wait;' $'if self.sleepers != 0 {\n            return Action::Collect;' 'out is Collect' 'collect with a sleeper'
+reject look $'if before[i] != now[i] {\n                return Action::Wait;' $'if before[i] != now[i] {\n                return Action::Collect;' 'out is Collect' 'ignore progress'
+reject stop 'self.stopped = true;' 'self.stopped = false;' 'final(self).stopped' 'poll after retirement'

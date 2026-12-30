@@ -108,6 +108,37 @@ fn a_result_does_not_wait_for_whoever_gets_the_place() {
 }
 
 #[test]
+#[cfg(not(miri))]
+fn a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown() {
+    let runtime = Builder::new(1).build().unwrap();
+    let (waker, gate) = blocks();
+    let (release, wait) = mpsc::channel::<()>();
+    let (registered, ready) = mpsc::channel();
+    let first = runtime.spawn(async move {
+        let mut timer = Box::pin(sleep(Duration::from_millis(2)));
+        std::future::poll_fn(|cx| {
+            assert!(timer.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        registered.send(()).unwrap();
+        timer.await;
+    });
+    ready.recv_timeout(SHORT).unwrap();
+    let worker = runtime.spawn(async move {
+        let mut later = Box::pin(sleep(Duration::from_millis(3)));
+        assert!(poll(&mut later, &waker).is_pending());
+        wait.recv_timeout(LONG).unwrap();
+    });
+    gate.is_blocked();
+    release.send(()).unwrap();
+    soon(move || block_on(worker)).unwrap();
+    soon(move || block_on(first)).unwrap();
+    soon(move || runtime.shutdown(SHORT)).unwrap();
+    drop(gate);
+}
+
+#[test]
 fn a_shutdown_keeps_its_limit_whatever_a_waker_does() {
     for background in [false, true] {
         let (runtime, held) = full(2, 2);

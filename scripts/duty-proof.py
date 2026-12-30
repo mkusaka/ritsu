@@ -156,6 +156,11 @@ def check_delivery():
     """Pin the glue between the checked steps, including the two system endpoints."""
     cuts = {
         "runtime.rs": [
+            "shared.lookout.enter(); Self { shared, current, own, }",
+            "Asleep::new(self, current, own); self.driver.duty.sleep(place, &mut sleeper);",
+            "Asleep::new(self, current, own); self.driver.duty.sleep_at_end(place, &mut sleeper);",
+            "self.shared.lookout.leave(); self.own.kept.take()",
+            "self.lookout.stop(); self.exits.announce(self.driver.close());",
             "match self.give(start.wrapping_add(offset) % count, task) { Ok(()) => return, Err(back) => task = back, } "
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
@@ -170,6 +175,17 @@ def check_delivery():
             "else { shared.tell(queued, movable); }",
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.driver.wake(call);",
+        ],
+        "runtime/lookout.rs": [
+            "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
+            "crate::metrics::add(68, 1); self.bell.notify_one(); }",
+            "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
+            "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
+            "std::mem::swap(&mut before, &mut now); match action { Action::Stop => return, "
+            "Action::Rest => { while gate.resting { gate = bell.wait(gate).unwrap();",
+            "Action::Collect if !first && self.driver.duty.is_used() => { "
+            "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
+            "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",
         ],
         "marks.rs": [
             "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",

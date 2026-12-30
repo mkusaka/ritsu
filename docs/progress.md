@@ -3452,6 +3452,20 @@ passed 11 bounded models including panic and cancellation. These do not
 prove implicit Drop, callback containment or scheduling. Can the generated
 cleanup across both HTTP admission waits be connected to these steps?
 
+## 2026-12-30 — Shared queue when every worker blocks
+
+`cargo +stable test --locked -p ritsu-core-proto --test lookout --test lookout_park`
+passed seven native cases and eight Loom/Shuttle checks including six
+expected failures. All six socket/timer cases timed out at `ce4c8278`.
+With `--features counters --test counters` the settled idle second had no
+worker looks or lookout wakes. `python3 scripts/run-proofs.py
+crates/ritsu-core-proto/proofs/lookout_park.rs scripts/lookout-control.sh`
+verified ten obligations and rejected eight wrong steps. The
+[production gate](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+proves arming and sampled eligibility, not scheduling or callback return.
+Does the [extra cost per sleep](task-core-blocked.md#counts-not-timings)
+fit the CPU and p99 limits on both architectures?
+
 ## 2026-12-30 — Paired HTTP/2 DATA
 
 `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`

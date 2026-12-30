@@ -47,7 +47,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(not(ritsu_model))]
+mod arming;
 mod inspect;
+#[cfg(not(ritsu_model))]
+mod lookout;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
@@ -209,6 +213,8 @@ struct Worker {
 pub(crate) struct Shared {
     workers: Box<[Worker]>,
     pub(crate) driver: Arc<Driver>,
+    #[cfg(not(ritsu_model))]
+    lookout: lookout::Lookout,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
     phase: Phase,
@@ -549,6 +555,19 @@ struct Asleep<'a> {
     own: &'a mut Own,
 }
 
+impl<'a> Asleep<'a> {
+    fn new(shared: &'a Shared, current: &'a Current, own: &'a mut Own) -> Self {
+        // Before the park CAS: the lookout must not consume a sleeper's queue ring.
+        #[cfg(not(ritsu_model))]
+        shared.lookout.enter();
+        Self {
+            shared,
+            current,
+            own,
+        }
+    }
+}
+
 impl Sleeper for Asleep<'_> {
     fn ends(&mut self) -> bool {
         match self.shared.phase.now() {
@@ -592,6 +611,9 @@ impl Sleeper for Asleep<'_> {
     }
 
     fn kept(&mut self) -> Option<bool> {
+        // Both sleep paths ask exactly once, after leave and before any user waker.
+        #[cfg(not(ritsu_model))]
+        self.shared.lookout.leave();
         self.own.kept.take()
     }
 
@@ -1078,11 +1100,7 @@ impl Shared {
             }
             let Some(task) = next else {
                 if !self.search(place) {
-                    let mut sleeper = Asleep {
-                        shared: self,
-                        current,
-                        own,
-                    };
+                    let mut sleeper = Asleep::new(self, current, own);
                     self.driver.duty.sleep(place, &mut sleeper);
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
@@ -1162,11 +1180,7 @@ impl Shared {
                 }
                 None if done => break,
                 None => {
-                    let mut sleeper = Asleep {
-                        shared: self,
-                        current,
-                        own,
-                    };
+                    let mut sleeper = Asleep::new(self, current, own);
                     self.driver.duty.sleep_at_end(place, &mut sleeper);
                 }
             }
@@ -1174,6 +1188,8 @@ impl Shared {
         // A caller that waits for this worker also joins it. So it counts only when nothing of a user
         // is left to run.
         self.exits.leave(me, self.workers.len(), || {
+            #[cfg(not(ritsu_model))]
+            self.lookout.stop();
             self.exits.announce(self.driver.close());
         });
         // If no thread could be started, the calls ran here and can have ended a task.
@@ -1778,6 +1794,8 @@ impl Builder {
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Arc::new(Driver::new(self.workers, duty)?),
+            #[cfg(not(ritsu_model))]
+            lookout: lookout::Lookout::new(),
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),
@@ -1804,6 +1822,8 @@ impl Builder {
         let mut runtime = Runtime {
             spawner: Spawner(homes.clone()),
             threads: Vec::new(),
+            #[cfg(not(ritsu_model))]
+            lookout: None,
         };
         for (home, me) in homes.iter().zip(places) {
             // Each worker has a list of its own, which begins with its own home. `Spawner::current`
@@ -1818,6 +1838,15 @@ impl Builder {
                 .spawn(move || run_worker(current.0, current.1, current.2));
             // An error drops the runtime, which ends the threads before this one.
             runtime.threads.push(Some(thread?));
+        }
+        // Spawn last, while the builder can still report failure and before the first task.
+        #[cfg(not(ritsu_model))]
+        {
+            runtime.lookout = Some(
+                sys::thread::Builder::new()
+                    .name(format!("{}-lookout", self.name))
+                    .spawn(move || shared.keep_watch())?,
+            );
         }
         Ok(runtime)
     }
@@ -1876,6 +1905,8 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<Option<sys::thread::JoinHandle<()>>>,
+    #[cfg(not(ritsu_model))]
+    lookout: Option<sys::thread::JoinHandle<()>>,
 }
 
 impl Runtime {
@@ -2005,7 +2036,19 @@ impl Runtime {
         let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);
         let threads = self.threads.drain(..).enumerate();
         let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
-        closing::join(ended.filter_map(|(_, thread)| thread).collect(), deadline);
+        let ended = ended.filter_map(|(_, thread)| thread);
+        #[cfg(not(ritsu_model))]
+        let ended = {
+            if !stuck.is_empty() {
+                shared.lookout.stop();
+            }
+            // A worker still owes the last exit. A lookout callback may itself drop us.
+            let lookout = self.lookout.take().filter(|thread| {
+                own.is_none() && thread.thread().id() != sys::thread::current().id()
+            });
+            ended.chain(lookout)
+        };
+        closing::join(ended.collect(), deadline);
         // One of these calls can have led to the destructor that this thread is in.
         if !shared.exits.destroys_here() {
             shared.exits.calls(deadline);

@@ -76,6 +76,8 @@ const NAMES: &[&str] = &[
     "fetch_empty",
     "fetch_full",
     "fetch_role_miss",
+    "lookout_locks",
+    "lookout_signals",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -110,7 +112,9 @@ thread_local! {
 pub(crate) struct Registration(std::marker::PhantomData<*mut ()>);
 pub(crate) fn register(worker: usize) -> Registration {
     #[cfg(feature = "metric-times")]
-    timing::resume();
+    if worker != usize::MAX {
+        timing::resume();
+    }
     LOCAL.with(|local| {
         let block = local.get_or_init(|| {
             Arc::new(Block(
@@ -140,6 +144,13 @@ pub(crate) fn add(index: usize, by: u64) {
     LOCAL.with(|local| {
         if let Some(block) = local.get() {
             block.add(index, by)
+        }
+    });
+}
+pub(crate) fn lookout_timers(count: usize) {
+    LOCAL.with(|local| {
+        if let Some(block) = local.get().filter(|block| block.1 == usize::MAX) {
+            block.add(44, count as u64);
         }
     });
 }
