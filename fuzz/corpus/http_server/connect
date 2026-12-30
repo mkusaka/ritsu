@@ -1,0 +1,9 @@
+GET / HTTP/1.1
+Host: a
+
+CONNECT a:1 HTTP/1.1
+Host: a:1
+
+GET /b HTTP/1.1
+Host: a
+

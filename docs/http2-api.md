@@ -244,12 +244,21 @@ Larger vectors and ordinary borrows are copied into bounded commands, not
 shared by reference: cancellation must not leave a large allocation behind
 one pending byte. H1 still uses its existing writer.
 
-Keep small DATA in the gathered batch. For a complete suffix of at least
-256 bytes the wire owns the command until accepted, including across a reset.
-Submit the header and body together, advancing by the reported count even if
-it stops inside either slice. A partial window grant can still copy a prefix;
-the stream keeps the original until the remainder is selected. Only a flush
-through the terminal offset completes the receipt.
+Keep small DATA in the codec. At 256 bytes of DATA or more, move the
+command into one of two inline slots, each with its own nine-byte header.
+Offer the codec prefix and both header/body pairs in one vectored write:
+at most five slices, 3 × 16,393 bytes, below the 64 KiB TLS input limit.
+Rotate by frame, skipping blocked streams but never bypassing a ready small
+reply to fill the second slot. No timer or extra producer turn to fill it.
+The 32 selections and 96 KiB output allowance still bound one turn.
+
+Advance by the reported count even inside a header. A partial window grant
+borrows a range; on acceptance return the same allocation to its live stream.
+Keep each active command in the 32 KiB total until its last byte, even when
+the next command is loaded. A reset cannot remove committed bytes. Return
+space together only when the same write completes both commands of a stream;
+one completed page is enough to wake a waiter. Only a flush through the
+individual terminal offset completes a receipt. See [counts](http2-measure.md#warm-download-replay).
 
 `read_chunk()` proposes the reverse transfer. It returns a `Vec<u8>` (empty
 at EOF). The application owns that storage and must bound what it keeps.
@@ -347,9 +356,8 @@ reset a middle stream and fail a flush. These are not proofs of the mapping.
 
 **Prior art.** [h2 0.4.21](https://docs.rs/crate/h2/0.4.21/source/src/codec/framed_write.rs)
 and [tokio-util 0.7.20](https://docs.rs/crate/tokio-util/0.7.20/source/src/codec/framed_impl.rs)
-buffer small frames before flushing. Keep that idea but not chained large
-payloads: partial writes and rustls 0.23.49 record buffering still need an
-owned suffix. [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/src/proto/h2/mod.rs)
+buffer small frames before flushing. Keep that idea and, like the
+[nginx send chain](research-http2.md), gather owned large payloads across streams. [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/src/proto/h2/mod.rs)
 waits for actual data before reserving credit (issue 4003); likewise debit
 only on selection. Tokio 1.55.0 Notify and smol's async-executor 1.14.1
 coalesce signals; as in async-task 4.8.0, even a redundant publication must

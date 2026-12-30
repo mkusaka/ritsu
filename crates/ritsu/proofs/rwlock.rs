@@ -167,18 +167,32 @@ spec fn served<W,V>(before:Lock<W,V>,after:Lock<W,V>)->bool {
         ==> after.held@[i as int]==before.queue@[i].0
 }
 
+// Equal wakers still occupy different positions, one per removed ticket.
+spec fn batch<W>(q:Queue<W>,left:Queue<W>,keys:Seq<u128>,wake:Seq<W>)->bool {
+    &&& keys.to_set()==q.dom().difference(left.dom())
+    &&& keys.len()==wake.len()
+    &&& forall|i:int| 0<=i<keys.len() ==> q.contains_key(#[trigger] keys[i]) && wake[i]==q[keys[i]].1
+    &&& forall|i:int,j:int| 0<=i<j<keys.len() ==> keys[i]<keys[j]
+    &&& forall|i:int,k:u128| 0<=i<keys.len() && #[trigger] left.contains_key(k) ==> #[trigger] keys[i]<k
+}
+
 // The loop at the end of a critical section. The observers are called after it.
 fn settle<W,V>(l:&mut Lock<W,V>)->(woken:Vec<W>)
     requires old(l).exclusive(),
     ensures final(l).valid(),served(*old(l),*final(l)),no_further(*old(l),*final(l),0),
+        exists|keys:Seq<u128>| batch(old(l).queue@,final(l).queue@,keys,woken@),
         woken@.len()==old(l).queue@.dom().len()-final(l).queue@.dom().len(),
 {
     let mut woken=Vec::new();
+    let ghost mut keys=Seq::<u128>::empty();
+    assert(keys.to_set() =~= l.queue@.dom().difference(l.queue@.dom()));
     let ghost start=*l;
     loop
         invariant l.exclusive(),served(start,*l),no_further(start,*l,0),
+            batch(start.queue@,l.queue@,keys,woken@),
             woken@.len()==start.queue@.dom().len()-l.queue@.dom().len(),
         ensures l.valid(),served(start,*l),no_further(start,*l,0),
+            batch(start.queue@,l.queue@,keys,woken@),
             woken@.len()==start.queue@.dom().len()-l.queue@.dom().len(),
         decreases l.queue@.dom().len(),
     {
@@ -188,6 +202,17 @@ fn settle<W,V>(l:&mut Lock<W,V>)->(woken:Vec<W>)
             Some(observer)=>{
                 proof {
                     let id=choose|id:u128| #[trigger] oldest(before.queue@,id);
+                    assert(oldest(before.queue@,id));
+                    assert(before.queue@.contains_key(id));
+                    assert(before.queue@[id]==start.queue@[id]);
+                    keys.lemma_push_to_set_commute(id);
+                    assert(keys.push(id).to_set() =~= start.queue@.dom().difference(l.queue@.dom()));
+                    assert forall|i:int,k:u128| 0<=i<keys.push(id).len() && #[trigger] l.queue@.contains_key(k)
+                        implies #[trigger] keys.push(id)[i]<k by {
+                        assert(before.queue@.contains_key(k) && id<k);
+                        if i<keys.len() {assert(keys[i]<k);}
+                    }
+                    keys=keys.push(id);
                     grant(before.held@,id as int,before.queue@[id].0);
                     l.held@=before.held@.insert(id as int,before.queue@[id].0);
                     assert(l.held@.dom() =~= before.held@.dom().insert(id as int));
@@ -200,6 +225,7 @@ fn settle<W,V>(l:&mut Lock<W,V>)->(woken:Vec<W>)
             }
         }
     }
+    assert(batch(start.queue@,l.queue@,keys,woken@));
     woken
 }
 // What a pending call may still do. It waits, or it was served and has not been polled.
@@ -288,6 +314,7 @@ fn release<W,V>(l:&mut Lock<W,V>,write:bool,guard:&mut Option<V>,Ghost(name):Gho
     ensures final(l).valid(),!final(l).held@.contains_key(name),no_further(*old(l),*final(l),1),
         final(l).value==if write {*old(guard)} else {old(l).value},
         final(l).queue@.submap_of(old(l).queue@),
+        exists|keys:Seq<u128>| batch(old(l).queue@,final(l).queue@,keys,woken@),
         // The others keep what they have.
         forall|i:int| #[trigger] old(l).held@.contains_key(i) && i!=name ==> final(l).held@.contains_key(i)
             && final(l).held@[i]==old(l).held@[i],
@@ -327,6 +354,7 @@ fn cancel<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool)->(out:(Vec<
             &&& out.1.is_some()==old(l).queue@.contains_key(id)
             &&& out.1.is_some() ==> out.1==Some(old(l).queue@[id].1)
             &&& out.0@.len()+final(l).queue@.dom().len()==old(l).queue@.remove(id).dom().len()
+            &&& exists|keys:Seq<u128>| batch(old(l).queue@.remove(id),final(l).queue@,keys,out.0@)
             &&& forall|i:int| #[trigger] old(l).held@.contains_key(i) && i!=id ==> final(l).held@.contains_key(i)
         }),
 {

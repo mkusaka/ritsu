@@ -406,11 +406,9 @@ pub mod raw {
     use super::*;
 
     /// The first byte holds the role, the limits and the number of split sizes
-    /// that follow it.
-    pub fn frames(data: &[u8]) {
-        let Some((&first, rest)) = data.split_first() else {
-            return;
-        };
+    /// that follow it. The rest is input.
+    pub fn split(data: &[u8]) -> Option<(Role, Limits, &[u8], &[u8])> {
+        let (&first, rest) = data.split_first()?;
         let role = match first & 0x40 {
             0 => Role::Client,
             _ => Role::Server,
@@ -420,9 +418,16 @@ pub mod raw {
             _ => Limits::default(),
         };
         let (sizes, bytes) = rest.split_at(usize::from(first & 7).min(rest.len()));
+        Some((role, limits, sizes, bytes))
+    }
+
+    pub fn frames(data: &[u8]) {
+        let Some((role, limits, sizes, bytes)) = split(data) else {
+            return;
+        };
         super::frames(role, limits, bytes, sizes);
 
-        if let Some((&key, payload)) = rest.split_first_chunk::<4>() {
+        if let Some((&key, payload)) = data[1..].split_first_chunk::<4>() {
             let mut wire = Vec::new();
             Encoder::new(Role::Client)
                 .encode(true, Opcode::Binary, payload, Some(key), &mut wire)

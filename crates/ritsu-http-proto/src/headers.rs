@@ -244,6 +244,19 @@ fn as_text(name: &[u8]) -> &str {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn incoming_reports_only_the_partial_length_and_discards_the_open_line() {
+        let mut incoming = super::Incoming::new();
+        incoming.begin();
+        incoming.target(32).0.extend_from_slice(b"secret");
+        let debug = format!("{incoming:?}");
+        assert!(debug.contains("line: 6"));
+        assert!(!debug.contains("secret"));
+        incoming.finish();
+        assert!(incoming.is_empty());
+        assert!(incoming.line().is_empty());
+    }
+
+    #[test]
     fn a_head_in_one_piece_gets_one_buffer_of_its_size() {
         let input = b"GET /a HTTP/1.1\r\nHost: example.org\r\nAccept: text/html\r\nUser-Agent: test\r\n\r\n";
         let (_, head) = crate::RequestParser::new(crate::Limits::default())

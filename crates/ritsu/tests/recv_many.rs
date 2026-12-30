@@ -18,6 +18,21 @@ impl Wake for Signal {
 }
 
 #[test]
+fn reserves_the_whole_batch_in_one_growth() {
+    let (tx, rx) = bounded(17);
+    for n in 0..17 {
+        tx.try_send(n).unwrap();
+    }
+    let mut out = Vec::new();
+    assert_eq!(
+        pin!(rx.recv_many(&mut out, 17)).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(17)
+    );
+    // Reserving only the last 16 would force another growth on the final push.
+    assert_eq!(out.capacity(), Vec::<i32>::with_capacity(17).capacity());
+}
+
+#[test]
 fn overdue_readers_keep_their_share() {
     let (tx, rx) = bounded(4);
     let mut cx = Context::from_waker(Waker::noop());

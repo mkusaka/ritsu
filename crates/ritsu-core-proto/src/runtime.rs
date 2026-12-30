@@ -212,7 +212,7 @@ struct Worker {
 
 pub(crate) struct Shared {
     workers: Box<[Worker]>,
-    pub(crate) driver: Driver,
+    pub(crate) driver: Arc<Driver>,
     #[cfg(not(ritsu_model))]
     lookout: lookout::Lookout,
     /// The next worker for a task from outside.
@@ -323,15 +323,18 @@ fn limit_of(current: Option<&Current>) -> Option<std::sync::Arc<Limit>> {
 
 /// The worker whose driver serves the current thread, and the number of the thread if it
 /// is a worker itself.
-pub(crate) fn nearest() -> io::Result<(Arc<Home>, Option<usize>)> {
+pub(crate) fn nearest() -> io::Result<(Arc<Driver>, Option<usize>)> {
     if let Some(current) = current() {
-        return Ok((current.home.clone(), Some(current.home.worker)));
+        return Ok((
+            current.home.shared.driver.clone(),
+            Some(current.home.worker),
+        ));
     }
     let homes = OUTSIDE.try_with(|homes| homes.borrow().clone());
     let homes = homes.ok().flatten();
     let homes = homes.ok_or_else(|| io::Error::other("there is no runtime on this thread"))?;
     let next = homes[0].shared.turn.fetch_add(1, Relaxed) % homes.len();
-    Ok((homes[next].clone(), None))
+    Ok((homes[next].shared.driver.clone(), None))
 }
 
 impl Current {
@@ -1790,7 +1793,7 @@ impl Builder {
         let (duty, places) = Duty::new(self.workers, self.watch.is_some());
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
-            driver: Driver::new(self.workers, duty)?,
+            driver: Arc::new(Driver::new(self.workers, duty)?),
             #[cfg(not(ritsu_model))]
             lookout: lookout::Lookout::new(),
             turn: AtomicUsize::new(0),

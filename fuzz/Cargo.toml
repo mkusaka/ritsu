@@ -20,6 +20,10 @@ ritsu-http = { path = "../crates/ritsu-http" }
 ritsu-http-proto = { path = "../crates/ritsu-http-proto", features = ["unstable-h2", "unstable-h3"] }
 ritsu-ws = { path = "../crates/ritsu-ws" }
 
+[lints.rust]
+# The target h2_driver includes sources that a proof also reads.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+
 [[bin]]
 name = "http_client"
 path = "fuzz_targets/http_client.rs"
@@ -115,6 +119,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ws_session"
+path = "fuzz_targets/ws_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ws_handshake"
 path = "fuzz_targets/ws_handshake.rs"
 test = false
@@ -131,6 +142,13 @@ bench = false
 [[bin]]
 name = "hpack"
 path = "fuzz_targets/hpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "h2_driver"
+path = "fuzz_targets/h2_driver.rs"
 test = false
 doc = false
 bench = false

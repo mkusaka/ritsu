@@ -132,7 +132,8 @@ impl<T,W> Channel<T,W> {
     fn begin_offer(&mut self,value:T,Ghost(f):Ghost<nat>)->(state:Suspended<T,true>)
         requires old(self).inv(),!old(self).log@.private.contains_key(f),
             assigned(old(self).log@.wl,f,None),
-        ensures old(self).readers@==final(self).readers@,old(self).writers@==final(self).writers@,
+        ensures final(self).limit==old(self).limit,
+            old(self).readers@==final(self).readers@,old(self).writers@==final(self).writers@,
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
             final(self).closed==old(self).closed,
@@ -161,7 +162,9 @@ impl<T,W> Channel<T,W> {
             may_poll(old(self).writers@,old(state).role.ticket,old(self).wn,old(self).closed,old(self).fifo@.len(),old(self).limit,true),
             !waited ==> old(state).role.ticket.is_none() &&
                 (old(self).closed || old(self).fifo@.len()<old(self).limit),
-        ensures watch_change(old(self).writers@,final(self).writers@,final(state).role.ticket,Some(wake),out.1,out.3),
+        ensures final(self).limit==old(self).limit,
+            !waited ==> out.3.is_none(),
+            watch_change(old(self).writers@,final(self).writers@,final(state).role.ticket,Some(wake),out.1,out.3),
             old(self).accessible(false) ==> final(self).accessible(false),
             removal(old(self).readers@,final(self).readers@,out.2),out.0.is_none() ==> out.2.is_none(),
             final(self).inv(),final(self).log@.offered==old(self).log@.offered,
@@ -230,7 +233,8 @@ impl<T,W> Channel<T,W> {
         requires old(self).inv(),old(state).payload.is_some(),
             may_poll(old(self).readers@,old(state).role.ticket,old(self).rn,old(self).closed,old(self).fifo@.len(),old(self).limit,false),
             assigned(old(self).log@.rl,f,old(state).role.ticket),
-        ensures watch_change(old(self).readers@,final(self).readers@,final(state).role.ticket,Some(wake),out.1,None),
+        ensures final(self).limit==old(self).limit,
+            watch_change(old(self).readers@,final(self).readers@,final(state).role.ticket,Some(wake),out.1,None),
             old(self).accessible(true) ==> final(self).accessible(true),
             removal(old(self).writers@,final(self).writers@,out.2),out.0.is_none() ==> out.2.is_none(),
             final(self).inv(),final(self).log@.accepted==old(self).log@.accepted,
@@ -276,7 +280,8 @@ impl<T,W> Channel<T,W> {
 
     fn batch_turn(&mut self,buffer:&mut VecDeque<T>)->(out:(bool,Option<(u128,W)>))
         requires old(self).inv(),old(buffer)@.len()==0,
-        ensures removal(old(self).writers@,final(self).writers@,out.1),old(self).readers@==final(self).readers@,
+        ensures final(self).limit==old(self).limit,
+            removal(old(self).writers@,final(self).writers@,out.1),old(self).readers@==final(self).readers@,
             old(self).accessible(true) ==> final(self).accessible(true),
             final(self).closed==old(self).closed,
             final(self).inv(),final(self).fifo@.len()==0,old(self).fifo@==final(buffer)@,
@@ -299,7 +304,8 @@ impl<T,W> Channel<T,W> {
     fn seal_turn(&mut self,discard:bool)
         ->(out:(Option<(BTreeMap<u128,W>,BTreeMap<u128,W>)>,Option<VecDeque<T>>))
         requires old(self).inv(),
-        ensures detached_maps(old(self).readers@,old(self).writers@,out.0),
+        ensures final(self).limit==old(self).limit,
+            detached_maps(old(self).readers@,old(self).writers@,out.0),
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
             final(self).inv(),final(self).closed,out.0.is_some()==!old(self).closed,
@@ -330,7 +336,8 @@ impl<T,W> Channel<T,W> {
     fn cancel_offer(&mut self,mut state:Suspended<T,true>,Ghost(f):Ghost<nat>)
         ->(out:(T,Option<W>,Option<(u128,W)>))
         requires old(self).inv(),old(self).owns(f,state),
-        ensures watch_change(old(self).writers@,final(self).writers@,state.role.ticket,None,out.1,out.2),
+        ensures final(self).limit==old(self).limit,
+            watch_change(old(self).writers@,final(self).writers@,state.role.ticket,None,out.1,out.2),
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
             old(self).readers@==final(self).readers@,
@@ -373,7 +380,8 @@ impl<T,W> Channel<T,W> {
     fn cancel_receive(&mut self,mut state:Suspended<(),false>,Ghost(f):Ghost<nat>)
         ->(out:(Option<W>,Option<(u128,W)>))
         requires old(self).inv(),assigned(old(self).log@.rl,f,state.role.ticket),
-        ensures watch_change(old(self).readers@,final(self).readers@,state.role.ticket,None,out.0,out.1),
+        ensures final(self).limit==old(self).limit,
+            watch_change(old(self).readers@,final(self).readers@,state.role.ticket,None,out.0,out.1),
             old(self).accessible(false) ==> final(self).accessible(false),
             old(self).accessible(true) ==> final(self).accessible(true),
             old(self).writers@==final(self).writers@,

@@ -1,6 +1,12 @@
 use super::*;
 #[path = "acceptance.rs"]
 pub(super) mod acceptance;
+#[path = "peer_tests.rs"]
+mod peer;
+#[path = "../../tests/common/replay.rs"]
+mod replay;
+#[path = "../../../ritsu-check/src/rng.rs"]
+mod rng;
 #[path = "schedules.rs"]
 mod schedules;
 use std::{io, task::Waker};
@@ -208,15 +214,15 @@ fn interrupted_write_and_short_final_goaway_keep_the_exact_suffix() {
     let mut s = Streams::new(1);
     let initial = w.codec.pending().to_vec();
     w.io.write = 3;
-    assert!(w.write(&mut cx(), &mut s).unwrap());
+    assert!(w.write(&mut cx(), &mut s).unwrap().is_some());
     w.io.interrupt = true;
-    assert_eq!(w.write(&mut cx(), &mut s), Err(Error::Cancel));
+    assert!(matches!(w.write(&mut cx(), &mut s), Err(Error::Cancel)));
     assert_eq!(w.codec.pending(), &initial[3..]);
     assert_eq!(w.io.out, &initial[..3]);
     assert_eq!(w.flushed, 0);
 
     let mut w = Wire::new(Socket::default());
-    assert!(w.write(&mut cx(), &mut s).unwrap());
+    assert!(w.write(&mut cx(), &mut s).unwrap().is_some());
     w.io.write = 4;
     w.fail(&mut cx(), 0, Error::Protocol);
     let mut expected = initial;
@@ -243,5 +249,32 @@ fn d8_preface_partial_frame_and_idle() {
         w.read(&mut cx(), end - 1).unwrap();
         let expected = if limit == 33 { Error::NoError } else { FULL };
         assert_eq!(w.read(&mut cx(), end), Err(expected));
+    }
+}
+
+/// The fuzz target h2_driver on stored and changed inputs.
+#[test]
+fn scripted_peers_see_only_legal_output() {
+    let mut total = std::collections::BTreeMap::<_, usize>::new();
+    replay::replay("h2_driver", 3000, |data| {
+        for (what, n) in peer::exercise(data).0 {
+            *total.entry(what).or_default() += n;
+        }
+    });
+    println!("{total:?}");
+    // The inputs still reach what they are for.
+    for what in [
+        "blocked",
+        "confirmed",
+        "echoed",
+        "errors",
+        "full",
+        "interim",
+        "late",
+        "refusals",
+        "resets",
+        "trailers",
+    ] {
+        assert!(total.contains_key(what), "no {what} in {total:?}");
     }
 }

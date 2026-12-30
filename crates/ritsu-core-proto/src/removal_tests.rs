@@ -80,9 +80,7 @@ async fn replay(removal: Removal, clone_source: bool) -> (ThreadId, ThreadId) {
     })));
     let remover = thread::spawn(move || {
         let (delivering, queued) = edge.recv().unwrap();
-        let driver = local
-            .as_deref()
-            .unwrap_or_else(|| &home.as_ref().unwrap().shared.driver);
+        let driver = local.as_deref().unwrap_or_else(|| home.as_ref().unwrap());
         let excluded = driver.sources.try_lock().is_err();
         attempted.send(()).unwrap();
         match removal {
