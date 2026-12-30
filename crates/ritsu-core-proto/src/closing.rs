@@ -41,17 +41,6 @@ use std::{
     time::Instant,
 };
 
-/// How far the end of a runtime is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Stage {
-    /// Tasks are accepted.
-    Open,
-    /// No task is accepted, and those that are there go on.
-    Refusing,
-    /// What is left is cancelled.
-    Ending,
-}
-
 /// The [`Stage`] for everybody. It never goes back.
 pub struct Phase(AtomicU8);
 
@@ -69,11 +58,7 @@ impl Phase {
 
     /// The present stage.
     pub fn now(&self) -> Stage {
-        match self.0.load(SeqCst) {
-            0 => Stage::Open,
-            1 => Stage::Refusing,
-            _ => Stage::Ending,
-        }
+        decode(self.0.load(SeqCst))
     }
 
     /// Whether this thread has not seen the end begin. It can be late. For the loop of a worker.

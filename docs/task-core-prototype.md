@@ -414,7 +414,7 @@ under the lock of its queue.
 | W1 | Each worker, once | Say that it has no local task. After it has seen R1 it refuses new ones. Its end does the same |
 | F1, F2 | Whoever clears an ended task from a roll | Remove it under the lock. If the roll refuses and is empty now, ring after the lock |
 | D | The caller, up to the grace | Look at one roll after another under the lock of the bell, and wait if one is not done |
-| E1, E2 | The caller | R1 to R3 if nobody did them, then say that all is cancelled, and wake every worker |
+| E1, E2 | The caller or a worker that sees E1 | Publish `Stopping`, repeat R1 to R3, then publish `Ending` and wake every worker |
 | E3 | Each worker | Close its roll for good, cancel what is on it, 64 at a time, and destroy what is in its queue |
 | E4 | The caller, up to the limit | Wait for the workers, then for their threads, then until everybody was told, and then until every roll is empty |
 
@@ -424,7 +424,7 @@ under the lock of its queue.
 - **All workers refuse before anything is cancelled.** A cancelled task gives its place back, and a spawn that waits would get it and start.
   A trial of `ritsu` on this core with the other order did that in 6 of 1,500 runs.
 - **Several threads can end a runtime at once.** Each does all its steps itself.
-- After a worker has seen E2 it begins no poll. So a worker that was left alone polls nothing after it comes back.
+- After a worker has seen E1 it begins no poll. So a worker that was left alone polls nothing after it comes back.
 
 **A fault in the first version.** W1 was only in the loop of a worker. If one thread waited in D and another one cancelled the tasks, the workers
 went to their end without W1, and the first thread waited forever. The simulation with two threads found it.
@@ -464,7 +464,7 @@ Both got shorter because rare branches are now calls of their own. A task still 
 Not covered:
 
 - [What is proved of the shutdown, and what is not](task-core-shutdown.md).
-- A poll that a worker has decided on before E2 can still begin after the caller was told that this worker is left behind.
+- A poll that a worker has decided on before seeing E1 can still begin after the caller was told that this worker is left behind.
 - A supervisor tries to start a failed child again as its policy says, until the grace is over. Stop it first.
 - While the workers begin to refuse, one can refuse a spawn and another one still accept the next.
 

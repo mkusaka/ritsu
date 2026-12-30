@@ -134,4 +134,18 @@ impl<T> Roll<T> {
 
 include!("../src/closing_steps.rs");
 
+verus! {
+// A worker observing E1 or any later fetch-max cannot resume or park for work.
+fn after_stop(word: u8, may_tell: bool)
+    requires word >= Stage::Stopping as u8,
+{
+    assert(Stage::Open as u8 == 0 && Stage::Refusing as u8 == 1);
+    assert(Stage::Stopping as u8 == 2 && Stage::Ending as u8 == 3);
+    let stage = decode(word);
+    let stop = stage.stops_polling();
+    let leave = stage.leave_park(may_tell);
+    assert(stop && leave);
+}
+}
+
 fn main() {}

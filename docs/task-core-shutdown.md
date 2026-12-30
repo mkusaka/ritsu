@@ -46,7 +46,7 @@ handle need not have been reclaimed.
 ## Premises and proof boundary
 
 Use Rust mutex exclusion and unlock/lock visibility. Serialize roll operations
-per queue, not across workers. R1/E2 use SeqCst fetch-max and authoritative
+per queue, not across workers. R1/E1/E2 use SeqCst fetch-max and authoritative
 phase reads are SeqCst; a relaxed hint need not see closure. Do not treat
 publication, callbacks or the entire close as atomic. The bell mutex spans
 D's check and registration; taking the waker map uses that same mutex.
@@ -69,7 +69,15 @@ from what the shared functions prove; do not infer API success from D alone.
 
 [Verus](../crates/ritsu-core-proto/proofs/closing.rs) includes the
 [production methods](../crates/ritsu-core-proto/src/closing_steps.rs).
-The proof supplies the field declarations and a slab adapter. It checks a
+The shared phase decoder and worker decisions distinguish graceful `Refusing`
+from immediate `Stopping`. `after_stop` checks the four discriminants and
+proves that any observation at or above E1 stops polling and leaves normal
+park, regardless of pinned tasks. A worker seeing E1 helps finish refusal
+before cancellation. The duty control checks this call order in the source;
+it is not a proof of atomic visibility or callback delivery. A worker can
+still finish a turn it chose before seeing E1.
+
+The proof supplies the roll field declarations and a slab adapter. It checks a
 single arbitrary step from a valid roll, not a bounded history. Initially
 `ending` and `refusing` are false. Ending implies refusing; once refusing,
 `left` equals the number of occupied slots. Each update preserves this

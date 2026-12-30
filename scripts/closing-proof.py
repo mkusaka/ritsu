@@ -6,6 +6,11 @@ ROOT = Path(__file__).resolve().parents[1]
 refuse = runpy.run_path(str(ROOT / "scripts/wrong_rules.py"))["refuse"]
 
 WRONG = [
+    ("let refusal outrank immediate stop", "    Refusing,\n    /// Stop polling and finish refusing admission before cancelling.\n    Stopping,", "    Stopping,\n    Refusing,"),
+    ("decode immediate stop as grace", "2 => Stage::Stopping,", "2 => Stage::Refusing,"),
+    ("poll again during immediate refusal", "Self::Stopping | Self::Ending", "Self::Ending"),
+    ("park before cancellation", "self.stops_polling() ||", "matches!(self, Self::Ending) ||"),
+    ("stop polling during grace", "Self::Stopping | Self::Ending", "Self::Refusing | Self::Stopping | Self::Ending"),
     ("accept a task after refusal", "if self.ending || kind == Kind::Task {", "if self.ending {"),
     ("forget a sweep during grace", "self.left += 1;", "self.left += 0;"),
     ("skip a live member in the recount", "count += 1;", "count += 0;"),
