@@ -101,6 +101,9 @@ fn std_sockets_convert_both_ways() {
         let client = TcpStream::from_std(client).unwrap();
         assert_eq!(client.as_raw_fd(), number);
         assert_eq!(client.as_fd().as_raw_fd(), number);
+        assert!(rustix::fs::fcntl_getfl(&client)
+            .unwrap()
+            .contains(rustix::fs::OFlags::NONBLOCK));
         let (client, mut server) = accept_one(&listener, client).await;
         server.write_all(b"s").await.unwrap();
         let mut client = client.into_std().unwrap();

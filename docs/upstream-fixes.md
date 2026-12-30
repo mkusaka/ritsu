@@ -31,7 +31,7 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.50 #7835 parking despite deferred work | Owner checks notifications on return to park | `remote_wakes_race_with_parking` |
 | 1.50 #7879 blocking before deferred wakes | No pre-block deferred list | `parked_root_handles_timer_socket_and_external_wakes` |
 | 1.50 #7910/#7918/#7922 counting idle threads twice on shutdown | Elastic pool changes the idle count under its state lock | `jobs_racing_idle_exits_all_run`, [blocking proof](blocking-proof.md) |
-| 1.52.1 [#8057](https://github.com/tokio-rs/tokio/pull/8057), [issue #8056](https://github.com/tokio-rs/tokio/issues/8056) sharded blocking queue (#7757) hangs | One FIFO per class, not per worker | `a_full_queue_makes_submitters_wait_and_the_limit_holds` |
+| 1.52.1 [#8057](https://github.com/tokio-rs/tokio/pull/8057), [issue #8056](https://github.com/tokio-rs/tokio/issues/8056) sharded blocking queue (#7757) hangs; 1.55 #8532 shard starves | One FIFO per class, not per worker | `a_full_queue_makes_submitters_wait_and_the_limit_holds` |
 | 1.52.4 #8222 hook scheduling work skips driver | No before-park hook; busy roots still service I/O | `local_fifo_services_busy_timer_external_and_socket_peers` |
 | 1.52 #8029 local overflow displaces older work | Admission refuses excess instead of moving half a queue | `capacity_is_exact_and_one_worker_starts_tasks_in_order` |
 | 1.53 #8078 zero RNG seed never changes | No random seed for inbox selection; directory wraps deterministically | `directory_wraps_across_words_and_excludes_self` |
@@ -43,7 +43,7 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 | 1.54.2 #8869 panic payload destructor panics | Secondary failures isolated in task cleanup | `hostile_secondary_payload_cannot_interrupt_a_detached_batch`, `a_panic_ends_one_task_only` (core) |
 | 1.54.2 #8870 local wake panic loses task | Wake and retirement are distinct | `a_terminal_self_wake_cannot_strand_clones_or_hide_the_original_panic` |
 | 1.54.2 #8880 current-thread driver lost during park | Driver failure wakes remaining listeners | `hostile_callback_cannot_interrupt_failure_broadcast` |
-| 1.55 #8752 rejected blocking job runs later | Failed first start returns the job and place | `a_failed_thread_start_matters_only_without_any_thread` |
+| 1.55 #8752/#8836 rejected blocking job runs later (including sharded queues) | Failed first start returns the job and place | `a_failed_thread_start_matters_only_without_any_thread` |
 | 1.55 #8752 worker creation panic; #8766/#8854 temporary OS refusal | `Runtime::start` returns `io::Result`; no Windows commitment-limit retry contract | `defaults_start_and_invalid_options_are_refused`; thread refusal injected for Elastic only |
 | 1.55 #8819 cloned wakers compare unequal | Standard `Arc` wakers, not separate hand-written clone vtables | `root_and_join_set_child_recognize_their_own_waker_clones` |
 | 1.55 #8852 injected work waits for a busy worker | Publication races parking, thieves can serve other owners | `publish_before_during_or_after_park` (core model), `a_blocked_owner_loses_unstarted_jobs_to_parked_thieves` |
@@ -55,6 +55,7 @@ rows](security-runtime.md#tasks-and-wakers) for destructor panics.
 
 | Tokio failure | Ritsu counterpart | Witness |
 | --- | --- | --- |
+| 1.44 [#7094](https://github.com/tokio-rs/tokio/pull/7094) panic while dropping queued messages leaks the rest | Detached values have separate unwind scopes | `detached_channel_values_have_independent_unwind_scopes` |
 | 1.44.2 #7232 concurrent cloning in broadcast | Share immutable `Arc` values, require appropriate auto traits | `guards_and_handles_are_shared_only_as_far_as_their_values` |
 | 1.47.2 #7629 sender with no receivers appears open | Broadcast tracks live cursors | `receiver_boundaries_match_the_live_cursor_set_after_mixed_operations` |
 | 1.48 #7587 incorrect try-lock path | Reader and writer exclusion in `sync/locks.rs` | `only_last_reader_wakes_the_latest_writer_observer` |
@@ -120,6 +121,7 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 | polling 3.12 #250 stale timerfd work on indefinite wait | Native owner tracks alarms separately | `an_owner_with_only_the_farthest_deadline_can_sleep` |
 | polling 3.12 #260 deleting unknown source returns inconsistent errors | Removal tied to the original registration | `an_evicted_wrapper_cannot_remove_the_next_owner` |
 | polling 3.12 #270 spurious WouldBlock on poll backend | Native retry checks before sleeping | `readiness_recheck_consumes_edge_before_subscription`; fallback dependency fixed |
+| 1.44 [#7166](https://github.com/tokio-rs/tokio/pull/7166) importing a blocking socket stalls the executor | `from_std` sets nonblocking mode through `Async::new` | `std_sockets_convert_both_ways` |
 | 1.46 #7290 TCP shutdown after peer close | `close_write` normalizes NotConnected, raw shutdown exposes OS result | `cancelled_writer_task_sends_eof_and_peer_close_is_harmless` |
 | 1.48 #7604 UDP peek loses sender or mishandles errors | Socket `peek_from` returns address and original packet remains | `peek_leaves_data_for_the_next_read` |
 | 1.50 #7872 short write drains readiness incorrectly | No short-write drain inference | `cancelled_writer_resumes_after_confirmed_prefix` |
@@ -147,13 +149,19 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 
 | Tokio failure | Ritsu counterpart | Witness |
 | --- | --- | --- |
+| 1.44 [#7139](https://github.com/tokio-rs/tokio/pull/7139) empty file read queues blocking work | `File::read` returns zero before acquiring the cursor or submitting a job | `an_empty_file_read_does_not_wait_for_a_worker` failed with the only worker occupied before the early return |
+| 1.44 [#7160](https://github.com/tokio-rs/tokio/pull/7160) kill after wait fails | Reaped child has no active PID | `a_cancelled_wait_can_be_repeated_until_killed` repeats both kill calls after wait |
 | 1.47.1 #7494 early pidfd wake panics | Recheck exit and replace watcher | `a_descriptor_is_used_and_replaced_if_it_reports_too_early` |
 | 1.47.2 #7672 process wait after runtime change depends on error text | `Child::wait` retries by state, not a formatted shutdown message | `a_cancelled_wait_can_be_repeated_until_killed` |
+| 1.49 #7724 ring denied by policy | Strict setup preserves errno; automatic selection can use blocking I/O | `a_filter_keeps_its_reason`, `automatic_setup` |
+| 1.49 #7786 interrupted ring write loses progress | `FileSystem::write` uses std, not a ring write loop; single ring receipts preserve errno | `completion_status_preserves_extent_or_errno`, `tree_round_trip_and_missing_path` |
+| 1.50 #7815 unsupported ring opcode | Probe required operations before accepting work | `an_old_kernel_and_a_missing_operation_are_unsupported` |
 | 1.51.1 #7983 abandoned open leaks fd | Owner retains outstanding resources | `native_reaper_closes_descriptor_after_abandoned_reply` |
 | 1.53 #8277 completion queue overflow | Refill limited by unfinished slots, CQ at least as large as depth | `first_vacancy`, `receipts_preserve_live_credits`; kernel queue sizing assumed |
 | 1.53.2 #8566 completion wake panic loses ring | Isolate completion callbacks | `panicking_pool_waiter_cannot_strand_other_flights` |
 | 1.53.2 #8572 read length truncates to u32 | Submission rejects above signed completion range | `submission_uses_only_the_initialized_extent` |
 | 1.53.3 #8185 failed submit after push releases live data | Distinguish consumed prefix and unentered tail | `native_loss_with_unentered_tail_never_replays_writes` |
+| 1.54 #8165 ring used without a driver | Automatic selection falls back at setup, before admission | `a_missing_operation_ends_the_setup_and_automatic_choice_falls_back` |
 | 1.54 #8291 file left busy after failure | Cursor loan returned on error | `cursor_loan_survives_short_read_eof_and_syscall_error` |
 | 1.54 #8506 stdout job lost on shutdown | Admitted work drains independently | `abandoned_drain_preserves_admitted_jobs_and_rejects_waiters`, `input_reaches_output_unchanged` |
 | 1.54.2 #8634 ring shutdown loses outstanding operations | Owner drains or transfers ownership | `native_shutdown_preserves_buffer_identity_and_cancel_outcome` |
@@ -363,7 +371,7 @@ reconciled as follows:
 
 | Source | References in rows | Explained outside rows |
 | --- | ---: | ---: |
-| Tokio | 111 | 42 |
+| Tokio | 114 | 43 |
 | hyper | 38 plus one commit-only fix | 10 |
 | hyper-util (`Fix` bullets, not references) | 15 | 18 proxy, feature, tracing, API or HTTP/2 WebSocket entries |
 
@@ -382,7 +390,7 @@ For h2 the `Fix` bullets reconcile as follows:
 | 0.4.20 | 7 | Reserved push count and client response status |
 | 0.4.21 | 6 | None |
 
-- Tokio: Windows pipes, handles and process waits #8418, #8826, #8564;
+- Tokio: Windows console handlers, pipes, handles and process waits #7122, #8418, #8826, #8564;
   credentials #8111, #8270, #8589; WebAssembly #7041, #7322, #8747;
   Android socket option size #7889. Task dump internals #8043, #8264,
   #8372, #8445, #8544, #8728 do not run in the diagnostics hooks.
