@@ -190,15 +190,21 @@ def check_delivery():
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
             "gate = bell.wait_timeout(gate, left).unwrap().0;",
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
-            "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, "
-            "Action::Rest => { while gate.resting { gate = bell.wait(gate).unwrap();",
-            "first = true; cadence = Cadence::slow(); std::mem::swap(&mut before, &mut now); "
-            "start = Instant::now(); continue;",
+            '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
+            "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, Action::Rest => { "
+            '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
+            "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
+            'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
+            "cadence.after_rest(start.elapsed().as_millis().min(u8::MAX.into()) as u8); first = true; "
+            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue;",
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
             "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
-            "std::mem::swap(&mut before, &mut now); cadence.sampled(help != 0, retry); first = false;",
+            'std::mem::swap(&mut before, &mut now); #[cfg(feature = "counters")] { '
+            "if help != 0 { crate::metrics::Lookout::Find.record(); } "
+            "if retry { crate::metrics::Lookout::Retry.record(); } } "
+            "cadence.sampled(help != 0, retry, FAST_LOOKS); first = false;",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",
