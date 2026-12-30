@@ -157,6 +157,28 @@ impl Duty {
 }
 }
 
+impl Duty {
+    /// The dedicated queue is also this seat's bell; there is no event role to claim.
+    pub(crate) fn sleep_owned<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, ending: bool) {
+        self.enter(me);
+        if (ending || !sleeper.ends())
+            && !sleeper.has_work(me)
+            && (ending || !self.others_wait(me, sleeper))
+        {
+            sleeper.note(Note::Parks);
+            self.marks.make_bed(me, false);
+            let waited = self.marks.try_park(me);
+            if waited {
+                sleeper.wait(me, false, false);
+            }
+            self.marks.take_token(me);
+            sleeper.keep(waited);
+        }
+        self.leave(me, sleeper);
+        self.deliver(me, sleeper);
+    }
+}
+
 #[cfg_attr(verus_only, verus_verify)]
 impl Duty {
     /// Also returns the place of each worker in the rules.
@@ -267,27 +289,6 @@ impl Duty {
         self.enter(me);
         if !sleeper.has_work(me) {
             self.park(me, sleeper, false);
-        }
-        self.leave(me, sleeper);
-        self.deliver(me, sleeper);
-    }
-
-    /// The dedicated queue is also this seat's bell; there is no event role to claim.
-    #[cfg(not(verus_only))]
-    pub(crate) fn sleep_owned<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, ending: bool) {
-        self.enter(me);
-        if (ending || !sleeper.ends())
-            && !sleeper.has_work(me)
-            && (ending || !self.others_wait(me, sleeper))
-        {
-            sleeper.note(Note::Parks);
-            self.marks.make_bed(me, false);
-            let waited = self.marks.try_park(me);
-            if waited {
-                sleeper.wait(me, false, false);
-            }
-            self.marks.take_token(me);
-            sleeper.keep(waited);
         }
         self.leave(me, sleeper);
         self.deliver(me, sleeper);
