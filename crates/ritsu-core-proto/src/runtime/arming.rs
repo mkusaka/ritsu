@@ -7,26 +7,27 @@ pub(crate) const FAST_MS: u64 = 1;
 #[cfg_attr(verus_only, verus_verify)]
 pub(crate) const SLOW_MS: u64 = 10;
 #[cfg_attr(verus_only, verus_verify)]
-pub(crate) const FAST_LOOKS: u8 = 8;
-
-#[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct Cadence {
     pub(crate) left: u8,
+    pub(crate) confirming: bool,
 }
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Cadence {
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0, !out.confirming))]
     pub(crate) fn slow() -> Self {
-        Self { left: 0 }
+        Self {
+            left: 0,
+            confirming: false,
+        }
     }
 
     #[cfg_attr(verus_only, verus_spec(ms => ensures
-        ms == if first || self.left > 0 { FAST_MS } else { SLOW_MS },
+        ms == if first || self.left > 0 || self.confirming { FAST_MS } else { SLOW_MS },
         0 < ms <= SLOW_MS,
     ))]
     pub(crate) fn millis(&self, first: bool) -> u64 {
-        if first || self.left > 0 {
+        if first || self.left > 0 || self.confirming {
             FAST_MS
         } else {
             SLOW_MS
@@ -34,20 +35,25 @@ impl Cadence {
     }
 
     #[cfg_attr(verus_only, verus_spec(ensures
-        final(self).left == if found { FAST_LOOKS as int } else if old(self).left > 1 {
+        final(self).left == if found { hold as int } else if old(self).left > 0 {
             old(self).left - 1
-        } else if retry { 1 } else { 0 },
+        } else { 0 },
+        final(self).confirming == (!found && retry && final(self).left == 0 && !old(self).confirming),
     ))]
-    pub(crate) fn sampled(&mut self, found: bool, retry: bool) {
-        self.left = if found {
-            FAST_LOOKS
-        } else if self.left > 1 {
-            self.left - 1
-        } else if retry {
-            1
-        } else {
-            0
-        };
+    pub(crate) fn sampled(&mut self, found: bool, retry: bool, hold: u8) {
+        let left = self.left.saturating_sub(1);
+        self.left = if found { hold } else { left };
+        // A changed turn buys one short confirmation, not another fast streak.
+        self.confirming = !found && retry && self.left == 0 && !self.confirming;
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ensures
+        final(self).left == if old(self).left > elapsed { old(self).left - elapsed } else { 0 },
+        !final(self).confirming,
+    ))]
+    pub(crate) fn after_rest(&mut self, elapsed: u8) {
+        self.left = self.left.saturating_sub(elapsed);
+        self.confirming = false;
     }
 }
 
