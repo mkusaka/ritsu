@@ -3883,7 +3883,7 @@ from scratch. No retry loop, priority change, expiry, or change to `Full`.
 | `Later::run`, including from a return, rejection, close or cancellation | Wakes can poll or drop other futures, claim or return a selection, enroll new tickets, or close. A successful claim or withdrawal wins over a subsequent failed wake for the same number. A panic hook and the discarded payload's destructor can also reenter before the refund; refund consults the locked state and forwards only live reservations. |
 | Retirement of a withdrawn waker (or a discarded deferred wake) | Its destructor can reenter or panic; removal and forwarding are already decided, and `Take::drop` and `Place::drop` deliver forwarded notices before retiring their own binding. |
 | Destruction of a captured future or of a scope/runtime permit | `Take` contains no user future; the enclosing adapter's destructor can take, release, close, or cancel before or after `Take::drop`. Task and scope cleanup can defer delivery until after internal cleanup. No room lock is held across user destruction. |
-| Scope close/deadline observers polled alongside admission | Separate from the FIFO: their clone, retirement and notification can also reenter. The proof boundary is the room's locked decision, not the whole surrounding future. |
+| Scope close/deadline observers polled alongside admission | Separate from the FIFO: their clone, retirement and notification can also reenter. The proof boundary is the room's locked decision, not the whole surrounding future. The admission looks at its ticket again after them. |
 
 All 22 tests in `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests`
 pass with the repair. `cargo +stable test --locked -p ritsu-core-proto --test
@@ -3902,6 +3902,18 @@ It includes withdrawal and refund of the watched number and counts refunds
 of other tickets toward the service bound. Public adapter wiring and
 [the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
 remain open.
+
+The integration review found the same loss one level up. `Scope::reserve`
+registers one waker with the line and then with the close observer. If the
+last old clone sat in the observer, its drop returned the seat after the line
+had decided to wait. The replacement panicked once, the refund removed the
+ticket and the outer poll returned `Pending`. The admission now looks at its
+seat again before it waits.
+`a_scope_observer_cannot_strand_the_admission_during_waker_replacement` failed
+without that look and passes with it, alone and with one or two successors.
+This is one test schedule on one thread, not a proof of the composed future. A
+caller that polls an admission beside registrations of its own needs the same
+care, and a waker that fails after the poll has returned can still lose it.
 
 ## Proof assumption audit
 
