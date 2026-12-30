@@ -350,6 +350,10 @@ impl<T: AsFd> Async<T> {
         if !flags.contains(OFlags::NONBLOCK) {
             fcntl_setfl(&fd, flags | OFlags::NONBLOCK)?;
         }
+        Self::from_nonblocking(fd)
+    }
+
+    fn from_nonblocking(fd: T) -> io::Result<Self> {
         let interest = Arc::new(Interest::default());
         let home = Home::nearest(fd.as_fd(), &interest)?;
         Ok(Self {

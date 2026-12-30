@@ -86,6 +86,27 @@ keep an owned listener in either case. [Registration record](record/io.md#borrow
 
 [Placement under load](record/io.md#loaded-epoll-placement).
 
+### Linux TCP accept flags
+
+`accept4-nonblock` is an experiment, not the default. Like the prototype
+(`crates/ritsu-core-proto/src/net.rs` at `7d95c3c5`), ask Linux for both
+`SOCK_CLOEXEC` and `SOCK_NONBLOCK` on creation. Unlike the prototype, keep
+the peer address. Only that owned descriptor bypasses flag setup; arbitrary
+imports still need it. Registration, failure cleanup by drop and the
+[subscribe then retry rule](readiness-loop.md) stay the same. Kernel flags
+and address conversion are trusted, not proved.
+
+On arm64 Linux with stable 1.101.0, build `perf/baseline`'s release `probe`
+with and without `--features ritsu/accept4-nonblock`. The counts suite
+(`perf/baseline.py`, `system_calls`, three differences of 1,000 and 500)
+found 12.564 → 10.262 calls per accepted connection and 5.268 → 5.258 per
+reused echo request. Only the two `fcntl` calls (2 → 0) are the predicted
+saving. Trace overhead can push a turn past the [worker](driver.md) service
+threshold and add a nonblocking wait. Do not infer CPU or latency from the
+totals. Before adoption compare connection churn on multiple Linux hosts,
+including p99, help latency, CPU per connection and throughput; steady echo
+alone amortizes setup away.
+
 ## macOS readiness
 
 The [macOS driver](../crates/ritsu/src/io/kqueue.rs) uses kqueue, not a
