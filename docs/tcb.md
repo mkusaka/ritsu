@@ -364,6 +364,46 @@ the forgotten owner cannot poll again. `spsc_sender_replaces_a_forgotten_registr
 and `an_already_selected_or_orphaned_call_does_not_reserve_a_value` exercise
 both sides of selection. This cut does not recover a lost linear handle.
 
+The [loan clients](record/primitives.md#future-loans-at-the-lock-boundary)
+carry tracked permissions at explicit cuts, not fields added to the runtime.
+Assume one authority per resource and side, one fresh identity per borrow,
+and that the adapter passes its own live fields and permission to each cut.
+Only an exclusive replacement can invalidate the old association. A forgotten
+borrow need not run cleanup. Budget deferral leaves a pre-registration call
+without a ticket. Assume the wrapper retires cancelled inputs once and does
+not reenter a terminal cut. `one_loan_at_each_poll_cut`,
+`exclusive_payload_at_each_poll_cut` and `recovered_writer_returns_its_own_input_on_close`
+exercise the concrete guards, repolls and input identity. `Access` is private:
+the terminal check belongs to the public `read` and `write` async functions,
+not to `Access::poll`.
+
+Two stops on the pinned verifier, independently inside `verus!` with the
+prelude and the standard `Future`, `Pin`, `Context` and `Poll` imports:
+
+```rust
+struct Handle { ticket:Option<u128> }
+impl Future for Handle {
+    type Output=();
+    fn poll(self:Pin<&mut Self>,cx:&mut Context<'_>)->Poll<()> { Poll::Pending }
+}
+
+pub struct Call<'a> { pub ticket:&'a mut Option<u128> }
+impl Drop for Call<'_> {
+    fn drop(&mut self) ensures final(self).ticket.is_none()
+        opens_invariants none no_unwind { *self.ticket=None; }
+}
+fn cancel(ticket:&mut Option<u128>) ensures final(ticket).is_none() {
+    let h=Call{ticket};
+}
+```
+
+Even the stuttering poll fails the inherited postcondition at `future.rs:30`.
+The destructor verifies, including its explicit postcondition, but `cancel`
+does not. The missing links are a poll contract relating the pinned state
+across calls and application of the destructor contract on implicit scope
+exit. The source checks and tests are not proofs of those links or of
+unwind cleanup. No new external body.
+
 The FIFO close client projects each detached
 `into_values()` by ordered extraction and uses the existing `requests::call`
 for the normal payload of each wake. It assumes one such call per iterator

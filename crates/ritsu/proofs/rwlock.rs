@@ -180,6 +180,7 @@ spec fn batch<W>(q:Queue<W>,left:Queue<W>,keys:Seq<u128>,wake:Seq<W>)->bool {
 fn settle<W,V>(l:&mut Lock<W,V>)->(woken:Vec<W>)
     requires old(l).exclusive(),
     ensures final(l).valid(),served(*old(l),*final(l)),no_further(*old(l),*final(l),0),
+        final(l).next==old(l).next,final(l).fresh==old(l).fresh,
         exists|keys:Seq<u128>| batch(old(l).queue@,final(l).queue@,keys,woken@),
         woken@.len()==old(l).queue@.dom().len()-final(l).queue@.dom().len(),
 {
@@ -243,6 +244,10 @@ fn poll<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool,observer:W)
     requires old(l).valid(),owns(*old(l),*old(ticket),write),old(ticket).is_none() ==> old(l).next<u128::MAX,
     ensures final(l).valid(),owns(*final(l),*final(ticket),write),no_further(*old(l),*final(l),0),
         out.0==final(ticket).is_none(),
+        final(l).next>=old(l).next,final(l).fresh@>=old(l).fresh@,
+        old(ticket).is_some() ==> out.2@==old(ticket).unwrap() as int,
+        !out.0 ==> final(ticket).unwrap() as int==out.2@,
+        old(ticket).is_none() ==> out.2@==if out.0 {-(old(l).fresh@ as int)-1} else {old(l).next as int},
         final(l).value==old(l).value,final(l).cloned==old(l).cloned,
         // With a share, there is a holder of that name.
         out.0 ==> final(l).held@.contains_key(out.2@) && final(l).held@[out.2@]==write
@@ -282,6 +287,7 @@ fn poll<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool,observer:W)
             grant(before.held@,name,write);
             l.held@=before.held@.insert(name,write);
         } else {
+            name=before.next as int;
             assert forall|o:u128| #[trigger] oldest(l.queue@,o) implies !room(l.queue@[o].0,l.readers,l.writer) by {
                 if before.queue@.contains_key(o) {
                     assert(oldest(before.queue@,o)) by {
@@ -312,6 +318,7 @@ fn release<W,V>(l:&mut Lock<W,V>,write:bool,guard:&mut Option<V>,Ghost(name):Gho
         !old(l).cloned@.contains(name),
         write ==> old(l).value.is_none() && old(guard).is_some(),
     ensures final(l).valid(),!final(l).held@.contains_key(name),no_further(*old(l),*final(l),1),
+        final(l).next==old(l).next,final(l).fresh==old(l).fresh,
         final(l).value==if write {*old(guard)} else {old(l).value},
         final(l).queue@.submap_of(old(l).queue@),
         exists|keys:Seq<u128>| batch(old(l).queue@,final(l).queue@,keys,woken@),
@@ -347,6 +354,7 @@ fn cancel<W,V>(l:&mut Lock<W,V>,ticket:&mut Option<u128>,write:bool)->(out:(Vec<
         old(ticket).is_some() && !old(l).queue@.contains_key(old(ticket).unwrap()) && write
             ==> old(l).value.is_some(),
     ensures final(l).valid(),final(ticket).is_none(),no_further(*old(l),*final(l),0),
+        final(l).next==old(l).next,final(l).fresh==old(l).fresh,
         final(l).value==old(l).value,final(l).queue@.dom().subset_of(old(l).queue@.dom()),
         ({
             let id=old(ticket).unwrap();
@@ -430,3 +438,4 @@ fn enter_writer<W,V>(l:&mut Lock<W,V>,Ghost(name):Ghost<int>)->(guard:Option<V>)
     take(&mut l.value)
 }
 }
+include!("shared/share_loans.rs");

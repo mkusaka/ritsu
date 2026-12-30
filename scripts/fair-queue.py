@@ -443,7 +443,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         raise ValueError("review all channel probe sites")
     queue = body(fair, "impl FairQueue")
     exact(queue, "fn recover_exclusive(", """
-        if ticket.is_none(){*ticket=self.waiting.first();}
+        self.waiting.recover(ticket);
     """)
     for endpoint, method, argument, exclusive in [
         ("SingleSender", "send", "value", "true"),
@@ -552,7 +552,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
         if let Some(id)=ticket{reservation::release(&mut self.overdue,*id);}
         self.waiting.abandon(ticket)
     """)
-    exact(primitives, "fn first(", "first(&self.pending)")
+    exact(primitives, "fn recover(", "recover(&self.pending,ticket);")
     exact(primitives, "fn restore(", """
         let absent=rejoin(&mut self.pending,ticket,waker);
         assert!(absent,"ticket was still waiting");
@@ -860,7 +860,8 @@ if __name__ == "__main__":
          "ifturn.granted{crate::coop::spend();}else{state.queue.pop_front();}"),
         (2, "ifcrate::coop::exhausted(){drop(state);returncrate::coop::defer(cx);",
          "ifcrate::coop::exhausted(){state.queue.pop_front();drop(state);returncrate::coop::defer(cx);"),
-        (0, "*ticket=self.waiting.first()", "*ticket=None"),
+        (0, "self.waiting.recover(ticket)", "*ticket=None"),
+        (1, "recover(&self.pending,ticket)", "*ticket=None"),
         (2, "ifONE{Self::queue", "if!ONE{Self::queue"),
         (2, "self.0.send::<true>", "self.0.send::<false>"),
         (2, "self.0.recv::<false>", "self.0.recv::<true>"),
@@ -917,6 +918,11 @@ if __name__ == "__main__":
         (2, "letbefore=state.queue.len();", "letbefore=0;"),
         (2, "if!detach_batch(&mutstate.queue,out)", "iftrue"),
         (10, "data.is_some()&&!*reserved", "data.is_some()"),
+        (10, "assert!(!this.done,", "assert!(true,"),
+        (10, "ifresult.is_ready(){this.done=true;}", ""),
+        (1, "stage_lease(&mutthis.pool,ready)", "stage_lease(&mutthis.pool.clone(),ready)"),
+        (1, "commit_lease(&mutthis.pool)", "commit_lease(&mutthis.pool.clone())"),
+        (2, "self.pending.payload.is_some()", "true"),
         (10, "this.ticket.is_none()&&available", "available"),
         (10, "letreserved=state.reserved;", "letreserved=false;"),
         (10, "ifresult.is_ready(){crate::coop::spend();}", "crate::coop::spend();"),

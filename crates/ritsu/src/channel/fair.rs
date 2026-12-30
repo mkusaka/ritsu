@@ -40,9 +40,7 @@ impl FairQueue {
     // Refresh that ticket in poll(), retiring the old waker after unlock.
     // An already selected observer is absent and cannot be reclaimed.
     pub(super) fn recover_exclusive(&self, ticket: &mut Option<Ticket>) {
-        if ticket.is_none() {
-            *ticket = self.waiting.first();
-        }
+        self.waiting.recover(ticket);
     }
 
     // Only the exhausted path needs a non-mutating preview. A waiter

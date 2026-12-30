@@ -24,6 +24,16 @@ reject() {
     cp "$source" "$copy"
     echo "Rejected $root::$routine: $new ($clause)"
 }
+# A second terminal cut would need the same tracked permission twice.
+loan=proofs/shared/share_loans.rs
+python3 scripts/mutate.py "crates/ritsu/$loan" "$tmp/ritsu/$loan" 'a.delete_points_to(r);' 'a.delete_points_to(r); a.delete_points_to(r);'
+if "$verus" "$tmp/ritsu/proofs/rwlock.rs" --verify-root --verify-function drop_share >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'use of moved value: `r`' "$tmp/log" || ! grep -Fq 'a.delete_points_to(r);' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+cp "crates/ritsu/$loan" "$tmp/ritsu/$loan"
+echo 'Rejected a second return of the same share right.'
 reject fifo_requests src/channel_steps payload_transfer::channel_steps commit 'queue.len() >= limit' 'queue.len() > limit' 'final(queue)@.len() <= limit'
 reject fifo_requests src/channel_steps payload_transfer::channel_steps commit 'queue.push_back(value);' 'queue.push_front(value);' 'old(queue)@.push(value)'
 reject fifo_requests src/channel/fair/reservation reservation unreserved 'available.saturating_sub(reserved)' 'available' 'available <= reserved ==> out == 0'
@@ -35,11 +45,22 @@ reject fifo_requests proofs/shared/fifo_due root prepare 'reservation::release(d
 reject fifo_requests proofs/shared/fifo_due root prepare 'older(due,id)' 'due.len()' 'out.0==(!queued'
 reject fifo_requests proofs/shared/fifo_due root older 'Some(k) if *k<id' 'Some(k) if *k<=id' 'keys[i]<id'
 reject fifo_requests proofs/fair_channel rank covered_retry 'rejoin(waiting,id,waker)' 'rejoin(waiting,0,waker)' 'assert(absent)'
-reject fifo_requests proofs/fifo_history root recover_exclusive 'if role.ticket.is_none()' 'if true' 'assert(m[id]!=f)'
-reject fifo_requests proofs/fifo_history root recover_exclusive 'role.ticket=if SEND {first(&self.writers)}else{first(&self.readers)};' 'role.ticket=None;' 'final(role).ticket.is_some()=='
+reject fifo_requests src/primitives/wait_steps wait_steps recover 'if ticket.is_none()' 'if true' '*final(ticket) == *old(ticket)'
+reject fifo_requests src/primitives/wait_steps wait_steps recover '*ticket = first(map);' '*ticket = None;' 'final(ticket).is_none() ==> map@ == Map'
+reject fifo_requests proofs/fifo_history root recover_exclusive 'if SEND {&self.writers}else{&self.readers}' 'if SEND {&self.readers}else{&self.writers}' 'final(role).ticket.is_some()=='
 reject fifo_requests proofs/fifo_history root cancel_offer 'reservation::release(&mut self.wd,id);' 'let _=id;' 'final(self).wd@==remove_ticket'
 reject fifo_requests proofs/fifo_history root cancel_receive 'reservation::release(&mut self.rd,id);' 'let _=id;' 'final(self).rd@==remove_ticket'
-reject fifo_requests proofs/fifo_requests root replace_writer 'c.recover_exclusive(&mut s.role,Ghost(f));' 'let _ = ();' 'assert(result.is_none())'
+reject fifo_requests proofs/fifo_requests root replace_writer 'reborrow(c,&mut s,Tracked(a));' 'let _ = ();' 'assert(result.is_none())'
+reject fifo_requests proofs/shared/fifo_loans root lend 'a.insert(f,s.payload.unwrap())' 'a.insert(f+1,s.payload.unwrap())' 'h.loan@.key()==f'
+reject fifo_requests proofs/shared/fifo_loans root writer_cut 'Err(c.cancel_offer(pending,Ghost(loan.key())).0)' 'Ok(())' 'final(a)@==final(c).log@.private'
+reject fifo_requests proofs/shared/fifo_loans root reader_cut 'c.cancel_receive(pending,Ghost(loan.key()));' 'let _=pending;' 'assigned(final(c).log@.rl'
+reject fifo_requests src/channel_steps payload_transfer::channel_steps commit 'Err(TrySendError::Closed(value))' 'Err(TrySendError::Closed(queue.pop_front().unwrap_or(value)))' 'TrySendError::Closed(value)'
+reject fifo_requests src/channel/suspension suspension consume_pending 'pending.payload.take().unwrap()' 'pending.role.ticket=Some(0); pending.payload.take().unwrap()' 'final(pending).role == old(pending).role'
+reject acquire_call proofs/acquire_call root acquire_cut 'm.withdraw_waiter(pool,k,Tracked(token));' 'let _=pool;' 'final(m).live@@.dom()==advance'
+reject lock_handles proofs/lock_handles root lock_cut 'm.cancel(k,Tracked(token));' 'let _=k;' 'final(m).live@@.dom()==rights'
+reject rwlock proofs/shared/share_loans root poll_access 'a.insert(name,write)' 'a.insert(name,!write)' 'r@.value()==h.write'
+reject rwlock proofs/shared/share_loans root drop_access 'cancel(l,&mut ticket,write);' 'let _=ticket;' '!final(l).queue@.contains_key(k)'
+reject rwlock proofs/shared/share_loans root drop_share 'a.delete_points_to(r);' 'let _=r;' 'final(a)@==old(a)@.remove(r.key())'
 reject fifo_requests src/primitives/wait_steps wait_steps detach 'std::mem::swap(map, &mut batch);' 'let _ = map;' 'final(map)@ == Map'
 reject fifo_requests proofs/fifo_requests root notify_map 'request_one(w,Tracked(log));' 'let _ = w;' 'requested(initial@,q@,keys,start,log.calls)'
 reject reply_history src/channel/oneshot_steps steps complete 'let result = publish(slot, value);' 'let result = Err(value);' 'Slot::Empty => *final(slot)'

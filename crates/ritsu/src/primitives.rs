@@ -133,8 +133,8 @@ impl<W> TicketQueue<W> {
         self.pending.contains_key(&ticket)
     }
 
-    pub(crate) fn first(&self) -> Option<Ticket> {
-        first(&self.pending)
+    pub(crate) fn recover(&self, ticket: &mut Option<Ticket>) {
+        recover(&self.pending, ticket);
     }
 
     /// Return a selected ticket to its original position.

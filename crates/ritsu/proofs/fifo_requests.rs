@@ -2,6 +2,7 @@
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
 include!("fifo_history.rs");
+include!("shared/fifo_loans.rs");
 #[path = "../../ritsu-core-proto/proofs/support/requests.rs"]
 mod payload;
 use payload::{requests, Log};
@@ -81,25 +82,30 @@ fn one_slot() {
 
 // A forgotten offer is not the input of its replacement. Only the
 // registration moves, and it refreshes even with the counter exhausted.
-fn replace_writer<T,W>(c:&mut Channel<T,W>,value:T,wake:W,Ghost(f):Ghost<nat>)
-    ->(out:(Suspended<T,true>,W))
+fn replace_writer<T,W>(c:&mut Channel<T,W>,value:T,wake:W,Ghost(f):Ghost<nat>,
+    Tracked(a):Tracked<&mut GhostMapAuth<nat,T>>)
+    ->(out:(Borrowed<T,true>,W))
     requires old(c).inv(),!old(c).writers@.is_empty(),!old(c).log@.private.contains_key(f),
-    ensures final(c).inv(),final(c).owns(f,out.0),out.0.payload==Some(value),
+        old(a)@==old(c).log@.private,
+    ensures final(c).inv(),final(c).owns(f,out.0.pending),out.0.pending.payload==Some(value),
+        out.0.live(final(a),final(c).log@.wl),out.0.loan@.key()==f,
+        final(a).id()==old(a).id(),final(a)@==final(c).log@.private,
         final(c).wd@==old(c).wd@,final(c).wn==old(c).wn,final(c).fifo@==old(c).fifo@,
         final(c).log@.private==old(c).log@.private.insert(f,value),
         final(c).log@.accepted==old(c).log@.accepted,
         ({
-            let id=out.0.role.ticket.unwrap();
-            &&& out.0.role.ticket.is_some() && old(c).writers@.contains_key(id)
+            let id=out.0.pending.role.ticket.unwrap();
+            &&& out.0.pending.role.ticket.is_some() && old(c).writers@.contains_key(id)
             &&& out.1==old(c).writers@[id] && final(c).writers@==old(c).writers@.insert(id,wake)
             &&& forall|k:u128| #[trigger] old(c).writers@.contains_key(k) ==> id<=k
         }),
 {
     assert(assigned(c.log@.wl,f,None));
-    let mut s=c.begin_offer(value,Ghost(f));
-    c.recover_exclusive(&mut s.role,Ghost(f));
-    assert(c.owns(f,s));
-    let (result,retired,_,_)=c.send_turn(&mut s,wake,true,Ghost(f));
+    let mut s=lend(c.begin_offer(value,Ghost(f)),Tracked(a),Ghost(f));
+    reborrow(c,&mut s,Tracked(a));
+    proof {s.loan.borrow().agree(a);}
+    assert(c.owns(f,s.pending));
+    let (result,retired,_,_)=c.send_turn(&mut s.pending,wake,true,Ghost(f));
     assert(result.is_none());
     (s,retired.unwrap())
 }

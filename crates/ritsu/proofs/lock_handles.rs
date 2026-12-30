@@ -40,6 +40,37 @@ spec fn ticket_owner(m:&GhostMapAuth<u128,()>,ticket:Option<u128>,h:Option<WaitT
     }
 }
 
+// Consume the poll right. Only a pending poll returns one; a ready poll
+// transfers the lease to Held. None is the explicit cancellation cut.
+struct LockCall { ticket:Option<u128>, right:Tracked<Option<WaitToken>> }
+fn lock_cut<T,W>(m:&mut Protected<T,W>,call:LockCall,wake:Option<W>)
+    ->(out:Result<Option<Held<T>>,LockCall>)
+    requires old(m).inv(),ticket_owner(&old(m).live@,call.ticket,call.right@),
+        wake.is_some() && call.ticket.is_none() ==> old(m).next<u128::MAX ||
+            (old(m).value.is_some() && !old(m).reserved),
+    ensures final(m).inv(),same_mutex(old(m),final(m)),
+        match out {
+            Err(next)=>wake.is_some() && next.ticket.is_some()
+                && ticket_owner(&final(m).live@,next.ticket,next.right@)
+                && (call.ticket.is_some() ==> call.ticket==next.ticket),
+            Ok(result)=>result.is_some()==wake.is_some()
+                && (result.is_some() ==> result.unwrap().belongs(final(m)))
+                && final(m).live@@.dom()==rights(old(m).live@@.dom(),call.ticket,None),
+        },
+{
+    let LockCall{mut ticket,right:Tracked(right)}=call;
+    if let Some(w)=wake {
+        let (guard,right,_)=m.poll(&mut ticket,Tracked(right),w);
+        if guard.is_some() {Ok(guard)} else {Err(LockCall{ticket,right})}
+    } else {
+        if let Some(k)=ticket {
+            let tracked token=right.tracked_unwrap();
+            m.cancel(k,Tracked(token));
+        }
+        Ok(None)
+    }
+}
+
 impl<T> Held<T> {
     spec fn belongs<W>(&self,m:&Protected<T,W>)->bool {
         self.lease@.id()==m.lease@.id() && paired(self.value,Some(self.owner@))

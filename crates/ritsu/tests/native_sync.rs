@@ -20,6 +20,106 @@ fn once<F: Future + ?Sized>(mut future: Pin<&mut F>) -> Poll<F::Output> {
         .poll(&mut Context::from_waker(Waker::noop()))
 }
 
+fn rejects_repoll<F: Future>(future: Pin<&mut F>) {
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| once(future))).is_err());
+}
+
+// Stop before polling, after registration, refresh, selection or collection.
+fn drop_at_cut<F: Future, G>(future: F, blocker: G, cut: usize, busy: impl Fn()) {
+    let mut future = Box::pin(future);
+    for _ in 0..cut.min(2) {
+        assert!(once(future.as_mut()).is_pending());
+    }
+    if cut < 3 {
+        drop(future);
+        busy();
+        drop(blocker);
+        return;
+    }
+    drop(blocker);
+    busy();
+    if cut == 4 {
+        let Poll::Ready(guard) = once(future.as_mut()) else {
+            panic!("lost grant")
+        };
+        rejects_repoll(future.as_mut());
+        drop(future);
+        busy();
+        drop(guard);
+    }
+}
+
+#[test]
+fn one_loan_at_each_poll_cut() {
+    for cut in 0..=4 {
+        let pool = ritsu::sync::Semaphore::new(1);
+        drop_at_cut(pool.acquire(), pool.try_acquire().unwrap(), cut, || {
+            assert_eq!(pool.available_permits(), 0)
+        });
+        assert_eq!(pool.available_permits(), 1);
+        let lock = Mutex::new(17);
+        drop_at_cut(lock.lock(), lock.try_lock().unwrap(), cut, || {
+            assert!(lock.try_lock().is_none())
+        });
+        assert_eq!(*lock.try_lock().unwrap(), 17);
+        let rw = RwLock::new(19);
+        drop_at_cut(rw.read(), rw.try_write().unwrap(), cut, || {
+            assert!(rw.try_write().is_none())
+        });
+        assert_eq!(*rw.try_write().unwrap(), 19);
+        drop_at_cut(rw.write(), rw.try_read().unwrap(), cut, || {
+            assert!(rw.try_write().is_none())
+        });
+        assert_eq!(*rw.try_write().unwrap(), 19);
+    }
+}
+
+#[test]
+fn exclusive_payload_at_each_poll_cut() {
+    for cut in 0..=4 {
+        let (mut tx, mut rx) = channel::spsc::bounded(1);
+        let original = Arc::new(());
+        tx.try_send(Arc::new(())).unwrap();
+        let mut send = Box::pin(tx.send(original.clone()));
+        for _ in 0..cut.min(2) {
+            assert!(once(send.as_mut()).is_pending());
+        }
+        if cut >= 3 {
+            assert!(!Arc::ptr_eq(&original, &rx.try_recv().unwrap()));
+        }
+        if cut == 4 {
+            assert!(matches!(once(send.as_mut()), Poll::Ready(Ok(()))));
+            assert!(Arc::ptr_eq(&original, &rx.try_recv().unwrap()));
+            rejects_repoll(send.as_mut());
+        }
+        drop(send);
+        assert_eq!(Arc::strong_count(&original), 1);
+        if cut < 3 {
+            assert!(!Arc::ptr_eq(&original, &rx.try_recv().unwrap()));
+        }
+        assert!(rx.try_recv().is_err());
+
+        let (mut tx, mut rx) = channel::spsc::bounded(1);
+        let mut recv = Box::pin(rx.recv());
+        for _ in 0..cut.min(2) {
+            assert!(once(recv.as_mut()).is_pending());
+        }
+        if cut >= 3 {
+            tx.try_send(1).unwrap();
+        }
+        if cut == 4 {
+            assert_eq!(once(recv.as_mut()), Poll::Ready(Ok(1)));
+            tx.try_send(2).unwrap();
+            rejects_repoll(recv.as_mut());
+        }
+        drop(recv);
+        if cut < 3 {
+            tx.try_send(1).unwrap();
+        }
+        assert_eq!(rx.try_recv(), Ok(if cut == 4 { 2 } else { 1 }));
+    }
+}
+
 #[test]
 fn selection_and_replacement() {
     struct Signal(AtomicUsize);
@@ -2872,6 +2972,27 @@ mod exclusive_orphan {
         assert_eq!(Arc::strong_count(&old), 1);
         assert_eq!(once(Pin::new(&mut current)), Poll::Ready(Ok(())));
         assert_eq!(rx.try_recv(), Ok(9));
+    }
+
+    #[test]
+    fn recovered_writer_returns_its_own_input_on_close() {
+        let (mut tx, mut rx) = channel::spsc::bounded(1);
+        tx.try_send(Some(Arc::new(1))).unwrap();
+        let old = Arc::new(Count::default());
+        forget(tx.send(None), &old);
+        let input = Arc::new(3);
+        let mut send = tx.send(Some(input.clone()));
+        assert!(once(Pin::new(&mut send)).is_pending());
+        assert_eq!(Arc::strong_count(&old), 1);
+        rx.close();
+        let Poll::Ready(Err(error)) = once(Pin::new(&mut send)) else {
+            panic!("lost input")
+        };
+        assert!(Arc::ptr_eq(&input, &error.0.unwrap()));
+        rejects_repoll(Pin::new(&mut send));
+        drop(send);
+        assert_eq!(*rx.try_recv().unwrap().unwrap(), 1);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
     }
 
     #[test]
