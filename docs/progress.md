@@ -4028,3 +4028,23 @@ actual RMW or absence of a carry under concurrent returns. A tokenized
 receipt checks one claim, not the production history of issuance. Can a
 single instance follow a reservation through cancellation and spawn without
 assuming the right is delivered?
+
+## Locked TLS transfers, scheduler marks and stock limits
+
+2026-12-31 — Closed 25 direct rows: five locked unsplit TLS transitions,
+19 marks operations and the foreign-thread unpark token. The other 119
+rows have [individual dispositions in risk order](proof-gap-review.md).
+For the exact claims see [unsplit TLS](tls-proof.md#unsplit-turn) and
+[scheduler marks](core-park-proof.md#scheduler-mark-transitions). Run
+`python3 scripts/gapclose-control.py` with `VERUS` set to check the
+production-body controls and the wrapper cuts. Native atomics, locking,
+implicit destruction and delivery remain trust boundaries, not lemmas.
+
+Two [stock regression cuts](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check)
+failed before the fix: `cargo +stable test --locked -p ritsu-core-proto --lib low_field_limit`
+reported 2^31 excess used units in both cases. The guarded credit refuses a
+stale or unrepresentable update without moving units. The room unit tests
+and `room_check` pass with it. The stock proof checks a single CAS with an
+arbitrary intervening word; Meter checks the loop projections, not external
+fairness. Next: measure hot returns after replacing fetch-add with a load and
+conditional CAS, and connect stop/refill/restart to a native visibility history.

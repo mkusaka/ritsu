@@ -13,8 +13,10 @@ python3 scripts/proof-coverage.py --update  # accept, then review the diff of pr
 python3 scripts/test-proof-coverage.py
 ```
 
-Reviewed gaps are listed in [proof-gaps.txt](proof-gaps.txt). A closed gap also
-fails the check, so that its line cannot hide a later regression.
+Reviewed gaps are listed in [proof-gaps.txt](proof-gaps.txt); the
+[risk review](proof-gap-review.md) records why each remaining row stays.
+A closed gap also fails the check, so that its line cannot hide a later
+regression.
 
 | Gap | Meaning |
 | --- | --- |

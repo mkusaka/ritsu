@@ -70,6 +70,15 @@ logic or generated code. Inspect safety comments on every change.
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
+- [Unsplit TLS](tls-proof.md#unsplit-turn) assumes the adapter selects one
+  of the two live sides, holds the right lock during each exchange, and
+  retires and delivers detached wakers after unlocking. Callback progress
+  and unwinding are not verified by the no-unwind locked steps.
+- [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
+  word and strong CAS semantics, with no weak-memory theorem for stock
+  publication. The adapter supplies the matching role owner, the foreign
+  parker's mutex and condvar, real scan observations, and unique returned
+  units. A finite prefix work bound is not a wait bound.
 - TLS `fanout::Dispatch` counts direct calls per delivery, excluding reentrant
   calls. The adapter must clone the right task, serialize the pair under the
   same mutex, unlock before handing each detached pair to `deliver` once,
