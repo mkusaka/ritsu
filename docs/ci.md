@@ -1,6 +1,6 @@
 # What CI runs
 
-Every check is a suite of [scripts/check.sh](../scripts/check.sh), so
+Every required check is a suite of [scripts/check.sh](../scripts/check.sh), so
 `bash scripts/check.sh NAME` repeats it on your machine. The Checks workflow
 decides which suites a commit can affect and groups them by setup and duration.
 
@@ -10,15 +10,37 @@ decides which suites a commit can affect and groups them by setup and duration.
 | `quick` | Selection tests, proof coverage, the decision log, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows |
+| `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 
 A page in docs normally ends with `quick`. The other jobs wait only for the
-decision. A failure of a quick check does not stop them. They live in
+decision. A failure of a quick check does not stop them. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 
 Pull request workflows from outside contributors wait for approval on every
 run. Before approving, review changes under `.github/workflows/` first,
 including runner selection, permissions and the scripts the jobs execute.
+
+## Public API
+
+`first` selects `api` for changes to the six user crates, their local
+library dependencies, workspace manifest or lock, comparison script or Checks
+workflow. Compare the PR merge against its base SHA or a push against the
+previous main SHA. If that SHA is outside the shallow checkout, run rather
+than skip. Daily and manual runs always compare, against the first parent on
+main or `origin/main` on a branch. The separate read-only job records both
+SHAs, [breaks and rustls changes](one-zero.md#api-comparison) or errors in
+the step summary. Neither a finding nor a failed job blocks Checks.
+
+With Python 3.11+, Rust 1.101.0 and `cargo-semver-checks` 0.52.0 on PATH,
+run `RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py origin/main`.
+A nonzero exit means review the output. On macOS ARM64 at `2b1af081`
+against `af01a1c0`, a fresh `CARGO_TARGET_DIR` took 83.6 s (85.6 s including
+download, verification and extraction of the Linux binary); a warm repeat
+took 35.4 s. Rust and registry caches were available and the comparison ran
+with a native build of the same tool. These are local observations, not
+hosted timings. Check the first cold Linux run including setup; move to daily
+only if it takes over five minutes.
 
 ## The scarce resource
 

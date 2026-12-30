@@ -3308,3 +3308,12 @@ verified 274 obligations, including [Headers::keep](http-client-proof.md#from-re
 Both new length controls failed as expected. `cargo +stable test --locked -p ritsu-http-proto --test proto retention_preserves`
 passed, as did the client return-hop test. The name adapter still needs a
 contract for mutable closure capture and the byte-to-text round trip.
+
+## 2026-12-30 — Informational API comparison
+
+`RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py origin/main` found no
+breaks in 11 configurations against `af01a1c0`. In a temporary copy the
+[controls](one-zero.md#api-comparison) exposed two breaks and a rustls
+identity change; the latter needed locked metadata, not just rustdoc.
+The [local cost](ci.md#public-api) supports running on changes pending a
+cold Linux observation. These tests do not prove compatibility.

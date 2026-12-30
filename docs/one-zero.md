@@ -21,7 +21,7 @@
 | Real application | **Open** — [paste and chat service](demo.md#runs) ran on the old core | Repeat sustained load and bounded shutdown on the release build. |
 | Platforms | **Met** — [support matrix](platforms.md): Linux primary, macOS tested, Windows fallback | Refresh CI links and feature exceptions after migration. |
 | Stable API | **Open** — [breaking changes identified](api-review.md) | Finish admission, placement and abort changes together with adapters; freeze features and cancellation contracts. |
-| Semver checks | **Open** — [baseline proposal](#api-comparison) includes rustls type identity | Check cost and negative controls before adding an informational job. |
+| Semver checks | **Informational** — [API comparison](#api-comparison) includes rustls identity | Confirm cold CI cost and review changes before release. |
 | User documentation | **Open** — tested [503 retry](../crates/ritsu-http/README.md#retry-a-busy-get-once) and [chat disconnect](../crates/ritsu-ws/README.md#connection); [HTTPS](../crates/ritsu-tls/examples/https_server.rs) checks drain | Check links and examples outside the checkout, including the [guide](guide.md) used by runtime doctests; publish migration and support notes. |
 | Repository licence | **Met** — [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE) | Keep manifest declarations consistent with [these terms](../README.md#license). |
 | Archive contents | **Met for lists** — [package check](../scripts/packages.sh) requires a README and both licence texts matching the repository in all six user crates | Run after fetching locked dependencies. Verify extracted archives separately before release. |
@@ -31,21 +31,20 @@
 
 ## API comparison
 
-Proposed, not a gate. Pin `cargo-semver-checks` and Rust in a read-only CI job.
-Use the PR base SHA on main (the previous main SHA for a push), not a registry
-release. With both commits available run `cargo semver-checks check-release
--p NAME --baseline-rev SHA --default-features` for each package in
-[the list](../scripts/packages.sh). Repeat with supported opt-ins such as
-`ritsu` macros and process, `ritsu-ws/http`, the three compatibility adapters
-and `ritsu-tls/http` with each provider separately. Keep test hooks and unstable
-protocols out. Save diagnostics and both SHAs; review changes even if the
-package version already permits a break.
+The [informational CI job](ci.md#public-api) compares all six unpublished
+[user crates](../scripts/packages.sh) with a Git baseline, not the registry.
+[Eleven comparisons](../scripts/api-diff.py) cover defaults and combined
+supported opt-ins, separating the two TLS providers. They omit `test-clock`,
+`internals` and `unstable-*`. Assuming a patch release exposes breaks even
+when the crate version has already changed. This is not exhaustive coverage
+of feature combinations, platforms, signature changes or behavior.
 
-A signature diff can miss a [change of rustls identity](../CONTRIBUTING.md#tls-compatibility-at-release-time).
-Compare the resolved rustls package ID on the direct TLS edge in each locked
-`cargo metadata` graph. Flag changes for review. Compile a consumer of each
-revision against the baseline rustls dependency, passing its `ClientConfig`
-and `ServerConfig` where `ritsu_tls::rustls` types are expected. An incompatible
-second copy must fail that check. Before enabling the job, demonstrate detection
-of both a removed export and a rustls mismatch, and confirm a cold run including
-tool setup takes less than five minutes without a new secret.
+In a temporary copy, `cargo-semver-checks` 0.52.0 reported the removal of
+`ritsu_ws::handshake::accept_key` and a third argument to
+`ritsu_http_proto::Headers::matches_etag`. It missed a simulated rustls
+upgrade in all three TLS configurations (the same 0.23.49 source repackaged
+locally as 1.0.0). Comparing the direct `ritsu-tls` rustls package ID in
+both locked metadata graphs caught it. Even compatible updates can flag a
+change. At release, [check type identity](../CONTRIBUTING.md#tls-compatibility-at-release-time)
+with a consumer passing baseline `ClientConfig` and `ServerConfig` values
+where the new re-export's types are expected.
