@@ -89,12 +89,28 @@ that step before constructing the Arc owner. The counter order is unchanged.
 
 `account` runs arbitrary reservation and shrink sequences, maintains the
 sum of live amounts and returns them in reverse order. `handover` follows
-one full charge through page replacement, truncation and removal. `teardown`
+one full charge through page replacement, truncation and the production
+`ledger::take`. A partial read changes the offset, not the amount. The
+reader receives the original charge, removes just that page, and cannot
+get it again. Explicit shrink to zero records one full refund. The split
+page replay checks the budget before and after each actual drop, including
+while the user still holds both returned vectors. `teardown`
 shows zero queued bytes, just the base while the budget exists, and zero
 server contribution after the base release. These are per-owner results
 under the [counter contract](tcb.md#http2-driver-replay), not an atomic
 snapshot or a proof of destructor execution on every path. In particular,
 a handed-off endpoint can outlive an empty driver. It still owns charges.
+
+On the pinned [std atomic specs](https://github.com/verus-lang/verus/blob/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd/std_specs/atomic.rs),
+`try_update` is unsupported. Even with no competitor, `AtomicUsize::new(1)`
+then `fetch_sub(1, Relaxed)` cannot prove the returned value was 1. A
+successful weak CAS cannot prove its return equals the expected operand.
+`PAtomicUsize` and the `atomic_with_ghost!` invariant wrapper use SeqCst,
+not the production ordering. A per-address Relaxed RMW specification must
+link each success to one update, each retry to none and each refund to a
+live contribution. Separately, `drop(charge)` is unsupported; even a
+checked `Drop` body on a borrowed counter does not give its caller the
+post-drop value at scope exit. No assumption was added to bridge either gap.
 
 ## Credit and composition
 

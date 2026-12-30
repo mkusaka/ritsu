@@ -123,6 +123,31 @@ pub(super) fn shrink<C: Counter>(
     }
 }
 
+// Hand the charge back to the reader, not to the recipient of the Vec.
+#[cfg_attr(verus_only, verus_spec(r =>
+    requires old(pages)@.len() > 0 ==> *old(offset) <= old(pages)@[0].0.len()
+        && *old(through) + old(pages)@[0].0.len() - *old(offset) <= u32::MAX,
+    ensures r.is_some() == (old(pages)@.len() > 0),
+        r.is_some() ==> ({
+            let (page,charge,start) = r.unwrap();
+            &&& (page,charge) == old(pages)@[0] && start == *old(offset)
+            &&& final(pages)@ == old(pages)@.skip(1) && *final(offset) == 0
+            &&& *final(through) == *old(through) + page.len() - start
+        }),
+        r.is_none() ==> final(pages)@ == old(pages)@ && *final(offset) == *old(offset) && *final(through) == *old(through),
+))]
+pub(super) fn take<T>(
+    pages: &mut VecDeque<(Vec<u8>, T)>,
+    offset: &mut usize,
+    through: &mut u32,
+) -> Option<(Vec<u8>, T, usize)> {
+    let (page, charge) = pages.pop_front()?;
+    let start = *offset;
+    *offset = 0;
+    *through += (page.len() - start) as u32;
+    Some((page, charge, start))
+}
+
 #[cfg_attr(verus_only, verus_spec(
     requires len <= old(buf).len(),
     ensures final(buf)@ == replacement@,

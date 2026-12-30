@@ -302,19 +302,24 @@ fn account<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usiz
 }
 
 fn handover<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usize,
-    buf: &mut Vec<u8>, replacement: Vec<u8>, len: usize)
+    buf: &mut Vec<u8>, replacement: Vec<u8>, len: usize, start: usize)
     requires net(*old(server)) >= 0, net(*old(used)) >= 0, net(*old(queued)) >= 0,
-        len <= old(buf).len() == 16384, replacement.len() == 16384,
+        start <= len <= old(buf).len() == 16384, replacement.len() == 16384,
     ensures net(*final(server)) == net(*old(server)), net(*final(used)) == net(*old(used)),
         net(*final(queued)) == net(*old(queued)),
 {
     let mut pages = std::collections::VecDeque::new();
     if let Some(a) = ledger::reserve(server, used, queued, limit, 16384, false) {
         ledger::install(&mut pages, buf, replacement, len, a);
-        let (page, mut held) = pages.pop_front().unwrap();
-        assert(page@ == old(buf)@.take(len as int) && held.n == 16384);
+        let mut offset = start;
+        let mut through = start as u32;
+        let (page, mut held, skip) = ledger::take(&mut pages,&mut offset,&mut through).unwrap();
+        assert(page@ == old(buf)@.take(len as int) && held == a && held.n == 16384);
+        assert(skip == start && through == len && offset == 0);
+        let ghost prior = ledger::refunds(*used);
         ledger::shrink(server, used, queued, &mut held, 0);
-        assert(pages@.len() == 0);
+        let again = ledger::take(&mut pages,&mut offset,&mut through);
+        assert(again.is_none() && ledger::refunds(*used) == prior.push(16384));
     }
 }
 
