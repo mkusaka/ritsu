@@ -51,21 +51,22 @@ fn websocket_head() {
     raw[0] = 0x82;
     raw[1] = (if long { 127 } else { 126 }) | if masked { 0x80 } else { 0 };
     let cut = kani::any_where(|n: &usize| *n <= raw.len());
-    let whole = head_at(&raw, raw.len(), role);
-    assert_eq!(whole, head_at(&raw, cut, role), "WebSocket header split");
-    let key = masked.then(|| raw[at..at + 4].try_into().unwrap());
-    if (if long { 65536 } else { 126 }) <= len && len <= i64::MAX as u64 {
-        assert_eq!(
-            whole,
-            Ok((
-                at + if masked { 4 } else { 0 },
-                Some((true, Opcode::Binary, len as usize, key))
-            )),
-            "WebSocket extended header length"
-        );
+    let expected = if len > i64::MAX as u64 {
+        Err(ProtocolError::LengthOverflow)
+    } else if len < (if long { 65536 } else { 126 }) {
+        Err(ProtocolError::NonMinimalLength)
     } else {
-        assert!(whole.is_err(), "WebSocket extended header length");
-    }
+        let key = masked.then(|| raw[at..at + 4].try_into().unwrap());
+        Ok((
+            at + if masked { 4 } else { 0 },
+            Some((true, Opcode::Binary, len as usize, key)),
+        ))
+    };
+    assert_eq!(
+        head_at(&raw, cut, role),
+        expected,
+        "WebSocket extended header length"
+    );
 }
 
 #[kani::proof]

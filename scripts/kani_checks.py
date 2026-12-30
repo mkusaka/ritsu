@@ -81,8 +81,8 @@ def check(root, cases, *, controls=True):
         raise SystemExit("Run bash scripts/bootstrap.sh --kani first")
     env = dict(os.environ, PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}",
                RUSTFLAGS="--edition=2021 --check-cfg=cfg(verus_only,ritsu_model,test) --check-cfg=cfg(feature,values(any()))")
-    if root in (HTTP + "lib.rs", "scripts/checkers/ws_wire.rs", "scripts/checkers/std_boundaries.rs"):
-        # Expose constant wire shapes without dropping assertion or overflow checks.
+    if root != "scripts/checkers/task_cell.rs":
+        # Expose constant shapes without dropping assertion or overflow checks.
         env["RUSTFLAGS"] += " -C opt-level=1 -C debug-assertions=yes -C overflow-checks=yes"
     if root == HTTP + "lib.rs":
         env["RUSTFLAGS"] += ' --cfg=feature="unstable-h2" --cfg=feature="unstable-h3"'
@@ -90,15 +90,14 @@ def check(root, cases, *, controls=True):
         work = Path(temp)
         args = [tool, "--output-format", "terse", "--target-dir", work / "out",
                 "-Z", "unstable-options", "--harness-timeout", "90s"]
-        if root == HTTP + "lib.rs":
-            args.extend(["-j", "2"])
+        jobs = ["-j", "2"] if root == HTTP + "lib.rs" and len(cases) > 1 else []
         if root == "scripts/checkers/runtime_words.rs":
-            args.extend(["-Z", "function-contracts", "-Z", "loop-contracts"])
+            args.extend(["-Z", "function-contracts", "-Z", "loop-contracts", "-Z", "stubbing"])
         if root == "scripts/checkers/task_pin.rs":
             args.extend(["-Z", "stubbing"])
         args.append(root)
         # Run the original in the checkout, not a captured version of the production text.
-        result = subprocess.run([*args, *(arg for harness, *_ in cases for arg in ("--harness", harness))],
+        result = subprocess.run([*args, *jobs, *(arg for harness, *_ in cases for arg in ("--harness", harness))],
                                 cwd=ROOT, env=env)
         if result.returncode:
             raise SystemExit(f"Kani failed on {root} (exit {result.returncode})")
