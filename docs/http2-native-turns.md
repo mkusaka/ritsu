@@ -1,0 +1,216 @@
+# One warm HTTP/2 reply: keep the handler off the driver
+
+Both servers spawn one stream task. Hyper calls the service in the connection
+but **polls its future in the stream task**. The important difference is at
+the other end: hyper can finish that task before the socket write. Ritsu owes
+`finish` a successful local flush, then must observe both endpoint return and
+child completion. Do not run the first user poll on the driver or remove its
+publication signal. Neither is a safe way to eliminate the receipt round trip.
+
+## Comparison boundary
+
+Source walk at `41644f91`, [h2bench](../perf/receive/src/bin/h2bench.rs):39–137,
+163–228 and [its lockfile](../perf/receive/Cargo.lock). Count a warm plain
+`GET /small` on one Linux worker, a complete HEADERS with END_STREAM, no
+other input until rearmed, positive credit, one full write, no expiry,
+contention, interruption, migration, Date rollover or exhausted poll budget.
+Start with a read waiter, finish back at idle. Take the normal worker I/O
+path with no maintenance turn due during the reply. Count changes between
+connection D and handler H, not kernel context switches. A root admission
+poll is shown separately. Counts are **source predictions** for this schedule,
+not Linux measurements or a claim about the [CPU gap](http2-measure.md).
+The [older socket probes](http2-serial-trace.md) observed the hyper sequence
+on both runtimes, **not** the native driver. No native strace job exists:
+`dissect.yml` runs the native group separately from its tracing tools.
+
+| Work per reply | Native before = retained | hyper on Tokio |
+| --- | ---: | ---: |
+| Stream spawns | 1 | 1 |
+| D / H polls through write | 3 / 1 | 2 / 1 |
+| D / H polls through rearm | 6 / 2 | 2 / 1 |
+| D ↔ H switches through write / through rearm | 2 / 4 | 2 / 2 |
+| D / H waker calls including input and self-wakes | 7 / 1 | 2 / 1 |
+| Read polls ready / pending | 1 / 5 | 1 / 3 |
+| Socket reads successful / empty; writes | 1 / 2; 1 | 1 / 0; 1 |
+| Response frames; copies of 64 B into framing storage | 3; 1 | 2; 1 |
+| Protocol timer enrollments / withdrawals | 2 / 2 | 0 / 0 |
+
+## Native sequence
+
+Bare paths here are under `crates/ritsu-http/src/h2`. R denotes
+`crates/ritsu/src`, P denotes `crates/ritsu-http-proto/src/h2`.
+
+1. **D1, input wake.** `driver.rs:161–216,441–459,532–589` reads, admits,
+   spawns, collects and sets `again` because the read left `wire.end != 0`.
+   It polls join, then self-wakes without polling the mail or timer waits.
+   `mod.rs:124–156,187–201` only clears end on the next pending read.
+2. **Admission root, D2.** Submission wakes the worker root. It appends H
+   behind already requeued D, then takes a local step (R `runtime.rs:571–604,
+   773–825`, `executor.rs:515–530,631–656`, `dispatch_steps.rs:27`). D2
+   misses twice on TCP, installs the read waiter and parks on join, ready,
+   deadline, abort and shutdown. No other child is runnable.
+3. **H1.** `api.rs:436–455,178–196,269–298,306–326,331–355` enters the
+   monitored handler, probes EOF and submits head, static body and empty
+   end. `mail.rs:360–367,407–417,480–522` marks dirty three times but only
+   the first swap notifies D. H waits for a receipt.
+4. **D3.** The armed branch (`driver.rs:575–578`) starts a turn *without*
+   consuming the selected notification. Dropping the waiter returns its
+   permit (R `primitives.rs:631–643`, `primitives/signals.rs:79–81`).
+   Collect clears the signal latch, takes the head, gathers body and end,
+   writes and flushes, then wakes H (`driver.rs:305–338,381–425,464–496`,
+   `mod.rs:43–60,237–277`). The next ready poll takes that returned permit
+   and self-wakes D. H was queued first.
+5. **H2.** Receipt succeeds (`slot.rs:47–62`). Endpoint drop records return
+   and signals again (`mail.rs:388–398`), storing a permit, not waking a
+   waiter. Completion pushes the join key and calls D's waker even though D
+   is already queued. These are distinct from the initial publication.
+6. **D4, D5, D6.** D4 collects before joining, so the child still prevents
+   retirement. Join now succeeds, marks the record dirty, checks for a
+   second result and yields (`driver.rs:298–303,315–338,579–604`, R
+   `coop.rs:143–151`). D5 removes and closes the stream (`driver.rs:85–90`,
+   `mail.rs:369–379`), consumes the stored return permit and self-wakes.
+   D6 parks. Thus D calls are input + four self-wakes + publication + join.
+   A following request can overlap these last turns; do not multiply by
+   4,096 to predict a benchmark total.
+
+### Native work ledger
+
+- **Transport.** R `io/worker.rs:279–307,312–359`, `io/linux.rs:80–99,
+  232–294`: one sleeping epoll wait for input, table lock per descriptor
+  event, dispatch read to both waiter sets (`io/readiness.rs:49–52`,
+  `io/edge.rs:45–56`, `io/polling.rs:99–113`, `primitives.rs:162–178,406–439`:
+  edge, event holder and queue locks, one selected reader). `io/split.rs:50–60,292–319,336–357`,
+  `io/readiness.rs:136–160,227–257`: D1 consumes the old selection, D2
+  subscribes between attempts (holder and queue locks), D3–6 refresh that
+  ticket under lock without receiving. The home check takes the stable
+  path (`io/readiness.rs:179–191`, `io/worker.rs:444–464`). One scalar TCP send, no syscall for plain flush. No per-reply
+  epoll registration. A park checks the next deadline under lock, reads
+  `Instant`, programs timerfd only for an earlier alarm, and samples again
+  after wait for expiry. Each of eight task polls and one root poll checks
+  poller age (`worker.rs:312–330`, elapsed unless the count fires first);
+  a due maintenance check adds a nonblocking wait and expiry scan.
+- **Input storage.** Read into a retained page. Copy frame header and payload
+  to the codec (P `frame.rs:572–603`, `frame_bytes.rs:83–85`), compressed
+  fragment to block (`streams/input.rs:318–319`), decode four pseudo-fields
+  (`streams/fields.rs:43–78`, `hpack/decode.rs:148–205`, `hpack/bounds.rs:
+  119–137`): field vector, four name and four value buffers, 8 KiB local
+  scratch for literals. Move value storage into request strings where
+  possible. No new dynamic entry for the warmed indexed authority and
+  non-indexing path. `mail.rs:311–345` clones the empty regular headers,
+  shrinks admission credit and allocates Mail and its Notify pool (R
+  `primitives/signals.rs:44–55`). No input body page. Live queues reuse
+  capacity; ticket maps can allocate nodes (R `primitives.rs:76–143`).
+- **Task.** R `runtime/join_set.rs:47–53,70–72`, `runtime.rs:386–396,
+  571–604,773–816`: one inbox lock to submit and one to admit; allocate
+  reply Arc (`runtime/reply.rs:90–96`), boxed job, Signal Arc and pinned
+  guarded future (`executor.rs:515–530`, HTTP `transport/futures.rs:24–39`).
+  Abort handle is weak, not a new task. `runtime.rs:139–160,182–222`
+  destroys the payload, returns capacity and resolves; no full-pool or
+  vacancy waiter (`runtime/vacancy.rs:48–65`). `executor.rs:63–105,157–220,
+  537–579` takes the signal lock on each begin and poll result (16), task
+  wake (8) and child job drop (1); ready lock per insertion, root wake and
+  dequeue, including the root's local step and park recheck. The queued join
+  wake does not insert twice. Both jobs are Submitted: one reply lock per
+  begin, one child resolution and two member polls (`runtime/reply.rs:60–81,
+  153–167`). Join ready locks: two pushes, two successful takes, three
+  miss/register/drop triples (D1–3), 13 total (`runtime/children.rs:69–130`,
+  `runtime/ready.rs:34–45,70–73,88–109`).
+- **Mail.** Nine mutex acquisitions from publication through receipt:
+  three enqueue + two receipt tests (`mail.rs:485,517`), three command
+  takes + flush (`driver.rs:315,389,420`). Add EOF, endpoint drop, D4/D5
+  collection and close for **14** in this schedule. Notify pool locks are
+  separate (R `primitives.rs:453–461,575–643`): ready has two pending
+  registrations at two locks each, two withdrawals including the previous
+  idle wait, two releases and two stored takes. Changed has one pending
+  registration, one resumed poll and two releases including close. Monitor
+  request/return are counters (HTTP `monitor.rs:156–160,179–184`).
+- **Output.** `mail.rs:553–605` builds validation scratch, a field vector,
+  three owned names, decimal status/length strings, a 29-byte Date copy
+  (one `SystemTime::now`, P `../date.rs:15–24`) and encoded Vec. Static
+  status + raw length and Date cost 1 + 5 + 32 bytes (P `hpack/encode.rs:
+  98–107,131–193`). Copy that head to the command, retain the static 64 B
+  without copying, no allocation for empty end (`mail.rs:193–216`). The
+  [16 response budget updates](http2-api.md#serial-reply-cost) exclude
+  admission. Copy head and body once into retained output with three 9-byte
+  prefixes (`credit.rs:74–123`, P `frame.rs:875–878`): 129 bytes.
+- **Time.** Six turn ticks and six constructed sleeps, but only D2/D6
+  poll their timers and register both cancellation waits. Withdraw the
+  preceding idle and D2 registrations. Eight monotonic reads in the driver
+  path, four deadline mutations under lock, eight cancellation queue locks,
+  zero fires (`driver.rs:20–25,532–589`, R `time.rs:80–87`, `io/time.rs:
+  46–67,326–343`, `io/deadlines.rs:31–75`, `sync.rs:126–146`). Poller
+  reads above are additional; clock reads need not enter the kernel.
+
+## hyper 1.13.1 on Tokio 1.55.0
+
+Paths relative to each locked crate's `src`; S is h2 0.4.21
+`proto/streams/streams.rs`. No handshake, keepalive or adaptive window timer.
+
+1. **D1.** Tokio `runtime/io/driver.rs:197–216,455`, `runtime/io/scheduled_io.rs:
+   251–295,318–354`: Mio poll (Linux epoll), waiter lock and connection wake.
+   `io/poll_evented.rs:195–254,312–321` reads once and clears short-read
+   readiness; three pending read polls register under the waiter lock, not
+   three empty receives. hyper `proto/h2/server.rs:266–319` accepts, calls
+   `reply` (one Box at h2bench:103–111), submits H, polls accept again.
+   h2 `server.rs:425–444,519–521`, `proto/connection.rs:340–359,388–423`
+   drive two flushes here and one on D2. Each pass checks reset expiry
+   (S:182; no clock with empty reset queue, `proto/streams/recv.rs:1080–1083`),
+   then locks stream state and send buffer for staging and again for reclaim
+   (S:202,226,990,1027), never across flush. `next_incoming` locks once per
+   pass (S:143). HEADERS, take request and clone receive handle each lock
+   (S:393,1394,1635); absent length adds end check (hyper `body/incoming.rs:
+   118`, S:1524).
+2. **Storage and dispatch.** tokio-util 0.7.20 `codec/length_delimited.rs:
+   559–571` splits read storage; h2 `codec/framed_read.rs:165,437–450`,
+   `hpack/decoder.rs:338–341,469,529` share indexed bytes and expand the
+   path into Huffman scratch. URI uses shared authority/path (`server.rs:
+   1710,1754`); slab and ID map insert can grow (`proto/streams/store.rs:
+   104–106`). hyper-util 0.1.22 `rt/tokio/executor.rs:114–117` spawns H.
+   Tokio `runtime/task/core.rs:259`, `runtime/task/list.rs:127–145,202–211`,  `util/sharded_list.rs:77–90,127–129`: boxed task cell, owned
+   shard lock on bind and removal. Local scheduling can use the LIFO slot
+   (`runtime/scheduler/multi_thread/worker.rs:672–742,1342–1418`).
+3. **H1.** hyper `proto/h2/server.rs:452–484,517–533` polls the service.
+   EOF polls data and trailers, clears receive buffer and drops its handle
+   (`body/incoming.rs:186–208`, h2 `share.rs:481–487`, S:1533,1554,1593,
+   1654, one lock each). Insert cached Date clone (one wall read, hyper
+   `common/date.rs:28–32,63–69`) and exact length into response header map.
+   Send response takes both locks and clones a send handle (S:1313,1318,
+   1635). First queued output wakes D (`proto/streams/prioritize.rs:135`).
+   hyper `proto/h2/mod.rs:147–193,200–242` checks reset twice, takes static
+   Bytes, reserves one, checks capacity and sends DATA with END_STREAM
+   (S:1445 twice, 1409,1421,1205,1210). Capacity notification can wake H
+   itself (`proto/streams/stream.rs:306–341,368–371`); Ready wins, no second
+   poll. Drop send and response handles (S:1654 each). No join waiter or
+   flush receipt (`runtime/task/harness.rs:197–226,336–392` in Tokio).
+4. **D2.** Final read pending, encode into retained write buffer (h2
+   `hpack/encoder.rs:101–137,256`, `codec/framed_write.rs:72,138–175,
+   240–268`, `frame/data.rs:201–207`). Below 256 bytes copy DATA once,
+   not a separate payload allocation. One vectored write, three total flush
+   polls. Warm indexed Date sample: 7 + 64 + 18 = 89 bytes. Park/maintenance
+   is not a stream timer: Tokio `runtime/scheduler/multi_thread/worker.rs:
+   827–915,963–1015`, `stats.rs:86–100` there and `runtime/metrics/batch.rs:
+   212–224` sample busy intervals; `runtime/time/mod.rs:261–301` checks
+   timer state under lock and samples time when processing the wheel.
+
+These are application and runtime operations, not allocator internals,
+physical memory traffic, futex counts or watchdog activity. Buffer growth,
+extra readiness bits, worker maintenance and TLS record boundaries can change
+counts. No timings were taken.
+
+## Rejection and next test
+
+An inline first poll would still return Pending on the successful 64-byte
+path: no flush is possible until the driver regains control. At best this
+moves H1 into D, leaving one spawn, one receipt wake and two D/H switches.
+The spawned continuation would also need its own waker rather than a
+receipt routed to the driver. A first poll that never returns would now
+hold the connection even with a free worker. Catching unwind does not help. Suppressing publication instead
+leaves D2 asleep with no further input and H waiting for D3. Suppressing
+endpoint return on the assumption that join suffices also fails: a handed-off
+endpoint can outlive its joined task. See `handed_off_endpoint_keeps_its_receipt_after_handler_join`
+and `dropping_finished_exchange_does_not_abort_handler`. Keep both signals.
+
+Revisit if a driver-only change can remove a post-flush turn without an
+extra timer registration, a lost return or a longer admission burst. Check
+that count first, then use the [native screen and its exclusions](http2-measure.md#native-screen-rules-fixed-before-replay)
+on both architectures. A smaller turn count alone is not CPU evidence.
