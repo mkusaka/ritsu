@@ -9,12 +9,77 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | --- | --- | --- | --- |
 | No clean end on truncation for nonempty reads | `Session::feed`, `take`, `steps::{more,read}`, `read_plaintext` | Poll loops proved given reader contract; async path tested, open A | Truncate a message undetected |
 | No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Exit decision proved; publication and routing tested, open B; protection assumed | Obtain confidential bytes |
-| Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, exact slice and cut proved; async input open A | Desynchronize records or cause panic |
+| Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, async result, exact slice and cut proved; cancellation open A | Desynchronize records or cause panic |
 | Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
 | Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
 | One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
-| Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch proved; split session propagation tested, open D | Continue a failed exchange |
+| Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
+
+## Outer sender loan (decision 0267)
+
+| Property | Production functions | Evidence today | If wrong, a peer could |
+| --- | --- | --- | --- |
+| One sender, returned even on Pending; extraction only when idle | `sending`, `push`, `Sending::drop`, `into_inner` | Ownership, restoration and extraction proved; drop tested | Stall both halves or interrupt a record |
+| One opposite waiter; retry after cloning, latest registration wins | `sending`, `Sending::drop` | Arbitrary histories and both acquisitions proved | Strand a poll after cancellation |
+| Failure during a loan requests one broadcast on return | `TlsReadHalf::feed`, `Sending::drop` | Deferred and immediate requests proved | Leave the writer waiting after rejection |
+| No waker clone, retirement or wake inside the sender lock | `sending`, `Sending::drop`, `feed` | Callback order proved under the gate contract; reentry tested | Deadlock a synchronous callback |
+
+[The history client](../crates/ritsu-tls/proofs/sender_history.rs) runs the
+[production slot](../crates/ritsu-tls/src/stream/send_slot.rs) from construction
+to exclusive extraction. The sender is an opaque owned value, not a copy of
+its evolving I/O state. The slot and the two local holders contain exactly
+one sender. Only a half not holding it may try to acquire. A failed probe
+changes nothing; any number of returns and new acquisitions may precede
+the retry. A busy retry replaces the same half's waiter. Cancellation of a
+waiting poll needs no removal: the latest registration gets a possibly
+redundant wake unless superseded. At every cut, registrations equal retired
+plus requested wakes plus the one possible outstanding waiter. Repeated
+reports of a sticky failure during a loan share one broadcast obligation.
+Returning the last loan settles both counts.
+
+`acquire`, `release` and `report` also prove the exact per-call sequence of
+unlocks, clones, retirements and wake requests. The retry uses a fresh lock
+observation, not the state before cloning. Restore empties both obligations
+before unlock. A subsequent poll may already hold the sender at callback
+time. The `push` client composes `acquire`, `records` and `release`. Contention
+leaves a waiter; otherwise the returned sender includes the exact post-poll
+state even on Pending. This assumes that `Batch` projects the loan's record
+state and that the RAII wrapper makes those calls. The adapter, normal return of callbacks,
+exclusive access to each half and Drop running on every exit are [premises](tcb.md),
+not progress theorems. If an inner poll unwinds, the panic propagates but the
+future is retired and subsequent sends fail. This is tested, not verified.
+
+### Work per operation
+
+Source counts, not timings. Start idle, no control traffic, no interruption,
+one ready record yielding the requested plaintext, or one nonempty write sent
+in one poll without flush. Count adapter locks as sender + session + fan-out.
+Use an Arc-backed task waker; exclude the transport, executor, rustls and
+internal mutex operations. `759dcead` predates the loan. Decision 0267 alone
+added three locks per read (13 total). Returning the failure bit from `feed`
+removes one session reacquisition, leaving two extra.
+
+| Async operation | Locks at `759dcead` | Locks now | Task waker clones, both | Explicit atomics, both |
+| --- | --- | --- | --- | --- |
+| Read | 3 + 7 + 0 = 10 | 6 + 6 + 0 = 12 | 0 | 0 |
+| Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 1 | 1 store + 4 reference updates |
+
+Read drives `push` before each of two plaintext attempts and at input, plus
+one feed that now also reports failure. Buffered plaintext alone costs 3 → 4 locks.
+Write checks permission, collects three times and accepts once. Register,
+finish and wake-all take three fan-out locks; register clears the wake hint.
+The stored task waker and the fan-out Arc used to construct the inner waker
+each add one increment and decrement. With a no-op task waker subtract two.
+The outer loan adds one return lock per successful acquisition and no clone
+or explicit atomic on these paths. A busy probe takes a second lock and one
+clone. Failure forwarding clones the fan-out Arc, never a user waker.
+
+To recover the old totals without locking across transport code, first try
+an idle `push` fast path checking for an empty queue under the sender and
+session locks, and drain the first accepted batch under the acceptance guard
+instead of reacquiring it. These are proposals: they require checking nested
+lock order and the write-loop contract, not changes to make for this proof.
 
 ## What the verifier checks
 
@@ -82,47 +147,61 @@ clock fairness or the cryptography. See [trusted boundaries](tcb.md).
 
 ## Open compositions and attempted checks
 
-A–E name the remaining parts of the table, not exceptions to its requirements.
+A–E track the compositions in the table, not exceptions to its requirements.
 The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
 
-- **A — async reads and cancellation at every await.** Checking a call to
-  `read_some` reported that `ritsu::io::transfer::read_some` and `io::Error`
-  are unsupported. An uncontracted `FnMut` read failed `callee.requires(args)`
-  and the count overflow check. The poll implementation now uses checked trait
-  calls instead. Next give the async read future a prefix/retention contract
-  at Pending and Ready, then compose `fill`, `process` and `read_append` with
-  the window proof. A result-only future contract misses cancellation.
+- **A — async reads and cancellation at every await.** `fill_window` now
+  verifies the production await using `vstd::future`: the lawful future's
+  successful count must fit the buffer. `async_feed` composes it with slicing,
+  packet handling and consumption. Nonempty input survives unchanged, a failed
+  refill preserves the window, and the completed input partitions into the
+  consumed prefix and exact remainder. This is conditional on the contents
+  of the backing buffer at completion. It does not verify `read_some` or the
+  `read_append` callback. For `F: Future<Output=usize> + Unpin`, even given
+  `old(f).obeys_future_laws()`, `Pin::new(f).poll(cx)` fails the postcondition
+  `r is Pending ==> consumed(*final(f)) == consumed(*old(f))` for a stream
+  consumption observation. A specification of intermediate effects is needed
+  for cancellation, not just a bound on the eventual result. A direct probe
+  of `append_from`'s scratch loan also rejected `LocalKey::with` and `RefCell`.
 - **B — handshake publication and no cleartext bypass.** `handshake_exit`
   rules out both success flags while handshaking and the ticket shortcut on
   failure. The actual `is_handshaking`, `writer` and `write_tls` calls had no
   specifications. A generic handshake loop with async `flush` and `process`
   was rejected: `Verus does not currently support impl Trait types in trait
-  definitions`. Next expose the resume decisions as ordinary poll operations,
+  definitions`. Lending the driver to an async callback instead failed at
+  `advance(&mut driver, flush).await`: `AsyncFnMut` is not declared to Verus.
+  Next expose the resume decisions as ordinary poll operations,
   carry completion evidence to construction, and bind accepted bytes to the
   rustls record queue. The wire marker test is a regression check, not secrecy.
 - **C — cancellation of the concrete send, limits and shutdown on the wire.**
   `Pin<Box<dyn Future<Output=T> + Send>>` failed with `Verus does not currently
   support dyn with more than one trait`. `Transfer::new` and `write_all` also
   lack imported contracts. The pinned vstd Future specification relates a
-  lawful future's eventual result across polls, not its partial I/O. Next
+  lawful future's eventual result, not its partial I/O. Even before erasure,
+  polling `F: Future<Output=usize> + Unpin` with the future-law premise fails
+  both prefix growth of `sent` and conservation of `sent + unsent` on Pending
+  for independent byte-history observations. Next
   verify a generic slot before type erasure with a retained byte cursor and
   relate it to the actual `Transfer` and close/flush sequence. Do not remove
   `Send` or replace the retained future with a fresh write on each poll.
-- **D — session failure visibility.** The actual `process_new_packets` error
-  assignment hit unsupported `rustls::Error`, `IoState` and the method itself.
-  The send latch alone does not establish when `feed` wakes a writer or how
-  the next `take` prioritizes plaintext. Next give packet processing a typed
-  success/error event and compose both session checks under the guard. A read
-  error deferred by `poll_read` is consumed once, not a permanent protocol error.
-- **E — unbounded wake delivery.** The outer `Shared::sending` loan is tested,
-  not part of the Loom model or Verus proof. A poll takes the sender before
-  running the transport. Only the other half can contend, so the slot holds
-  one replaceable waiter. Registration rechecks availability after cloning.
-  `Sending::drop` restores the sender before calling the waiter and forwards
-  any protocol failure that arrived during the loan. Neither mutex spans
-  transport polling. The register/replace probe lacked `Waker`,
-  `Mutex::lock` and guard specifications. A guard contract alone cannot prove
-  delivery. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
+- **D — session failure visibility.** `packet_and_poll` composes the
+  [session steps](../crates/ritsu-tls/src/stream/session_steps.rs) with
+  `Window::consume` and `report` from arbitrary previous state. Ingest failure
+  consumes zero. Packet rejection consumes the reported prefix. Neither a
+  successful feed nor a later check can clear failure, though another fault
+  may replace its value. The same locked observation decides whether to
+  signal the sender. Only the reader feeds the connection. The next write
+  permission check rejects a failure even after shutdown; a ready reader
+  result takes precedence, but WouldBlock gives the same converted failure.
+  This says nothing about a write already admitted before the failure, or
+  when a notified task runs. A deferred input error is separate and consumed
+  once. The rustls operations and translation to typed events remain trusted.
+- **E — unbounded wake delivery.** The outer loan's requests are proved above.
+  With the shared std guard contracts, the inner fan-out probe still rejected
+  `Waker`, `Waker::wake` and explicit `drop(guard)`. Even a generic `Turn`
+  destructor with `opens_invariants none` and `no_unwind` failed on
+  `self.waiting.take()`: vstd's `Option::take` may open invariants that Drop
+  cannot. This is not evidence of a missing wake. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
   registration, finish, wake, loan return, cancelled turn and paused-writer
   code with Loom synchronization. Moving registration after the readiness check
   strands a reader in the control. Next link a tracked wake obligation to
@@ -133,14 +212,14 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
 ## Reproduce
 
 ```sh
-python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/transport.rs
+python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history}.rs
 bash scripts/tls-control.sh
 cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test tls
 cargo +stable test --locked -p ritsu-tls --features test-clock,ritsu/internals \
-  --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream
+  --lib --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream
 bash scripts/check.sh affected
 ```
 
-`library-proofs` discovers the root, `io-controls` runs the production mutations,
+`library-proofs` discovers the roots, `io-controls` runs the production mutations,
 `models` includes Loom, and `duplex` watches the extracted stream modules.
-The controls require the specific failed postcondition, not a compile error.
+The controls require the specific failed precondition or postcondition, not a compile error.

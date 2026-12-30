@@ -62,7 +62,7 @@ where
             receiver, shared, ..
         } = &mut **read;
         ready!(shared.poll_input(cx, |cx| receiver.poll_fill(state, cx)))?;
-        read.feed()?;
+        read.feed();
         Poll::Ready(Ok(()))
     }
 }

@@ -42,11 +42,33 @@ logic or generated code. Inspect safety comments on every change.
   send, conservation across short polls up to permanent failure, and the
   rustls vectored prefix contract. Cancellation, duplex and failure tests
   exercise these premises. `Input` requires a bounded poll read with no
-  consumption on Pending or error. `Queue` assumes a nonempty rustls queue
+  consumption on Pending or error. Async `fill_window` relies on a lawful
+  `read_some` future, inert construction and a bounded result matching the
+  bytes deposited. `one_dropped_read_at_any_cut_loses_nothing` exercises
+  retention across cancellation. `Queue` assumes a nonempty rustls queue
   drains by a positive prefix into a Vec; `Notify` counts requests, not
   delivery. The single-byte transfer and repeated shutdown tests cover those
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
+- [TLS sender loan](tls-proof.md): `Gate` models a single caller's lock
+  observations, not a shared mutable snapshot after unlocking. Its adapter
+  must lock the same mutex, expose its exact value, drop the guard on unlock,
+  clone the same task identity and perform each indicated callback once.
+  `SendState` supplies the actual idle flag and a callback-free fan-out Arc
+  clone. Rust supplies two exclusive halves, no leaked loan, synchronous drop,
+  and exclusive `into_inner` after both halves stop. The `push`/poll and Drop
+  wrappers, poisoning, panic cleanup and eventual executor delivery are not
+  verified. See `return_wakes_only_the_latest_poll_and_forwards_failure`,
+  `blocked_halves_do_not_keep_waking_each_other`,
+  `a_synchronous_transport_wake_can_reenter_the_other_half` and
+  `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
+- TLS `Packets` interprets `read_tls` as a bounded count or oversized-input
+  error, then `process_new_packets` as the observed optional protocol error.
+  The adapter must map only WouldBlock to absent plaintext and preserve the
+  reported error on conversion. The session mutex serializes each observation;
+  only the reader feeds it. See `a_protocol_failure_releases_a_blocked_writer`,
+  `an_oversized_client_hello_is_answered_with_an_alert` and
+  `a_corrupt_record_fails_both_peers`.
 
 
 ### WebSocket transport
