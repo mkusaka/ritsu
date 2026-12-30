@@ -7,6 +7,10 @@ Sundays in [Deep checks](../.github/workflows/deep-checks.yml). The adaptive
 lookout comparison is manual: the two revisions are not ancestors of every
 checkout. No new tool, download or test suite in `check.sh affected`.
 An installed weak verifier can check the changed root there as usual.
+Run [Weak memory](../.github/workflows/weak-memory.yml) separately for the
+[atomic access review](atomic-accesses.md), compiled litmus tests and native
+Miri samples. Independent checks of the same property are welcome. The
+historical ranking below is not a reason to exclude overlapping tools.
 
 At `952b045c` the [gap list](proof-gaps.txt) has 106 direct, 16 no-proof,
 16 no-production, six model-only and three no-source entries. Those are
@@ -129,8 +133,8 @@ Kani, is **not** a proof beyond the stated domain.
 | [Shuttle 0.9.12](https://github.com/awslabs/shuttle/tree/v0.9.12) (Dec) | Sampled schedules or finite DFS, SC | Seeds, steps, runnable threads, substituted synchronization | Both model builds, hostile and stalled workers. Not a weak-memory check; add the idle cut. |
 | [Kani 0.69.0](https://github.com/model-checking/kani/releases/tag/kani-0.69.0) (Dec) | Bounded symbolic Rust/CBMC, machine-width arithmetic and pointer checks; sequential here | Harness inputs, loop unwinding, recursion and allocation; require unwinding checks | New weekly native cell; not arbitrary Rust aliasing or the scheduler. |
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
-| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of supported LLVM executions, RC11 or selected model | Finite threads/loops, supported IR and primitives | Not installed in checks. Upstream lists LLVM 19–22, local compiler uses 23; revisit for `room::change` retries, not a C rewrite. |
-| [herd7 7.59](https://github.com/herd/herdtools7/releases/tag/7.59) (Dec) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | No Rust source link. Use for a disputed lowering only. |
+| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of supported LLVM executions, RC11 or selected model | Finite threads/loops, supported IR and primitives | LLVM 23 integration tracked separately. The access review marks candidates, not passes. |
+| [herd7 7.58](https://github.com/herd/herdtools7/releases/tag/7.58) (pinned) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | [Release cuts](#compiled-memory-checks) on ARM64 and x86-64, including negative controls. |
 | [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | Existing verus-tla is neither. Consider a cyclic starvation witness before a protocol rewrite, not a parallel production spec. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | No current use. Prefer existing sequential histories until a global cycle matters. |
@@ -146,6 +150,68 @@ Kani, is **not** a proof beyond the stated domain.
 | [Lincheck 4.0](https://github.com/JetBrains/lincheck/releases/tag/lincheck-4.0) (Dec), style only | Search for a sequential explanation of a finite concurrent history; generator determines memory behavior | Logged intervals, legal pending operations, spec and search limit | Rust [checker](checking.md), not JVM library; 2 million search steps then panic. No service guarantee for parked calls. |
 | [Deterministic simulation](../crates/ritsu-check/src/sim.rs) 0.1.0 at `952b045c` (Dec) | Sampled replay, virtual clock, SC Shuttle workers | Seed, turns, injected faults and simulated world | Existing sockets, repeats, short reads and stalls; kernel semantics and real elapsed time absent. |
 | [iRC11 d2b273e8](https://github.com/verus-lang/verus/tree/d2b273e8d5831a607c144597d57e885f8050d34a) (Nov snapshot) | Deductive weak-memory histories and thread views | Relations, order projection, identity and history premises | Existing release chains and new worker token. Not a proof that Rust or hardware generates these histories. |
+
+## Compiled memory checks
+
+Run `python3 scripts/checkers/atomics.py` for the source inventory. For the
+bounded checks use `bash scripts/bootstrap.sh --herd` then
+`python3 scripts/checkers/herd.py`. Use an arm64 Mac or x86-64 Linux with
+OCaml, make, pkg-config, GMP headers, Python 3.11+ and stable Rust with both
+`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu` standard libraries.
+The optional installer verifies opam and herdtools archives, uses a private
+switch with checksum-required dependencies and builds only the simulator.
+No device or cross-linker is required.
+
+[The extractor](../scripts/checkers/herd.py) compiles **slices**, not a
+reimplementation of the runtime. It takes Rust atomic calls and fences
+from the working tree, binds two locations, concrete operands and branch
+choices, and compiles straight-line thread bodies with `rustc +stable -O`.
+It reads the emitted instructions, following merged function aliases. ARM
+uses LSE, not the LL/SC fallback. x86 uses AT&T syntax with herd's CMPXCHG
+operand order. Its simulator rejects LOCK OR. Use the same-width LOCK XOR
+only for OR zero on distinct private stack words and OR one on initially zero
+single-writer discovery words. Values and locked events agree on these cuts;
+flags are dead. This is not a general rewrite. Observe raw load registers
+before boolean conversion. Byte/halfword zero-extension is immaterial for
+these initially zero registers. No mixed-size accesses to a location.
+The harness supplies the pairing, not the Rust compiler: no claim about
+caller composition, aliasing, whole-program optimization or ISA conformance.
+
+* **Both miss**: one registration vs one pending return (first or second
+  vacancy queue), idle vs work discovery, earlier timer vs event role claim,
+  watchdog rest vs attendance. Start at zero; publish one. Both reads zero
+  would lose the notification. No concurrent removal, competing claim,
+  duplicate bit or second deadline. The alarm abstracts time to old/new.
+* **Stale payload**: one publisher and one reader. For plain sleep and the
+  core seat, a notifier replacing PARKED must see the chosen bed. For stop,
+  worker failure, driver close, term end, file sharing, test clock wake,
+  owner look, busy count and home selection, the payload is a relaxed witness
+  preceding publication. No wrap, second publication, callback or OS action.
+* **Conditional visibility**: timed wait, root probe, channel occupancy and
+  backoff, driver occupancy, slot, queue estimates, turn, sharing and
+  promotion. Test the actual relaxed accesses with a separate release/acquire
+  flag standing for a completed handoff. Without that premise a stale hint
+  is legal. The cut neither assumes that every probe has such a handoff nor
+  proves that a caller rechecks under lock. Loom covers several rechecks.
+
+For each pair, recompile with fences removed and orderings relaxed (for
+conditional visibility this removes the **assumed** handoff). Require the
+bad outcome `Never` on both real cuts and `Sometimes` on weakened ARM.
+TSO can still forbid a relaxed Rust outcome; do not require an impossible
+x86 witness. Missing observations, compilation or model errors fail the run.
+These are finite CAT checks, not Rust proofs or liveness results.
+
+[Publication](../crates/ritsu-core-proto/tests/publication_loom.rs) races
+one real phase change, term end or readiness edge against an observer. The
+Loom control writes the payload too late. Native Miri swaps in standard
+synchronization and omits that write for deterministic rejection. The
+[one-shot](../crates/ritsu/loom/tests/native_sync.rs) uses the production
+slot, observer and mutex critical sections under Loom, not a fabricated
+atomic flag. One send and one poll must give a value or a detached wake;
+the control drops the wake. Neither checks delivery by the OS. See the
+workflow for exact filters, four seeds and both Miri borrow models. The
+counter and completion samples run once per model. Miri is sampled evidence,
+not exhaustive weak-memory exploration.
 
 ## What remains worth checking
 

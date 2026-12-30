@@ -4028,3 +4028,15 @@ adaptive experiment's parent, and proptest shrank a reversed WebSocket block
 order to 32 bytes. These tests do not establish service or kernel behavior.
 Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
 linked page. Will the weekly hosted run justify more native cell harnesses?
+
+## Compiled weak-memory cuts
+
+2026-12-31 — [Atomic sites](atomic-accesses.md) and [reproduction](checkers.md#compiled-memory-checks).
+`python3 scripts/checkers/herd.py` with herd7 7.58 and stable 1.101.0:
+28 two-thread cuts, forbidden outcome absent on ARM64 LSE and x86-64.
+Recompiling without the ordering edges admitted it in all 28 ARM cuts
+and four x86 cuts. These are bounded checks of extracted operations;
+caller ordering, the handoff for relaxed hints and OS delivery remain
+premises. The one-shot Loom test rejected a lost callback. Native Miri
+samples are a separate manual job, not a proof. Can a compiled whole caller
+remove the handoff premise for the scheduler slot?
