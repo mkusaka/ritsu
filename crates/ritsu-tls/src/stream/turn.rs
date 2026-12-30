@@ -119,11 +119,16 @@ pub(super) fn return_loan<S, W>(
     let old = exchange(holder, None);
     let opposite = 1 - side;
     let other = exchange(waiter(waiting, opposite), None);
-    *next = match other {
-        Some(_) => Some(opposite),
-        None => None,
-    };
-    (prior, old, other)
+    match other {
+        Some(waiter) => {
+            *next = Some(opposite);
+            (prior, old, Some(waiter))
+        }
+        None => {
+            *next = None;
+            (prior, old, None)
+        }
+    }
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
