@@ -362,6 +362,7 @@ row itself only when new evidence confirms or refines it.
 | 0328 | 2026-12-30 | Return the exclusive connection borrow with the idle decision | adopted | One borrow prevents the pool from transferring a permit to another connection without a socket ID or a second poll. | [Idle probe](http-client-proof.md#one-poll-input-check) |
 | 0329 | 2026-12-30 | Retain HTTP/2 shutdown and abort waits across driver turns | open | Sticky cancellation and waker refresh cut warm token polls from 6 to 0 without changing the 3 driver polls or 4 wakes; CPU and tails remain unmeasured. | [Profile and counts](http2-native-turns.md#retain-the-two-cancellation-waits) |
 | 0330 | 2026-12-30 | Implement Display and Error for Limited | adopted | Both rate acquisition paths now propagate through `?` without erasing the 3 nonblocking rejection reasons. | [Test](../crates/ritsu/tests/time.rs) |
+| 0331 | 2026-12-30 | Show only the status code in ClientResponse Debug | adopted | One numeric field enables `unwrap_err` without a stream bound or exposure of URL, headers, reason phrase or body. | [Test](../crates/ritsu-http/tests/client.rs) |
 
 ## Sources that disagree
 

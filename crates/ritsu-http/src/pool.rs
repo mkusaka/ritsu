@@ -329,7 +329,8 @@ impl<C: Connect> Client<C> {
         }))
     }
 
-    /// Send a GET request without additional fields.
+    /// Send a GET request without additional fields. As with [Self::request],
+    /// dropping the future closes its connection but cannot undo a request.
     pub async fn get(&self, url: &str) -> Result<ClientResponse<C::Stream>, Error> {
         self.request(Method::Get, url, Headers::new(), Body::empty())
             .await
@@ -508,7 +509,8 @@ impl<C: Connect> Client<C> {
 /// A response whose body is still on its connection.
 ///
 /// The connection returns to the pool when this value is dropped after
-/// reading the body to its end. Otherwise it is closed.
+/// reading the body to its end. Otherwise it is closed. Debug output shows
+/// only the numeric status, not the URL, reason phrase, headers or body.
 pub struct ClientResponse<S: AsyncRead + AsyncWrite> {
     head: ResponseHead,
     url: Url,
@@ -516,6 +518,14 @@ pub struct ClientResponse<S: AsyncRead + AsyncWrite> {
     pool: Arc<Pool<S>>,
     // Released after the drop below has returned the connection.
     _lease: Lease,
+}
+
+impl<S: AsyncRead + AsyncWrite> std::fmt::Debug for ClientResponse<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientResponse")
+            .field("status", &self.head.status.code())
+            .finish()
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite> ClientResponse<S> {
