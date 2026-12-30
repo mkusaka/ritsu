@@ -50,7 +50,7 @@ impl Spawner {
                         .iter()
                         .filter(|task| {
                             let (header, id) = task.identity();
-                            header.seated && callers.contains(&id)
+                            header.seated && callers.contains(&id) && !task.retired()
                         })
                         .count()
                 });
@@ -63,7 +63,16 @@ impl Spawner {
     /// Count what the runtime holds. This visits every worker and takes a lock at each.
     pub fn inventory(&self) -> Inventory {
         let shared = self.shared();
-        let live = |worker: &super::Worker| worker.lock().queue.roll.iter().count();
+        // A worker can defer removal until its next queue visit.
+        let live = |worker: &super::Worker| {
+            worker
+                .lock()
+                .queue
+                .roll
+                .iter()
+                .filter(|t| !t.retired())
+                .count()
+        };
         Inventory {
             tasks: shared.workers.iter().map(live).sum(),
             places: shared.seats.as_ref().map_or(0, |seats| seats.used()),
@@ -122,7 +131,7 @@ impl Spawner {
             };
             let waiting = (queue.movable.len(), queue.pinned.len());
             let _ = writeln!(text, ", queued {} and {} local", waiting.0, waiting.1);
-            for task in queue.roll.iter() {
+            for task in queue.roll.iter().filter(|t| !t.retired()) {
                 kinds.entry(task.kind()).or_default()[0] += 1;
             }
             for task in queue.movable.iter().chain(&queue.pinned) {

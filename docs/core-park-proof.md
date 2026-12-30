@@ -170,6 +170,16 @@ valid home indices, representable lengths, normal cursor consumption and
 creation, user callbacks or destruction. [Controls](../scripts/queue-proof.py)
 also verify the optional slot build; the default root verifies FIFO.
 
+## Shutdown at the park check
+
+`Asleep::ends` uses the [shared phase decision](task-core-shutdown.md#results-and-remaining-checks).
+Grace interrupts normal park only for a pending pinned report. Both `Stopping`
+and `Ending` prevent normal park. This concerns the decision after observing
+the phase, not an already sleeping worker: E2 still unparks every worker.
+The lookout stays available through retirement. `scripts/duty-proof.py`
+checks the calls connecting the phase decision, refusal and worker loop;
+`scripts/closing-proof.py` rejects polling or parking during `Stopping`.
+
 ## Room
 
 ### Stock and line obligations before the weak-memory check

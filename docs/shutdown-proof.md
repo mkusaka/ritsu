@@ -1,5 +1,9 @@
 # Bounded shutdown proof
 
+This page covers the present runtime. For the new core's `Stopping` phase,
+see [shutdown decisions](task-core-shutdown.md#results-and-remaining-checks)
+and [worker parking](core-park-proof.md#shutdown-at-the-park-check).
+
 ## Feasibility
 
 At a locked snapshot of the worker exit flags, the deadline path of

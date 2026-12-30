@@ -156,6 +156,12 @@ def check_delivery():
     """Pin the glue between the checked steps, including the two system endpoints."""
     cuts = {
         "runtime.rs": [
+            "fn ends(&mut self) -> bool { self.shared.phase.now().leave_park(self.current.may_tell()) }",
+            "fn stop_polling(&self) { self.phase.raise(Stage::Stopping); self.refuse(); }",
+            "fn close(&self) { self.stop_polling(); self.phase.raise(Stage::Ending); self.unpark_all(); }",
+            "let stage = self.phase.now(); if !stage.stops_polling() { self.tell_pinned_gone(current); return false; } "
+            "if stage == Stage::Stopping { self.close(); } true",
+            "if !self.phase.seems_open() && self.has_to_end(current) { again = next; break; }",
             "shared.lookout.enter(); Self { shared, current, own, }",
             "Asleep::new(self, current, own); self.driver.duty.sleep(place, &mut sleeper);",
             "Asleep::new(self, current, own); self.driver.duty.sleep_at_end(place, &mut sleeper);",

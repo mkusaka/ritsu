@@ -15,6 +15,7 @@ mod alarm;
 #[path = "../src/timers.rs"]
 #[allow(dead_code)]
 mod timers;
+use ritsu_core_proto::task;
 mod sys {
     pub(super) use super::{sync, time};
 }

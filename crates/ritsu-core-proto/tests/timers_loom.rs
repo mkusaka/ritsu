@@ -15,6 +15,7 @@ use std::{
 #[path = "../src/timers.rs"]
 #[allow(dead_code)]
 mod timers;
+use ritsu_core_proto::task;
 // What it takes from the crate.
 mod sys {
     pub use loom::sync;

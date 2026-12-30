@@ -71,7 +71,7 @@ const READ_CLOCK: u32 = 32;
 const LOOK_AT_EVENTS: u32 = 64;
 /// One bit for each in a word. `Duty` needs the same.
 const MOST_WORKERS: usize = 64;
-const LOOK_AFTER: Duration = Duration::from_micros(50);
+pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back
@@ -570,12 +570,7 @@ impl<'a> Asleep<'a> {
 
 impl Sleeper for Asleep<'_> {
     fn ends(&mut self) -> bool {
-        match self.shared.phase.now() {
-            Stage::Open => false,
-            // It has to do W1 first. Then it can sleep like before.
-            Stage::Refusing => self.current.may_tell(),
-            Stage::Ending => true,
-        }
+        self.shared.phase.now().leave_park(self.current.may_tell())
     }
 
     fn has_work(&mut self, _: &mut Me) -> bool {
@@ -1212,11 +1207,16 @@ impl Shared {
     #[cold]
     #[inline(never)]
     fn has_to_end(&self, current: &Current) -> bool {
-        let ends = self.phase.now() == Stage::Ending;
-        if !ends {
+        let stage = self.phase.now();
+        if !stage.stops_polling() {
             self.tell_pinned_gone(current);
+            return false;
         }
-        ends
+        if stage == Stage::Stopping {
+            // A refused waiter can release this worker before the closer reaches E2.
+            self.close();
+        }
+        true
     }
 
     /// W1. This worker has seen the refusal, so its next pinned spawn sees it as well.
@@ -1250,9 +1250,14 @@ impl Shared {
         closing::wait(self, &self.bell, deadline);
     }
 
-    fn close(&self) {
-        // E1. A task that is cancelled gives its place back, and nobody may get that.
+    fn stop_polling(&self) {
+        // E1. Publish the immediate stop before refusal can wake a waiter.
+        self.phase.raise(Stage::Stopping);
         self.refuse();
+    }
+
+    fn close(&self) {
+        self.stop_polling();
         // E2
         self.phase.raise(Stage::Ending);
         self.unpark_all();

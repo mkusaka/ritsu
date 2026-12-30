@@ -57,6 +57,8 @@ fn hostile_wakers_stop_neither_the_owner_nor_other_timers() {
     .is_err());
     driver.deliver(&mut Scratch::new(1));
     assert_eq!(rx.try_recv(), Ok(3));
+    let cancelled = driver.alarm(Some(0), now, Arc::new(Drops).into());
+    driver.cancel(cancelled);
     for id in [0, 2] {
         driver.alarm(Some(0), now + Duration::from_secs(3600), signal(&tx, id));
     }

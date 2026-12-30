@@ -35,6 +35,49 @@ impl Drop for Observe {
 }
 
 #[test]
+fn immediate_refusal_does_not_allow_another_poll() {
+    let runtime = Builder::new(1).build().unwrap();
+    let (started, busy) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let active = runtime.spawn(async move {
+        started.send(()).unwrap();
+        wait.recv_timeout(LONG).unwrap();
+    });
+    busy.recv_timeout(LONG).unwrap();
+    let queued = runtime.spawn(async {});
+    // A refused waiter releases the worker while the closer is paused before E2.
+    runtime.spawner.shared().stop_polling();
+    release.send(()).unwrap();
+    block_on(active).unwrap();
+    assert!(block_on(queued).unwrap_err().is_cancelled());
+    runtime.shutdown(LONG).unwrap();
+}
+
+#[test]
+fn inventory_excludes_retired_tasks_before_roll_removal() {
+    struct Sample(super::Spawner, mpsc::Sender<usize>);
+    impl Drop for Sample {
+        fn drop(&mut self) {
+            self.1.send(self.0.inventory().tasks).unwrap();
+        }
+    }
+    let runtime = Builder::new(1).build().unwrap();
+    let (send, seen) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let sample = Sample(runtime.spawner(), send);
+    runtime
+        .spawn(async move {
+            wait.recv_timeout(LONG).unwrap();
+            sample
+        })
+        .detach();
+    assert_eq!(runtime.spawner().inventory().tasks, 1);
+    release.send(()).unwrap();
+    assert_eq!(seen.recv_timeout(LONG).unwrap(), 0);
+    runtime.shutdown(LONG).unwrap();
+}
+
+#[test]
 fn listed_through_destruction() {
     for pinned in [false, true] {
         for cancel in [false, true] {

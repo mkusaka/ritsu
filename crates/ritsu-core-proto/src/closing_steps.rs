@@ -1,6 +1,49 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+/// How far the end of a runtime is. The order is the order of `Phase::raise`.
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// Tasks are accepted.
+    Open,
+    /// Refuse admission but let existing tasks run.
+    Refusing,
+    /// Stop polling and finish refusing admission before cancelling.
+    Stopping,
+    /// What is left is cancelled.
+    Ending,
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures (out is Open) == (word == 0), (out is Refusing) == (word == 1),
+        (out is Stopping) == (word == 2), (out is Ending) == (word >= 3),
+))]
+fn decode(word: u8) -> Stage {
+    match word {
+        0 => Stage::Open,
+        1 => Stage::Refusing,
+        2 => Stage::Stopping,
+        _ => Stage::Ending,
+    }
+}
+
+impl Stage {
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out == (self is Stopping || self is Ending),
+    ))]
+    pub(crate) fn stops_polling(self) -> bool {
+        matches!(self, Self::Stopping | Self::Ending)
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out =>
+        ensures out == (self is Stopping || self is Ending || (self is Refusing && may_tell)),
+    ))]
+    pub(crate) fn leave_park(self, may_tell: bool) -> bool {
+        self.stops_polling() || (matches!(self, Self::Refusing) && may_tell)
+    }
+}
+
 impl<T: Clone> Roll<T> {
     /// List it and return its place, or give it back.
     #[inline]
