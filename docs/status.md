@@ -1,6 +1,6 @@
 # Where the work stands
 
-Updated 2026-12-30, 16:35 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
+Updated 2026-12-30, 17:45 JST. One page for what is open now. Finished work leaves this page: the reasons are in the
 [decision log](decisions.md), the order of the work in the [roadmap](plan.md), the evidence on the linked pages.
 
 ## The new task core
