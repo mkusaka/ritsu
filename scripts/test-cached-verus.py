@@ -87,11 +87,20 @@ class Store(unittest.TestCase):
             results = list(pool.map(install, [self.root / 'release/verus'] * workers))
         self.assertEqual(results, [self.launcher] * workers)
 
-    def test_resource_limit_with_expected_diagnostic_is_not_a_rejection(self):
-        errors = self.root / 'errors'
-        self.control('bad', FAKE_SAYS='postcondition not satisfied; Resource limit (rlimit) exceeded',
-                     RITSU_CONTROL_ERRORS=str(errors))
-        self.assertIn('rlimit', errors.read_text())
+    def test_only_a_failed_obligation_is_a_rejection(self):
+        limit = 'error: while loop: Resource limit (rlimit) exceeded; consider rerunning'
+        failed = 'error: postcondition not satisfied'
+        for index, (says, recorded) in enumerate((
+            (limit + '\nerror: aborting due to 1 previous error', True),
+            (limit + '\nnote: postcondition not satisfied', True),
+            (failed + '\nthread panicked at x', True),
+            (failed + '\n' + limit + '\nerror: aborting due to 2 previous errors', False),
+            (failed, False),
+        )):
+            with self.subTest(says=says):
+                errors = self.root / f'errors{index}'
+                self.control('bad', FAKE_SAYS='\n' + says, RITSU_CONTROL_ERRORS=str(errors))
+                self.assertEqual(errors.exists(), recorded)
 
     def test_same_input(self):
         self.assertEqual(self.control(), (0, 1))

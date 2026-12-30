@@ -139,11 +139,22 @@ def note(word, arguments):
             file.write(f"{word}\t{' '.join(arguments)}\n")
 
 
+def undecided(code, text):
+    """Whether a control ended without a verdict of the solver."""
+    # After a failed obligation the verifier looks for more errors in the same body
+    # and may run out there. That does not take back the first one.
+    text = text.lower()
+    exhausted = [line for line in text.splitlines() if b"resource limit (rlimit) exceeded" in line]
+    failed = [line for line in text.splitlines() if line.startswith(b"error")
+              and line not in exhausted and b"aborting due to" not in line]
+    if failed:
+        for line in exhausted:
+            text = text.replace(line, b"")
+    return code not in (0, 1) or any(word in text for word in UNSTABLE)
+
+
 def replay(code, out, err):
-    # A mixed diagnostic can match the expected rejection despite solver exhaustion.
-    if (errors := os.getenv('RITSU_CONTROL_ERRORS')) and (
-        code not in (0, 1) or any(word in (out + err).lower() for word in UNSTABLE)
-    ):
+    if (errors := os.getenv('RITSU_CONTROL_ERRORS')) and undecided(code, out + err):
         with open(errors, 'ab') as log:
             log.write(b'Unstable control result:\n' + out + err)
     for stream, data in ((sys.stdout, out), (sys.stderr, err)):
