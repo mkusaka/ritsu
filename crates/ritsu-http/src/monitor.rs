@@ -177,40 +177,6 @@ impl Monitor {
     }
 }
 
-#[test]
-fn a_zero_capacity_monitor_keeps_one_event_and_wakes_the_waiter() {
-    use std::{
-        future::Future,
-        task::{Context, Wake, Waker},
-    };
-
-    #[derive(Default)]
-    struct Count(AtomicUsize);
-    impl Wake for Count {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Relaxed);
-        }
-    }
-
-    let (monitor, mut events) = Monitor::with_events(0);
-    let count = Arc::<Count>::default();
-    let waker = Waker::from(count.clone());
-    let mut wait = Box::pin(events.recv());
-    assert!(wait
-        .as_mut()
-        .poll(&mut Context::from_waker(&waker))
-        .is_pending());
-    let peer = ([127, 0, 0, 1], 80).into();
-    monitor.report(Event::Aborted { peer });
-    assert_eq!(count.0.load(Relaxed), 1);
-    drop(wait);
-    monitor.report(Event::Aborted { peer });
-    assert_eq!(monitor.stats().lost_events, 1);
-    assert!(matches!(events.try_recv(), Some(Event::Aborted { .. })));
-    assert!(events.try_recv().is_none());
-    assert!(std::panic::catch_unwind(|| Monitor::with_events(usize::MAX)).is_err());
-}
-
 pub(crate) struct Request(Arc<Shared>);
 impl Drop for Request {
     fn drop(&mut self) {
@@ -238,5 +204,43 @@ impl Events {
     /// Take an event that is already queued.
     pub fn try_recv(&mut self) -> Option<Event> {
         self.0.try_recv().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        task::{Context, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    #[test]
+    fn a_zero_capacity_monitor_keeps_one_event_and_wakes_the_waiter() {
+        let (monitor, mut events) = Monitor::with_events(0);
+        let count = Arc::<Count>::default();
+        let waker = Waker::from(count.clone());
+        let mut wait = Box::pin(events.recv());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let peer = ([127, 0, 0, 1], 80).into();
+        monitor.report(Event::Aborted { peer });
+        assert_eq!(count.0.load(Relaxed), 1);
+        drop(wait);
+        monitor.report(Event::Aborted { peer });
+        assert_eq!(monitor.stats().lost_events, 1);
+        assert!(matches!(events.try_recv(), Some(Event::Aborted { .. })));
+        assert!(events.try_recv().is_none());
+        assert!(std::panic::catch_unwind(|| Monitor::with_events(usize::MAX)).is_err());
     }
 }
