@@ -18,6 +18,8 @@ wake-slot = []
 lazy-role = []
 # Delegate sleeping workers' default patrols to one adaptive lookout.
 adaptive-lookout = []
+# Opt-in builder arm for per-worker event queues with the adaptive lookout.
+own-event-queues = ["adaptive-lookout"]
 # The tasks of a batch of events go to the shortest queues, or to a home for each task.
 spread-shortest = []
 spread-home = []

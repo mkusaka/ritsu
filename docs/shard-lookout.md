@@ -1,11 +1,12 @@
-# Per-worker queues with one adaptive lookout: stop at the replay
+# Per-worker queues with one adaptive lookout: open for a free screen
 
-**Do not build or dispatch the joined prototype yet.** The calibrated ARM64
-projection is **546.5 / 368.4 µs** at 8 / 12 workers, **16.5 / 11.4 µs above**
-the lane's **530 / 357 µs** ceilings. Even generously crediting the cheaper
-clock gives **541.9 / 365.5 µs**. These are model results, not a proof that
-shards cannot pass. The uncalibrated balanced model would pass; the difference
-is the unexplained spread in the qualifying two-worker shard artifact.
+**Test the opt-in join on free runners; do not book the paid run.** The
+historical ARM64 projection is **546.5 / 368.4 µs** at 8 / 12 workers,
+**16.5 / 11.4 µs above** the **530 / 357 µs** ceilings. Even giving credit for
+the slower clock gives **541.9 / 365.5 µs**. The misses are about 3%, within
+the uncertainty of transfer from one qualified 5,000-connection host. The
+shared control stands at 758 / 553 µs. Use the two-worker same-depth screen
+below to replace this weak calibration, not to declare 8/12-worker parity.
 
 ## Rules and criteria fixed before the projection
 
@@ -30,10 +31,12 @@ improvement but do not fit saturated tails. Feed the paired shard/shared CPU
 ratio and unaccounted p99 spread into the replay together from the same host;
 do not pick the fastest CPU and narrowest tail from different hosts. The
 primary projection is the median across eligible ARM64 hosts (the paid
-control's architecture); report x64 separately. Open implementation only if
-that projection reaches **530 / 357 µs at 8 / 12 workers**, with both shared
-controls passing. Show also the idealized raw local-queue replay without the
-historical residual, so a miss is not mistaken for an impossibility bound.
+control's architecture); report x64 separately. The initial rule was to stop
+implementation on any miss. The owner overruled it because the miss is smaller
+than the model uncertainty; the **530 / 357 µs** ceilings remain for the
+recalibrated replay before a paid run. Show the idealized raw local-queue
+replay without the historical residual, so the miss is not mistaken for an
+impossibility bound.
 
 Also predict light load, a single acceptor and one stopped worker. Light CPU
 is a range from keeping all old overhead to eliminating the entire observed
@@ -126,7 +129,7 @@ vector to match, whereas the join needs to recognize one stopped shard among
 busy workers. A later prototype must verify that cut as well as sleep/rearm,
 registration identity through movement and re-registration, delivery rights,
 timers, callback isolation and shutdown. The [adaptive screen](adaptive-lookout.md)
-is only evidence about the shared control.
+is only evidence about the shared control. The eight-look constant is unchanged.
 
 At 5,000 singles/s, one launch every 200 µs leaves ample ordinary owner
 service time between arrivals. The diagnostic latency anchors are about
@@ -141,35 +144,92 @@ have no ongoing looks, but rearm traffic is not charged in the optimistic
 end. The fixed shared lookout's 29–31% saving does not compose with the
 shard ablation. Keep light CPU parity open, not inferred from count ratios.
 
-## Handoff: no dispatch on this result
+## Prototype and open obligations
 
-If reconfirming the existing shared controls, these are the free screens.
-Verify `LONG_RUNNER` and `ARM_RUNNER` are unset or resolve to free hosted
-runners before dispatching. Keep x64 and ARM64 separate; require the
-[adaptive validity and service checks](adaptive-lookout.md#screen-fixed-before-measurement),
-paired eight rounds on each of three hosts, at least three valid rounds per
-host, duplicates within 3% and closed client peak ≤90%. A closed result
-without client peak is diagnostic. Watch CPU/reply, p99, p99.9 and throughput;
-report each host, not just the middle. These commands do **not** compare a
-joined variant.
+`own-event-queues` enables the explicit `Builder::own_event_queues()` arm.
+Both adaptive arms use the same harness binary. Socket registration rotates
+independently of accepting worker and follows neither the accepting task nor
+its future steals. Timers belong to their registering worker (external
+registration rotates); a remote minimum interrupts the owner. Retain the
+existing readiness keys and task wake/offer rights. The lookout does a
+nonblocking fetch on each individually stalled shard, excluding that owner's
+park interval under the existing gate. A changed observer with a live shard
+can request one fast confirmation; changing turns cannot keep re-requesting
+confirmation every tick with no find. Do not change the eight-quiet-look hold.
+
+The light bill loses per-worker peer patrols, separate bell allocations,
+role CAS, timer-store scans across workers and batch-placement scratch. A
+native descriptor reservation shared by the queues is still needed **on
+registration/removal**, not per reply: each kernel queue alone accepts the
+same descriptor independently. Ordinary reply CPU still includes owner
+queue wait/return, readiness delivery, a park-gate entry and exit, occasional
+lookout rearm and normal runnable publication. Attribute those costs with
+unpaired count runs, not by subtracting unrelated CPU measurements. On
+custom watchers without descriptor identity the runtime cannot check
+cross-queue native aliases; callers must not register the same source twice.
+
+Native service, removal, shutdown, movement and idle tests are required
+before screening. Joined models and proofs are **open after the free screen**:
+park/ring versus rescue and shutdown; serialized delivery and descriptor
+publication/removal across the queues; retirement and callbacks, including
+handoff after partial startup. Existing shared proofs and models do not
+transfer. The clock and native tests do not guarantee OS scheduling,
+indefinitely blocking foreign wakers, or retirement of a pinned poll.
+
+## Screen fixed before timing on x64 and ARM64
+
+Use two workers on two CPUs and a separate two-CPU client, official stable
+1.101.0, eight rotating rounds on three free hosts per architecture. At
+64 bytes, 250 and 166 closed connections approximate 1,000/8 and 1,000/12
+connections per worker. Both use the same two-thread closed client. Keep a
+round only if all arms and the duplicate have usable counters, every
+connection progresses, busiest client is **below 90%**, server uses at
+least 1.8 CPU equivalents, and drift and steal limits pass. Require at least
+three common rounds per host per depth, with duplicate adaptive CPU, p99 and
+throughput within 3% on each host. Missing data gives no verdict. Choose the
+best Ritsu/Tokio reference for each metric from host medians before judging
+join ratios; take paired medians within each host, then the median across
+hosts and report the range. Refuse depth if CPU/reply or p99 exceeds 1.03×
+the reference or throughput is below 0.98×. These are two-worker guardrails,
+not the large-worker p99 targets.
+
+Light co-primary cells are the 5,000/s singles at 64 and 1,000 connections.
+Require CPU/reply ≤1.03× the better reference on both, stable rate (±1%) and
+launch p99 ≤100 µs. For ordinary or mixed traffic no CPU/reply or p99 loss
+above 3% against the adaptive control and no throughput loss above 2%; report
+p99.9 as well. Report both service cells: first p99 ≤12 ms, series p99 ≤2×
+`proto-lazy`; require joined zero settled-idle looks and worker patrols, and
+all-stopped socket/timer service in the existing native 20 ms checks. Record
+per-host p99.9, attribution and outliers; repeat any host with a service
+breach before judging. The series covers active 0–6 ms gaps, not arbitrary
+recurrence or rest. Keep counters out of latency windows. A correctness
+failure, unsupported service claim, or failed calibration keeps paid closed.
+
+Verify `LONG_RUNNER` and `ARM_RUNNER` are unset or free before the integrator
+runs these commands. No workflow was dispatched in this lane.
 
 ```sh
-ref=exp/own-queues-adaptive  # published by the integrator if needed
+ref=exp/own-queues-adaptive  # published by the integrator
 for runner in ubuntu-24.04 ubuntu-24.04-arm; do
   gh workflow run prototype.yml --ref "$ref" -f runner="$runner" \
     -f groups='["any"]' -f hosts='[1,2,3]' -f rounds=8 -f workers=2 -f window=10000 -f checks=true \
-    -f runtimes='ritsu,tokio,proto-lazy,proto-lazy@h32,proto-lazy-adaptive' \
-    -f only='^(single-5000(-64)?|single-20000(-64)?|even-paced|paced-64|closed-(64|1000|5000)-64|one-worker-closed|busy-worker|blocked-worker(-first|-series)?)$'
+    -f runtimes='ritsu,tokio,proto-lazy,proto-lazy-adaptive,proto-lazy-adaptive@w2,proto-lazy-shards' \
+    -f only='^(closed-(166|250)-64|single-5000(-64)?|even-paced|paced-64|busy-worker|blocked-worker(-first|-series)?)$'
 done
 ```
 
-The exact paid *reference* command for the existing 8/12-worker `spread`
-gate is below, for the owner only after a credible reopening. It exercises
-shared arms, not a joined variant; no paid joined command is executable
-until a verified implementation is wired into that gate. No workflow was
-dispatched, and the archived control suffices for this decision.
+Once all checks are green, download each architecture's artifacts into its
+subdirectory of `free`. The joined CPU cost and p99/mean residual replace the
+historical fit at the corresponding depth (no second watch discount). The
+replay refuses to substitute the historical fit for missing same-depth data.
 
 ```sh
-gh workflow run multicore.yml --ref "$ref" -f work=spread -f machines=arm64 \
-  -f commit=dad096e5a80051d092e963ebdf0385f10bc218af1a320bce2f3a5c1369e48d17
+gh run download "$x64_run" -D free/x64
+gh run download "$arm64_run" -D free/arm64
+python3 -B perf/busy_tail.py paid --shards shards --depth free
 ```
+
+**Current result:** no free samples have been run; the recalibrated replay
+has no verdict yet. The older 546.5/368.4 µs forecast is not a paid-run pass.
+Do not dispatch the paid 8/12-worker workflow; a joined paid arm belongs
+there only after a passing free screen, recalibration and joined verification.

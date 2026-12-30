@@ -3854,11 +3854,11 @@ waits on a request-linked trace?
 
 ## 2026-12-31 — Per-worker queues with one adaptive lookout
 
-`python3 -B perf/busy_tail.py --shards` closes the [join trial](shard-lookout.md)
-before Rust changes. The shared control passes calibration. On ARM64 the
-qualified two-worker shard residual puts the 8/12-worker 1,000-connection
-projection at 546.5/368.4 µs against 530/357; balanced queues without that
-residual give 492.3/331.9. The transfer uses one qualified 5,000-connection
-host, not an 8/12-worker measurement. No new runtime path or proof claim.
-Can qualified 1,000-connection samples and same-depth traces account for
-the extra dispersion rather than carrying it forward?
+`python3 -B perf/busy_tail.py --shards` reproduces the shared control. The
+qualified two-worker ARM64 shard residual puts the 8/12-worker
+1,000-connection projection at 546.5/368.4 µs against 530/357; balanced queues
+without that residual give 492.3/331.9. The transfer uses one qualified
+5,000-connection host, not an 8/12-worker measurement. The owner kept the
+[join trial](shard-lookout.md) open for a feature-gated prototype and a free
+166/250-connection screen. No new timing or joined proof claim. Does a
+qualified same-depth calibration clear both paid-run ceilings?

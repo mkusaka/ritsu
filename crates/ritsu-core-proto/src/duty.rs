@@ -272,6 +272,27 @@ impl Duty {
         self.deliver(me, sleeper);
     }
 
+    /// The dedicated queue is also this seat's bell; there is no event role to claim.
+    #[cfg(not(verus_only))]
+    pub(crate) fn sleep_owned<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, ending: bool) {
+        self.enter(me);
+        if (ending || !sleeper.ends())
+            && !sleeper.has_work(me)
+            && (ending || !self.others_wait(me, sleeper))
+        {
+            sleeper.note(Note::Parks);
+            self.marks.make_bed(me, false);
+            let waited = self.marks.try_park(me);
+            if waited {
+                sleeper.wait(me, false, false);
+            }
+            self.marks.take_token(me);
+            sleeper.keep(waited);
+        }
+        self.leave(me, sleeper);
+        self.deliver(me, sleeper);
+    }
+
     /// From now on whoever queues a task wakes this worker.
     #[cfg_attr(verus_only, verus_spec(
         requires self.has(old(me)), self.is_awake(old(me)),

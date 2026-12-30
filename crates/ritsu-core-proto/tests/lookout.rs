@@ -17,6 +17,13 @@ use std::{
 const BOUND: Duration = Duration::from_millis(20);
 const LIMIT: Duration = Duration::from_secs(5);
 
+fn builder(workers: usize) -> Builder {
+    let builder = Builder::new(workers);
+    #[cfg(feature = "own-event-queues")]
+    let builder = builder.own_event_queues();
+    builder
+}
+
 struct Flag(mpsc::Sender<()>);
 impl Wake for Flag {
     fn wake(self: Arc<Self>) {
@@ -52,7 +59,7 @@ fn served(workers: usize, test: fn() -> Duration) {
 }
 
 fn blocked(workers: usize, test: fn() -> Duration) -> Duration {
-    let runtime = Builder::new(workers).build().unwrap();
+    let runtime = builder(workers).build().unwrap();
     let mut others = Vec::new();
     for _ in 1..workers {
         let (started, running) = mpsc::channel();
@@ -113,7 +120,7 @@ cases!(eight, 8);
 #[cfg(feature = "adaptive-lookout")]
 #[test]
 fn a_sleeper_helps_a_first_blocked_poll_and_a_series() {
-    let runtime = Builder::new(2).build().unwrap();
+    let runtime = builder(2).build().unwrap();
     thread::sleep(Duration::from_millis(100));
     let task = runtime.spawn(async {
         for gap in [0, 1, 3, 6] {
@@ -135,7 +142,7 @@ fn a_sleeper_helps_a_first_blocked_poll_and_a_series() {
 #[cfg(all(unix, feature = "adaptive-lookout"))]
 #[test]
 fn a_sleeper_takes_over_an_existing_socket() {
-    let runtime = Builder::new(2).build().unwrap();
+    let runtime = builder(2).build().unwrap();
     let (send, wait) = mpsc::channel();
     let task = runtime.spawn(async move {
         let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
@@ -154,10 +161,70 @@ fn a_sleeper_takes_over_an_existing_socket() {
     runtime.block_on(task).unwrap();
 }
 
+#[cfg(all(unix, feature = "own-event-queues"))]
+#[test]
+fn a_stopped_socket_owner_gets_help_while_the_other_worker_keeps_polling() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let runtime = builder(2).build().unwrap();
+    let (address, connect) = mpsc::channel();
+    let (release, hold) = mpsc::channel();
+    let owner = runtime.spawn(async move {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let (socket, waited) = foreign_block_on(listener.accept(), || {
+            address.send(listener.local_addr().unwrap()).unwrap();
+            hold.recv_timeout(LIMIT).unwrap();
+        });
+        socket.unwrap();
+        waited
+    });
+    let connect = connect.recv_timeout(LIMIT).unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let spins = polls.clone();
+    let (ready, running) = mpsc::channel();
+    let peer = runtime.spawn(async move {
+        ready.send(()).unwrap();
+        loop {
+            spins.fetch_add(1, Relaxed);
+            ritsu::coop::yield_now().await;
+        }
+    });
+    running.recv_timeout(LIMIT).unwrap();
+    let before = polls.load(Relaxed);
+    let _client = TcpStream::connect(connect).unwrap();
+    release.send(()).unwrap();
+    let waited = runtime.block_on(owner).unwrap();
+    assert!(waited < LIMIT);
+    assert!(polls.load(Relaxed) > before);
+    drop(peer);
+}
+
+#[cfg(all(unix, feature = "own-event-queues"))]
+#[test]
+fn a_movable_child_uses_the_socket_of_its_blocked_parent() {
+    let runtime = builder(2).build().unwrap();
+    let task = runtime.spawn(async {
+        let owner = thread::current().id();
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (done, wait) = mpsc::channel();
+        ritsu_core_proto::runtime::Spawner::current()
+            .unwrap()
+            .spawn(async move {
+                assert_ne!(thread::current().id(), owner);
+                listener.accept().await.unwrap();
+                done.send(()).unwrap();
+            })
+            .detach();
+        wait.recv_timeout(LIMIT).unwrap();
+        drop(client);
+    });
+    runtime.block_on(task).unwrap();
+}
+
 /// Shut a runtime down while its only worker waits inside of a poll. The worker is reported and has
 /// to end later.
 fn left_behind(wait: impl FnOnce(mpsc::Sender<()>) + Send + 'static) {
-    let runtime = Builder::new(1).build().unwrap();
+    let runtime = builder(1).build().unwrap();
     let (started, running) = mpsc::channel();
     let task = runtime.spawn(async move { wait(started) });
     running.recv_timeout(LIMIT).unwrap();
@@ -189,7 +256,7 @@ fn a_socket_of_a_worker_left_by_a_shutdown_reports_the_end() {
 
 #[test]
 fn out_of_rest_without_a_worker_watcher_and_drop_inside_the_turn() {
-    let runtime = Builder::new(1).watch(None).build().unwrap();
+    let runtime = builder(1).watch(None).build().unwrap();
     let spawner = runtime.spawner();
     thread::sleep(Duration::from_millis(100));
     let task = spawner.spawn(async move {

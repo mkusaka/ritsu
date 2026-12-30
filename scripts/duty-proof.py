@@ -162,11 +162,15 @@ def check_delivery():
             "let stage = self.phase.now(); if !stage.stops_polling() { self.tell_pinned_gone(current); return false; } "
             "if stage == Stage::Stopping { self.close(); } true",
             "if !self.phase.seems_open() && self.has_to_end(current) { again = next; break; }",
-            "shared.lookout.enter(); Self { shared, current, own, }",
-            "Asleep::new(self, current, own); self.driver.duty.sleep(place, &mut sleeper);",
-            "Asleep::new(self, current, own); self.driver.duty.sleep_at_end(place, &mut sleeper);",
-            "self.shared.lookout.leave(); self.own.kept.take()",
-            "self.lookout.stop(); self.exits.announce(self.driver.close());",
+            "if shared.owns_events() { shared.lookout.enter_owner(own.me); } else { shared.lookout.enter(); } Self { shared, current, own, }",
+            "Asleep::new(self, current, own); if owned { self.driver.duty.sleep_owned(place, &mut sleeper, false); } "
+            "else { self.driver.duty.sleep(place, &mut sleeper); }",
+            "Asleep::new(self, current, own); if self.owns_events() { self.driver.duty.sleep_owned(place, &mut sleeper, true); } "
+            "else { self.driver.duty.sleep_at_end(place, &mut sleeper); }",
+            "if self.shared.owns_events() { self.shared.lookout.leave_owner(self.own.me); } "
+            "else { self.shared.lookout.leave(); } self.own.kept.take()",
+            "self.lookout.stop(); self.exits.announce(self.close_events());",
+            "self.event_drivers() .fold(Later::default(), |later, driver| later.and(driver.close()))",
             "match self.give(start.wrapping_add(offset) % count, task) { Ok(()) => return, Err(back) => task = back, } "
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
@@ -180,7 +184,9 @@ def check_delivery():
             "let queued = queued.after_unlock(locked); if here { queued.by_itself(); shared.offer(pile); } "
             "else { shared.tell(queued, movable); }",
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
-            "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.driver.wake(call);",
+            "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
+            "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
+            "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
         ],
         "runtime/lookout.rs": [
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
@@ -190,15 +196,20 @@ def check_delivery():
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
             "gate = bell.wait_timeout(gate, left).unwrap().0;",
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
-            "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, "
+            "let mut help = 0u64; let mut retry = false; let mut found_io = false; match action { Action::Stop => return, "
             "Action::Rest => { while gate.resting { gate = bell.wait(gate).unwrap();",
-            "first = true; cadence = Cadence::slow(); std::mem::swap(&mut before, &mut now); "
+            "first = true; confirmation = false; cadence = Cadence::slow(); std::mem::swap(&mut before, &mut now); "
             "start = Instant::now(); continue;",
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
             "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
-            "std::mem::swap(&mut before, &mut now); cadence.sampled(help != 0, retry); first = false;",
+            "std::mem::swap(&mut before, &mut now); cadence.sampled(help != 0 || found_io, retry); first = false;",
+            "Action::Wait | Action::Collect if owned => { let asleep = parked_owners.load(Relaxed);",
+            "if asleep & bit != 0 { continue; }",
+            "if used { let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); driver.rescue(batch); } } drop(gate);",
+            "if let Some(batch) = &mut scratch { let wakers = batch.pending_wakers(); "
+            "found_io = !wakers.is_empty(); task::deliver(wakers); } gate = state.lock().unwrap();",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",

@@ -45,8 +45,9 @@ direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
-direct  crates/ritsu-core-proto/src/runtime.rs nearest
+direct  crates/ritsu-core-proto/src/runtime.rs nearest_for
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
+direct  crates/ritsu-core-proto/src/runtime.rs registration
 direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/source.rs expose

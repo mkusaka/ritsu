@@ -25,7 +25,13 @@ use crate::{
     },
     task::Later,
 };
-use std::{collections::BTreeMap, io, sync::Arc, task::Waker, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    sync::Arc,
+    task::Waker,
+    time::Instant,
+};
 
 pub(crate) use crate::timers::Alarm;
 use crate::{
@@ -100,8 +106,10 @@ impl Bell {
     }
 }
 
+pub(crate) type Descriptors = Arc<Mutex<BTreeSet<i32>>>;
+
 struct Sources {
-    live: Slab<(u64, Arc<Readiness>, Use)>,
+    live: Slab<(u64, Arc<Readiness>, Use, Option<i32>)>,
     /// The number of the last one. A number comes again after [`key::NUMBERS`] others. So a stale key
     /// reaches a new source only if a worker kept its event for that long. That costs operations
     /// a try for nothing.
@@ -127,6 +135,7 @@ pub(crate) struct Driver {
     pub(crate) duty: Duty,
     queue: Queue,
     sources: Mutex<Sources>,
+    descriptors: Option<Descriptors>,
     timers: Timers<Use>,
     bells: Box<[OwnLine<Bell>]>,
     closed: AtomicBool,
@@ -152,11 +161,22 @@ impl Scratch {
             wakers: Vec::new(),
         }
     }
+
+    #[cfg(not(ritsu_model))]
+    pub(crate) fn pending_wakers(&mut self) -> &mut Vec<Waker> {
+        &mut self.wakers
+    }
 }
 
 impl Driver {
     pub(crate) fn new(workers: usize, duty: Duty) -> io::Result<Self> {
         Self::build(Kind::Worker, workers, workers, duty)
+    }
+
+    pub(crate) fn owned(duty: Duty, descriptors: Descriptors) -> io::Result<Self> {
+        let mut driver = Self::build(Kind::Worker, 0, 0, duty)?;
+        driver.descriptors = Some(descriptors);
+        Ok(driver)
     }
 
     #[cfg(not(ritsu_model))]
@@ -173,6 +193,7 @@ impl Driver {
                 live: Slab::default(),
                 next: 0,
             }),
+            descriptors: None,
             timers: Timers::new(workers),
             bells: (0..bells)
                 .map(|_| Bell::new().map(OwnLine))
@@ -200,13 +221,9 @@ impl Driver {
     // The caller excludes park and driver retirement until the wakers are detached.
     #[cfg(not(ritsu_model))]
     pub(crate) fn rescue<'a>(&self, scratch: &'a mut Scratch) -> &'a mut Vec<Waker> {
-        self.queue
-            .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
+        self.look_owned(scratch);
         #[cfg(feature = "counters")]
-        {
-            crate::metrics::add(43, scratch.events.len() as u64);
-            crate::metrics::fetched(scratch.events.len(), scratch.capacity);
-        }
+        crate::metrics::add(43, scratch.events.len() as u64);
         self.collect(scratch);
         &mut scratch.wakers
     }
@@ -222,7 +239,7 @@ impl Driver {
             for event in scratch.events.drain(..) {
                 let slot = key::slot(event.key);
                 match sources.live.get(slot) {
-                    Some((number, source, _)) if key::matches(event.key, *number) => {
+                    Some((number, source, _, _)) if key::matches(event.key, *number) => {
                         #[cfg(all(test, not(ritsu_model), unix, not(miri)))]
                         removal::after_lookup(source);
                         source.set(&event, &mut scratch.wakers);
@@ -243,7 +260,6 @@ impl Driver {
         }
     }
 
-    #[cfg(not(ritsu_model))]
     pub(crate) fn interrupt(&self) {
         self.queue.notify();
     }
@@ -375,6 +391,13 @@ impl Driver {
         true
     }
 
+    pub(crate) fn look_owned(&self, scratch: &mut Scratch) {
+        self.queue
+            .wait(&mut scratch.raw, &mut scratch.events, true, || None, None);
+        #[cfg(feature = "counters")]
+        crate::metrics::fetched(scratch.events.len(), scratch.capacity);
+    }
+
     /// Returns the key of the source.
     pub(crate) fn add(
         &self,
@@ -400,7 +423,7 @@ impl Driver {
         }
         sources.next = number;
         let (one, by) = self.duty.add();
-        let slot = sources.live.insert((number, readiness, one));
+        let slot = sources.live.insert((number, readiness, one, None));
         drop(sources);
         let key = key::encode(number, slot);
         let registered = register(&self.queue, key);
@@ -411,6 +434,29 @@ impl Driver {
             self.attend(Some(by));
         }
         registered.map(|()| key)
+    }
+
+    /// The kernel rejects a duplicate only within one queue. Reserve native
+    /// descriptor numbers across the joined queues, after winning the Io's place.
+    pub(crate) fn reserve(
+        &self,
+        key: u64,
+        descriptor: impl FnOnce() -> Option<i32>,
+    ) -> io::Result<()> {
+        if let Some(descriptors) = &self.descriptors {
+            let Some(fd) = descriptor() else {
+                return Ok(());
+            };
+            if !descriptors.lock().unwrap().insert(fd) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            self.sources()
+                .live
+                .get_mut(key::slot(key))
+                .expect("registering source")
+                .3 = Some(fd);
+        }
+        Ok(())
     }
 
     /// For a source whose descriptor nobody else has. The kernel forgets it at the close.
@@ -425,14 +471,22 @@ impl Driver {
         let slot = key::slot(key);
         let removed = {
             let mut sources = self.sources();
-            if !matches!(sources.live.get(slot), Some((number, _, _)) if key::matches(key, *number))
+            if !matches!(sources.live.get(slot), Some((number, _, _, _)) if key::matches(key, *number))
             {
                 return;
             }
             sources.live.remove(slot)
         };
-        if let Some((_, _, one)) = removed {
+        if let Some((_, _, one, descriptor)) = removed {
             forget(&self.queue);
+            if let Some(fd) = descriptor {
+                self.descriptors
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .remove(&fd);
+            }
             self.duty.remove(one);
         }
     }
@@ -508,7 +562,7 @@ impl Driver {
             sources
                 .live
                 .iter()
-                .map(|(_, source, _)| source.clone())
+                .map(|(_, source, _, _)| source.clone())
                 .collect()
         };
         // A reference here can be the last one, but `set` leaves no waker behind: it takes those of both

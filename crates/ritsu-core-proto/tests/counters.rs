@@ -87,8 +87,11 @@ fn the_limit_stops_the_lookout_before_a_stuck_worker_returns() {
 
 #[test]
 fn an_idle_runtime_with_a_socket_rests() {
+    let builder = Builder::new(2);
+    #[cfg(feature = "own-event-queues")]
+    let builder = builder.own_event_queues();
     alone(|| {
-        let runtime = Builder::new(2).build().unwrap();
+        let runtime = builder.build().unwrap();
         let (send, address) = mpsc::channel();
         runtime.spawn(listen(send)).detach();
         let _client = TcpStream::connect(address.recv().unwrap()).unwrap();
@@ -112,8 +115,11 @@ fn an_idle_runtime_with_a_socket_rests() {
 #[cfg(feature = "adaptive-lookout")]
 #[test]
 fn the_default_sleeper_has_no_patrol_deadline() {
+    let builder = Builder::new(2);
+    #[cfg(feature = "own-event-queues")]
+    let builder = builder.own_event_queues();
     alone(|| {
-        let runtime = Builder::new(2).build().unwrap();
+        let runtime = builder.build().unwrap();
         let (started, running) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let task = runtime.spawn(async move {
@@ -132,6 +138,35 @@ fn the_default_sleeper_has_no_patrol_deadline() {
             found, limits,
             "a sleeping worker patrolled beside the lookout"
         );
+    });
+}
+
+#[cfg(feature = "own-event-queues")]
+#[test]
+fn busy_workers_do_not_patrol_in_the_join() {
+    alone(|| {
+        let runtime = Builder::new(2).own_event_queues().build().unwrap();
+        let (ready, running) = mpsc::channel();
+        let before = count("looks");
+        let tasks: Vec<_> = (0..2)
+            .map(|_| {
+                let ready = ready.clone();
+                runtime.spawn(async move {
+                    ready.send(()).unwrap();
+                    loop {
+                        ritsu::coop::yield_now().await;
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..2 {
+            running.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        // Long enough for multiple active lookout ticks, and many worker patrols in the control.
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(count("looks"), before);
+        drop(tasks);
+        drop(runtime);
     });
 }
 
