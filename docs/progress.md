@@ -3278,3 +3278,12 @@ and four locks per 125/125 exchange. The targeted TLS tests and six Loom cases
 passed. Both Verus roots still verify the same contracts; concrete callback
 delivery and transport behavior remain assumptions. Next rerun the four-host
 CPU and p99 screen, including the two large transfers.
+
+## 2026-12-30 — Idle HTTP input
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/client.rs scripts/http-client-proof.py`
+verified 10 obligations and rejected five new [idle controls](http-client-proof.md#one-poll-input-check).
+`cargo +stable test --locked -p ritsu-http --test client` passed 19 tests:
+an exhausted checkpoint deferred but the first poll rejected waiting bytes.
+The read and budget adapter is tested, not verified. Can a poll contract
+show that the read itself supplied Pending?

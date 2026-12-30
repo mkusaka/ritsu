@@ -63,6 +63,13 @@ def redirects():
 if __name__ == "__main__":
     redirects()
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
+    refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", [
+        ("ignore buffered input after the probe", "!empty || read.is_some()", "read.is_some()"),
+        ("admit data", "read.is_some()", "!matches!(read, None | Some(Ok(1..)))"),
+        ("admit EOF", "read.is_some()", "!matches!(read, None | Some(Ok(0)))"),
+        ("admit a read error", "read.is_some()", "matches!(read, Some(Ok(_)))"),
+        ("reject a pending read", "read.is_some()", "true"),
+    ], "--verify-only-module", "steps", "--verify-function", "stale")
     refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)
     refuse("crates/ritsu-http", "src/idle_steps.rs", "proofs/idle.rs", IDLE)
     refuse("crates/ritsu-http", "src/url_steps.rs", "proofs/url.rs", URL)

@@ -45,6 +45,23 @@ fn prefix(events: &[Event], sent: bool, unflushed: bool, done: bool, empty: bool
     clean(phase, sent, unflushed, done, empty)
 }
 
+// A used connection must pass both the return gate and the one-poll probe.
+// None is Pending from an unconstrained fill, not a budgeted poll.
+fn checkout<E>(sent: bool, unflushed: bool, done: bool, before: bool, after: bool,
+    read: Option<Result<usize,E>>) -> (next: Phase)
+    ensures
+        (next == Phase::Waiting) <==> sent && !unflushed && done && before && after && read.is_none(),
+        (next == Phase::Closed) <==> sent && !unflushed && done && before && (!after || read.is_some()),
+{
+    if !clean(Phase::Answered,sent,unflushed,done,before) {
+        Phase::Answered
+    } else if stale(after,read) {
+        advance(Phase::Answered,Event::Fail)
+    } else {
+        advance(Phase::Answered,Event::Begin)
+    }
+}
+
 // Arbitrary observations, including a previous decoder still reporting done.
 fn admission(phase: Phase, event: Event, sent: bool, unflushed: bool, done: bool, empty: bool)
     -> (ok: bool)

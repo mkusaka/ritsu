@@ -113,6 +113,21 @@ interruption into progress. `Stopwatch` must be dropped exactly once. See
 and the system random source are outside Verus; the frame tests check wire
 behavior, not entropy.
 
+### HTTP idle probe
+
+The [idle decision](http-client-proof.md#one-poll-input-check) trusts `now` to poll
+`fill` once under `unconstrained`, mapping only Pending to `None`. The runtime
+installs `with_budget(None, ...)`, so `append_some` cannot defer at its Ritsu
+checkpoint. A budgeted poll would lose this distinction: `Option` carries no
+reason for Pending. Pinning, budget scope and restoration, cancellation-safe
+reads, accurate buffer observations and a stream that does not defer readable
+input for its own reasons are outside Verus. An arbitrary `AsyncRead` can
+violate that last assumption. No probe predicts what arrives after it.
+`bytes_sent_between_requests_never_answer_the_next_one` checks direct and
+pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_does_not_hide_stray_bytes`
+varies body reads. `an_unconstrained_probe_ignores_and_preserves_the_budget`
+checks the runtime boundary itself.
+
 ### HTTP redirects
 
 The [redirect proof](http-client-proof.md#redirect-fields) starts after authority

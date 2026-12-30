@@ -410,7 +410,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     /// error or data that belongs to no request. A spent poll budget does not
     /// pass for silence.
     pub(crate) async fn is_stale(&mut self) -> bool {
-        now(|| self.io.fill()).await.is_some()
+        let read = now(|| self.io.fill()).await;
+        steps::stale(self.io.buffered().is_empty(), read)
     }
 }
 
