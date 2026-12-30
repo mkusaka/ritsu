@@ -29,6 +29,32 @@ fn abandoned_sender_wakes_task() {
 }
 
 #[test]
+fn dropping_a_waiting_receiver_releases_its_waker_before_send() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Observer;
+    impl Wake for Observer {
+        fn wake(self: Arc<Self>) {
+            panic!("receiver has gone away");
+        }
+    }
+    let (tx, mut rx) = channel();
+    let observer = Arc::new(Observer);
+    let waker = Waker::from(observer.clone());
+    assert!(Pin::new(&mut rx)
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    drop(waker);
+    drop(rx);
+    assert_eq!(Arc::strong_count(&observer), 1);
+    assert_eq!(tx.send(5), Err(5));
+}
+
+#[test]
 fn receiver_drop_returns_payload() {
     let (tx, rx) = channel();
     drop(rx);
@@ -105,6 +131,37 @@ fn hostile_waker_does_not_escape_publication_or_abandonment_during_unwind() {
     .unwrap_err();
     assert_eq!(err.downcast_ref::<&str>(), Some(&"outer"));
     assert_eq!(rx.as_mut().poll(cx), Poll::Ready(Err(Closed)));
+}
+
+#[test]
+fn an_unbounded_send_is_visible_when_its_wake_closes_the_channel() {
+    use ritsu::channel::{mpsc, Sender, TryRecvError};
+    use std::{
+        future::Future,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+    struct Close(Sender<u8>);
+    impl Wake for Close {
+        fn wake(self: Arc<Self>) {
+            self.0.close();
+        }
+    }
+    let (tx, mut rx) = mpsc::unbounded();
+    let waker = Waker::from(Arc::new(Close(tx.clone())));
+    {
+        let mut wait = std::pin::pin!(rx.recv());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        tx.try_send(42).unwrap();
+    }
+    assert!(rx.is_closed());
+    assert_eq!(rx.len(), 1);
+    assert!(!rx.is_empty());
+    assert_eq!(rx.try_recv(), Ok(42));
+    assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
 }
 
 #[test]
