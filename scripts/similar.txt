@@ -38,6 +38,10 @@ ritsu-core-proto/scope.rs:spawn_wait ~ ritsu/runtime.rs:spawn_wait
 ritsu-core-proto/scope.rs:spawn_wait ~ ritsu/runtime.rs:spawn_wait
 ritsu/runtime.rs:spawn_wait ~ ritsu/runtime.rs:spawn_wait
 
+# Only the trait signature and empty read agree. File loans a cursor to a worker;
+# BufReader copies and consumes a buffered prefix.
+ritsu/fs.rs:read ~ ritsu/io/buffered.rs:read
+
 # Trait methods of different streams, each a call to append_from in its own wait.
 ritsu-tls/stream.rs:read_append ~ ritsu/io/split.rs:read_append
 

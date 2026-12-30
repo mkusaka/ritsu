@@ -27,18 +27,30 @@ fn pools() -> Vec<Runtime> {
 
 #[test]
 fn root_and_join_set_child_recognize_their_own_waker_clones() {
-    async fn recognizes_clone() -> bool {
+    async fn wakes_from_clone() {
+        let mut notified = false;
         std::future::poll_fn(|cx| {
+            if notified {
+                return std::task::Poll::Ready(());
+            }
             let original = cx.waker();
-            std::task::Poll::Ready(original.will_wake(&original.clone()))
+            let cloned = original.clone();
+            assert_eq!(original.data(), cloned.data());
+            // Miri can give a cloned std waker a different vtable address.
+            if !cfg!(miri) {
+                assert!(original.will_wake(&cloned));
+            }
+            notified = true;
+            cloned.wake();
+            std::task::Poll::Pending
         })
         .await
     }
     for rt in pools() {
-        assert!(rt.block_on(recognizes_clone()));
+        rt.block_on(wakes_from_clone());
         let mut set = rt.join_set();
-        let key = set.spawn(recognizes_clone()).unwrap();
-        assert_eq!(rt.block_on(set.join_next()), Some((key, Ok(true))));
+        let key = set.spawn(wakes_from_clone()).unwrap();
+        assert_eq!(rt.block_on(set.join_next()), Some((key, Ok(()))));
     }
 }
 
