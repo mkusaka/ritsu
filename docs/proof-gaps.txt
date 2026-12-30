@@ -73,11 +73,6 @@ direct  crates/ritsu-http/src/pool_open.rs decrement
 direct  crates/ritsu-http/src/pool_open.rs increment
 direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-tls/src/stream.rs poll_input
-direct  crates/ritsu-tls/src/stream/loan.rs drop
-direct  crates/ritsu-tls/src/stream/loan.rs drop
-direct  crates/ritsu-tls/src/stream/loan.rs next_read
-direct  crates/ritsu-tls/src/stream/loan.rs read_done
-direct  crates/ritsu-tls/src/stream/loan.rs wanted
 direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs wake
 direct  crates/ritsu/src/io/parker.rs begin
