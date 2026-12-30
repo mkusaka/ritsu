@@ -2,14 +2,15 @@
 mod common;
 use common::*;
 use ritsu::{
+    future::try_join,
     io::{TcpListener, TcpStream},
     sync::CancellationToken,
     Runtime,
 };
 use ritsu_http::{
     proto::{Headers, Method, Status},
-    serve_with, Client, ClientConfig, Error, Exchange, Response, ServeConfig, ServeReport,
-    TcpConnector,
+    serve_with, Client, ClientConfig, ClientConnection, ConnectionConfig, Error, Exchange,
+    Response, ServeConfig, ServeReport, TcpConnector,
 };
 use ritsu_tls::{
     http::{HttpsConnector, HttpsStream},
@@ -118,6 +119,51 @@ fn client(ca: &Authority) -> Client<HttpsConnector> {
 fn on(runtime: &Runtime, future: impl Future<Output = ()> + Send + 'static) {
     let task = runtime.spawn(future).ok().unwrap();
     run(task).expect("the test task panicked");
+}
+
+#[test]
+fn an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection() {
+    const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    for closed in [false, true] {
+        run(async {
+            let ca = Authority::new();
+            let (a, b) = pipe(1 << 16, SMOOTH, SMOOTH);
+            let (sent, received) = (a.outgoing(), b.outgoing());
+            let connector = Connector::new(Arc::new(ca.client()));
+            let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
+            let (a, mut server) =
+                try_join(connector.connect(name("localhost"), a), acceptor.accept(b))
+                    .await
+                    .unwrap();
+            let mut client = ClientConnection::new(a, ConnectionConfig::default());
+            let mut host = Headers::new();
+            host.append("Host", "localhost").unwrap();
+            let mut request = [0; 256];
+            for round in 0..2 {
+                if round == 1 {
+                    received.interrupt();
+                    if closed {
+                        server.shutdown().await.unwrap();
+                        let result = client.send(&Method::Get, "/", &host, b"").await;
+                        assert!(matches!(result, Err(Error::InvalidState(_))));
+                        assert_eq!(sent.buffered(), 0, "wrote to a closed connection");
+                        return;
+                    }
+                }
+                let answer = async {
+                    assert!(server.read(&mut request).await? > 0);
+                    server.write_all(OK).await?;
+                    server.flush().await
+                };
+                let ask = async {
+                    client.send(&Method::Get, "/", &host, b"").await.unwrap();
+                    assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
+                    Ok(())
+                };
+                try_join(answer, ask).await.unwrap();
+            }
+        });
+    }
 }
 
 #[test]

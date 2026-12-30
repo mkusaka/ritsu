@@ -79,8 +79,8 @@ fn one_connection_carries_responses_of_every_framing() {
 }
 
 #[test]
-fn idle_probe_refuses_eof_or_repeated_interruptions_without_writing() {
-    for interruptions in 0..=2 {
+fn idle_probe_refuses_eof_after_an_interruption_without_writing() {
+    for interruptions in 0..=1 {
         let (script, output) = Script::new(
             [Step::Data(OK.into())]
                 .into_iter()
@@ -97,7 +97,7 @@ fn idle_probe_refuses_eof_or_repeated_interruptions_without_writing() {
             assert_eq!(output.writes(), writes, "wrote to a closed connection");
             assert!(matches!(result, Err(Error::InvalidState(_))));
             assert!(!c.is_reusable());
-            assert_eq!(output.reads() - reads, (1 + interruptions).min(2));
+            assert_eq!(output.reads() - reads, 1 + interruptions);
         });
     }
 }
@@ -520,7 +520,6 @@ fn a_connection_closed_while_idle_is_replaced_even_for_post() {
     for end in [
         vec![],
         vec![Step::Interrupt],
-        vec![Step::Interrupt, Step::Interrupt],
         vec![Step::Reset],
         vec![Step::Data(b"HTTP/1.1 200".to_vec())],
     ] {

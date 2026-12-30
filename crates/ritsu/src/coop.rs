@@ -20,24 +20,9 @@ use std::{
 };
 /// Units of work available to one poll of a task or root future.
 pub const DEFAULT_BUDGET: u32 = 64;
-
-#[derive(Clone, Copy)]
-enum Budget {
-    Unconstrained,
-    Task(u32),
-    Probe(Probe),
-}
-
-#[derive(Clone, Copy)]
-enum Probe {
-    Retry,
-    Used,
-    Exhausted,
-}
-
 #[cfg(not(ritsu_model))]
 thread_local! {
-    static LEFT: Cell<Budget> = const { Cell::new(Budget::Unconstrained) };
+    static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
 }
 #[cfg(ritsu_model)]
 use model::LEFT;
@@ -45,22 +30,21 @@ use model::LEFT;
 /// All threads of a model run on one thread of the system, and each needs a budget of its own.
 #[cfg(ritsu_model)]
 mod model {
-    use super::Budget;
     use std::cell::Cell;
     crate::sys::thread_local! {
-        static OWN: Cell<Budget> = Cell::new(Budget::Unconstrained);
+        static OWN: Cell<Option<u32>> = Cell::new(None);
     }
     /// The methods of a thread-local cell of the standard library that are used here.
     pub(super) struct Left;
     pub(super) static LEFT: Left = Left;
     impl Left {
-        pub(super) fn get(&self) -> Budget {
+        pub(super) fn get(&self) -> Option<u32> {
             OWN.with(Cell::get)
         }
-        pub(super) fn set(&self, left: Budget) {
+        pub(super) fn set(&self, left: Option<u32>) {
             OWN.with(|own| own.set(left));
         }
-        pub(super) fn replace(&self, left: Budget) -> Budget {
+        pub(super) fn replace(&self, left: Option<u32>) -> Option<u32> {
             OWN.with(|own| own.replace(left))
         }
     }
@@ -68,7 +52,7 @@ mod model {
 
 /// Restore the enclosing poll even after unwinding or a nested executor.
 pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
-    with_budget(Budget::Task(DEFAULT_BUDGET), poll)
+    with_budget(Some(DEFAULT_BUDGET), poll)
 }
 
 /// Give the next poll its units. For a thread that polls one task after the other and nothing
@@ -78,11 +62,11 @@ pub(crate) fn scoped<T>(poll: impl FnOnce() -> T) -> T {
 pub(crate) fn reset() {
     #[cfg(feature = "diagnostics")]
     crate::diagnostics::count_poll_event(&crate::diagnostics::POLLS);
-    LEFT.set(Budget::Task(DEFAULT_BUDGET));
+    LEFT.set(Some(DEFAULT_BUDGET));
 }
 
-fn with_budget<T>(budget: Budget, poll: impl FnOnce() -> T) -> T {
-    struct Reset(Budget);
+fn with_budget<T>(budget: Option<u32>, poll: impl FnOnce() -> T) -> T {
+    struct Reset(Option<u32>);
     impl Drop for Reset {
         fn drop(&mut self) {
             LEFT.set(self.0);
@@ -107,14 +91,11 @@ pub async fn checkpoint() {
 // without keeping a separate nested future across budget exhaustion.
 #[inline]
 pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
-    let left = match LEFT.get() {
-        Budget::Task(left) => left,
-        // A layered transport may try its input again within the same poll.
-        Budget::Probe(Probe::Exhausted) => return defer(cx),
-        _ => return Poll::Ready(()),
+    let Some(left) = LEFT.get() else {
+        return Poll::Ready(());
     };
     let (next, park) = verus_async::budget::charge(left);
-    LEFT.set(Budget::Task(next));
+    LEFT.set(Some(next));
     if park {
         defer(cx)
     } else {
@@ -122,46 +103,22 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     }
 }
 
-// Only interruptions spend a probe's allowance, including those caught inside
-// another transport layer. An ordinary checkpoint never spends it.
-fn retry_probe(probe: Probe) -> bool {
-    let retry = matches!(probe, Probe::Retry);
-    LEFT.set(Budget::Probe(if retry {
-        Probe::Used
-    } else {
-        Probe::Exhausted
-    }));
-    retry
-}
-
+// An unconstrained probe bypasses the ordinary budget, but an interruption
+// is not progress. Give control back even when there is no budget to spend.
 pub(crate) async fn retry_interrupted() {
-    match LEFT.get() {
-        Budget::Task(_) => checkpoint().await,
-        Budget::Probe(_) => poll_fn(poll_retry_interrupted).await,
-        Budget::Unconstrained => yield_now().await,
+    if LEFT.get().is_none() {
+        yield_now().await;
+    } else {
+        checkpoint().await;
     }
 }
 
 pub(crate) fn poll_retry_interrupted(cx: &mut Context<'_>) -> Poll<()> {
-    match LEFT.get() {
-        Budget::Task(_) => poll_checkpoint(cx),
-        Budget::Probe(probe) if retry_probe(probe) => Poll::Ready(()),
-        _ => defer(cx),
+    if LEFT.get().is_none() {
+        defer(cx)
+    } else {
+        poll_checkpoint(cx)
     }
-}
-
-/// Poll I/O once without charging ordinary checkpoints, allowing one retry
-/// after `Interrupted` in Ritsu's checked reads and readiness helpers. `None`
-/// means pending without exhausting that retry. Repeated interruptions report
-/// `Interrupted`, not `None`. The caller must drop the operation after the poll.
-pub fn probe_io<T>(poll: impl FnOnce() -> Poll<std::io::Result<T>>) -> Option<std::io::Result<T>> {
-    with_budget(Budget::Probe(Probe::Retry), || match poll() {
-        Poll::Ready(result) => Some(result),
-        Poll::Pending if matches!(LEFT.get(), Budget::Probe(Probe::Exhausted)) => {
-            Some(Err(std::io::ErrorKind::Interrupted.into()))
-        }
-        Poll::Pending => None,
-    })
 }
 
 // Operations that can stay pending over many polls charge only when they
@@ -171,7 +128,7 @@ pub fn probe_io<T>(poll: impl FnOnce() -> Poll<std::io::Result<T>>) -> Option<st
 /// Check under a lock, then dispatch the self-wake after unlocking.
 #[inline]
 pub(crate) fn exhausted() -> bool {
-    matches!(LEFT.get(), Budget::Task(0))
+    LEFT.get() == Some(0)
 }
 
 #[inline]
@@ -195,8 +152,8 @@ pub(crate) fn poll_available(cx: &mut Context<'_>) -> Poll<()> {
 /// Charge a completed operation.
 #[inline]
 pub(crate) fn spend() {
-    if let Budget::Task(left) = LEFT.get() {
-        LEFT.set(Budget::Task(verus_async::budget::charge(left).0));
+    if let Some(left) = LEFT.get() {
+        LEFT.set(Some(verus_async::budget::charge(left).0));
     }
 }
 
@@ -223,8 +180,7 @@ pub async fn yield_now() {
 /// an I/O call that the system interrupted: it can wake the task and be pending
 /// once instead of trying again in the same poll. A long loop
 /// inside would starve other tasks. The budget of the enclosing task is
-/// neither used nor refilled. Inside [`probe_io`], the probe's retry limit
-/// still applies. Dropping this drops the inner future.
+/// neither used nor refilled. Dropping this drops the inner future.
 pub fn unconstrained<F: Future>(future: F) -> impl Future<Output = F::Output> {
     Unconstrained {
         future: Some(future),
@@ -245,11 +201,7 @@ impl<F: Future> Future for Unconstrained<F> {
         let mut slot = self.project().future;
         let future = slot.as_mut().as_pin_mut();
         let future = future.expect("polled after completion");
-        let output = ready!(if matches!(LEFT.get(), Budget::Probe(_)) {
-            future.poll(cx)
-        } else {
-            with_budget(Budget::Unconstrained, || future.poll(cx))
-        });
+        let output = ready!(with_budget(None, || future.poll(cx)));
         slot.set(None);
         Poll::Ready(output)
     }

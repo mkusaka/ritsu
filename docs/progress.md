@@ -4014,21 +4014,35 @@ not announced again is not established.
 
 The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
-passes with it. No defect of the library was found, but the composed wake path
-has no model or proof. Does the repair pass on the machine type of the failures?
+passes with it. The repaired load ran four times at `d257384e` on the machine
+type of the failures (runs
+[1](https://github.com/mkusaka/ritsu/actions/runs/52824274308),
+[2](https://github.com/mkusaka/ritsu/actions/runs/52824286166),
+[3](https://github.com/mkusaka/ritsu/actions/runs/52824298501),
+[4](https://github.com/mkusaka/ritsu/actions/runs/52824309928)). All eight jobs
+passed. In four of them the client logged the slow mode with its 4096 byte
+buffer, 500 texts in 57 to 64 s. This confirms the mode there. The first
+incident itself has no client record, so its cause is inferred from the later
+ones. No defect of the library was found, but the composed wake path has no
+model or proof.
 
 ## Interrupted HTTP/1 idle probes
 
-2026-12-31 — Scripted server and client tests reproduced a dropped arrived
-request and a write to a closed idle connection. Both now use one bounded
-read probe: one interruption is retried, while a second leaves the result
-unknown and prevents client reuse. The server does not extend its idle wait.
-The pool test also replaces an inconclusive connection before sending a POST.
+2026-12-31 — An interrupted read ends its poll and wakes the task. A probe
+that polls once took that for an empty socket: the server dropped a request
+that had arrived at the idle limit, and the client wrote to a connection that
+the server had closed. `Transport::probe` now polls the same read twice. The
+second poll repeats an interrupted read. A read that waits receives nothing
+again, as `async_idle_repolls_already_wait_without_receiving` counts.
+
+A first repair kept an allowance for one retry in the cooperative budget. It
+needed a third budget state and a public function. The second poll covers the
+same cases below TLS too, because every layer keeps its suspended read.
 
 Run `cargo +stable test --locked -p ritsu-http --test server --test client`
-and `cargo +stable test --locked -p ritsu --lib io_probe` with and without
-`--features retained-readiness`. The native counting test calls Unix socket
-`read` once with data, and twice without data (once with retained readiness),
-with and without the new probe. The HTTP tests count scripted attempts, not
-kernel calls. Neither test measures latency or proves OS or adapter behavior.
-The remaining check is the Linux execution of these cases in CI.
+and `cargo +stable test --locked -p ritsu-tls --features http --test https`.
+Four tests failed with a single poll and pass with two, one of them with an
+interruption below a real TLS session. The interruptions are scripted. Two in
+a row still count as no input, and input can still arrive just after the
+probe. Then a client learns of the end of the connection from its write, as
+before. The latency of the second poll was not measured.

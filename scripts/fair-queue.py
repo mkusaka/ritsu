@@ -498,7 +498,7 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
     """)
     exact(primitives, "fn contains(&self,ticket:Ticket)", "self.pending.contains_key(&ticket)")
     exact(coop, "fn with_budget<T>(", """
-        struct Reset(Budget);
+        struct Reset(Option<u32>);
         impl Drop for Reset{fn drop(&mut self){LEFT.set(self.0);}}
         #[cfg(feature="diagnostics")]
         crate::diagnostics::count_poll_event(&crate::diagnostics::POLLS);
@@ -522,11 +522,11 @@ def check(fair, primitives, channel, rendezvous, proof, payload, coop, priority,
             }else{Poll::Ready(())}
         }).await
     """)
-    exact(coop, "fn exhausted(", "matches!(LEFT.get(),Budget::Task(0))")
+    exact(coop, "fn exhausted(", "LEFT.get()==Some(0)")
     exact(coop, "fn poll_available(", "if exhausted(){defer(cx)}else{Poll::Ready(())}")
     exact(coop, "fn spend(", """
-        if let Budget::Task(left)=LEFT.get(){
-            LEFT.set(Budget::Task(verus_async::budget::charge(left).0));
+        if let Some(left)=LEFT.get(){
+            LEFT.set(Some(verus_async::budget::charge(left).0));
         }
     """)
     exact(queue, "fn poll(", """
@@ -1001,7 +1001,7 @@ if __name__ == "__main__":
         (6, "LEFT.set(self.0);", ""),
         (6, "diagnostics::EXPLICIT_YIELDS", "diagnostics::BUDGET_YIELDS"),
         (6, "cx.waker().wake_by_ref();", ""),
-        (6, "matches!(LEFT.get(),Budget::Task(0))", "false"),
+        (6, "LEFT.get()==Some(0)", "false"),
         (6, "ifexhausted(){defer(cx)}", "iffalse{defer(cx)}"),
         (7, "std::future::poll_fn(crate::coop::poll_available)", "crate::coop::checkpoint()"),
         (7, "self.send_now(priority,value,true)", "self.send_now(priority,value,false)"),

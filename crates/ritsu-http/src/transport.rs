@@ -1,12 +1,15 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
-    coop::checkpoint,
+    coop::{checkpoint, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
     time::timeout,
 };
 use std::{
+    future::{poll_fn, Future},
     io::{self, IoSlice},
+    pin::pin,
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -130,16 +133,22 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         append_some(&mut self.stream, &mut self.input, limit).await
     }
 
-    /// Look for input without waiting or treating an interruption as empty.
+    /// Look once for input without waiting. An interrupted read ends its poll and
+    /// repeats in the next one, also below TLS, so poll it a second time. A read
+    /// that found nothing already waits and does not ask the system again.
     pub async fn probe(&mut self) -> Option<io::Result<usize>> {
-        use std::{
-            future::{poll_fn, Future},
-            pin::pin,
-            task::Poll,
-        };
-
-        let mut fill = pin!(self.fill());
-        poll_fn(|cx| Poll::Ready(ritsu::coop::probe_io(|| fill.as_mut().poll(cx)))).await
+        let mut fill = pin!(unconstrained(self.fill()));
+        poll_fn(|cx| {
+            let mut polled = fill.as_mut().poll(cx);
+            if polled.is_pending() {
+                polled = fill.as_mut().poll(cx);
+            }
+            Poll::Ready(match polled {
+                Poll::Ready(result) => Some(result),
+                Poll::Pending => None,
+            })
+        })
+        .await
     }
 
     /// Send the pending output. The limit applies to each partial write.
