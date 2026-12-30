@@ -133,8 +133,10 @@ work rather than replace it with notification or atomic operations.
 | `e1128a4d`, empty Linux alarm | `Alarm::update`: 56 → 0; one uncontended alarm mutex removed per park | 3,186 → 3,059 | 40,302 → 38,186 | 4,567 → 4,556 |
 | `fc7a735e`, one waker | Waker `Drain::drop`: 16.8 → no positive steady slope; the combined two delivery bodies also fell 0.4 | 3,059 → 3,050 | 38,186 → 38,045 | 4,556 → 4,471 |
 
-The first sample has 50 more `epoll_pwait` and 17 more futex calls at the
-owned-leave step. The old leave branch cannot ring or take a watcher or limit
+Across all three sizes, original to final totals went from 6,995,677 to
+6,744,231 instructions, 71,039 to 67,181 linked RMW instructions, and 8,150 to
+8,102 strace calls. The 1,024-reply sample has 50 more `epoll_pwait` and 17
+more futex calls at the owned-leave step. The old leave branch cannot ring or take a watcher or limit
 on a dedicated queue; the cut removes a check and keeps the same sleep-bit
 release and delivery order. Timed looks, lock contention and kernel scheduling
 are still in the raw totals, so that particular whole-server comparison alone

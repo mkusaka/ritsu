@@ -4072,3 +4072,17 @@ Linux architectures?
 The [joined arm](shard-lookout.md) uses the 100-look hold with the same
 aged-rest and bounded-confirmation rules. The shared hold-8 control remains
 selectable in the same build. The joined park and event rights remain open.
+
+## 2026-12-31 — Server-only echo costs
+
+[Counts and dispatch](echo-cost.md). Linux ARM64 stable 1.101.0 counts on
+all five arms at 256, 512 and 1,024 exchanges included only the server. The
+parked echo slopes differed by at most 3.0%; short trains without a verified
+park were less stable. Three cuts remove the shared watcher-leave check,
+the empty Linux alarm mutex and the one-waker drain. Joined went from 3,265
+to 3,050 user instructions per forced reply in the first count series; those
+counts do not measure CPU or latency. The affected check passed 34/34, with
+204 watch, 131 readiness and 54 timer Verus checks verified. The runtime and
+kernel scheduling assumptions remain, as do the joined proof gaps. Do the
+paired free x64 and ARM64 screens pass both ordinary CPU and p99 and the
+blocked-worker help limits?
