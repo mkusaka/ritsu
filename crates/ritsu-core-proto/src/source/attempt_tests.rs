@@ -4,6 +4,7 @@ use std::{
     future::Future,
     io::Read,
     os::unix::net::UnixStream,
+    pin::Pin,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     task::Wake,
 };
@@ -17,26 +18,48 @@ impl Wake for Target {
     }
 }
 
+fn pending(op: &mut (impl Future + Unpin), target: &Arc<Target>) {
+    let waker = Waker::from(target.clone());
+    assert!(Pin::new(op)
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    assert!(!target.0.load(Relaxed));
+}
+
 fn blocked(mut source: &UnixStream) -> io::Result<usize> {
-    source.read(&mut [0])
+    let result = source.read(&mut [0]);
+    assert_eq!(
+        result.as_ref().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    result
+}
+
+fn report(at: &Readiness) {
+    at.edge(Side::Read, Signs::default()).wake(Waker::wake);
 }
 
 fn compete(io: &Io<UnixStream>) {
-    let mut other = io.read_with(blocked);
-    assert!(std::pin::Pin::new(&mut other)
-        .poll(&mut Context::from_waker(Waker::noop()))
-        .is_pending());
-    assert!(io.place().unwrap().readiness.may_try(Side::Read).is_none());
+    let at = &io.place().unwrap().readiness;
+    assert!(at.may_try(Side::Read).is_some());
+    let mut observed = false;
+    let mut other = io.read_with(|source| {
+        let result = blocked(source);
+        observed = true;
+        result
+    });
+    pending(&mut other, &Arc::default());
+    drop(other);
+    assert!(observed);
+    assert!(at.may_try(Side::Read).is_none());
 }
 
 #[test]
-#[should_panic(expected = "no cold retry or current wake")]
 fn cold_attempt() {
     let (fd, _peer) = UnixStream::pair().unwrap();
     fd.set_nonblocking(true).unwrap();
     let io = Io::new(fd);
     let current = Arc::<Target>::default();
-    let waker = Waker::from(current.clone());
     let mut calls = 0;
     LocalExecutor::new().run_until(async {
         let mut op = io.read_with(|source| {
@@ -44,29 +67,20 @@ fn cold_attempt() {
             let result = blocked(source);
             if calls == 1 {
                 // Concurrent first use publishes the place before this call returns.
-                let at = &io.place().unwrap().readiness;
-                at.edge(Side::Read, Signs::default()).wake(Waker::wake);
+                report(&io.place().unwrap().readiness);
                 compete(&io);
             }
             result
         });
-        assert!(std::pin::Pin::new(&mut op)
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending());
-        let covered = current.0.load(Relaxed);
-        io.place()
-            .unwrap()
-            .readiness
-            .edge(Side::Read, Signs::default())
-            .wake(Waker::wake);
+        pending(&mut op, &current);
+        report(&io.place().unwrap().readiness);
         assert!(current.0.load(Relaxed));
         drop(op);
-        assert!(calls > 1 || covered, "no cold retry or current wake");
+        assert_eq!(calls, 1);
     });
 }
 
 // Stop just after the syscall, before its WouldBlock reaches the poll loop.
-// A report need not imply data is still present when another reader runs.
 fn replay(registered: bool, drain: bool, migrate: bool) {
     let (fd, _peer) = UnixStream::pair().unwrap();
     fd.set_nonblocking(true).unwrap();
@@ -94,7 +108,7 @@ fn replay(registered: bool, drain: bool, migrate: bool) {
                 calls += 1;
                 let result = blocked(source);
                 if calls == 1 {
-                    at.edge(Side::Read, Signs::default()).wake(Waker::wake);
+                    report(at);
                     if drain {
                         compete(&io);
                     }
@@ -110,11 +124,11 @@ fn replay(registered: bool, drain: bool, migrate: bool) {
     }
     assert_eq!(io.promoted.load(Relaxed), migrate);
     assert_eq!(old.0.load(Relaxed), registered);
-    let covered = current.0.load(Relaxed);
-    // A subsequent report reaches the current registration, not retroactively.
-    at.edge(Side::Read, Signs::default()).wake(Waker::wake);
+    assert!(!current.0.load(Relaxed));
+    assert_eq!(calls, if registered && drain { 1 } else { 2 });
+    assert!(at.may_try(Side::Read).is_none());
+    report(at);
     assert!(current.0.load(Relaxed));
-    assert!(calls > 1 || covered, "no retry or current wake");
 }
 
 #[test]
@@ -124,13 +138,63 @@ fn report_controls() {
 }
 
 #[test]
-#[should_panic(expected = "no retry or current wake")]
 fn report_after_refresh() {
     replay(true, true, false);
 }
 
 #[test]
-#[should_panic(expected = "no retry or current wake")]
 fn report_across_promotion() {
     replay(true, true, true);
+}
+
+#[test]
+fn report_between_observation_and_clear_forces_another_read() {
+    let (fd, _peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    let io = Io::new(fd);
+    LocalExecutor::new().run_until(async {
+        let at = &io.place().unwrap().readiness;
+        report(at);
+        let mut calls = 0;
+        let mut op = io.read_with(|source| {
+            calls += 1;
+            let result = blocked(source);
+            if calls == 1 {
+                report(at);
+            }
+            result
+        });
+        let target = Arc::<Target>::default();
+        pending(&mut op, &target);
+        assert!(at.may_try(Side::Read).is_none());
+        report(at);
+        assert!(target.0.load(Relaxed));
+        drop(op);
+        assert_eq!(calls, 2);
+    });
+}
+
+#[test]
+fn promotion_keeps_current_waiters_only() {
+    let (fd, _peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    let io = Io::new(fd);
+    let owner = LocalExecutor::new();
+    let [old, current, cancelled, other] = std::array::from_fn(|_| Arc::<Target>::default());
+    let mut first = io.read_with(blocked);
+    let mut second = io.read_with(blocked);
+    let mut third = io.read_with(blocked);
+    owner.run_until(async {
+        pending(&mut first, &old);
+        pending(&mut second, &cancelled);
+        pending(&mut third, &other);
+    });
+    let at = &io.place().unwrap().readiness;
+    assert!(!io.promoted.load(Relaxed));
+    pending(&mut first, &current);
+    assert!(io.promoted.load(Relaxed));
+    drop(second);
+    report(at);
+    assert!(current.0.load(Relaxed) && other.0.load(Relaxed));
+    assert!(!old.0.load(Relaxed) && !cancelled.0.load(Relaxed));
 }
