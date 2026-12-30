@@ -415,6 +415,8 @@ row itself only when new evidence confirms or refines it.
 | 0381 | 2026-12-31 | In the opt-in adaptive clock, require a slow look before a retry buys a fast tick, and 9 ms of elapsed rest before a cold rearm can be fast | adopted | With hold 1, a find followed by a retry on the last held tick could repeat two 1 ms looks per find, and a short rest independently gave away a fast baseline. | [Budget proof and counterexamples](lookout-budget.md) |
 | 0382 | 2026-12-31 | Keep the native cell and existing boundary checks, and run independent system models on demand | adopted | Five finite systems now exercise fair progress as well as safety because checking individual transitions does not exclude a cycle that strands work. | [Checker ranking](checkers.md), [models and controls](system-models.md) |
 | 0383 | 2026-12-31 | Share poll evidence and event-funded work bounds in Verus | adopted | Four clients gain stronger claims, including rejection of a false empty result after two interruptions and a limit of 128 outstanding control replies, without a verifier fork or runtime changes. | [Proof kit](proof-kit.md) |
+| 0384 | 2026-12-31 | Tokenize the entire capacity history | rejected | A one-ticket experiment adds 51 proof lines and checks receipt identity, but cannot replace the set proof of FIFO order and refunds. | [Handoff](core-park-proof.md) |
+| 0385 | 2026-12-31 | Verify locked decisions before modelling the surrounding calls | adopted | Borrow prophecies, effect bounds and bit vectors connect 3 more production decisions in 51 added proof lines without assuming callback delivery or native atomic histories. | [Trials](verus-features.md#four-production-trials) |
 
 ## Sources that disagree
 

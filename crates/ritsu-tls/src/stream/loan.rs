@@ -1,5 +1,7 @@
 //! Arbitration for a transport that cannot split its directions.
 use super::Mutex;
+#[path = "turn.rs"]
+mod turn;
 use std::{
     future::poll_fn,
     task::{Context, Poll, Waker},
@@ -33,23 +35,21 @@ pub(super) struct Turn<'a, S> {
 
 impl<S> Turn<'_, S> {
     pub(super) fn poll(&self, cx: &mut Context<'_>) -> Poll<S> {
-        let waker = cx.waker().clone();
+        let mut waker = Some(cx.waker().clone());
         let mut home = self.home.lock().unwrap();
-        if home.next.is_none_or(|next| next == self.side) {
-            if let Some(stream) = home.stream.take() {
-                home.next = None;
-                let old = home.waiting[self.side].take();
-                drop(home);
-                drop(old);
-                return Poll::Ready(stream);
-            }
-        }
-        let old = home.waiting[self.side].replace(waker);
-        let holder = home.holder.take();
+        let Home {
+            stream,
+            next,
+            waiting,
+            holder,
+            ..
+        } = &mut *home;
+        let (result, old, notify) =
+            turn::poll_turn(stream, next, waiting, holder, self.side, &mut waker);
         drop(home);
         drop(old);
-        wake(holder);
-        Poll::Pending
+        wake(notify);
+        result
     }
 }
 

@@ -171,10 +171,7 @@ impl Limit {
         let bell = Waker::from(Arc::new(Bell(Arc::downgrade(self))));
         let alarm = time.clock.alarm(&time.spawner, after, bell);
         let mut place = time.alarm.lock().unwrap();
-        let old = match again || place.is_none() {
-            true => place.replace(alarm),
-            false => Some(alarm),
-        };
+        let old = places::install_alarm(&mut place, alarm, again);
         // Not under the lock.
         drop(place);
         drop(old);

@@ -8,6 +8,37 @@ use vstd::{
     std_specs::btree::{btree_map_wf, btree_set_wf},
 };
 
+/// Debit the batch under the lock. One unit goes to the caller, the rest to the part.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures match out {
+        None => (*old(free) == 0 || batch == 0) && *final(free) == *old(free),
+        Some(n) => n + 1 == if *old(free) < batch { *old(free) as int } else { batch as int }
+            && *final(free) + n + 1 == *old(free)
+            && forall|w: u64| (w & 0x7fff_ffff) + n <= 0x7fff_ffff ==>
+                (#[trigger] add(w, n) >> 31) == (w >> 31)
+                && (add(w, n) & 0x7fff_ffff) == (w & 0x7fff_ffff) + n,
+    },
+))]
+pub(super) fn refill_credit(free: &mut usize, batch: usize) -> Option<u64> {
+    let units = (*free).min(batch);
+    if units == 0 {
+        return None;
+    }
+    *free -= units;
+    let credit = units as u64 - 1;
+    #[cfg(verus_only)]
+    proof! {
+        assert forall|w: u64| (w & 0x7fff_ffff) + credit <= 0x7fff_ffff implies
+            (#[trigger] add(w, credit) >> 31) == (w >> 31)
+            && (add(w, credit) & 0x7fff_ffff) == (w & 0x7fff_ffff) + credit by {
+            assert((add(w, credit) >> 31) == (w >> 31)
+                && (add(w, credit) & 0x7fff_ffff) == (w & 0x7fff_ffff) + credit)
+                by(bit_vector) requires (w & 0x7fff_ffff) + credit <= 0x7fff_ffff;
+        }
+    }
+    Some(credit)
+}
+
 // The same gate for a stock refill and a direct take.
 #[cfg_attr(verus_only, verus_spec(ok =>
     ensures ok == (!closed && waiting@.dom().is_empty()),

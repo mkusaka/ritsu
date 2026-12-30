@@ -39,7 +39,6 @@ direct  crates/ritsu-core-proto/src/probe.rs gained
 direct  crates/ritsu-core-proto/src/room.rs change
 direct  crates/ritsu-core-proto/src/room.rs go_on
 direct  crates/ritsu-core-proto/src/room.rs look
-direct  crates/ritsu-core-proto/src/room.rs refill
 direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
@@ -48,7 +47,6 @@ direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs retire
-direct  crates/ritsu-core-proto/src/scope.rs set_alarm
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
 direct  crates/ritsu-core-proto/src/task.rs join
@@ -79,7 +77,6 @@ direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream/loan.rs drop
 direct  crates/ritsu-tls/src/stream/loan.rs drop
 direct  crates/ritsu-tls/src/stream/loan.rs next_read
-direct  crates/ritsu-tls/src/stream/loan.rs poll
 direct  crates/ritsu-tls/src/stream/loan.rs read_done
 direct  crates/ritsu-tls/src/stream/loan.rs wanted
 direct  crates/ritsu-tls/src/stream/poll.rs take

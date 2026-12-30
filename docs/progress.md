@@ -4229,3 +4229,15 @@ obligation, and a source limited to one interruption accepts a loop that the
 real contract rejects. Lock adapters, complete inventories and wake delivery
 remain premises. Can the HTTP idle probe use the poll rule once its contract
 separates a wait from an interruption?
+
+## Verus features on production decisions
+
+2026-12-31 — [Four trials](verus-features.md#four-production-trials) on the
+pinned release. `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{room,scope_places}.rs crates/ritsu-tls/proofs/split_wake.rs`
+checks 27, 6 and 7 items respectively. Direct coverage gaps fell from 106
+to 103: the locked TLS turn, scope alarm exchange and stock refill debit
+now run checked steps. This does not prove the outer lock or callback,
+actual RMW or absence of a carry under concurrent returns. A tokenized
+receipt checks one claim, not the production history of issuance. Can a
+single instance follow a reservation through cancellation and spawn without
+assuming the right is delivered?

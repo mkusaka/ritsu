@@ -33,6 +33,7 @@ WRONG = [
     ("keep a stale waker", "std::mem::swap(&mut entry.1, &mut wake);", ""),
     ("reuse a ticket", "*next += 1;", "*next += 0;"),
     ("claim twice", "served.remove(&id)", "served.contains(&id)"),
+    ("credit the caller's unit to the stock too", "let credit = units as u64 - 1;", "let credit = units as u64;"),
     ("pass a waiting caller", "!closed && waiting.is_empty()", "!closed"),
     ("lose a cancelled reservation", "*free += units;\n    }", "*free += 0;\n    }"),
     ("skip an exact fit", "if units > *free {", "if units >= *free {"),
@@ -42,5 +43,10 @@ WRONG = [
 ]
 
 if __name__ == "__main__":
-    refuse("crates", "ritsu-core-proto/src/room/line.rs", "ritsu-core-proto/proofs/room.rs", WRONG,
-           also=("verus-memory/proofs/support/std_specs.rs", "ritsu-core-proto/proofs/support/handoff.rs"))
+    root = "ritsu-core-proto/proofs/room.rs"
+    line = "ritsu-core-proto/src/room/line.rs"
+    also = ("verus-memory/proofs/support/std_specs.rs", "ritsu-core-proto/proofs/support/handoff.rs")
+    refuse("crates", line, root, WRONG, also=also)
+    refuse("crates", root, root, [
+        ("redeem another ticket's receipt", "instance.redeem(id,", "instance.redeem(0,"),
+    ], also=(*also, line), expected=("precondition not satisfied",))

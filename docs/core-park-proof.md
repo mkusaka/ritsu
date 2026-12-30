@@ -304,8 +304,18 @@ binding, disjointness from remaining waiters and the sum of debits. Leaving
 removes a pending waiter or refunds a served ticket before running that
 same loop. It requires the ticket's true size, disjoint sets and space for
 the refund. The proof counts wake obligations, not calls into user code.
-[Twelve controls](../scripts/room-proof.py) include a missing refund and an
-exact-fit refusal.
+[Controls](../scripts/room-proof.py) include a missing refund and an
+exact-fit refusal. The `grant` experiment in the same proof root splits one
+served flag from a caller's receipt. Given a matching instance and the flag's
+agreement with the set, the receipt proves that `line::claim` succeeds and
+its immediate replay fails. Giving the exchange another ID fails verification.
+This does not yet attach issuance to `serve` or follow the receipt through
+cancellation. Keep the set history for FIFO order and refunds.
+
+`refill_credit` debits the smaller of the free count and batch, reserving
+one for the caller. Verus checks that adding the remainder preserves every
+high bit **if the sum fits in 31 bits**, not that concurrent updates meet
+that premise or that the AcqRel operation observes any particular word.
 
 The low 31 bits of a part hold stock. A test batch large enough to set
 the stop bit broke accounting, even with a single caller. Halving the
