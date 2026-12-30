@@ -189,6 +189,71 @@ async fn tls(size: usize, n: usize) {
     assert_eq!(src, dst);
 }
 
+async fn roundtrip(case: &str, n: usize) {
+    let (request, reply) = match case {
+        "small" => (125, 125),
+        "16k" => (125, 16384),
+        "download" => (125, 1 << 20),
+        "upload" => (1 << 20, 125),
+        _ => panic!("unknown TLS case"),
+    };
+    let ca = Authority::new();
+    let connector = Connector::new(Arc::new(ca.client()));
+    let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
+    // Each entire flight must fit before the other end starts reading.
+    let (a, b) = pipe(2 << 20, SMOOTH, SMOOTH);
+    #[cfg(counts)]
+    let taps = [a.outgoing(), b.outgoing()];
+    let (mut client, mut server) =
+        try_join(connector.connect(name("localhost"), a), acceptor.accept(b))
+            .await
+            .unwrap();
+    let request = vec![42; request];
+    let reply = vec![17; reply];
+    let mut received = vec![0; request.len()];
+    let mut response = vec![0; reply.len()];
+    #[cfg(not(counts))]
+    let mut latency = Vec::with_capacity(n);
+    let mut copies = 0;
+    let mut begin = 0;
+    for i in 0..=n {
+        if i == 1 {
+            begin = meter::start();
+        }
+        #[cfg(not(counts))]
+        let start = std::time::Instant::now();
+        client.write_all(&request).await.unwrap();
+        client.flush().await.unwrap();
+        #[cfg(counts)]
+        if i > 0 {
+            copies += 2 * taps[0].buffered();
+        }
+        server.read_exact(&mut received).await.unwrap();
+        black_box(&received);
+        server.write_all(&reply).await.unwrap();
+        server.flush().await.unwrap();
+        #[cfg(counts)]
+        if i > 0 {
+            copies += 2 * taps[1].buffered();
+        }
+        client.read_exact(&mut response).await.unwrap();
+        black_box(&response);
+        if i > 0 {
+            #[cfg(not(counts))]
+            latency.push(start.elapsed().as_nanos());
+            copies += request.len() + reply.len();
+        }
+    }
+    meter::finish(begin, n, copies);
+    #[cfg(not(counts))]
+    println!(
+        "{}",
+        latency.select_nth_unstable((99 * n).div_ceil(100) - 1).1
+    );
+    assert_eq!(received, request);
+    assert_eq!(response, reply);
+}
+
 async fn client(n: usize) {
     use ritsu::{future::join, io::AsyncRead};
     let (a, mut peer) = pipe(4096, SMOOTH, SMOOTH);
@@ -224,6 +289,7 @@ fn main() {
     match args[1].split_once('-') {
         Some(("ws", size)) => ws(size.parse().unwrap(), n),
         Some(("tls", size)) => run(tls(size.parse().unwrap(), n)),
+        Some(("roundtrip", case)) => run(roundtrip(case, n)),
         _ if args[1] == "client" => run(client(n)),
         _ => http(&args[1], n),
     }

@@ -109,6 +109,53 @@ before the regular collection. The counts do not predict elapsed time.
 or suspended output. `exhausted_tls12_keys_end_the_stream_cleanly` checks
 that rejection sends the close before any reader poll.
 
+### Warm TLS comparison
+
+Before measuring, fix four request/reply sizes in bytes: 125/125,
+125/16384, 125/1048576 and 1048576/125. Exclude the handshake and first
+exchange. Flush each direction on a smooth in-memory pipe. Compare HEAD
+with only `crates/ritsu-tls/src` replaced by `835c8ec0` (parent of the first
+transport proof, `03b9d463`), keeping the driver, rustls and executor fixed.
+Copy the old binary for the noise control. This tests the net adapter change,
+including sender safety changes, not proof erasure alone or network latency.
+
+On four x64 Actions hosts rotate the three arms for six rounds. Per cell
+and host take the median of paired ratios for process CPU per exchange and
+wall p99 (nearest rank within each round). Require copy/old CPU in
+[0.97, 1.03] on at least three hosts or call the cell inconclusive. Require
+both current/old CPU and p99 at most 1.03 on at least three such hosts
+in every cell to clear the screen. Inspect noisy tails before attributing
+any miss to locks. Equal work counts alone cannot establish equal latency.
+
+```
+gh workflow run dissect.yml --ref main -f group=h1cost -f only=tls -f rounds=6 -f runner=ubuntu-24.04 -f hosts='[1,2,3,4]'
+```
+
+Allow roughly 20–40 minutes excluding queue time (two release builds per
+host, at most three hosts at once). This is an estimate, not a run result.
+
+`python3 perf/baseline.py h1cost --only tls --rounds 0` checks payloads and
+counts work only. Stable 1.101.0, `835c8ec0` versus `43226a12`, per warm
+exchange (both endpoints):
+
+| Cell | Adapter locks old → current | Alloc / realloc, both | Counted bytes copied, both | Socket calls, both |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 56 → 58 | 8 / 0 | 838 | 0 |
+| 16 KiB reply | 84 → 82 | 8 / 4 | 49,615 | 0 |
+| Download | 1,192 → 1,078 | 149 / 4 | 3,148,963 | 0 |
+| Upload | 1,192 → 1,078 | 149 / 4 | 3,148,963 | 0 |
+
+Divide allocator and byte totals by 500, 81, 10 and 10 operations respectively.
+Copies count ciphertext into and out of the pipe plus delivered plaintext,
+not rustls internals. No network syscalls by construction; allocator or
+executor OS activity is not counted. For locks, a separate 20-exchange
+run in each temporary archive incremented a relaxed atomic on successful
+`Mutex::lock` and `try_lock` in `ritsu-tls/src`, reset and sampled with the
+allocator counters. This excludes the pipe and rustls locks. The small-cell
+increase is consistent with returning a sender loan after each flush; simply
+holding the mutex across the transport poll would lose reentrancy. No
+production change on this evidence. CPU and tail effects remain open.
+
 ## What the verifier checks
 
 [The root](../crates/ritsu-tls/proofs/transport.rs) imports ordinary Rust from

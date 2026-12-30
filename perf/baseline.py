@@ -1198,7 +1198,7 @@ def main():
     WORKERS, PACED_WINDOW = options.workers, options.window
     if options.group == "h1cost":
         import h1cost
-        return h1cost.main(options.rounds, options.only == 'followup')
+        return h1cost.main(options.rounds, options.only)
     if options.group == "overload":
         from multicore.overload import rehearse
         return rehearse(options, RUST)

@@ -1,4 +1,4 @@
-"""Paired HTTP/1 proof costs. Only Actions runs the CPU arm."""
+"""Paired HTTP/1, WebSocket and TLS proof costs. Only Actions runs timings."""
 import os
 from pathlib import Path
 import re
@@ -12,14 +12,25 @@ REVS = {'before': '25b88bb14e99366d4e53e05235c8edd274b64fe9d7d2032b5756334348c9b
 CASES = {'get': 500000, 'pipeline': 62500, 'chunked': 250000, 'body': 8192,
          'client': 50000, 'ws-125': 2000000, 'ws-4096': 500000, 'ws-1048576': 2048,
          'tls-125': 50000, 'tls-16384': 8192}
+TLS_BEFORE = '835c8ec0fad0482405c0b13e76d45cbeb0b574440d56e64ace944fad64d18d76'
+TLS = {'roundtrip-small': 50000, 'roundtrip-16k': 8192,
+       'roundtrip-download': 1024, 'roundtrip-upload': 1024}
+
+
+def extract(src, rev, *paths):
+    with sp.Popen(['git', 'archive', rev, *paths], stdout=sp.PIPE) as archive:
+        sp.run(['tar', '-x', '-C', src], stdin=archive.stdout, check=True)
+        assert archive.wait() == 0
 
 
 def build(root, rev, counts):
     src = root / rev
     src.mkdir()
-    with sp.Popen(['git', 'archive', rev], stdout=sp.PIPE) as archive:
-        sp.run(['tar', '-x', '-C', src], stdin=archive.stdout, check=True)
-        assert archive.wait() == 0
+    extract(src, 'HEAD' if rev == TLS_BEFORE else rev)
+    if rev == TLS_BEFORE:
+        path = 'crates/ritsu-tls/src'
+        shutil.rmtree(src / path)
+        extract(src, rev, path)
     shutil.copy('perf/h1cost.rs', src / 'crates/ritsu-tls/examples/h1cost.rs')
     target = src / 'target'
     cargo = ['cargo', '+' + os.getenv('BASELINE_RUST', 'stable')]
@@ -54,31 +65,43 @@ def compare(root, rounds, revisions, cases):
     bins = {arm: build(root, rev, not rounds) for arm, rev in revisions.items()}
     bins['copy'] = shutil.copy(bins['before'], root / 'copy')
     for case in cases:
-        iterations = CASES[case]
+        iterations = TLS[case] if case in TLS else CASES[case]
         n = min(1000, iterations // 100)
         for arm in revisions:
             binary = bins[arm]
             if not rounds:
                 values = sp.check_output([binary, case, str(n)], text=True).strip()
                 print(case, arm, 'ops alloc realloc copied:', values, flush=True)
-            if shutil.which('valgrind'):
+            if case not in TLS and shutil.which('valgrind'):
                 print(case, arm, 'Ir/op:', instructions(binary, case, n, root / 'out'), flush=True)
         if not rounds:
             continue
-        ratios = []
+        metrics = ['CPU', 'p99'] if case in TLS else ['CPU']
+        ratios = {metric: [] for metric in metrics}
         for i in range(rounds):
             order = list(revisions) if i % 2 == 0 else list(reversed(revisions))
             order.insert(i % 3, 'copy')
-            cpu = {a: float(sp.check_output([bins[a], case, str(iterations)])) for a in order}
-            print(case, i, 'CPU ns/op', cpu, flush=True)
-            ratios.append([cpu[a]/cpu['before'] for a in ('after', 'copy')])
-        print(case, 'host medians after/before copy/before', *map(statistics.median, zip(*ratios)), flush=True)
+            samples = {}
+            for arm in order:
+                row = sp.check_output([bins[arm], case, str(iterations)]).split()
+                samples[arm] = dict(zip(metrics, map(float, row), strict=True))
+            for metric in metrics:
+                values = {a: samples[a][metric] for a in order}
+                print(case, i, metric, 'ns/op', values, flush=True)
+                ratios[metric].append([values[a]/values['before'] for a in ('after', 'copy')])
+        for metric, pairs in ratios.items():
+            label = f'{case} {metric}' if case in TLS else case
+            print(label, 'host medians after/before copy/before',
+                  *map(statistics.median, zip(*pairs)), flush=True)
 
 
-def main(rounds=0, followup=False):
+def main(rounds=0, only=None):
     Path('target').mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=Path('target').resolve()) as tmp:
-        if not followup:
+        if only == 'tls':
+            head = sp.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+            return compare(Path(tmp), rounds, {'before': TLS_BEFORE, 'after': head}, TLS)
+        if only != 'followup':
             return compare(Path(tmp), rounds, REVS, CASES)
         compare(Path(tmp), rounds, dict(REVS, after='HEAD'), ['ws-125', 'ws-4096', 'ws-1048576', 'chunked'])
         compare(Path(tmp), rounds, {'before': 'a654d9a0aa1d8d97956dd51d4a591664c1b70b26acbd7fd67765e439b95949d8',
