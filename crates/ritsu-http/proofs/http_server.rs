@@ -108,6 +108,7 @@ fn handoff<T>(value: Slot<T>, mut checks: usize) -> (out: Slot<T>)
 // decoder or taken stream ends the prefix. A dropped read may resume.
 #[derive(Clone, Copy)]
 enum Call<'a> {
+    SplitBlank,
     Admit { connect: bool, unknown: bool, head: bool, expect: bool, persistent: bool },
     Read(bool),
     Begin { code: u16, length: Option<u64>, modern: bool, streamed: bool,
@@ -181,11 +182,25 @@ fn connection(calls: &[Call], budget: u64, config: &ServerConfig) -> (counts: (u
         let call = calls[i];
         i += 1;
         match (next, call) {
+            (Cursor::Head(permit), Call::SplitBlank) => {
+                let (limit, scan) = wait::scan(permit, config);
+                let cr = wait::refill(&None::<usize>, true);
+                let lf = wait::refill(&None::<usize>, false);
+                assert(limit == config.header_timeout && cr && !lf);
+                match wait::scanned(scan, Ok::<_, ()>(Ok(None::<usize>)), ()) {
+                    Ok(wait::Scanned::Idle(again)) => {
+                        let idle = wait::idle(&again, config);
+                        assert(idle == config.idle_timeout);
+                        next = Cursor::Head(again);
+                    },
+                    _ => { assert(false); break; },
+                }
+            },
             (Cursor::Head(permit), Call::Admit { connect, unknown, head: h, expect: e, persistent }) => {
                 let idle = wait::idle(&permit, config);
                 let (limit, scan) = wait::scan(permit, config);
                 let parsed = match wait::scanned(scan, Ok::<_, ()>(Ok(Some(i))), ()) {
-                    Ok(Some((id, parsed))) => { assert(id == i); parsed },
+                    Ok(wait::Scanned::Parsed(id, parsed)) => { assert(id == i); parsed },
                     _ => { assert(false); break; },
                 };
                 assert(idle == config.idle_timeout && limit == config.header_timeout);

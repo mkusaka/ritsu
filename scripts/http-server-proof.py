@@ -56,9 +56,14 @@ if __name__ == "__main__":
         ("wait", "arrival", [("scan at EOF", "Some(Ok(1..))", "Some(Ok(0..))"),
                              ("skip the shutdown probe", "None => Arrival::Probe", "None => Arrival::Close")]),
         ("wait", "charge", [("lose prior waits", "*total = total.saturating_add(elapsed);", "*total = elapsed;")]),
+        ("wait", "refill", [
+            ("keep scanning after a skipped line", "    head.is_none() && partial\n", "    head.is_none()\n"),
+            ("stop scanning a partial head", "    head.is_none() && partial\n", "    false\n"),
+        ]),
         ("wait", "scanned", [
-            ("discard a parsed head", "Ok(Some((head, Parsed(()))))", "Ok(None)"),
-            ("treat head expiry as EOF", "Err(_) => Err(expired),", "Err(_) => Ok(None),"),
+            ("discard a parsed head", "Ok(Scanned::Parsed(head, Parsed(())))", "Ok(Scanned::Idle(Head(())))"),
+            ("expire a skipped line", "Ok(Ok(None)) => Ok(Scanned::Idle(Head(())))", "Ok(Ok(None)) => Err(expired)"),
+            ("treat head expiry as idle", "Err(_) => Err(expired),", "Err(_) => Ok(Scanned::Idle(Head(()))),"),
         ]),
         ("wait", "ending", [
             ("attempt a second final", "if matches!(sending, steps::Sending::NotStarted)", "if true"),
