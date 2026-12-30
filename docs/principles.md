@@ -121,6 +121,8 @@ An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 
+**Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
+
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 
 ## 5. Let a measured signal set the amount

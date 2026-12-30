@@ -396,6 +396,8 @@ row itself only when new evidence confirms or refines it.
 | 0361 | 2026-12-31 | Start the busy driver's 50 µs interval after delivery instead of at the attempt | rejected | A closed-loop replay gave 597 / 430 µs p99 against ceilings of 531 / 358 with 8 / 12 workers, and a late edge could wait 44 µs longer. | [Busy workers](busy-tail.md) |
 | 0362 | 2026-12-31 | Limit a shortest-queue fetch to one 32-task haul | rejected | At eight workers the replay gave 672 µs p99 against 531 allowed and at twelve one seed ran dry 7,155 times. | [Busy workers](busy-tail.md) |
 
+| 0363 | 2026-12-31 | Join per-worker event queues with the adaptive lookout | rejected | The calibrated replay projects 546.5 / 368.4 µs against 530 / 357 at 8 / 12 workers, and crediting the cheaper clock still misses both limits. | [Shard and lookout replay](shard-lookout.md) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.

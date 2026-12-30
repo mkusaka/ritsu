@@ -3,7 +3,9 @@
 **29 December 2026 · Keep the current runtime.** In the two-worker test,
 the candidate improved some response times over the shared prototype but
 still used too much CPU under light load. The 8- and 12-worker comparisons
-remain open.
+remain open. A [later replay](shard-lookout.md) stopped the proposed join with
+an adaptive lookout before implementation: the calibrated 8/12-worker
+projection still missed both p99 ceilings.
 
 ## Motivation
 

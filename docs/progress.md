@@ -3851,3 +3851,14 @@ proof of where a real request waited. Resetting after delivery still gave
 and ran dry at twelve. No runtime change or new timing. [Evidence and
 refutation tests](busy-tail.md): does other-batch time dominate same-depth
 waits on a request-linked trace?
+
+## 2026-12-31 — Per-worker queues with one adaptive lookout
+
+`python3 -B perf/busy_tail.py --shards` closes the [join trial](shard-lookout.md)
+before Rust changes. The shared control passes calibration. On ARM64 the
+qualified two-worker shard residual puts the 8/12-worker 1,000-connection
+projection at 546.5/368.4 µs against 530/357; balanced queues without that
+residual give 492.3/331.9. The transfer uses one qualified 5,000-connection
+host, not an 8/12-worker measurement. No new runtime path or proof claim.
+Can qualified 1,000-connection samples and same-depth traces account for
+the extra dispersion rather than carrying it forward?
