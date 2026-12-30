@@ -502,6 +502,7 @@ def load_client(cpus, address, conns, payload, load, window):
 
 
 def socket_sample(case, runtime, cpus, quota=None):
+    from swap_checks import quota_command, quota_stats, rates, snapshot
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
     window = WINDOW if load == "closed" else PACED_WINDOW
@@ -510,8 +511,7 @@ def socket_sample(case, runtime, cpus, quota=None):
     try:
         command = program("server", runtime)
         if quota is not None:
-            command = ["bash", "-ec", 'printf "%s\\n" "$$" | sudo tee "$1/cgroup.procs" >/dev/null; shift; exec "$@"',
-                       "quota-server", quota, *command]
+            command = quota_command(command, quota)
         server = defaults.Child(own, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
@@ -524,7 +524,6 @@ def socket_sample(case, runtime, cpus, quota=None):
         before, spent = cpu_time(server.process.pid), whole_time(client.process.pid)
         limited = case[0].startswith("quota-")
         if limited:
-            from swap_checks import rates, snapshot
             first, start = snapshot(server.process.pid), time.monotonic()
         quota_before = quota_stats(quota, server.process.pid) if quota else {}
         client.expect("end")
@@ -569,13 +568,6 @@ def socket_sample(case, runtime, cpus, quota=None):
     if (not case[0].startswith(("quota-", "tail-")) and row.get("client_lag_us", 0) > 100):
         raise defaults.Failure(f"the client was late, {row['client_lag_us']} us at p99")
     return row
-
-
-def quota_stats(path, pid):
-    if str(pid) not in (path / "cgroup.procs").read_text().split():
-        raise defaults.Failure("server is outside its measurement cgroup")
-    stats = dict(line.split() for line in (path / "cpu.stat").read_text().splitlines())
-    return {name: int(stats[name]) for name in ("nr_periods", "nr_throttled", "throttled_usec")}
 
 
 CAPACITY = ("capacity-private", "capacity-reuse")
@@ -652,6 +644,12 @@ def measure(options):
     if group in ("swap", "quota") and not cases:
         raise SystemExit("no swap or quota scenario selected")
     cpus = processors()
+    if group == "quota":
+        from swap_checks import burst, quota_command
+        for runtime in options.runtimes:
+            row = burst(quota_command(program("server", runtime), path),
+                        (cpus[0][:1], cpus[1]), WORKERS, True, quota=path)
+            print(f"quota native smoke {runtime}: server membership, cpu.stat and {row['replies']} replies", flush=True)
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
     start, failures = time.monotonic(), 0
@@ -1237,17 +1235,28 @@ def main():
     parser.add_argument("--only", default=".*", help="regular expression for whole scenario names")
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
                         help="runtimes to measure, such as ritsu,tokio,proto-lazy")
-    parser.add_argument("--smoke", type=Path, help="check all swap cases using prebuilt probe/server binaries in DIR, without timing")
+    parser.add_argument("--smoke", type=Path, help="check swap or quota plumbing using binaries in DIR, without timing")
     options = parser.parse_args()
     if options.smoke:
-        if options.group != "swap":
-            parser.error("--smoke requires swap")
+        if options.group not in ("swap", "quota"):
+            parser.error("--smoke requires swap or quota")
         import swap_checks
-        for runtime in ("ritsu", "tokio", "proto"):
-            for case in swap_checks.CASES:
-                row = swap_checks.sample(case, (None, None), [options.smoke / "probe", runtime],
-                                         [options.smoke / "server", runtime], options.workers, 0, True)
-                print(f"{runtime} {case}: {row}")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            if options.group == "quota":
+                # Portable smoke uses regular files; Linux Actions checks the real cgroup before sampling.
+                (path / "cpu.stat").write_text("nr_periods 0\nnr_throttled 0\nthrottled_usec 0\n")
+            for runtime in ("ritsu", "tokio", "proto"):
+                server = [options.smoke / "server", runtime]
+                if options.group == "quota":
+                    command = swap_checks.quota_command(server, path, native=False)
+                    row = swap_checks.burst(command, (None, None), options.workers, True, quota=path)
+                    print(f"quota fixture smoke {runtime}: server membership, cpu.stat and {row['replies']} replies (no kernel quota)")
+                else:
+                    for case in swap_checks.CASES:
+                        row = swap_checks.sample(case, (None, None), [options.smoke / "probe", runtime],
+                                                 server, options.workers, 0, True)
+                        print(f"{runtime} {case}: {row}")
         return 0
     if options.group in ("swap", "quota"):
         if not LINUX or os.getenv("GITHUB_ACTIONS") != "true":

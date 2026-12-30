@@ -3836,7 +3836,9 @@ swap --smoke perf/baseline/target/debug`. At two and eight workers each
 of the three arms held 64 quiet sockets and far timers, returned 16 burst
 replies and retired the in-flight task in each of two successive runtimes.
 This verifies the fixtures, not timing or shutdown proofs. The Linux quota
-path needs a server-only cgroup with the CPU controller enabled; unit tests
-check its accounting inputs, not real kernel throttling. The next questions
+path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
+with the same binary directory passed for all three arms: the launched server
+joined the fixture's process list, the statistics parsed and the echo burst
+returned 16 replies. Fixture files do not validate kernel throttling. The next questions
 are the public retry gap from rehearsal and the matched protocol/CPU rows on
 the actual replacement.

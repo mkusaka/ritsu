@@ -8,9 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure
 import second  # noqa: E402
 import spread  # noqa: E402
-from baseline import quota_stats
 from defaults import Failure
-from swap_checks import nearest, rates
+from swap_checks import nearest, quota_stats, rates
 
 
 class Swap(unittest.TestCase):

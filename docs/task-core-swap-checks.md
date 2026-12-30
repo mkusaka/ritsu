@@ -39,7 +39,7 @@ cargo +stable test --locked -p ritsu --test spawn panicking_observers_cannot_str
 cargo +stable test --locked -p ritsu-core-proto --test lookout --test shutdown_compat
 ```
 
-**B. Free: short paired screens.** Run the first line as a plumbing check on Actions, with no verdict. Check `quota-half-cpu` actually put the server into the throttled group before judging any quota result. Each command yields artifacts; use the raw CSV, not only the workflow's aggregate table.
+**B. Free: short paired screens.** Run the first line as a plumbing check on Actions, with no verdict. Check `quota-half-cpu` actually put the server into the throttled group before judging any quota result. The quota runner first checks real cgroup membership, readable counters and an echo burst before taking samples. For an untimed local smoke with prebuilt baseline `probe`/`server` binaries, run `python3 perf/baseline.py swap --smoke perf/baseline/target/debug` and `python3 perf/baseline.py quota --smoke perf/baseline/target/debug`. The portable quota smoke exercises launch, PID handoff, counter parsing and replies with file fixtures; only the Linux Actions run can validate throttling. Use raw CSV artifacts, not only the workflow's aggregate table.
 
 ```sh
 ARMS=ritsu,tokio,proto

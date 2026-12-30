@@ -112,11 +112,26 @@ def exchange(peers, frame, timed):
             return complete[0], complete[-1], (sent - started) / 1000
 
 
-def burst(command, cpus, workers, smoke):
+def quota_command(command, path, native=True):
+    writer = 'sudo tee' if native else 'tee'
+    script = f'printf "%s\\n" "$$" | {writer} "$1/cgroup.procs" >/dev/null; shift; exec "$@"'
+    return ['bash', '-ec', script, 'quota-server', path, *command]
+
+
+def quota_stats(path, pid):
+    if str(pid) not in (path / 'cgroup.procs').read_text().split():
+        raise defaults.Failure('server is outside its measurement cgroup')
+    stats = dict(line.split() for line in (path / 'cpu.stat').read_text().splitlines())
+    return {name: int(stats[name]) for name in ('nr_periods', 'nr_throttled', 'throttled_usec')}
+
+
+def burst(command, cpus, workers, smoke, quota=None):
     child = defaults.Child(cpus[0], *command, workers, 64, 'plain')
     original = os.sched_getaffinity(0) if cpus[1] else None
     try:
         address, _ = child.expect('listening')
+        if quota is not None:
+            quota_stats(quota, child.process.pid)
         host, port = address[0].split(':')
         if original is not None:
             os.sched_setaffinity(0, cpus[1][:1])
