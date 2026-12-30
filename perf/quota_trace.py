@@ -113,7 +113,7 @@ class Intervals:
 
 def schedule(switches, wakes, tids):
     """R and R+ (preempted, TASK_REPORT_MAX) remain runnable across switches."""
-    running, waiting, off = defaultdict(list), defaultdict(list), {}
+    running, waiting, unknown, off = defaultdict(list), defaultdict(list), defaultdict(list), {}
     at, previous, _, state = switches[0]
     off[previous] = at, state
     for (start, _, tid, _), (end, previous, _, state) in zip(switches, switches[1:]):
@@ -125,20 +125,23 @@ def schedule(switches, wakes, tids):
             if previous_state not in (0, 256):
                 at = bisect.bisect_left(wakes[tid], departed)
                 if at == len(wakes[tid]) or wakes[tid][at] > start:
-                    raise Failure(f'no sched_wakeup for sleeping server thread {tid}')
-                runnable = wakes[tid][at]
+                    # This off-CPU interval has no measured split between asleep and runnable.
+                    unknown[tid].append((departed, start))
+                    runnable = start
+                else:
+                    runnable = wakes[tid][at]
             waiting[tid].append((runnable, start))
         off[tid] = end, state
         running[tid].append((start, end))
-    return ({tid: Intervals(runs) for tid, runs in running.items()},
-            {tid: Intervals(waits) for tid, waits in waiting.items()})
+    return tuple({tid: Intervals(spans) for tid, spans in states.items()}
+                 for states in (running, waiting, unknown))
 
 
 def percentile(values, fraction):
     return sorted(values)[math.ceil(fraction * len(values)) - 1]
 
 
-def request_rows(path, ready, waiting, lower, upper):
+def request_rows(path, ready, waiting, unknown, tids, lower, upper):
     events, client = defaultdict(list), {}
     for file in path.glob('server-*.bin'):
         for ns, seq, tid, port, kind in RECORD.iter_unpack(file.read_bytes()):
@@ -170,6 +173,13 @@ def request_rows(path, ready, waiting, lower, upper):
                     p, poller = next(((p, worker) for p, worker in polls if p >= r), (r, tid))
                     w, waker = next(((w, worker) for w, worker in seen if r <= w <= p), (p, None))
                     empty = Intervals([])
+                    endpoints = ((poller, w if waker is not None else r, p),)
+                    if waker is not None:
+                        endpoints += ((waker, r, w),)
+                    if any(worker not in tids or unknown.get(worker, empty).between(a, b)
+                           for worker, a, b in endpoints):
+                        polls, seen = [], []
+                        continue
                     if waker is None:
                         # Already scheduled, or no matching socket wake. Do not assign a role.
                         pre_cpu = role = queue = 0
@@ -187,11 +197,17 @@ def request_rows(path, ready, waiting, lower, upper):
 
 def analyze(path, expected):
     ready, wakes, waits, yields, switches = defaultdict(list), defaultdict(list), Counter(), Counter(), []
-    trace = (path / 'kernel.txt').read_text().splitlines()
-    if not trace or trace[0] != 'start' or trace[-1] != 'end':
-        raise Failure('missing kernel trace boundaries')
-    for line in trace[1:-1]:
+    trace = [line.strip() for line in (path / 'kernel.txt').read_text().splitlines() if line.strip()]
+    starts, ends = trace.count('start'), trace.count('end')
+    if starts != 1 or ends != 1 or trace.index('start') >= trace.index('end'):
+        raise Failure(f'missing or invalid kernel trace boundaries (start={starts}, end={ends})')
+    # bpftrace drains per-CPU buffers independently of the BEGIN/END records.
+    for line in trace:
+        if line in ('start', 'end'):
+            continue
         kind, *fields = line.split()
+        if kind not in ('K', 'A', 'I', 'Y', 'S'):
+            raise Failure(f'unknown kernel record {line!r}')
         ns, key, *rest = map(int, fields)
         if kind == 'K':
             ready[key].append(ns)
@@ -201,10 +217,8 @@ def analyze(path, expected):
             waits[(key, 'events' if rest[0] > 0 else 'timeout' if rest[0] == 0 else 'error')] += 1
         elif kind == 'Y':
             yields[key] += 1
-        elif kind == 'S':
-            switches.append((ns, key, *rest))
         else:
-            raise Failure(f'unknown kernel record {kind}')
+            switches.append((ns, key, *rest))
     if len(switches) < 2:
         raise Failure('missing sched_switch events')
     for times in (*wakes.values(), *ready.values()):
@@ -214,8 +228,9 @@ def analyze(path, expected):
     after = json.loads((path / 'after-threads.json').read_text())
     if threads.keys() != after.keys():
         raise Failure('server thread population changed during trace')
-    running, waiting = schedule(switches, wakes, set(map(int, threads)))
-    rows, client, computes = request_rows(path, ready, waiting, switches[0][0], switches[-1][0])
+    tids = set(map(int, threads))
+    running, waiting, unknown = schedule(switches, wakes, tids)
+    rows, client, computes = request_rows(path, ready, waiting, unknown, tids, switches[0][0], switches[-1][0])
     if len(client) != expected or not client:
         raise Failure(f'client clock log contains {len(client)} of {expected} latency samples')
     ordered = sorted(client, key=lambda seq: client[seq][1])
@@ -238,6 +253,7 @@ def analyze(path, expected):
                              slice_p99_us=percentile(spans, .99) / 1000 if spans else 0,
                              polls=sum(r[8] == tid for r in rows.values()), wakes=sum(r[7] == tid for r in rows.values()),
                              compute_polls=len(spans_compute), compute_cpu_us=spent / 1000, os_yields=yields[tid],
+                             unknown_off_cpu_intervals=len(unknown[tid].starts) if tid in unknown else 0,
                              epoll={k: waits[tid, k] for k in ('events', 'timeout', 'error')})
     names = ('end_to_end', 'cpu_before_wake', 'ready_to_wake_other', 'cpu_after_wake', 'wake_to_poll_other',
              'no_matching_wake_other', 'outside_ready_to_poll')

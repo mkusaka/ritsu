@@ -26,6 +26,7 @@ Report joins the raw samples of all hosts, DIR/baseline-GROUP-HOST/GROUP.csv.
 import argparse
 from collections import Counter
 import csv
+import json
 import math
 import os
 import platform
@@ -843,7 +844,9 @@ def measure(options):
                             place = cpus[0][:1], cpus[1][:1]
                             control = socket_sample(case, runtime, place)
                             trace = Trace(options.out / f"trace-{runtime}-{number}", cpus[0], cpus[1])
+                            (trace.path / "untraced.json").write_text(json.dumps(control) + "\n")
                             row = socket_sample(case, runtime, place, trace=trace)
+                            (trace.path / "traced.json").write_text(json.dumps(row) + "\n")
                             row.update(analyze(trace.path, row["latency_samples"]))
                             row["untraced_p99_us"] = control["p99_us"]
                             row["trace_p99_ratio"] = row["p99_us"] / control["p99_us"]

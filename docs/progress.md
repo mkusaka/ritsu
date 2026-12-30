@@ -3890,5 +3890,10 @@ wait. `python3 -B perf/test_quota_trace.py` checks the additive trace split
 on a synthetic history, not a live kernel. `python3 -B perf/onecpu_replay.py`
 checks 3,600 counterfactual schedules under an explicit peer-runs-on-yield
 assumption. The optional OS-yield trial does not change event rights or the
-patrol; the Linux trace, comparison and stopped-worker/light-load guard are
-still needed. Does the ready event waiter get an earlier CPU slice?
+patrol. In the matched ARM64 follow-up, yield reduced p99 to 288 µs but
+raised p99.9 to 2,236 µs on the qualified host, failing both limits. The
+recovered raw Linux trace puts 777 of 862 µs in the lazy arm's p99 band
+into runnable time before the event wake. The failed workflow did not
+preserve its same-host calibration; the revised reducer handles the trace
+framing and saves both timings before joining. Can the active worker serve
+shared or sharded event queues without consuming a parked worker's bell?
