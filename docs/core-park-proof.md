@@ -313,7 +313,7 @@ checks the calls connecting the phase decision, refusal and worker loop;
 
 | Property | Production cut | Starting evidence | If wrong |
 | --- | --- | --- | --- |
-| Free + low fields + transfers + reservations + held = capacity; `used()` stays in range | `Part::{take,clear}`, `Room::{refill,give_back_at,settle,used}`, `Stock::stop`, `go_on` | Locked debits proved; atomic values tested, not proved. Check the pinned weak RMW contracts first | A caller bypasses a resource limit or drains it permanently |
+| Free + low fields + transfers + reservations + held = capacity; `used()` stays in range | `Part::{take,clear}`, `Room::{refill,give_back_at,settle,used}`, `Stock::stop`, `go_on` | Locked debits and individual packed transitions proved; a native inventory over all parts is not. Check the pinned weak RMW contracts next | A caller bypasses a resource limit or drains it permanently |
 | A fitting head has a server, even during cancellation | `Take::{poll,leave}`, `Room::{give_back,settle,serve}` | Locked FIFO proved given valid tickets; stop versus return tested | A client can strand other requests despite available units |
 | Close hands every registered waiter and observer to notification | `Room::close`, `Closed::poll`, `Later::run` | Tested in part; callback progress assumed | Shutdown can leave a client asleep |
 
@@ -351,10 +351,13 @@ batch remainder and still grants the caller's one unit. The
 [proof](../crates/ritsu-core-proto/proofs/stock_credit.rs) lets the successful
 load and the later comparison see arbitrary different words and checks
 that only a fitting credit commits, isolates the stop bit, and checks the
-return stamp modulo 2^32. Retrying or clearing other fields is not part of
-that theorem. The verifier assumes the single native atomic operations;
-it does not establish AcqRel publication, FIFO liveness, or the two-pass
-scan's separate no-wrap premise. Tests reach both overflow cuts without
+return stamp modulo 2^32. The same root now checks the actual debit and
+clear computations and the restart mask: a debit cannot borrow from
+bit 31, clear preserves the stamp, and restart changes only the stop bit.
+The [packed-word inventory](packed-words.md#runtime-words) links the adapter
+controls. These are separate field properties. The verifier assumes the
+single native atomic operations; it does not establish AcqRel publication,
+FIFO liveness, or the two-pass scan's separate no-wrap premise. Tests reach both overflow cuts without
 allocating billions of tasks. No latency or throughput was measured.
 
 The same root applies Meter to loop cuts pinned by the adapter check:

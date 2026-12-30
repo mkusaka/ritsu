@@ -19,12 +19,12 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-core-proto/src/runtime.rs distribute` | A failed placement must carry the same task to the next worker or exactly one cleanup. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs list_pinned` | Need pinned-list membership to agree with each live task and to survive concurrent shutdown scans. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs retire` | Queue, pinned-task, driver and shutdown ownership must be discharged together. |
-| `direct  crates/ritsu-core-proto/src/runtime.rs drop` | The drop path needs the same ownership and shutdown accounting across destructors. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs drop` | `Locked::drop` publishes two relaxed queue hints. Retirement and polling may use stale hints; neither is authority to claim or destroy a task. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs nearest` | Choosing a driver across owner context and fallback needs a driver lifetime and identity argument. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs next_home` | Index arithmetic alone would not prove that concurrent selections yield valid live homes. |
 | `direct  crates/ritsu-core-proto/src/source.rs expose` | The socket reference needs an operation/owner lifetime proof across driver migration. |
 | `direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete` | Native filter retirement, stale events and descriptor reuse still depend on kernel behavior and checked call sites. |
-| `direct  crates/ritsu-core-proto/src/task.rs join` | Exclusive result ownership, current waiter identity and terminal/cancelled returns have not been composed through the concrete join. |
+| `direct  crates/ritsu-core-proto/src/task.rs join` | The direct row is `Ended::join`, which removes the stored result under a mutex. The running `Task::join` separately needs the concrete result/waker ownership link. |
 | `direct  crates/ritsu-core-proto/src/term.rs end` | The detached observer set needs end-to-end close-and-wake ownership, not only the checked lock decisions. |
 | `direct  crates/ritsu-core-proto/src/term.rs portion` | A bounded ordered scan needs exact cursor, clone identity and coverage under concurrent insertion/removal. |
 | `direct  crates/ritsu-core-proto/src/timers.rs write` | The alarm representation needs publication and reader/writer history across the actual atomic stores. |
@@ -59,6 +59,57 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `no-proof  crates/ritsu/src/uring/wake.rs` | Native completion, registration identity and the real atomic history remain outside the existing cuts. |
 | `no-proof  crates/ritsu/src/future/shared.rs` | Need result publication and bounded wake/cancellation history for arbitrary observers and callbacks. |
 
+### Running checks for the first class
+
+The rows below are **handed to running checks**, not erased from `proof-gaps.txt`.
+The checked cut is listed alongside the remaining obligation above. `stable`
+means `Checks / Suites / stable` (`scripts/check.sh stable` runs workspace
+nextest); `library-proofs` is the production-source and controlled Verus gate.
+The [adapter controls](../scripts/gapclose-control.py) also pin the relevant
+production operations. A renamed call, replaced ordering, skipped handoff or
+callback moved across a lock requires review rather than silent loss of coverage.
+
+| Ledger key | Named running check and control |
+| --- | --- |
+| `direct  crates/ritsu-core-proto/src/closing.rs destroy` | **stable** `closing_links::unwinding_a_nested_destructor_restores_the_outer_registration`: nested panicking destructor, then check both the outer registration and its final removal. Also **miri-proto** on the same test source. |
+| `direct  crates/ritsu-core-proto/src/closing.rs leave` | **stable / Loom** `closing_links::exactly_the_last_worker_runs_the_callback_before_being_counted`: either worker can leave first; an early/duplicate callback, callback under the lock, or early reporting fails. Two valid unique exits only. |
+| `direct  crates/ritsu-core-proto/src/closing.rs raise` | **stable / Loom** `closing_links::concurrent_raises_keep_the_highest_phase`: racing terminal publication and a lower raise, checking the intermediate read and the joined result. A plain store fails; no liveness claim about relaxed `seems_open`. |
+| `direct  crates/ritsu-core-proto/src/driver.rs close` | **stable** `a_closed_driver_leaves_no_waker_in_a_source` (both directions, both waiter adapters), `removal_during_delivery` (close overlapping a detached edge), and `a_runtime_stops_with_timers_pending`. Counts and `Arc` ownership catch skipped detach/delivery; the native syscall stays assumed. |
+| `no-proof  crates/ritsu-core-proto/src/marks.rs` | **stable / Loom** `call_loom::a_claim_and_an_independent_notice_ring_once_if_parked` and `a_worker_that_sleeps_does_not_count_as_searching`; **library-proofs** `scheduler_marks.rs` plus wrong-worker, role-steal and count controls. Initialization and adapter sequencing still need a general history. |
+| `direct  crates/ritsu-core-proto/src/room.rs change` | **stable / Loom** `room_loom::refill_stop_and_cancel_leave_a_fitting_head_awake`; **library-proofs** `stock_credit.rs` and its stale-CAS and stop-bit controls. The loop source cut requires retry from the actual failed CAS word. Progress under unbounded contention is not checked. |
+| `direct  crates/ritsu-core-proto/src/room.rs go_on` | **stable / Loom** `room_loom::refill_stop_and_cancel_leave_a_fitting_head_awake` and `close_tells_the_whole_line_during_refund_and_cancellation`: cache is usable once the line drains and not after close. The source control requires both the prior stop and the current open epoch under the guard. |
+| `direct  crates/ritsu-core-proto/src/room.rs look` | **stable / Loom** `room_loom::sampling_a_moving_unit_at_maximum_capacity` and `a_unit_that_moves_while_somebody_looks_is_found`; **library-proofs** pins `fetch_or(0, AcqRel)` rather than a plain load. Bounded stock motion is not a proof of the visibility history of arbitrary scans. |
+| `direct  crates/ritsu-core-proto/src/room.rs settle` | **stable / Loom** `room_loom::retry_failed_delivery_races_claim` and `close_tells_the_whole_line_during_refund_and_cancellation`: compare exact successor wake counts, reservation and refund; assert before any rescue poll. The production settle-to-FIFO source cut is gated. |
+| `direct  crates/ritsu-core-proto/src/room.rs try_take` | **stable / Loom** `room_loom::a_unit_that_moves_while_somebody_looks_is_found` and `retry_return_drop_and_immediate_submission_cannot_steal`: three stock moves plus a no-bypass check. The complete all-part scan relies on the return stamps not making a full cycle between observations. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs distribute` | **stable** `distribution_visits_each_worker_at_cursor_wrap` rejects the prior scan for three workers; `a_shutdown_waits_for_the_thread_that_destroys_the_last_task` exercises the all-workers-closed exit. The source control requires carrying each refused `Runnable` to the next worker or passing it once to `Exits::destroy`. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs list_pinned` | **stable** `listed_through_destruction` checks registration and count *inside* both cancelled and normal destructors, and verifies that retirement becomes visible after them. `shutdown::local_tasks_are_waited_for` also runs in **miri-proto**. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs retire` | **stable** `listed_through_destruction`, `immediate_refusal_does_not_allow_another_poll` and `shutdown::a_destructor_and_join_waker_can_reenter_and_panic_during_shutdown`; **library-proofs** `queue-proof.py` rejects losing the local retirement candidate. The native check does not compose arbitrary queue/driver histories. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs drop` | **stable** `unlocking_a_queue_publishes_its_updated_hints` checks both real `Locked::drop` stores after enqueue and dequeue, and **library-proofs** pins the two stores under the guard. Separately, `a_drop_does_not_wait_for_a_thread_outside` exercises `Runtime::drop` and late destruction, not the relaxed visibility of the hints. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs nearest` | **stable** `nearest_owns_the_right_driver_in_nested_and_foreign_contexts`: exact driver identity on a worker and inside two outside contexts, no runtime outside them, an owned driver surviving runtime drop. |
+| `direct  crates/ritsu-core-proto/src/runtime.rs next_home` | **stable** `concurrent_home_selection_returns_a_home_of_the_same_runtime`: competing callers across cursor wrap check the real home index and runtime identity. A home can be selected more than once; this is not a freshness or fairness guarantee. |
+| `direct  crates/ritsu-core-proto/src/source.rs expose` | **stable** `exposed_descriptor_survives_registration_migration`: carry a duplicate across re-registration and final teardown, verify the shared mark, then send bytes through the duplicate. Borrow and exclusive teardown remain Rust lifetime arguments. |
+| `direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete` | **macOS readiness / macos** `delete_releases_both_filters_while_the_descriptor_stays_open`; duplicate enrollment is the control. Native kernel outcomes are tested, not proved. This is a separate platform workflow, not part of the stable Linux count. |
+| `direct  crates/ritsu-core-proto/src/task.rs join` | **stable** `an_ended_task_discloses_its_stored_result_once`: directly consume an owned output or a refusal, then check the empty-slot result and absence of enrollment. **stable / Loom** `three_threads_wake_abort_and_join` and **library-proofs** `task_state.rs` separately check the running task's join races. |
+| `direct  crates/ritsu-core-proto/src/term.rs end` | **stable / Loom and Shuttle** `term_check` compares admission, close and observer completion to `Members`; `replacement_and_withdrawal_release_the_waker_outside_the_lock` checks replaced and withdrawn observers do not enter the close batch. **library-proofs** pins store-before-detach under one lock. |
+| `direct  crates/ritsu-core-proto/src/term.rs portion` | **stable / Loom and Shuttle** `term_check` compares real cloned member identities with the ordered model, including removal and exclusions past a cursor. The source control requires `Excluded`, not `Included`, and bounds the selection under the lock. |
+| `direct  crates/ritsu-core-proto/src/timers.rs write` | **stable / Loom** `timers_loom::no_deadline_is_visible_without_the_count`; **library-proofs** pins the actual SeqCst store, and **io-controls** rejects publishing no deadline on insertion. One modeled store, not all native readers. |
+| `no-proof  crates/ritsu-core-proto/src/timers.rs` | **stable / Loom** `timers_loom::reset_while_firing` and `renewal_races_the_due_batch`: stale alarm cannot claim the successor, and a pinned observer is delivered exactly once. `driver_tests::hostile_wakers_stop_neither_the_owner_nor_other_timers` additionally checks delivery with native callbacks. |
+| `no-proof  crates/ritsu-core-proto/src/sys/alarm.rs` | **stable / Loom** `alarm_loom::an_earlier_reset_moves_between_stores_during_the_scan` and `a_long_wait_rearms_after_the_kernel_limit`, with the kernel replaced by its request recorder. **io-controls** verifies the early replacement branch. Kernel arming/delivery itself stays a platform assumption. |
+| `direct  crates/ritsu-tls/src/stream.rs poll_input` | **stable** `cancellation::dropped_refills_preserve_fragments_coalesced_records_and_eof` covers actual transport/TLS refill cuts and exact data after cancellation. No claim about arbitrary transports or rustls internals. |
+| `direct  crates/ritsu-tls/src/stream/poll.rs take` | **stable** `poll::a_small_record_arrives_at_once_and_ready_ones_together` and `an_inner_error_after_plaintext_is_kept_for_the_next_read` assert bytes and deferred-error order through the `PollRead` adapter. **io-controls** `tls-control.sh` rejects wrong plaintext results in the shared step. |
+| `direct  crates/ritsu-tls/src/stream/wakers.rs wake` | **stable** `a_synchronous_transport_wake_can_reenter_the_other_half`: reentrant wake across the actual adapter; **library-proofs** pins detach before callbacks and the release flag publication. |
+| `no-proof  crates/ritsu-tls/src/stream/wakers.rs` | **stable** `blocked_halves_do_not_keep_waking_each_other` and `a_synchronous_transport_wake_can_reenter_the_other_half`; **io-controls** checks duplicate or skipped fanout. Not a universal reentrant callback theorem. |
+| `no-proof  crates/ritsu-tls/src/stream/loan.rs` | **stable** `duplex::a_waiting_read_does_not_hold_an_unsplit_stream` and `a_blocked_write_cannot_starve_probes_of_an_unsplit_stream` execute actual loan return and cancelled turns on both halves; **library-proofs** rejects wrong side, lost return, and a missed read in the shared turn steps. Implicit Drop/transport unwinding remains a native-test boundary. |
+
+The existing checks exercise the production code with bounded inputs or
+substituted synchronization. They do not borrow coverage from pending lanes:
+`proof/weak-memory-tools` (GenMC and iRC11) is the follow-on for actual
+stock, phase and mark visibility; `proof/system-models-wide` is the follow-on
+for composing the queue, retirement, and observer cuts; `proof/kani-wide`
+is the follow-on for bounded native ownership and compiler-generated cleanup
+where supported. For unwind and native calls use the named stable/Miri/platform
+checks above; a Kani normal-return harness is not an unwind check.
+
 ## 2. Diagnostics, tools and experimental/model coverage
 
 | Ledger key | Why it stays |
@@ -66,7 +117,6 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-core-proto/src/probe.rs gained` | Probe feedback is separately owned; modeled wake debt does not prove the timing/counter policy. |
 | `direct  crates/ritsu-core-proto/src/metrics.rs add` | An opt-in counter update is lower risk than runtime correctness; exact overflow/view semantics are unproved. |
 | `direct  crates/ritsu-core-proto/src/metrics.rs publish` | A published aggregate is an observation, not a synchronized correctness decision. |
-| `direct  crates/ritsu-core-proto/src/metrics.rs turns` | Sampling per-worker turns is not one atomic snapshot and no exact snapshot is promised. |
 | `direct  crates/ritsu-http/src/monitor.rs connected` | Diagnostic connection count; its addition does not itself admit or allocate a connection. |
 | `direct  crates/ritsu-http/src/monitor.rs disconnected` | Diagnostic decrement needs matching lifetime instrumentation, not protocol admission. |
 | `direct  crates/ritsu-http/src/monitor.rs request` | Diagnostic request accounting needs an independent guard lifetime check. |

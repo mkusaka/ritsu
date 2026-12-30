@@ -4048,3 +4048,28 @@ and `room_check` pass with it. The stock proof checks a single CAS with an
 arbitrary intervening word; Meter checks the loop projections, not external
 fairness. Next: measure hot returns after replacing fetch-add with a load and
 conditional CAS, and connect stop/refill/restart to a native visibility history.
+
+## Packed fields and the next native proof cuts
+
+2026-12-31 — [First-class handoffs](proof-gap-review.md#running-checks-for-the-first-class)
+name the production checkpoints, bounded cases and controls that already run in
+Checks. The formal ledger retains the outstanding obligations; in particular a
+Loom execution is not a guarantee about a native lock, unbounded interleavings,
+weak-memory publication, clock delivery or compiler-generated cleanup.
+
+The [packed-word inventory](packed-words.md) records the runtime and wire
+layouts with proof links. The new executable checks cover a stock debit and
+clear, the stock restart mask, the timing sample round trip, and the arithmetic
+projection of task and readiness states. No whole-registry snapshot is claimed.
+Reproduce new field controls with `python3 scripts/gapclose-control.py` and the
+positive checks with `python3 scripts/run-proofs.py` on the linked roots.
+
+Outside distribution now reduces the cursor before visiting two disjoint
+ranges. The old three-worker scan at `usize::MAX` visited `[0, 0, 1]`;
+a ready worker 2 could go untried. The regression spans every supported
+worker count at the wrap. This needs about 4.29 billion cursor increments
+on a 32-bit target (about 72 minutes at one million per second), and the
+skipped worker has to be available while all visited workers refuse. It is
+not a practical 64-bit load case. This is an arithmetic bound, not a time
+measurement. Next: check the native stop/refill/restart history and the
+retirement/callback composition without weakening their contracts.

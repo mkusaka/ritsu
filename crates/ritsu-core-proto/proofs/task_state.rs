@@ -85,6 +85,26 @@ proof fn bits(w: u32)
     assert((w & 7 == 1) == (w&1!=0 && w&2==0 && w&4==0)) by(bit_vector);
 }
 
+// Unlike the rights invariant, this also names the unmodified ABORT bit.
+fn addition_fields(op: Op, word: u32) -> (out: u32)
+    requires word < 64,
+        op == Op::Begin && word & 7 == 1 || op == Op::Finish && word & 6 == 2,
+    ensures out < 64, out & 56 == word & 56,
+        if op == Op::Begin { out & 7 == 2 } else { out & 7 == (word & 1) | 4 },
+{
+    let out = word_after(word_change(op), word);
+    if op == Op::Begin {
+        assert(out == add(word, 1));
+        assert(out < 64 && out & 56 == word & 56 && out & 7 == 2) by(bit_vector)
+            requires out == add(word, 1), word < 64, word & 7 == 1;
+    } else {
+        assert(out == add(word, 2));
+        assert(out < 64 && out & 56 == word & 56 && out & 7 == (word & 1) | 4) by(bit_vector)
+            requires out == add(word, 2), word < 64, word & 6 == 2;
+    }
+    out
+}
+
 pub enum Stage<F, T> { Future(F), Output(T), Empty }
 
 // Where the execution right is. Queued and Running mean that a thread or a queue
