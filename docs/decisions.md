@@ -381,7 +381,7 @@ row itself only when new evidence confirms or refines it.
 | 0347 | 2026-12-30 | Alternate grants and retries with 10 ms expiry | rejected | With 1 seat an immediate submission can win every retry offer. The older retry rearms ahead of the next on every cycle, so the second gets 0 wakes. | [Schedule](progress.md#repeated-retry-losses) |
 | 0348 | 2026-12-30 | Return to idle after a split HTTP/1.1 empty line | adopted | Keeping the 10 s header timer after the LF caused a spurious 408 during a 20 s idle wait and delayed shutdown, while a lone CR still needs a deadline. | [Wait proof and tests](http-server-proof.md#wait-and-shutdown-boundaries) |
 | 0349 | 2026-12-31 | Trim the TLS receive window to 17 KiB | open | Both cores saved 1024 bytes at the same 95 busy allocation calls, but fragmentation and tail latency remain unmeasured across hosts. | [Idle connections](connection-memory.md) |
-| 0350 | 2026-12-31 | Set nonblocking mode in Linux TCP accept4 | open | Flag setup fell from 2 calls to 0 per connection but CPU, p99 and worker help under churn remain unmeasured. | [Accept flags](io.md#linux-tcp-accept-flags) |
+| 0350 | 2026-12-31 | Set nonblocking mode in Linux TCP accept4 | adopted | Calls per accept fell from 12.56 to 10.26. Credit only the 2 eliminated fcntl calls: the same flags are set at creation without changing placement or wakes. No time was measured. | [Accept flags](io.md#linux-tcp-accept-flags) |
 
 ## Sources that disagree
 

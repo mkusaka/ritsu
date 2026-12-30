@@ -28,8 +28,6 @@ required-features = ["process"]
 macros = ["dep:ritsu-macros"]
 diagnostics = []
 inline-readiness = []
-# Linux TCP accept experiment; see docs/io.md.
-accept4-nonblock = []
 signal = ["dep:signal-hook"]
 process = ["signal", "rustix/process"]
 # Opens ritsu::internal for the tests and measurements of this repository.
