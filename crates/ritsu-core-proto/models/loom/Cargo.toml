@@ -20,6 +20,7 @@ ritsu = { package = "ritsu-loom", path = "../../../ritsu-check/models/loom" }
 
 [features]
 wake-slot = []
+short-pass = []
 lazy-role = []
 spread-shortest = []
 spread-home = []

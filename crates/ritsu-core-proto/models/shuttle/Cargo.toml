@@ -21,6 +21,7 @@ ritsu-check = { path = "../../../ritsu-check" }
 
 [features]
 wake-slot = []
+short-pass = []
 lazy-role = []
 spread-shortest = []
 spread-home = []

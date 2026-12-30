@@ -58,7 +58,7 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # server on one CPU, as in tokio@w1, to tell what a second worker or CPU costs. A commit after a
 # plus sign takes the prototype of that commit, as in proto-lazy+9f616ee3@w1, beside the present one.
 PROTOTYPES = {name: name for name in (
-    "proto", "proto-lazy", "proto-lazy-slot")}
+    "proto", "proto-lazy", "proto-lazy-slot", "proto-lazy-pass")}
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")

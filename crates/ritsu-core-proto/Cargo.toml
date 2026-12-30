@@ -14,6 +14,8 @@ doctest = false
 # Variants to compare. Each replaces one part and is chosen when the crate is built.
 # The latest task that a worker woke runs before the others, three times in a row at most.
 wake-slot = []
+# A slow movable poll may give its next turn to an unmarked neighbour once.
+short-pass = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
 # The tasks of a batch of events go to the shortest queues, or to a home for each task.

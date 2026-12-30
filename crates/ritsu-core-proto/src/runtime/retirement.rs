@@ -139,6 +139,8 @@ impl<F: FnOnce()> Drop for OnDrop<F> {
 fn held(runtime: &Runtime, end: impl FnOnce() + Send + 'static) -> (Runnable<Header>, Handle<()>) {
     let end = OnDrop(Some(end));
     let header = Header {
+        #[cfg(feature = "short-pass")]
+        slow: Default::default(),
         #[cfg(feature = "counters")]
         stamp: Default::default(),
         home: runtime.spawner.0[0].clone(),

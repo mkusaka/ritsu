@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ['', wake-slot, lazy-role, 'lazy-role spread-shortest', 'lazy-role spread-home']
+        variant: ['', wake-slot, lazy-role, 'lazy-role short-pass', 'lazy-role spread-shortest', 'lazy-role spread-home']
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 180
     env:

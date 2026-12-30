@@ -428,6 +428,8 @@ where
         let _measurement = crate::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
+        #[cfg(feature = "short-pass")]
+        let sample = crate::runtime::short_pass::start(&self.header);
         let polled = catch_unwind(AssertUnwindSafe(|| {
             running.with(|stage| match stage {
                 // SAFETY: the future lies in an Arc and is dropped where it is, in `finish` or
@@ -440,6 +442,11 @@ where
         crate::metrics::end_turn(_measurement);
         match polled {
             Ok(Poll::Pending) => {
+                // Before pause: a racing wake may publish the next turn immediately.
+                #[cfg(feature = "short-pass")]
+                if let Some(sample) = sample {
+                    sample.pending();
+                }
                 let kept = running.pause();
                 return kept.then(|| Runnable(Some(self)));
             }

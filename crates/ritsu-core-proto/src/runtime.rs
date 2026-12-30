@@ -55,6 +55,8 @@ mod lookout;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
+#[cfg(feature = "short-pass")]
+pub(crate) mod short_pass;
 pub use inspect::Inventory;
 
 /// The most tasks taken from another worker at once, half of its queue otherwise. Busy workers
@@ -168,6 +170,8 @@ const UNLISTED: u32 = u32::MAX;
 
 /// What each task knows about the runtime.
 pub(crate) struct Header {
+    #[cfg(feature = "short-pass")]
+    slow: sys::sync::atomic::AtomicBool,
     #[cfg(feature = "counters")]
     pub(crate) stamp: crate::metrics::Stamp,
     home: Arc<Home>,
@@ -1078,7 +1082,14 @@ impl Shared {
                     locked.push(task).by_itself();
                 }
                 if next.is_none() {
+                    #[cfg(feature = "short-pass")]
+                    let before = locked.queue.movable.len();
                     next = locked.queue.pop();
+                    // Never reorder a pinned turn or the optional latest-wake slot.
+                    #[cfg(feature = "short-pass")]
+                    if locked.queue.movable.len() < before && before > 1 {
+                        next = next.map(|head| short_pass::select(head, &mut locked.queue.movable));
+                    }
                 }
                 left = locked.queue.movable();
                 drop(locked);
@@ -1501,6 +1512,8 @@ impl Spawner {
     {
         let shared = self.shared();
         let header = Header {
+            #[cfg(feature = "short-pass")]
+            slow: Default::default(),
             #[cfg(feature = "counters")]
             stamp: Default::default(),
             home: home.clone(),
@@ -1587,6 +1600,8 @@ where
         return Handle::refused(refusal);
     }
     let header = Header {
+        #[cfg(feature = "short-pass")]
+        slow: Default::default(),
         #[cfg(feature = "counters")]
         stamp: Default::default(),
         home: current.home.clone(),

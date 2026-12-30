@@ -165,6 +165,110 @@ not a time bound. Even correct predictions can delay a long task by every
 queued neighbour. The rarest 0.1% consumes 20,000 of 34,550 µs per
 thousand (58%); looking only at overall p99 can hide starvation.
 
+## What ran in the core
+
+`cargo +stable test --locked -p ritsu-core-proto --features lazy-role,short-pass
+--lib short_pass -- --nocapture` runs the real worker and poll path with
+only the [hint clock](../crates/ritsu-core-proto/src/runtime/short_pass.rs)
+scripted. Four tests on one worker, stable 1.101.0, no speed measurement:
+
+- Two instances of one future type, 200 and 5 µs, both self-waking: poll
+  order starts `0 1 1 0`. Change lengths from 100/99 to 5/20,000: order
+  `0 1 1 0 0 1`. The bad prediction really inverted service; the next
+  sample reversed the decision. This is the counterexample above, not
+  evidence that the production clock predicts correctly.
+- One long against 15 short self-waking streams, then the reverse: all 16
+  got 65 turns, successive positions at most 32 apart. Finite tests, not
+  starvation freedom. On a fixed FIFO new arrivals cannot repeatedly
+  bypass the same head: a deferral consumes its mark until another poll.
+  Migration can change positions, and a blocked turn need never return.
+- Ten equal streams at 5 and again at 200 µs kept FIFO. Counted **2,010
+  hint clock reads** for 1,000 Pending plus ten Ready polls in each run.
+  Source cost per movable Pending: two reads, one relaxed flag store;
+  Ready needs only the first read. A lone runnable has no flag lookup;
+  a contended short head needs one relaxed load, a slow one two. One
+  `AtomicBool` per header, no new queue lock, allocation or timer. No CPU
+  estimate from the count. Off by default, no new public method.
+
+**Safety and proof boundary.** [Pending](../crates/ritsu-core-proto/src/task.rs)
+records a hint before releasing the right. A stale or adversarial sample
+may affect order only. No type map, cross-client training, change of scope,
+charge, admission, pinning, Begin or cancellation. An attacker can still
+alternate costs or use fresh tasks; this is not tenant isolation. Under the
+same worker lock, only an actual movable FIFO pop can exchange its result
+for the next entry; the vacated space pays for the append. No extra user
+callback, destruction or private staging. The lookout, sleep recheck,
+patrol and pinned alternation stay. A queued cancellation can be delayed.
+The [coverage ledger](proof-gaps.txt) names both new unproved operations:
+`pending` updates the hint and `select` must preserve the multiset of the
+queue plus the selected right. Require a production proof of that permutation
+and a progress argument across steals before promotion. Existing proofs and
+a frozen model clock do not prove either. Any FIFO contract regression,
+lost wake, unbounded bypass or isolation failure stops the trial.
+
+## Ranked choices and what would change them
+
+1. **Keep FIFO; screen one pass only for repeatable work.** It needs no
+   annotation. A first long poll still wins the worker and wall time can
+   include descheduling. Reject even this use if the busy-worker screen
+   below misses its prediction or fails a guard. Never replace FIFO based
+   on the favourable replay; require the same result on changing traces.
+2. **Give neighbours first: drop.** It moved work to short queues, not
+   necessarily to fast workers. Reopen if traces of a free, non-searching
+   peer at predicted stalls show ≥10% lower short p99 with no more transfers
+   than FIFO. No extra wake for every enqueue.
+3. **Class by future type: drop.** One echo loop can serve both costs.
+   Reopen only if held-out per-scope type histories beat the per-instance
+   trial by ≥10% short p99 including cold starts, with bounded memory and
+   no cross-tenant influence. A trusted application tag is a different API.
+4. **Own workers for long tasks: keep explicit offload only.** One reserved
+   worker out of eight cannot absorb 58% of the work near saturation. Reopen
+   if a fixed total pool improves short p99 ≥10% without growing the long
+   backlog, losing >3% equal-work throughput or stranding a mislabeled task.
+5. **Extra threads: not for poll variance.** No clock distinguishes compute
+   from blocking. Reopen for all-blocked progress only if a bounded spare
+   passes the [50 ms stall and compute controls](task-core-blocked.md#part-2-spare-workers-for-tasks)
+   (other p99 ≤25 ms, throughput loss ≤3%), with a limit, safe retirement
+   and no work escaping its scope. Hostile endless code needs a process.
+
+## Free screen fixed before CI
+
+Use a pushed trial ref, never main. This is a falsification screen, not
+permission to replace the [core](task-core.md#conditions-for-replacing-the-present-core).
+
+```sh
+for runner in ubuntu-24.04 ubuntu-24.04-arm; do
+  gh workflow run prototype.yml --ref research/mixed-task-sizes \
+    -f runner="$runner" -f groups='["any"]' -f hosts='[1,2,3]' \
+    -f runtimes=ritsu,tokio,proto-lazy,proto-lazy@w2,proto-lazy-pass,proto-lazy-pass@l0 \
+    -f only='closed-64-64|closed-1000-64|paced-64|even-paced|single-5000(-64)?|busy-worker|blocked-worker|one-long-in-2000?' \
+    -f workers=2 -f rounds=5 -f window=10000 -f checks=true
+done
+```
+
+Stable 1.101.0. Use `baseline-any-N/any.csv`, paired by scenario, round
+and host. `@w2` duplicates lazy; `@l0` removes busy levelling to see if the
+new rule can retire one. Check both trials against lazy independently.
+Three hosts per architecture, median of paired ratios within host then
+median across hosts, architectures separate. Reject failed or incomplete
+runs, fixed-rate pairs >1% apart, singles launch lag p99 >100 µs or closed
+client CPU ≥1.8 of two. Fewer than three valid rounds per host or duplicate
+outside 0.97–1.03 on any host for the metric makes it inconclusive.
+
+- Prediction: ≥10% lower **reply p99 beside the repeating 100 µs job**
+  (`busy-worker`) on both architectures. Spikes are irregular, not the
+  replay mix. A worker can steal the job or the poll may be shorter than
+  the threshold; neither excuses a miss. The screen cannot establish job
+  progress from echo rates alone; require matched background completions
+  in a follow-up before crediting a win.
+- No p99 regression (3% equivalence), including blocked and both spike
+  cells. Require CPU/reply ≤1.03×, closed replies/s ≥0.97×, no settled
+  idle wakes, rescue p99 about 1 ms (≤1.1 ms and ≤1.03× control), all-blocked
+  socket/timer tests within 20 ms and all checks passing. The counts job
+  runs on x64; do not infer ARM rescue from it. A clean screen still needs
+  the better-reference targets, 8/12-worker evidence, security review,
+  proof and soak. No paid dispatch now.
+
 [smol]: https://github.com/smol-rs/async-executor/blob/a75cad623bd5c6c80ab19a5befb3d9b93a79bfcd/src/lib.rs#L352-L360
 [rayon]: https://github.com/rayon-rs/rayon/blob/v1.10.0/rayon-core/src/registry.rs#L827-L890
 [cilk]: https://doi.org/10.1006/jpdc.1996.0107

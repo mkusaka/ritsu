@@ -3824,3 +3824,15 @@ optional whole-workspace demo repeat now run the prototype with nextest,
 which starts a fresh process for each test. The rest of the workspace still
 uses Cargo's test harness. This is test isolation, not a runtime change or a
 proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.
+
+## Mixed poll costs: a single deferral
+
+[Replay and trial](mixed-task-sizes.md): `python3 perf/mixed_tasks.py`
+put short p99 at 1,985 → 835 µs on eight workers with repeatable costs but
+1,925 → 1,940 after shuffling. Giving work away before the long turn did
+not match the gain. `cargo +stable test --locked -p ritsu-core-proto
+--features lazy-role,short-pass --lib short_pass -- --nocapture` checked
+poll order, changing costs, both directions of stream pressure and equal
+work using a synthetic hint clock. No speed measurement or proof of the
+new permutation. FIFO stays the default. Can the free paired screen keep
+help and p99 without paying too much for the two clock reads per Pending?
