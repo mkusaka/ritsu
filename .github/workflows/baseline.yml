@@ -77,7 +77,7 @@ jobs:
           if [[ "$GROUP" == x86_64 || "$GROUP" == aarch64 ]]; then
             test "$(uname -m)" = "$GROUP"
             cd results
-            python3 ../perf/readiness.py measure "$HOST"
+            python3 ../perf/paired_readiness.py measure "$HOST"
           else
             python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --out results
           fi
@@ -101,7 +101,7 @@ jobs:
           path: artifacts
           pattern: baseline-*
       - if: inputs.readiness
-        run: python3 perf/readiness.py report artifacts | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 perf/paired_readiness.py report artifacts | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - if: ${{ !inputs.readiness }}
         run: |

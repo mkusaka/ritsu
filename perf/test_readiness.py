@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import readiness as screen
+import paired_readiness as screen
 
 
 class Verdict(unittest.TestCase):

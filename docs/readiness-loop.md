@@ -113,7 +113,7 @@ round and host. No comparison between unpaired jobs.
   attempts per arm per round and count one-second timeouts. This measures
   notification, not task recovery or the blocked-worker response proxy.
 
-Run `python3 perf/readiness.py report artifacts` on the downloaded job
+Run `python3 perf/paired_readiness.py report artifacts` on the downloaded job
 folders. For each case and metric take the median of five trial/control
 ratios per host. Require four pairs in the indicated direction on each
 host and agreement across all three hosts for a repeatable change.
