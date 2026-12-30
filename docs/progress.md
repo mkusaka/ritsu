@@ -3405,3 +3405,13 @@ passed eight tests including the [loopback matrix](tls-proof.md#loopback-release
 The targeted TLS library and nine test binaries passed 83 tests. These are
 lifetime and protocol checks, not timing measurements or a proof of rustls.
 ALPN defaults remain an owner decision.
+
+## 2026-12-30 — Client open places
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/open_bound.rs`
+verified 17 obligations. `python3 scripts/http-client-proof.py` rejected six
+new controls. `cargo +stable test --locked -p ritsu-check --test pool_capacity`
+passed three Loom tests; `cargo +stable test --locked -p ritsu-http --test client`
+passed 24 client tests. The [count invariant](http-client-proof.md#open-capacity)
+includes detached streams. Can the [atomic and destructor adapters](tcb.md#http-pool-adapters)
+be connected to the two semaphore grant histories through cancellation?

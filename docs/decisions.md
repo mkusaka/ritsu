@@ -342,6 +342,7 @@ row itself only when new evidence confirms or refines it.
 | 0308 | 2026-12-30 | Reuse the completed TLS send operation up to 1 KiB | rejected | 326 to 227 allocations for a download of 1 MiB, but no CPU change above the spread of eight hosts, and an idle connection keeps up to 1 KiB more. | [Counts and screen](http2-measure.md#bulk-body-counts) |
 | 0309 | 2026-12-30 | Require a zero-sized completion value for TLS application writes | adopted | Two verified handshake exits supply the write half without adding a future, lock or allocation. | [Handshake publication](tls-proof.md#open-compositions-and-attempted-checks) |
 | 0310 | 2026-12-30 | Check the TLS send slot with a generic operation and an erased byte cursor | adopted | One pinned send survives cancellation, and four controls reject losing its state or reporting an incomplete send as complete. | [Suspended writes](tls-proof.md#open-compositions-and-attempted-checks) |
+| 0311 | 2026-12-30 | Reserve total and origin places under the idle mutex through stream destruction | adopted | One shared origin account per key lets a victim transfer its place without a second lock or a new allocation. Three Loom checks cover concurrency, return and deferred close. | [Open capacity](http-client-proof.md#open-capacity) |
 
 ## Sources that disagree
 

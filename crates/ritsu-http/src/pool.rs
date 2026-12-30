@@ -1,4 +1,7 @@
 //! A client that keeps idle connections for each origin.
+#[path = "pool_open.rs"]
+mod pool_open;
+use pool_open::{Opened, OriginSlots};
 #[path = "idle_steps.rs"]
 mod idle_steps;
 #[path = "pool_steps.rs"]
@@ -55,7 +58,9 @@ pub struct ClientConfig {
     /// Most connections open to one origin, including idle ones. Values
     /// below one count as one.
     pub max_connections_per_origin: usize,
-    /// Most connections open in total. An idle connection to another origin
+    /// Most connections open in total. Both limits count one place per connector
+    /// call through stream destruction, not individual addresses raced within a call.
+    /// An idle connection to another origin
     /// closes to make room. Values below one count as one.
     pub max_connections: usize,
     /// Longest wait for a place under these limits.
@@ -157,20 +162,6 @@ impl Connect for TcpConnector {
     }
 }
 
-/// Counts one open connection until it is closed.
-struct Opened(Arc<AtomicUsize>);
-impl Opened {
-    fn new(count: &Arc<AtomicUsize>) -> Self {
-        count.fetch_add(1, Ordering::Relaxed);
-        Self(count.clone())
-    }
-}
-impl Drop for Opened {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
-    }
-}
-
 /// Fields drop in order, so the count includes a closing connection.
 struct Pooled<S> {
     connection: ClientConnection<S>,
@@ -182,7 +173,7 @@ struct Pooled<S> {
 struct Lease {
     _origin: OwnedPermit,
     /// Keeps the entry of this origin alive.
-    _slots: Arc<Semaphore>,
+    slots: Arc<OriginSlots>,
     _total: OwnedPermit,
 }
 
@@ -195,10 +186,11 @@ type IdleMap<S> = HashMap<Origin, VecDeque<Idle<S>>>;
 
 /// Remove the connection that has been idle for the longest time.
 fn pop_oldest<S>(idle: &mut IdleMap<S>) -> Option<Idle<S>> {
-    idle.values_mut()
+    let queue = idle
+        .values_mut()
         .filter(|queue| !queue.is_empty())
-        .min_by_key(|queue| queue[0].since)?
-        .pop_front()
+        .min_by_key(|queue| queue[0].since)?;
+    pool_open::evict(queue)
 }
 
 struct Pool<S> {
@@ -206,7 +198,7 @@ struct Pool<S> {
     open: Arc<AtomicUsize>,
     max_open: usize,
     slots: Semaphore,
-    origins: Mutex<HashMap<Origin, Arc<Semaphore>>>,
+    origins: Mutex<HashMap<Origin, Arc<OriginSlots>>>,
     max_per_origin: usize,
     per_origin: usize,
     total: usize,
@@ -246,31 +238,19 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
             origins.retain(|_, slots| Arc::strong_count(slots) > 1);
             origins
                 .entry(origin.clone())
-                .or_insert_with(|| Arc::new(Semaphore::new(self.max_per_origin)))
+                .or_insert_with(|| {
+                    Arc::new(OriginSlots {
+                        permits: Semaphore::new(self.max_per_origin),
+                        open: AtomicUsize::new(0),
+                        total: self.open.clone(),
+                    })
+                })
                 .clone()
         };
         Lease {
-            _origin: slots.acquire().await,
-            _slots: slots,
+            _origin: slots.permits.acquire().await,
+            slots,
             _total: self.slots.acquire().await,
-        }
-    }
-
-    /// Account for a new connection, closing an idle one if necessary. The
-    /// caller holds a lease without a connection. All others are therefore
-    /// used by fewer leases than the limit, or idle.
-    fn open(&self) -> Opened {
-        let victim = self.update(|idle, _| {
-            let full = idle_steps::full(self.open.load(Ordering::Relaxed), self.max_open);
-            full.then(|| pop_oldest(idle)).flatten()
-        });
-        match victim {
-            // Close it before the new one opens and pass on its place.
-            Some(Idle { pooled, .. }) => {
-                drop(pooled.connection);
-                pooled.opened
-            }
-            None => Opened::new(&self.open),
         }
     }
 
@@ -446,10 +426,11 @@ impl<C: Connect> Client<C> {
         let origin = url.origin();
         let mut headers = headers.clone();
         headers.append("Host", origin.authority())?;
+        let started = Instant::now();
         let lease = timeout(config.acquire_timeout, pool.acquire(origin))
             .await
             .map_err(|_| Error::Timeout("connection limit"))?;
-        let answered = |head, pooled| ClientResponse {
+        let answered = |head, pooled, lease| ClientResponse {
             head,
             url: url.clone(),
             pooled: Some(pooled),
@@ -465,7 +446,7 @@ impl<C: Connect> Client<C> {
             let mut replay = prepare(body.replay(), method.is_idempotent());
             let result = connection.attempt(method, url.target(), &headers, body);
             match result.await {
-                Ok(head) => return Ok(answered(head, pooled)),
+                Ok(head) => return Ok(answered(head, pooled, lease)),
                 Err(failed) => match retry_body(&mut replay, failed.unanswered) {
                     Some(replay) => body = replay,
                     None => return Err(failed.error),
@@ -473,7 +454,15 @@ impl<C: Connect> Client<C> {
             }
             break;
         }
-        let opened = pool.open();
+        let opened = loop {
+            if let Some(opened) = pool.open(origin, &lease.slots) {
+                break opened;
+            }
+            if started.elapsed() >= config.acquire_timeout {
+                return Err(Error::Timeout("connection limit"));
+            }
+            ritsu::coop::yield_now().await;
+        };
         let stream = timeout(config.connect_timeout, connector.connect(origin))
             .await
             .map_err(|_| Error::Timeout("connect"))??;
@@ -485,7 +474,7 @@ impl<C: Connect> Client<C> {
             .connection
             .send(method, url.target(), &headers, body)
             .await?;
-        Ok(answered(head, pooled))
+        Ok(answered(head, pooled, lease))
     }
 
     /// Number of idle connections that have not expired.
@@ -579,6 +568,44 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.store(true, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn a_detached_place_delays_connect_until_release() {
+        struct Refuse(AtomicUsize);
+        impl Connect for Refuse {
+            type Stream = TcpStream;
+            async fn connect(&self, _: &Origin) -> io::Result<TcpStream> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(io::ErrorKind::ConnectionRefused.into())
+            }
+        }
+        ritsu::LocalExecutor::new().run_until(async {
+            let client = Client::new(
+                Refuse(AtomicUsize::new(0)),
+                ClientConfig {
+                    max_connections: 1,
+                    max_connections_per_origin: 1,
+                    ..ClientConfig::default()
+                },
+            );
+            let pool = &client.0.pool;
+            let url = Url::parse("http://a/").unwrap();
+            let lease = pool.acquire(url.origin()).await;
+            let closing = pool.open(url.origin(), &lease.slots).unwrap();
+            drop(lease);
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut cancelled = Box::pin(client.get("http://b/"));
+            assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+            drop(cancelled);
+            let mut next = std::pin::pin!(client.get("http://a/"));
+            assert!(next.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(client.0.connector.0.load(Ordering::Relaxed), 0);
+            drop(closing);
+            assert!(next.await.is_err());
+            assert_eq!(client.0.connector.0.load(Ordering::Relaxed), 1);
+            assert_eq!(client.open_connections(), 0);
+        });
     }
 
     #[test]
