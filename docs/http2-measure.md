@@ -103,6 +103,44 @@ against hyper, before → after:
 - Downloads of 1 MiB cost 10% to 22% more CPU everywhere, also against hyper on Ritsu, so
   that is a cost of this server.
 
+## Bulk body counts
+
+One warm request of 1 MiB through `h2bench`, server only, macOS. Counts, not times.
+
+| Download, plain / TLS | Ritsu | hyper on Ritsu |
+| --- | ---: | ---: |
+| Handler polls | 34 | 3 |
+| Driver polls | 35 | 4 |
+| Writes | 66 | 64 |
+| Body bytes copied in user space, before TLS | 0 | 15,789 |
+| Allocations | 31 / 326 | 7 / 200 |
+| Stream and mailbox locks, not the same scope | 203 | 273 |
+
+Frames, writes, copies and allocations do not explain the CPU of a download. The turns between
+handler and driver remain: 32 KiB accepted for each stream needs at least 32 fills.
+
+For an upload the peer spends its last window bytes in a short DATA. The next page then lost its
+alignment, and nearly 16 KiB moved, 16 times per MiB. The driver now reads a short payload with its
+header, so one page moves. Doing this for large frames too delays the credit: 48 window updates
+instead of 28. The [test](../crates/ritsu-http/src/h2/acceptance.rs) `window_remainders_preserve_page_alignment`
+fixes the trace.
+
+**Screen,** four hosts each, one worker, CPU per request against hyper on Ritsu, without → with the
+alignment and a reused TLS send operation:
+
+| | x64 [before](https://github.com/mkusaka/ritsu/actions/runs/52675217850), [after](https://github.com/mkusaka/ritsu/actions/runs/52675210090) | ARM [before](https://github.com/mkusaka/ritsu/actions/runs/52675221462), [after](https://github.com/mkusaka/ritsu/actions/runs/52675213965) |
+| --- | ---: | ---: |
+| 64 B, plain | 1.06 → 0.99 | 1.03 → 0.98 |
+| 64 B, TLS | 1.13 → 1.06 | 1.07 → 1.05 |
+| Download, plain | 1.17 → 1.15 | 1.23 → 1.20 |
+| Download, TLS | 1.26 → 1.18 | 1.11 → 1.15 |
+| Upload, plain | 1.08 → 1.00 | 1.03 → 1.02 |
+| Upload, TLS | 1.11 → 1.11 | 1.12 → 1.09 |
+
+The x64 hosts have different processors, and one cell spreads by 0.1 to 0.3 between hosts. Plain
+small replies use neither change and moved as much, so this shows no gain. It shows no loss either.
+The alignment stays, because it is small and removes work. The TLS operation does not.
+
 ## Server CPU attribution (criteria before dispatch)
 
 What explains the [download gap](#driver-turns-measured)? Compare absolute

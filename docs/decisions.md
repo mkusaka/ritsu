@@ -336,6 +336,10 @@ row itself only when new evidence confirms or refines it.
 | 0302 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
 | 0303 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
 | 0304 | 2026-12-30 | Check the HTTP authority boundary and decimal port on bytes | adopted | A reverse scan and a bounded decimal fold expose the last colon and the 1–65535 range to Verus without a string allocation. Two controls change the split and the multiplier. | [Authority bytes](http-client-proof.md#authority-bytes) |
+| 0305 | 2026-12-30 | Keep the next HTTP/2 page aligned across small window remainders | adopted | A warm upload of 1 MiB moved 16 KiB instead of 262 KiB, with 28 window updates as before. No CPU change was visible, better or worse. | [Counts and screen](http2-measure.md#bulk-body-counts) |
+| 0306 | 2026-12-30 | Read every prefetched DATA payload before collecting consumption | rejected | Driver polls fell from 168 to 151 for an upload, but late credit forced 48 window updates instead of 28. | [Counts](http2-measure.md#bulk-body-counts) |
+| 0307 | 2026-12-30 | Admit two static HTTP/2 pages together when both fit | rejected | It saves 16 of 203 locks and 48 of 400 counter updates per MiB, but no poll or wake, and adds a second path to the proved send. | [Counts](http2-measure.md#bulk-body-counts) |
+| 0308 | 2026-12-30 | Reuse the completed TLS send operation up to 1 KiB | rejected | 326 to 227 allocations for a download of 1 MiB, but no CPU change above the spread of eight hosts, and an idle connection keeps up to 1 KiB more. | [Counts and screen](http2-measure.md#bulk-body-counts) |
 
 ## Sources that disagree
 

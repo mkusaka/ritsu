@@ -164,6 +164,16 @@ impl<S: PollRead + PollWrite> Driver<S> {
         self.wire.controls.push_back(Action::Reset(id, error));
     }
     fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
+        // Read a window remainder now, but keep the collection turn before a
+        // large payload so consumed credit can go out before the next stall.
+        if self.wire.pos == 0 && self.wire.end == 9 && self.wire.incoming.is_none() {
+            if let Some((stream, flags, len)) = self.wire.codec.data_header(&self.wire.buf[..9]) {
+                if (1..PAGE / 2).contains(&len) {
+                    self.wire.incoming = Some((stream, flags, len, 0));
+                    self.wire.pos = 9;
+                }
+            }
+        }
         self.wire.read(cx, now)?;
         let mut blocks = 0;
         self.frames = 0;

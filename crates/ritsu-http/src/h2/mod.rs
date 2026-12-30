@@ -182,7 +182,8 @@ impl<S: PollRead + PollWrite> Wire<S> {
         }
         let input = &self.buf[self.pos..self.end];
         if let Some((stream, flags, len)) = self.codec.data_header(input) {
-            if len >= PAGE / 2 && input.len() < len + 9 {
+            // A tiny window remainder between pages must not lose header alignment.
+            if (len >= PAGE / 2 || input.len() == 9) && input.len() < len + 9 {
                 let filled = input.len() - 9;
                 self.buf.copy_within(self.pos + 9..self.end, 0);
                 self.incoming = Some((stream, flags, len, filled));

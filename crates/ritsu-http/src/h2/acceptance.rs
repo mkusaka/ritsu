@@ -814,6 +814,46 @@ fn data_pages_expire_or_fail_without_waiting() {
 }
 
 #[test]
+fn window_remainders_preserve_page_alignment() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    d.wire.io.frame(0, 0, 1, &[1; PAGE]);
+    d.turn(&mut cx(), 1, &h).unwrap();
+    d.turn(&mut cx(), 1, &h).unwrap();
+    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [1; PAGE]);
+    // A window boundary can leave a tiny DATA before the next full page.
+    for n in [1, 2, 3] {
+        d.wire.io.frame(0, 0, 1, &vec![2; n]);
+        d.wire.read(&mut cx(), 2).unwrap();
+        assert_eq!(d.wire.end, 9);
+        d.turn(&mut cx(), 2, &h).unwrap();
+        assert_eq!(d.frames, 1);
+        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), vec![2; n]);
+    }
+    // No prefetch when the peer paused for window credit.
+    d.wire.io.frame(0, 0, 1, &[3]);
+    d.wire.io.frame(0, 1, 1, &[4; PAGE]);
+    for _ in 0..2 {
+        d.turn(&mut cx(), 3, &h).unwrap();
+    }
+    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [3]);
+    d.wire.read(&mut cx(), 3).unwrap();
+    assert_eq!(d.wire.end, 9);
+    d.turn(&mut cx(), 3, &h).unwrap();
+    assert_eq!(d.wire.incoming, Some((1, 1, PAGE, 0)));
+    d.turn(&mut cx(), 3, &h).unwrap();
+    assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [4; PAGE]);
+}
+
+#[test]
 fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
     for first in [5, 9, 10, PAGE] {
         let (rt, mut d) = setup();
