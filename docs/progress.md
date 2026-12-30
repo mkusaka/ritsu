@@ -3831,3 +3831,21 @@ followed by the four root paths. `cargo +stable test --locked -p verus-memory
 include truncated UTF-8, zero-sized drains, poison, rotation and wrapping.
 They do not prove std, native lock semantics or progress. Can the driver
 supply each registration credit directly from its source and timer stores?
+
+## HTTP/2 outcome, pool delivery and solver margin
+
+2026-12-31 — The [driver history](http2-output-proof.md#one-logical-outcome)
+keeps one logical result through cleanup and exit. The [pool history](http-client-proof.md#permit-delivery)
+conserves grants across return and selected cancellation. Native wake service
+and peer delivery remain outside both proofs. The pool passed eight bounded
+Loom tests and 26 client tests. The two HTTP/2 crates passed 75 driver and
+64 protocol tests with `cargo +stable test --locked -p ritsu-http -p
+ritsu-http-proto --lib h2::`.
+
+The combined stream proof first exhausted its solver limit in DATA handling.
+Separate classification, receive accounting and reset composition at their
+checked cuts; separate frame header and payload gathering in the proof
+client. The three HTTP/2 roots verified with Verus `--output-json
+--time-expanded`. Their highest use was `Streams::process` in `h2_output`,
+20,388,292 of 30,000,000 units (67.96%) on macOS. No contract or limit was
+weakened. Confidence on Linux still depends on its own verification.
