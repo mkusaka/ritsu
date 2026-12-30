@@ -66,9 +66,12 @@ impl Ready {
 }
 
 impl Sent {
-    #[cfg_attr(verus_only, verus_spec(r => ensures r.0.origin == self.request().key(), r.0.target == self.request().target(), *r.1 == self.request().list()))]
-    pub(crate) fn parts(&self, _ticket: Ticket) -> (&Url, &Headers, Issued) {
-        (&self.0.url, &self.0.headers, Issued(()))
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.0.origin == self.request().key(),
+        r.0.target == self.request().target(), *r.1 == self.request().list(),
+        r.2@ == self.request().key().host_value()))]
+    pub(crate) fn parts(&self, _ticket: Ticket) -> (&Url, &Headers, String, Issued) {
+        let url = &self.0.url;
+        (url, &self.0.headers, url.origin.authority(), Issued(()))
     }
 
     #[cfg_attr(verus_only, verus_spec(r => requires forall|b:&[u8]| valid.requires((b,)),

@@ -167,6 +167,38 @@ pub(super) fn fields(out: &mut Vec<u8>, entries: Entries<'_>) {
 
 #[cfg_attr(verus_only, verus_spec(result =>
     requires valid(entries.0@),
+    ensures result.is_err() ==> final(out)@ == old(out)@,
+        result.is_ok() ==> allowed(records(entries.0@)) &&
+            (connection.is_some() ==> text_value(connection.unwrap()@)) &&
+            final(out)@ == old(out)@ + method@ + b" "@ + target@ + b" HTTP/1.1"@ + b"\r\n"@
+                + serialized(records(entries.0@)) + connection_line(connection) + length_line(length) + seq![13u8,10u8],
+))]
+pub(super) fn write_request(
+    out: &mut Vec<u8>,
+    method: &[u8],
+    target: &[u8],
+    entries: Entries<'_>,
+    length: BodyLength,
+    connection: Option<&[u8]>,
+    switching: bool,
+) -> Result<(), InvalidHeader> {
+    let start: [&[u8]; 5] = [method, b" ", target, b" HTTP/1.1", b"\r\n"];
+    // Infer the absent callback type without a function pointer (unsupported by Verus).
+    let date = false.then_some(|_: &mut Vec<u8>| {});
+    let result = write_head(out, start, entries, length, connection, switching, date);
+    #[cfg(verus_only)]
+    proof! {
+        if result.is_ok() {
+            assert(start_line(start) == method@ + b" "@ + target@ + b" HTTP/1.1"@ + b"\r\n"@);
+            assert(out@ =~= old(out)@ + method@ + b" "@ + target@ + b" HTTP/1.1"@ + b"\r\n"@
+                + serialized(records(entries.0@)) + connection_line(connection) + length_line(length) + seq![13u8,10u8]);
+        }
+    }
+    result
+}
+
+#[cfg_attr(verus_only, verus_spec(result =>
+    requires valid(entries.0@),
         date.is_some() ==> (forall|v:&mut Vec<u8>| call_requires(date.unwrap(),(v,))),
         date.is_some() ==> (forall|v:&mut Vec<u8>| call_ensures(date.unwrap(),(v,),()) ==> exists|s:Seq<u8>| #[trigger] text_value(s) && final(v)@ == v@ + s),
     ensures result.is_err() ==> final(out)@ == old(out)@,

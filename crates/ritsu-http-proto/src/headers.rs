@@ -103,19 +103,7 @@ impl Headers {
         if !is_token(name.as_bytes()) {
             return Err(InvalidHeader::Name);
         }
-        let value = trim(value.as_ref());
-        if !super::collect::valid_value(value) {
-            return Err(InvalidHeader::Value);
-        }
-        let size = PREFIX + name.len() + value.len();
-        // More than 4 GiB in one field.
-        let prefix = prefix(size, name.len(), value.len()).ok_or(InvalidHeader::Value)?;
-        self.text.reserve(size);
-        self.text.extend_from_slice(&prefix);
-        self.text.extend_from_slice(name.as_bytes());
-        self.text.extend_from_slice(value);
-        self.end = self.text.len();
-        Ok(())
+        self.append_bytes(name.as_bytes(), value.as_ref())
     }
 
     /// Replace every field of this name with one value.

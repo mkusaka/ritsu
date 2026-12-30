@@ -3644,3 +3644,15 @@ not a wake or update. `python3 scripts/run-proofs.py crates/ritsu-http/proofs/{h
 checks the suffix split and existing page and charge rules, not socket
 readiness or notification. How often is another header already available
 when a real peer spends its last window bytes?
+
+## 2026-12-30 — HTTP/1.1 request bytes
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/{redirects,upload_cursor}.rs crates/ritsu-http-proto/proofs/framing.rs scripts/http-client-proof.py scripts/http1-control.sh`
+verified 90, 8 and 289 obligations respectively and both control suites.
+The [production steps](http-client-proof.md#request-bytes) cover the permit's
+Host string, packed append, writing the request from byte slices and every
+prefix of accepted writes through the first queued piece. `cargo +stable test --locked -p ritsu-http --test client -- short_writes_preserve` compares a complete
+request and coalesced body at every write limit. This is a test of the
+[adapters](tcb.md#http-request-bytes), not an end-to-end proof. How can the
+`AsRef` conversion and dropped pending writes be linked without assuming
+their results?

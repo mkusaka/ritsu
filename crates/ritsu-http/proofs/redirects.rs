@@ -24,6 +24,9 @@ use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 fn main() {}
 
 verus! {
+pub assume_specification[String::with_capacity](capacity:usize) -> (s:String)
+    ensures s@ == Seq::<char>::empty();
+
 pub assume_specification[str::to_ascii_lowercase](s:&str) -> (r:String)
     ensures vstd::utf8::encode_utf8(r@).len() == s.spec_bytes().len(),
         forall|i:int| 0 <= i < s.spec_bytes().len() ==> #[trigger] vstd::utf8::encode_utf8(r@)[i] == lower(s.spec_bytes()[i]);
@@ -68,7 +71,8 @@ fn hop(r:Ready, head:&Headers, get:bool, target:String, valid:impl Fn(&[u8])->bo
 {
     hide(selection::first);
     let (sent,ticket) = r.dispatch();
-    let (url,h,issued) = sent.parts(ticket);
+    let (url,h,host,issued) = sent.parts(ticket);
+    assert(host@ == r.key().host_value());
     assert(url.origin == r.key() && url.target == r.target() && *h == r.list());
     let raw = head.get("location")?;
     let (pending,base,end,_) = sent.locate(issued,raw,valid)?;

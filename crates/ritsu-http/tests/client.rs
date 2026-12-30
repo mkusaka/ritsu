@@ -264,6 +264,36 @@ fn authority_reaches_connector_and_host_together() {
 }
 
 #[test]
+fn short_writes_preserve_the_permitted_head_and_coalesced_body() {
+    let expected = concat!(
+        "POST /path?q=1 HTTP/1.1\r\n",
+        "X-Test: first\r\nx-test: second\r\nHost: [::ab]:10001\r\n",
+        "Content-Length: 4\r\n\r\nbody"
+    );
+    within(async {
+        for size in 1..=expected.len() {
+            let (client, scripts) = Scripts::client(
+                [vec![Step::After("body", OK.into())]],
+                ClientConfig::default(),
+            );
+            scripts.0.lock().unwrap().ready[0].0.write_size = size;
+            let fields =
+                Headers::from_pairs([("X-Test", " first "), ("x-test", "second")]).unwrap();
+            client
+                .request(
+                    Method::Post,
+                    "http://[::AB]:10001/path?q=1",
+                    fields,
+                    b"body".to_vec(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(scripts.opened()[0].1, expected, "write limit {size}");
+        }
+    });
+}
+
+#[test]
 fn the_last_client_releases_idle_streams() {
     let (client, scripts) = Scripts::client([reusable()], ClientConfig::default());
     let other = client.clone();

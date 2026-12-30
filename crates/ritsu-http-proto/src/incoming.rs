@@ -1,11 +1,52 @@
 //! Storage for the head and trailer scanners.
-use super::{fmt, Entries, Headers, PREFIX};
+use super::{fmt, prefix, trim, Entries, Headers, InvalidHeader, PREFIX};
 #[cfg(verus_only)]
 use crate::packed::{fields, valid};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
 impl Headers {
+    #[cfg_attr(verus_only, verus_spec(result =>
+        requires old(self).wf(), old(self).end == old(self).text.len(),
+            12 + name.len() + raw.len() <= usize::MAX,
+        ensures result.is_err() ==> *final(self) == *old(self),
+            result.is_ok() ==> final(self).wf() && final(self).end == final(self).text.len()
+                && crate::collect::text_value(crate::packed::stripped(raw@))
+                && fields(final(self).raw_bytes()) == fields(old(self).raw_bytes()).push((name@,crate::packed::stripped(raw@))),
+    ))]
+    pub(super) fn append_bytes(&mut self, name: &[u8], raw: &[u8]) -> Result<(), InvalidHeader> {
+        let value = trim(raw);
+        if !crate::collect::valid_value(value) {
+            return Err(InvalidHeader::Value);
+        }
+        #[cfg(verus_only)]
+        proof! { assert(crate::collect::text_value(value@)); }
+        let size = PREFIX + name.len() + value.len();
+        let Some(prefix) = prefix(size, name.len(), value.len()) else {
+            return Err(InvalidHeader::Value);
+        };
+        self.text.reserve(size);
+        self.text.extend_from_slice(&prefix);
+        self.text.extend_from_slice(name);
+        self.text.extend_from_slice(value);
+        self.end = self.text.len();
+        #[cfg(verus_only)]
+        proof! {
+            broadcast use super::selection::storage, super::selection::well_formed;
+            let e = prefix@ + name@ + value@;
+            assert(self.text@ =~= old(self).text@ + e);
+            assert(e.take(12) =~= prefix@);
+            assert(e.subrange(12, 12 + name.len()) =~= name@);
+            assert(e.skip(e.len() - value.len()) =~= value@);
+            super::super::record(e, prefix@, (name@,value@));
+            assert(old(self).raw_bytes() =~= old(self).text@);
+            assert(self.raw_bytes() =~= old(self).raw_bytes() + e);
+            super::super::append_fields(old(self).raw_bytes(), e);
+            assert(fields(self.raw_bytes()) =~= fields(old(self).raw_bytes()).push((name@,value@)));
+        }
+        Ok(())
+    }
+
     /// As [iter](Self::iter), without looking at the names.
     #[cfg_attr(verus_only, verus_spec(out => requires self.wf(), ensures out.0@ == self.raw_bytes(), valid(out.0@)))]
     pub(crate) fn raw(&self) -> Entries<'_> {

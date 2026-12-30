@@ -109,7 +109,7 @@ pub(super) fn trimmed(bytes: &[u8]) -> (&[u8], usize) {
     (&bytes[i..end], bytes.len() - end)
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures out@ == stripped(bytes@)))]
+#[cfg_attr(verus_only, verus_spec(out => ensures out@ == stripped(bytes@), out.len() <= bytes.len()))]
 pub(crate) fn trim(bytes: &[u8]) -> &[u8] {
     trimmed(bytes).0
 }

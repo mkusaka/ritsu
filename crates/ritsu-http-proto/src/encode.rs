@@ -88,9 +88,15 @@ pub fn encode_request(
     if !host || !valid_target(method, target) {
         return Err(InvalidHeader::Value);
     }
-    let method = method.as_str().as_bytes();
-    let start = [method, b" ", target.as_bytes(), b" HTTP/1.1", b"\r\n"];
-    write_head(out, start, false, headers, length, connection)
+    super::outgoing::write_request(
+        out,
+        method.as_str().as_bytes(),
+        target.as_bytes(),
+        headers.raw(),
+        length,
+        connection.map(str::as_bytes),
+        connection == Some("Upgrade"),
+    )
 }
 
 /// Append one chunk. Empty data is ignored, since an empty chunk would end
