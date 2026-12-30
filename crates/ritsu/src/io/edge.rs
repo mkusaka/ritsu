@@ -30,6 +30,12 @@ pub(super) enum Registration<'a> {
 }
 
 impl Edge {
+    pub(super) fn retire(&self) {
+        // Overflow listeners own their queue. Only the direct slot borrows.
+        let held = self.detach();
+        crate::primitives::retire_committed(held);
+    }
+
     pub(super) fn listen(&self) -> Registration<'_> {
         let id = {
             let mut state = self.state.lock().unwrap();
@@ -42,14 +48,16 @@ impl Edge {
         }
     }
 
+    fn detach(&self) -> Option<Waker> {
+        let mut state = self.state.lock().unwrap();
+        let id = state.high;
+        detach_edge(&mut state.slot, id)
+    }
+
     pub(super) fn notify_guarded(&self) {
         // Each path enrolls before its syscall recheck. An edge between
         // the two detachments may cause a harmless extra syscall.
-        let held = {
-            let mut state = self.state.lock().unwrap();
-            let id = state.high;
-            detach_edge(&mut state.slot, id)
-        };
+        let held = self.detach();
         if let Some(other) = self.overflow.get() {
             other.notify_guarded();
         }

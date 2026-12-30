@@ -206,6 +206,13 @@ pub(crate) struct BorrowedEvent(Mutex<EventQueue>);
     not(feature = "inline-readiness")
 ))]
 impl BorrowedEvent {
+    pub(crate) fn retire(&self) {
+        let (head, tail) = self.0.lock().unwrap().batch();
+        for (_, waker) in head.into_iter().chain(tail) {
+            retire_committed(waker);
+        }
+    }
+
     #[inline]
     pub(crate) fn listen(&self) -> impl Future<Output = ()> + '_ {
         Enrollment {

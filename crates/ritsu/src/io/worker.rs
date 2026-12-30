@@ -491,9 +491,14 @@ impl Home {
         Ok(())
     }
 
-    pub(super) fn remove(&mut self, fd: BorrowedFd<'_>) {
+    pub(super) fn remove(&mut self, fd: BorrowedFd<'_>, interest: &Arc<Interest>) {
         let at = self.at.get_mut().unwrap_or_else(|e| e.into_inner());
         at.queue.remove(fd, at.key);
+        // Dispatch upgrades under the table lock. If it still holds a reference,
+        // don't leave it the last drop of a forgotten wait on the opposite side.
+        if Arc::strong_count(interest) > 1 {
+            interest.retire_abandoned();
+        }
     }
 
     #[cfg(all(test, target_os = "macos"))]
