@@ -438,6 +438,14 @@ class Coverage(unittest.TestCase):
                         if part in FILES:
                             self.assertTrue(any(s.match(part) for s in starts), f"{part} is missing in macos.yml, {path} includes it")
 
+    def test_measurement_pipelines_propagate_errors(self):
+        # Actions enables pipefail only when bash is requested explicitly.
+        for name in ('baseline', 'defaults', 'prototype', 'receive', 'multicore'):
+            workflow = (select['ROOT'] / f'.github/workflows/{name}.yml').read_text()
+            marker = 'cat spread/rehearsal/' if name == 'multicore' else 'tee results/environment.txt'
+            step, = [step for step in workflow.split('\n      - ') if marker in step]
+            self.assertIn('shell: bash', step, name)
+
     def test_tracing_and_measurements_stay_on_github(self):
         workflows = select["ROOT"] / ".github/workflows"
         suites = (workflows / "suites.yml").read_text()
