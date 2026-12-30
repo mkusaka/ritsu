@@ -390,6 +390,11 @@ fn each_limit_holds_at_its_boundary() {
         (body(ext(15) + &ext(16)), Some(ChunkExtensionTooLong)),
         (body(ext(23)), None),
         (body(ext(24)), Some(ChunkExtensionTooLong)),
+        (body(format!("0\r\n{}\r\n", field(3).repeat(4))), None),
+        (
+            body(format!("0\r\n{}\r\n", field(3).repeat(5))),
+            Some(TooManyHeaders),
+        ),
         (body(format!("0\r\n{}\r\n", field(36))), None),
         (
             body(format!("0\r\n{}\r\n", field(37))),
@@ -488,6 +493,16 @@ fn response(input: &[u8]) -> Result<ResponseHead, ParseError> {
 }
 
 #[test]
+fn close_wins_over_later_keep_alive() {
+    for version in ["1.0", "1.1"] {
+        for value in ["Close, keep-alive", "Close\r\nConnection: keep-alive"] {
+            let wire = format!("HTTP/{version} 200 OK\r\nConnection: {value}\r\n\r\n");
+            assert!(!response(wire.as_bytes()).unwrap().wants_keep_alive());
+        }
+    }
+}
+
+#[test]
 fn status_lines_and_response_framing() {
     let ok = response(b"HTTP/1.1 200 All good\r\nContent-Length: 3\r\n\r\n").unwrap();
     assert_eq!(ok.status, Status::OK);
@@ -550,11 +565,13 @@ fn encoded_messages_parse_back() {
     encode_chunk(&mut wire, &[b'x'; 300]);
     let mut trailers = Headers::new();
     trailers.append("Checksum", "1").unwrap();
+    trailers.append("Checksum", "2").unwrap();
     encode_last_chunk(&mut wire, &trailers).unwrap();
     let out = requests([&wire[..]], Limits::default());
     assert_eq!(out.error, None);
     let (head, body, seen) = &out.messages[0];
     assert_eq!((body.len(), seen.as_ref()), (305, Some(&trailers)));
+    assert_eq!(seen.as_ref().unwrap().get_str("cHeCkSuM"), Some("1"));
     assert_eq!(head.headers.get_str("x-text"), Some("caf\u{e9}"));
     assert!(!head.wants_keep_alive());
 
@@ -779,6 +796,10 @@ fn wire_numbers_accept_u64_max_and_reject_the_next_integer() {
         response_framing(&Method::Get, &head),
         Ok(Framing::Length(u64::MAX))
     );
+    // Narrowing before taking the minimum would make the first read empty on 32-bit.
+    let mut body = BodyDecoder::new(Framing::Length(1 << 32), Limits::default());
+    assert_eq!(body.decode(b"ab", 1).unwrap(), (1, BodyEvent::Data(b"a")));
+    assert!(!body.is_done());
     for digits in ["18446744073709551616", "12A", "", "-1"] {
         let wire = format!("HTTP/1.1 200 OK\r\nContent-Length: {digits}\r\n\r\n");
         let head = response(wire.as_bytes()).unwrap();

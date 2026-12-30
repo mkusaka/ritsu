@@ -4,6 +4,10 @@ Do the security bugs that Tokio, smol and their dependencies fixed exist in
 Ritsu? This page answers that for `ritsu`, `ritsu-core-proto` (the new core,
 `proto` below, not published) and `ritsu-compat`.
 
+The [two-year follow-up](upstream-fixes.md#runtime) adds changelog cases,
+including the blocking pool hangs in Tokio #8057 and #8408. Counts below
+refer to the original comparison.
+
 ## Summary
 
 158 entries were compared on 2026-12-29: 63 advisories, 93 fixes from

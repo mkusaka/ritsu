@@ -232,6 +232,14 @@ fn continue_is_sent_only_when_the_body_is_wanted() {
         run(script, config(), echo).0,
         interim.to_owned() + &ok("/a:hi")
     );
+    let pipelined = Script::new([
+        Step::Data(format!("GET /first HTTP/1.1\r\nHost: a\r\n\r\n{head}").into_bytes()),
+        Step::After("100 Continue", b"hi".to_vec()),
+    ]);
+    assert_eq!(
+        run(pipelined, config(), echo).0,
+        ok("/first:") + interim + &ok("/a:hi")
+    );
     // The client did not wait.
     let eager = Script::text(&format!("{head}hi"));
     assert_eq!(run(eager, config(), echo).0, ok("/a:hi"));

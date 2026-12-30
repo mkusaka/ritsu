@@ -78,9 +78,27 @@ fn decoded_head_and_trailers() {
 }
 
 #[test]
+fn a_binary_connection_value_resets_only_its_stream() {
+    let mut bytes = pack(HEAD);
+    // Literal without indexing, new name and non-UTF-8 value.
+    bytes.extend_from_slice(b"\x00\x0aconnection\x01\xff");
+    let mut s = Streams::new(0);
+    assert_eq!(
+        s.receive(frame(1, 4, &bytes), true).unwrap().0,
+        Action::Reset(1, Error::Protocol)
+    );
+    assert!(s
+        .receive(frame(3, 4, &pack(HEAD)), true)
+        .unwrap()
+        .1
+        .is_some());
+}
+
+#[test]
 fn malformed_fields_are_stream_errors() {
     let mut cases = vec![
         HEAD[1..].to_vec(),
+        [HEAD, &[("content-length", "1"), ("content-length", "2")]].concat(),
         HEAD[..3].to_vec(),
         vec![(":method", "CONNECT"), (":authority", "[::1]")],
         vec![

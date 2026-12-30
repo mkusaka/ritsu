@@ -446,7 +446,13 @@ mod tests {
         let ex = LocalExecutor::new();
         let marker = Arc::new(());
         pool.refuse.store(true, Ordering::Relaxed);
-        let held = marker.clone();
+        struct CheckUnlocked(Arc<Elastic>);
+        impl Drop for CheckUnlocked {
+            fn drop(&mut self) {
+                assert!(self.0.state.try_lock().is_ok());
+            }
+        }
+        let held = (marker.clone(), CheckUnlocked(pool.clone()));
         let error = ex.run_until(pool.run(move || drop(held))).unwrap_err();
         assert!(matches!(error, JobError::NoThread(_)));
         assert_eq!(io::Error::from(error).kind(), io::ErrorKind::WouldBlock);

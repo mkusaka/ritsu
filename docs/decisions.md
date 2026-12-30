@@ -379,6 +379,7 @@ row itself only when new evidence confirms or refines it.
 | 0345 | 2026-12-30 | Wake pending socket polls on final removal, not on a move | adopted | Both cores gave 0 wakes for 2 live registrations after extraction. Notify both directions outside locks so the caller can observe removal; a move keeps the registrations live. | [Public test and proof boundary](core-readiness-proof.md#extraction-is-not-driver-close) |
 | 0346 | 2026-12-30 | Saturate the hyper rejection count | adopted | After 2^64 refusals a wrapping count reported zero even though further tasks could still be rejected on either admission path. | [Boundary test](../crates/ritsu-compat/src/hyper.rs) |
 | 0347 | 2026-12-30 | Refuse a WebSocket message before its acceptance count would overflow | adopted | At 2^64 messages wrapping loses the public total and saturation would hide acceptance after cancellation, so keep the last batch flushable and reject further data. | [Boundary test](../crates/ritsu-ws/src/session.rs) |
+| 0348 | 2026-12-31 | Return zero immediately for an empty borrowed file read | adopted | With 1 occupied worker a 0-byte read returned Pending even though it needed neither the cursor nor a worker. | [Tokio #7139 regression](upstream-fixes.md#files-subprocesses-and-completion-io) |
 
 ## Sources that disagree
 

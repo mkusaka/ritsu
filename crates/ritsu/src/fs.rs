@@ -603,6 +603,9 @@ impl<P> Drop for Unclaimed<P> {
 /// exception. They can lose the bytes of a dropped read.
 impl AsyncRead for File<'_> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
         let limit = limit(dst.len());
         let mut unclaimed = Unclaimed {
             file: self.file.clone(),
@@ -799,6 +802,22 @@ mod tests {
         ex.run_until(later).unwrap();
         ex.run_until(file.close()).unwrap();
         fs.shutdown();
+    }
+
+    #[test]
+    fn an_empty_file_read_does_not_wait_for_a_worker() {
+        let fs = FileSystem::new(1, 4).unwrap();
+        let ex = crate::LocalExecutor::new();
+        let mut file = ex.run_until(fs.open("Cargo.toml")).unwrap();
+        let (go, wait) = mpsc::channel::<()>();
+        let gate = fs.own().submit(move || wait.recv()).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            std::pin::pin!(AsyncRead::read(&mut file, &mut [])).poll(&mut cx),
+            std::task::Poll::Ready(Ok(0))
+        ));
+        go.send(()).unwrap();
+        ex.run_until(gate).unwrap().unwrap();
     }
 
     #[test]

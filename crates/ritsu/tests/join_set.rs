@@ -26,6 +26,23 @@ fn pools() -> Vec<Runtime> {
 }
 
 #[test]
+fn root_and_join_set_child_recognize_their_own_waker_clones() {
+    async fn recognizes_clone() -> bool {
+        std::future::poll_fn(|cx| {
+            let original = cx.waker();
+            std::task::Poll::Ready(original.will_wake(&original.clone()))
+        })
+        .await
+    }
+    for rt in pools() {
+        assert!(rt.block_on(recognizes_clone()));
+        let mut set = rt.join_set();
+        let key = set.spawn(recognizes_clone()).unwrap();
+        assert_eq!(rt.block_on(set.join_next()), Some((key, Ok(true))));
+    }
+}
+
+#[test]
 fn abandoned_join_removes_parent_then_abort_retains_key() {
     for rt in pools() {
         let ex = LocalExecutor::new();

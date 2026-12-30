@@ -43,6 +43,31 @@ fn vectored_writes_reach_the_source_in_one_call() {
 }
 
 #[test]
+fn a_partial_character_survives_an_input_error() {
+    struct Parts(u8);
+    impl AsyncRead for Parts {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            self.0 += 1;
+            match self.0 {
+                1 => (&b"\xc3"[..]).read(dst),
+                2 => Err(ErrorKind::Other.into()),
+                3 => (&b"\xa9\n"[..]).read(dst),
+                _ => Ok(0),
+            }
+        }
+    }
+    LocalExecutor::new().run_until(async {
+        let mut reader = BufReader::with_capacity(4, Parts(0)).unwrap();
+        let mut bytes = Vec::new();
+        let err = reader.read_until(b'\n', &mut bytes, 4).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Other);
+        assert_eq!(bytes, [0xc3]);
+        assert_eq!(reader.read_until(b'\n', &mut bytes, 4).await.unwrap(), 2);
+        assert_eq!(bytes, "é\n".as_bytes());
+    });
+}
+
+#[test]
 fn delimiter_and_final_short_record_across_all_splits() {
     LocalExecutor::new().run_until(async {
         for cap in 1..=16 {

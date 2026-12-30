@@ -27,6 +27,9 @@ in the time limits of WebSocket connections and one in those of HTTP/1.1 connect
 | `server_config` of ritsu-tls offers no ALPN | Set `alpn_protocols`, so that a client of another protocol fails the handshake |
 | hyper through ritsu-compat | Set the [limits for untrusted clients](../crates/ritsu-compat/README.md#limits-for-untrusted-clients). hyper has no limit for body size, slow bodies or connections |
 
+For later evidence, including tests of the replay-only HTTP/2 driver,
+see the [two-year changelog comparison](upstream-fixes.md#http1-and-client-pools).
+
 ## HTTP/1.1
 
 Tests without a path are in [proto.rs](../crates/ritsu-http-proto/tests/proto.rs) for

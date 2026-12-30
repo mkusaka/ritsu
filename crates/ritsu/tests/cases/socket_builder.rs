@@ -1,4 +1,19 @@
 #[test]
+fn a_backlog_above_the_signed_range_still_accepts_connections() {
+    within(async {
+        let listener = SocketBuilder::new()
+            .backlog(u32::MAX)
+            .listen(loopback())
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let first = TcpStream::connect(addr).await.unwrap();
+        let second = TcpStream::connect(addr).await.unwrap();
+        accept_one(&listener, first).await;
+        accept_one(&listener, second).await;
+    });
+}
+
+#[test]
 fn builder_options_apply_before_bind_and_connect() {
     within(async {
         let builder = SocketBuilder::new()
@@ -86,6 +101,9 @@ fn std_sockets_convert_both_ways() {
         let client = TcpStream::from_std(client).unwrap();
         assert_eq!(client.as_raw_fd(), number);
         assert_eq!(client.as_fd().as_raw_fd(), number);
+        assert!(rustix::fs::fcntl_getfl(&client)
+            .unwrap()
+            .contains(rustix::fs::OFlags::NONBLOCK));
         let (client, mut server) = accept_one(&listener, client).await;
         server.write_all(b"s").await.unwrap();
         let mut client = client.into_std().unwrap();

@@ -152,6 +152,24 @@ fn goaway_refusal_and_decode_order() {
 }
 
 #[test]
+fn maximum_padding_returns_all_256_octets_of_credit() {
+    let mut c = Codec::new();
+    c.receive(PREFACE).1.unwrap();
+    c.receive(&[0, 0, 0, 4, 0, 0, 0, 0, 0]).1.unwrap();
+    let mut s = Streams::new(1);
+    let key = s.open(1, false);
+    let mut wire = vec![0, 1, 1, 0, 8, 0, 0, 0, 1, 255, 42];
+    wire.extend([0; 255]);
+    let frame = c.receive(&wire).1.unwrap().unwrap();
+    assert_eq!(frame.payload, Payload::Data(&[42]));
+    s.receive(frame, true).unwrap();
+    assert_eq!(s.grant(Some(key)), 256);
+    s.cancel(key).unwrap();
+    assert_eq!(s.grant(None), MIB - INITIAL + 257);
+    assert_eq!(s.grant(None), 0);
+}
+
+#[test]
 fn wire_padding_discard_and_replayed_consumption() {
     let mut c = Codec::new();
     let mut s = Streams::new(1);

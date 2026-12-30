@@ -146,6 +146,30 @@ fn unix_addresses_and_datagrams_by_path() {
 }
 
 #[test]
+fn unix_accept_rearms_after_each_empty_queue() {
+    let directory = Directory::new("rearm");
+    let path = directory.0.join("listen");
+    let listener = UnixListener::bind(&path).unwrap();
+    within(async {
+        for _ in 0..2 {
+            let mut accept = std::pin::pin!(listener.accept());
+            let mut client = None;
+            std::future::poll_fn(|cx| {
+                let result = accept.as_mut().poll(cx);
+                if client.is_none() {
+                    assert!(result.is_pending());
+                    // Connect after subscription and return Pending without repolling.
+                    client = Some(std::os::unix::net::UnixStream::connect(&path).unwrap());
+                }
+                result
+            })
+            .await
+            .unwrap();
+        }
+    });
+}
+
+#[test]
 fn full_datagram_queue_waits_for_the_receiver() {
     let directory = Directory::new("full");
     let path = directory.0.join("receiver");

@@ -102,6 +102,20 @@ fn manual_time_reaches_every_kind_of_timer() {
 }
 
 #[test]
+fn a_fractional_advance_is_not_counted_again_when_parking() {
+    bounded(|| {
+        let clock = TestClock::new();
+        clock.run_until(&LocalExecutor::new(), async {
+            let start = now();
+            let deadline = start + 17 * MS;
+            clock.advance(Duration::from_micros(900));
+            assert_eq!(timeout_at(deadline, pending::<()>()).await, Err(Elapsed));
+            assert_eq!(now(), deadline);
+        });
+    });
+}
+
+#[test]
 fn idle_executor_visits_deadlines_in_order() {
     bounded(|| {
         let clock = TestClock::new();

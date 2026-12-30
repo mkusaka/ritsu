@@ -14,6 +14,12 @@ use std::{
 };
 
 #[test]
+#[should_panic(expected = "pipe capacity must be positive")]
+fn a_pipe_cannot_start_without_room_for_a_byte() {
+    let _ = pipe(0);
+}
+
+#[test]
 fn wraparound_partial_prefix_and_drain_after_close() {
     LocalExecutor::new().run_until(async {
         let (mut reader, mut writer) = pipe(5);
