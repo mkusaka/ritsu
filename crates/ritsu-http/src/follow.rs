@@ -38,6 +38,7 @@ pub(crate) open spec fn changed(a:Origin,b:Origin) -> bool {
 }
 impl Ready {
     pub(crate) closed spec fn key(&self) -> Origin { self.url.origin }
+    pub(crate) closed spec fn target(&self) -> String { self.url.target }
     pub(crate) closed spec fn list(&self) -> Headers { self.headers }
 }
 impl Sent {
@@ -53,7 +54,7 @@ impl Pending {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Ready {
-    #[cfg_attr(verus_only, verus_spec(r => ensures r.key() == url.origin, r.list() == headers))]
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.key() == url.origin, r.target() == url.target, r.list() == headers))]
     pub(crate) fn start(url: Url, headers: Headers) -> Self {
         Self { url, headers }
     }
@@ -65,7 +66,7 @@ impl Ready {
 }
 
 impl Sent {
-    #[cfg_attr(verus_only, verus_spec(r => ensures r.0.origin == self.request().key(), *r.1 == self.request().list()))]
+    #[cfg_attr(verus_only, verus_spec(r => ensures r.0.origin == self.request().key(), r.0.target == self.request().target(), *r.1 == self.request().list()))]
     pub(crate) fn parts(&self, _ticket: Ticket) -> (&Url, &Headers, Issued) {
         (&self.0.url, &self.0.headers, Issued(()))
     }
@@ -74,6 +75,7 @@ impl Sent {
         ensures r is Some ==> {
             let old_key = self.request().key();
             let next = r.unwrap().0;
+            &&& r.unwrap().1 == self.request().target()
             &&& encode_utf8(r.unwrap().3@) == raw@
             &&& location::resolved(raw@,Some(&old_key),next.key(),r.unwrap().2 as int)
             &&& next.list() == self.request().list()
@@ -113,7 +115,7 @@ impl Pending {
     }
 
     #[cfg_attr(verus_only, verus_spec(r => requires self.list().wf(),
-        ensures r.key() == self.key(), r.list().wf(), r.list().marks() == self.list().marks(),
+        ensures r.key() == self.key(), r.target() == target, r.list().wf(), r.list().marks() == self.list().marks(),
             fields(r.list().raw_bytes()) == if get || self.change() {
                 fields(self.list().raw_bytes()).filter(|x:(Seq<u8>,Seq<u8>)| valid_utf8(x.0) && origins::allowed(x.0,get,self.change()))
             } else { fields(self.list().raw_bytes()) }))]

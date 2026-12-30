@@ -147,24 +147,29 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         headers: &Headers,
         body: impl Into<Body>,
     ) -> Result<ResponseHead, Error> {
-        let idle = self.check_idle().await?;
-        self.attempt(idle, method, target, headers, body.into())
+        self.check_idle()
+            .await?
+            .attempt(method, target, headers, body.into())
             .await
             .map_err(|failed| failed.error)
     }
+}
 
+impl<S: AsyncRead + AsyncWrite> steps::Checked<&mut ClientConnection<S>> {
     pub(crate) async fn attempt(
-        &mut self,
-        idle: Option<steps::Idle>,
+        self,
         method: &Method,
         target: &str,
         headers: &Headers,
         body: Body,
     ) -> Result<ResponseHead, Failed> {
-        self.transact(idle, Purpose::Exchange, method, target, headers, body)
+        self.connection
+            .transact(self.idle, Purpose::Exchange, method, target, headers, body)
             .await
     }
+}
 
+impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     /// Ask to switch to a protocol named in the Upgrade field of these
     /// headers. The Connection field is added here. An answer of 101 must
     /// name an offered protocol. Dropping the future closes the stream.
@@ -195,9 +200,17 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         target: &str,
         headers: &Headers,
     ) -> Result<Upgrade<S>, Error> {
-        let idle = self.check_idle().await?;
-        let head = self
-            .transact(idle, purpose, method, target, headers, Body::empty())
+        let checked = self.check_idle().await?;
+        let head = checked
+            .connection
+            .transact(
+                checked.idle,
+                purpose,
+                method,
+                target,
+                headers,
+                Body::empty(),
+            )
             .await
             .map_err(|failed| failed.error)?;
         let accepted = match purpose {
@@ -396,18 +409,28 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
 
     /// Refuse a used connection that has since closed or received bytes.
     /// Those bytes would otherwise become the answer to the next request.
-    pub(crate) async fn check_idle(&mut self) -> Result<Option<steps::Idle>, Error> {
+    pub(crate) async fn check_idle(&mut self) -> Result<steps::Checked<&mut Self>, Error> {
         let reusable = self.is_reusable();
         if !matches!(self.phase, Phase::Answered) || !reusable {
-            return Ok(None);
+            return Ok(steps::Checked {
+                connection: self,
+                idle: None,
+            });
         }
         let read = now(|| self.io.fill()).await;
-        let idle = steps::observe(self.phase, reusable, self.io.buffered().is_empty(), read);
-        if idle.is_none() {
-            self.phase = advance(self.phase, Event::Fail);
+        let checked = steps::observe(
+            self.phase,
+            reusable,
+            self.io.buffered().is_empty(),
+            read,
+            self,
+        );
+        if !checked.is_idle() {
+            let connection = checked.connection;
+            connection.phase = advance(connection.phase, Event::Fail);
             return Err(Error::InvalidState("the server ended the idle connection"));
         }
-        Ok(idle)
+        Ok(checked)
     }
 }
 

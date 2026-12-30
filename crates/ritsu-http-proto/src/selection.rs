@@ -1,7 +1,10 @@
 //! In-place field selection for both byte and text callbacks.
-use crate::compact;
 #[cfg(verus_only)]
 use crate::packed::{fields, valid};
+use crate::{
+    compact,
+    packed::{matches_name, Entries},
+};
 #[cfg(verus_only)]
 use vstd::{
     prelude::*,
@@ -28,6 +31,13 @@ pub struct Headers {
 
 #[cfg(verus_only)]
 verus! {
+pub open spec fn first(f: Seq<(Seq<u8>, Seq<u8>)>, key: Seq<u8>) -> Option<Seq<u8>>
+    decreases f.len(),
+{
+    if f.len() == 0 { None }
+    else if crate::packed::same(f[0].0, key) { Some(f[0].1) }
+    else { first(f.skip(1), key) }
+}
 #[verifier::prophetic]
 pub open spec fn accepts<F:FnMut(&str)->bool>(keep:F, p:spec_fn(Seq<u8>)->bool) -> bool {
     forall|s:&str,r:bool| keep.ensures((s,),r) ==> r == p(encode_utf8(s@))
@@ -46,6 +56,31 @@ impl Headers {
 }
 
 impl Headers {
+    /// First value of this name. Another program can use the last one, so read a
+    /// field that decides about access with [get_only](Self::get_only).
+    #[cfg_attr(verus_only, verus_spec(out => requires self.wf(),
+        ensures (match out { Some(v) => Some(v@), None => None }) == first(fields(self.raw_bytes()), encode_utf8(name@))))]
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        let mut entries = Entries(&self.text[..self.end]);
+        let key = name.as_bytes();
+        #[cfg_attr(verus_only, verus_spec(
+            invariant valid(entries.0@),
+                first(fields(entries.0@), key@) == first(fields(self.raw_bytes()), encode_utf8(name@)),
+            decreases entries.0.len(),
+        ))]
+        loop {
+            let (_, other, value) = entries.split()?;
+            #[cfg(verus_only)]
+            proof! {
+                let f = fields(entries.0@);
+                assert((seq![(other@,value@)] + f).skip(1) =~= f);
+            }
+            if matches_name(other, key) {
+                return Some(value);
+            }
+        }
+    }
+
     #[cfg_attr(verus_only, verus_spec(
         requires old(self).wf(), compact::total(keep),
         ensures final(self).end == final(self).text.len(),

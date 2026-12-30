@@ -3602,3 +3602,14 @@ replays a [warm POST](http2-native-turns.md#one-less-probe-between-upload-pages)
 with 63 fewer mailbox locks. `python3 scripts/run-proofs.py crates/ritsu-http/proofs/h2_output.rs`
 checks when the last page may give a wait hint, not delivery by `Notify`.
 Does that saving register on both architectures with real window remainders?
+
+## 2026-12-30 — HTTP client lookup and idle ownership
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/redirects.rs crates/ritsu-http/proofs/client.rs scripts/http-client-proof.py`
+checks first-field lookup through redirect histories, target handoff and
+preservation of the supplied owner at idle admission. Controls skip a match,
+change a target and lend without a permit. `cargo +stable test --locked -p ritsu-http --test client -- redirects_are bytes_sent_between`
+tests delivery and budget exhaustion. Rust keeps the exclusive borrow inside
+checkout. [Open attempts](http-client-proof.md#open-composition-obligations) concern Host
+formatting and pinning: how can the actual writes and the poll of `fill`
+be linked to these steps without assuming their results?

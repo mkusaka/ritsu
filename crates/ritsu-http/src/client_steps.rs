@@ -50,22 +50,39 @@ pub(super) fn clean(phase: Phase, sent: bool, unflushed: bool, done: bool, empty
 
 /// A used connection needs a new observation for every attempt.
 #[cfg_attr(verus_only, verus_verify)]
-pub(crate) struct Idle(());
+pub(super) struct Idle(());
+
+/// The pool can start an attempt but cannot detach the observation from its borrow.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Checked<T> {
+    pub(super) connection: T,
+    pub(super) idle: Option<Idle>,
+}
+
+impl<T> Checked<T> {
+    #[cfg_attr(verus_only, verus_spec(ok => ensures ok == self.idle.is_some()))]
+    pub(crate) fn is_idle(&self) -> bool {
+        self.idle.is_some()
+    }
+}
 
 #[cfg_attr(verus_only, verus_spec(out => ensures
-    out.is_some() == (phase == Phase::Answered && reusable && empty && read.is_none()),
+    out.connection == connection,
+    out.idle.is_some() == (phase == Phase::Answered && reusable && empty && read.is_none()),
 ))]
-pub(super) fn observe<E>(
+pub(super) fn observe<E, T>(
     phase: Phase,
     reusable: bool,
     empty: bool,
     read: Option<Result<usize, E>>,
-) -> Option<Idle> {
-    if matches!(phase, Phase::Answered) && reusable && !stale(empty, read) {
+    connection: T,
+) -> Checked<T> {
+    let idle = if matches!(phase, Phase::Answered) && reusable && !stale(empty, read) {
         Some(Idle(()))
     } else {
         None
-    }
+    };
+    Checked { connection, idle }
 }
 
 #[cfg_attr(verus_only, verus_spec(ok => ensures
