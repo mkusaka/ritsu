@@ -20,7 +20,7 @@ fn check_start_line(raw: &[u8]) {
         LineStep::More
     };
     assert_eq!(line_byte(&mut bytes, &mut cr, raw[cut], 24), expected);
-    assert_eq!(cr, cut == text);
+    assert_eq!(cr, cut == text, "HTTP/1 split preserves pending CR");
     assert_eq!(bytes.len(), (cut + 1).min(text));
     let i = kani::any_where(|n: &u8| usize::from(*n) <= bytes.len()) as usize;
     if i < bytes.len() {
@@ -57,17 +57,23 @@ fn http1_head() {
 }
 
 #[kani::proof]
-#[kani::unwind(23)]
+#[kani::unwind(19)]
+fn http1_request_split() {
+    let octet = kani::any_where(|b: &u8| b.is_ascii_lowercase());
+    check_start_line(&get_wire(octet)[..17]);
+}
+
+#[kani::proof]
+#[kani::unwind(17)]
 fn http1_request_line() {
-    // The same wire domain as the writer, so the two cuts compose.
+    // The scanner proves that the grammar receives exactly this text.
     let octet = kani::any_where(|b: &u8| b.is_ascii_lowercase());
     let raw = get_wire(octet);
-    check_start_line(&raw[..17]);
     let (method, target, version) = request_line(&raw[..15]).unwrap();
-    assert!(
-        method == Method::Get && target.as_bytes() == &[b'/', octet] && version == Version::Http11,
-        "HTTP/1 request line matches the wire"
-    );
+    assert!(matches!(method, Method::Get) && version == Version::Http11);
+    assert_eq!(target.len(), 2, "HTTP/1 request line matches the wire");
+    assert_eq!(target.as_bytes()[0], b'/');
+    assert_eq!(target.as_bytes()[1], octet);
 }
 
 #[kani::proof]
