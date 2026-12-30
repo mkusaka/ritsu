@@ -78,6 +78,14 @@ reproduce the historical process-wide ordering: shared lazy is 23% above
 present Ritsu, while the joined arm is 17% below it. It is not a throughput
 or CPU result and does not supersede the light-load CPU gate.
 
+The separately measured unforced streams give echo slopes of 562→566 for
+Ritsu, 621→641 for Tokio, 564→555 for lazy, 552→553 for adaptive, and 538→549
+for joined. Slopes agree within 3.2% across all five arms. Stream WebSocket
+and timer-plus-echo slopes agree within 1.6%, except Tokio's combined timer
+cell (1,615→1,433, 12.7%). Separate the steady data path from the wake path:
+the five streaming echo costs are close despite the much larger differences
+in parked replies.
+
 | Forced echo (larger slope) | Linked RMW/reply | Identifiable ordered accesses/reply | Outlined lock/wait calls/reply | Server syscalls/reply |
 | --- | ---: | ---: | ---: | ---: |
 | Present Ritsu | 56.98 | 45.11 | 0.000 | 5.22 |
