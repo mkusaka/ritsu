@@ -50,9 +50,9 @@ CASES = {
     "scripts/checkers/runtime_words.rs": [
         ("packed_tickets", "crates/verus-memory/src/word_steps.rs", "ticket >= 128", "false", "ticket byte and metadata"),
         ("ticket_revision_and_stamp", "crates/ritsu/src/primitives/version_steps.rs", "(next, next == u64::MAX, true)", "(next, false, true)", "last revision seals"),
-        ("seats_and_credits", "crates/ritsu/src/permit_steps.rs", "(free + 1, false)", "(free, false)", "credit conservation"),
+        ("seats_and_credits", "crates/ritsu-core-proto/src/room/line.rs", "*free += units;\n    serve(waiting, served, free)", "*free += 0;\n    serve(waiting, served, free)", "seat refund conserves capacity"),
         ("credit_contract", "crates/ritsu/src/permit_steps.rs", "(free + 1, false)", "(free, false)", "has_waiter"),
-        ("many_refunds", "scripts/checkers/runtime_words.rs", "balance = credit::release_credit(balance, false).0;", "balance = credit::release_credit(balance, true).0;", "loop invariant"),
+        ("many_refunds", "scripts/checkers/runtime_words.rs", "let (after, handoff) = credit::release_credit(balance, false);", "let (after, handoff) = credit::release_credit(balance, true);", "refund step preserves the balance"),
         ("arena_layout", "crates/verus-memory/src/arena_lookup.rs", "matches_generation(generation, cell.generation) && ", "", "stale generation cannot edit reused slot"),
     ],
     # For std contracts the defect is an incorrect call at the adapter boundary,
@@ -93,7 +93,7 @@ def check(root, cases, *, controls=True):
                 "-Z", "unstable-options", "--harness-timeout", "90s"]
         jobs = ["-j", "2"] if root == HTTP + "lib.rs" and len(cases) > 1 else []
         if root == "scripts/checkers/runtime_words.rs":
-            args.extend(["-Z", "function-contracts", "-Z", "loop-contracts"])
+            args.extend(["-Z", "function-contracts"])
         if root == "scripts/checkers/task_pin.rs":
             args.extend(["-Z", "stubbing"])
         args.append(root)

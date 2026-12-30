@@ -1,6 +1,5 @@
 //! Independent sequential checks on native integer and layout helpers.
 #![allow(dead_code)]
-#![feature(proc_macro_hygiene, stmt_expr_attributes)]
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "../../crates/ritsu/src/permit_steps.rs"]
@@ -133,23 +132,25 @@ fn credit_contract() {
 }
 
 #[kani::proof]
-#[kani::unwind(4)]
 fn many_refunds() {
-    // Arbitrary sequential count, limited only by the machine word. No
-    // outstanding waiter, so the whole returned unit remains in the pool.
+    // Base, exit and preservation of balance = target - left. Check one
+    // native refund at any step of a representable history without waiters.
     let (start, returns): (usize, usize) = kani::any();
     let Some(target) = start.checked_add(returns) else {
         return;
     };
-    let (mut balance, mut left) = (start, returns);
-    #[kani::loop_modifies(&mut balance, &mut left)]
-    #[kani::loop_invariant(left <= returns && returns <= target && balance == target - left)]
-    #[kani::loop_decreases(left)]
-    while left > 0 {
-        balance = credit::release_credit(balance, false).0;
-        left -= 1;
+    assert_eq!(target - returns, start);
+    let left = kani::any_where(|n: &usize| *n <= returns);
+    let balance = target - left;
+    if left == 0 {
+        assert_eq!(balance, target);
+    } else {
+        let (after, handoff) = credit::release_credit(balance, false);
+        assert!(
+            !handoff && after == target - (left - 1),
+            "refund step preserves the balance"
+        );
     }
-    assert_eq!(balance, target, "all refunds accumulate");
 }
 
 #[kani::proof]
