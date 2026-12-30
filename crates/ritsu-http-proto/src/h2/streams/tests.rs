@@ -254,6 +254,87 @@ fn coalescing_keeps_small_releases_until_a_stall_or_forced_grant() {
     assert_eq!(s.grant_coalesced(None, true), INITIAL - 1);
 }
 
+// Prototype only: enlarge the opening connection grant, not the batching threshold.
+fn upload_connection(window: u32) -> Streams {
+    let mut s = Streams::new(0);
+    s.receive.pending += window - MIB;
+    assert_eq!(s.grant_coalesced(None, false), window - INITIAL);
+    s
+}
+
+#[test]
+fn unread_bodies_and_a_reading_sibling() {
+    let full = MAX as u32 * INITIAL;
+    let body = vec![0; INITIAL as usize];
+    for (window, parked) in [(MIB, 17), (full, 17), (full, MAX - 1)] {
+        let mut s = upload_connection(window);
+        let reader = s.open(1, false);
+        for i in 1..=parked {
+            let id = 2 * i as u32 + 1;
+            let key = s.open(id, false);
+            let n = INITIAL.min(s.receive.free);
+            for data in body[..n as usize].chunks(16_384) {
+                assert_eq!(
+                    s.feed(id, 0, Payload::Data(data)),
+                    Ok(Action::Data(key, data, false))
+                );
+            }
+        }
+        let held = s.receive.held;
+        assert_eq!(held, window.min(parked as u32 * INITIAL));
+        assert_eq!(s.grant_coalesced(None, true), 0);
+        assert_eq!(s.live[0].receive.free, INITIAL);
+        let mut read = 0;
+        for data in body.chunks(16_384).chain([&body[..1]]) {
+            if s.receive.free == 0 {
+                break;
+            }
+            assert!(s.receive.free >= data.len() as u32);
+            assert_eq!(
+                s.feed(1, 0, Payload::Data(data)),
+                Ok(Action::Data(reader, data, false))
+            );
+            read += data.len() as u32;
+            assert_eq!(s.consume(reader, read), data.len() as u32);
+            s.grant_coalesced(Some(reader), false);
+            s.grant_coalesced(None, false);
+        }
+        assert_eq!(read, if window == MIB { 0 } else { INITIAL + 1 });
+        assert_eq!(s.receive.held, held);
+        eprintln!("{parked} unread: held={held}, reader consumed {read} bytes");
+    }
+}
+
+#[test]
+fn upload_window_update_counts() {
+    let chunk = [0; 16_384];
+    for count in [1, MAX] {
+        for window in [MIB, MAX as u32 * INITIAL] {
+            let mut s = upload_connection(window);
+            let keys: Vec<_> = (0..count)
+                .map(|i| s.open(2 * i as u32 + 1, false))
+                .collect();
+            let (mut connection, mut streams) = (1, 0);
+            for through in (16_384..=MIB).step_by(chunk.len()) {
+                for &key in &keys {
+                    let end = through == MIB;
+                    assert_eq!(
+                        s.feed(key.id, u8::from(end), Payload::Data(&chunk)),
+                        Ok(Action::Data(key, &chunk, end))
+                    );
+                    assert_eq!(s.consume(key, through), 16_384);
+                    streams += usize::from(s.grant_coalesced(Some(key), false) != 0);
+                    connection += usize::from(s.grant_coalesced(None, false) != 0);
+                }
+            }
+            eprintln!(
+                "window={window}, uploads={count}: connection={connection}, stream={streams}"
+            );
+            assert_eq!((connection, streams), (1 + 2 * count, 31 * count));
+        }
+    }
+}
+
 #[test]
 fn cancel_during_trailers_releases_padded_data_once() {
     let mut s = Streams::new(3);

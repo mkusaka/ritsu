@@ -26,11 +26,26 @@ Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) 
 | --- | --- |
 | Every named runtime test passes on the moved core, or the audit names its successor and that test passes. The [list of missing counterparts](audit-gaps.txt) is empty | Open |
 | Recheck each verdict that relied on the present core, including code readings and “not applicable”. Resolve open findings | Open |
-| The default connection scope enforces finite resource limits and deadlines. Tests exceed each limit and deadline | [Prototype tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) at 128 tasks, one job, 16 MiB and 900 seconds. Open for the default at accept: the owner is test-only. |
+| The default connection scope enforces finite resource limits and deadlines. Tests exceed each limit and deadline | [Prototype tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) at 128 tasks, one job, 16 MiB and 900 seconds. Open: [accept prototype and owner decision](#connection-ownership-at-accept); not wired into the server. |
 | Miri passes on the new core itself, including its unsafe task paths | Open |
 | Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | [Shutdown, exhaustion and reuse tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) on macOS. Open beyond the [generation windows](core-readiness-proof.md) and for the remaining proof obligations. |
 
 `python3 scripts/audit-tests.py` checks runtime test names against their files. It counts same-name tests in `ritsu-core-proto`, shared tests (including `#[path]` modules) and individually named [rehearsal commands and reasons](audit-rehearsal.md), not just another test in the same audit row. An empty gap list means all cases have a disposition; the execution gate above stays open until rehearsal. This is a source check, not evidence of execution or equivalence. Review the diff after `python3 scripts/audit-tests.py --write`. At the move, point the check at the moved core and update citations to the tests that remain.
+
+## Connection ownership at accept
+
+**Owner question:** Should `serve`, `serve_with` and `serve_requests` on the
+new core automatically cancel even detached connection work and impose a
+900-second lifetime, including upgrades and long transfers, rather than keep
+today's independent child lifetimes and one-hour HTTP/1 reuse check?
+
+**Recommend yes after integration tests and the performance gate**, with one
+scope per accept, 128 tasks including the driver, one queued or running job
+and 16 MiB of explicitly charged storage. Keep the call unchanged. Report
+stuck work rather than promise preemption. The [design, alternatives, costs
+and five tests](accept-scope.md) cover a prototype driver, not the public
+default. Pool routing, buffer charges and permit retention through drain must
+land before switching.
 
 ## Before it, each step green on main
 
