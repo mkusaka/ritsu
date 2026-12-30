@@ -358,6 +358,7 @@ row itself only when new evidence confirms or refines it.
 | 0324 | 2026-12-30 | Move the TLS writer handle into the handshake completion | adopted | Both write paths now derive the session from 1 owned handle instead of pairing a separate permission with an arbitrary receiver, without another allocation or lock. | [Publication](tls-proof.md#open-compositions-and-attempted-checks) |
 | 0325 | 2026-12-30 | Separate WebSocket close and EOF slots and carry the shutdown deadline with its phase | adopted | Keeping 2 private slots prevents one wait renewing the other and returns the shutdown decision and deadline in 1 observation instead of 2. | [Peer waits](websocket-proof.md#shutdown-and-peer-waits) |
 | 0326 | 2026-12-30 | Wait before probing an HTTP/2 upload queue just drained before EOF | adopted | A warm 1 MiB upload took 205 mailbox locks instead of 268 with the same 131 reads, 34 writes and 65 handler wakes. | [Counts and proof boundary](http2-native-turns.md#one-less-probe-between-upload-pages) |
+| 0327 | 2026-12-30 | Defer HTTP/2 upload wakes to the end of input | rejected | Even with 2 pages ready each full page ends its own decode turn, leaving no duplicate among 64 delivery wakes to remove. | [Ready bursts](http2-native-turns.md#ready-upload-bursts) |
 
 ## Sources that disagree
 

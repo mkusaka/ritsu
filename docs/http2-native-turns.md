@@ -41,6 +41,32 @@ grace. Refresh the registration on a waker change. A virtual-clock test
 checks the original wake at 1000 ms and a new 7 ms grace. These are tests,
 not a proof of async wake delivery or evidence about CPU or p99.
 
+## Ready upload bursts
+
+`cargo +stable test --locked -p ritsu-http --lib upload_counts -- --nocapture`
+compares the paced POST below with 32 bursts of two pages. At 87c8a14b
+we expect deferring notification to save nothing unless at least two
+pages reach the same reader in a turn. Require fewer delivery wakes or
+successful reads with unchanged updates, bytes, EOF and turn bounds.
+Count only body delivery (initial poll included, no reply); poll on wake,
+rearm once when input remains, collect credit between bursts. These are
+socket replay counts, not scheduler or latency measurements.
+
+1. With both 16 KiB DATA frames ready, 128 successful reads took 128
+   input turns with 64 delivery wakes, 65 handler polls and 33 updates.
+   A second layout splits the second page at one byte as at a window
+   boundary: 192 reads, 160 turns, 96 wakes, 97 polls and 33 updates.
+2. `Driver::input` decodes one buffer. A full payload fills it. `run`
+   can rearm after collection but cannot decode that read until next turn.
+   Even the prefetched one-byte DATA ends its own delivery turn.
+3. Moving `notify_one` to the loop exit thus still wakes once per delivery.
+   For multiple small frames a waiting reader is already taken on the
+   first notification unless it runs and waits again concurrently.
+4. Waiting across turns for another page would delay a lone page, possibly
+   behind credit that only consumption can release. Decoding another buffer
+   would change the fairness and collection rules. Keep immediate delivery;
+   the paced test checks a wake before the next frame is supplied.
+
 ## One less probe between upload pages
 
 The warm 1 MiB POST now takes **205 mailbox locks instead of 268** at
