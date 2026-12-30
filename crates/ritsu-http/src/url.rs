@@ -4,14 +4,10 @@ mod steps;
 use ritsu_http_proto::{valid_host, without_query};
 use std::fmt;
 
-/// Transport security of an origin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Scheme {
-    /// Plain TCP, port 80 by default.
-    Http,
-    /// TLS, port 443 by default.
-    Https,
-}
+#[path = "origin_steps.rs"]
+pub(crate) mod origins;
+pub use origins::{Origin, Scheme};
+
 impl Scheme {
     fn name(self) -> &'static str {
         match self {
@@ -20,21 +16,10 @@ impl Scheme {
         }
     }
     fn port(self) -> u16 {
-        match self {
-            Self::Http => 80,
-            Self::Https => 443,
-        }
+        origins::port(self, None)
     }
 }
 
-/// Scheme, host and port. Connections and credentials are never shared
-/// between different origins.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Origin {
-    scheme: Scheme,
-    host: String,
-    port: u16,
-}
 impl Origin {
     /// The scheme.
     pub fn scheme(&self) -> Scheme {
@@ -118,10 +103,11 @@ impl Url {
             Some((host, port)) if !port.ends_with(']') => (host, port),
             _ => (authority, ""),
         };
-        let port = match port {
-            "" => scheme.port(),
-            digits => digits.parse().map_err(|_| InvalidUrl)?,
+        let explicit = match port {
+            "" => None,
+            digits => Some(digits.parse().map_err(|_| InvalidUrl)?),
         };
+        let port = origins::port(scheme, explicit);
         let target = match target.starts_with('/') {
             true => target.to_owned(),
             false => format!("/{target}"),
@@ -213,6 +199,24 @@ fn remove_dots(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirects_and_pool_keys_agree() {
+        for (left, right, equal) in [
+            ("HTTP://Example/x", "http://example:80/y", true),
+            ("https://[ABCD::1]", "https://[abcd::1]:443/", true),
+            ("http://a:443", "https://a", false),
+            ("http://a", "http://a:81", false),
+            ("http://a", "http://b", false),
+            ("http://[::1]", "http://[0::1]", false),
+        ] {
+            let a = Url::parse(left).unwrap();
+            let b = Url::parse(right).unwrap();
+            assert_eq!(a.origin().same_as(b.origin()), equal);
+            let pool = std::collections::HashMap::from([(a.origin().clone(), ())]);
+            assert_eq!(pool.contains_key(b.origin()), equal);
+        }
+    }
 
     #[test]
     fn urls_split_into_origin_and_target() {

@@ -376,8 +376,12 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
     for (name, value) in [
         ("Authorization", "secret"),
         ("Cookie", "secret"),
+        ("aUtHoRiZaTiOn", "secret"),
         ("X-Api-Key", "secret"),
         ("Accept", "text/plain"),
+        ("PrOxY-aUtHoRiZaTiOn", "secret"),
+        ("COoKie", "secret"),
+        ("Accept", "text/html"),
         ("Content-Type", "text/plain"),
     ] {
         headers.append(name, value).unwrap();
@@ -409,10 +413,37 @@ fn redirects_are_opt_in_and_shed_credentials_across_origins() {
     assert!(opened[0].1.contains("secret"));
     assert!(!opened[1].1.contains("secret") && opened[1].1.contains("Accept: text/plain"));
     assert!(opened[1].1.contains("Host: b\r\n"));
-    // A different port is another origin. Returning does not restore them.
+    let (_, _, opened) = run(
+        "http://a/",
+        Method::Post,
+        "payload",
+        1,
+        vec![redirect(303, "http://b/")],
+    );
+    let sent = &opened[1].1;
+    assert!(sent.starts_with("GET /") && sent.ends_with("\r\n\r\n"));
+    assert!(!sent.contains("secret") && !sent.contains("Content-Type"));
+    assert!(sent.contains("Accept: text/plain\r\nAccept: text/html\r\n"));
+
+    // A different port is another origin.
     let hops = vec![redirect(302, "http://a:81/"), redirect(302, "http://a:82/")];
     let (_, _, opened) = run("http://a/", Method::Get, "", 5, hops);
     assert!(opened[1..].iter().all(|(_, text)| !text.contains("secret")));
+
+    // Close each connection so the return to A uses a fresh scripted reply.
+    let hops = ["http://b/", "http://A:80/back", "/last"].map(|location| {
+        let text = format!("HTTP/1.1 302 \r\nLocation: {location}\r\nConnection: close\r\n\r\n");
+        vec![Step::Data(text.into())]
+    });
+    let (_, url, opened) = run("http://a/", Method::Get, "", 3, hops.into());
+    assert_eq!(url, "http://a/last");
+    assert_eq!(opened.len(), 4);
+    assert_eq!(opened[0].1.matches("secret").count(), 6);
+    for (_, text) in &opened[1..] {
+        assert!(!text.contains("secret"));
+        assert!(text
+            .contains("Accept: text/plain\r\nAccept: text/html\r\nContent-Type: text/plain\r\n"));
+    }
 
     // The same origin keeps fields. The idle connection has no more replies,
     // so these start with a server that closes.

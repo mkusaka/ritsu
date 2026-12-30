@@ -319,6 +319,7 @@ row itself only when new evidence confirms or refines it.
 | 0285 | 2026-12-30 | Automatically hold virtual time for blocking jobs | rejected | A job waiting for a one-hour virtual timer would prevent its own release. | [Clock test](dial.md#4-virtual-time) |
 | 0286 | 2026-12-30 | Duplicate list dialing in the prototype | rejected | The prototype takes one address and the HTTP client already uses an eight-attempt race in the default runtime. | [Call paths](dial.md#1-deadlines-and-broken-families) |
 | 0287 | 2026-12-30 | Transfer HTTP/2 scratch directly to a queued head | rejected | Memory alone cannot cover the 1 MiB output cap; saving 2 of 16 counter updates needs a new retryable ledger transition and saves no locks. | [Serial counts](http2-api.md#serial-reply-cost) |
+| 0288 | 2026-12-30 | Select redirect headers in one stable pass | adopted | One predicate combines the 3 content and 6 preference names so the proof covers a simultaneous GET rewrite and origin change without a second compaction or new storage. | [Redirect fields](http-client-proof.md#redirect-fields) |
 
 ## Sources that disagree
 

@@ -3239,3 +3239,13 @@ stable permutation and first choices over the production steps; suppressing
 the switch failed verification. This trusts the standard family query and
 does not prove async scheduling. How often do isolated server failures rather
 than family failures determine the remaining deadline in deployments?
+
+## 2026-12-30 — Redirect origin and header isolation
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/redirects.rs scripts/http-client-proof.py`
+verified the [production steps](http-client-proof.md#redirect-fields) and rejected
+10 new wrong rules. The header history covers arbitrary origin pairs and never
+restores credentials. `cargo +stable test --locked -p ritsu-http --test client`
+includes a return to the first origin. Authority parsing, text adapters and
+async sequencing remain tested boundaries. Can a contract for derived key
+equality connect canonical host bytes to pool lookup?

@@ -7,7 +7,7 @@ use crate::{
     body::Body,
     client::{ClientConnection, ConnectionConfig},
     proto::{Headers, InvalidHeader, Method, ResponseHead},
-    url::{Origin, Scheme, Url},
+    url::{origins, Origin, Scheme, Url},
     Error,
 };
 use ritsu::{
@@ -400,9 +400,10 @@ impl<C: Connect> Client<C> {
             let Some(next) = next else {
                 return Ok(response);
             };
-            let moved = next.origin() != url.origin();
+            let moved = !next.origin().same_as(url.origin());
             let downgrade =
                 url.origin().scheme() == Scheme::Https && next.origin().scheme() == Scheme::Http;
+            let get;
             body = match redirect(
                 code,
                 method == Method::Head,
@@ -415,13 +416,16 @@ impl<C: Connect> Client<C> {
                 Redirect::Stop => return Ok(response),
                 Redirect::Get => {
                     method = Method::Get;
-                    headers.retain(|name| !describes_content(name));
+                    get = true;
                     Body::empty()
                 }
-                Redirect::Keep(body) => body,
+                Redirect::Keep(body) => {
+                    get = false;
+                    body
+                }
             };
-            if moved {
-                headers.retain(|name| describes_content(name) || is_preference(name));
+            if origins::filter_needed(get, moved) {
+                headers.retain(|name| origins::forward(name.as_bytes(), get, moved));
             }
             url = next;
         }
@@ -500,26 +504,6 @@ impl<C: Connect> Client<C> {
         let idle = std::mem::take(&mut *self.0.pool.idle.lock().unwrap());
         drop(idle);
     }
-}
-
-fn describes_content(name: &str) -> bool {
-    ["content-type", "content-encoding", "content-language"]
-        .iter()
-        .any(|known| name.eq_ignore_ascii_case(known))
-}
-
-/// Fields without identity. Anything unknown could be a credential.
-fn is_preference(name: &str) -> bool {
-    [
-        "accept",
-        "accept-encoding",
-        "accept-language",
-        "cache-control",
-        "range",
-        "user-agent",
-    ]
-    .iter()
-    .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 /// A response whose body is still on its connection.
