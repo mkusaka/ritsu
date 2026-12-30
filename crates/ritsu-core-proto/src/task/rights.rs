@@ -367,7 +367,10 @@ impl<S, W> Cells<S, W> {
             let own = Owned::new(&self.stage);
             stage = Some(own);
         }
-        Finished { waker, stage }
+        let released = Finished { waker, stage };
+        #[cfg(verus_only)]
+        proof! { assert(released.stage is Some == bit(old, state::DONE)); }
+        released
     }
 }
 
@@ -529,25 +532,26 @@ impl<'a, S, W> Running<'a, S, W> {
             stage = Some(own);
         }
         // Whoever waits is called, and an output that nobody wants is dropped.
+        let released = Finished { waker, stage };
         #[cfg(verus_only)]
-        proof! { assert(purse.waker is None && purse.stage is None); }
-        Finished { waker, stage }
+        proof! {
+            assert(purse.waker is None && purse.stage is None);
+            assert(released.stage is Some == !bit(old, state::HANDLE));
+        }
+        released
     }
 }
-
-/// A handle that waits for nothing, and the waker that it had.
-type Kept<K> = (Side<Option<K>>, Option<K>);
 
 /// The outcome of a poll of the handle. The values that it replaced are code of a user, so the
 /// caller drops them.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Waited<'a, S, K, P> {
     /// The end of the task calls the new waker.
-    Pending(Side<Option<K>>, Option<K>),
+    Pending(Option<K>),
     /// The output is there. Nobody calls a waker. The last one was still in the cell.
     Ready(Owned<'a, S>, Option<K>, Option<K>),
     /// The new waker could not be made. The handle is as before.
-    Failed(Side<Option<K>>, P),
+    Failed(P),
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -572,23 +576,23 @@ impl<S, K> Cells<S, Option<K>> {
         // Whoever has seen that the task is done gets the output.
         with Tracked(ended): Tracked<Option<Ended>>
         requires
-            self.is_sound(), side.is_of(self), clone.requires(()), ended is Some ==> self.knows(ended->0),
+            self.is_sound(), *old(slot) is Some, (*old(slot))->0.is_of(self), clone.requires(()), ended is Some ==> self.knows(ended->0),
             forall|waker: &K| #[trigger] same.requires((waker,)),
         ensures match out {
-            Waited::Pending(side, _) => side.is_of(self) && ended is None,
-            Waited::Ready(stage, _, _) => self.owns_stage(&stage) && has_output(stage.value()),
-            Waited::Failed(side, _) => side.is_of(self) && ended is None,
+            Waited::Ready(stage, _, _) => *final(slot) is None && self.owns_stage(&stage) && has_output(stage.value()),
+            _ => *final(slot) is Some && (*final(slot))->0.is_of(self) && ended is None,
         },
     ))]
     #[inline(always)]
     pub(super) fn wait<P>(
         &self,
-        side: Side<Option<K>>,
+        slot: &mut Option<Side<Option<K>>>,
         same: impl FnOnce(&K) -> bool,
         clone: impl FnOnce() -> Result<K, P>,
     ) -> Waited<'_, S, K, P> {
         #[cfg(verus_only)]
         proof! { broadcast use some_rings; }
+        let Some(side) = slot.take() else { broken() };
         #[cfg(verus_only)]
         proof_with! { Tracked(ended) }
         let reclaimed = self.reclaim(side);
@@ -603,11 +607,17 @@ impl<S, K> Cells<S, Option<K>> {
         if !own.waker.holds(same) {
             match clone() {
                 Ok(new) => old = own.waker.replace(Some(new)),
-                Err(panic) => return Waited::Failed(own.keep(), panic),
+                Err(panic) => {
+                    *slot = Some(own.keep());
+                    return Waited::Failed(panic);
+                }
             }
         }
         match own.arm() {
-            Ok(side) => Waited::Pending(side, old),
+            Ok(side) => {
+                *slot = Some(side);
+                Waited::Pending(old)
+            }
             Err(missed) => {
                 let (stage, left) = missed.open();
                 Waited::Ready(stage, old, left)
@@ -617,23 +627,25 @@ impl<S, K> Cells<S, Option<K>> {
 
     /// Take the waker back without a new one, or the output if the task is done.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires self.is_sound(), side.is_of(self),
+        requires self.is_sound(), *old(slot) is Some, (*old(slot))->0.is_of(self),
         ensures match out {
-            Ok((side, _)) => side.is_of(self),
-            Err((stage, _)) => self.owns_stage(&stage) && has_output(stage.value()),
+            Ok(_) => *final(slot) is Some && (*final(slot))->0.is_of(self),
+            Err((stage, _)) => *final(slot) is None && self.owns_stage(&stage) && has_output(stage.value()),
         },
     ))]
     pub(super) fn forget(
         &self,
-        side: Side<Option<K>>,
-    ) -> Result<Kept<K>, (Owned<'_, S>, Option<K>)> {
+        slot: &mut Option<Side<Option<K>>>,
+    ) -> Result<Option<K>, (Owned<'_, S>, Option<K>)> {
+        let Some(side) = slot.take() else { broken() };
         #[cfg(verus_only)]
         proof_with! { Tracked(None) }
         let reclaimed = self.reclaim(side);
         match reclaimed {
             Ok(mut own) => {
                 let waker = own.waker.replace(None);
-                Ok((own.keep(), waker))
+                *slot = Some(own.keep());
+                Ok(waker)
             }
             Err(missed) => Err(missed.open()),
         }

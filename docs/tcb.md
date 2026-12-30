@@ -220,6 +220,19 @@ entries) and `priority_ids_and_active_bound` (idle reservation). The frame
 and field adapters supply values, not verified implementations of those
 codecs. See [stream contracts](http2-proof.md).
 
+### Task result receiver
+
+[Receiver slots](core-scopes-proof.md#result-ownership) require a side paired
+with the same allocation and a truthful `has_output` for the concrete stage.
+The word proof uses its existing atomic invariant, not a native memory-order
+proof. Delivery still relies on faithful waker cloning, the matching ready
+key, `Ended` retaining a raced result, normal destruction and no leaked
+handle. `no_waker_stays_behind_after_the_end`,
+`abandoned_ordered_wait_keeps_front_and_releases_parent`,
+`finish_during_a_scan_keeps_the_exact_generation` and
+`detach_on_either_side_of_finish_and_join_after_take` exercise these paths,
+not all races. No new verifier axiom.
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

@@ -284,6 +284,39 @@ impl Drop for Loud {
 }
 
 #[test]
+fn detach_on_either_side_of_finish_and_join_after_take() {
+    let runtime = runtime(1);
+    let drops = Arc::new(AtomicUsize::new(0));
+    let gate = Gate::default();
+    let passed = gate.clone().passed();
+    let first = Loud(drops.clone(), false);
+    let early = runtime.spawn(async move {
+        passed.await;
+        first
+    });
+    drop(early.detach_on_drop());
+    gate.open();
+    wait_until(|| drops.load(SeqCst) == 1);
+
+    let late = runtime.spawn(std::future::ready(Loud(drops.clone(), false)));
+    wait_until(|| late.is_finished());
+    drop(late.detach_on_drop());
+    wait_until(|| drops.load(SeqCst) == 2);
+
+    let mut taken = runtime.spawn(std::future::ready(Loud(drops.clone(), false)));
+    let output = block_on(&mut taken).unwrap();
+    let mut set = runtime.join_set();
+    let key = set.add(taken);
+    let (joined, result) = block_on(set.join_next()).unwrap();
+    assert!(joined == key && cancelled(&result));
+    assert!(block_on(set.join_next()).is_none());
+    runtime.shutdown(LIMIT).unwrap();
+    assert_eq!(drops.load(SeqCst), 2);
+    drop(output);
+    assert_eq!(drops.load(SeqCst), 3);
+}
+
+#[test]
 fn dropping_a_collection_drops_every_child_and_every_result() {
     let drops = Arc::new(AtomicUsize::new(0));
     let runtime = runtime(2);
