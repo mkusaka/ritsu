@@ -3780,3 +3780,14 @@ of connection credit the reader consumed 65,536 bytes even beside 99.
 Run `cargo +stable test --locked -p ritsu-http-proto --features unstable-h2 --lib h2::streams::tests -- --nocapture`.
 These tests assume storage and peer service, not wire delivery. Is the extra
 memory worth the progress under a measured upload workload?
+
+## macOS counter test isolation
+
+The macOS workspace test shared the prototype's process-global counters
+between unit tests. `cargo +stable test --locked -p ritsu-core-proto
+--all-features --lib` reproduced the CI failure: the observation test found
+40,016 polls where it expected 40,000. The macOS readiness suite and the
+optional whole-workspace demo repeat now run the prototype with nextest,
+which starts a fresh process for each test. The rest of the workspace still
+uses Cargo's test harness. This is test isolation, not a runtime change or a
+proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.
