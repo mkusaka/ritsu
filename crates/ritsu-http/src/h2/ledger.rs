@@ -143,7 +143,8 @@ pub(super) fn shrink<C: Counter>(
         && *old(through) + old(pages)@[0].0.len() - *old(offset) <= u32::MAX,
     ensures r.is_some() == (old(pages)@.len() > 0),
         r.is_some() ==> ({
-            let (page,charge,start) = r.unwrap();
+            let (page,charge,start,wait) = r.unwrap();
+            &&& wait == (!eof && old(pages)@.len() == 1)
             &&& (page,charge) == old(pages)@[0] && start == *old(offset)
             &&& final(pages)@ == old(pages)@.skip(1) && *final(offset) == 0
             &&& *final(through) == *old(through) + page.len() - start
@@ -154,12 +155,14 @@ pub(super) fn take<T>(
     pages: &mut VecDeque<(Vec<u8>, T)>,
     offset: &mut usize,
     through: &mut u32,
-) -> Option<(Vec<u8>, T, usize)> {
+    eof: bool,
+) -> Option<(Vec<u8>, T, usize, bool)> {
+    let wait = !eof && pages.len() == 1;
     let (page, charge) = pages.pop_front()?;
     let start = *offset;
     *offset = 0;
     *through += (page.len() - start) as u32;
-    Some((page, charge, start))
+    Some((page, charge, start, wait))
 }
 
 #[cfg_attr(verus_only, verus_spec(

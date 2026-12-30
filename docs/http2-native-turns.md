@@ -41,6 +41,52 @@ grace. Refresh the registration on a waker change. A virtual-clock test
 checks the original wake at 1000 ms and a new 7 ms grace. These are tests,
 not a proof of async wake delivery or evidence about CPU or p99.
 
+## One less probe between upload pages
+
+The warm 1 MiB POST now takes **205 mailbox locks instead of 268** at
+`ac75428d`. Predict one fewer empty probe at each of 63 nonfinal page
+boundaries; require fewer locks with unchanged I/O, signals, handler polls
+and charges. On stable 1.101.0 run `cargo +stable test --locked -p ritsu-http
+--lib warm_upload_counts -- --nocapture`. Both runs took 131 reads, 34 writes,
+66 handler polls, 65 wakes and 65 driver signals. The test checks 33 window
+updates on this schedule, endpoint size against the old fields and final
+budget. This is not a timing result.
+
+The [x64 profile](https://github.com/mkusaka/ritsu/actions/runs/52693201838)
+explains why an input change alone cannot cover both transports. Hosts 1–2,
+4,096 uploads per cell, rounded ranges per request. Receives exclude EAGAIN;
+bytes are 1 MiB divided by that count, not measured buffer sizes. Writes
+count sendto or writev, not frames. The last three columns are sampled server
+microseconds, not comparable counts of runtime events.
+
+| Plain | Receives | Bytes | EAGAIN | Writes | Handler | Budget/mail | Runtime scheduling |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| hyper on Tokio | 133–134 | 7841–7902 | 10–22 | 18–22 | 7 | 0 | 24–28 |
+| hyper on Ritsu | 133–136 | 7717–7906 | 35–63 | 18–23 | 4–6 | 0 | 16–18 |
+| Native | 168 | 6225–6230 | 54–64 | 29 | 38–45 | 11–22 | 39–67 |
+
+Native spends 38–74 more sampled microseconds in kernel networking than
+hyper on Ritsu plain, but under TLS it takes **72–73** successful receives
+versus 152–163 there and 149–175 on Tokio. Native TLS still spends 39–49
+on the handler and 45–72 scheduling versus 5–6 and 14–17 on Ritsu.
+The profiles do not count hyper handler polls, wakes or page charges. Neither
+near-zero plain copy samples nor zero samples in a native-specific group
+establish zero work. See [bulk counts](http2-measure.md#bulk-body-counts):
+16 KiB moved and 28 window updates with short remainders, a different peer
+schedule. Keep separate header reads and collect before the next full page:
+reading ahead previously raised updates to 48. There is no spare page in
+the single input buffer. Keep all 64 reservations and refunds in this replay.
+
+After taking the last queued page before EOF, the sole reader waits for a
+stored or future signal instead of locking just to find the queue empty.
+`ledger::take` proves the hint exactly for one queued page and no EOF. The
+negative control removes the EOF check. Notification delivery is not part
+of that proof: DATA, trailers, discard and close signal after publication.
+A stale signal only triggers another locked check. The endpoint clears the
+hint before waiting, byte reads or sending, since another wait could consume
+the signal. No hint crosses cancellation of the wait. A byte read leaving a
+suffix and a cancelled wait are tested in `chunk_wait_rechecks_after_cancellation_and_mixed_reads`.
+
 ## First receipt check
 
 Against `7e49c22c`, predict one fewer mailbox acquisition per terminal send

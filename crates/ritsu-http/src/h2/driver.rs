@@ -284,6 +284,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 request,
                 mail: mail.clone(),
                 started: false,
+                wait_for_page: Default::default(),
             };
             let task = self.tasks.spawn(async move {
                 if guarded(|| async move { handler(endpoint).await }).await != Some(Ok(())) {

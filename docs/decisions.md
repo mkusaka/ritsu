@@ -347,6 +347,7 @@ row itself only when new evidence confirms or refines it.
 | 0313 | 2026-12-30 | Separate deadlines in the new core without the direct handoff | rejected | CPU/reply on x64 was 0.997 and 1.007 of the control at 5k singles and 1.060 and 1.042 at 20k. | [Repeat](research-light-load.md#result-of-the-repeat) |
 | 0314 | 2026-12-30 | Require an idle permit on both HTTP/1 reuse paths | adopted | One unconstrained poll yields a single-use permit only for Pending with no buffered input, so direct and pooled attempts share the same gate. | [Idle checkout](http-client-proof.md#one-poll-input-check) |
 | 0315 | 2026-12-30 | Pass HTTP/1 loop permits by value and consume the handler error before awaiting conclusion | adopted | The checked transitions need no runtime log, and the sample connection future was 1504 bytes against 1520 before and 1536 with a separate success flag. | [Loop and layout](http-server-proof.md#across-requests) |
+| 0316 | 2026-12-30 | Wait before probing an HTTP/2 upload queue just drained before EOF | adopted | A warm 1 MiB upload took 205 mailbox locks instead of 268 with the same 131 reads, 34 writes and 65 handler wakes. | [Counts and proof boundary](http2-native-turns.md#one-less-probe-between-upload-pages) |
 
 ## Sources that disagree
 
