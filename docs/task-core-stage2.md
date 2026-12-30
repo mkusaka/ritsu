@@ -161,14 +161,16 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 | The order of two sources, or of a source and a time limit | That of the events. A source is ready once its driver has seen the event, so code that promises more asks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does |
 | CPU and p99 | No worse than now where the [conditions](#conditions) look. Other loads can be, see the [report](task-core-report.md) |
 
-### Owner decision: Full on an assigned seat
+### Owner decision: capacity handoff
 
-If a later handoff design passes review, should `try_spawn` return `Full`
-when the last seat is reserved for a waiter that has not polled? Reserving
-only that seat prevents immediate submissions from overtaking the waiter;
-the caller must poll or drop it to release it. The present core does not
-reserve a seat on wake. The [handoff trial](progress.md#capacity-handoff-during-waker-replacement)
-was rejected; no behavior changes here.
+**Open:** Should `try_spawn` return `Full` when the last seat has been handed to
+a waiting submission that has not polled yet? The present core allows an
+immediate submission to take it. The revised prototype still reserves only
+that seat: the [FIFO bound](core-park-proof.md#retry-admission) is independent
+of immediate traffic, but the waiter can hold its seat indefinitely by neither
+polling nor dropping it. Other free seats remain available. The
+[refused trial and its repair](progress.md#capacity-handoff-during-waker-replacement)
+do not decide the public behavior.
 
 ## What falls away from the earlier plan
 

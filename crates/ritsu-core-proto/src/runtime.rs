@@ -1425,6 +1425,24 @@ impl Spawner {
         Ok(self.taken_seat())
     }
 
+    /// Public adapter: share the scope line, but return the permit on shutdown.
+    #[allow(dead_code, reason = "the public adapter is wired at core replacement")]
+    pub(crate) async fn retry_seat(&self) -> Result<Seat, NoRoom> {
+        crate::base::checkpoint().await;
+        if !self.is_open() {
+            return Err(NoRoom::Closed);
+        }
+        let seat = match self.try_seat() {
+            Some(seat) => seat,
+            None => self.seat().await?,
+        };
+        if self.is_open() {
+            Ok(seat)
+        } else {
+            Err(NoRoom::Closed)
+        }
+    }
+
     /// The same without waiting.
     pub(crate) fn try_seat(&self) -> Option<Seat> {
         let current = current();
@@ -1541,6 +1559,10 @@ impl Spawner {
         handle
     }
 }
+
+#[cfg(all(test, not(ritsu_model)))]
+#[path = "runtime/retry_tests.rs"]
+mod retry_tests;
 
 /// The place of one task in a runtime. Dropping it gives the place back.
 pub(crate) struct Seat(Option<Spawner>);

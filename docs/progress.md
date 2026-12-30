@@ -3719,6 +3719,22 @@ queue. The first scope alarm can no longer overwrite its successor. See the
 When a searcher finds work, is it worth waking another for a second offer
 rather than waiting for the watcher? [Neither policy was timed](core-skipped-wakes.md#open-the-muted-call-for-spare-work).
 
+## 2026-12-30 — Public capacity wakes are retries
+
+The ten [admission ports](../crates/ritsu-core-proto/src/runtime/retry_tests.rs)
+failed against the prototype grant wait and passed with `retry_seat`. Run
+`cargo +stable test --locked -p ritsu-core-proto --lib retry_tests` for those,
+refusal before cancellation and coexistence with FIFO grants. `--test room_loom
+retry_ -- --nocapture` covered 73 executions in five bounded races, including
+panic versus cancellation and two returns settling together. These are not
+proofs of the stock atomics or callback progress.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 22 obligations and rejected six FIFO and ten retry controls. See
+[locked history claims, assumptions and operation counts](core-park-proof.md#retry-admission).
+The public runtime is unchanged. Will all ten original cases pass through
+the adapter at the next rehearsal, including result and cleanup ordering?
+
 ## Mixed capacity waits
 
 2026-12-30 — Decision 0341 rejects strict grant priority. By inspection of
@@ -3729,6 +3745,27 @@ holder. Repeat with another grant: the retry never gets a wake, even if all
 holders finish promptly. The mixed test instead drops the grant with no
 successor queued. Counting debits and bounding callback chains do not prove
 progress. How can both lines get turns without reserving a seat for a retry?
+
+2026-12-30 — The grant-first rule above failed the review schedule: queue a
+fresh grant before each return and an older retry never wakes. The opposite
+priority starves grants. With one and three seats, `cargo +stable test --locked
+-p ritsu-core-proto --lib flood_` failed both grant floods under the first
+rule and both retry floods under the second. Alternating contested seats
+passed all four. `--lib retry_tests` passed 18 cases including the ten ports,
+a stolen offer and an idle receiver. `--test scopes --test scope_time --test
+limit` passed 28. `--test room_loom retry_ -- --nocapture --test-threads 1`
+explored 228 executions across eight races, including expiry versus poll,
+stale expiry and failure versus cancellation. The model supplies the timer
+callback; the idle regression uses the real process timer.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 28 obligations and rejected 18 controls including both fixed
+priorities. The [selection bound](core-park-proof.md#retry-admission) assumes
+valid locked inputs and counts older rearmed retries, not successful
+admissions or elapsed time. The stock scan formerly in `try_take` remains
+unverified under `attempt`; the handoff bit set by `compete` when another
+caller spends an offer is also outside Verus. Is the cost of expiring mixed
+offers acceptable at the adapter rehearsal? No performance result yet.
 
 ## 2026-12-30 — Recovery moves a registration, not an input
 
@@ -3804,31 +3841,67 @@ Run `cargo +stable test --locked -p ritsu-http-proto --features unstable-h2 --li
 These tests assume storage and peer service, not wire delivery. Is the extra
 memory worth the progress under a measured upload workload?
 
+## FIFO capacity handoff
+
+2026-12-31 — `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests::rejected_`
+failed twice on `df213da7`: a younger grant got the first wake, and an
+immediate take spent A's offer before poll. Now all 21 admission tests pass
+(`--lib retry_tests`), including the ten rehearsal ports. In the ports an
+immediate refill of the last assigned seat must fail; the selected waiter
+can refill inside the callback. The original ten still pass on the unchanged
+public core, not through a replacement adapter. `--test room_loom --
+--nocapture --test-threads 1` passed 13 cases, including 813 executions of
+return versus cancellation and immediate submission. This is bounded testing.
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/room.rs scripts/room-proof.py`
+verified 20 obligations and rejected 12 controls. With `a` older runtime
+tickets at most `a` returned seats pass, regardless of immediate traffic.
+[Proof premises and static counts](core-park-proof.md#retry-admission):
+stock hits still take 33 instructions to acquire and 25 to return on arm64
+macOS. No timing claim or proof of the stock atomics or wake delivery.
+Open: [accept Full for an already assigned seat](task-core-stage2.md#owner-decision-capacity-handoff)
+at replacement.
+
 ## Capacity handoff during waker replacement
 
-2026-12-31 — Decision 0362 rejects `564ff55e` by inspection. With one seat,
-A's old registered waker owns the seat and releases it on its last drop.
-A's next poll installs a replacement, unlocks, and drops the old waker.
-That release selects A; the replacement callback panics once before
-scheduling it. `Delivery::wake` refunds the selection. The running poll
-then finds neither a grant nor closure, returns `Pending` with a stale
-ticket, and never rejoins. Immediate holders can take and return the seat
-without notifying A. A second waiter would receive the refund but could
-not notify A either. The FIFO proof assumes the watched ticket stays live;
-the test of replacement during seat release uses a nonpanicking callback.
-Can a running poll settle a refund without leaving an unregistered wait?
+2026-12-31 — Reject `564ff55e`: A's displaced waker owns the only seat.
+Dropping it releases the seat to A, whose replacement waker panics before
+scheduling. Delivery refunds A; the running poll saw neither service nor
+closure and returned `Pending` with a dead number. The new regression was
+red on that revision. The revised poll decides from the locked state after
+foreign code: keep a waiting binding, claim, report closure, or enroll once
+from scratch. No retry loop, priority change, expiry, or change to `Full`.
 
-A revision that decides under the lock after it has dropped the old waker
-closes this schedule for a plain wait. Decision 0371 rejects it because the
-same loss remains for `Scope::reserve`. That poll registers one waker with the
-seat line and then with the close observer of the scope. If the last old clone
-sits in the observer, its drop returns the seat after the line has decided to
-wait. The replacement panics once, the refund removes the ticket, and the outer
-poll returns `Pending`. In a test with one seat and with one or two waiters
-behind it, four later free seats woke nobody. It needs a waker that panics
-before it schedules. A waker that fails after the task poll has returned cannot
-be helped, but this poll could still look again. Can every poll that combines a
-seat with another registration end with a look at its ticket?
+### Foreign code at the line boundary
+
+| Call outside the room lock | What it can change before control returns |
+| --- | --- |
+| Cooperative `wake_by_ref` before an unregistered take (also in the retry adapter's checkpoint) | Can take or release capacity, enroll or cancel other waits, or close; this operation has no ticket yet, and the budget path supplies its own notification rather than parking a ticket. |
+| `Context` waker clone before locking, including preparation after a refund | A raw clone can run arbitrary code or unwind; it can release, claim or withdraw other tickets, trigger delivery and refund of the saved ticket, or close; the next decision reads the current state under the lock. |
+| Drop of the displaced binding | Can synchronously return a seat, select or refund this ticket, or close; the poll rechecks all of those outcomes after disposal. |
+| Drop of an unused binding after claim, direct take, closure or ticket exhaustion | Can do the same, but the result is already decided and no binding is about to be parked. |
+| `Later::run`, including from a return, rejection, close or cancellation | Wakes can poll or drop other futures, claim or return a selection, enroll new tickets, or close. A successful claim or withdrawal wins over a subsequent failed wake for the same number. A panic hook and the discarded payload's destructor can also reenter before the refund; refund consults the locked state and forwards only live reservations. |
+| Retirement of a withdrawn waker (or a discarded deferred wake) | Its destructor can reenter or panic; removal and forwarding are already decided, and `Take::drop` and `Place::drop` deliver forwarded notices before retiring their own binding. |
+| Destruction of a captured future or of a scope/runtime permit | `Take` contains no user future; the enclosing adapter's destructor can take, release, close, or cancel before or after `Take::drop`. Task and scope cleanup can defer delivery until after internal cleanup. No room lock is held across user destruction. |
+| Scope close/deadline observers polled alongside admission | Separate from the FIFO: their clone, retirement and notification can also reenter. The proof boundary is the room's locked decision, not the whole surrounding future. |
+
+All 22 tests in `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests`
+pass with the repair. `cargo +stable test --locked -p ritsu-core-proto --test
+room_loom -- --show-output --test-threads=1` passed 16 tests. The two- and
+three-waiter replacement matrices explore 64 and 384 callback/withdrawal
+cases, respectively, with 1,272 and 13,938 complete executions. They include
+a return from the displaced destructor (which can also panic), independent
+wake behavior per waiter, and optional concurrent withdrawal of a successor.
+Separate cases race refund against claim and close the room from a fresh
+waker clone. These are bounded checks of the actual room, not arbitrary
+callback execution or liveness.
+
+The Verus [room proof](core-park-proof.md#retry-admission) verified 21
+obligations (`verus --cfg verus_only crates/ritsu-core-proto/proofs/room.rs`).
+It includes withdrawal and refund of the watched number and counts refunds
+of other tickets toward the service bound. Public adapter wiring and
+[the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
+remain open.
 
 ## Proof assumption audit
 

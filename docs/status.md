@@ -44,7 +44,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 ## For the owner to decide
 
-- Whether an eventual [capacity handoff](task-core-stage2.md#owner-decision-full-on-an-assigned-seat) should count an assigned but unclaimed seat as `Full`.
+- Whether an eventual [capacity handoff](task-core-stage2.md#owner-decision-capacity-handoff) should count an assigned but unclaimed seat as `Full`.
 - Six [first-program API choices](api-review.md#five-first-programs-ranked-proposals), especially file write names and timeout phases before 1.0.
 - Whether [accepted connections](task-core-stage2.md#connection-ownership-at-accept) should own detached work and impose a 900-second lifetime.
 - Whether to trade up to 5,504,924 extra bytes per connection for [HTTP/2 receive progress](http2-window-sharing.md) beside unread bodies. Keep 1 MiB for now.
