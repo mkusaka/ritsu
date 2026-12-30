@@ -359,7 +359,10 @@ impl<W: AsyncWrite + 'static> Shared<W> {
     }
 
     fn poll_flush(&self, cx: &mut Context<'_>, side: Side) -> Poll<io::Result<()>> {
-        let mut loan = ready!(self.sending(cx));
+        // Borrow the return slot instead of moving the whole sender again.
+        let Poll::Ready(ref mut loan) = self.sending(cx) else {
+            return Poll::Pending;
+        };
         let sender = loan.sender.as_mut().unwrap();
         ready!(self.poll_records(sender, cx, side));
         sender.poll_flush(cx, side)
@@ -405,7 +408,9 @@ impl<W: AsyncWrite + 'static> Shared<W> {
         cx: &mut Context<'_>,
         parts: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let mut loan = ready!(self.sending(cx));
+        let Poll::Ready(ref mut loan) = self.sending(cx) else {
+            return Poll::Pending;
+        };
         let mut batch = Batch {
             shared: self,
             sender: loan.sender.as_mut().unwrap(),

@@ -90,13 +90,13 @@ removed one session reacquisition by `fe8b645d`.
 | Async operation | Locks at `759dcead` | At `fe8b645d` | Now | Task waker clones, all | Explicit atomics, all |
 | --- | --- | --- | --- | --- | --- |
 | Read | 3 + 7 + 0 = 10 | 6 + 6 + 0 = 12 | 3 + 6 + 0 = 9 | 0 | 0 |
-| Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 2 + 4 + 3 = 9 | 1 | 1 store + 4 reference updates |
+| Write | 1 + 5 + 3 = 9 | 2 + 5 + 3 = 10 | 2 + 4 + 2 = 8 | 1 | 1 store + 4 reference updates |
 
 Read drives `push` before each of two plaintext attempts and at input, plus
 one feed that also reports failure. Each empty push saves the return lock;
 buffered plaintext alone goes from 4 to 3 locks. Write checks permission,
-collects three times and accepts once, sharing the middle collection lock. Register,
-finish and wake-all take three fan-out locks; register clears the wake hint.
+collects three times and accepts once, sharing the middle collection lock. Register and
+finish take two fan-out locks; register clears the wake hint.
 The stored task waker and the fan-out Arc used to construct the inner waker
 each add one increment and decrement. With a no-op task waker subtract two.
 A loan adds one return lock and no clone or explicit atomic on these paths. A busy probe takes a second lock and one
@@ -168,7 +168,58 @@ CPU duplicates were within .992 to 1.012.
 | Upload | 1.000, 1.007, .915, .997 | 1.001, 1.011, .912, .990 | passes |
 
 The small exchange costs about 110 to 250 ns more than 2.3 to 3.0 µs for both ends
-together. Two more locks do not explain all of it. Reducing it is in work.
+together. The timings do not isolate individual causes.
+
+### Small exchange work counts
+
+On stable 1.101.0 compare the same driver with `835c8ec0` sources, `305d7092`
+and the return-slot change. Predict one less fan-out lock per completion and
+no move from `sending`'s return slot to a second local. Require fewer locks,
+unchanged storage and payload checks, then repeat the four-host screen above
+before drawing a CPU conclusion. As above, count successful locks in temporary
+archives. Count entries to `poll_idle`, `register`, `finish`, `sending` and the
+rustls calls with relaxed counters too. Sample around each await in
+`perf/h1cost.rs`, excluding warm-up; divide each total by 40 (20 exchanges,
+two directions). The smooth pipe yields once in **flush**, not write.
+
+| Per direction | Locks old / 305d7092 / revised | `poll_idle` calls | Loans | Transport polls, all | `wants_write` / `write_tls` / `process_new_packets`, all |
+| --- | --- | --- | --- | --- | --- |
+| `write_all` | 9 / 9 / 8 | 3 / 2 / 2 | 0 / 1 / 1 | 1 | 4 / 1 / 0 |
+| `flush` | 9 / 11 / 10 | 5 / 5 / 5 | 0 / 2 / 2 | 2 | 2 / 0 / 0 |
+| `read_exact` | 10 / 9 / 9 | 3 / 0 / 0 | 0 / 0 / 0 | 1 | 3 / 0 / 1 |
+
+The extra return locks on both flush polls outweigh the saving on read.
+The idle calls removed by the earlier change did not poll the transport.
+There are no empty `write_tls` calls. In all arms write, flush and read
+register 1, 2 and 0 times. Each registration clones one task waker and one
+fan-out Arc and clears the hint with a release store. Write drops both;
+flush consumes the first task waker by waking it and drops the second, and
+drops both inner wakers. The yield adds a release store and the default
+`Wake::wake_by_ref` Arc clone/drop. Thus per exchange: six task clones,
+four drops and two wakes, eight fan-out Arc increment/decrement pairs and
+eight hint stores, excluding mutex and executor internals. No loan clones a
+waker here. Completion now takes both entries at once as `wake_all` already
+does. Only the loan holder registers; a concurrent wake can take the entries
+first, but cannot insert one. Wake the other side and drop our own after
+unlock. This saves four acquisitions per exchange: **56 / 58 / 54**.
+
+For x86-64 Linux copy `perf/h1cost.rs` into `crates/ritsu-tls/examples/` in
+each archive and run `cargo +stable rustc --locked --release --target
+x86_64-unknown-linux-gnu -p ritsu-tls --example h1cost -- --emit=asm`.
+The 248-byte `memcpy` sites initialize boxed transport futures (two starts
+per direction), not sender loans. The original adapter lent nothing. At
+`305d7092` the ready path immediately after `Shared::sending` copies five
+16-byte chunks and one word to unwrap the loan. Borrowing that slot removes
+six 88-byte moves (72 load/store instructions in those copy sequences, not a
+net instruction count). The 80-byte sender still moves through acquisition
+and restoration. Forcing inlining through the gate still left stack copies;
+boxing would add an allocation. Neither is used.
+
+On arm64 the pipe's `TlsStream` / `Shared` / `Wakers` sizes stay at
+184 / 1,376 / 56 bytes from `305d7092`; the old shared value was 1,352.
+No field, buffer limit or allocation changed. The small exchange still
+allocates eight times with no reallocations and counts 838 payload and pipe
+bytes. These are work counts, not evidence that the timing gap has closed.
 
 ## What the verifier checks
 

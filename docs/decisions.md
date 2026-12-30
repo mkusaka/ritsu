@@ -322,6 +322,8 @@ row itself only when new evidence confirms or refines it.
 | 0288 | 2026-12-30 | Replay h2spec 6.3/2 with zero stream credit | adopted | The five-byte response can retire stream 1 before PRIORITY arrives, so hold back DATA and require reset code 6 instead of treating DATA as success. | [Wire check](http2-design.md#h2spec-differences) |
 | 0289 | 2026-12-30 | Restore the receiver slot inside task rights | adopted | Two operations now prove preservation or consumption on the actual slot, including waker clone failure, without a second owner. | [Six controls](core-scopes-proof.md#result-ownership) |
 | 0290 | 2026-12-30 | Check the supervisor's three phases and restart window separately from panic conversion | adopted | The production transitions distinguish cancellation from end delivery without another future or a change to the budget. | [Run proof and six controls](core-scopes-proof.md#supervisor-runs) |
+| 0291 | 2026-12-30 | Borrow the TLS loan result and detach both completion wakers together | open | A warm small exchange drops from 58 locks to 54 and avoids six 88-byte moves without growing the connection; CPU and p99 await the four-host screen. | [Work counts](tls-proof.md#small-exchange-work-counts) |
+| 0292 | 2026-12-30 | Force TLS sender acquisition to inline or box the sender | rejected | Forced inlining retained stack copies on x64 and a separate box would add an allocation for an 80-byte sender. | [Assembly](tls-proof.md#small-exchange-work-counts) |
 
 ## Sources that disagree
 

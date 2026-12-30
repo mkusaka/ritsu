@@ -3249,3 +3249,12 @@ changes and the sliding budget. Twelve new negative controls were refused.
 bounded schedules. Neither the ready-key contract nor a reported run end
 proves concrete payload or destruction identity. Next carry that identity
 through the waker, saved result and spawned-run adapters.
+
+## 2026-12-30 — Warm TLS sender work
+
+[Counts and commands](tls-proof.md#small-exchange-work-counts): borrowing the
+loan result and collecting both wakers at completion remove six 88-byte moves
+and four locks per 125/125 exchange. The targeted TLS tests and six Loom cases
+passed. Both Verus roots still verify the same contracts; concrete callback
+delivery and transport behavior remain assumptions. Next rerun the four-host
+CPU and p99 screen, including the two large transfers.
