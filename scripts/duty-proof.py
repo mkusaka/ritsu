@@ -186,9 +186,13 @@ def check_delivery():
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
-            "let interval = Duration::from_millis(cadence.millis(first)); while !gate.stopped { "
+            "let mut first = true; let mut cadence = Cadence::new(true); let adaptive = lookout_watches(self.watch); "
+            "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
+            "let interval = Duration::from_millis(cadence.millis()); while !gate.stopped { "
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
-            "gate = bell.wait_timeout(gate, left).unwrap().0;",
+            'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
+            "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "
+            "for (turn, worker) in now.iter_mut().zip(&self.workers) { "
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
             '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
             "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, Action::Rest => { "
@@ -196,7 +200,10 @@ def check_delivery():
             "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
             'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
             "cadence.after_rest(start.elapsed().as_millis().min(u8::MAX.into()) as u8); first = true; "
-            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue;",
+            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; } "
+            "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
+            "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "
+            "let bit = 1 << w; let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0; "
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "

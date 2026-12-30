@@ -14,20 +14,20 @@ pub(crate) struct Cadence {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Cadence {
-    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0, !out.confirming))]
-    pub(crate) fn slow() -> Self {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0, out.confirming == startup))]
+    pub(crate) fn new(startup: bool) -> Self {
         Self {
             left: 0,
-            confirming: false,
+            confirming: startup,
         }
     }
 
     #[cfg_attr(verus_only, verus_spec(ms => ensures
-        ms == if first || self.left > 0 || self.confirming { FAST_MS } else { SLOW_MS },
+        ms == if self.left > 0 || self.confirming { FAST_MS } else { SLOW_MS },
         0 < ms <= SLOW_MS,
     ))]
-    pub(crate) fn millis(&self, first: bool) -> u64 {
-        if first || self.left > 0 || self.confirming {
+    pub(crate) fn millis(&self) -> u64 {
+        if self.left > 0 || self.confirming {
             FAST_MS
         } else {
             SLOW_MS
@@ -38,22 +38,26 @@ impl Cadence {
         final(self).left == if found { hold as int } else if old(self).left > 0 {
             old(self).left - 1
         } else { 0 },
-        final(self).confirming == (!found && retry && final(self).left == 0 && !old(self).confirming),
+        final(self).confirming == (!found && retry && old(self).left == 0 && !old(self).confirming),
     ))]
     pub(crate) fn sampled(&mut self, found: bool, retry: bool, hold: u8) {
-        let left = self.left.saturating_sub(1);
-        self.left = if found { hold } else { left };
-        // A changed turn buys one short confirmation, not another fast streak.
+        // A slow look can buy one fast confirmation; a fast look cannot.
         self.confirming = !found && retry && self.left == 0 && !self.confirming;
+        self.left = if found {
+            hold
+        } else {
+            self.left.saturating_sub(1)
+        };
     }
 
     #[cfg_attr(verus_only, verus_spec(ensures
         final(self).left == if old(self).left > elapsed { old(self).left - elapsed } else { 0 },
-        !final(self).confirming,
+        final(self).confirming == (final(self).left == 0 && elapsed as int >= SLOW_MS - FAST_MS),
     ))]
     pub(crate) fn after_rest(&mut self, elapsed: u8) {
         self.left = self.left.saturating_sub(elapsed);
-        self.confirming = false;
+        // The idle gap pays for a short baseline even if the hold expired.
+        self.confirming = self.left == 0 && u64::from(elapsed) >= SLOW_MS - FAST_MS;
     }
 }
 

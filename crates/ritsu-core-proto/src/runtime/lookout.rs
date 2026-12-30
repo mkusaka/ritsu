@@ -63,14 +63,12 @@ impl Shared {
         let mut before = vec![0; self.workers.len()];
         let mut now = before.clone();
         let mut first = true;
-        let mut cadence = Cadence::slow();
+        let mut cadence = Cadence::new(true);
         let adaptive = lookout_watches(self.watch);
         let mut gate = state.lock().unwrap();
         let mut start = Instant::now();
         loop {
-            // Sample startup (and the first turn out of rest) after one worker tick.
-            // Otherwise two full waits can already exhaust the rescue allowance.
-            let interval = Duration::from_millis(cadence.millis(first));
+            let interval = Duration::from_millis(cadence.millis());
             while !gate.stopped {
                 // No absolute deadline to overflow. Ignore spurious wakes.
                 let left = interval.saturating_sub(start.elapsed());

@@ -1,5 +1,9 @@
 # Where the adaptive lookout stops being fast
 
+This page records the original cadence and its counterexamples. The
+[current budget rule](lookout-budget.md) also charges confirmation at
+demotion and rearm to elapsed time; see the [updated replay](lookout-hold.md#replay-not-host-timing).
+
 **Keep the trial open.** Eight fast looks cover the original series replay,
 not every recurring stall. A series with a 15 ms period put 444 of 665
 children on the slow clock. The [screen](adaptive-lookout.md) can pass

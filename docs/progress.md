@@ -3854,3 +3854,15 @@ sample counts, not CPU or service times. A short Mac smoke exercised the
 active-gap and rest-separated probes; it is not a performance result.
 Does hold 100 meet the 3 ms p99 and the 5% rare-find CPU budget on both
 Linux architectures?
+
+## Adaptive lookout budget and progress
+
+2026-12-31 — The [production-clock proof](lookout-budget.md) bounds looks
+by `11L ≤ 2T + 9HF + 9` for any hold. It exposed a second way to spend
+unfunded fast ticks: retry at demotion or rearm cold after a short rest.
+The clock now requires a slow sample or sufficient rest time, respectively.
+Run `bash scripts/check.sh affected` for the budget and verus-tla roots;
+`scripts/lookout-control.sh` changes the production bodies, not the model.
+The virtual replay still puts hold 100 at about 2 ms for 9–30 ms gaps;
+this is not a host result. Does the corrected clock pass the unchanged
+native acceptance gates on both Linux architectures?

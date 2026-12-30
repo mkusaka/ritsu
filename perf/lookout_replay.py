@@ -22,8 +22,8 @@ def replay(hold, arrivals, end, traffic_period=0):
             waits.append(at - pending)
             pending, quiet_left, confirming = None, hold, False
         else:
-            quiet_left = max(quiet_left - 1, 0)
             confirming = pending is not None and not quiet_left and not confirming
+            quiet_left = max(quiet_left - 1, 0)
         last_turn = observed_turn
         at += FAST if confirming or quiet_left else SLOW
     return waits, looks
@@ -33,7 +33,7 @@ def main():
     # Prior mixed probe: 50 ms between blocking episodes. Replay just the first
     # after quiet here. Prior rescue probe: gaps 0..6 ms; add 1 ms phase slack.
     # 5k singles is the no-waiting-child shape (5,000 arrivals, not 5,000 finds).
-    for hold in range(1, 9):
+    for hold in range(1, 10):
         isolated = [replay(hold, [50_000 + phase], 80_000)[0][0]
                     for phase in range(0, SLOW, 100)]
         series = [replay(hold, [1, 11_000 + gap], 40_000)[0][1]
@@ -42,7 +42,8 @@ def main():
         assert not waiting
         print(f"hold={hold}: isolated max={max(isolated)} us, series max={max(series)} us, light={light} looks")
         assert max(isolated) == SLOW + FAST and light == 100
-        assert (max(series) <= 2 * FAST) == (hold == 8)
+        # The first observation on the last held tick cannot buy a fast one.
+        assert (max(series) <= 2 * FAST) == (hold == 9)
 
 
 def trial():

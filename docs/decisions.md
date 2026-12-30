@@ -394,6 +394,8 @@ row itself only when new evidence confirms or refines it.
 | 0360 | 2026-12-31 | Try one adaptive clock in place of sleeping workers' default patrols (also answers the watch trial's branch-local 0326) | open | Eight 1 ms quiet looks cover the original series but 444 of 665 stalls at 15 ms periods reached the slow clock in replay, so the gap to cover and the three-host verdict remain open. | [Adaptive lookout](adaptive-lookout.md), [schedules](lookout-schedules.md), [hold trial](lookout-hold.md) |
 | 0361 | 2026-12-31 | Compare fixed holds of 8, 16 and 100 quiet looks, age through rest, and reserve refreshes for confirmed finds | open | The lasting-child replay reached 2 ms p99 for 9–30 ms gaps only with 100 looks, which also raised the rare-find model from 108.1 to 190.9 looks/s; test that cost without an idle timer or an unbounded fast retry streak. | [Criteria and replay](lookout-hold.md) |
 
+| 0362 | 2026-12-31 | Require a slow look before a retry buys a fast tick, and 9 ms of elapsed rest before a cold rearm can be fast | adopted | With hold 1, a find followed by a retry on the last held tick could repeat two 1 ms looks per find, and a short rest independently gave away a fast baseline. | [Budget proof and counterexamples](lookout-budget.md) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.

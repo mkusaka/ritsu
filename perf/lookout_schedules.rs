@@ -31,18 +31,18 @@ fn workers() {
     for sleepers in [1, 7] {
         for resume in [0, 50] {
             let mut gate = State::new();
-            let mut clock = Cadence::slow();
+            let mut clock = Cadence::new(false);
             for _ in 0..sleepers {
                 gate.enter();
             }
             let before = vec![0; sleepers + 1];
             let mut now = before.clone();
             now[0] = 1;
-            let first = clock.millis(false).max(resume);
+            let first = clock.millis().max(resume);
             assert_eq!(gate.look(&before, &now), Action::Wait);
             assert_eq!(waiting_work(0, 1, true), Work::Retry);
             clock.sampled(false, true, 8);
-            let help = first + clock.millis(false);
+            let help = first + clock.millis();
             assert_eq!(gate.look(&now, &now), Action::Wait);
             assert_eq!(waiting_work(1, 1, true), Work::Help);
             assert_eq!(help, if resume == 0 { 11 } else { 51 });
@@ -53,12 +53,12 @@ fn workers() {
     // steals immediately and is asleep again by the next sample.
     let mut gate = State::new();
     gate.enter();
-    let mut clock = Cadence::slow();
+    let mut clock = Cadence::new(false);
     let mut before = [0; 3];
     let mut at = 0;
     let mut helps = vec![];
     for now in [[1, 0, 0], [1, 1, 0], [1, 1, 0]] {
-        at += clock.millis(false);
+        at += clock.millis();
         assert_eq!(gate.look(&before, &now), Action::Wait);
         let mut retry = false;
         let mut found = false;
@@ -96,17 +96,17 @@ fn turns() {
     // Just before each look the owner pops its singleton and that poll
     // queues its own successor. Same availability, different child each time.
     for hold in [8, 16, 100] {
-        let mut clock = Cadence::slow();
+        let mut clock = Cadence::new(false);
         let mut at = 0;
         for turn in 1..=64 {
-            at += clock.millis(false);
+            at += clock.millis();
             assert_eq!(waiting_work(turn - 1, turn, true), Work::Retry);
             clock.sampled(false, true, hold);
             assert_eq!(clock.left, 0);
         }
         assert_eq!(at, 352);
         assert_eq!(waiting_work(64, 64, true), Work::Help);
-        assert_eq!(at + clock.millis(false), 362);
+        assert_eq!(at + clock.millis(), 362);
         println!("3. hold={hold}: 64 retries, 0 finds by {at} ms (old: 73 ms); freeze last turn: help at 362 ms");
     }
 }
@@ -127,7 +127,7 @@ fn park(hold: u8) {
                 gate.enter();
                 let mut elapsed = 0;
                 for i in 0..cut {
-                    elapsed += clock.millis(false);
+                    elapsed += clock.millis();
                     let action = gate.look(&[1, 1], &[1, 1]);
                     if i == 0 {
                         assert_eq!(action, Action::Wait);
@@ -160,14 +160,21 @@ fn park(hold: u8) {
                                 confirming: clock.confirming,
                             };
                             resumed.after_rest(elapsed);
-                            assert_eq!(resumed.millis(true), 1);
+                            assert_eq!(
+                                resumed.millis(),
+                                if resumed.left > 0 || elapsed >= 9 {
+                                    1
+                                } else {
+                                    10
+                                }
+                            );
                             resumed.sampled(false, false, hold);
-                            let wait = resumed.millis(false);
+                            let wait = resumed.millis();
                             assert_eq!(waiting_work(2, 3, true), Work::Retry);
                             resumed.sampled(false, true, hold);
                             assert_eq!(waiting_work(3, 3, true), Work::Help);
-                            let delay = wait + resumed.millis(false);
-                            assert_eq!(delay, if left > 3 + elapsed { 2 } else { 11 });
+                            let delay = wait + resumed.millis();
+                            assert_eq!(delay, if left > 4 + elapsed { 2 } else { 11 });
                             if left == hold {
                                 println!("4. hold={hold}, rest={elapsed} ms (no looks): stall after empty rearm waits {delay} ms");
                             }

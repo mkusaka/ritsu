@@ -1,0 +1,71 @@
+# Adaptive lookout: fast looks have a budget
+
+For every finite prefix from startup, let `T` be elapsed virtual milliseconds,
+`L` the number of looks (including the rest decision, excluding stop), `F` the
+number of looks with at least one confirmed find, and `H` the configured hold.
+The [executable induction](../crates/ritsu-core-proto/proofs/lookout_budget.rs)
+checks, for every `u8` hold including zero:
+
+```text
+11 L ≤ 2 T + 9 H F + 9
+L ≤ T/10 + 9 T/110 + (9/11) H F + 9/11
+```
+
+`T/10` is the slow budget. `9 T/110` is the most retries can add to that
+rate: a slow 10 ms look can pay for one 1 ms confirmation, or two looks in
+11 ms. The bound pessimistically allows that rate over the whole trace, even
+through idle and held intervals. `9/11` is the startup credit. No observation
+sequence, frequency of retries, or worker behavior is assumed in the budget.
+Each poll of the condition variable is not a look.
+
+The stronger loop invariant puts `9 × (remaining hold + short-tick credit)` on
+the left. A slow look earns 9 units after paying for itself; a fast look
+spends 9. A confirmed look deposits at most `9H`. Only confirmed looks set
+or renew the hold; absent a find, a positive hold decreases at each look.
+A rest ages the remainder down, and a cold rearm can buy a short baseline
+only after at least 9 ms of elapsed rest. Timed waits and the elapsed time
+charged to rest do not overlap: the loop starts the rest clock at the rest
+look and resets the timed wait clock on rearm. The proof sums the requested
+waits and whole milliseconds charged for rest, a lower bound on `T`.
+
+## Why the clock changed
+
+A fixed budget for *every* hold was not true of the previous clock (
+`5dd71570`). With `H=1`, a find at 10 ms could be followed by a changed
+turn at 11 (last held look) and another find at 12 (unfunded confirmation).
+Repeating those two observations gives two looks per 2 ms with one find per
+pair, above the bound even at the looser rate `2T/11 + H F + O(1)`. Also,
+with `H=2`, two all-asleep held looks could be followed by an immediate
+short rearm and a find; the rearm was free regardless of the rest length.
+The first repair alone is insufficient. The clock now spends hold units
+without granting a second credit on demotion, and charges cold rearm to
+elapsed rest. An unexpired hold still permits fast rearm, and ordinary long
+idle still gets a 1 ms baseline. If the first observation of a lasting stall
+uses the last held tick, confirmation can now take the slow interval.
+
+## Temporal properties and the boundary
+
+The [verus-tla proof](../crates/verus-async/temporal/lookout.rs) checks the
+following on arbitrary suffixes:
+
+| Suffix premise | Eventually and thereafter |
+| --- | --- |
+| No look confirms any find | Hold exhausted, or the lookout stopped. Retries may still buy isolated confirmation ticks. While resting, the proof counts the logically aged hold, not the untouched byte. |
+| Every worker remains asleep | No more looks: the lookout rests or stops. There are at most two further look decisions after any already requested resumption. |
+| An adaptive mixed sample keeps a spare sleeper and observes the same awake owner, same turn, and a movable hint, with no shutdown | The designated stall is confirmed. At most two samples are needed after the monitored clock is active. Confirmation is an offer decision, not successful theft or a poll. |
+
+The projection checks the real `State`, `Cadence`, and `waiting_work`
+functions, with other workers' sample results unconstrained except by the
+gate. The [delivery cut check](../scripts/duty-proof.py) pins the loop's wait,
+sample, observation swap, aging, and wake call sites. Weak fairness is for
+service cuts, not for finds: the clock goes on (including while resting), an
+armed or notified lookout eventually gets CPU and can take the gate, and
+callbacks return. Retries can be consecutive and unbounded. A real stall
+must become a persistent observation; visibility or non-wrapping of the
+relaxed turn and movable hints is not independently proved here.
+
+The proofs do not establish real-time deadlines, CPU cost, OS wake delivery
+or scheduling, or progress of arbitrary user code. Native tests and virtual
+schedules have different evidentiary roles. The [negative controls](../scripts/lookout-control.sh)
+reject retry refill, renewal on every look, and growing the remainder on
+rearm at the production function contracts.

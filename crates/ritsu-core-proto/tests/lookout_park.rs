@@ -31,7 +31,7 @@ macro_rules! schedules {
 
             fn race(fault: Fault, hold: u8) {
                 let mut state = State::new();
-                let mut clock = Cadence::slow();
+                let mut clock = Cadence::new(false);
                 clock.sampled(true, false, hold);
                 for _ in 1..hold {
                     clock.sampled(false, false, hold);
@@ -62,9 +62,9 @@ macro_rules! schedules {
                 let a = worker();
                 let b = worker();
                 let mut g = gate.lock().unwrap();
-                assert_eq!(clock.millis(false), FAST_MS);
+                assert_eq!(clock.millis(), FAST_MS);
                 clock.sampled(false, false, hold);
-                assert_eq!(clock.millis(false), SLOW_MS);
+                assert_eq!(clock.millis(), SLOW_MS);
                 if g.state.look(&[1, 1], &[1, 2]) == Action::Rest {
                     if fault == Fault::SplitWait {
                         drop(g);
@@ -100,17 +100,17 @@ macro_rules! schedules {
                     let gate = gate.clone();
                     thread::spawn(move || assert!(!gate.lock().unwrap().leave()))
                 };
-                let mut clock = Cadence::slow();
+                let mut clock = Cadence::new(false);
                 clock.sampled(true, false, hold);
                 for _ in 1..hold {
                     clock.sampled(false, false, hold);
                 }
-                assert_eq!(clock.millis(false), FAST_MS);
+                assert_eq!(clock.millis(), FAST_MS);
                 {
                     let mut g = gate.lock().unwrap();
                     assert_eq!(g.look(&[1, 1, 1], &[2, 1, 1]), Action::Wait);
                     clock.sampled(false, false, hold);
-                    assert_eq!(clock.millis(false), SLOW_MS);
+                    assert_eq!(clock.millis(), SLOW_MS);
                 }
                 worker.join().unwrap();
                 let mut g = gate.lock().unwrap();
@@ -119,12 +119,12 @@ macro_rules! schedules {
                 assert_eq!(g.look(&before, &now), Action::Wait);
                 assert_eq!(waiting_work(before[0], now[0], true), Work::Retry);
                 clock.sampled(false, true, hold);
-                assert_eq!(clock.millis(false), FAST_MS);
+                assert_eq!(clock.millis(), FAST_MS);
                 assert_eq!(g.look(&now, &now), Action::Wait);
                 assert_eq!(waiting_work(now[0], now[0], true), Work::Help);
                 clock.sampled(true, false, hold);
                 assert_eq!(clock.left, hold);
-                assert_eq!(clock.millis(false), FAST_MS);
+                assert_eq!(clock.millis(), FAST_MS);
             }
 
             #[test]
@@ -161,25 +161,31 @@ fn shuttle_model(test: impl Fn() + Send + Sync + 'static) {
 
 #[test]
 fn rest_ages_the_hold_and_retries_cannot_refill_it() {
-    for hold in HOLDS {
-        let mut clock = Cadence::slow();
+    for hold in [1, 2, 8, 16, 100, u8::MAX] {
+        let mut clock = Cadence::new(false);
         clock.sampled(true, false, hold);
-        clock.sampled(false, false, hold);
-        clock.sampled(false, false, hold);
-        clock.after_rest(3);
-        assert_eq!(clock.left, hold - 5);
-        assert_eq!(clock.millis(true), FAST_MS);
-        for _ in 0..hold {
-            clock.sampled(false, true, hold);
-        }
+        clock.after_rest(hold - 1);
+        assert_eq!(clock.left, 1);
+        assert_eq!(clock.millis(), FAST_MS);
+        clock.sampled(false, true, hold);
         assert_eq!(clock.left, 0);
+        assert_eq!(clock.millis(), SLOW_MS, "demotion cannot pay for a retry");
+        clock.after_rest(8);
+        assert_eq!(clock.millis(), SLOW_MS, "short rest cannot pay for rearm");
+        clock.after_rest(9);
+        assert_eq!(clock.millis(), FAST_MS);
+        clock.sampled(false, true, hold);
+        assert_eq!(clock.millis(), SLOW_MS, "rearm cannot pay for a retry");
+        clock.sampled(true, false, hold);
         clock.after_rest(u8::MAX);
-        assert_eq!(clock.millis(false), SLOW_MS);
+        assert_eq!(clock.left, 0);
+        assert_eq!(clock.millis(), FAST_MS);
+        clock.sampled(false, false, hold);
         for _ in 0..100 {
+            assert_eq!(clock.millis(), SLOW_MS);
             clock.sampled(false, true, hold);
-            assert_eq!(clock.millis(false), FAST_MS);
+            assert_eq!(clock.millis(), FAST_MS);
             clock.sampled(false, true, hold);
-            assert_eq!(clock.millis(false), SLOW_MS);
         }
     }
 }
