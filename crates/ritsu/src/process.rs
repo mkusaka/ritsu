@@ -330,7 +330,10 @@ impl ChildStdin {
     /// BrokenPipe if the read end is closed, or this end by
     /// [`close_write`](AsyncWrite::close_write).
     pub async fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let pipe = self.0.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        let Some(pipe) = &self.0 else {
+            crate::coop::checkpoint().await;
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
         pipe.write_with(|mut file| file.write(bytes)).await
     }
 

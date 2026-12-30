@@ -205,6 +205,26 @@ fn close_write_ends_the_input_of_a_child() {
 }
 
 #[test]
+fn writes_after_closing_stdin_spend_budget() {
+    let _guard = shared();
+    let mut child = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    within(stdin.close_write()).unwrap();
+    within(child.wait()).unwrap();
+    let mut writes = pin!(async {
+        for _ in 0..=::ritsu::coop::DEFAULT_BUDGET {
+            let error = stdin.write(b"late").await.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        }
+    });
+    ::ritsu::internal::budget::scoped(|| {
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(writes.as_mut().poll(&mut cx).is_pending());
+    });
+    within(writes);
+}
+
+#[test]
 fn children_form_a_pipeline_in_either_launch_order() {
     let _guard = shared();
     let produce = format!("head -c {LARGE} /dev/zero");
