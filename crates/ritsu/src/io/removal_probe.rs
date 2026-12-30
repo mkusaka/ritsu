@@ -4,6 +4,7 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     task::{Poll, Wake, Waker},
     thread::{self, ThreadId},
+    time::{Duration, Instant},
 };
 
 struct Reader {
@@ -40,6 +41,7 @@ pub(super) fn reader(finish: mpsc::Sender<()>) -> (Waker, impl Future<Output = T
         finish,
         resume: Mutex::new(resume),
     });
+    let start = Instant::now();
     let mut turns = 0;
     let repoll = poll_fn(move |cx| {
         if let Ok(id) = drops.try_recv() {
@@ -49,7 +51,9 @@ pub(super) fn reader(finish: mpsc::Sender<()>) -> (Waker, impl Future<Output = T
             return Poll::Ready(id);
         }
         turns += 1;
-        assert!(turns <= 1024, "no write delivery");
+        // A promoted write is delivered on another thread, which may not run at once.
+        let waited = start.elapsed();
+        assert!(waited < Duration::from_secs(10), "no write delivery");
         cx.waker().wake_by_ref();
         Poll::Pending
     });
