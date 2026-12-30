@@ -133,20 +133,23 @@ fn credit_contract() {
 }
 
 #[kani::proof]
-#[kani::stub_verified(credit::release_credit)]
+#[kani::unwind(4)]
 fn many_refunds() {
     // Arbitrary sequential count, limited only by the machine word. No
     // outstanding waiter, so the whole returned unit remains in the pool.
     let (start, returns): (usize, usize) = kani::any();
-    kani::assume(returns <= usize::MAX - start);
+    let Some(target) = start.checked_add(returns) else {
+        return;
+    };
     let (mut balance, mut left) = (start, returns);
-    #[kani::loop_invariant(left <= returns && balance as u128 + left as u128 == start as u128 + returns as u128)]
+    #[kani::loop_modifies(&mut balance, &mut left)]
+    #[kani::loop_invariant(left <= returns && returns <= target && balance == target - left)]
     #[kani::loop_decreases(left)]
     while left > 0 {
         balance = credit::release_credit(balance, false).0;
         left -= 1;
     }
-    assert_eq!(balance, start + returns, "all refunds accumulate");
+    assert_eq!(balance, target, "all refunds accumulate");
 }
 
 #[kani::proof]

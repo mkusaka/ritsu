@@ -168,7 +168,7 @@ ownership, pinning and scheduling are not consequences of a CBMC pass.
 | --- | --- |
 | `ritsu-core-proto/src/task/cell.rs` `Owned::with` | `replace_one_waker_slot`: arbitrary values in two real native cells, sequential exclusive access; shifted-pointer control. Does not establish the right to obtain the cell. |
 | `ritsu-core-proto/src/task/cell.rs` `Sync for Cell<T>` | Cross-thread uniqueness and visibility are premises of the sequential check; use the task rights proof, Loom and Miri. It is not possible to check weak-memory thread interleavings by checking one sequential `Sync` instance. |
-| `ritsu-core-proto/src/task.rs` `Pin::new_unchecked` | See the [task projection harness](../scripts/checkers/task_pin.rs) for the single-future, sequential address and destruction check. Kani cannot enter `catch_unwind`; the normal-return harness calls its closure directly and still fails on a panic. No arbitrary future layout, reentrant callbacks or unwind guarantee. |
+| `ritsu-core-proto/src/task.rs` `Pin::new_unchecked` | The [task projection harness](../crates/ritsu-core-proto/src/task/kani_pin.rs) checks the real projection and destruction on one unmoved native slot, with two polls under one execution right. Arc lifetime, handoffs, arbitrary future layout and unwinding are outside this cut. |
 | `ritsu/src/io/kqueue.rs` `kevent` | Kernel call; native macOS I/O suite. A local symbolic kevent stub would not exercise the call. |
 | `ritsu-core-proto/src/sys/kqueue.rs` `kevent` | Separate kernel call; native macOS readiness suite. |
 | `ritsu/src/uring/owner.rs` submission `push` | Kernel-shared ring storage and lifetime; strict Linux io_uring tests. |

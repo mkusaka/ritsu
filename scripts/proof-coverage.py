@@ -119,10 +119,13 @@ class Source:
                 stop = close(self.code, end - 1) if inline else end
                 # Drop negated conditions, then look for a required one.
                 gate = re.sub(r"not\s*\((?:[^()]|\([^()]*\))*\)", "", attributes)
-                test = bool(re.search(r"cfg\s*\([^\]]*\btest\b", gate))
+                if re.search(r"cfg\s*\(\s*(?:all\s*\(\s*)?kani\b", gate):
+                    dev = "kani"  # None of the roots indexed here enables Kani.
+                else:
+                    dev = "test" if re.search(r"cfg\s*\([^\]]*\btest\b", gate) else None
                 feature = re.search(r'cfg\s*\([^\]]*feature\s*=\s*"([^"]*)"', gate)
                 self.events.append(
-                    ("mod", start, stop, name, inline, override and override[1], test, feature and feature[1])
+                    ("mod", start, stop, name, inline, override and override[1], dev, feature and feature[1])
                 )
             elif match["call"] == "include":
                 if target := re.match(r'\s*(?:r#*)?"([^"]*)"', text[end:]):
@@ -131,10 +134,10 @@ class Source:
                 arguments = self.code[end:close(self.code, end - 1) - 1]
                 passed = re.findall(r"\w+", arguments) if re.fullmatch(r"[\s\w,]*", arguments) else []
                 self.events.append(("call", start, end, match["call"], passed))
-        self.tests = [(e[1], e[2]) for e in self.events if e[0] == "mod" and e[4] and e[6]]
+        self.tests = [(e[1], e[2], e[6]) for e in self.events if e[0] == "mod" and e[4] and e[6]]
 
-    def tested(self, offset):
-        return any(start <= offset < end for start, end in self.tests)
+    def tested(self, offset, production=True):
+        return any(start <= offset < end for start, end, dev in self.tests if production or dev == "kani")
 
 
 class Tree:
@@ -184,7 +187,7 @@ class Tree:
                 kind, begin, end, name = event[:4]
                 while restore and begin >= restore[-1][0]:
                     scope = restore.pop()[1]
-                if production and source.tested(begin):
+                if source.tested(begin, production):
                     continue
                 if kind == "define":
                     scope[name] = path
@@ -199,7 +202,7 @@ class Tree:
                         self.missing.add(f"{self.name(path)} -> {name}")
                 elif event[4]:
                     restore.append((end, dict(scope)))
-                elif not (production and event[6]):
+                elif event[6] != "kani" and not (production and event[6]):
                     if event[5]:
                         options = [path.parent / event[5]]
                     else:

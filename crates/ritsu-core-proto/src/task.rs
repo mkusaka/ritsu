@@ -177,6 +177,29 @@ enum Stage<F, K> {
     Empty,
 }
 
+impl<F: Future, K> Running<'_, Stage<F, K>, Option<Waker>> {
+    #[inline]
+    #[allow(unsafe_code)]
+    fn poll_future(&mut self, context: &mut Context<'_>) -> Poll<F::Output> {
+        self.with(|stage| match stage {
+            // SAFETY: the execution right is unique. The task's Arc keeps the stage
+            // in place, and clear_future destroys a live future without moving it.
+            Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(context),
+            _ => broken(),
+        })
+    }
+
+    #[inline]
+    fn clear_future(&mut self) {
+        // Assignment drops the future in its original slot.
+        self.with(|stage| *stage = Stage::Empty);
+    }
+}
+
+#[cfg(kani)]
+#[path = "task/kani_pin.rs"]
+mod kani_pin;
+
 /// `K` keeps the output of `F`.
 struct Task<F, K, H> {
     header: H,
@@ -332,10 +355,7 @@ where
         mut running: Running<'_, Stage<F, K>, Option<Waker>>,
         mut result: Result<K, JoinError>,
     ) {
-        // Assigning drops the future in place.
-        let destroyed = catch_unwind(AssertUnwindSafe(|| {
-            running.with(|stage| *stage = Stage::Empty)
-        }));
+        let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));
         if let Err(panic) = destroyed {
             if matches!(result, Err(JoinError::Panicked(_))) {
                 // The first panic is the cause.
@@ -419,7 +439,6 @@ where
         }
     }
 
-    #[allow(unsafe_code)]
     fn run(self: Arc<Self>) -> Option<Runnable<H>> {
         let (mut running, cancel) = self.cells.begin();
         if cancel {
@@ -432,14 +451,7 @@ where
         let _measurement = crate::metrics::poll(&self.header);
         let waker = Waker::from(self.clone());
         let mut context = Context::from_waker(&waker);
-        let polled = catch_unwind(AssertUnwindSafe(|| {
-            running.with(|stage| match stage {
-                // SAFETY: the future lies in an Arc and is dropped where it is, in `finish` or
-                // with the task.
-                Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(&mut context),
-                _ => broken(),
-            })
-        }));
+        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
         #[cfg(feature = "metric-times")]
         crate::metrics::end_turn(_measurement);
         match polled {

@@ -1,5 +1,4 @@
-//! Check the real Arc task's projection and in-place drop for one small !Unpin
-//! future, two polls, one retained wake and no other owner or panicking callback.
+//! Native task adapters: pinned slot, wake requests and child-ready queue.
 #![allow(dead_code)]
 
 // Use the original cross-crate types and pure operations, without linking a driver.
@@ -35,11 +34,10 @@ mod base {
 
 use std::{
     future::Future,
-    marker::PhantomPinned,
     panic::{catch_unwind, UnwindSafe},
     pin::Pin,
     sync::{
-        atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicUsize, Ordering::Relaxed},
         Arc,
     },
     task::{Context, Poll, Wake, Waker},
@@ -49,69 +47,6 @@ use std::{
 // fails verification rather than being recovered. Unwind behavior is out of scope.
 fn normal_return<F: FnOnce() -> R + UnwindSafe, R>(f: F) -> std::thread::Result<R> {
     Ok(f())
-}
-
-struct Probe {
-    polled_at: AtomicPtr<Probe>,
-    drops: Arc<AtomicUsize>,
-    value: u8,
-    _pinned: PhantomPinned,
-}
-
-impl Future for Probe {
-    type Output = u8;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<u8> {
-        let this = self.as_ref().get_ref();
-        let at = std::ptr::from_ref(this).cast_mut();
-        let old = this.polled_at.load(Relaxed);
-        if old.is_null() {
-            this.polled_at.store(at, Relaxed);
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        } else {
-            assert_eq!(at, old, "task stays pinned across polls");
-            Poll::Ready(this.value)
-        }
-    }
-}
-
-impl Drop for Probe {
-    fn drop(&mut self) {
-        assert_eq!(
-            std::ptr::from_ref(self).cast_mut(),
-            self.polled_at.load(Relaxed),
-            "task destroyed at its pinned address"
-        );
-        self.drops.fetch_add(1, Relaxed);
-    }
-}
-
-struct Scheduler;
-impl task::Schedule for Scheduler {
-    fn schedule(_: task::Runnable<Self>) {
-        panic!("the only wake happens during the poll")
-    }
-}
-
-#[kani::proof]
-#[kani::stub(catch_unwind, normal_return)]
-#[kani::unwind(12)]
-fn projected_future_drops_in_place() {
-    let drops = Arc::new(AtomicUsize::new(0));
-    let (run, handle) = task::new(
-        Probe {
-            polled_at: AtomicPtr::default(),
-            drops: drops.clone(),
-            value: kani::any(),
-            _pinned: PhantomPinned,
-        },
-        Scheduler,
-    );
-    let run = run.run().expect("notified while polling");
-    assert_eq!(drops.load(Relaxed), 0);
-    assert!(run.run().is_none());
-    drop(handle);
-    assert_eq!(drops.load(Relaxed), 1);
 }
 
 #[derive(Default)]

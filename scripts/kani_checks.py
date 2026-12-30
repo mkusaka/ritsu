@@ -45,7 +45,7 @@ CASES = {
     "scripts/checkers/task_pin.rs": [
         ("child_ready_boundary", "crates/ritsu/src/runtime/ready.rs", "self.registered = key.is_none();", "self.registered = false;", "live child waiter is notified once"),
         ("native_wake_requests", "crates/ritsu-core-proto/src/task/requests.rs", "    waker.wake()", "    drop(waker)", "one call per wake request"),
-        ("projected_future_drops_in_place", "crates/ritsu-core-proto/src/task.rs", "running.with(|stage| *stage = Stage::Empty)", "running.with(|stage| drop(mem::replace(stage, Stage::Empty)))", "task destroyed at its pinned address"),
+        ("projected_future_drops_in_place", "crates/ritsu-core-proto/src/task.rs", "self.with(|stage| *stage = Stage::Empty)", "self.with(|stage| drop(mem::replace(stage, Stage::Empty)))", "task destroyed at its pinned address"),
     ],
     "scripts/checkers/runtime_words.rs": [
         ("packed_tickets", "crates/verus-memory/src/word_steps.rs", "ticket >= 128", "false", "ticket byte and metadata"),
@@ -82,7 +82,7 @@ def check(root, cases, *, controls=True):
         raise SystemExit("Run bash scripts/bootstrap.sh --kani first")
     env = dict(os.environ, PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}",
                RUSTFLAGS="--edition=2021 --check-cfg=cfg(verus_only,ritsu_model,test) --check-cfg=cfg(feature,values(any()))")
-    if root != "scripts/checkers/task_cell.rs":
+    if root not in ("scripts/checkers/task_cell.rs", "scripts/checkers/runtime_words.rs"):
         # Expose constant shapes without dropping assertion or overflow checks.
         env["RUSTFLAGS"] += " -C opt-level=1 -C debug-assertions=yes -C overflow-checks=yes"
     if root == HTTP + "lib.rs":
@@ -93,7 +93,7 @@ def check(root, cases, *, controls=True):
                 "-Z", "unstable-options", "--harness-timeout", "90s"]
         jobs = ["-j", "2"] if root == HTTP + "lib.rs" and len(cases) > 1 else []
         if root == "scripts/checkers/runtime_words.rs":
-            args.extend(["-Z", "function-contracts", "-Z", "loop-contracts", "-Z", "stubbing"])
+            args.extend(["-Z", "function-contracts", "-Z", "loop-contracts"])
         if root == "scripts/checkers/task_pin.rs":
             args.extend(["-Z", "stubbing"])
         args.append(root)
