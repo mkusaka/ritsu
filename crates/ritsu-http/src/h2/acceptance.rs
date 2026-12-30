@@ -1328,3 +1328,22 @@ fn configured_deadlines_apply() {
     d.turn(&mut cx(), 9999, &h).unwrap();
     assert_eq!(d.turn(&mut cx(), 10000, &h), Err(FULL));
 }
+
+#[test]
+fn a_stopped_connection_closes_once_it_is_empty() {
+    let (rt, mut d) = setup();
+    let budget = d.budget.clone();
+    let left = 16 * MIB - budget.used.load(Relaxed);
+    let _full = budget.reserve(left, false).unwrap();
+    // Refused before the peer knows our limits, so GOAWAY and no shutdown.
+    d.wire.io.frame(1, 5, 1, GET);
+    let stop = CancellationToken::new();
+    let run = d.run(
+        Clock::default(),
+        stop,
+        ServeConfig::default(),
+        Arc::new(hang),
+    );
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).expect("still open"), (Ok(()), 0));
+}

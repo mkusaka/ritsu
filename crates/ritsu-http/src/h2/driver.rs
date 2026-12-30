@@ -564,7 +564,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     break Err(e);
                 }
             };
-            if grace.is_some()
+            if self.stopped
                 && self.live.is_empty()
                 && self.tasks.is_empty()
                 && self.goaway.is_none()

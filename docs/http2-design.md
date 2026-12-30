@@ -136,6 +136,7 @@ and [h2's shared stream state](https://github.com/hyperium/h2/blob/39a3c7c3fc511
   ID, never increasing it. Continue minimal processing above that cut, drain
   admitted streams within ServeConfig grace (30 s), then abort, close and reap
   within cleanup (5 s). Report stuck children, never claim to preempt a poll.
+  After any GOAWAY close as soon as the last stream is gone.
 
 ## Frame codec (step 3)
 
