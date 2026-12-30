@@ -22,7 +22,7 @@ ritsu-ws = { path = "../crates/ritsu-ws" }
 
 [lints.rust]
 # The target h2_driver includes sources that a proof also reads.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("scripted-peer"))'] }
 
 [[bin]]
 name = "http_client"

@@ -13,6 +13,7 @@ path = "../../crates/ritsu-http/src/lib.rs"
 
 [features]
 unstable-h2 = ["ritsu-http-proto/unstable-h2"]
+scripted-peer = ["unstable-h2"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }

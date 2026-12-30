@@ -16,7 +16,7 @@ test-clock = ["ritsu/test-clock"]
 
 [lints.rust]
 # Only the replay manifest enables the driver.
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("unstable-h2"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("unstable-h2", "scripted-peer"))'] }
 
 [dependencies]
 ritsu = { version = "0.1.0", path = "../ritsu" }
@@ -26,7 +26,7 @@ ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
 [dev-dependencies]
 # Join the shared timeout thread after the in-memory Miri replay.
 ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
-ritsu-http-replay = { version = "0.1.0", path = "../../perf/h2-server", features = ["unstable-h2"] }
+ritsu-http-replay = { version = "0.1.0", path = "../../perf/h2-server", features = ["scripted-peer"] }
 # The tests of the HTTP/2 driver, which is not part of the library yet.
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.

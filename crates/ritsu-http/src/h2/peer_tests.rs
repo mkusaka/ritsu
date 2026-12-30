@@ -188,6 +188,7 @@ impl World {
                 3 if f.data.len() == 4 => {
                     if let Some(s) = self.streams.get_mut(&f.id) {
                         s.gone = true;
+                        self.reached.count("peer reset");
                     }
                 }
                 4 if !ends => {
@@ -369,6 +370,7 @@ impl PollRead for Shared {
         let n = w.read.min(dst.len()).min(w.input.len());
         if n == 0 {
             if w.fail_read {
+                w.reached.count("peer gone");
                 return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
             }
             if w.eof && w.input.is_empty() {
@@ -478,7 +480,10 @@ async fn handle(mut x: Endpoint, world: Shared, gate: CancellationToken) -> Resu
         }
         2 => return Ok(()),
         3 => return Err(()),
-        4 => pending().await,
+        4 => {
+            world.lock().reached.count("held");
+            pending().await
+        }
         5 => drop(x.read(&mut [0; 100]).await?),
         6 => gate.cancelled().await,
         _ => (),
@@ -671,7 +676,12 @@ async fn session(data: Vec<u8>, spawner: ritsu::runtime::Spawner) -> Reached {
                     0 => w.fail_read = true,
                     1 => w.fail_write = true,
                     2 => w.eof = true,
-                    3 => drop(stop.cancel()),
+                    3 => {
+                        if w.write == 0 && w.reached.0.contains_key("blocked") {
+                            w.reached.count("shutdown blocked");
+                        }
+                        stop.cancel();
+                    }
                     _ => (),
                 },
             }
@@ -767,13 +777,19 @@ async fn session(data: Vec<u8>, spawner: ritsu::runtime::Spawner) -> Reached {
     reached
 }
 
-pub fn exercise(data: &[u8]) -> Reached {
+/// The single worker shared by all scripted connections.
+pub fn runtime() -> &'static Runtime {
     // One worker, so that the same input gives the same schedule.
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| Runtime::new(1, 256).unwrap())
+}
+
+/// Run one script through connection teardown and handler cleanup.
+pub fn exercise(data: &[u8]) -> Reached {
     if data.len() > 4096 {
         return Reached::default();
     }
-    let rt = RUNTIME.get_or_init(|| Runtime::new(1, 256).unwrap());
+    let rt = runtime();
     let session = rt.spawn(session(data.to_vec(), rt.spawner())).unwrap();
     rt.block_on(session).unwrap()
 }

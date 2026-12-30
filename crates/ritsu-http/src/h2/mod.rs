@@ -17,6 +17,10 @@ mod locked;
 pub(crate) mod mail;
 mod output;
 mod routes;
+/// The fuzz target's scripted connection, only in the test replay crate.
+#[cfg(feature = "scripted-peer")]
+#[path = "peer_tests.rs"]
+pub mod scripted_peer;
 mod settlement;
 mod slot;
 #[cfg(test)]

@@ -14,6 +14,8 @@ mod duplex;
 mod error;
 #[cfg(any(test, feature = "unstable-h2"))]
 mod h2;
+#[cfg(feature = "scripted-peer")]
+pub use h2::scripted_peer;
 mod monitor;
 mod pool;
 pub mod proto;
