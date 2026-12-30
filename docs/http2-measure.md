@@ -1,9 +1,35 @@
 # HTTP/2 server comparison
 
-**Keep the server private.** No complete workload meets the 10% benefit / 3%
-regression screen against hyper on Tokio. The bulk changes narrow the gap,
-notably for plain 1 MiB downloads, but serial small replies still cost 19%
-more CPU on x64 and 12% more on ARM. No 100-stream result is usable.
+**The server is private until the owner decides.** With bursts of 100 small
+replies on one connection it used less CPU than hyper on Tokio, about 15% on
+x64 and 25% on ARM, but two of the four cells are inconclusive by the rules.
+Serial small replies cost 19% more CPU on x64 and 12% more on ARM.
+
+## Paced 100-stream results
+
+`95116567`, stable 1.101.0, [x64](https://github.com/mkusaka/ritsu/actions/runs/52656871180)
+(Xeon 6973P-C, EPYC 7763, Xeon 6975P-C, EPYC 9V74) and
+[ARM](https://github.com/mkusaka/ritsu/actions/runs/52656875878) (four Neoverse-N1),
+under the rules below. All seven triples were valid on every host. Ratios to
+hyper on Tokio, medians within each host and then across the four hosts:
+
+| Cell | Arm | CPU | p50 | p99 | p99.9 | CPU by host |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| x64 plain | native | .842 | .909 | .896 | .906 | .978, .666, 1.106, .707 |
+| | duplicate | 1.015 | 1.024 | 1.014 | 1.023 | 1.011, 1.104, .999, 1.019 |
+| x64 TLS | native | .858 | .971 | .946 | .981 | 1.016, .651, 1.069, .700 |
+| | duplicate | .972 | .994 | 1.009 | .995 | 1.033, .914, .961, .983 |
+| ARM plain | native | .745 | 1.014 | .764 | .777 | .659, .758, .732, .803 |
+| | duplicate | 1.004 | **1.059** | 1.017 | 1.012 | .940, 1.008, 1.004, 1.005 |
+| ARM TLS | native | .752 | 1.022 | .765 | .808 | .694, .736, .768, .786 |
+| | duplicate | **1.069** | **1.061** | 1.013 | .983 | 1.006, 1.084, 1.054, 1.094 |
+
+Replies/s were equal, as the schedule fixes them. The **bold** duplicates
+make both ARM cells inconclusive, so this is no win in all four cells. The
+CPU savings on ARM are several times the drift. On x64 the result depends on
+the processor: both EPYC hosts saved 29% to 35%, the two Xeons between 2%
+less and 11% more. The latencies include up to 2 ms that the client needs to
+issue 100 requests at once.
 
 ## Paced 100-stream screen (fixed before dispatch)
 

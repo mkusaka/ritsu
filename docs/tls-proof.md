@@ -154,7 +154,21 @@ run in each temporary archive incremented a relaxed atomic on successful
 allocator counters. This excludes the pipe and rustls locks. The small-cell
 increase is consistent with returning a sender loan after each flush; simply
 holding the mutex across the transport poll would lose reentrancy. No
-production change on this evidence. CPU and tail effects remain open.
+production change on this evidence.
+
+[Result](https://github.com/mkusaka/ritsu/actions/runs/52656867118) at `95116567`,
+current/old by host (Xeon 6975P-C, EPYC 9V45, EPYC 7763, Xeon 6975P-C). All
+CPU duplicates were within .992 to 1.012.
+
+| Cell | CPU | p99 | Screen |
+| --- | --- | --- | --- |
+| Small | 1.074, 1.052, 1.081, 1.077 | 1.078, 1.056, 1.102, 1.048 | fails on all hosts |
+| 16 KiB reply | 1.008, 1.017, .916, 1.008 | 1.032, 1.015, .932, 1.041 | CPU passes, p99 on two hosts |
+| Download | .996, .997, .922, .997 | .985, .994, .924, .996 | passes |
+| Upload | 1.000, 1.007, .915, .997 | 1.001, 1.011, .912, .990 | passes |
+
+The small exchange costs 110 to 190 ns more of about 2.4 µs for both ends
+together. Two more locks do not explain all of it. Reducing it is in work.
 
 ## What the verifier checks
 
