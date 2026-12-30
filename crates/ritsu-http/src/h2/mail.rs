@@ -31,17 +31,10 @@ impl Default for Server {
         Self(AtomicUsize::new(0), 512 * MIB)
     }
 }
-struct Tally<'a>(&'a AtomicUsize);
-impl Counter for Tally<'_> {
-    fn claim(&mut self, n: usize, limit: usize) -> bool {
-        self.0
-            .try_update(Relaxed, Relaxed, |used| ledger::add(used, n, limit))
-            .is_ok()
-    }
-    fn release(&mut self, n: usize) {
-        self.0.fetch_sub(n, Relaxed);
-    }
-}
+#[path = "charges.rs"]
+mod charges;
+pub(crate) use charges::Charge;
+use charges::Tally;
 pub(crate) struct Budget {
     server: Arc<Server>,
     pub used: AtomicUsize,
@@ -93,35 +86,6 @@ impl Budget {
         // A producer either published before this swap or owes a new signal.
         self.signalled.swap(false, Acquire);
     }
-    pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
-        self.charge(n, output).ok()
-    }
-    fn charge(self: &Arc<Self>, n: usize, output: bool) -> Result<Charge, ledger::Full> {
-        let amount = ledger::reserve(
-            &mut Tally(&self.server.0),
-            &mut Tally(&self.used),
-            &mut Tally(&self.output),
-            self.server.1,
-            n,
-            output,
-        )?;
-        Ok(Charge {
-            budget: self.clone(),
-            amount,
-        })
-    }
-    /// None if the siblings hold all the output. Signal the driver, then wait.
-    fn queue(self: &Arc<Self>, n: usize) -> Result<Option<Charge>, ()> {
-        match self.charge(n, true) {
-            Ok(charge) => Ok(Some(charge)),
-            Err(ledger::Full::Output) => {
-                self.starved.store(true, Relaxed);
-                Ok(None)
-            }
-            // Nothing says when memory returns.
-            Err(ledger::Full::Memory) => Err(()),
-        }
-    }
     /// Whether to wake the streams that found the output full. True only with space
     /// for any piece, so that each round of retries admits one and nobody spins.
     pub fn relieved(&self) -> bool {
@@ -133,26 +97,6 @@ impl Budget {
 impl Drop for Budget {
     fn drop(&mut self) {
         Tally(&self.server.0).release(*self.used.get_mut());
-    }
-}
-pub(crate) struct Charge {
-    budget: Arc<Budget>,
-    amount: ledger::Amount,
-}
-impl Charge {
-    fn shrink(&mut self, n: usize) {
-        ledger::shrink(
-            &mut Tally(&self.budget.server.0),
-            &mut Tally(&self.budget.used),
-            &mut Tally(&self.budget.output),
-            &mut self.amount,
-            n,
-        );
-    }
-}
-impl Drop for Charge {
-    fn drop(&mut self) {
-        self.shrink(0)
     }
 }
 

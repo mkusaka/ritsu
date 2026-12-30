@@ -4,7 +4,7 @@
 | --- | --- | --- | --- |
 | Preserve the ordered byte suffix across every short write, stall, error and cancellation | `Wire::{send,data,attempt,write,flush,fail}` | Codec steps proved; scalar and vectored driver replays tested | A peer can see duplicated data or another stream's bytes under the wrong frame header |
 | Only a covering flush permits terminal success; close, reset, expiry, shutdown and drop settle pending work once | `Driver::{select,receipts,input,run}`, `Slot`, `Endpoint::send_piece`, `Mail::close`, `Stream::drop` | Receipt trace and bounded slot race tested | A reset or stalled peer can induce false success or strand a handler |
-| Conserve server, connection and output reservations through rollback, shrink, page transfer and destruction | `Budget::reserve`, `Charge::shrink`, `State::{install,push,read}`, `Command::piece`, `Drop` | Pressure, concurrent growth and teardown tested | A peer can exhaust shared capacity or evade a limit |
+| Conserve server, connection and output reservations through rollback, shrink, page transfer and destruction | `Budget::reserve`, `Charge::shrink`, `State::{install,push,read}`, `Command::piece`, `Drop` | Per-address arithmetic and refund step proved; RMWs and drop bounded or tested | A peer can exhaust shared capacity or evade a limit |
 | Debit exactly the selected DATA once, never on retry | `Driver::select`, `Stream::load`, `Streams::{queue,writable,commit}` | Scalar debit proved; split-window replay tested | A peer can stall siblings or receive more than granted |
 
 The [handler contract](http2-api.md#handler-contract) distinguishes nonfinal
@@ -20,7 +20,7 @@ do not infer callback delivery or progress from a safety proof.
 | --- | --- | --- | --- |
 | A live queued suffix admits exactly the selected debit | `writable`, `commit`, `credit::select` | Separate proofs; trait assumed | A peer can stall a sibling or trigger a failed assertion |
 | Legal append and bounded positions survive short writes | `Codec`, `Batch`, `attempt` | Adapter tested | A peer can induce duplicate bytes or false receipts |
-| One release per shared reservation | `Counter`, `Charge::drop`, `read_chunk` | Local ledger proved; atomics tested | Shared capacity can be exhausted or overbooked |
+| One release per shared reservation | `Counter`, `Charge::drop`, `read_chunk` | Refund event proved; destructor invocation tested | Shared capacity can be exhausted or overbooked |
 | Closed or covered survives unlocking | `Slot`, `send_piece` | Locked steps proved; race tested | A reset can yield false success or strand a sender |
 
 ## Ordered prefix
@@ -118,6 +118,35 @@ server contribution after the base release. These are per-owner results
 under the [counter contract](tcb.md#http2-driver-replay), not an atomic
 snapshot or a proof of destructor execution on every path. In particular,
 a handed-off endpoint can outlive an empty driver. It still owns charges.
+
+[Refunds](../crates/ritsu-http/proofs/h2_refunds.rs) checks one address at
+an arbitrary modification. Start with the base (zero for output). Count
+provisional claims until rollback, including a charge in transit to its
+owner. Growth adds a fresh contribution, not an in-place increase.
+`candidate` calls the production `add`: installing its result appends
+exactly that amount and stays within the cap. `replace` and `reduce`
+allow any live slot, not just the latest. The actual `shrink` or
+[refund](../crates/ritsu-http/src/h2/settlement.rs) debit fits the old
+total and leaves exactly the updated sum. Refund records one event per
+participating account, even for zero; the slot then has nothing left to
+pay. `retry` composes `reserve`, `grant` and `refund`: output pressure
+returns no amount, success passes the exact amount and final release
+restores the starting contribution. A wake alone grants nothing.
+
+The boundary is [Tally and Charge](../crates/ritsu-http/src/h2/charges.rs):
+the proof does not bind a physical RMW to a slot or make Rust run Drop.
+[Three Loom cases](../crates/ritsu-check/tests/h2_budget.rs) run the actual
+reserve, queue, shrink and Drop bodies with Loom atomics, two threads and
+at most two preemptions. They race two claims at capacity, reserve against
+shrink and destruction, and cancel a retry during output release. The
+fixture supplies only account fields, not notification or base teardown.
+Native `budget_cancel_at_grant` cancels a pending terminal send after wake
+and again in a separate run after enqueue but before receipt.
+`budget_cancel_at_limit` races cancellation with another reservation and
+checks holder unwind and final base release. Normal completion is covered
+by `hundred_large_replies_wait_for_output_space`. These are not proofs of
+cleanup on all executions. Run `bash scripts/h2-refunds-control.sh` for
+skipped and duplicate refunds, a one-update-late cap and a fabricated grant.
 
 On the pinned [std atomic specs](https://github.com/verus-lang/verus/blob/fb5279106582f89d3b3124a4650f55c31780443c/source/vstd/std_specs/atomic.rs),
 `try_update` is unsupported. Even with no competitor, `AtomicUsize::new(1)`

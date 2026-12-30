@@ -258,15 +258,20 @@ buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
 
-The output ledger counts successful additions and subtractions by this
-owner, not simultaneous observations of three atomics. `Counter` relies on
-`try_update` installing just the successful checked total and `fetch_sub`
-subtracting once on the same account. `concurrent_growth_cannot_overbook`,
-`d3_charge_one_hundred_full_heads_and_refuse_at_both_limits` and
-`split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
-those assumptions. Rust ownership, final Arc release, non-leaked futures,
-normal destructor calls and the bound on retained header capacity are not
-proved by the ledger.
+The [budget induction](http2-output-proof.md#budget-lifetime) assumes a
+modification order per address, not a snapshot. `Tally` must install only
+the successful `try_update` candidate against its actual predecessor;
+retries install nothing. Each Relaxed `fetch_sub` must apply the exact
+debit once to the original account. `h2_budget` runs these bodies under
+Loom; `concurrent_growth_cannot_overbook` tests the native server cap.
+The adapter must bind the returned amount to one original Arc, never
+reuse a retired contribution and call `refund` once on destruction.
+`budget_cancel_at_limit` tests cancellation, unwinding and final Arc
+release; `budget_cancel_at_grant` tests notification and command cleanup.
+Assume normal Rust destruction (no leaks or abort), not eventual delivery
+or a deadline for release. `d3_charge_one_hundred_full_heads_and_refuse_at_both_limits`
+and `split_data_moves_the_read_page_and_preserves_the_next_frame` exercise
+the retained capacity bound and ownership transfers.
 
 Selection calls `Streams::{writable,commit,grant_coalesced}` and `Key::id`
 directly in the output root. The driver must supply the live key paired

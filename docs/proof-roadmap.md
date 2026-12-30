@@ -11,7 +11,7 @@ that the linked proof or test cannot close.
 
 1. **Keep credentials on origin — [`follow`](http-client-proof.md).** The header history starts with parsed origins. Neither raw authority parsing nor the `Headers::retain` adapter connects it to the async redirect loop. First prove that one retain pass emits exactly the fields selected by `compact`, including on a return hop.
 2. **Keep responses with their borrower — [`check_idle`](http-client-proof.md).** The one-poll `now` probe crosses `pin!`, `Pin::as_mut` and `poll_fn` without the needed contracts. First distinguish budget deferral from a genuinely pending read; only the latter can clear the stale-input check.
-3. **Stop shared memory exhaustion — [`Budget::reserve` and `Charge::drop`](http2-output-proof.md#budget-lifetime).** The ledger cannot infer a Relaxed `fetch_sub` result even without contention, or a refund at implicit drop. First specify one counter's modification order: a successful update adds one contribution, a retry adds none and a refund consumes a live contribution.
+3. **Stop shared memory exhaustion — [`Budget::reserve` and `Charge::drop`](http2-output-proof.md#budget-lifetime).** The per-address step preserves the cap and live sum. Connect each Relaxed RMW to that step and each implicit destructor call to its unique live slot. Neither the std atomic contracts nor scope exit currently supplies that link.
 4. **Prevent false success after reset — [`Endpoint::send_piece`](http2-output-proof.md#terminal-command).** After unlock and await, `protects` does not identify the original mailbox authority. First make the guard return and restore that same tracked authority; prove `receipt().is_err()` on the first relock after close.
 5. **Prevent a lost network wake — [`Io::attempt`](core-readiness-proof.md).** `poll_registered` mutably captures the operation, and a competing drain need not wake this task. First pass attempt state explicitly and carry each outstanding report to retry or a covering wake for the current registration, including migration.
 
@@ -44,7 +44,7 @@ cover cancellation, failure and shutdown, not just the successful transition.
 | [HTTP/2 codec](http2-frame-proof.md) | Arbitrary partitions preserve events, errors and suffix; frame legality and storage bounds checked. | Allocation assumed; stream policy is separate. |
 | [HPACK](hpack-proof.md) | Block loops enforce caps, update the table, latch errors and round-trip ordered fields. | Concrete Huffman paths tested against Appendix B. |
 | [HTTP/2 streams](http2-proof.md) | Live table preserves distinct IDs, single dispatch, credit and queue sums through retirement. | Starts at codec events; consumer progress open. |
-| [HTTP/2 memory](http2-output-proof.md#budget-lifetime) | Reservation, rollback, shrink and page transfer balance per owner. | Drop tested; shared counter contract assumed. |
+| [HTTP/2 memory](http2-output-proof.md#budget-lifetime) | Reservation, rollback, shrink and page transfer balance per owner. | Grant and final debit proved; RMWs and Drop exercised under bounded Loom. |
 | [HTTP/1.1 server](http-server-proof.md) | Final-head counts, flush and bounded drain gate reuse across requests. | Pipeline tested; async ordering, clock and unwind open. |
 | [HTTP/1.1 client](http-client-proof.md) | Exchange phases gate reuse; parsed-origin histories never restore stripped credentials. | URL and async adapters tested. |
 | [Pool](http-client-proof.md) | Checkout preserves distinctness in an age-ordered deque. | Origin map and clock assumed; permit cancellation and wake tested. |

@@ -119,11 +119,13 @@ model-only  crates/verus-memory/proofs/strong.rs
 model-only  crates/verus-memory/proofs/tickets.rs
 no-production  crates/ritsu-http-proto/src/h3/qpack/exercise.rs
 no-production  crates/ritsu-http-proto/src/h3/qpack/tests.rs
+no-production  crates/ritsu-http/src/h2/charges.rs
 no-production  crates/ritsu-http/src/h2/credit.rs
 no-production  crates/ritsu-http/src/h2/ledger.rs
 no-production  crates/ritsu-http/src/h2/locked.rs
 no-production  crates/ritsu-http/src/h2/mod.rs
 no-production  crates/ritsu-http/src/h2/output.rs
+no-production  crates/ritsu-http/src/h2/settlement.rs
 no-production  crates/ritsu-http/src/h2/slot.rs
 no-production  crates/ritsu/src/io/descriptor_tests.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
@@ -131,6 +133,7 @@ no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu-core-proto/src/marks.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
+no-proof  crates/ritsu-http/src/h2/charges.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs
 no-proof  crates/ritsu-tls/src/stream/loan.rs
 no-proof  crates/ritsu-tls/src/stream/wakers.rs
