@@ -410,6 +410,7 @@ row itself only when new evidence confirms or refines it.
 | 0376 | 2026-12-31 | Start the busy driver's 50 µs interval after delivery instead of at the attempt | rejected | A closed-loop replay gave 597 / 430 µs p99 against ceilings of 531 / 358 with 8 / 12 workers, and a late edge could wait 44 µs longer. | [Busy workers](busy-tail.md) |
 | 0377 | 2026-12-31 | Limit a shortest-queue fetch to one 32-task haul | rejected | At eight workers the replay gave 672 µs p99 against 531 allowed and at twelve one seed ran dry 7,155 times. | [Busy workers](busy-tail.md) |
 | 0378 | 2026-12-31 | Send neighbours to the shortest peer before a predicted long poll | rejected | At eight workers a repeatable mix moved 25,738 tasks instead of 5,407 for a modeled short p99 of 1,970 instead of 1,985 µs, and the 8,000-task tail grew 3.5%. | [Replay](mixed-task-sizes.md#what-the-replay-shows) |
+| 0379 | 2026-12-31 | Run Checks counts on the short x64 runner outside audit | open | Counts waited 116 minutes after selection in run 52835035808, and strace and Callgrind do not use the bpftrace or perf facilities that failed on the other runner, but the unchanged limits still need a hosted pass. | [Runner policy](ci.md#the-scarce-resource), [queued run](https://github.com/mkusaka/ritsu/actions/runs/52835035808) |
 
 ## Sources that disagree
 
