@@ -369,4 +369,4 @@ fn rate_credit_does_not_wrap_after_a_long_stream() {
 }
 
 mod futures;
-pub(crate) use futures::{guarded, now};
+pub(crate) use futures::{guarded, guarded_inline, now};

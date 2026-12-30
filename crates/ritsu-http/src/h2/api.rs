@@ -6,16 +6,14 @@ use crate::{
         mail::{block, Budget, Endpoint, Piece, Server, CHUNK},
     },
     proto::{Framing, Headers, Method, Status, Version},
-    serve::accept_loop,
-    transport::guarded,
+    serve::{accept_loop, prepare},
     Error, Exchange, Response, ServeConfig, ServeReport, ServerConnection, Stage,
 };
 use ritsu::{
-    future::{either, Either},
     io::{AsyncRead, AsyncWrite, PollRead, PollState, PollWrite, TcpListener, TcpStream},
     runtime::Spawner,
     sync::CancellationToken,
-    time::{timeout, Monotonic},
+    time::Monotonic,
 };
 use ritsu_http_proto::target_path;
 use std::{
@@ -391,24 +389,10 @@ where
         let shared = shared.clone();
         async move {
             let (setup, handler, config, spawn, server) = &*shared;
-            let _ = socket.set_nodelay(true);
-            // Call setup inside the guarded poll: constructing the future can panic too.
-            let ready = timeout(
-                config.setup_timeout,
-                guarded(|| async { setup(socket).await }),
-            );
-            let (io, protocol) = match either(ready, closing.cancelled()).await {
-                Either::Left(Ok(Some(result))) => {
-                    result.map_err(|e| (Stage::Setup, Error::Io(e)))?
-                }
-                Either::Left(Ok(None)) => {
-                    let error = io::Error::other("the setup function panicked");
-                    return Err((Stage::Setup, error.into()));
-                }
-                Either::Left(Err(_)) => {
-                    return Err((Stage::Setup, Error::Timeout("connection setup")))
-                }
-                Either::Right(()) => return Ok(()),
+            let Some((io, protocol)) =
+                prepare(socket, setup, config.setup_timeout, &closing).await?
+            else {
+                return Ok(());
             };
             let full = (
                 Stage::Setup,

@@ -375,6 +375,7 @@ row itself only when new evidence confirms or refines it.
 | 0341 | 2026-12-30 | Always serve scope grants before public capacity retries | rejected | With one seat, a fresh scope waiter before each return takes every grant and an older retry receives zero notifications. | [Admission review](progress.md#mixed-capacity-waits), [rehearsal](task-core-stage2.md#what-the-trial-showed) |
 | 0342 | 2026-12-30 | Let the 10 ms lookout replace 1 ms patrols by sleeping workers | open | CPU/reply fell 29–31% on x64 at 5k singles, but blocked-worker p99 rose 62.65× on x64 and 13.74× on ARM64 against a 2× limit, so keep the default pending the owner's decision. | [Three-host screen](research-light-load.md#one-lookout-clock-for-sleeping-workers) |
 | 0343 | 2026-12-30 | Reserve SIGTERM when both termination signals are ready | adopted | With 2 interrupts around the first receive, the second interrupt overtook the pending termination on both cores. | [Regression](../crates/ritsu/tests/cases/signal.rs) |
+| 0344 | 2026-12-30 | Guard HTTP setup in place on both server paths | adopted | Boxing setup added one allocation per connection. Linux open counts fell from 11.325 to 10.325 against a 10.5 limit. Guard construction and polling together; keep large handlers boxed. | [Counter](../perf/baseline/src/bin/counts.rs), [panic tests](../crates/ritsu-http/tests/monitor.rs) |
 
 ## Sources that disagree
 

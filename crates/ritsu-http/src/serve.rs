@@ -1,7 +1,7 @@
 //! An accept loop with a connection limit and graceful shutdown.
 use crate::{
     monitor::{Event, Monitor, Stage},
-    transport::{guarded, now},
+    transport::{guarded_inline, now},
     Error, Exchange, ServerConfig, ServerConnection,
 };
 use ritsu::{
@@ -188,20 +188,8 @@ where
         let (shared, limits) = (shared.clone(), limits.clone());
         async move {
             let (setup, handler, config) = &*shared;
-            // Responses are written whole, so delaying them gains nothing.
-            let _ = stream.set_nodelay(true);
-            let ready = timeout(config.setup_timeout, guarded(|| setup(stream)));
-            let stream = match either(ready, closing.cancelled()).await {
-                Either::Left(Ok(Some(Ok(stream)))) => stream,
-                Either::Left(Ok(Some(Err(error)))) => return Err((Stage::Setup, error.into())),
-                Either::Left(Ok(None)) => {
-                    let error = io::Error::other("the setup function panicked");
-                    return Err((Stage::Setup, error.into()));
-                }
-                Either::Left(Err(_)) => {
-                    return Err((Stage::Setup, Error::Timeout("connection setup")));
-                }
-                Either::Right(()) => return Ok(()),
+            let Some(stream) = prepare(stream, setup, config.setup_timeout, &closing).await? else {
+                return Ok(());
             };
             ServerConnection::shared(stream, limits)
                 .peer(peer)
@@ -212,6 +200,25 @@ where
         }
     };
     accept_loop(listener, spawner, config, shutdown, connect).await
+}
+
+pub(crate) async fn prepare<S, G: Future<Output = io::Result<S>>>(
+    stream: TcpStream,
+    setup: impl FnOnce(TcpStream) -> G,
+    limit: Duration,
+    closing: &CancellationToken,
+) -> Result<Option<S>, (Stage, Error)> {
+    let _ = stream.set_nodelay(true);
+    // Construct the user future inside the guarded poll, not before it.
+    let ready = timeout(limit, guarded_inline(|| async { setup(stream).await }));
+    let error = match either(ready, closing.cancelled()).await {
+        Either::Left(Ok(Some(Ok(io)))) => return Ok(Some(io)),
+        Either::Left(Ok(Some(Err(error)))) => error.into(),
+        Either::Left(Ok(None)) => io::Error::other("the setup function panicked").into(),
+        Either::Left(Err(_)) => Error::Timeout("connection setup"),
+        Either::Right(()) => return Ok(None),
+    };
+    Err((Stage::Setup, error))
 }
 
 /// A source of connections, replaced in tests to produce rare errors.
