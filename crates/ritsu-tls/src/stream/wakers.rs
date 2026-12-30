@@ -32,9 +32,10 @@ impl Wakers {
 
     /// This side is running but the other one may wait for completion too.
     pub(super) fn finish(&self, side: Side) {
-        let own = self.sides.lock().unwrap()[side as usize].take();
-        drop(own);
-        self.wake_all();
+        let mut sides = std::mem::take(&mut *self.sides.lock().unwrap());
+        if let Some(other) = sides[1 - side as usize].take() {
+            other.wake();
+        }
     }
 
     pub(crate) fn wake_all(&self) {

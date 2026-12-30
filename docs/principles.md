@@ -99,6 +99,7 @@ after two weeks: on some kernels, 5.10 among them, a read that was only partly i
 
 | Place | Evidence |
 | --- | --- |
+| Detach both TLS completion wakers under one lock, then wake or drop outside | [Work counts](tls-proof.md#small-exchange-work-counts): 58 to 54 locks per small exchange. Only the loan holder can register; another wake can only remove entries. Not a timing result |
 | A receiver of a channel takes up to 32 values under one lock | Shown: 0.61 to 0.86 of the time for each message with 8 senders and 8 receivers. **1.02 to 1.15 with one of each on x64**, 0.81 to 0.83 on arm64 |
 | A worker gives the surplus of a batch to the shorter of two random queues, at once | A model: p99 of 539 µs with 0.05 foreign locks for each reply. The [shortest queue](task-core-queues.md) has 483 and 0.42, the present rule 1,648 |
 | All spawns count up and down on one shared `Arc` | Shown: with a list for each worker, four workers on four whole cores spawn 1.55 to 1.65 times as much (four hosts). It explains a part of why more workers do not spawn more |
