@@ -48,6 +48,21 @@ pub(super) fn clean(phase: Phase, sent: bool, unflushed: bool, done: bool, empty
     matches!(phase, Phase::Fresh | Phase::Answered) && sent && !unflushed && done && empty
 }
 
+/// A failed write is the earlier sign of the same problem.
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    match write {
+        Some((error, closed)) => out.0 == error && out.1 == (!received && closed),
+        None => out.0 == read.0 && out.1 == (!received && read.1),
+    },
+))]
+pub(super) fn failure<E>(read: (E, bool), write: Option<(E, bool)>, received: bool) -> (E, bool) {
+    let (error, closed) = match write {
+        Some(first) => first,
+        None => read,
+    };
+    (error, !received && closed)
+}
+
 /// Only `now`'s unconstrained poll can supply this observation. A budgeted
 /// poll could also return None without ever attempting the read.
 #[cfg_attr(verus_only, verus_spec(out => ensures

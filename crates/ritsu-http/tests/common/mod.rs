@@ -39,6 +39,10 @@ pub enum Step {
 #[derive(Clone, Default)]
 pub struct Output(Arc<Mutex<Vec<u8>>>, Arc<AtomicUsize>);
 impl Output {
+    /// With one recorder and no snapshots, only the stream holds another reference.
+    pub fn sole_owner(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
     /// Calls that wrote something.
     pub fn writes(&self) -> usize {
         self.1.load(Ordering::Relaxed)

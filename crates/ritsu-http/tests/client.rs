@@ -231,6 +231,78 @@ fn the_pool_reuses_only_finished_connections_of_the_same_origin() {
 }
 
 #[test]
+fn authority_reaches_connector_and_host_together() {
+    for (raw, expected) in [
+        ("EXAMPLE.:00080", "example."),
+        ("A:", "a"),
+        ("A%2EB:00081", "a%2eb:81"),
+        ("[::AB]", "[::ab]"),
+        ("[::1]:0065535", "[::1]:65535"),
+    ] {
+        let (client, scripts) =
+            Scripts::client([vec![Step::Data(OK.into())]], ClientConfig::default());
+        within(fetch(&client, Method::Get, &format!("http://{raw}/"))).unwrap();
+        let opened = scripts.opened();
+        assert_eq!(opened[0].0, expected);
+        assert!(opened[0].1.contains(&format!("\r\nHost: {expected}\r\n")));
+    }
+    for raw in ["u@a", "a:0", "a:65536", "[::1", "a:+80"] {
+        assert!(ritsu_http::Url::parse(&format!("http://{raw}/")).is_err());
+    }
+}
+
+#[test]
+fn the_last_client_releases_idle_streams() {
+    let (client, scripts) = Scripts::client([reusable()], ClientConfig::default());
+    let other = client.clone();
+    within(fetch(&client, Method::Get, "http://a/")).unwrap();
+    drop(client);
+    assert_eq!(other.idle_connections(), 1);
+    let state = scripts.0.lock().unwrap();
+    assert!(!state.opened[0].1.sole_owner());
+    drop(other);
+    assert!(state.opened[0].1.sole_owner());
+}
+
+#[test]
+fn no_replay_after_a_stream_write() {
+    let reused = vec![Step::Data(OK.into()), Step::ResetAfter("payload")];
+    let (client, scripts) = Scripts::client(
+        [reused, vec![Step::Data(OK.into())]],
+        ClientConfig::default(),
+    );
+    within(async {
+        fetch(&client, Method::Get, "http://a/1").await.unwrap();
+        let body = Body::stream(Some(7), ritsu::stream::iter([Ok(b"payload".to_vec())]));
+        let result = client
+            .request(Method::Put, "http://a/2", Headers::new(), body)
+            .await;
+        assert!(matches!(result, Err(Error::Io(_))));
+    });
+    let opened = scripts.opened();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].1.ends_with("payload"));
+}
+
+#[test]
+fn retry_spends_the_only_fresh_attempt() {
+    let reused = vec![Step::Data(OK.into()), Step::After("/2", Vec::new())];
+    let (client, scripts) = Scripts::client(
+        [reused, vec![], vec![Step::Data(OK.into())]],
+        ClientConfig::default(),
+    );
+    within(async {
+        fetch(&client, Method::Get, "http://a/1").await.unwrap();
+        assert!(matches!(
+            client.get("http://a/2").await,
+            Err(Error::UnexpectedEof)
+        ));
+    });
+    assert_eq!(scripts.opened().len(), 2);
+    assert_eq!(client.open_connections(), 0);
+}
+
+#[test]
 fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
     // The first connection closes on its second request, after some reply.
     let closing = |reply: &str| {
@@ -674,6 +746,39 @@ async fn poll<F: std::future::Future>(mut future: std::pin::Pin<&mut F>) -> Opti
 
 fn reusable() -> Vec<Step> {
     vec![Step::Data(OK.into()), Step::Stall]
+}
+
+#[test]
+fn cancelled_and_timed_out_connects_return_both_places() {
+    struct Pending;
+    impl Connect for Pending {
+        type Stream = Script;
+        async fn connect(&self, _: &Origin) -> io::Result<Script> {
+            std::future::pending().await
+        }
+    }
+    let mut config = ClientConfig::default();
+    config.max_connections = 1;
+    config.max_connections_per_origin = 1;
+    config.connect_timeout = Duration::from_millis(20);
+    let client = Client::new(Pending, config);
+    within(async {
+        let mut first = Box::pin(client.get("http://a/"));
+        assert!(poll(first.as_mut()).await.is_none());
+        assert_eq!(client.open_connections(), 1);
+        drop(first);
+        assert_eq!(client.open_connections(), 0);
+        assert!(matches!(
+            client.get("http://a/").await,
+            Err(Error::Timeout("connect"))
+        ));
+        assert_eq!(client.open_connections(), 0);
+        let mut next = Box::pin(client.get("http://a/"));
+        assert!(poll(next.as_mut()).await.is_none());
+        assert_eq!(client.open_connections(), 1);
+        drop(next);
+        assert_eq!(client.open_connections(), 0);
+    });
 }
 
 #[test]

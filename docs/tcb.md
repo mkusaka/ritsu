@@ -154,6 +154,16 @@ pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_doe
 varies body reads. `an_unconstrained_probe_ignores_and_preserves_the_budget`
 checks the runtime boundary itself.
 
+### HTTP pool adapters
+
+The [queue proof](http-client-proof.md#idle-checkout) assumes a single locked queue for the requested key, distinct stream ownership, an accurate opening key carried by the response URL, monotone insertion times and exact elapsed nanoseconds. `Instant`, `duration_since`, `as_nanos` and mutable map lookup have no usable contracts here. `the_pool_reuses_only_finished_connections_of_the_same_origin`, `idle_limits_and_expiry_hold` and `an_idle_connection_makes_room_for_another_origin` sample these boundaries. The connector must resolve the supplied host and port, authenticate HTTPS for that host and keep its TLS identity policy stable across reuse. Scripted connectors do not prove peer authentication.
+
+`Arc::strong_count`, FIFO delivery, cancellation at both awaits and destructor execution remain trusted. `cancellation_passes_on_both_stages_of_admission`, `requests_over_the_limit_wait_in_order`, `cancelled_and_timed_out_connects_return_both_places` and `the_last_client_releases_idle_streams` exercise grant transfer and cleanup. No atomic reservation follows from the verified threshold test.
+
+`valid_host` supplies ASCII name syntax and digit-only port suffixes. Verus rejects `host.parse::<Ipv6Addr>()` and `host.to_ascii_lowercase()`; even `format!("{}:{}", host, port)` did not establish a longer string than the host. We trust bracket validation, slicing, ASCII folding, formatting and Host serialization. `authority_reaches_connector_and_host_together` checks explicit and empty ports, IPv6, percent text, trailing dots and rejected inputs. `urls_and_hosts_are_checked_before_connecting` covers a supplied Host.
+
+`Body::replay`, method classification, close classification, the received flag and one call to `prepare` per reused attempt are adapter obligations. `only_unanswered_idempotent_requests_on_reused_connections_repeat`, `no_replay_after_a_stream_write` and `retry_spends_the_only_fresh_attempt` test them, not arbitrary async traces.
+
 ### HTTP redirects
 
 The [redirect proof](http-client-proof.md#redirect-fields) starts after authority

@@ -223,7 +223,10 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         // Each queue is ordered by age.
         for queue in idle.values_mut() {
             idle_steps::expire(queue, &mut removed, |c| {
-                now.duration_since(c.since) >= self.timeout
+                idle_steps::elapsed(
+                    now.duration_since(c.since).as_nanos(),
+                    self.timeout.as_nanos(),
+                )
             });
         }
         let result = change(&mut idle, &mut removed);
@@ -258,7 +261,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
     /// used by fewer leases than the limit, or idle.
     fn open(&self) -> Opened {
         let victim = self.update(|idle, _| {
-            let full = self.open.load(Ordering::Relaxed) >= self.max_open;
+            let full = idle_steps::full(self.open.load(Ordering::Relaxed), self.max_open);
             full.then(|| pop_oldest(idle)).flatten()
         });
         match victim {
@@ -284,10 +287,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         }
         self.update(|idle, removed| {
             let queue = idle.entry(origin).or_default();
-            if queue.len() >= self.per_origin {
-                removed.extend(queue.pop_front());
-            }
-            queue.push_back(Idle {
+            idle_steps::insert(queue, removed, self.per_origin, || Idle {
                 since: Instant::now(),
                 pooled,
             });
@@ -462,11 +462,11 @@ impl<C: Connect> Client<C> {
             if connection.is_stale().await {
                 continue;
             }
-            let replay = prepare(body.replay(), method.is_idempotent());
+            let mut replay = prepare(body.replay(), method.is_idempotent());
             let result = connection.attempt(method, url.target(), &headers, body);
             match result.await {
                 Ok(head) => return Ok(answered(head, pooled)),
-                Err(failed) => match retry_body(replay, failed.unanswered) {
+                Err(failed) => match retry_body(&mut replay, failed.unanswered) {
                     Some(replay) => body = replay,
                     None => return Err(failed.error),
                 },

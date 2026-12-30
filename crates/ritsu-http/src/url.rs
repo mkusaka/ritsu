@@ -15,9 +15,6 @@ impl Scheme {
             Self::Https => "https",
         }
     }
-    fn port(self) -> u16 {
-        origins::port(self, None)
-    }
 }
 
 impl Origin {
@@ -38,7 +35,7 @@ impl Origin {
 
     /// The value of a Host field. A default port is omitted.
     pub fn authority(&self) -> String {
-        if self.port == self.scheme.port() {
+        if origins::omit_port(self.scheme, self.port) {
             self.host.clone()
         } else {
             format!("{}:{}", self.host, self.port)
@@ -99,20 +96,17 @@ impl Url {
         if !valid_host(authority.as_bytes()) {
             return Err(InvalidUrl);
         }
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if !port.ends_with(']') => (host, port),
-            _ => (authority, ""),
-        };
-        let explicit = match port {
-            "" => None,
-            digits => Some(digits.parse().map_err(|_| InvalidUrl)?),
+        let (host, suffix) = authority.split_at(steps::host_end(authority.as_bytes()));
+        let explicit = match suffix.as_bytes() {
+            [] | [b':'] => None,
+            [_, digits @ ..] => Some(steps::explicit_port(digits).ok_or(InvalidUrl)?),
         };
         let port = origins::port(scheme, explicit);
         let target = match target.starts_with('/') {
             true => target.to_owned(),
             false => format!("/{target}"),
         };
-        if host.is_empty() || port == 0 {
+        if host.is_empty() {
             return Err(InvalidUrl);
         }
         let target = normal(target)?;

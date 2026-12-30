@@ -24,7 +24,7 @@ POOL = [
 
 IDLE = [
     ("keep an expired entry", "if !expired(&queue[0])", "if expired(&queue[0])"),
-    ("evict from the wrong end", "queue.pop_front().unwrap()", "queue.pop_back().unwrap()"),
+    ("evict from the wrong end", "queue.pop_front().unwrap());\n        remaining", "queue.pop_back().unwrap());\n        remaining"),
     ("return the oldest entry", "queue.pop_back()", "queue.pop_front()"),
 ]
 
@@ -36,12 +36,29 @@ URL = [
     ("discard an ordinary segment", "0 => kept.push(segment),", "0 => (),"),
 ]
 
+def pool_boundaries():
+    for root, routine, reason, old, new in [
+        ("idle", "full", "miss a full pool", "count >= limit\n}", "count > limit\n}"),
+        ("idle", "elapsed", "lend at the timeout", "age >= timeout\n}", "age > timeout\n}"),
+        ("idle", "insert", "reverse age order on return", "queue.push_back(item);", "queue.push_front(item);"),
+        ("url", "host_end", "split inside IPv6", "raw[i - 1] == b']'", "false"),
+        ("url", "explicit_port", "discard a decimal place", "n * 10 +", "n * 9 +"),
+        ("client", "failure", "ignore bytes received", "(error, !received && closed)", "(error, closed)"),
+        ("client", "failure", "ignore an earlier write failure", "Some(first) => first", "Some(first) => read"),
+        ("pool", "retry_body", "retain unused retry credit", "let body = prepared.take();",
+         "if !unanswered { return None; } let body = prepared.take();"),
+    ]:
+        refuse("crates/ritsu-http", f"src/{root}_steps.rs", f"proofs/{root}.rs",
+               [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine)
+
+
 def redirects():
     root = "ritsu-http/proofs/redirects.rs"
     policy = "ritsu-http/src/origin_steps.rs"
     compact = "ritsu-http-proto/src/compact.rs"
     packed = "ritsu-http-proto/src/packed.rs"
     for routine, reason, old, new in [
+        ("omit_port", "omit a nondefault Host port", "value == port(scheme, None)", "true"),
         ("port", "default HTTPS to 80", "Scheme::Https => 443", "Scheme::Https => 80"),
         ("Origin::same_as", "ignore the port", "&& self.port == other.port\n", ""),
         ("Origin::same_as", "ignore the scheme", "matches!(other.scheme, Scheme::Https)",
@@ -61,6 +78,7 @@ def redirects():
 
 
 if __name__ == "__main__":
+    pool_boundaries()
     redirects()
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", [

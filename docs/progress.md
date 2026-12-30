@@ -3379,3 +3379,14 @@ an acquisition/return balance. `bash scripts/websocket-control.sh` and
 [WebSocket tests](websocket-proof.md#reproduction) passed 64 cases. Can the
 verifier carry the lease return through implicit drop? The minimal scope-exit
 postcondition still fails; destruction and wake delivery remain assumptions.
+
+## 2026-12-30 — HTTP client pool boundaries
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/{client,idle,pool,redirects,url}.rs`
+verified 89 routines and obligations across five roots. `python3 scripts/http-client-proof.py`
+rejected 45 controls, nine new. `cargo +stable test --locked -p ritsu-http --test client --test url`
+passed 27 tests. [Pool contracts](http-client-proof.md) cover keyed insertion and
+checkout at an exact sampled age, not the map or the clock. The [adapter tests](tcb.md#http-pool-adapters)
+include cancellation during connect and a reset after a stream write. Can a
+reservation be tracked from the locked observation to creation of `Opened`
+while also accounting for deferred drops?

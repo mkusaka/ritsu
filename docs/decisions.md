@@ -335,6 +335,7 @@ row itself only when new evidence confirms or refines it.
 | 0301 | 2026-12-30 | Pass the readiness vector explicitly under the source lock | adopted | Verus rejects mutable closure captures. Both rows now prove ordered append, while refusal keeps immediate calls outside both locks. | [Readiness](core-readiness-proof.md#what-happens-under-the-source-lock) |
 | 0302 | 2026-12-30 | Keep the local FIFO and lend its park and turn to a private queue in the prototype | adopted | A single owner needs one event queue and no worker bells or task handoffs, while reusing the same join, retirement and budget code. | [Local waits](local-executor-new-core.md) |
 | 0303 | 2026-12-30 | Promote a shared local socket to the foreign queue on its first wait away | adopted | Two of three handoffs missed the wake before promotion and a permanent queue keeps both waiter rows alive even when neither owner returns. | [Local waits](local-executor-new-core.md) |
+| 0304 | 2026-12-30 | Check the HTTP authority boundary and decimal port on bytes | adopted | A reverse scan and a bounded decimal fold expose the last colon and the 1–65535 range to Verus without a string allocation. Two controls change the split and the multiplier. | [Authority bytes](http-client-proof.md#authority-bytes) |
 
 ## Sources that disagree
 
