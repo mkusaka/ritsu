@@ -14,6 +14,7 @@ pub(super) struct Socket {
     flushed_bytes: usize,
     /// The peer closes once it has seen the end of the output.
     ended: bool,
+    pause_read: bool,
     reads: usize,
     writes: usize,
     vectors: usize,
@@ -31,6 +32,7 @@ impl Default for Socket {
             flush: true,
             flushed_bytes: 0,
             ended: false,
+            pause_read: false,
             reads: 0,
             writes: 0,
             vectors: 0,
@@ -71,6 +73,9 @@ impl PollRead for Socket {
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         self.reads += 1;
+        if std::mem::take(&mut self.pause_read) {
+            return Poll::Pending;
+        }
         let n = self.read.min(dst.len()).min(self.input.len());
         if self.ended && self.input.is_empty() {
             return Poll::Ready(Ok(0));

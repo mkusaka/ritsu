@@ -165,6 +165,124 @@ async fn schedule(seed: u64, spawner: ritsu::runtime::Spawner) {
     assert_eq!(server.0.load(Relaxed), 0);
 }
 
+#[derive(Default)]
+struct Probe {
+    wakes: AtomicUsize,
+    enroll: AtomicUsize,
+    withdraw: AtomicUsize,
+    receipts: AtomicUsize,
+}
+impl std::task::Wake for Probe {
+    fn wake(self: Arc<Self>) {
+        self.wakes.fetch_add(1, Relaxed);
+    }
+}
+struct Alarm<'a>(&'a Probe);
+impl Drop for Alarm<'_> {
+    fn drop(&mut self) {
+        self.0.withdraw.fetch_add(1, Relaxed);
+    }
+}
+impl super::driver::Millis for Arc<Probe> {
+    fn ticks(&self) -> u64 {
+        0
+    }
+    fn until(&self, _: u64) -> impl std::future::Future + Send {
+        let mut alarm = None;
+        std::future::poll_fn(move |_| {
+            // Count refreshes too: each real Timer poll touches the store.
+            self.enroll.fetch_add(1, Relaxed);
+            alarm.get_or_insert_with(|| Alarm(self));
+            std::task::Poll::<()>::Pending
+        })
+    }
+}
+
+async fn count(n: usize, spawner: ritsu::runtime::Spawner) -> (usize, usize, usize) {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    let probe = Arc::new(Probe::default());
+    let waker = Waker::from(probe.clone());
+    let p = probe.clone();
+    let handler = Arc::new(move |mut x: Endpoint| {
+        let p = p.clone();
+        async move {
+            assert_eq!(x.read(&mut [0]).await?, 0);
+            x.started = true;
+            let head = block(Some((Status::OK, Some(64))), &Headers::new())?;
+            x.send(true, false, &head).await?;
+            x.send(false, false, &[1; 64]).await?;
+            x.send(false, true, &[]).await?;
+            p.receipts.fetch_add(1, Relaxed);
+            Ok(())
+        }
+    });
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    let mut d = Driver::new(&mut io, spawner, Arc::new(Server::default()), 0).unwrap();
+    d.turn(&mut cx(), 0, &handler).unwrap();
+    let budget = d.budget.clone();
+    let base = budget.used.load(Relaxed);
+    d.wire.io.pause_read = true;
+    for i in 0..n {
+        d.wire.io.frame(1, 5, 2 * i as u32 + 1, GET);
+    }
+    let mut run = std::pin::pin!(d.run(
+        probe.clone(),
+        CancellationToken::new(),
+        ServeConfig::default(),
+        handler,
+    ));
+    assert!(run
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    assert_eq!(probe.enroll.load(Relaxed), 1);
+    let mut polls = 0;
+    let mut own = 0;
+    waker.wake_by_ref(); // input
+    let mut seen = 0;
+    // One worker: only the driver can call its waker during its poll.
+    // Coalesce all calls between polls, yielding to children in between.
+    for _ in 0..1000 {
+        let wakes = probe.wakes.load(Relaxed);
+        if seen != wakes {
+            seen = wakes;
+            polls += 1;
+            assert!(run
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            own += probe.wakes.load(Relaxed) - seen;
+        } else if probe.receipts.load(Relaxed) == n && budget.used.load(Relaxed) == base {
+            break;
+        }
+        yield_now().await;
+    }
+    assert_eq!(probe.receipts.load(Relaxed), n);
+    assert_eq!(budget.used.load(Relaxed), base);
+    assert_eq!(seen, probe.wakes.load(Relaxed));
+    let enroll = probe.enroll.load(Relaxed) - 1;
+    let withdraw = probe.withdraw.load(Relaxed);
+    eprintln!("streams={n} polls={polls} wakes={seen} self={own} mailbox_locks={} enroll={enroll} withdraw={withdraw}", budget.locks.load(Relaxed));
+    assert_eq!(enroll, withdraw);
+    (polls, own, enroll)
+}
+
+#[test]
+fn driver_poll_counts() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let [serial, burst] = [1, 100].map(|n| {
+        let task = rt.spawn(count(n, rt.spawner())).unwrap();
+        rt.block_on(task).unwrap()
+    });
+    assert_eq!(serial, (3, 0, 0));
+    assert!((50..=105).contains(&burst.0));
+    assert_eq!(burst.2, 0);
+}
+
 #[test]
 fn seeded_driver_schedules() {
     let rt = Runtime::new(1, 64).unwrap();

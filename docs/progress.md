@@ -3259,3 +3259,13 @@ restores credentials. `cargo +stable test --locked -p ritsu-http --test client`
 includes a return to the first origin. Authority parsing, text adapters and
 async sequencing remain tested boundaries. Can a contract for derived key
 equality connect canonical host bytes to pool lookup?
+
+## 2026-12-30 — HTTP/2 driver rearming
+
+`cargo +stable test --locked -p ritsu-http --lib driver_poll_counts -- --nocapture`
+[counted](http2-native-turns.md#counting-the-driver-after-rearming) 3 instead of 6
+polls and no new timer operations per warm serial reply. At 100 streams it
+counted 104 instead of 105 polls. The seeded schedules and TCP/TLS tests
+exercise async sequencing; the output proof and controls cover synchronous
+steps, not wake delivery. Does the lower serial count help CPU without
+hurting p99 on both architectures?

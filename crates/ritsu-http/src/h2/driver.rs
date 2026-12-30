@@ -438,7 +438,22 @@ impl<S: PollRead + PollWrite> Driver<S> {
         }
         Ok(())
     }
+    // Single-step replays inspect the consumed page before the next read.
+    #[cfg(test)]
     pub fn turn<H, F>(
+        &mut self,
+        cx: &mut Context<'_>,
+        now: u64,
+        handler: &Arc<H>,
+    ) -> Result<bool, Error>
+    where
+        H: Fn(Endpoint) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(), ()>> + Send + 'static,
+    {
+        Ok(self.step(cx, now, handler)? || self.wire.end != 0)
+    }
+
+    fn step<H, F>(
         &mut self,
         cx: &mut Context<'_>,
         now: u64,
@@ -456,8 +471,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             self.launch(handler)?;
         }
         self.collect(now)?;
-        // A successful read did not register a waiter, even if it ended mid-frame.
-        let mut again = self.wire.end != 0;
+        let mut again = false;
         let mut bytes = 0;
         let mut remaining = 32;
         while remaining != 0 {
@@ -487,11 +501,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 break;
             }
         }
-        self.wire.flush(
-            cx,
-            &mut self.streams,
-            again && self.live.iter().any(|s| s.command.is_some()),
-        )?;
+        let more = (again || self.wire.end != 0) && self.live.iter().any(|s| s.command.is_some());
+        self.wire.flush(cx, &mut self.streams, more)?;
         let controls = self.wire.controls.len();
         self.receipts()?;
         if self.budget.relieved() {
@@ -502,7 +513,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         if self.live.is_empty() {
             self.wire.idle.get_or_insert(now);
         }
-        Ok(again || self.wire.controls.len() != controls)
+        Ok(again || more || self.wire.pos != self.wire.end || self.wire.controls.len() != controls)
     }
 
     // As on HTTP/1.1, a client may leave when nothing is owed to it.
@@ -528,6 +539,10 @@ impl<S: PollRead + PollWrite> Driver<S> {
         self.configure(&config.connection);
         let mut grace = None;
         let mut clean = false;
+        let mut timer = pin!(None);
+        let mut alarm = 0;
+        let mut listener: Option<std::task::Waker> = None;
+        let mut reaped = false;
         let result = loop {
             let now = clock.ticks();
             if stop.is_cancelled() && grace.is_none() {
@@ -537,7 +552,22 @@ impl<S: PollRead + PollWrite> Driver<S> {
             if config.abort.is_cancelled() || grace.is_some_and(|t| now >= t) {
                 break Err(Error::Cancel);
             }
-            let turn = poll_fn(|cx| Poll::Ready(self.turn(cx, now, &handler))).await;
+            let turn = poll_fn(|cx| {
+                if self.step(cx, now, &handler)? {
+                    return Poll::Ready(Ok(true));
+                }
+                // Rearm once after a drained page. Two reads fit the 256 KiB
+                // quota (32 input + 128 decode + 96 output); never decode twice.
+                if self.wire.end != 0 && !self.stopped {
+                    self.wire.read(cx, now)?;
+                    if self.wire.end != 0 {
+                        // The frame deadline starts at receipt, not next poll.
+                        self.wire.partial.get_or_insert(now);
+                    }
+                }
+                Poll::Ready(Ok(self.wire.end != 0))
+            })
+            .await;
             let again = match turn {
                 Ok(a) => a,
                 Err(e) => {
@@ -560,39 +590,58 @@ impl<S: PollRead + PollWrite> Driver<S> {
             {
                 break Ok(());
             }
+            // At most two completions and one input/output turn per poll.
+            if std::mem::take(&mut reaped) && !self.tasks.is_empty() {
+                ritsu::coop::yield_now().await;
+                continue;
+            }
             let due = (now + 1000)
                 .min(self.wire.deadline())
                 .min(grace.unwrap_or(u64::MAX));
-            let joined = {
-                let mut timer = pin!(clock.until(due));
+            // Keep an earlier alarm: every wake rechecks the actual deadlines.
+            if now >= alarm || due < alarm {
+                timer.set(Some(clock.until(due)));
+                alarm = due;
+                listener = None;
+            }
+            let (joined, resumed) = {
                 let mut shutdown = pin!(stop.cancelled());
                 let mut abort = pin!(config.abort.cancelled());
                 let mut ready = pin!(self.budget.ready.notified());
+                let children = !self.tasks.is_empty();
                 let mut join = pin!(self.tasks.join_next());
                 // Keep all registrations alive across Pending. Any wake (including I/O) starts a turn.
                 let mut armed = false;
                 poll_fn(|cx| {
-                    // An empty set already returned Ready(None) on the first poll.
-                    if armed {
-                        return Poll::Ready(None);
+                    // Consume the selected permit before collecting, even if
+                    // endpoint return and task completion woke us together.
+                    let notified = !again && ready.as_mut().poll(cx).is_ready();
+                    if children {
+                        if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
+                            return Poll::Ready((Some(result), armed));
+                        }
                     }
-                    if let Poll::Ready(Some((_, result))) = join.as_mut().poll(cx) {
-                        return Poll::Ready(Some(result));
+                    if armed || again || notified {
+                        return Poll::Ready((None, armed));
                     }
                     armed = true;
-                    if again
-                        || ready.as_mut().poll(cx).is_ready()
-                        || timer.as_mut().poll(cx).is_ready()
-                        || abort.as_mut().poll(cx).is_ready()
+                    if listener.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
+                        if timer.as_mut().as_pin_mut().unwrap().poll(cx).is_ready() {
+                            return Poll::Ready((None, false));
+                        }
+                        listener = Some(cx.waker().clone());
+                    }
+                    if abort.as_mut().poll(cx).is_ready()
                         || (grace.is_none() && shutdown.as_mut().poll(cx).is_ready())
                     {
-                        cx.waker().wake_by_ref()
+                        return Poll::Ready((None, false));
                     }
                     Poll::Pending
                 })
                 .await
             };
             if let Some(result) = joined {
+                reaped = resumed;
                 if let Ok(key) = result {
                     self.joined(key);
                 }
@@ -601,9 +650,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 if let Poll::Ready(Some((_, Ok(key)))) = next {
                     self.joined(key);
                 }
+            }
+            if !resumed {
                 ritsu::coop::yield_now().await;
             }
         };
+        timer.set(None);
         self.live.clear();
         self.tasks.abort_all();
         // A peer that has left, or a scope that has run out of time, gets no more of it.
