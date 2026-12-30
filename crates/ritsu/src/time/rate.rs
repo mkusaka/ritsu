@@ -47,7 +47,8 @@ impl Bucket {
 /// processor. It then acts at the latest time that any call has read, not at
 /// the older one that it read itself. So [try_acquire](Self::try_acquire) never
 /// takes a token that others have already seen as gone, and its delay is exact
-/// for the moment at which it took effect.
+/// for the moment at which it took effect. An [acquire](Self::acquire) can also
+/// complete at that later time, but its tokens are accounted from its own arrival.
 ///
 /// ```
 /// use ritsu::{time::{Limited, RateLimiter}, LocalExecutor};
