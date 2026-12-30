@@ -564,6 +564,14 @@ def status(value):
     return "\n".join(lines) + "\n"
 
 
+def api_changed(paths):
+    crates = ("ritsu", "ritsu-http-proto", "ritsu-http", "ritsu-tls", "ritsu-ws", "ritsu-compat",
+              "ritsu-macros", "verus-async", "verus-memory")
+    prefixes = tuple(f"crates/{name}/" for name in crates)
+    return any(p.startswith(prefixes) or p in ("Cargo.toml", "Cargo.lock", "scripts/api-diff.py", ".github/workflows/ci.yml")
+               for p in paths)
+
+
 def main(arguments):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--full", action="store_true", help="run every suite, whatever passed before")
@@ -606,6 +614,12 @@ def main(arguments):
                 print("quick=" + " ".join(s for s in chosen if SUITES[s]["group"] == "quick"), file=file)
                 print("windows=" + ("windows" if "windows" in chosen else ""), file=file)
                 print("wanted=" + str(bool(jobs) or "windows" in chosen).lower(), file=file)
+                # A comparison is about two commits, not a cached pass of one tree.
+                if base := os.environ.get("API_BASE"):
+                    # A multi-commit push can exceed the shallow checkout. Run if in doubt.
+                    compare = base not in git("show", "-s", "--format=%P", "HEAD").split() or api_changed(
+                        git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split("\0"))
+                    print("api=" + str(compare).lower(), file=file)
         print(*(f"{j['minutes']:5} min  {j['suites']}  [{j['needs']}]" for j in jobs), sep="\n")
     print(summary)
     if page := os.environ.get("GITHUB_STEP_SUMMARY"):

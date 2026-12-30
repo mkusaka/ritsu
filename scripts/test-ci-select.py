@@ -294,6 +294,19 @@ class Records(unittest.TestCase):
 
 
 class Jobs(unittest.TestCase):
+    def test_api_comparison(self):
+        changed = select["api_changed"]
+        for crate in ("ritsu", "ritsu-http-proto", "ritsu-http", "ritsu-tls", "ritsu-ws", "ritsu-compat"):
+            self.assertTrue(changed([f"crates/{crate}/src/lib.rs"]), crate)
+        self.assertTrue(changed(["docs/ci.md", "Cargo.lock"]))
+        self.assertTrue(changed(["scripts/api-diff.py"]))
+        self.assertFalse(changed(["docs/ci.md", "crates/ritsu-demo/src/main.rs"]))
+        workflow = (select["ROOT"] / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  api:\n")[1].split("\n  quick:")[0]
+        self.assertIn("needs.first.outputs.api == 'true'", job)
+        self.assertIn("continue-on-error: true", job)
+        self.assertIn("GITHUB_STEP_SUMMARY", job)
+
     def test_every_suite_once(self):
         linux = [s for s in SUITES if select["SUITES"][s]["group"] not in ("quick", "windows", "macos")]
         for full in (False, True):

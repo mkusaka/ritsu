@@ -3329,3 +3329,12 @@ wrong rules. `cargo +stable test --locked -p ritsu-check --test h2_budget`
 passed three two-thread Loom cases including holder unwind. Can std RMW
 contracts and scope-exit effects connect each actual subtraction to its
 unique contribution without changing Relaxed ordering?
+
+## 2026-12-30 — Informational API comparison
+
+`RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py origin/main` found no
+breaks in 11 configurations against `af01a1c0`. In a temporary copy the
+[controls](one-zero.md#api-comparison) exposed two breaks and a rustls
+identity change; the latter needed locked metadata, not just rustdoc.
+The [local cost](ci.md#public-api) supports running on changes pending a
+cold Linux observation. These tests do not prove compatibility.

@@ -38,17 +38,51 @@ jobs:
       wanted: ${{ steps.decide.outputs.wanted }}
       quick: ${{ steps.decide.outputs.quick }}
       label: ${{ steps.decide.outputs.label }}
+      api: ${{ steps.decide.outputs.api }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 2
       - id: decide
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          API_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
+
+  api:
+    needs: first
+    if: needs.first.outputs.api == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    continue-on-error: true
+    permissions:
+      contents: read
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+      API_BASE: ${{ github.event.pull_request.base.sha || github.event.before || (github.ref == 'refs/heads/main' && 'HEAD^' || 'origin/main') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install API tools
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          curl --retry 3 -fsSL https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/api.tgz"
+          echo "3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b  $RUNNER_TEMP/api.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/api.tgz" -C ~/.cargo/bin cargo-semver-checks
+      - name: Report public API changes
+        run: |
+          base=$(git rev-parse "$API_BASE")
+          echo "### Public API: $base → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          if ! python3 scripts/api-diff.py "$base" > "$RUNNER_TEMP/api.log" 2>&1; then
+            echo 'Review API changes or incomplete checks below.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          awk 'BEGIN {print ""} {print "    " $0}' "$RUNNER_TEMP/api.log" >> "$GITHUB_STEP_SUMMARY"
 
   quick:
     needs: first
