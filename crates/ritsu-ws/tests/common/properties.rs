@@ -421,6 +421,16 @@ pub mod raw {
         };
         let (sizes, bytes) = rest.split_at(usize::from(first & 7).min(rest.len()));
         super::frames(role, limits, bytes, sizes);
+
+        if let Some((&key, payload)) = rest.split_first_chunk::<4>() {
+            let mut wire = Vec::new();
+            Encoder::new(Role::Client)
+                .encode(true, Opcode::Binary, payload, Some(key), &mut wire)
+                .unwrap();
+            let mut expected = payload.to_vec();
+            ritsu_ws::frame::apply_mask(key, 0, &mut expected);
+            assert_eq!(&wire[wire.len() - payload.len()..], expected);
+        }
     }
 
     /// Each frame is a byte with its kind, a length and that many bytes.

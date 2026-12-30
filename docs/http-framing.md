@@ -442,3 +442,17 @@ under the same gate; leave in-place masking alone.
 | --- | --- | --- | --- |
 | Preserve prefix and append every complete block in order | `extend_masked` | Proved in two passes | Peer can change earlier fragments or payload |
 | Start the remainder at the correct phase, including empty input | `extend_masked`, `turned` | Proved | Split payload decodes differently |
+
+The direct Verus trial rejected `as_chunks`, `Vec::extend`, `FlatMap` and
+its `flat_map` method for missing specifications. Limit the [trusted
+adapter](tcb.md#websocket-mask-append) to complete blocks. The caller
+reserves once, proves the split is a multiple of 16 and establishes the
+masked-prefix invariant for the remaining 0–15 pushes. `apply_mask` is
+unchanged. The two negative controls pass a zero key and omit tail XOR.
+
+With the same stable release assembly command above, the bulk loop handles
+32 bytes per branch on both targets. x86_64 uses two `movdqu` / `pxor` /
+`movdqu` sequences; arm64 uses `ldp`, two `eor.16b` and `stp`. Neither
+reads the destination nor tests capacity inside the loop. One odd block
+uses the same operations outside the loop. This predicts less memory
+traffic, not a CPU result. Repeat the four-case gate without changing it.
