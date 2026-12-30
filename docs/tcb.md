@@ -32,6 +32,7 @@ logic or generated code. Inspect safety comments on every change.
 - Miri checks executions and Loom explores bounded models. Neither provides
   exhaustive coverage of compiled production interleavings.
 
+- [Blocking histories](blocking-proof.md#permit-histories) assume each semaphore has its own authority and its adapter moves the matching guard once. `independent_work_classes` checks routing; `a_failed_thread_start_matters_only_without_any_thread` and `delivery_drop_returns_a_credit_before_exposing_an_owned_permit` exercise refusal and unwind. The clients supply caught results, receiver loss and implicit drops, not compiler cleanup or the interleaving between unlock and release. `it_serves_every_executor_and_returns_panics`, `cancelled_write_retains_capacity_without_side_effects`, `abandoned_response_releases_single_flight_credit` and `repeated_file_drain_closes_all_handles_and_preserves_replies` exercise those paths. `jobs_racing_idle_exits_all_run` exercises but cannot establish repeated worker service.
 - [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
   may remove plaintext, exactly the returned prefix, and return zero only
   on authenticated close for a nonempty destination. `process` and `deferred`

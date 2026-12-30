@@ -80,7 +80,7 @@ impl<P,W> Pool<P,W> {
     }
 
     fn new(cap:usize)->(out:Self)
-        ensures out.inv(),out.next==0,out.cap==cap,out.free==cap,out.live@@.is_empty(),out.held@@.is_empty(),
+        ensures out.inv(),out.issued@==0,out.next==0,out.cap==cap,out.free==cap,out.live@@.is_empty(),out.held@@.is_empty(),
     {
         let tracked (live,_)=GhostMapAuth::new(Map::empty());
         let tracked (held,_)=GhostMapAuth::new(Map::empty());
@@ -95,6 +95,9 @@ impl<P,W> Pool<P,W> {
             final(self).live@==old(self).live@,final(self).queue@==old(self).queue@,
             final(self).next==old(self).next,
             out.is_some()==(old(self).free>0),
+            final(self).issued@==old(self).issued@+if out.is_some(){1nat}else{0nat},
+            out.is_some() ==> out.unwrap().grant@.key()==old(self).issued@
+                && final(self).held@@.dom()==old(self).held@@.dom().insert(old(self).issued@),
             out.is_some() ==> admissible(old(self).live@@.dom(),None,old(self).held@@.dom().len(),old(self).cap),
             if let Some(p)=out {
                 final(self).owns(&p) && Some(p.pool)==*old(source) && final(source).is_none()
@@ -117,6 +120,7 @@ impl<P,W> Pool<P,W> {
             pending_handle(&old(self).live@,h,*old(ticket),old(source).unwrap()),
             old(ticket).is_some() || old(self).free>0 || old(self).next<u128::MAX,
         ensures final(self).inv(),same_pool(old(self),final(self)),
+            final(self).issued@==old(self).issued@+if out.0.is_some(){1nat}else{0nat},
             pending_handle(&final(self).live@,out.1@,*final(ticket),old(source).unwrap()),
             final(self).live@@.dom()==advance(old(self).live@@.dom(),*old(ticket),*final(ticket)),
             old(ticket).is_none() ==> out.0.is_some()==(old(self).free>0),
@@ -160,6 +164,7 @@ impl<P,W> Pool<P,W> {
         ->(out:(P,Option<W>,Option<(u128,W)>))
         requires old(self).inv(),h.id()==old(self).live@.id(),h.key()==id,h.value()==pool,
         ensures final(self).inv(),same_pool(old(self),final(self)),
+            final(self).issued@==old(self).issued@,
             final(self).held@==old(self).held@,final(self).live@@==old(self).live@@.remove(id),
             out.0==pool,out.1.is_some()==old(self).queue@.contains_key(id),
             if out.1.is_some() {
@@ -188,6 +193,7 @@ impl<P,W> Pool<P,W> {
     fn return_charge(&mut self,pool:P,Tracked(h):Tracked<Charged<P>>)->(out:(P,Option<(u128,W)>))
         requires old(self).inv(),old(self).held@.id()==h.id(),pool==h.value(),
         ensures final(self).inv(),same_pool(old(self),final(self)),out.0==pool,
+            final(self).issued@==old(self).issued@,old(self).held@@.contains_key(h.key()),
             final(self).live@==old(self).live@,
             final(self).held@@==old(self).held@@.remove(h.key()),
             final(self).held@@.dom().len()+1==old(self).held@@.dom().len(),
@@ -206,6 +212,7 @@ impl<P,W> Pool<P,W> {
     fn unwind(&mut self,delivery:Staged<P>)->(out:(P,Option<(u128,W)>))
         requires old(self).inv(),old(self).staged(&delivery),
         ensures final(self).inv(),same_pool(old(self),final(self)),Some(out.0)==delivery.pool,
+            final(self).issued@==old(self).issued@,old(self).held@@.contains_key(delivery.grant@.key()),
             final(self).live@==old(self).live@,
             final(self).held@@==old(self).held@@.remove(delivery.grant@.key()),
             final(self).held@@.dom().len()+1==old(self).held@@.dom().len(),
@@ -217,6 +224,7 @@ impl<P,W> Pool<P,W> {
     fn release(&mut self,permit:Permit<P>)->(out:(P,Option<(u128,W)>))
         requires old(self).inv(),old(self).owns(&permit),
         ensures final(self).inv(),same_pool(old(self),final(self)),out.0==permit.pool,
+            final(self).issued@==old(self).issued@,old(self).held@@.contains_key(permit.grant@.key()),
             final(self).live@==old(self).live@,
             final(self).held@@==old(self).held@@.remove(permit.grant@.key()),
             final(self).held@@.dom().len()+1==old(self).held@@.dom().len(),

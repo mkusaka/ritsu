@@ -313,3 +313,9 @@ The [worker client](../crates/ritsu/proofs/file_workers.rs) checks
 that result given one distinct right per worker and the receiver
 drop order. Loom checks failure visibility at the zero transition.
 Thread joins remain the responsibility of shutdown.
+
+The [permit history](blocking-proof.md#permit-histories) distinguishes a
+blocking file reply from a shared worker queue place. Cancelling before
+start or abandoning a receipt does not itself refund a file permit. The
+request returns it on completion or destruction, even during shutdown.
+This is admission credit, not a native buffer reclamation witness.
