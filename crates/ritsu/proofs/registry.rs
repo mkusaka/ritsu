@@ -160,6 +160,18 @@ fn deliver(held:Option<Delivery>,recipient:u64)->(out:(bool,bool))
     }
 }
 
+// At the upgraded recipient, publish before waking. Inputs are decoded flags.
+fn epoll_read(word:usize, input:bool, priority:bool, half:bool, output:bool, end:bool) {
+    let (read, _) = directions(input || half || priority, output, end);
+    let mut published = word;
+    if read {
+        published = report_read(word, half || end || priority);
+    }
+    assert(input || half || priority || end ==> read && published % 2 == 0);
+    assert(half || priority || end ==> published == usize::MAX - 1);
+    assert(!read ==> published == word);
+}
+
 fn delayed(live:&mut HashMap<u64,i32>,fds:&mut HashSet<i32>,high:&mut u64,
     key:u64,raw:i32,count:u64,upgrade:bool,r:bool,w:bool,end:bool)
     requires hash_map_wf(old(live)),hash_set_wf(old(fds)),coherent(old(live)@,old(fds)@,*old(high)),

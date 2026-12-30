@@ -281,12 +281,14 @@ impl Reactor {
             };
             let bits = event.flags;
             let (read, write) = directions(
-                bits.intersects(Flags::IN | Flags::RDHUP),
+                bits.intersects(Flags::IN | Flags::RDHUP | Flags::PRI),
                 bits.contains(Flags::OUT),
                 bits.intersects(Flags::ERR | Flags::HUP),
             );
             if read {
-                interest.readers.notify_guarded();
+                interest.report_read(
+                    bits.intersects(Flags::RDHUP | Flags::HUP | Flags::ERR | Flags::PRI),
+                );
             }
             if write {
                 interest.writers.notify_guarded();
@@ -309,7 +311,7 @@ impl Reactor {
             &self.epoll,
             fd,
             epoll::EventData::new_u64(token),
-            Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP,
+            Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP | Flags::PRI,
         )?;
         publish(&mut table.live, token, Arc::downgrade(interest));
         self.occupancy.set(table.live.len());

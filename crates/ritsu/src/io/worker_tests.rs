@@ -134,6 +134,40 @@ fn data_before_idle_repoll_reaches_the_replacement_waker() {
 }
 
 #[test]
+fn drained_stream_follows_a_foreign_poll() {
+    let first = owner();
+    let second = owner();
+    let (a, mut peer) = drive(&first, async { pair() });
+    let mut state = PollState::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    drive(&first, async {
+        assert!(matches!(
+            a.poll_epoll_stream(&mut state, &mut cx, 8, |_| Ok(1)),
+            Poll::Ready(Ok(1))
+        ));
+        assert!(a
+            .poll_epoll_stream(&mut state, &mut cx, 8, |_| panic!("empty receive"))
+            .is_pending());
+        let old = place(&a);
+        drive(&second, async {
+            assert!(a
+                .poll_epoll_stream(&mut state, &mut cx, 8, |_| panic!("idle receive"))
+                .is_pending());
+            assert_ne!(place(&a), old);
+            peer.write_all(b"x").unwrap();
+            // kqueue does not publish to the Linux latch.
+            #[cfg(target_os = "macos")]
+            a.interest().report_read(false);
+            let n =
+                poll_fn(|cx| a.poll_epoll_stream(&mut state, cx, 8, |mut fd| fd.read(&mut [0; 8])))
+                    .await
+                    .unwrap();
+            assert_eq!(n, 1);
+        });
+    });
+}
+
+#[test]
 fn idle_stream_ticket_follows_a_foreign_poll() {
     let (a, _peer) = pair();
     let first = owner();
