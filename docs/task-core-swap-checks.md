@@ -28,10 +28,21 @@ With two workers sharing one CPU, the archived ARM64 screen measured
 ([run 52845587334](https://github.com/mkusaka/ritsu/actions/runs/52845587334)).
 A follow-up review across three hosts found that two exceed the 10% reference
 noise limit; the qualified host still missed at 4.10× present. The half-CPU
-quota cell is separate. The CPU-shortage row remains open; lower activation
-counts do not attribute the delay. Use the request-linked Linux trace trial
-at `3622d2f6` to separate scheduling, event service and time after wake. The
-yield candidate is opt-in and has no qualified matched result.
+quota cell is separate. In the later [matched screen](https://github.com/mkusaka/ritsu/actions/runs/52852746557)
+only one host qualified: yielding cut p99 from roughly 838 to 288 µs but
+raised p99.9 from 977 to 2,236 µs. Both still missed the 1.10× limit against
+present Ritsu. Adaptive did not help and shards worsened both percentiles.
+Keep the default and leave the CPU-shortage row open.
+
+In three recovered [request-linked traces](https://github.com/mkusaka/ritsu/actions/runs/52852759536),
+88–91% of time in the lazy arm's client p99–p99.5 band was time the event
+worker was runnable but off CPU before calling the read waker. These are
+same-request diagnostic splits, not standalone percentiles or a validated
+adoption run; the failed reducer job lost its adjacent untraced comparisons.
+Repeat with the repaired trace harness at `3a7a2ba8`. Test whether an already
+scheduled worker can serve the event and start the read without losing queue
+ownership, idle waiting or blocked-worker rescue. Do not advance the yield
+trial.
 
 The three-core protocol harness (`bb059242`) checked 960 replies across 80
 combinations and three arms against each of two rehearsal setups. It checks
