@@ -244,7 +244,7 @@ fn cancel_during_trailers_releases_padded_data_once() {
 }
 
 #[test]
-fn body_limit_survives_window_replenishment() {
+fn body_count_survives_window_replenishment_and_never_wraps() {
     let mut s = Streams::new(0);
     let k = s.open(1, false);
     s.grant(None);
@@ -258,6 +258,13 @@ fn body_limit_survives_window_replenishment() {
         assert_eq!(s.grant(Some(k)), 16384);
         assert_eq!(s.grant(None), 16384);
     }
+    // The reader has the application's limit. This one protects the offsets.
+    s.live[0].received = u32::MAX - 1;
+    assert_eq!(
+        s.feed(1, 0, Payload::Data(b"x")),
+        Ok(Action::Data(k, b"x", false))
+    );
+    assert_eq!(s.consume(k, u32::MAX), 1);
     assert_eq!(
         s.feed(1, 1, Payload::Data(b"x")),
         Ok(Action::Reset(1, Error::Cancel))

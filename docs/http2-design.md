@@ -136,6 +136,7 @@ and [h2's shared stream state](https://github.com/hyperium/h2/blob/39a3c7c3fc511
   ID, never increasing it. Continue minimal processing above that cut, drain
   admitted streams within ServeConfig grace (30 s), then abort, close and reap
   within cleanup (5 s). Report stuck children, never claim to preempt a poll.
+  After any GOAWAY close as soon as the last stream is gone.
 
 ## Frame codec (step 3)
 
@@ -286,7 +287,8 @@ Outgoing DATA is unpadded. Call `queue` before
 enqueueing, `writable` to plan, `commit` exactly once at irrevocable selection
 (including empty END_STREAM), never on short writes. Response field order,
 retained storage, tasks, preface/partial-frame and idle timers belong to the
-driver. The 30 s rate test uses the average since continuous demand began.
+driver. The rate test (30 s and 240 B/s by default) uses the average since continuous demand began.
+A piece queued at the instant of the last commit continues that demand.
 
 On arm64 `size_of` reports 376 bytes for Streams and 112 per live entry.
 The flat map reserves 100 entries on first use, the idle list up to 400 bytes,
@@ -332,6 +334,8 @@ accounting. Drop skipped IDs. No scheduling preference from untrusted hints.
 
 Keep H1's 1 MiB default request content limit, 30 s body stall and rate rule,
 60 s idle without requests, 10 s preface/partial frame and 1024 connections.
+The first three and the write limits follow `ServerConfig`. The reader enforces
+the content limit; the stream machine only counts up to 4 GiB.
 Add 5 min absolute stream lifetime and 128 tasks per connection including
 children. Charge actual retained capacities, not slice lengths, against 16 MiB
 protocol storage per connection and by default 512 MiB per server, with control
@@ -410,13 +414,13 @@ is enabled. The [design review](security-design.md#http2-server) lists what else
 | D5 | The socket accepts nothing or one byte at a time | Reads, `tick` and the deadlines go on. Progress is reported only for bytes written |
 | D6 | Reset of a stream with queued output | The output is dropped at once and its capacity returned |
 | D7 | More bytes after a connection error | Nothing more reaches codec or streams. One GOAWAY is tried and the output ends. More input is discarded until the peer closes, for at most `drain_timeout`, because closing with unread input resets the connection and can destroy the GOAWAY |
-| D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s |
+| D8 | Partial preface, partial frame, or no streams | Closed after 10 s, 10 s and 60 s. The first two end with ENHANCE_YOUR_CALM (or SETTINGS_TIMEOUT), the last with NO_ERROR and not as a failure |
 | D9 | One read full of tiny frames or field blocks | At most 64 frames or 256 KiB per turn. Other connections of the worker go on |
 | D10 | Preface without ALPN `h2`, `Upgrade: h2c`, or HTTP/1.1 bytes after ALPN `h2` | No switch and no fallback. Cleartext needs an explicit setting |
 | D11 | A handler answers with connection fields, line breaks or forbidden trailers | Refused as in HTTP/1.1. Request trailers stay apart from the headers |
 | D12 | A complete response before the end of the upload, 65 times in a second | RST_STREAM(NO_ERROR) does not count as an error of the peer |
 | D13 | 165 optimistic requests before the peer ACKs our first SETTINGS | On the first capacity refusal before ACK, call `stop` before the next frame and send GOAWAY with the returned cut. Finish the 100 admitted requests. Keep decoding later heads under the discard budget, not one reset per request |
-| D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at 30 s the machine cancels even this stream; do not extend the 5 min lifetime |
+| D14 | A handler holds 65,535 upload bytes and the stream has no credit | Report consumption promptly, reserve output and flush both grants without waiting for more input. Bound handler waits separately. A stall while we withhold credit is local backpressure, not evidence of a slow peer. Keep ticking: at `body_timeout` (30 s) the machine cancels even this stream; do not extend the 5 min lifetime |
 
 ### Loopback acceptance
 
@@ -435,7 +439,7 @@ Reads still go through TCP or TLS.
 | D3, D6: zero window | 100 heads of 64 KiB and 100 queued 8 KiB chunks fit the 16 MiB connection and 1 MiB output budgets. Reset returns one chunk immediately |
 | D4, D5: non-reader | With small socket buffers and credit for a 1 MiB response, pending output does not prevent processing PING, SETTINGS and invalid requests. Close at 128 waiting controls or 30 s without progress |
 | D7: fatal DATA followed by 45,000 bytes | One protocol-error GOAWAY, no answers to the suffix, clean output end. Drain until peer close or the configured limit, including with an open upload (0212) |
-| D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s or 60 s idle. For the preface, SETTINGS timeout wins the tie |
+| D8: partial preface, partial PING, unfinished field block, idle | Still open one tick before the deadline; error at 10 s, clean end at 60 s idle. For the preface, SETTINGS timeout wins the tie |
 | D9: tiny frames | At most 32 input frames per turn; 4,096 unknown frames accepted, the next closes |
 | D10: wrong protocol | No HTTP/1.1 fallback or h2c upgrade. With no ALPN the fixture closes without starting the driver |
 | Open upload | Half-close (early close_notify on TLS), abortive TCP close and TLS EOF without close_notify cancel. After local GOAWAY at 1, stream 1 can finish but 3 gets no reply; grace expiry cancels instead |

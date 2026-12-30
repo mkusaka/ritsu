@@ -93,8 +93,8 @@ fn receipt_trace_matches_flushed_prefix() {
     join(&rt, &mut d);
     let base = d.wire.io.out.len();
     assert_eq!(d.wire.io.flushed_bytes, base);
-    let mut x = rx.try_recv().unwrap();
-    let mut response = std::pin::pin!(x.respond(Response::new(Status::NO_CONTENT), Headers::new()));
+    let x = rx.try_recv().unwrap();
+    let mut response = std::pin::pin!(x.send(true, true, b"\x89"));
     assert!(response.as_mut().poll(&mut cx()).is_pending());
 
     let mut trace = Vec::new();
@@ -604,6 +604,101 @@ fn concurrent_growth_cannot_overbook() {
 }
 
 #[test]
+fn hundred_large_replies_wait_for_output_space() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(|mut x: Endpoint| async move {
+        x.respond(
+            Response::new(Status::OK).body(vec![7; 3 * PAGE]),
+            Headers::new(),
+        )
+        .await
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(8, 0, 0, &(8 * MIB as u32).to_be_bytes());
+    for id in (1..200).step_by(2) {
+        d.wire.io.frame(1, 5, id, GET);
+    }
+    let reset = |d: &Driver<Socket>| d.wire.io.frames().iter().any(|f| f.0 == 3);
+    pump(&mut d, &h, |d| {
+        reset(d) || d.budget.output.load(Relaxed) > MIB - PAGE
+    });
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 1, 0, 0]);
+    pump(&mut d, &h, |d| {
+        assert!(!reset(d), "a full connection failed a reply");
+        assert!(d.budget.output.load(Relaxed) <= MIB);
+        d.wire
+            .io
+            .frames()
+            .iter()
+            .filter(|f| f.0 == 0 && f.1 == 1)
+            .count()
+            == 100
+    });
+    let frames = d.wire.io.frames();
+    let bytes: usize = frames.iter().filter(|f| f.0 == 0).map(|f| f.3.len()).sum();
+    assert_eq!(bytes, 300 * PAGE);
+    for _ in 0..100 {
+        join(&rt, &mut d);
+    }
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+}
+
+#[test]
+fn replies_that_found_the_output_full_are_woken_without_a_timer() {
+    let rt = Runtime::new(4, 256).unwrap();
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[0, 4, 0, 1, 0, 0]);
+    io.frame(8, 0, 0, &(8 * MIB as u32).to_be_bytes());
+    for id in (1..200).step_by(2) {
+        io.frame(1, 5, id, GET);
+    }
+    // Slower than the handlers, so that they fill the output.
+    io.write = 4096;
+    let d = Driver::new(io, rt.spawner(), Arc::default(), 1).unwrap();
+    let stop = CancellationToken::new();
+    let (done, finished) = (AtomicUsize::new(0), stop.clone());
+    let h = Arc::new(move |mut x: Endpoint| {
+        let reply = async move {
+            x.respond(
+                Response::new(Status::OK).body(vec![7; 3 * PAGE]),
+                Headers::new(),
+            )
+            .await
+        };
+        // The last admission stops the driver, which then drains every reply.
+        if done.fetch_add(1, Relaxed) == 99 {
+            finished.cancel();
+        }
+        reply
+    });
+    // The clock stands still, so a lost wake stops the connection.
+    let run = d.run(Clock::default(), stop, ServeConfig::default(), h);
+    let task = rt.spawn(run).unwrap();
+    let result = rt
+        .block_on(ritsu::time::timeout(Duration::from_secs(20), task))
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, (Ok(()), 0));
+}
+
+#[test]
+fn built_in_replies_need_no_output_space() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(|_x: Endpoint| async { Ok(()) });
+    let _full = d.budget.reserve(MIB, true).unwrap();
+    d.wire.io.frame(1, 5, 1, b"\x02\x07CONNECT\x01\x05x:443");
+    d.wire.io.frame(1, 5, 3, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let frames = d.wire.io.frames();
+    assert!(frames.contains(&(1, 5, 1, &b"\x08\x03501"[..])));
+    assert!(frames.contains(&(1, 5, 3, &b"\x8e"[..])));
+}
+
+#[test]
 fn discarded_data_after_reset_returns_only_connection_credit() {
     let (_rt, mut d) = setup();
     let h = Arc::new(hang);
@@ -1091,4 +1186,164 @@ fn a_peer_that_never_closes_is_left_after_the_drain_timeout() {
         .block_on(ritsu::time::timeout(Duration::from_secs(5), run))
         .unwrap();
     assert_eq!(result, (Err(Error::Protocol), 0));
+}
+
+#[test]
+fn a_connection_that_ends_in_order_did_not_fail() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let end = |mut d: Driver<Socket>, advance: u64| {
+        d.wire.io.ended = advance == 0;
+        let clock = Clock::default();
+        let h = Arc::new(hang);
+        let config = ServeConfig::default();
+        let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
+        if advance != 0 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+            clock.advance(advance - 1);
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+            clock.advance(1);
+        }
+        let run = ritsu::time::timeout(Duration::from_secs(5), run);
+        rt.block_on(run).unwrap().0
+    };
+    let gone = Err(Error::Cancel);
+    let (_rt, mut d) = setup();
+    d.wire.io.input.clear();
+    assert_eq!(end(d, 0), Ok(()));
+    // The peer acknowledges our SETTINGS only after they were written.
+    let greeted = || {
+        let (rt, mut d) = setup();
+        d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        (rt, d)
+    };
+    for (ty, flags, id, body, cut, expected) in [
+        (6, 1, 0, &[0; 8][..], 0, Ok(())),
+        (1, 5, 1, GET, 0, gone),
+        (1, 4, 1, GET, 0, gone),
+        // An unfinished field block, then half a frame.
+        (1, 1, 1, GET, 0, gone),
+        (6, 0, 0, &[0; 8], 4, gone),
+    ] {
+        let (_rt, mut d) = greeted();
+        d.wire.io.frame(ty, flags, id, body);
+        let len = d.wire.io.input.len() - cut;
+        d.wire.io.input.truncate(len);
+        assert_eq!(end(d, 0), expected, "frame {ty} flags {flags} cut {cut}");
+    }
+
+    // The client has its answer. The handler may still be busy.
+    let (_rt, mut d) = setup();
+    d.wire.io.frame(1, 5, 1, GET);
+    let h = Arc::new(|x: Endpoint| async move {
+        ok(x).await?;
+        pending().await
+    });
+    pump(&mut d, &h, |d| d.wire.io.frames().iter().any(|f| f.0 == 1));
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(end(d, 0), Ok(()));
+
+    let (_rt, d) = greeted();
+    assert_eq!(end(d, 60000), Ok(()));
+    let (_rt, mut d) = greeted();
+    let h = Arc::new(hang);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let error = d.turn(&mut cx(), 60000, &h).unwrap_err();
+    d.wire.fail(&mut cx(), 0, error);
+    let frames = d.wire.io.frames();
+    assert_eq!(frames.last(), Some(&(7, 0, 0, &[0; 8][..])));
+}
+
+#[test]
+fn a_response_head_has_one_date_and_trailers_have_none() {
+    use ritsu_http_proto::h2::hpack::{Block, Decoder};
+    let dates = |kind, bytes: Vec<u8>| -> Vec<_> {
+        let fields = Decoder::default().decode(kind, &bytes).unwrap();
+        let dates = fields.into_iter().filter(|f| f.name == b"date");
+        dates.map(|f| f.value).collect()
+    };
+    let head = Some((Status::NO_CONTENT, None));
+    let own = Headers::from_pairs([("Date", "mine")]).unwrap();
+    let sent = dates(Block::Head, block(head, &Headers::new()).unwrap());
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].len() == 29 && sent[0].ends_with(b" GMT"));
+    assert_eq!(dates(Block::Head, block(head, &own).unwrap()), [b"mine"]);
+    let end = Headers::from_pairs([("x", "y")]).unwrap();
+    assert!(dates(Block::Trailers, block(None, &end).unwrap()).is_empty());
+}
+
+#[test]
+fn configured_deadlines_apply() {
+    let h = Arc::new(hang);
+    let start = |set: &dyn Fn(&mut crate::ServerConfig)| {
+        let (rt, mut d) = setup();
+        let mut config = crate::ServerConfig::default();
+        set(&mut config);
+        d.configure(&config);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        (rt, d)
+    };
+    let reset = |d: &Driver<Socket>| d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..]));
+    let short = Duration::from_secs(5);
+
+    let (_rt, mut d) = start(&|c| c.idle_timeout = short);
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert_eq!(d.turn(&mut cx(), 5000, &h), Err(Error::NoError));
+
+    // An upload without data.
+    let (_rt, mut d) = start(&|c| c.body_timeout = short);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert!(!reset(&d));
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    assert!(reset(&d));
+    let (_rt, mut d) = start(&|c| {
+        (c.idle_timeout, c.body_timeout) = (Duration::MAX, Duration::MAX);
+        c.min_body_rate = None;
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    for now in [0, 40_000, 299_999] {
+        d.turn(&mut cx(), now, &h).unwrap();
+        assert!(!reset(&d));
+    }
+    d.turn(&mut cx(), 300_000, &h).unwrap();
+    assert!(reset(&d));
+
+    // A client without stream credit, then one whose socket takes nothing.
+    let (_rt, mut d) = start(&|c| c.write_timeout = short);
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |d| d.queued_data() != 0);
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert!(!reset(&d));
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    assert!(reset(&d));
+    d.wire.io.write = 0;
+    d.wire.io.frame(6, 0, 0, &[0; 8]);
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    d.turn(&mut cx(), 9999, &h).unwrap();
+    assert_eq!(d.turn(&mut cx(), 10000, &h), Err(FULL));
+}
+
+#[test]
+fn a_stopped_connection_closes_once_it_is_empty() {
+    let (rt, mut d) = setup();
+    let budget = d.budget.clone();
+    let left = 16 * MIB - budget.used.load(Relaxed);
+    let _full = budget.reserve(left, false).unwrap();
+    // Refused before the peer knows our limits, so GOAWAY and no shutdown.
+    d.wire.io.frame(1, 5, 1, GET);
+    let stop = CancellationToken::new();
+    let run = d.run(
+        Clock::default(),
+        stop,
+        ServeConfig::default(),
+        Arc::new(hang),
+    );
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).expect("still open"), (Ok(()), 0));
 }

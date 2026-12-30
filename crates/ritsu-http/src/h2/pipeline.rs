@@ -33,6 +33,142 @@ fn accept(x: &mut Endpoint) {
 }
 
 #[test]
+fn interim_response_still_needs_a_final_reply_on_return() {
+    for selected in [false, true] {
+        let (rt, mut d, x, server) = replay(0);
+        let h = Arc::new(hang);
+        rt.block_on(x.send(true, false, b"\x08\x03100")).unwrap();
+        if selected {
+            d.turn(&mut cx(), 0, &h).unwrap();
+        }
+        drop(x);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert_eq!(
+            d.wire.io.frames(),
+            [(1, 4, 1, &b"\x08\x03100"[..]), (1, 5, 1, b"\x8e")]
+        );
+        assert_eq!(d.budget.used.load(Relaxed), BASE);
+        drop(d);
+        assert_eq!(server.0.load(Relaxed), 0);
+    }
+}
+
+#[test]
+fn unread_upload_is_an_error_after_the_response_not_an_end() {
+    for (more, unread) in [(true, false), (false, true), (false, false)] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.wire.io.frame(0, u8::from(!more), 1, b"body");
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let mut x = rx.try_recv().unwrap();
+        if !unread {
+            assert_eq!(rt.block_on(x.read(&mut [0; 8])), Ok(4));
+        }
+        {
+            let mut reply = std::pin::pin!(x.respond(Response::new(Status::OK), Headers::new()));
+            assert!(reply.as_mut().poll(&mut cx()).is_pending());
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(reply.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+        }
+        // Only a body that was read to its end has one.
+        let lost = more || unread;
+        assert_eq!(
+            rt.block_on(x.read(&mut [0; 8])),
+            if lost { Err(()) } else { Ok(0) }
+        );
+        assert_eq!(
+            rt.block_on(x.read_chunk()),
+            if lost { Err(()) } else { Ok(vec![]) }
+        );
+    }
+}
+
+#[test]
+fn output_released_before_the_wait_is_not_missed() {
+    let (_rt, mut d, mut x, _) = replay(0);
+    x.started = true;
+    let full = d.budget.reserve(MIB, true).unwrap();
+    let mut head = std::pin::pin!(x.send(true, false, b"\x88"));
+    assert!(head.as_mut().poll(&mut cx()).is_pending());
+    drop(full);
+    // No other stream is left to start the turn that looks for space.
+    assert!(std::pin::pin!(d.budget.ready.notified())
+        .poll(&mut cx())
+        .is_ready());
+    d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+    assert_eq!(head.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+}
+
+#[test]
+fn trickled_credit_does_not_restart_the_rate_deadline_with_each_piece() {
+    let (_rt, mut d, mut x, _) = replay(0);
+    accept(&mut x);
+    let h = Arc::new(hang);
+    d.wire.io.frame(4, 1, 0, &[]);
+    let mut now = 0;
+    loop {
+        while d.turn(&mut cx(), now, &h).unwrap() {}
+        // Always leave a piece ready, so that only the peer holds the stream up.
+        let sent = std::pin::pin!(x.send(false, false, b"hello")).poll(&mut cx());
+        if sent == Poll::Ready(Err(())) {
+            break;
+        }
+        assert_eq!(sent, Poll::Ready(Ok(())));
+        assert!(now < 58000, "5 bytes in 29 s kept the stream alive");
+        now += 29000;
+        d.wire.io.frame(8, 0, 1, &5u32.to_be_bytes());
+    }
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .contains(&(3, 0, 1, &8u32.to_be_bytes()[..])));
+}
+
+#[test]
+fn large_body_advances_beside_siblings_that_always_have_a_piece() {
+    let (rt, mut d, first, _) = replay(MIB as u32);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    let mut owners = vec![first];
+    for id in (3..19).step_by(2) {
+        d.wire.io.frame(1, 5, id, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        owners.push(rx.try_recv().unwrap());
+    }
+    let mut producers = Vec::new();
+    for (i, x) in owners.iter().enumerate() {
+        let piece = vec![1; if i == 0 { PAGE } else { 64 }];
+        producers.push(Box::pin(async move {
+            while x.send(false, false, &piece).await.is_ok() {}
+        }));
+    }
+    // Stop before the connection window ends.
+    for _ in 0..30 {
+        for p in &mut producers {
+            assert!(p.as_mut().poll(&mut cx()).is_pending());
+        }
+        d.wire.io.out.clear();
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let frames = d.wire.io.frames();
+        assert!(frames.iter().any(|f| f.2 == 1 && f.3.len() == PAGE));
+        assert!((3..19)
+            .step_by(2)
+            .all(|id| frames.iter().any(|f| f.2 == id)));
+    }
+}
+
+#[test]
 fn accepted_bytes_still_need_a_successful_flush() {
     for fail in [true, false] {
         let (_rt, mut d, mut x, server) = replay(5);

@@ -96,7 +96,7 @@ spec fn timed(p: Progress, now: u64) -> bool { p.start <= now && p.last <= now }
 spec fn entry(s: Stream, high: u32, now: u64) -> bool {
     &&& s.id % 2 == 1 && s.id <= high
     &&& s.receive.free + s.receive.held + s.receive.pending == 65535
-    &&& s.receive.held <= s.received <= MIB
+    &&& s.receive.held <= s.received
     &&& s.queued <= 65536
     &&& -2147483647 <= s.send <= 2147483647
     &&& s.opened <= now && timed(s.upload, now) && timed(s.download, now)
@@ -738,15 +738,15 @@ proof fn no_replay(states: Seq<Streams>, calls: Seq<Call>, i: int, j: int, id: u
         id <= states[i].high && !present(states[i].live@,id) ==>
             !present(states[j].live@,id) && !delivers(calls[j],id) && !opens(calls[j],id),
 {
-    edge(states[i],states[i+1],calls[i],id,1048577);
-    edge(states[j],states[j+1],calls[j],id,1048577);
-    if i < j { interval(states,calls,i+1,j,id,1048577); }
+    edge(states[i],states[i+1],calls[i],id,4294967296);
+    edge(states[j],states[j+1],calls[j],id,4294967296);
+    if i < j { interval(states,calls,i+1,j,id,4294967296); }
     if id <= states[i].high && !present(states[i].live@,id) {
-        assert(settled(states[i],id,1048577));
-        assert(settled(states[j],id,1048577));
+        assert(settled(states[i],id,4294967296));
+        assert(settled(states[j],id,4294967296));
         if present(states[j].live@,id) {
             let k = choose|k: int| 0 <= k < states[j].live.len() && states[j].live@[k].id == id;
-            assert(states[j].live@[k].received <= MIB);
+            assert(states[j].live@[k].received <= u32::MAX);
         }
     }
 }

@@ -322,11 +322,11 @@ async fn exercise(
                 .unwrap();
             clock.advance(limit);
             // A partial preface also leaves our SETTINGS unacknowledged.
-            Err(if case == Preface {
-                Error::SettingsTimeout
-            } else {
-                FULL
-            })
+            match case {
+                Preface => Err(Error::SettingsTimeout),
+                Idle => Ok(()),
+                _ => Err(FULL),
+            }
         }
         Tiny => {
             assert_eq!(frames, 4098);

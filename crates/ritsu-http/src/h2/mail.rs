@@ -7,7 +7,7 @@ use ritsu_http_proto::{
         hpack::{encode, Block, Field},
         streams::Request,
     },
-    BodyLength, Headers, Method, Status,
+    write_date, BodyLength, Headers, Method, Status,
 };
 use std::borrow::Cow;
 use std::sync::{
@@ -48,6 +48,7 @@ pub(crate) struct Budget {
     pub output: AtomicUsize,
     pub ready: Notify,
     signalled: AtomicBool,
+    starved: AtomicBool,
     #[cfg(test)]
     pub locks: AtomicUsize,
     #[cfg(test)]
@@ -81,6 +82,7 @@ impl Budget {
             output: AtomicUsize::new(0),
             ready: Notify::new(),
             signalled: AtomicBool::new(false),
+            starved: AtomicBool::new(false),
             #[cfg(test)]
             locks: AtomicUsize::new(0),
             #[cfg(test)]
@@ -92,6 +94,9 @@ impl Budget {
         self.signalled.swap(false, Acquire);
     }
     pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
+        self.charge(n, output).ok()
+    }
+    fn charge(self: &Arc<Self>, n: usize, output: bool) -> Result<Charge, ledger::Full> {
         let amount = ledger::reserve(
             &mut Tally(&self.server.0),
             &mut Tally(&self.used),
@@ -100,10 +105,29 @@ impl Budget {
             n,
             output,
         )?;
-        Some(Charge {
+        Ok(Charge {
             budget: self.clone(),
             amount,
         })
+    }
+    /// None if the siblings hold all the output. Signal the driver, then wait.
+    fn queue(self: &Arc<Self>, n: usize) -> Result<Option<Charge>, ()> {
+        match self.charge(n, true) {
+            Ok(charge) => Ok(Some(charge)),
+            Err(ledger::Full::Output) => {
+                self.starved.store(true, Relaxed);
+                Ok(None)
+            }
+            // Nothing says when memory returns.
+            Err(ledger::Full::Memory) => Err(()),
+        }
+    }
+    /// Whether to wake the streams that found the output full. True only with space
+    /// for any piece, so that each round of retries admits one and nobody spins.
+    pub fn relieved(&self) -> bool {
+        self.starved.load(Relaxed)
+            && self.output.load(Relaxed) + PAGE <= MIB
+            && self.starved.swap(false, Relaxed)
     }
 }
 impl Drop for Budget {
@@ -152,26 +176,45 @@ pub(super) struct Command {
     _charge: Option<Charge>,
 }
 impl Command {
-    pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
-        Self::piece(b, headers, end, Piece::Copy(data))
+    /// A built-in reply. It retains nothing, so a full budget cannot refuse it.
+    pub fn fixed(bytes: &'static [u8]) -> Self {
+        Self {
+            headers: true,
+            end: true,
+            bytes: Cow::Borrowed(bytes),
+            _charge: None,
+        }
     }
-    fn piece(b: &Arc<Budget>, headers: bool, end: bool, data: Piece<'_>) -> Result<Self, ()> {
-        let len = data.as_ref().len();
+    #[cfg(test)]
+    pub fn new(b: &Arc<Budget>, headers: bool, end: bool, data: &[u8]) -> Result<Self, ()> {
+        Self::piece(b, headers, end, &mut Piece::Copy(data))?.ok_or(())
+    }
+    /// None leaves the data in place while the output is full.
+    fn piece(
+        b: &Arc<Budget>,
+        headers: bool,
+        end: bool,
+        data: &mut Piece<'_>,
+    ) -> Result<Option<Self>, ()> {
+        let len = (*data).as_ref().len();
         // An empty END_STREAM still needs a receipt but retains no payload.
         let charge = if len == 0 {
             None
         } else {
-            Some(b.reserve(len, true).ok_or(())?)
+            let Some(charge) = b.queue(len)? else {
+                return Ok(None);
+            };
+            Some(charge)
         };
-        Ok(Self {
+        Ok(Some(Self {
             headers,
             end,
-            bytes: match data {
+            bytes: match std::mem::replace(data, Piece::Copy(&[])) {
                 Piece::Copy(b) => Cow::Owned(b.to_vec()),
                 Piece::Keep(b) => b,
             },
             _charge: charge,
-        })
+        }))
     }
 }
 pub(super) struct State {
@@ -179,12 +222,15 @@ pub(super) struct State {
     offset: usize,
     pub through: u32,
     pub eof: bool,
+    // The reply ended before the body was read. The rest is gone, which is not its end.
+    lost: bool,
     pub trailers: Option<Headers>,
     // Keep tiny writes bounded too. Only the terminal command needs a receipt.
     queue: [Option<Command>; 2],
     waiting: bool,
     active: usize,
     pub slot: Slot<Command>,
+    pub started: bool,
     pub returned: bool,
 }
 impl State {
@@ -194,8 +240,8 @@ impl State {
         (next, std::mem::take(&mut self.waiting))
     }
     pub fn discard(&mut self) {
+        self.lost = !self.eof || !self.pages.is_empty();
         self.pages.clear();
-        self.eof = true;
     }
     pub fn needs_page(&self) -> bool {
         self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)
@@ -234,7 +280,7 @@ impl State {
         Ok(())
     }
     fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()> {
-        if matches!(self.slot, Slot::Closed) {
+        if self.lost || matches!(self.slot, Slot::Closed) {
             return Err(());
         }
         if dst.is_empty() {
@@ -289,11 +335,13 @@ impl Mail {
                 offset: 0,
                 through: 0,
                 eof: end,
+                lost: false,
                 trailers: None,
                 queue: [None, None],
                 waiting: false,
                 active: 0,
                 slot: Slot::Empty,
+                started: returned,
                 returned,
             }),
         })
@@ -372,7 +420,7 @@ impl Endpoint {
         loop {
             {
                 let mut s = self.mail.lock();
-                if matches!(s.slot, Slot::Closed) {
+                if s.lost || matches!(s.slot, Slot::Closed) {
                     return Err(());
                 }
                 if let Some((mut page, charge)) = s.pages.pop_front() {
@@ -425,26 +473,34 @@ impl Endpoint {
         }
         Ok(())
     }
-    async fn send_piece(&self, headers: bool, end: bool, data: Piece<'_>) -> Result<(), ()> {
+    async fn send_piece(&self, headers: bool, end: bool, mut data: Piece<'_>) -> Result<(), ()> {
         // Failure after a previous chunk is just as terminal as cancellation.
         let pending = Pending(&self.mail);
         loop {
-            {
+            let starved = {
                 let mut state = self.mail.lock();
                 if !matches!(state.slot, Slot::Empty) {
                     return Err(());
                 }
                 // Include the driver's active piece and the terminal slot in the old 32 KiB cap.
                 let queued: usize = state.queue.iter().flatten().map(|c| c.bytes.len()).sum();
-                if state.active + queued + data.as_ref().len() <= 2 * PAGE
-                    && (end || state.queue[1].is_none())
-                {
-                    let command = Command::piece(&self.mail.budget, headers, end, data)?;
-                    let State { queue, slot, .. } = &mut *state;
-                    locked::enqueue(queue, slot, command, end).map_err(|_| ())?;
-                    break;
+                let fits = state.active + queued + data.as_ref().len() <= 2 * PAGE
+                    && (end || state.queue[1].is_none());
+                if fits {
+                    let command = Command::piece(&self.mail.budget, headers, end, &mut data)?;
+                    if let Some(command) = command {
+                        state.started |= self.started;
+                        let State { queue, slot, .. } = &mut *state;
+                        locked::enqueue(queue, slot, command, end).map_err(|_| ())?;
+                        break;
+                    }
                 }
                 state.waiting = true;
+                fits
+            };
+            if starved {
+                // Space may have returned before the mark. The driver looks again.
+                self.mail.signal();
             }
             self.mail.changed.notified().await;
         }
@@ -512,6 +568,15 @@ pub(crate) fn block(
             fields.push(Field {
                 name: b"content-length".to_vec(),
                 value: len.to_string().into_bytes(),
+                sensitive: false,
+            });
+        }
+        if !headers.contains("date") {
+            let mut value = Vec::with_capacity(29);
+            write_date(&mut value);
+            fields.push(Field {
+                name: b"date".to_vec(),
+                value,
                 sensitive: false,
             });
         }

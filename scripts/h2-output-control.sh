@@ -38,6 +38,7 @@ reject ledger 'if total <= limit' 'if total < limit' 'r.is_some() == (used + n <
 reject ledger 'server.release(n);' 'server.release(0);' 'transaction(*old(server)'
 reject ledger '16 * MIB' '17 * MIB' 'transaction(*old(used)'
 reject ledger 'shrink(server, used, queued, &mut amount, 0);' 'amount.n = 0;' 'transaction(*old(server)'
+reject ledger 'return Err(Full::Output);' 'return Err(Full::Memory);' 'Err(Full::Memory) => charges'
 reject ledger 'queued.release(delta);' 'queued.release(0);' 'refunds(*final(queued))'
 reject ledger 'amount.n = n;' 'amount.n = 0;' 'final(amount).n == n'
 reject ledger 'pages.push_back((replacement, charge));' 'pages.push_front((replacement, charge));' 'final(pages)@.drop_last()'

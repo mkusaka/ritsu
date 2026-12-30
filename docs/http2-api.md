@@ -11,6 +11,31 @@ The experiment succeeds if one service works over both protocols, the
 listener shares admission and shutdown, and existing HTTP/1.1 callers need
 no change. It does not establish the [performance or adoption gate](http2-design.md#is-it-worth-maintaining).
 
+## Limits that applications meet
+
+HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
+`max_body_bytes`, `body_timeout`, `min_body_rate`, `write_timeout`,
+`min_response_rate`, `idle_timeout` and `drain_timeout`. A slow body or
+response loses its stream, a stuck transport the connection. Deadlines are
+checked at least once per second.
+
+These values are **fixed**. No field changes them:
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Whole stream, from its request head to the end of the response | **300 s** | Reset with CANCEL. A longer download or upload is cut, however fast it is |
+| One upload, even with `max_body_bytes = None` | 4 GiB less 1 byte | Reset with CANCEL |
+| Preface, one frame, one field block, reply to our SETTINGS | 10 s each | Connection ends |
+| Concurrent streams, handlers | 100, 127 | More are refused |
+| Queued output | 32 KiB per stream, 1 MiB per connection | The sender waits |
+| Protocol memory of a connection | 16 MiB | New work is refused |
+
+`body_total_timeout`, `header_timeout`, `max_connection_age`,
+`max_drain_bytes` and the parser `limits` have no effect on HTTP/2.
+Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
+time in a read: a handler that leaves a full window unread for 30 s loses its
+stream by default. Relax both for such handlers.
+
 ## Bulk results
 
 Server CPU per request divided by hyper on Tokio, host 1 through 4 in order.
@@ -150,11 +175,15 @@ The cost is an explicit finish and runtime checks for invalid call order.
 - `read` returns a piece; zero for a nonempty destination means EOF. Inspect
   `trailers()` then. First read handles `100-continue`. A pending data read
   takes no bytes; cancelling `read_to_end` loses the collected prefix. The
-  default body limit is 1 MiB. `limit_body` and `read_to_end` only lower the
-  remaining allowance. A declared excess or a probe past the allowance tries
-  413 before commitment. The H2 machine independently cancels DATA beyond
-  1 MiB, so raising the H1 limit does not raise H2's ceiling. A reset can
-  preclude an HTTP error response.
+  body limit is `max_body_bytes`, 1 MiB by default. `limit_body` and
+  `read_to_end` only lower the remaining allowance. A declared excess or a
+  probe past the allowance tries 413 before commitment, on both protocols.
+  What nobody reads stays within the H2 stream window of 65,535 bytes. A
+  reset can preclude an HTTP error response.
+- Every response head carries `Date` unless the handler set one, from the same
+  cached text as H1. The built-in 500 for a missing reply and 501 for CONNECT
+  are fixed bytes without it, which [RFC 9110 §6.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1)
+  permits for 5xx.
 - `respond` sends the existing `Response`. For a stream use `start(status,
   headers, length)`, `write` and explicitly `finish`, or for unknown length
   `finish_with_trailers`. HEAD suppresses data. Fixed lengths are checked.
@@ -171,7 +200,9 @@ The cost is an explicit finish and runtime checks for invalid call order.
   per stream even with trailers. DATA can use 16 KiB, encoded field blocks
   still at most 8 KiB. Tiny writes cannot grow the slot count. The bounded
   wire batch is separate.
-  A full queue waits; shared budget exhaustion can instead fail the send.
+  A full queue waits, and so does a stream that finds the 1 MiB of queued
+  output of its connection in use. The driver wakes it once a page fits.
+  Exhaustion of the connection or server memory budget still fails the send.
   A slow peer sees only an ordered prefix as both windows permit, then
   more on credit. Empty final DATA needs no credit. Read consumption returns
   credit. A blocked stream does not block selection of eligible siblings;
@@ -184,7 +215,8 @@ The cost is an explicit finish and runtime checks for invalid call order.
   including queued pieces of a larger write. Committed bytes can still
   reach the peer. Dropping an unfinished exchange is not a flush.
 - Early H1 replies drain within the existing limits or close. H2 flushes
-  END_STREAM before cancelling unread input with NO_ERROR. Never retry a
+  END_STREAM before cancelling unread input with NO_ERROR. A later read of
+  that input fails, it does not report the end of the body. Never retry a
   cancelled write (including an interim response): a prefix may be visible.
   A broken H1 write loses the connection; a dropped pending H2 send closes
   that stream's mailbox. A peer reset requests child cancellation. Missing
@@ -396,8 +428,8 @@ setup, before parsing. It is not shared across separate calls/listeners.
   independent sizing.
 - Keep the [driver limits](http2-design.md#proposed-defaults-and-boundary-tests),
   including 100 streams, 127 child slots, 1 MiB queued output, 10 s for
-  preface/partial frames, 60 s idle and 300 s absolute stream lifetime.
-  H2 timers and rate limits are fixed, not aliases for H1 parser options.
+  preface/partial frames and 300 s absolute stream lifetime. Idle, stall and
+  rate limits [follow the settings of H1](#limits-that-applications-meet).
   The driver never waits for a free child slot. The runtime must have room
   for connection tasks **and** children.
 - One monotonic origin per H2 connection. Read elapsed milliseconds each
@@ -412,8 +444,12 @@ setup, before parsing. It is not shared across separate calls/listeners.
   `ServeConfig::abort` cuts grace short. `ServeReport` describes connections,
   not individual streams. The driver aborts children on teardown. It cannot
   interrupt blocking user code or join arbitrary tasks started by a handler.
-  H2 transport EOF and protocol failures currently share coarse failure
-  reporting; do not interpret `failed` as a count of malformed requests.
+  As on H1, a client that leaves between requests did not fail, nor did an
+  idle connection that times out: it ends with GOAWAY(NO_ERROR). Unlike H1,
+  leaving also cancels a handler that is still busy after its response.
+  `failed` counts a client that leaves a request unanswered or a frame or
+  field block unfinished, a missed deadline and a protocol error. These still
+  share one coarse error; do not read it as a count of malformed requests.
 
 ## Evidence and owner decisions
 
@@ -446,5 +482,10 @@ remain. No new runtime dependency, client, HTTP/3 support or change to the stabl
    h2 for HTTP/2. Keep cleartext prior knowledge on a dedicated listener.
 3. Add RPC profiles? **Not yet.** Start with bounded web requests and test
    saturation and idle timer cost in CI.
-4. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
+4. Which H1 settings should H2 still follow? **Open, for the owner.**
+   `header_timeout` could replace the fixed 10 s, but would then also bound
+   control frames. `body_total_timeout` counts only waiting, the 300 s
+   lifetime everything. `max_connection_age` needs a GOAWAY, not a header.
+   `body_timeout` could stop while a full window waits for the handler.
+5. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
    the linked gate against both hyper arms and unchanged H1 before shipping.

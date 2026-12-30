@@ -553,7 +553,9 @@ impl Streams {
                 error = Some(Error::FlowControl);
             } else if matches!(s.declared, Some(n) if next > n || (end && next != n)) {
                 error = Some(Error::Protocol);
-            } else if next > MIB as u64 {
+            } else if next > u32::MAX as u64 {
+                // Only what the offsets can count. Windows bound the unread part,
+                // and the reader enforces the limit of the application.
                 error = Some(Error::Cancel);
             } else {
                 keep = size;

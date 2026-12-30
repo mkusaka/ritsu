@@ -10,8 +10,9 @@ thread_local! {
     static LAST: RefCell<(u64, String)> = const { RefCell::new((0, String::new())) };
 }
 
-/// Append the current time. Each thread formats a second once.
-pub(super) fn write_date(out: &mut Vec<u8>) {
+/// Append the current time, as in [encode_dated_response](crate::encode_dated_response).
+/// Each thread formats a second once.
+pub fn write_date(out: &mut Vec<u8>) {
     let seconds = seconds(SystemTime::now());
     LAST.with_borrow_mut(|(last, text)| {
         if *last != seconds || text.is_empty() {

@@ -140,8 +140,21 @@ impl Rates {
     }
 }
 
+/// Slowest acceptable transfer while there is demand, in milliseconds and
+/// bytes per second. A rate of zero requires nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(verus_only, verus_verify)]
+pub struct Pace {
+    /// Longest time without progress.
+    pub stall: u64,
+    /// Age from which the average rate counts.
+    pub grace: u64,
+    /// Lowest average since the demand began.
+    pub rate: u64,
+}
+
 // One continuous interval of demand. Only real progress counts, not wakeups
-// or WINDOW_UPDATEs. Test the rate over the interval after a 30 second grace.
+// or WINDOW_UPDATEs. Test the rate over the interval after the grace.
 #[derive(Default)]
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Progress {
@@ -175,13 +188,18 @@ impl Progress {
 
     #[cfg_attr(verus_only, verus_spec(r =>
         requires self.start <= now, self.last <= now,
-        ensures r == (now - self.last >= 30000 || (now - self.start >= 30000
-            && self.bytes * 1000 < (now - self.start) * 240)),
+        ensures r == (now - self.last >= pace.stall || (now - self.start >= pace.grace
+            && self.bytes * 1000 < (now - self.start) * pace.rate)),
     ))]
-    pub(super) fn slow(&self, now: u64) -> bool {
+    pub(super) fn slow(&self, now: u64, pace: Pace) -> bool {
         let age = now - self.start;
-        now - self.last >= 30_000
-            || (age >= 30_000 && self.bytes as u128 * 1000 < age as u128 * 240)
+        #[cfg(verus_only)]
+        proof! {
+            assert(age * pace.rate <= 0xffff_ffff_ffff_ffff * 0xffff_ffff_ffff_ffff) by (nonlinear_arith)
+                requires age <= 0xffff_ffff_ffff_ffff, pace.rate <= 0xffff_ffff_ffff_ffff;
+        }
+        now - self.last >= pace.stall
+            || (age >= pace.grace && self.bytes as u128 * 1000 < age as u128 * pace.rate as u128)
     }
 }
 

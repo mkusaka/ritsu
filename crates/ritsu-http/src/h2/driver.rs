@@ -1,5 +1,5 @@
 use super::{mail::*, slot::Slot, *};
-use crate::{transport::guarded, ServeConfig};
+use crate::{transport::guarded, BodyRate, ServeConfig, ServerConfig};
 use ritsu::{
     runtime::{AbortHandle, JoinSet, Spawner},
     sync::CancellationToken,
@@ -7,9 +7,9 @@ use ritsu::{
 };
 use ritsu_http_proto::h2::{
     frame::Payload,
-    streams::{Fields, Key, Request},
+    streams::{Fields, Key, Pace, Request, PACE},
 };
-use std::{future::Future, pin::pin, sync::Arc};
+use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
 // The replay clock counts milliseconds here, not the nanoseconds of time::Clock.
 pub(crate) trait Millis {
@@ -54,7 +54,6 @@ struct Stream {
     command: Option<Command>,
     offset: usize,
     receipt: Option<u64>,
-    started: bool,
     finished: bool,
     draining: bool,
     expires: u64,
@@ -102,6 +101,7 @@ impl Drop for Stream {
 pub(crate) struct Driver<S> {
     pub(super) wire: Wire<S>,
     streams: Streams,
+    pace: (Pace, Pace),
     live: VecDeque<Stream>,
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
@@ -120,6 +120,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             wire: Wire::new(io),
             budget,
             streams,
+            pace: (PACE, PACE),
             live: VecDeque::new(),
             tasks: spawner.join_set(),
             goaway: None,
@@ -128,6 +129,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
             return_credit: false,
             frames: 0,
         })
+    }
+    /// Take the limits that mean the same as on HTTP/1.1. The others are fixed.
+    pub(super) fn configure(&mut self, config: &ServerConfig) {
+        // Less than one tick would expire before the first poll.
+        let ticks = |d: Duration| d.as_millis().clamp(1, u64::MAX as u128) as u64;
+        let pace = |stall, rate: Option<BodyRate>| Pace {
+            stall: ticks(stall),
+            grace: rate.map_or(0, |r| ticks(r.grace)),
+            rate: rate.map_or(0, |r| r.bytes_per_second),
+        };
+        self.wire.patience = ticks(config.idle_timeout);
+        self.pace = (
+            pace(config.body_timeout, config.min_body_rate),
+            pace(config.write_timeout, config.min_response_rate),
+        );
     }
     #[cfg(test)]
     pub(super) fn queued_data(&self) -> usize {
@@ -195,14 +211,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         request.as_mut(),
                         matches!(action, Action::Open(_, true)),
                     );
-                    let command = if request.is_none() {
-                        Some(
-                            Command::new(&self.budget, true, true, b"\x08\x03501")
-                                .map_err(|_| FULL)?,
-                        )
-                    } else {
-                        None
-                    };
+                    let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
                     self.live.push_back(Stream {
                         key,
                         mail,
@@ -211,7 +220,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         command,
                         offset: 0,
                         receipt: None,
-                        started: false,
                         finished: false,
                         draining: false,
                         expires: now + 300000,
@@ -317,20 +325,20 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 self.return_credit = true;
             }
             let returned = s.child.is_none() && state.returned;
-            let closed = matches!(state.slot, Slot::Closed)
-                || now >= s.expires
-                || (returned
-                    && (s.finished || (s.started && s.receipt.is_none() && s.command.is_none())));
-            let missing = returned && !s.started && s.command.is_none();
+            let closed =
+                matches!(state.slot, Slot::Closed) || now >= s.expires || (returned && s.finished);
+            // A queued or selected 100 Continue still needs a final response.
+            if !closed && returned && !state.started && matches!(state.slot, Slot::Empty) {
+                state
+                    .slot
+                    .publish(Command::fixed(b"\x8e"))
+                    .map_err(|_| FULL)?;
+            }
             let load = !closed && s.command.is_none() && s.receipt.is_none() && !s.finished;
             let next = load.then(|| state.take_command());
             drop(state);
             if let Some(next) = next {
                 s.load(&mut self.streams, next)?;
-                if missing && s.command.is_none() {
-                    s.command =
-                        Some(Command::new(&self.budget, true, true, b"\x8e").map_err(|_| FULL)?);
-                }
             }
             if closed {
                 if let Action::Reset(id, e) = self.streams.cancel(key)? {
@@ -385,7 +393,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, n) else {
                 continue;
             };
-            s.started = true;
             if s.command.is_none() {
                 // Rotate after at most head, piece and finish even if a producer refills.
                 let stop = remaining.saturating_sub(2);
@@ -454,7 +461,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
-        while let Action::Reset(id, e) = self.streams.tick(now)? {
+        while let Action::Reset(id, e) = self.streams.tick_with(now, self.pace.0, self.pace.1)? {
             self.reset(id, e);
         }
         self.input(cx, now)?;
@@ -501,10 +508,24 @@ impl<S: PollRead + PollWrite> Driver<S> {
         )?;
         let controls = self.wire.controls.len();
         self.receipts()?;
+        if self.budget.relieved() {
+            for s in &self.live {
+                s.mail.changed.notify_one();
+            }
+        }
         if self.live.is_empty() {
             self.wire.idle.get_or_insert(now);
         }
         Ok(again || self.wire.controls.len() != controls)
+    }
+
+    // As on HTTP/1.1, a client may leave when nothing is owed to it.
+    fn settled(&mut self) -> bool {
+        let codec = std::mem::replace(&mut self.wire.codec, Codec::new());
+        let whole = self.wire.incoming.is_none()
+            && self.wire.pos == self.wire.end
+            && codec.finish().is_ok();
+        self.live.iter().all(|s| s.finished) && (whole || !self.wire.heard)
     }
 
     pub async fn run<H, F>(
@@ -518,7 +539,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
         H: Fn(Endpoint) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
+        self.configure(&config.connection);
         let mut grace = None;
+        let mut clean = false;
         let result = loop {
             let now = clock.ticks();
             if stop.is_cancelled() && grace.is_none() {
@@ -537,10 +560,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         Poll::Ready(())
                     })
                     .await;
+                    clean = e == Error::NoError || (e == Error::Cancel && self.settled());
                     break Err(e);
                 }
             };
-            if grace.is_some()
+            if self.stopped
                 && self.live.is_empty()
                 && self.tasks.is_empty()
                 && self.goaway.is_none()
@@ -615,6 +639,6 @@ impl<S: PollRead + PollWrite> Driver<S> {
             while self.tasks.join_next().await.is_some() {}
         })
         .await;
-        (result, self.tasks.len())
+        (if clean { Ok(()) } else { result }, self.tasks.len())
     }
 }

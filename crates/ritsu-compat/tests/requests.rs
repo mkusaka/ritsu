@@ -5,7 +5,11 @@ mod tls;
 use bytes::Bytes;
 use common::{bind, open, within};
 use http_body_util::{BodyExt, Full};
-use hyper::{client::conn::http1, rt::Executor, Request, Version};
+use hyper::{
+    client::conn::{http1, http2},
+    rt::Executor,
+    Request, Version,
+};
 use ritsu::{
     future::join,
     io::{PollRead, PollWrite, TcpStream},
@@ -103,6 +107,8 @@ async fn exercise<S: PollRead + PollWrite + Unpin + 'static>(
         }
     );
     assert_eq!(response.status(), status);
+    let date = response.headers()["date"].to_str().unwrap();
+    assert!(date.len() == 29 && date.ends_with(" GMT"), "{date}");
     if status == 200 {
         assert_eq!(response.headers()["x-protocol"], format!("{protocol:?}"));
         let received = response.into_body().collect().await.unwrap();
@@ -181,6 +187,7 @@ fn same_service_tls_h2_http11_and_absent_alpn() {
         assert_eq!(monitor.stats().requests, 0);
         assert_eq!(monitor.stats().connections, 0);
         assert_eq!(report.accepted, 5);
+        assert_eq!((report.failed, monitor.stats().failed), (0, 0));
         assert_eq!(report.aborted, 0);
         assert!(report.running.is_empty());
     });
@@ -228,8 +235,74 @@ fn same_service_h2c_and_http11_limits_and_early_reply() {
             stop.cancel();
             let report = server.await.unwrap().unwrap();
             assert_eq!(report.accepted, 6);
+            if protocol == Protocol::H2 {
+                // The clients left after their answers.
+                assert_eq!(report.failed, 0);
+            }
             assert_eq!(report.aborted, 0);
             assert!(report.running.is_empty());
+        });
+    }
+}
+
+#[test]
+fn the_configured_body_limit_applies_to_both_protocols() {
+    const LIMIT: usize = 2 << 20;
+    let rt = Runtime::new(2, 128).unwrap();
+    let executor = HyperExecutor::new(rt.spawner());
+    for protocol in [Protocol::H2, Protocol::Http11] {
+        let (listener, addr) = bind();
+        let stop = CancellationToken::new();
+        let setup = move |io| async move { Ok((io, protocol)) };
+        let count = |mut x: RequestExchange| async move {
+            let mut n = 0;
+            loop {
+                let chunk = x.read_chunk().await?;
+                if chunk.is_empty() {
+                    break;
+                }
+                n += chunk.len();
+            }
+            x.respond(Response::new(Status::OK).body(n.to_string()))
+                .await
+        };
+        let mut config = ServeConfig::default();
+        config.connection.max_body_bytes = Some(LIMIT as u64);
+        let server = serve_requests(listener, rt.spawner(), config, stop.clone(), setup, count);
+        let server = rt.spawner().spawn(server).ok().unwrap();
+        within(async {
+            for (size, status) in [(LIMIT, 200), (LIMIT + 1, 413)] {
+                // Without a declared length, only the reader can find the excess.
+                let body = Full::new(Bytes::from(vec![7; size])).map_frame(|f| f);
+                let request = Request::post("http://localhost/")
+                    .header("host", "localhost")
+                    .body(body)
+                    .unwrap();
+                let io = TcpStream::connect(addr).await.unwrap();
+                let response = if protocol == Protocol::H2 {
+                    let (mut sender, conn) = http2::handshake(executor.clone(), Compat::new(io))
+                        .await
+                        .unwrap();
+                    executor.execute(async move {
+                        let _ = conn.await;
+                    });
+                    sender.send_request(request).await
+                } else {
+                    let (mut sender, conn) = http1::handshake(Compat::new(io)).await.unwrap();
+                    executor.execute(async move {
+                        let _ = conn.await;
+                    });
+                    sender.send_request(request).await
+                };
+                let response = response.unwrap();
+                assert_eq!(response.status(), status, "{protocol:?} {size}");
+                if status == 200 {
+                    let body = response.into_body().collect().await.unwrap();
+                    assert_eq!(body.to_bytes(), size.to_string());
+                }
+            }
+            stop.cancel();
+            server.await.unwrap().unwrap();
         });
     }
 }

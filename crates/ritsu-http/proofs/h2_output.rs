@@ -118,7 +118,7 @@ fn terminal_command<C: Batch, P: credit::Command, K: Copy, S: credit::Flow<K>, W
         }),
 {
     let n = item.data().len();
-    let Some(mut charge) = ledger::reserve(server, used, queued, limit, n, true) else { return false; };
+    let Ok(mut charge) = ledger::reserve(server, used, queued, limit, n, true) else { return false; };
     let mut q = [None, None];
     let mut slot = Slot::Empty;
     let r = locked::enqueue(&mut q, &mut slot, item, true);
@@ -169,7 +169,7 @@ fn account<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usiz
     {
         proof { nonnegative(live@, false); nonnegative(live@, true); }
         let (n, output, keep) = requests[i];
-        if let Some(mut a) = ledger::reserve(server, used, queued, limit, n, output) {
+        if let Ok(mut a) = ledger::reserve(server, used, queued, limit, n, output) {
             if keep < n { ledger::shrink(server, used, queued, &mut a, keep); }
             let ghost prior = live@;
             live.push(a);
@@ -200,7 +200,7 @@ fn handover<C: Counter>(server: &mut C, used: &mut C, queued: &mut C, limit: usi
         net(*final(queued)) == net(*old(queued)),
 {
     let mut pages = std::collections::VecDeque::new();
-    if let Some(a) = ledger::reserve(server, used, queued, limit, 16384, false) {
+    if let Ok(a) = ledger::reserve(server, used, queued, limit, 16384, false) {
         ledger::install(&mut pages, buf, replacement, len, a);
         let (page, mut held) = pages.pop_front().unwrap();
         assert(page@ == old(buf)@.take(len as int) && held.n == 16384);
