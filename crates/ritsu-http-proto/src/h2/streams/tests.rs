@@ -188,6 +188,30 @@ fn wire_padding_discard_and_replayed_consumption() {
 }
 
 #[test]
+fn unread_streams_can_fill_the_connection_until_one_retires() {
+    let mut s = Streams::new(3);
+    assert_eq!(s.grant(None), MIB - INITIAL);
+    let chunk = [0; 16_384];
+    for id in (1..32).step_by(2) {
+        s.open(id, false);
+        for _ in 0..3 {
+            s.feed(id, 0, Payload::Data(&chunk)).unwrap();
+        }
+        s.feed(id, 0, Payload::Data(&chunk[..16_383])).unwrap();
+    }
+    let last = s.open(33, false);
+    s.feed(33, 0, Payload::Data(&chunk[..16])).unwrap();
+    s.open(35, false);
+    assert_eq!(s.receive.free, 0);
+    assert_eq!(s.grant_coalesced(None, true), 0);
+    s.cancel(last).unwrap();
+    assert_eq!(s.consume(last, 16), 0);
+    assert_eq!(s.grant_coalesced(None, false), 16);
+    assert_eq!(s.grant(None), 0);
+    s.feed(35, 0, Payload::Data(&chunk[..16])).unwrap();
+}
+
+#[test]
 fn coalescing_keeps_small_releases_until_a_stall_or_forced_grant() {
     let mut s = Streams::new(3);
     let k = s.open(1, false);

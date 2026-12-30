@@ -135,6 +135,15 @@ pub closed spec fn valid(s: Streams) -> bool {
         && s.rates.0[i].rate <= 4096 && s.rates.0[i].tokens <= 1000 * s.rates.0[i].rate
 }
 
+proof fn input_valid(a: Streams, b: Streams)
+    requires valid(a), b == (Streams { block: b.block, rates: b.rates, receive: b.receive, ..a }),
+        b.receive.held == a.receive.held, b.receive.free + b.receive.held + b.receive.pending == MIB,
+        b.block.count <= 16, b.block.bytes.len() <= 65536, b.block.start <= b.now,
+        forall|i: int| 0 <= i < 6 ==> #[trigger] b.rates.0[i].at <= b.now
+            && b.rates.0[i].rate <= 4096 && b.rates.0[i].tokens <= 1000 * b.rates.0[i].rate,
+    ensures valid(b),
+{}
+
 pub closed spec fn stale_key(s: Streams, k: Key) -> bool {
     s.connection != k.connection || !present(s.live@, k.id)
 }
@@ -226,6 +235,17 @@ pub closed spec fn passive(a: Streams, b: Streams, r: Result<Action,Error>) -> b
         Ok(Action::Reset(id,_)) => b.controls == a.controls + 1 && !present(b.live@,id),
         Err(_) | Ok(Action::None) => a.controls == b.controls && quiet_table(a,b),
         _ => false,
+    }
+}
+
+// A successful cancellation settles this key even if no read was reported.
+// Other streams keep exactly their receive balances despite a swap.
+pub closed spec fn cancelled(a: Streams, b: Streams, id: u32) -> bool {
+    &&& !present(b.live@,id)
+    &&& forall|i:int| 0 <= i < a.live.len() && #[trigger] a.live@[i].id == id ==> {
+        &&& b.receive.pending == a.receive.pending + a.live@[i].receive.held
+        &&& b.live.len() + 1 == a.live.len()
+        &&& forall|j:int| 0 <= j < b.live.len() ==> b.live@[j] == a.live@[if j == i { a.live.len()-1 } else { j }]
     }
 }
 
@@ -601,7 +621,8 @@ spec fn delivery(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> boo
     match r {
         Ok(Action::Open(k,_)) | Ok(Action::NotImplemented(k)) =>
             k.connection == a.connection && k.id == f.stream && a.high < k.id == b.high && a.cut.is_none(),
-        Ok(Action::Data(k,_,_)) | Ok(Action::Trailers(k)) =>
+        Ok(Action::Data(k,_,_)) => f.payload is Data && k.id == f.stream && present(a.live@,k.id),
+        Ok(Action::Trailers(k)) =>
             k.id == f.stream && present(a.live@,k.id),
         _ => true,
     }
@@ -619,6 +640,23 @@ spec fn step(a: Streams,b: Streams,f: Frame,r: Result<Action, Error>) -> bool {
 pub closed spec fn published(a: Streams,b: Streams,f: Frame,r: Result<(Action,Option<Fields>), Error>) -> bool {
     step(a,b,f, match r { Ok((action,_)) => Ok(action), Err(e) => Err(e) })
 }
+
+pub closed spec fn available(s: Streams) -> int { s.receive.free as int }
+
+pub proof fn data_event(a: Streams,b: Streams,f: Frame,r: Result<(Action,Option<Fields>), Error>)
+    requires published(a,b,f,r), f.payload is Data,
+    ensures valid(b), r.is_ok() ==> available(b) + f.len == available(a),
+        match r {
+            Ok((Action::Data(k,bytes,end),_)) => key_id(k) == f.stream && bytes@ == f.payload->Data_0@
+                && end == (f.flags & 1 != 0),
+            _ => true,
+        },
+{}
+
+pub proof fn data_input(f: Frame)
+    requires f.payload is Data,
+    ensures codec(f),
+{}
 
 pub closed spec fn high(s: Streams) -> u32 { s.high }
 

@@ -10,9 +10,9 @@ ln -s "$PWD/crates/ritsu-http-proto" "$tmp/ritsu-http-proto"
 work=$tmp/driver
 mkdir -p "$work/proofs/support" "$work/src/h2"
 cp "$root" "$work/proofs/"
-cp "$(dirname "$root")/support/h2_routes.rs" "$work/proofs/support/"
+cp "$(dirname "$root")"/support/{h2_routes,h2_consumer}.rs "$work/proofs/support/"
 src=crates/ritsu-http/src/h2
-cp "$src"/{output,locked,slot,ledger,credit,settlement,routes}.rs "$work/src/h2/"
+cp "$src"/{output,locked,slot,ledger,credit,settlement,routes,request_pages}.rs "$work/src/h2/"
 reject() {
     local copy=$work/src/h2/$1.rs
     local routine=()
@@ -28,6 +28,14 @@ reject() {
     if [[ -n ${6:-} ]]; then grep -F -e 'postcondition not satisfied' -e "$4" "$tmp/log"; fi
     echo "Rejected HTTP/2 output rule: $3"
 }
+reject request_pages 'tail.extend_from_slice(&rest[..n]);' 'tail.extend_from_slice(&rest[..0]);' 'p.0@ =~= before.last().0@' 'assertion failed' push
+reject request_pages '                pages.clear();' '                let _ = pages.len();' 'r.is_err() ==> final(pages)@.len() == 0' '' push
+reject request_pages 'page[*offset..*offset + n]' 'page[..n]' 'dst@.take(n as int)' 'assertion failed' read
+reject request_pages '*through += n as u32;' '*through += 0;' '0 <= n <= old(dst)@.len()' '' read
+reject request_pages 'if eof { Some(0) } else { None }' 'None' 'r.is_none() ==' '' read
+reject request_pages 'if lost || matches!(slot, Slot::Closed)' 'if lost' 'r.is_err() ==' '' readable
+reject request_pages 'let lost = !eof || pages.len() != 0;' 'let lost = !eof;' 'lost == (!eof' '' discard
+reject request_pages '|| now >= expires ||' '|| now > expires ||' 'r == (now >= expires' '' retire
 reject routes 'return Some(i);' 'return Some(0);' 'key_id(live@[i.unwrap() as int].key) == id' '' find
 reject routes 'live[i].command = cmd;' 'live[0].command = cmd;' 'final(live)@ == old(live)@.update' '' written
 reject routes 'live[i].key == key' 'live[i].key.id() == key.id()' 'live@[r.unwrap() as int].key == key' '' keyed

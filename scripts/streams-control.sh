@@ -11,7 +11,7 @@ mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
     exhausted threshold scope force defer remote capacity terminal \
-    lookup unread queued commit writable suffix preserve slots stop dispatch late settings payment probe index peer wire underflow; do
+    lookup unread queued commit writable suffix preserve slots stop dispatch late body_end cancel_key settings payment probe index peer wire underflow; do
     file=limits
     diagnostic='postcondition not satisfied'
     case "$rule" in
@@ -48,7 +48,9 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         slots) file=machine; old='self.controls == 128'; new='self.controls == 129'; expected='quiet(*old(self)' ;;
         stop) file=machine; old='self.cut = Some(last)'; new='self.cut = Some(LAST)'; expected='cut(*final(self)) == r' ;;
         dispatch) file=input; old='return Ok(Action::Trailers(key))'; new='return Ok(Action::Open(key, end))'; expected='header(*old(self)' ;;
-        late) file=input; old=$'let Some(i) = index else {\n            return Ok(Action::None)'; new='let Some(i) = index else { return Ok(Action::Data(self.key(id), body, end))'; expected='payload(*old(self)' ;;
+        late) file=input; old=$'return Ok(Action::None);\n        };\n        if let Some(e) = error'; new=$'return Ok(Action::Data(self.key(id), body, end));\n        };\n        if let Some(e) = error'; expected='payload(*old(self)' ;;
+        body_end) file=input; old='return self.data(id, f.len, body, end);'; new='return self.data(id, f.len, body, false);'; expected='step(*old(self)' ;;
+        cancel_key) file=machine; old=$'self.reject(\n            key.id,'; new='self.reject(0,'; expected='cancelled(*old(self)' ;;
         settings) file=input; old='self.initial = value'; new='self.initial = 0'; expected='adjusted(*old(self)' ;;
         payment) file=input; old=$'Payload::SettingsAck => {\n                self.pay(Cost::Settings)'; new=${old/Cost::Settings/Cost::Tiny}; diagnostic='assertion failed'; expected='paid(*old(self), *self, 3)' ;;
         probe) file=input; old='if !ack && self.probe'; new='if !ack || self.probe'; expected='bucket(cost) ==' ;;

@@ -3742,3 +3742,13 @@ progress. How can both lines get turns without reserving a seat for a retry?
 - **Boundary.** Can the [poll and scope-exit contracts](tcb.md#channel-and-lock-adapters)
   transfer each permission through the real wrapper? That association remains
   assumed, including cleanup on unwind. No runtime fields or allocations added.
+
+## 2026-12-30 — HTTP/2 request pages and cancellation
+
+`h2_streams` checks the cancelled row's entire held balance and the surviving
+rows. `h2_output` checks the [DATA adapter and page induction](http2-proof.md#request-body-cuts)
+through partial reads, owned chunks and discard. The linked page gives the
+commands and negative controls. Driver tests cover cancellation after a wake;
+a table test fills the shared connection window with 17 unread streams.
+Neither is a liveness proof. Can the [mailbox boundary](tcb.md#http2-request-pages)
+carry a notification obligation through relock or endpoint destruction?

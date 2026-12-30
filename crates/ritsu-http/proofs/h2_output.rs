@@ -8,6 +8,10 @@ use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
 use vstd::prelude::*;
 #[path = "../src/h2/credit.rs"]
 mod credit;
+#[path = "../src/h2/request_pages.rs"]
+mod request_pages;
+#[path = "support/h2_consumer.rs"]
+mod consumption;
 #[path = "../src/h2/output.rs"]
 mod output;
 #[path = "../src/h2/slot.rs"]

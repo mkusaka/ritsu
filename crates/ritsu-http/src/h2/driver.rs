@@ -345,8 +345,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 self.return_credit = true;
             }
             let returned = s.child.is_none() && state.returned;
-            let closed =
-                matches!(state.slot, Slot::Closed) || now >= s.expires || (returned && s.finished);
+            let closed = request_pages::retire(&state.slot, now, s.expires, returned, s.finished);
             // A queued or selected 100 Continue still needs a final response.
             if !closed && returned && !state.started && matches!(state.slot, Slot::Empty) {
                 state
