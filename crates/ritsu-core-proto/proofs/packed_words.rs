@@ -28,12 +28,13 @@ macro_rules! bitmap {
     ($name:ident, $word:ty, $width:literal) => { verus! {
         proof fn $name(w: $word, target: u32, other: u32)
             requires target < $width, other < $width, target != other,
-            ensures ((w | (1 << target)) & (1 << other)) == w & (1 << other),
-                ((w & !(1 << target)) & (1 << other)) == w & (1 << other),
+            ensures ((w | ((1 as $word) << target)) & ((1 as $word) << other)) == w & ((1 as $word) << other),
+                ((w & !((1 as $word) << target)) & ((1 as $word) << other)) == w & ((1 as $word) << other),
         {
-            assert(((w | (1 << target)) & (1 << other)) == w & (1 << other)
-                && ((w & !(1 << target)) & (1 << other)) == w & (1 << other))
-                by(bit_vector) requires target < $width, other < $width, target != other;
+            let one: $word = 1;
+            assert(((w | (one << target)) & (one << other)) == w & (one << other)
+                && ((w & !(one << target)) & (one << other)) == w & (one << other))
+                by(bit_vector) requires target < $width, other < $width, target != other, one == 1;
         }
     } };
 }

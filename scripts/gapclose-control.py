@@ -123,18 +123,21 @@ def main():
         ("reuse a stale capacity observation", "word.compare_exchange(seen, next, AcqRel, Acquire)",
          "word.compare_exchange(next, next, AcqRel, Acquire)"),
     ], "--verify-only-module", "stock_word", also=("verus-async/proofs/shared/work.rs",), expected=post)
+    # Moving a field can fail the local bit-vector assertion's supplied premises
+    # before the verifier reaches the exported postcondition.
+    field_failure = (*post, "requires not satisfied", "assertion failed")
     refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
-        ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word - 2)"),
-        ("drop the return stamp on clear", "let new = (word & !(UNITS | STOPPED)) | mark;", "let new = mark;"),
+        ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word.wrapping_sub(2))"),
+        ("drop the return stamp on clear", "let new = (word & !0xffff_ffffu64) | mark;", "let new = mark;"),
         ("clear the stamp on restart", "const RESTART: u64 = !STOPPED;", "const RESTART: u64 = UNITS;"),
-    ], also=("verus-async/proofs/shared/work.rs",))
+    ], also=("verus-async/proofs/shared/work.rs",), expected=field_failure)
     refuse("crates", core + "src/metrics/word.rs", core + "proofs/packed_words.rs", [
         ("overlap the publisher and previous worker", "((publisher & 127) << 7) | (us << 14);",
          "((publisher & 127) << 6) | (us << 14);"),
-        ("overlap the two durations", "let pair = (1 << 63) | route | (us << 38);",
-         "let pair = (1 << 63) | route | (us << 37);"),
+        ("overlap the two durations", "let pair = (1u64 << 63) | route | (us << 38);",
+         "let pair = (1u64 << 63) | route | (us << 37);"),
         ("read poll time from the runnable field", "(pair >> 38) & MAX_US,\n    ]", "(pair >> 14) & MAX_US,\n    ]"),
-    ])
+    ], expected=field_failure)
 
 
 if __name__ == "__main__":

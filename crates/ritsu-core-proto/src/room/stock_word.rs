@@ -21,7 +21,7 @@ pub(super) fn debit(word: u64) -> Option<u64> {
     }
     #[cfg(verus_only)]
     proof! {
-        assert((sub(word, 1) & 0x7fff_ffff) == sub(word & 0x7fff_ffff, 1)
+        assert(word > 0 && (sub(word, 1) & 0x7fff_ffff) == sub(word & 0x7fff_ffff, 1)
             && sub(word, 1) >> 31 == word >> 31)
             by(bit_vector) requires word & 0x7fff_ffff != 0;
     }
@@ -33,7 +33,7 @@ pub(super) fn debit(word: u64) -> Option<u64> {
 ))]
 pub(super) fn clear(word: u64, stopped: bool) -> u64 {
     let mark = if stopped { STOPPED } else { 0 };
-    let new = (word & !(UNITS | STOPPED)) | mark;
+    let new = (word & !0xffff_ffffu64) | mark;
     #[cfg(verus_only)]
     proof! {
         assert(new >> 32 == word >> 32 && new & 0x7fff_ffff == 0

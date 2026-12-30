@@ -64,9 +64,9 @@ proof fn bits(w: u32)
     ensures
         ({let n = w | 1; n < 64 && bit(n,1) && bit(n,2)==bit(w,2) && bit(n,4)==bit(w,4) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
         ({let n = w | 9; n < 64 && bit(n,1) && bit(n,2)==bit(w,2) && bit(n,4)==bit(w,4) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
-        w & 7 == 1 ==> ({let n = (w + 1) as u32; n < 64 && !bit(n,1) && bit(n,2) && !bit(n,4) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
+        w & 7 == 1 ==> ({let n = (w + 1) as u32; n < 64 && !bit(n,1) && bit(n,2) && !bit(n,4) && bit(n,8)==bit(w,8) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
         ({let n = w & !2; n < 64 && bit(n,1)==bit(w,1) && !bit(n,2) && bit(n,4)==bit(w,4) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
-        bit(w,2) && !bit(w,4) ==> ({let n = (w + 2) as u32; n < 64 && bit(n,1)==bit(w,1) && !bit(n,2) && bit(n,4) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
+        bit(w,2) && !bit(w,4) ==> ({let n = (w + 2) as u32; n < 64 && bit(n,1)==bit(w,1) && !bit(n,2) && bit(n,4) && bit(n,8)==bit(w,8) && bit(n,16)==bit(w,16) && bit(n,32)==bit(w,32)}),
         ({let n = w | 32; n < 64 && bit(n,1)==bit(w,1) && bit(n,2)==bit(w,2) && bit(n,4)==bit(w,4) && bit(n,16)==bit(w,16) && bit(n,32)}),
         ({let n = w & !32; n < 64 && bit(n,1)==bit(w,1) && bit(n,2)==bit(w,2) && bit(n,4)==bit(w,4) && bit(n,16)==bit(w,16) && !bit(n,32)}),
         ({let n = w & !48; n < 64 && bit(n,1)==bit(w,1) && bit(n,2)==bit(w,2) && bit(n,4)==bit(w,4) && !bit(n,16) && !bit(n,32)}),
@@ -75,34 +75,14 @@ proof fn bits(w: u32)
 {
     assert(w < 64 ==> ({let n = w | 1; n < 64 && n&1!=0 && (n&2!=0)==(w&2!=0) && (n&4!=0)==(w&4!=0) && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
     assert(w < 64 ==> ({let n = w | 9; n < 64 && n&1!=0 && (n&2!=0)==(w&2!=0) && (n&4!=0)==(w&4!=0) && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
-    assert(w < 64 && w & 7 == 1 ==> ({let n = add(w, 1); n < 64 && n&1==0 && n&2!=0 && n&4==0 && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
+    assert(w < 64 && w & 7 == 1 ==> ({let n = add(w, 1); n < 64 && n&1==0 && n&2!=0 && n&4==0 && n&8==w&8 && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
     assert(w < 64 ==> ({let n = w & !2; n < 64 && (n&1!=0)==(w&1!=0) && n&2==0 && (n&4!=0)==(w&4!=0) && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
-    assert(w < 64 && w&2!=0 && w&4==0 ==> ({let n = add(w, 2); n < 64 && (n&1!=0)==(w&1!=0) && n&2==0 && n&4!=0 && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
+    assert(w < 64 && w&2!=0 && w&4==0 ==> ({let n = add(w, 2); n < 64 && (n&1!=0)==(w&1!=0) && n&2==0 && n&4!=0 && n&8==w&8 && (n&16!=0)==(w&16!=0) && (n&32!=0)==(w&32!=0)})) by(bit_vector);
     assert(w < 64 ==> ({let n = w | 32; n < 64 && (n&1!=0)==(w&1!=0) && (n&2!=0)==(w&2!=0) && (n&4!=0)==(w&4!=0) && (n&16!=0)==(w&16!=0) && n&32!=0})) by(bit_vector);
     assert(w < 64 ==> ({let n = w & !32; n < 64 && (n&1!=0)==(w&1!=0) && (n&2!=0)==(w&2!=0) && (n&4!=0)==(w&4!=0) && (n&16!=0)==(w&16!=0) && n&32==0})) by(bit_vector);
     assert(w < 64 ==> ({let n = w & !48; n < 64 && (n&1!=0)==(w&1!=0) && (n&2!=0)==(w&2!=0) && (n&4!=0)==(w&4!=0) && n&16==0 && n&32==0})) by(bit_vector);
     assert((w & 7 == 0) == (w&1==0 && w&2==0 && w&4==0)) by(bit_vector);
     assert((w & 7 == 1) == (w&1!=0 && w&2==0 && w&4==0)) by(bit_vector);
-}
-
-// Unlike the rights invariant, this also names the unmodified ABORT bit.
-fn addition_fields(op: Op, word: u32) -> (out: u32)
-    requires word < 64,
-        op == Op::Begin && word & 7 == 1 || op == Op::Finish && word & 6 == 2,
-    ensures out < 64, out & 56 == word & 56,
-        if op == Op::Begin { out & 7 == 2 } else { out & 7 == (word & 1) | 4 },
-{
-    let out = word_after(word_change(op), word);
-    if op == Op::Begin {
-        assert(out == add(word, 1));
-        assert(out < 64 && out & 56 == word & 56 && out & 7 == 2) by(bit_vector)
-            requires out == add(word, 1), word < 64, word & 7 == 1;
-    } else {
-        assert(out == add(word, 2));
-        assert(out < 64 && out & 56 == word & 56 && out & 7 == (word & 1) | 4) by(bit_vector)
-            requires out == add(word, 2), word < 64, word & 6 == 2;
-    }
-    out
 }
 
 pub enum Stage<F, T> { Future(F), Output(T), Empty }

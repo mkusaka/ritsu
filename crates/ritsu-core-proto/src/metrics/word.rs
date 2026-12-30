@@ -4,7 +4,7 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_only, verus_verify)]
-const MAX_US: u64 = 0xff_ffff;
+pub(super) const MAX_US: u64 = 0xff_ffff;
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out <= MAX_US,
     out == if ns / 1000 <= MAX_US { ns / 1000 } else { MAX_US },
@@ -39,12 +39,12 @@ pub(super) fn route(previous: u64, publisher: u64, delay: u64) -> u64 {
 ))]
 pub(super) fn complete(route: u64, poll: u64) -> u64 {
     let us = micros(poll);
-    let pair = (1 << 63) | route | (us << 38);
+    let pair = (1u64 << 63) | route | (us << 38);
     #[cfg(verus_only)]
     proof! {
         assert(pair & 0x3f_ffff_ffff == route && (pair >> 38) & 0xff_ffff == us
             && pair >> 62 == 2) by(bit_vector)
-            requires pair == (1 << 63) | route | (us << 38), route >> 38 == 0, us <= 0xff_ffff;
+            requires pair == (1u64 << 63) | route | (us << 38), route >> 38 == 0, us <= 0xff_ffff;
     }
     pair
 }
