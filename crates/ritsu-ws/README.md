@@ -168,6 +168,14 @@ application resumed late. An interrupted write or flush does not restart either 
 A blocked `send` has no limit in total as long as the peer makes progress. Put
 `ritsu::time::timeout` around `send` if that matters.
 
+In a chat room, give each peer an independent writer. Bound both the number
+of queued messages and the bytes per message. Disconnect a peer on a full
+queue or a total send deadline rather than waiting in the broadcast loop.
+The [two-peer test](tests/connection.rs) `chat_disconnects_only_the_stalled_reader`
+sends one line per writer (128 bytes at most), drops the stalled socket after
+100 ms and delivers the next line to the remaining reader. A timed-out send
+may already have accepted the message; do not enqueue it again.
+
 The end of the connection for any reason also ends a blocked `Sender`. An error
 of `flush` means that a queued message was not handed over completely.
 

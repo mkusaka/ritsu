@@ -323,6 +323,61 @@ async fn get(url: &str) -> Result<Vec<u8>, Error> {
 }
 ```
 
+### Retry a busy GET once
+
+A 503 is an HTTP response, not an I/O failure. For a service that permits
+short retries, read even the busy body within the cap and retry only that
+status. A large body, timeout or other status stops the sequence. Do not
+apply this policy to writes that the server might already have accepted.
+
+```rust
+use ritsu::time::{timeout, Backoff, Retry, RetryError};
+use ritsu_http::{proto::Status, Client, ClientConfig, Error, TcpConnector};
+use std::{num::NonZeroU32, time::Duration};
+
+#[derive(Debug)]
+enum Failure { Busy, Http(Error) }
+
+async fn attempt(url: &str) -> Result<(Status, Vec<u8>), Error> {
+    let client = Client::new(TcpConnector::new(), ClientConfig::default());
+    let mut response = client.get(url).await?;
+    Ok((response.head().status, response.read_to_end(4096).await?))
+}
+
+# ritsu::LocalExecutor::new().run_until(async {
+# use ritsu::io::TcpListener;
+# use ritsu_http::{ServerConnection, Response};
+# let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+# let address = listener.local_addr().unwrap();
+# let server = async {
+#     for (status, body) in [(Status::SERVICE_UNAVAILABLE, "busy"), (Status::OK, "ok")] {
+#         let (stream, _) = listener.accept().await.unwrap();
+#         ServerConnection::new(stream, Default::default()).run(&|mut exchange| async move {
+#             exchange.respond(Response::text(status, body)).await
+#         }).await.unwrap();
+#     }
+# };
+async fn get(url: &str) -> Result<Vec<u8>, RetryError<Failure>> {
+    let delay = Backoff::exponential(Duration::from_millis(25), Duration::from_millis(100));
+    let mut retry = Retry::new(NonZeroU32::new(2).unwrap(), delay)
+        .deadline(Duration::from_millis(1500));
+    retry.run_if(|e| matches!(e, Failure::Busy), |_| async {
+        let (status, body) = timeout(Duration::from_secs(1), attempt(url)).await
+            .map_err(|e| Failure::Http(e.into()))?.map_err(Failure::Http)?;
+        match status {
+            Status::OK => Ok(body),
+            Status::SERVICE_UNAVAILABLE => Err(Failure::Busy),
+            _ => Err(Failure::Http(Error::other("expected 200 OK"))),
+        }
+    }).await
+}
+# let client = async {
+#     assert_eq!(get(&format!("http://{address}/")).await.unwrap(), b"ok");
+# };
+# timeout(Duration::from_secs(5), ritsu::future::join(server, client)).await.unwrap();
+# });
+```
+
 ### Sending and receiving on one stream
 
 Reads and writes both borrow the whole stream. The client therefore tries each
