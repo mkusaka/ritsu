@@ -38,7 +38,11 @@ def classify(frames):
 def summarize(text, pid):
     groups, leaves = Counter(), Counter()
     for block in re.split(r'\n\s*\n', text.strip()):
-        owner, stack = block.split(None, 1)
+        owner, stack = (block.split(None, 1) + [''])[:2]
+        if owner == str(pid) and not stack:
+            groups['other'] += 1
+            leaves['[no stack]'] += 1
+            continue
         frames = re.findall(r'^\s*[0-9a-f]+\s+(.+) \((.+)\)\s*$', stack, re.M)
         if owner != str(pid) or not frames or len(frames) != len(stack.splitlines()):
             raise ValueError('unexpected perf sample: ' + block[:160])
@@ -149,9 +153,11 @@ def self_check():
     555555555555 core::sync::atomic::atomic_add (h2bench)
     555555555556 ritsu_http::h2::mail::Budget::reserve (h2bench)
     555555555557 tokio::runtime::task::poll (h2bench)
+
+    42
 ''', 42)
-    assert groups == {'kernel network': 1, 'copies': 1, 'budget and mailbox': 1}
-    assert leaves.total() == 3 and leaves['tcp_sendmsg'] == 1
+    assert groups == {'kernel network': 1, 'copies': 1, 'budget and mailbox': 1, 'other': 1}
+    assert leaves.total() == 4 and leaves['tcp_sendmsg'] == 1
     for symbol, group in [('h2::proto::streams::poll', 'HTTP/2 driver'),
                           ('h2bench::native_reply', 'handler side'),
                           ('ritsu::runtime::poll', 'runtime scheduling'),
