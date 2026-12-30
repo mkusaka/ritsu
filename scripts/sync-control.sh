@@ -345,6 +345,8 @@ fi
 mkdir -p "$tmp/http/proofs/support"
 cp crates/ritsu-http-proto/proofs/support/http_roundtrip.rs "$tmp/http/proofs/support/"
 cp crates/ritsu-http-proto/proofs/framing.rs "$tmp/http/proofs/"
+mkdir -p "$tmp/ritsu-http/src"
+cp crates/ritsu-http/src/{server_steps,server_input,transport_steps}.rs "$tmp/ritsu-http/src/"
 cp crates/ritsu-http-proto/src/{plain,packed,collect,declared,headers,incoming,field_line,message,parse,scan,body,extensions,outgoing}.rs "$tmp/http/src/"
 http_control() {
     local name=$1 change=$2 expected=$3
@@ -1042,6 +1044,7 @@ ws_codec_control frame 'out.push(mask | 126)' 'out.push(mask | 127)'
 ws_codec_control frame '                (n >> 56) as u8' '                (n >> 48) as u8'
 echo 'Rejected incorrect WebSocket headers, budgets, consumption, masks, text, terminal states and output.'
 
+VERUS="$verus" bash scripts/ws-session-control.sh
 VERUS="$verus" bash scripts/h3-control.sh
 VERUS="$verus" bash scripts/qpack-control.sh
 VERUS="$verus" bash scripts/h3-fields-control.sh
@@ -1185,3 +1188,5 @@ echo 'Rejected releasing the reply receiver after failed admission.'
 
 bash scripts/timer-control.sh crates/ritsu-core-proto/proofs/timers.rs
 bash scripts/h2-output-control.sh crates/ritsu-http/proofs/h2_output.rs
+bash scripts/blocking-control.sh crates/ritsu/proofs/files.rs crates/ritsu/proofs/recovery_window.rs \
+    crates/ritsu/proofs/pool.rs crates/ritsu/proofs/pool_places.rs

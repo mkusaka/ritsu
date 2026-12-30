@@ -56,11 +56,14 @@ proof fn charge<P>(tracked held:&mut GhostMapAuth<nat,P>,issued:nat,pool:P)
     ->(tracked out:Charged<P>)
     requires ordered(old(held)@,issued),
     ensures final(held).id()==old(held).id(),out.id()==final(held).id(),
+        final(held)@.dom()==old(held)@.dom().insert(issued),
         out.key()==issued,out.value()==pool,ordered(final(held)@,issued+1),
         final(held)@.dom().len()==old(held)@.dom().len()+1,
 {
     assert(!held@.contains_key(issued));
-    held.insert(issued,pool)
+    let tracked right=held.insert(issued,pool);
+    assert(held@.dom() =~= old(held)@.dom().insert(issued));
+    right
 }
 
 impl<P,W> Pool<P,W> {
@@ -124,6 +127,8 @@ impl<P,W> Pool<P,W> {
             old(ticket).is_some() ==> out.0.is_some()==!old(self).queue@.contains_key(old(ticket).unwrap()),
             if let Some(d)=out.0 {
                 final(self).staged(&d) && d.pool==*old(source) && out.2==Some(observer)
+                && d.grant@.key()==old(self).issued@
+                && final(self).held@@.dom()==old(self).held@@.dom().insert(d.grant@.key())
                 && final(self).held@@.dom().len()==old(self).held@@.dom().len()+1
                 && final(self).queue@==old(self).queue@
             } else {

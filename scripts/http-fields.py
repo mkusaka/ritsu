@@ -18,7 +18,7 @@ EXPECTED = {
         }
         let (used, done) = self.feed(input, start)?;
         if done {
-            return Ok((used, self.finish(Incoming::default())));
+            return Ok((used, self.finish(Incoming::new())));
         }
         Ok((used, None))
     """,

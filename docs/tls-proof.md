@@ -37,7 +37,7 @@ not a second implementation. No new allocation, syscall or public API is needed.
   cannot become a zero-length success. Only authenticated close permits zero
   for a nonempty destination. An empty destination says nothing about EOF.
 - **Send.** Under the session lock `buffer + queued` is constant and the
-  queue strictly shrinks. Under the sender lock, until terminal failure,
+  queue strictly shrinks. With exclusive ownership of the sender, until terminal failure,
   `collected = sent + remaining`, including progress hidden by a suspended
   inner write. Collection starts only when idle, staging ends before return,
   and `sent` only grows by a suffix. `collected` counts records for transmission,
@@ -71,7 +71,7 @@ they do not establish cryptographic security or prove a dependency correct.
 | `wants_write`, `write_tls` to Vec | Report queued output, append a nonempty FIFO prefix when available; application payload is protected | `application_bytes_do_not_reach_the_wire_in_clear`, `single_byte_progress_completes_handshake_transfer_and_shutdown` |
 | `send_close_notify` | Queue after earlier data; suppress a redundant alert after a close or fatal alert | `shutdown_ends_only_one_direction`, `exhausted_tls12_keys_end_the_stream_cleanly` |
 | Transport and `Transfer` | Bounded counts, no hidden consumption on Pending read; a retained send resumes from its actual progress; `Unsplit` also needs drop-safe inner writes | `a_dropped_write_accepts_nothing_at_any_cut`, `one_dropped_read_at_any_cut_loses_nothing`, `every_operation_can_be_dropped_after_every_poll`, `an_unsplit_stream_is_full_duplex` |
-| Locks, error conversion and wake delivery | Exclusive sender, sender before session when nested, kind survives conversion, registered callbacks run | `a_failed_send_is_permanent_but_received_data_stays_readable`, `a_protocol_failure_releases_a_blocked_writer`, `large_bodies_cross_between_four_tasks_on_several_workers` |
+| Locks, error conversion and wake delivery | Exclusive sender loan, kind survives conversion, registered callbacks run | `a_synchronous_transport_wake_can_reenter_the_other_half`, `a_failed_send_is_permanent_but_received_data_stays_readable`, `a_protocol_failure_releases_a_blocked_writer`, `large_bodies_cross_between_four_tasks_on_several_workers` |
 
 The batch bound is **not** a 64 KiB limit on encrypted bytes, allocation capacity,
 handshake state or total memory. Record expansion, tickets and alerts are extra.
@@ -114,7 +114,13 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   the next `take` prioritizes plaintext. Next give packet processing a typed
   success/error event and compose both session checks under the guard. A read
   error deferred by `poll_read` is consumed once, not a permanent protocol error.
-- **E — unbounded wake delivery.** The register/replace probe lacked `Waker`,
+- **E — unbounded wake delivery.** The outer `Shared::sending` loan is tested,
+  not part of the Loom model or Verus proof. A poll takes the sender before
+  running the transport. Only the other half can contend, so the slot holds
+  one replaceable waiter. Registration rechecks availability after cloning.
+  `Sending::drop` restores the sender before calling the waiter and forwards
+  any protocol failure that arrived during the loan. Neither mutex spans
+  transport polling. The register/replace probe lacked `Waker`,
   `Mutex::lock` and guard specifications. A guard contract alone cannot prove
   delivery. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
   registration, finish, wake, loan return, cancelled turn and paused-writer

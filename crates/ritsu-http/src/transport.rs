@@ -1,8 +1,5 @@
 //! A buffered stream shared by both roles, and small future helpers.
-use crate::{
-    proto::{BodyDecoder, BodyEvent},
-    BodyRate, Error,
-};
+use crate::{proto::BodyDecoder, server_input, BodyRate, Error};
 use ritsu::{
     coop::checkpoint,
     io::{append_some, AsyncRead, AsyncWrite},
@@ -13,8 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Bytes read at once, and the largest body copied behind its head.
-const BUFFER: usize = 8 * 1024;
+#[path = "transport_steps.rs"]
+mod steps;
+use steps::BUFFER;
 /// Memory that an idle connection keeps for each direction. Enough for most
 /// requests, so that they need no new memory.
 const IDLE: usize = 1024;
@@ -99,8 +97,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     }
 
     pub fn consume(&mut self, count: usize) {
-        self.start += count;
-        debug_assert!(self.start <= self.input.len());
+        steps::consume(&mut self.start, count, self.input.len());
     }
 
     /// Give back the memory of a large message before a wait for the next one.
@@ -127,10 +124,8 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// Read more input once the buffer is empty. Zero is the end of the
     /// stream. Cancellation loses nothing if the stream's own read does not.
     pub async fn fill(&mut self) -> io::Result<usize> {
-        debug_assert!(self.buffered().is_empty());
-        self.start = 0;
-        self.input.clear();
-        append_some(&mut self.stream, &mut self.input, BUFFER).await
+        let limit = steps::refill(&mut self.start, &mut self.input);
+        append_some(&mut self.stream, &mut self.input, limit).await
     }
 
     /// Send the pending output. The limit applies to each partial write.
@@ -142,7 +137,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// Send the pending output followed by this data. Dropping the future
     /// breaks the stream.
     pub async fn send(&mut self, data: &[u8], limit: Duration) -> Result<(), Error> {
-        if self.broken {
+        if !steps::begin_send(&mut self.broken) {
             return Err(Error::InvalidState("an earlier write was interrupted"));
         }
         // Small data costs less to copy than to pass separately. Without a
@@ -158,25 +153,15 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         } else {
             data
         };
-        self.broken = true;
         let mut sent = 0;
         while sent < rest.len() {
             self.unflushed = true;
             let head = &self.out[self.sent..];
             let parts = [IoSlice::new(head), IoSlice::new(&rest[sent..])];
             let count = write_once(&mut self.stream, &mut self.pace, &parts, limit).await?;
-            let of_head = count.min(head.len());
-            self.sent += of_head;
-            sent += count - of_head;
+            sent += steps::advance(&mut self.sent, head.len(), count);
         }
         self.resume(limit).await?;
-        if self.unflushed {
-            let limit = self.pace.limit(limit);
-            let start = Instant::now();
-            let flushed = timeout(limit, self.flush_stream()).await;
-            self.pace.blocked = self.pace.blocked.saturating_add(start.elapsed());
-            flushed.map_err(|_| Error::Timeout("write"))??;
-        }
         self.broken = false;
         Ok(())
     }
@@ -188,17 +173,28 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             self.unflushed = true;
             let unsent = [IoSlice::new(&self.out[self.sent..])];
             match write_once(&mut self.stream, &mut self.pace, &unsent, limit).await {
-                Ok(count) => self.sent += count,
+                Ok(count) => {
+                    steps::advance(&mut self.sent, count, count);
+                }
                 Err(error) => {
                     self.broken = true;
                     return Err(error);
                 }
             }
         }
-        self.out.clear();
-        self.sent = 0;
+        steps::sent_all(&mut self.sent, &mut self.out);
         // Do not keep an allocation inflated by one large message.
         self.out.shrink_to(4 * BUFFER);
+        // The peer may be waiting for 100 Continue before it sends any body.
+        if self.unflushed {
+            let limit = self.pace.limit(limit);
+            let start = ritsu::time::now();
+            let flushed = timeout(limit, self.flush_stream()).await;
+            let elapsed = ritsu::time::now().saturating_duration_since(start);
+            self.pace.blocked = self.pace.blocked.saturating_add(elapsed);
+            steps::after_flush(&mut self.broken, matches!(flushed, Ok(Ok(()))));
+            flushed.map_err(|_| Error::Timeout("write"))??;
+        }
         Ok(())
     }
 
@@ -265,17 +261,20 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         body: &mut BodyDecoder,
         dst: &mut [u8],
     ) -> Result<Option<usize>, Error> {
-        let (used, event) = body.decode(&self.input[self.start..], dst.len())?;
-        let result = match event {
-            BodyEvent::Data(data) => {
-                dst[..data.len()].copy_from_slice(data);
-                Some(data.len())
-            }
-            BodyEvent::End => Some(0),
-            BodyEvent::NeedInput => None,
-        };
-        self.consume(used);
-        Ok(result)
+        Ok(server_input::take(body, &self.input, &mut self.start, dst)?)
+    }
+
+    pub fn drain_body(
+        &mut self,
+        body: &mut BodyDecoder,
+        left: &mut u64,
+    ) -> Result<Option<bool>, Error> {
+        Ok(server_input::drain_buffer(
+            body,
+            &self.input,
+            &mut self.start,
+            left,
+        )?)
     }
 
     /// Read a piece of the body. The limit applies to the whole call, so
@@ -306,29 +305,66 @@ async fn write_once<S: AsyncWrite>(
     stream: &mut S,
     pace: &mut Pace,
     parts: &[IoSlice<'_>],
-    limit: Duration,
+    mut limit: Duration,
 ) -> Result<usize, Error> {
+    checkpoint().await;
+    // An interruption is not progress. Count from the time blocked so far, so
+    // that a retry has only what is left. A stored deadline would add to the
+    // memory of every connection.
+    limit = limit.saturating_add(pace.blocked);
     loop {
-        checkpoint().await;
-        let limit = pace.limit(limit);
-        let written = {
+        // The result must be gone before the wait below, for the same reason.
+        {
+            let left = pace.limit(limit.saturating_sub(pace.blocked));
+            let written = {
+                let _clock = Stopwatch::start(&mut pace.blocked);
+                timeout(left, stream.write_vectored(parts)).await
+            };
+            match written {
+                Err(_) => return Err(Error::Timeout("write")),
+                Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
+                Ok(Err(e)) => return Err(e.into()),
+                Ok(Ok(0)) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
+                Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
+                    return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+                }
+                Ok(Ok(count)) => {
+                    pace.sent = crate::server_steps::credit(pace.sent, count as u64);
+                    return Ok(count);
+                }
+            }
+        }
+        {
             let _clock = Stopwatch::start(&mut pace.blocked);
-            timeout(limit, stream.write_vectored(parts)).await
-        };
-        return match written {
-            Err(_) => Err(Error::Timeout("write")),
-            Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Ok(Err(e)) => Err(e.into()),
-            Ok(Ok(0)) => Err(io::Error::from(io::ErrorKind::WriteZero).into()),
-            Ok(Ok(count)) if count > parts.iter().map(|part| part.len()).sum() => {
-                Err(io::Error::from(io::ErrorKind::InvalidData).into())
-            }
-            Ok(Ok(count)) => {
-                pace.sent += count as u64;
-                Ok(count)
-            }
-        };
+            checkpoint().await;
+        }
+        if pace.limit(limit.saturating_sub(pace.blocked)).is_zero() {
+            return Err(Error::Timeout("write"));
+        }
     }
+}
+
+#[test]
+fn rate_credit_does_not_wrap_after_a_long_stream() {
+    struct Sink;
+    impl AsyncWrite for Sink {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            Ok(src.len())
+        }
+    }
+    let mut pace = Pace {
+        sent: u64::MAX,
+        ..Pace::default()
+    };
+    ritsu::LocalExecutor::new()
+        .run_until(write_once(
+            &mut Sink,
+            &mut pace,
+            &[IoSlice::new(b"a")],
+            Duration::from_secs(1),
+        ))
+        .unwrap();
+    assert_eq!(pace.sent, u64::MAX);
 }
 
 mod futures;

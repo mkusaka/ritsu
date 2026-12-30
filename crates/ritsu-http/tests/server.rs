@@ -95,6 +95,28 @@ fn unread_bodies_are_drained_or_close_the_connection() {
 }
 
 #[test]
+fn drain_at_the_limit_waits_for_the_last_trailer_at_every_split() {
+    let prefix = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+                  3\r\nabc\r\n5\r\ndefgh\r\n0\r\nX-End: yes\r\n";
+    let next = "GET /next HTTP/1.1\r\nHost: a\r\n\r\n";
+    for separator in ["\r\n", ""] {
+        let input = format!("{prefix}{separator}{next}");
+        for at in 1..input.len() {
+            let (a, b) = input.split_at(at);
+            let stream = Script::new([Step::Data(a.into()), Step::Data(b.into())]);
+            let (text, result) = run(stream, config(), ignore);
+            if separator.is_empty() {
+                assert!(matches!(result, Err(Error::Parse(_))), "{at}");
+                assert_eq!(text, ok("ok"));
+            } else {
+                result.unwrap();
+                assert_eq!(text, ok("ok").repeat(2));
+            }
+        }
+    }
+}
+
+#[test]
 fn continue_is_sent_only_when_the_body_is_wanted() {
     let head = "POST /a HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n";
     let interim = "HTTP/1.1 100 Continue\r\n\r\n";
@@ -304,6 +326,8 @@ fn each_wait_has_its_own_timeout() {
 #[test]
 fn truncated_or_reset_input_ends_without_a_response() {
     for text in [
+        "\r",
+        "\r\n\r",
         "GET / HTTP/1.1\r\nHost",
         "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nab",
     ] {
@@ -472,6 +496,20 @@ fn shutdown_closes_idle_connections_and_finishes_active_ones() {
 }
 
 #[test]
+fn shutdown_after_the_response_head_does_not_admit_a_later_request() {
+    let get = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (script, output) = Script::new([Step::Data(get.into()), Step::After("done", get.into())]);
+    let connection = ServerConnection::new(script, config());
+    within(connection.run(&|mut exchange| async move {
+        exchange.start(Status::OK, Headers::new(), Some(4)).await?;
+        exchange.shutdown_token().cancel();
+        exchange.write(b"done").await
+    }))
+    .unwrap();
+    assert_eq!(output.text(), ok("done"));
+}
+
+#[test]
 fn dropping_the_connection_drops_the_handler() {
     struct Count<'a>(&'a AtomicUsize);
     impl Drop for Count<'_> {
@@ -519,6 +557,43 @@ fn framing_bytes_do_not_extend_the_body_timeout() {
     let (text, result) = run(script, config, echo);
     assert!(text.starts_with("HTTP/1.1 408 "));
     assert!(matches!(result, Err(Error::Timeout(_))));
+}
+
+#[test]
+fn continue_reaches_a_waiting_peer_on_a_buffered_stream() {
+    use ritsu::io::{AsyncRead, AsyncWrite};
+    struct Buffered(Script, Vec<u8>);
+    impl AsyncRead for Buffered {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> std::io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> std::io::Result<usize> {
+            self.1.extend_from_slice(src);
+            Ok(src.len())
+        }
+        async fn flush(&mut self) -> std::io::Result<()> {
+            if !self.1.is_empty() {
+                assert_eq!(self.0.write(&self.1).await?, self.1.len());
+                self.1.clear();
+            }
+            Ok(())
+        }
+    }
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 1\r\n\r\n";
+    let interim = "HTTP/1.1 100 Continue\r\n\r\n";
+    let (stream, output) =
+        Script::new([Step::Data(head.into()), Step::After(interim, b"a".to_vec())]);
+    let mut config = config();
+    config.body_timeout = Duration::ZERO;
+    let connection = ServerConnection::new(Buffered(stream, Vec::new()), config);
+    within(connection.run(&|mut exchange| async move {
+        let body = exchange.read_to_end(1).await?;
+        exchange.respond(Response::new(Status::OK).body(body)).await
+    }))
+    .unwrap();
+    assert_eq!(output.text(), interim.to_owned() + &ok("a"));
 }
 
 #[test]

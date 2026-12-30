@@ -41,7 +41,7 @@ SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof",
+        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof",
     )),
     "crates/verus-memory/check-arena.py",
 ]
@@ -52,7 +52,7 @@ PROJECTED = {
 SUITES = {
     "liveness": ["scripts/temporal.sh"],
     "runtime-controls": ["scripts/slot-control.sh", "scripts/e2e.sh"],
-    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh", "scripts/tls-control.sh", "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh"],
+    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh", "scripts/tls-control.sh", "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh", "scripts/ws-session-control.sh"],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
     "weak-even": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
     "weak-odd": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
@@ -202,7 +202,10 @@ class Checks:
             return [sys.executable, str(Path(__file__).resolve()), "--trace", str(self.trace(name)), name]
         if kind == "weak":
             return [self.weak, name]
-        return [self.verus, *(self.temporal() if kind == "temporal" else []), name]
+        # A root can include another root for its specifications. That one is checked on its own.
+        own = re.findall(r"^// verify-module: (\S+)$", (self.root / name).read_text(), re.M)
+        only = [word for module in own for word in ("--verify-module", module)]
+        return [self.verus, *(self.temporal() if kind == "temporal" else []), name, *only]
 
 
 def edits(path, commit):

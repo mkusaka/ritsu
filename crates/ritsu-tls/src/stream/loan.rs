@@ -33,6 +33,7 @@ pub(super) struct Turn<'a, S> {
 
 impl<S> Turn<'_, S> {
     pub(super) fn poll(&self, cx: &mut Context<'_>) -> Poll<S> {
+        let waker = cx.waker().clone();
         let mut home = self.home.lock().unwrap();
         if home.next.is_none_or(|next| next == self.side) {
             if let Some(stream) = home.stream.take() {
@@ -43,7 +44,7 @@ impl<S> Turn<'_, S> {
                 return Poll::Ready(stream);
             }
         }
-        let old = home.waiting[self.side].replace(cx.waker().clone());
+        let old = home.waiting[self.side].replace(waker);
         let holder = home.holder.take();
         drop(home);
         drop(old);
@@ -90,11 +91,12 @@ impl<S> Drop for Loan<'_, S> {
 /// Wait until a read completes after this many.
 pub(super) async fn next_read<S>(home: &Mutex<Home<S>>, seen: u64) {
     poll_fn(|cx| {
+        let waker = cx.waker().clone();
         let mut home = home.lock().unwrap();
         if home.reads != seen {
             return Poll::Ready(());
         }
-        let old = home.paused.replace(cx.waker().clone());
+        let old = home.paused.replace(waker);
         drop(home);
         drop(old);
         Poll::Pending
@@ -114,11 +116,12 @@ impl<S> Loan<'_, S> {
     /// Wait until the other side waits for the stream.
     pub(super) async fn wanted(home: &Mutex<Home<S>>, side: usize) {
         poll_fn(|cx| {
+            let waker = cx.waker().clone();
             let mut home = home.lock().unwrap();
             if home.waiting[1 - side].is_some() {
                 return Poll::Ready(());
             }
-            let old = home.holder.replace(cx.waker().clone());
+            let old = home.holder.replace(waker);
             drop(home);
             drop(old);
             Poll::Pending

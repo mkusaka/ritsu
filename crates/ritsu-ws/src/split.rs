@@ -18,9 +18,9 @@ use std::{
     time::Instant,
 };
 
-include!("port_steps.rs");
-macro_rules! port_items { ($($item:item)*) => { $($item)* }; }
-port_steps!(port_items);
+#[path = "port_steps.rs"]
+mod port_steps;
+use port_steps::{has_residue, restore_port, take_port};
 
 /// The writer and the chunk it is sending. They move together, so whoever
 /// holds the writer continues a partial frame first.
@@ -75,8 +75,11 @@ impl<W> Shared<W> {
         let state = self.lock();
         // While the port is away, its holder is responsible for the rest.
         let port = state.port.as_ref();
-        !state.out.stopped()
-            && port.is_some_and(|port| state.out.pending() || !port.chunk.is_done())
+        has_residue(
+            state.out.stopped(),
+            port.map(|port| port.chunk.is_done()),
+            state.out.pending(),
+        )
     }
 
     async fn lease(&self) -> Lease<'_, W> {
@@ -117,7 +120,7 @@ impl<W: AsyncWrite> Shared<W> {
             let (end, stopped) = limits(&self.lock().out);
             if stopped {
                 // Report whether the messages got out before the end.
-                return self.with(|out| out.load(&mut Chunk::default())).map(|_| ());
+                return self.with(|out| out.load(&mut Chunk::empty())).map(|_| ());
             }
             let mut pump = pin!(self.pump());
             let mut changed = pin!(changed);
@@ -149,10 +152,19 @@ struct Lease<'a, W> {
 impl<W> Drop for Lease<'_, W> {
     fn drop(&mut self) {
         restore_port(&mut self.shared.lock().port, &mut self.port);
-        self.shared.released.notify_all();
-        if self.shared.has_residue() {
-            self.shared.residue.notify_all();
-        }
+        port_steps::release(&mut self.shared);
+    }
+}
+
+impl<W> port_steps::Signals for &Shared<W> {
+    fn released(&mut self) {
+        self.released.notify_all();
+    }
+    fn pending(&self) -> bool {
+        self.has_residue()
+    }
+    fn residue(&mut self) {
+        self.residue.notify_all();
     }
 }
 

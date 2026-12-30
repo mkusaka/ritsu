@@ -54,3 +54,6 @@ ritsu-core-proto/group.rs:shield ~ ritsu/runtime/shield.rs:shield
 # The scope returns the future if it is closed, and the spawner a handle. Both wait in `reserve`,
 # and what is left is the signature.
 ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
+
+# Constructors that list the empty value of each field. The types share nothing else.
+ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new

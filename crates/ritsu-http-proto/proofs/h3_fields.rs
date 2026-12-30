@@ -1,4 +1,12 @@
 #![feature(proc_macro_hygiene)]
+// framing.rs, hpack.rs and h3_frame.rs are roots too. Checking them again here
+// exceeded the solver limit on Linux in a lemma that passes in its own root.
+// verify-module: length
+// verify-module: policy
+// verify-module: check
+// verify-module: types
+// verify-module: contract
+// verify-module: join
 #[path = "framing.rs"]
 mod http;
 use http::{checked as framing, collect, packed, parse};

@@ -12,6 +12,8 @@ logic or generated code. Inspect safety comments on every change.
 | macOS [kqueue owner](../crates/ritsu/src/io/kqueue.rs) | A registered descriptor stays open until its filters are deleted. User data is an integer token. | Native tests cover edges, closure, duplicate numbers and drop. The kernel removes filters of a closed descriptor. Edge delivery and rustix are trusted. No proof covers the filter calls. |
 | Linux [ring owner](uring.md) | Single-shot SQEs reference initialized, immobile storage. Data stays live until a terminal witness. The drain NOP has no user pointers. | Slot proofs and synthetic fixtures rely on io-uring, Linux ABI semantics and correct generation mapping. A lost witness can retain storage indefinitely. |
 
+[The disconnected window](blocking-proof.md#recovery-after-disconnection) records the current iterator's observations in ghost state. `None` does not certify an empty kernel queue. The data callback finishes the claimed flight and the drain callback disposes of its pair once. `drain_window_keeps_confirmation_and_dispatches_later_data_first` and `failed_drain_cannot_claim_slot_255_or_recycle_a_new_loan` exercise these Linux adapters.
+
 ## External assumptions
 
 - Rust type checking, standard library synchronization, panic behavior,
@@ -46,6 +48,32 @@ logic or generated code. Inspect safety comments on every change.
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
 
+
+### WebSocket transport
+
+The [session clients](websocket-proof.md#session-obligations) assume a
+serialized port slot, normal destructor execution (no leaked leases), and
+no stream effect on cancellation of a pending operation. Successful writes
+report exactly the consumed prefix. `Signals` counts calls after unlock:
+`released` and `residue` broadcast on the corresponding events, and `pending`
+observes work at the new lock acquisition, not necessarily at unlock. Event
+registration, delivery, fair repoll and non-panicking callbacks are trusted.
+`a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
+and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
+
+The [shutdown and wait client](../crates/ritsu-ws/proofs/support/ws_wait.rs)
+uses integer ticks for `Instant` and `Duration` and an opaque numeric label
+for the I/O kind. It assumes monotonic readings, matching comparisons,
+checked addition for representable deadlines and saturated duration arithmetic.
+It does not establish a platform clock range. `timeout_at` must poll the
+operation first, arm and service its timer on Pending, and not convert an
+interruption into progress. `Stopwatch` must be dropped exactly once. See
+`interruption_does_not_renew_a_stalled_write_or_flush`,
+`ping_and_message_deadlines_do_not_move_the_idle_limit`,
+`invalid_write_counts_stop_without_replaying_the_prefix` and the
+[liveness tests](../crates/ritsu-ws/tests/liveness.rs). Mask-key reservation
+and the system random source are outside Verus; the frame tests check wire
+behavior, not entropy.
 
 ### Standard collections and guards
 

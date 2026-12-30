@@ -108,7 +108,7 @@ async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<
 #[path = "stream/wakers.rs"]
 mod wakers;
 pub(crate) use wakers::Side;
-use wakers::Wakers;
+pub(crate) use wakers::Wakers;
 
 enum Slot<W> {
     Idle(W),
@@ -137,7 +137,7 @@ pub(crate) struct Sender<W> {
     /// Output for the next send. Keeps its allocation.
     pub(crate) buffer: Vec<u8>,
     fault: Option<Fault<io::Error, io::ErrorKind>>,
-    wakers: Arc<Wakers>,
+    pub(crate) wakers: Arc<Wakers>,
     unflushed: bool,
     closed: bool,
 }
@@ -152,11 +152,6 @@ impl<W: AsyncWrite + 'static> Sender<W> {
             unflushed: false,
             closed: false,
         }
-    }
-
-    /// Make every waiting half check its condition again.
-    pub(crate) fn wake_all(&self) {
-        self.wakers.wake_all();
     }
 
     /// The operation in progress wants to be polled.

@@ -81,6 +81,8 @@ macro_rules! owned {
     }
 }
 buffer_steps!(owned);
+#[path = "../src/file_access.rs"]
+mod file_access;
 
 pub mod channel {
     include!("../../verus-memory/proofs/publication.rs");
@@ -132,12 +134,12 @@ verus! {
 // separately. No claim about kernel identity or read contents is assumed.
 fn drain<T>(state: u8, write: bool, input: (Vec<u8>,T), returned: Vec<u8>,
             syscall: Result<usize,u8>, early: bool, late: bool)
-    -> (out: Option<((Vec<u8>,T), Result<usize,u8>)>)
+    -> (out: Result<((Vec<u8>,T), Result<usize,u8>),((Vec<u8>,T), Result<usize,u8>)>)
     requires state == 0 || state == 2,
     ensures
-        out.is_none() <==> early || late,
-        out.is_some() ==> {
-            let (v, r) = out.unwrap();
+        out.is_err() <==> early || late,
+        {
+            let (v, r) = match out {Ok(pair) => pair, Err(pair) => pair};
             &&& match r { Ok(count) => count <= v.0@.len(), Err(_) => true }
             &&& state == 2 ==> v == input && r == Err(1u8)
             &&& state == 0 && input.0@.len() == 0 ==> v == input && r == Ok(0usize)
@@ -147,15 +149,20 @@ fn drain<T>(state: u8, write: bool, input: (Vec<u8>,T), returned: Vec<u8>,
 {
     let started = state == 0;
     assert(started == decide(state, Action::Start).is_some());
-    let (buffer, result) = match route_buffer(started, write, input) {
-        Transfer::Cancelled(b) => (b, Err(1u8)),
-        Transfer::Empty(b) => (b, Ok(0usize)),
-        Transfer::Read(b, _) | Transfer::Write(b) => ((returned,b.1), syscall),
-    };
+    let (buffer,result) = file_access::access(route_buffer(started,write,input), returned,
+        || -> (e:u8) ensures e == 1, { 1u8 },
+        |bytes:Vec<u8>, b:(Vec<u8>,T), len:usize| -> (out:((Vec<u8>,T),Result<usize,u8>))
+            requires started, !write, len > 0, len == b.0@.len(),
+            ensures out == ((bytes,b.1),syscall),
+        { ((bytes,b.1),syscall) },
+        |bytes:Vec<u8>, b:(Vec<u8>,T)| -> (out:((Vec<u8>,T),Result<usize,u8>))
+            requires started, write, b.0@.len() > 0,
+            ensures out == ((bytes,b.1),syscall),
+        { ((bytes,b.1),syscall) });
     let pair = checked_buffer(buffer, result, 2u8);
     assert(decide(try_start(state), Action::Finish) == Some(3u8));
     assert(decide(3u8, Action::Lose).is_none());
-    channel::deliver(pair, early, late)
+    channel::assign(pair, early, late)
 }
 
 fn cancel_reuse<T>(input: (Vec<u8>,T), write: bool) -> (out: Transfer<(Vec<u8>,T)>)
@@ -166,7 +173,8 @@ fn cancel_reuse<T>(input: (Vec<u8>,T), write: bool) -> (out: Transfer<(Vec<u8>,T
         Transfer::Write(b) => b == input && write,
     },
 {
-    let (returned, status) = drain(2, write, input, Vec::new(), Ok(0), false, false).unwrap();
+    let Ok((returned, status)) = drain(2, write, input, Vec::new(), Ok(0), false, false)
+        else { return unreached(); };
     assert(status == Err(1u8));
     route_buffer(true, write, returned)
 }

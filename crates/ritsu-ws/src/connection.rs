@@ -1,7 +1,7 @@
 use crate::{
     frame::Role,
     handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
-    session::{receive, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited},
+    session::{receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited},
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
 };
@@ -208,7 +208,7 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         config.check()?;
         let out = Outbound::new(role, &config);
         let inbound = Inbound::new(role, &config, buffered);
-        Ok(Self::assemble(stream, Chunk::default(), out, inbound, None))
+        Ok(Self::assemble(stream, Chunk::empty(), out, inbound, None))
     }
 
     /// Receive the next message. `None` means that both sides have closed. A
@@ -480,7 +480,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
             }
         }
         let retry = self.retry.map(|(at, _)| at);
-        let end = wake.into_iter().chain(retry).min();
+        let end = waits::earlier(wake, retry);
         match timeout_at(end, unconstrained(input.read(&mut self.stream))).await {
             Ok(result) => Waited::Read(result),
             Err(_) if wake.is_some_and(|wake| wake <= Instant::now()) && end == wake => {

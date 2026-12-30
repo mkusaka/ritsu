@@ -266,11 +266,15 @@ impl<T> Head<T> {
     }
 }
 }
+#[cfg_attr(verus_only, verus_verify)]
 impl<T> Head<T> {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.wf(), out.failure.is_none(), out.total == 0,
+        out.limits == limits, out.skip_blank == skip_blank, out.start.is_none(), !out.cr, out.incoming.empty(),
+    ))]
     pub(super) fn new(limits: Limits, skip_blank: bool) -> Self {
         Self {
             limits,
-            incoming: Incoming::default(),
+            incoming: Incoming::new(),
             cr: false,
             total: 0,
             start: None,
@@ -278,9 +282,10 @@ impl<T> Head<T> {
             failure: None,
         }
     }
-
+}
+impl<T> Head<T> {
     pub(super) fn is_partial(&self) -> bool {
-        self.start.is_some() || !self.incoming.is_empty()
+        self.cr || self.start.is_some() || !self.incoming.is_empty()
     }
 
     pub(super) fn parse(
@@ -293,7 +298,7 @@ impl<T> Head<T> {
         }
         let (used, done) = self.feed(input, start)?;
         if done {
-            return Ok((used, self.finish(Incoming::default())));
+            return Ok((used, self.finish(Incoming::new())));
         }
         Ok((used, None))
     }
@@ -333,7 +338,7 @@ impl<T> Head<T> {
         requires old(self).failure.is_some() || old(self).wf(), forall|s:&[u8]| call_requires(start, (s,)),
             forall|s:&[u8], r:Result<T,ParseError>| call_ensures(start,(s,),r) ==> action(start)(s@) == r,
         ensures old(self).failure.is_some() ==> out == Err(old(self).failure.unwrap()),
-            old(self).failure.is_none() ==> final(self).wf(),
+            old(self).failure.is_none() ==> final(self).wf() && final(self).total <= old(self).limits.head_bytes,
             final(self).limits == old(self).limits, final(self).skip_blank == old(self).skip_blank,
             old(self).failure.is_none() ==> walk(Ok(old(self).cursor(false)),input@,old(self).limits,old(self).skip_blank,action(start)) ==
                 match out { Err(e) => Err(e), Ok((_,done)) => Ok(final(self).cursor(done)) },
@@ -430,18 +435,19 @@ impl<T> Head<T> {
             #[cfg(verus_only)]
             proof! {
                 let current = Cursor { line:WireLine { step, ..self.cursor(false).line }, ..self.cursor(false) };
-                assert(walk(Ok(prev),rest.take(n as int),l,skip,f) == finish_line(current,l,skip,f)
-                    && (step == LineStep::Complete ==> !self.cr)) by {
-                    let cap = l.head_bytes-prev.total;
-                    let b = rest.take(if rest.len() < cap { rest.len() as int } else { cap });
-                    assert(limit == width(prev,l));
-                    scanned(prev,full,b,l,skip,f);
+                let suffix = input@.skip(used as int);
+                let cap = l.head_bytes-prev.total;
+                let b = rest.take(if rest.len() < cap { rest.len() as int } else { cap });
+                assert(limit == width(prev,l));
+                scanned(prev,full,b,l,skip,f);
+                assert(step == LineStep::Complete ==> !self.cr);
+                assert(answer == walk(finish_line(current,l,skip,f),suffix,l,skip,f)) by {
                     assert(b.take(n as int) =~= rest.take(n as int));
+                    assert(rest.take(n as int)+suffix =~= rest);
+                    split_head(Ok(prev),rest.take(n as int),suffix,l,skip,f);
+                    assert(walk(Ok(prev),rest.take(n as int),l,skip,f) == finish_line(current,l,skip,f));
                 }
-                assert(rest.take(n as int)+rest.skip(n as int) =~= rest);
-                assert(rest.skip(n as int) =~= input@.skip(used as int));
-                split_head(Ok(prev),rest.take(n as int),rest.skip(n as int),l,skip,f);
-                split_head(finish_line(current,l,skip,f),Seq::empty(),rest.skip(n as int),l,skip,f);
+                split_head(finish_line(current,l,skip,f),Seq::empty(),suffix,l,skip,f);
             }
             if !interpret(step, error)? {
                 continue;
