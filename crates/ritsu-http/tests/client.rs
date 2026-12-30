@@ -847,6 +847,24 @@ fn cancelled_and_timed_out_connects_return_both_places() {
 }
 
 #[test]
+fn zero_connection_limits_each_allow_one() {
+    for (total, per_origin, next) in [(0, 2, "http://b/"), (2, 0, "http://a/")] {
+        let mut config = ClientConfig::default();
+        config.max_connections = total;
+        config.max_connections_per_origin = per_origin;
+        let (client, _) = Scripts::client([reusable(), reusable()], config);
+        within(async {
+            let held = client.get("http://a/").await.unwrap();
+            let mut waiting = Box::pin(client.get(next));
+            assert!(poll(waiting.as_mut()).await.is_none());
+            assert_eq!(client.open_connections(), 1);
+            drop(held);
+            waiting.await.unwrap();
+        });
+    }
+}
+
+#[test]
 fn requests_over_the_limit_wait_in_order() {
     let scripts = (0..9).map(|_| vec![Step::Data(OK.into())]);
     let mut config = ClientConfig::default();

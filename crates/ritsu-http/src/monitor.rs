@@ -115,10 +115,13 @@ impl Monitor {
 
     /// Count, and queue up to this many events, at least one.
     ///
-    /// The server never waits for the receiver and runs none of its code, so
-    /// a slow or failed receiver cannot affect it. An event without a free
-    /// place is dropped and counted. Clients cause events, so expect bursts
+    /// The server does not wait for queue space. An event without a free
+    /// place is dropped and counted. Sending can call the waiting receiver's
+    /// waker, so it must not block. Clients cause events, so expect bursts
     /// and limit what is logged.
+    ///
+    /// # Panics
+    /// Panics for `usize::MAX`, as does the underlying bounded channel.
     pub fn with_events(capacity: usize) -> (Self, Events) {
         let (sender, receiver) = mpsc::bounded(capacity.max(1));
         let shared = Shared {
@@ -172,6 +175,40 @@ impl Monitor {
             }
         }
     }
+}
+
+#[test]
+fn a_zero_capacity_monitor_keeps_one_event_and_wakes_the_waiter() {
+    use std::{
+        future::Future,
+        task::{Context, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    let (monitor, mut events) = Monitor::with_events(0);
+    let count = Arc::<Count>::default();
+    let waker = Waker::from(count.clone());
+    let mut wait = Box::pin(events.recv());
+    assert!(wait
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    let peer = ([127, 0, 0, 1], 80).into();
+    monitor.report(Event::Aborted { peer });
+    assert_eq!(count.0.load(Relaxed), 1);
+    drop(wait);
+    monitor.report(Event::Aborted { peer });
+    assert_eq!(monitor.stats().lost_events, 1);
+    assert!(matches!(events.try_recv(), Some(Event::Aborted { .. })));
+    assert!(events.try_recv().is_none());
+    assert!(std::panic::catch_unwind(|| Monitor::with_events(usize::MAX)).is_err());
 }
 
 pub(crate) struct Request(Arc<Shared>);

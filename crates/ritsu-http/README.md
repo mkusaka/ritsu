@@ -253,8 +253,8 @@ inside its own task, which suits a TLS handshake.
 - A runtime at capacity delays an accepted connection instead of dropping it
 - `ServeConfig::monitor` counts open connections and running requests, and
   `Monitor::with_events` also queues every failure with the address of the
-  client, the stage it reached and the error. The server never waits for the
-  receiver. Events that do not fit are dropped and counted
+  client, the stage it reached and the error. The server does not wait for
+  space, but can call the receiver's waker. Events that do not fit are dropped and counted
 - Cancelling the token stops accepting and waits up to `grace` for active
   requests. The remaining handlers are then dropped and counted as aborted.
   Cancelling `abort` ends that wait early, so several servers and other work can
@@ -285,8 +285,8 @@ of an https origin itself.
   is sent. The response is received at the same time. If it ends first,
   `finish_request` sends the rest and dropping the response abandons it
 - `max_connections_per_origin` and `max_connections` bound open connections,
-  including idle ones. Further requests wait in order of arrival. Dropping a
-  waiting request gives up its place
+  including idle ones. Requests wait in order first for their origin, then
+  for a global place. Dropping a waiting request gives up its place
 - URLs with user information are rejected. Characters outside ASCII must be
   percent-encoded by the caller
 
