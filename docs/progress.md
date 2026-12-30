@@ -3451,3 +3451,13 @@ and skipped dispatch. `python3 scripts/fair-queue.py` checks unlock order.
 passed 11 bounded models including panic and cancellation. These do not
 prove implicit Drop, callback containment or scheduling. Can the generated
 cleanup across both HTTP admission waits be connected to these steps?
+
+## 2026-12-30 — Channel and lock histories
+
+Run `python3 scripts/run-proofs.py crates/ritsu/proofs/{fifo_requests,reply_history,handoff_history,rwlock}.rs`
+and `bash scripts/history-control.sh` for the [serialized histories](record/primitives.md#channel-and-lock-histories).
+`cargo +stable test --locked -p ritsu --test reader_requests` exercised two
+refreshed readers sharing a panicking target. `cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test observer_history`
+passed four bounded races. Neither proves implicit destruction, callback
+containment or repoll. Can the journal track overdue identities through a
+same-ticket retry without treating physical space as admission?

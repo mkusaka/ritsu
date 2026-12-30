@@ -62,6 +62,45 @@ bounds charged completions in a finite poll trace, including reentrant calls
 that see the updated balance. Blocked probes can occur without a charge.
 The trace excludes unmetered calls and delivery of existing reservations.
 
+## Channel and lock histories
+
+The [FIFO journal](../../crates/ritsu/proofs/fifo_history.rs) preserves the
+constructor limit through all seven updates. [Nonblocking admission and close](../../crates/ritsu/proofs/fifo_requests.rs)
+use that same journal. `try_offer` subtracts the supplied overdue count;
+a rejected input never enters the journal, and success appends once with
+room for those reservations. There is no public reserve operation. A
+reservation protects a retry, not a specific message. The older journal
+alone cannot decide readiness: with one free slot and one overdue writer
+it sees room but `unreserved(1,1)` is zero. Use the [fair queue](../fair-queue.md)
+steps for eligibility. Their overdue set is not a field of the journal.
+
+`close_requests` takes both maps from `seal_turn`. It checks an ordered
+request per remaining ticket, readers then writers, on normal return.
+Equal wakers count separately. A detached retry already has a request
+owner; close cannot take it again. Repeated close detaches nothing. Close
+preserves the FIFO for draining; last receiver drop retires the suffix.
+Neither a forgotten receiver nor a receiver that never polls must drain.
+
+[Reply](../../crates/ritsu/proofs/reply_history.rs) starts with two live
+ends. A sender may still return a rejected value after receiver cancellation.
+Only an empty poll keeps the receiver live. An accepted value is either full,
+taken or retired unread, exclusively. Abandoning the sender leaves a live
+receiver able to observe closure. Budget deferral and already disarmed
+endpoints are stutters, not second terminal transitions.
+
+[Mutex handoffs](../../crates/ritsu/proofs/handoff_history.rs) retain the
+selected ticket and observer through refresh, acquisition and cancellation.
+Unlock and selected cancellation append the minimum if present; queued
+cancellation appends nothing. Selection IDs strictly increase. The existing
+[linear handles](../../crates/ritsu/proofs/lock_handles.rs) supply the guard
+and waiter ownership argument. [RwLock](../../crates/ritsu/proofs/rwlock.rs)
+now relates each position in the release or cancellation batch to the
+observer of its exact ticket, in increasing order, excluding the cancelled
+entry. This strengthens the count: reversing a reader group preserves its
+length but fails the invariant. Admission reserves the shares before unlock;
+an arriving reader either competes before settlement or sees those shares.
+See [adapter limits](../tcb.md#channel-and-lock-adapters).
+
 ## Semaphore grant histories
 
 FIFO starts when a poll registers, not necessarily when it first returns
