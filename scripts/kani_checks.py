@@ -21,6 +21,7 @@ CASES = {
         ("hpack_huffman", HTTP + "h2/hpack/bits.rs", "output[written] = octet;", "output[written] = octet ^ 1;", "HPACK Huffman symbol"),
         ("http1_head", HTTP + "encode.rs", "target.as_bytes(),", 'b"/",', "HTTP/1 request round trip"),
         ("http1_response_head", HTTP + "encode.rs", "let start = status_line(status, &digits);\n    write_head(out, start, false", 'let start = status_line(status, b"200");\n    write_head(out, start, false', "HTTP/1 response status round trip"),
+        ("http1_chunk_magnitude", HTTP + "framing.rs", "append_digit(value.unwrap(), input[i], 16)", "append_digit(value.unwrap(), input[i], 10)", "HTTP/1 chunk magnitude"),
         ("http1_chunks", HTTP + "encode.rs", "write_chunk(out, data);", "write_chunk(out, &data[..data.len().saturating_sub(1)]);", "HTTP/1 chunk split round trip"),
         ("quic_varint", HTTP + "h3/varint.rs", "write(out, n, 1, 0);", "write(out, n ^ 1, 1, 0);", "QUIC integer round trip"),
         ("h3_header", HTTP + "h3/frame.rs", "varint::encode(&mut bytes, kind);", "varint::encode(&mut bytes, kind ^ 1);", "HTTP/3 frame round trip"),
@@ -72,6 +73,8 @@ def check(root, cases, *, controls=True):
         work = Path(temp)
         args = [tool, "--output-format", "terse", "--target-dir", work / "out",
                 "-Z", "unstable-options", "--harness-timeout", "90s"]
+        if root == HTTP + "lib.rs":
+            args.extend(["-j", "2"])
         if root == "scripts/checkers/runtime_words.rs":
             args.extend(["-Z", "function-contracts", "-Z", "loop-contracts"])
         if root == "scripts/checkers/task_pin.rs":
@@ -106,13 +109,15 @@ def check(root, cases, *, controls=True):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("roots", choices=tuple(CASES), nargs="*")
-    parser.add_argument("--harness", help="run one named harness")
+    parser.add_argument("roots", metavar="ROOT", nargs="*", help="check only the specified source roots")
+    parser.add_argument("--harness", action="append", help="run a named harness (repeatable)")
     parser.add_argument("--positive-only", action="store_true", help="local iteration without the control")
     args = parser.parse_args()
+    if unknown := set(args.roots) - CASES.keys():
+        parser.error(f"unknown Kani roots: {', '.join(sorted(unknown))}")
     found = False
     for root in args.roots or CASES:
-        cases = [case for case in CASES[root] if args.harness in (None, case[0])]
+        cases = [case for case in CASES[root] if args.harness is None or case[0] in args.harness]
         if cases:
             check(root, cases, controls=not args.positive_only)
             found = True
