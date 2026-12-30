@@ -23,7 +23,7 @@ compared with the measurement, and it was not fitted afterwards.
 - **The queues are far apart.** On average the shortest holds 10 tasks and the longest 378. Whoever takes a batch puts all of it into its own queue.
   Others help only when they run dry, and take at most 32.
 - **Why the p99 of the present core is its mean:** there each source has a worker, so each queue holds the same connections all the time. One
-  round takes as long as the one before. The model gives 483 and 322 µs for that, and 519 and 353 were measured.
+  round takes as long as the one before. The original estimate for that was 483 and 322 µs, and 519 and 353 were measured. The [rerun](busy-tail.md#source-and-the-old-prediction) could not reproduce 322: neither script implements independent drivers. The shortest-queue arm is separate.
 
 ## Designs in the model
 

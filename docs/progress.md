@@ -3840,3 +3840,14 @@ schedules. To recheck the tests, run `cargo +stable test --locked
 guarantee visibility, scheduling or the return of callbacks. No host
 performance result is available. Do the isolated and series probes pass
 their two help limits without losing ordinary p99 or light-load CPU?
+
+## 2026-12-31 — Busy-worker replay
+
+`python3 -B perf/busy_tail.py` reproduces the archived shortest-queue p99
+within 0.6% / 3.1% at 8 / 12 workers in a calibrated model. Charging the
+fetch winner for other batches is sufficient to recreate the spread, not
+proof of where a real request waited. Resetting after delivery still gave
+597 / 430 µs against 531 / 358 allowed. A 32-event cap missed at eight
+and ran dry at twelve. No runtime change or new timing. [Evidence and
+refutation tests](busy-tail.md): does other-batch time dominate same-depth
+waits on a request-linked trace?

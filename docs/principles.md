@@ -119,6 +119,8 @@ An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can
   take what has already arrived, commit once. A burst of eight had paid for eight chains of `fsync`, about 4 ms each. Merging at the sender was tried there and gained nothing, because no queue forms on that side.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
 
+**Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
+
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 
 ## 5. Let a measured signal set the amount

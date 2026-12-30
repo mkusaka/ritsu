@@ -393,6 +393,9 @@ row itself only when new evidence confirms or refines it.
 | 0359 | 2026-12-31 | Reserve descriptor numbers per prototype kqueue and probe both filters before reuse | adopted | A second registration replaced the first waiter's key on macOS instead of returning AlreadyExists; after close both filters are absent. | [Regression](../crates/ritsu-core-proto/tests/sockets.rs), [reuse](../crates/ritsu-core-proto/src/sys/kqueue.rs) |
 | 0360 | 2026-12-31 | Try one adaptive clock in place of sleeping workers' default patrols (also answers the watch trial's branch-local 0326) | open | The replay chooses eight 1 ms quiet looks before returning to 10 ms, with 100 looks in an active no-find second; the three-host screens and the decision to use it are pending. | [Adaptive lookout](adaptive-lookout.md) |
 
+| 0361 | 2026-12-31 | Start the busy driver's 50 µs interval after delivery instead of at the attempt | rejected | A closed-loop replay gave 597 / 430 µs p99 against ceilings of 531 / 358 with 8 / 12 workers, and a late edge could wait 44 µs longer. | [Busy workers](busy-tail.md) |
+| 0362 | 2026-12-31 | Limit a shortest-queue fetch to one 32-task haul | rejected | At eight workers the replay gave 672 µs p99 against 531 allowed and at twelve one seed ran dry 7,155 times. | [Busy workers](busy-tail.md) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.

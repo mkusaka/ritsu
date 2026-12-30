@@ -14,6 +14,8 @@
 
 **Shown:** placement removes 1,003 / 844 µs of own's p99 even as the mean rises. Of the remaining 243 / 206 µs over present, only 43 / 31 is the difference of means. The other **200 / 175 µs** is extra spread, roughly 47 / 41 average worker turns at shortest's CPU cost if each reply took one turn. This is a scale, not a count of extra tasks. Even matching the present mean with the same p99/mean ratio would give about 697 / 505 µs. Conversely the shortest mean alone already exceeds 1.03 times present p99. The mean follows throughput here: one outstanding request per connection. Neither a uniform speedup of 9% nor fairness alone solves both problems.
 
+[Follow-up replay](busy-tail.md) puts the clock and delivery cost back into this comparison. It reproduces both shortest p99s within 3.1%, not a measured phase attribution. Neither changing the clock origin nor capping the fetch clears both gates.
+
 ## One trip, in source order
 
 Read at the measured commit (`git show dad096e5:path`); links name the corresponding files. [Server](../perf/baseline/src/bin/server.rs): accept, set TCP_NODELAY, detach one echo future per socket. Both loops read exactly one frame, mark its first byte, write all, then try the next read **in the same poll**. A reply need not imply exactly one event or poll. [Client](../perf/multicore/client.rs), `worker`: on receiving a complete reply, start the next immediately. It times through both socket paths and processing the reply in its own event loop. It does not time just the server.
