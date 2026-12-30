@@ -41,36 +41,14 @@ use std::{
     time::Duration,
 };
 
-/// Which thread waits for socket readiness.
-///
-/// Select it with [`RuntimeBuilder::io_driver`](crate::runtime::RuntimeBuilder::io_driver)
-/// or [`LocalExecutor::with_io_driver`](crate::LocalExecutor::with_io_driver).
-/// The choice does not affect which sockets and timers can be used where.
-///
-/// The default, [`Worker`](Self::Worker), is that of a
-/// [`Runtime`](crate::Runtime). A plain
-/// [`LocalExecutor::new`](crate::LocalExecutor::new) uses the reactor thread.
+/// Compatibility setting. Both variants use the same event queue.
+/// Runtime workers share it. A local executor drives its own on the caller.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum IoDriver {
-    /// One reactor thread for the whole process, and one for timers. They
-    /// wake the thread that runs the task.
+    /// Formerly selected a background thread.
     ReactorThread,
-    /// Each executor thread waits for the sockets and timers of its own tasks
-    /// while it has nothing to run. This saves a thread switch per event.
-    ///
-    /// A socket belongs to the thread that creates it and follows its task to
-    /// another thread once. Used from more threads, it falls back to the
-    /// reactor thread. A timer belongs to the thread that polled it last. A
-    /// task that blocks its thread delays events and timers that others expect
-    /// from that thread by about 20 ms.
-    ///
-    /// Each thread opens three descriptors on Linux and one on macOS. The
-    /// reactor thread also runs, to help a thread that is stuck. It does not
-    /// wake up while all others are idle.
-    ///
-    /// Linux and macOS only. A thread that cannot create its queue, and every
-    /// thread on other targets, uses the reactor thread.
+    /// Formerly selected a private queue per worker.
     #[default]
     Worker,
 }

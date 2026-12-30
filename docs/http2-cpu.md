@@ -92,10 +92,10 @@ not prove the new flag invariant or kernel delivery.
    sticky terminal/urgent indications before considering ordinary bounded TCP
    reads only. Never infer drain from TLS plaintext length.
 
-**New core.** [Io::attempt](../crates/ritsu-core-proto/src/source.rs) already
+**New core.** [Io::attempt](../crates/ritsu/src/core/source.rs) already
 uses `may_try`, conditional `nothing_left(seen)` and a checked wait. Exclusive
 `poll_io` can trust a positive short TCP transfer below 1 GiB only with
-`trusts_short`; it is not a model for arbitrary closures. [Hand polling](../crates/ritsu-core-proto/src/source/polling.rs)
+`trusts_short`; it is not a model for arbitrary closures. [Hand polling](../crates/ritsu/src/core/source/polling.rs)
 tries first and rechecks a fresh subscription because the operation may
 change. For a separate stream-only trial, route a fixed receive through
 `attempt` with the existing multi-reader ticket and checked wait instead of

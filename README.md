@@ -22,7 +22,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 
 The [docs directory](docs) has notes on individual components.
 
-Ritsu runs standard Rust futures on a local executor or a bounded worker pool. Fixed placement is the default. Opt-in stealing moves only unclaimed jobs. The workspace separates executable scheduling policy from reusable proofs of task lifecycle and memory handoff. A proof about an abstract transition system does not certify the executor or the Rust memory model.
+Ritsu runs standard Rust futures on a local executor or a bounded worker pool. **Replacement rehearsal, not an adoption decision.** Send tasks can change workers between polls. [Known differences and open checks](docs/runtime.md). The workspace separates executable scheduling policy from reusable proofs of task lifecycle and memory handoff. A proof about an abstract transition system does not certify the executor or the Rust memory model.
 
 ## Try it
 

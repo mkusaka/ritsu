@@ -1,7 +1,7 @@
 # New core: readiness and waiter obligations
 
 The [Verus root](../crates/ritsu-core-proto/proofs/readiness.rs) checks
-[production readiness steps](../crates/ritsu-core-proto/src/readiness.rs),
+[production readiness steps](../crates/ritsu/src/core/readiness.rs),
 not the whole socket operation. In particular, a nonempty row is not evidence
 that the right task will wake. The table separates proof from bounded Loom
 schedules, native tests and assumptions.
@@ -42,7 +42,7 @@ source is checked separately, before the operation.
 
 ## What leaves the table?
 
-The guard holds the actual [Table](../crates/ritsu-core-proto/src/waiters.rs).
+The guard holds the actual [Table](../crates/ritsu/src/core/waiters.rs).
 Its counts are lengths of sequences of values, not independent counters.
 `take_all` returns the exact sequence, empties just that row and preserves both
 last numbers. In `Many` it moves the entire numbered deque, not a copy.
@@ -89,7 +89,7 @@ unlock, skip writes on close, reverse the order or drop instead of forwarding.
 `set` now passes the vector explicitly to `report`. `Woken::append` proves
 the inline or promoted row extends the vector exactly. There is no callback
 under the source lock. `edge_calls` composes the selected read and write
-rows with the [scratch drain](../crates/ritsu-core-proto/src/task/requests.rs):
+rows with the [scratch drain](../crates/ritsu/src/core/task/requests.rs):
 the log grows by the old scratch contents followed by both rows, in order.
 The driver releases the source lock before draining; the enclosing lock
 scope and source lookup are reviewed, not in this theorem. `refuse` keeps
@@ -106,7 +106,7 @@ partitioning or abandonment of a `Later` from the drain theorem.
 
 ## How long is a driver key distinct?
 
-`delayed_event` composes [production key rules](../crates/ritsu-core-proto/src/source/key.rs).
+`delayed_event` composes [production key rules](../crates/ritsu/src/core/source/key.rs).
 For any 24-bit slot and valid generation, packing excludes the bell, lookup
 recovers that slot and matches the original generation. The loop invariant
 tracks the initial generation plus the number issued since, subtracting one

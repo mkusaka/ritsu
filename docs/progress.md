@@ -3368,3 +3368,21 @@ resource through implicit guard drop without an async adapter assumption?
 The [local executor](local-executor-new-core.md) drives sockets and timers on the caller without a worker. Before promotion an idle or busy former owner stranded a read. `cargo +stable test --locked -p ritsu-core-proto --test local_executor --test local_park` passes all three handoffs including drop, nested and foreign waits, busy timer service and a Loom model of publication against a sticky interrupt. `--lib promotion_withdraws` checks the old key is gone with a second reader. These are tests, not an extension of the readiness or timer proofs; progress assumes kernel service and returning callbacks.
 
 `--test task_cost local_wait_costs -- --nocapture` counted 32, 0, 0 owner allocations per 32 warmed spawns, timers and socket waits in both arms. Process call counts on macOS fell for both waits; see the [method and remaining cases](local-executor-new-core.md#counts-against-localexecutornew). No speed claim. How should another thread help a blocked private owner without adding a wake to every wait?
+
+## 2026-12-30 — Replacement rehearsal, not adoption
+
+The public runtime and the test shell now build the same moving core. The public
+local executor owns its concrete poller. `cargo +stable nextest run --locked -p
+ritsu --all-features` on macOS passed 848 of 858 executed cases. The ten failures
+in `--test spawn` are not approved changes. Returned capacity is assigned before
+wake, so a callback can see `Full` and a panicking observer can strand its
+successor. Can public admission offer retries without changing FIFO scope grants?
+
+The [three acceptance cases](task-core.md#acceptance-tests-from-the-present-runtime)
+passed. `bash scripts/check.sh affected` passed 56 selected checks, skipping one
+weak-memory root without its verifier. The arena client still projects the ready
+queue but models its member with `Slot`; it no longer projects a native reply.
+[Shutdown](task-core-shutdown.md) still assumes worker exit and returning callbacks.
+The [replacement conditions](task-core.md#conditions-for-replacing-the-present-core)
+remain open. `BASELINE_FIXED` can name a prior revision for `perf/baseline.py`;
+checking the paired binaries with 0.1.0 and 0.2.0 is not a measurement.

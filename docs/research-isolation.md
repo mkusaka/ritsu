@@ -51,10 +51,10 @@ then healthy p99 and blocked-worker help, then CPU/goodput, then extra machinery
 
 ## What ran
 
-[Owner and job tests](../crates/ritsu-core-proto/src/scope.rs) use the real core,
+[Owner and job tests](../crates/ritsu/src/core/scope.rs) use the real core,
 not sockets. `Connection` owns a timed `Scope`; drop calls the private expiry
 path and disarms the timer even if a job retains the scope. This trial reports
-disconnect as `Late`; production must distinguish it from expiry. [Term](../crates/ritsu-core-proto/src/term.rs)
+disconnect as `Late`; production must distinguish it from expiry. [Term](../crates/ritsu/src/core/term.rs)
 serializes task entry with end; the sweep aborts up to 64 per turn (read).
 One child detached before its parent returned. With 127 more pending, the next
 spawn and excess byte failed. After close alone: 128 and 16,777,216; after
@@ -98,7 +98,7 @@ cargo +stable test --locked -p ritsu-core-proto --lib --test task_cost connectio
   [Statement timeout](https://github.com/postgres/postgres/blob/3ad2af9495aa1e3ef924a23e0b5cd947e884d85c/doc/src/sgml/config.sgml#L10856) is per statement and off by default. Raising [connection slots](https://github.com/postgres/postgres/blob/3ad2af9495aa1e3ef924a23e0b5cd947e884d85c/doc/src/sgml/config.sgml#L715) costs shared memory; [transaction pooling](https://github.com/pgbouncer/pgbouncer/blob/edbf639307eaa27dcf1ae38363f7032baaaed920/doc/config.md#L83) reuses backends instead. Pool jobs, not peer identity.
 - Chromium [site isolation](https://github.com/chromium/chromium/blob/d15e666b76a19f3fa39ca97ff335910dcb0d4bb9/docs/process_model_and_site_isolation.md#L27) contains renderer failure. Its [rule of two](https://github.com/chromium/chromium/blob/d15e666b76a19f3fa39ca97ff335910dcb0d4bb9/docs/security/rule-of-2.md) rules out unsafe, privileged handling of untrusted input together. Stay in safe Rust; a scope is no sandbox.
   [Blink](https://github.com/chromium/chromium/blob/d15e666b76a19f3fa39ca97ff335910dcb0d4bb9/third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.cc#L2808) ranks input high; [SequenceManager](https://github.com/chromium/chromium/blob/d15e666b76a19f3fa39ca97ff335910dcb0d4bb9/base/task/sequence_manager/task_queue_selector.cc#L172) picks pending priorities. Neither can rescue a refused task.
-- Erlang checks [heap size at collection](https://github.com/erlang/otp/blob/1e6efc923178b325414e23094f1a87053c28c5a1/erts/preloaded/src/erlang.erl#L8305); charge before allocation instead. Use [temporary child](https://github.com/erlang/otp/blob/1e6efc923178b325414e23094f1a87053c28c5a1/lib/stdlib/src/supervisor.erl#L214) semantics, not [restart](../crates/ritsu-core-proto/src/supervise.rs) after a possibly committed request.
+- Erlang checks [heap size at collection](https://github.com/erlang/otp/blob/1e6efc923178b325414e23094f1a87053c28c5a1/erts/preloaded/src/erlang.erl#L8305); charge before allocation instead. Use [temporary child](https://github.com/erlang/otp/blob/1e6efc923178b325414e23094f1a87053c28c5a1/lib/stdlib/src/supervisor.erl#L214) semantics, not [restart](../crates/ritsu/src/core/supervise.rs) after a possibly committed request.
 - [Java](https://github.com/openjdk/jdk/blob/c52c4f88544f73fc7be1a87ea964603bcba28a73/src/java.base/share/classes/java/util/concurrent/StructuredTaskScopeImpl.java#L281) cancels on incomplete join at close; [Swift](https://github.com/swiftlang/swift/blob/6228f6664b2322eb531f7f50b416650618600585/stdlib/public/Concurrency/TaskGroup.swift#L190) cancels then awaits remaining children on error. [Trio](https://github.com/python-trio/trio/blob/793f2671244b31ceec3c9159dba9545c275e493c/src/trio/_core/_run.py#L1243) includes pending starts in nursery exit. Count reservations too, not just running children.
 
 **Authors' claims only.** [DAGOR](https://arxiv.org/pdf/1806.04075) sheds by inherited priorities using queue delay; [Breakwater](https://www.usenix.org/system/files/osdi20-cho.pdf) grants server credits and speculates about demand. Neither signal counts idle buffers.

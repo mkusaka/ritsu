@@ -1,5 +1,7 @@
 # Worker-driven readiness
 
+> Historical fixed-core design. This rehearsal uses [a shared runtime queue](io.md#linux-placement-decision) and [caller-driven local waits](local-executor-new-core.md).
+
 ## Decision
 
 On Linux and macOS a worker can wait in its own epoll or kqueue. A started

@@ -26,7 +26,7 @@ An open row is not established by its tests. Paths refer to
 ## Proof boundary
 
 [Term proof](../crates/ritsu-core-proto/proofs/term.rs) checks the
-[production maps and cursor](../crates/ritsu-core-proto/src/term/steps.rs).
+[production maps and cursor](../crates/ritsu/src/core/term/steps.rs).
 `expiry` checks both orders. `retained` preserves an arbitrary child across
 any number of late entries, repeated detachments and other retirements, then
 returns it once. `waiter` checks replacement, cancellation on either side of
@@ -54,7 +54,7 @@ service remain [trusted boundaries](tcb.md).
 ## Ordered groups
 
 [Ordered proof](../crates/ritsu-core-proto/proofs/ordered_group.rs) checks the
-[production async loops](../crates/ritsu-core-proto/src/group/ordered.rs) for
+[production async loops](../crates/ritsu/src/core/group/ordered.rs) for
 arbitrary child futures. Append preserves the prefix. A returning `join_next`
 reports None exactly on empty, otherwise removing just the head. The `join_all`
 invariant equates the deque to the original suffix and the vector to the
@@ -65,7 +65,7 @@ break insertion, emptiness, retirement, counting, order or final handoff.
 ## Result ownership
 
 [Task rights](../crates/ritsu-core-proto/proofs/task_rights.rs) checks the
-[receiver slot](../crates/ritsu-core-proto/src/task/rights.rs) used by `join`
+[receiver slot](../crates/ritsu/src/core/task/rights.rs) used by `join`
 and `unregister`. Starting with the unique matching `Side`, `wait` restores
 one for the same cells on Pending or clone failure. `forget` restores it on
 successful withdrawal. The other exits empty the slot and return exclusive
@@ -119,7 +119,7 @@ restart. Shutdown cleanup is not itself a retirement witness.
 ## Reservation and refusal
 
 [Reservation proof](../crates/ritsu-core-proto/proofs/scope_places.rs) checks
-[production decisions](../crates/ritsu-core-proto/src/scope/places.rs).
+[production decisions](../crates/ritsu/src/core/scope/places.rs).
 `attempt` returns the original future on refusal, requiring permission to
 start it only on admission and requiring the runtime to return its input on
 its own refusal. `reservation` composes one arbitrary poll, handoff and both
@@ -146,7 +146,7 @@ term at spawn. There is no automatic tree of separately constructed scopes.
 ## Slab: no live slot issued twice
 
 [Slab proof](../crates/ritsu-core-proto/proofs/slab.rs) checks the
-[actual vector and links](../crates/ritsu-core-proto/src/slab.rs). A ghost
+[actual vector and links](../crates/ritsu/src/core/slab.rs). A ghost
 sequence lists exactly the free slots without duplicates, in push order.
 Every link points to the preceding slot and the head names the last one.
 Empty establishes it. Growth, reuse, removal (including misses) and mutable

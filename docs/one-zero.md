@@ -4,7 +4,7 @@
 
 | Condition | State and evidence | Next step |
 | --- | --- | --- |
-| New task core | **Waits for the owner** — [prototype](../crates/ritsu-core-proto/src/lib.rs), not the default | After rehearsal, approve the [single replacement](task-core-stage2.md) and its rollback point. |
+| New task core | **Waits for the owner** — [prototype](../crates/ritsu/src/core/lib.rs), not the default | After rehearsal, approve the [single replacement](task-core-stage2.md) and its rollback point. |
 | File I/O | **Open** — [owned buffer tests](files.md#checks) on the present runtime | Repeat cancellation and teardown on the replacement, separately for the pool and [strict ring](uring.md). |
 | Network I/O | **Open** — [readiness checks](io.md#registration-proof-boundary) stop at the kernel | Exercise cancellation, stale events and shutdown on each driver after migration. |
 | HTTP/1.1 | **Open** — [client and server](../crates/ritsu-http/README.md) work today | Replay framing, body limits, pool reuse and graceful drain on the candidate. |

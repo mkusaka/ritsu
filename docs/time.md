@@ -7,41 +7,12 @@ the real clock and with a test clock.
 
 ## Who fires a timer
 
-| Polled on | Waits with | Fired by |
-| --- | --- | --- |
-| A worker or local executor with [IoDriver::Worker](driver.md) | That thread | The thread itself. It sleeps until its next deadline |
-| Anything else, such as a plain `LocalExecutor`, `IoDriver::ReactorThread` or a foreign executor | The process | The timer thread |
-| Any thread, with a [test clock](#testing-with-a-stopped-clock) | The clock | Whoever moves the clock. Once resumed, the timer thread |
-
-Workers of a `Runtime` use the first row by default on Linux and macOS, see the
-[decision](decisions/0017-timers-in-driver.md).
-
-Creating a timer does not register it. Each poll does, and a timer that waited
-elsewhere moves. It is added at the new place before it leaves the old one.
-
-| Case | With IoDriver::Worker |
-| --- | --- |
-| Polled on one worker, then on another | It moves to the second, every time |
-| Dropped or reset by another thread | Removed at once. The worker is not woken and may wake up once for nothing. As before, a reset timer must be polled again |
-| Busy worker | It checks its deadlines after a turn, at most every 50 µs. A timer is late by less than that plus one turn, and then waits its turn in the run queue |
-| Worker blocked in one poll | Its own tasks cannot run anyway. For a waker of another thread, the reactor thread checks every 10 ms, so it is late by up to about 20 ms |
-| A foreign block_on inside a task | The same delay of up to 20 ms, for each timer. Use `Runtime::block_on` or a `LocalExecutor` there, which wait with their own driver or the timer thread |
-| `LocalExecutor::tick` outside of `run_until` | The timer thread, because nobody sleeps for the executor |
-| `run_until` returns, a worker stops, or its task panics | Every timer left is woken. Its next poll registers it at the new place |
-| Setup of the driver fails | The timer thread |
-
-These hold in both modes:
-
-- A timer never fires early.
-- Timers of one place fire by deadline, then in registration order. Between
-  workers there is no order. While the reactor thread helps a worker that just
-  became free, two wakers can run at the same time.
-- A timer cancelled before its turn does not wake. A wakeup that has already
-  been selected can still arrive.
-- A panic in a waker is contained.
-
-`shutdown_idle_timer` only concerns the timer thread. If all timers wait with
-workers, the thread never starts and the function returns false.
+A timer registers on poll. Runtime tasks use the runtime's shared event queue;
+a move between workers does not give the task a private timer thread. A local
+executor drives its queue on the caller. A timer polled elsewhere can move on
+repoll. Foreign waits use a process queue. `IoDriver` does not select a timer
+backend. See [local waits](local-executor-new-core.md) and [service during a
+blocked poll](task-core-blocked.md). The latter needs a fresh check on this build.
 
 ## Testing with a stopped clock
 
@@ -116,8 +87,7 @@ async function such as `sleep` creates its timer on its first poll.
 - `Runtime` workers have no automatic advance. Move their time by hand.
 - A task that always reschedules itself keeps the executor busy, so the time
   does not move.
-- After `resume`, deadlines fire through the process-wide timer thread at
-  normal speed.
+- After `resume`, deadlines advance at normal speed.
 - `sim::Clock` is separate. It counts abstract ticks and does not affect these
   timers.
 
@@ -135,16 +105,12 @@ number. See [decision 0018](decisions/0018-timing-wheel.md) for the comparison.
 - A relative deadline too large to represent never fires. This includes
   `timeout(Duration::MAX, ..)`. The last representable `Instant` is accepted
   and does not delay other timers.
-- A zero duration completes on the first poll, without a visit to the timer
-  thread. `sleep` spends one unit of the cooperative budget, so a loop of zero
+- A zero duration completes on the first poll, without parking. `sleep` spends one unit of the cooperative budget, so a loop of zero
   sleeps still lets other tasks run. Awaiting a `Timer` directly does not.
   Such a loop needs its own `coop::checkpoint`.
-- Timers with the same deadline and place fire in registration order. The lock
-  is free around each wakeup, so timers can be cancelled or added while others
-  expire. A timer cancelled before its turn does not wake.
-- A panic in a waker is contained and the remaining timers still fire. A waker
-  that blocks delays every other timer of the timer thread. On a worker it
-  delays the timers of that worker, until the reactor thread takes over.
+- Cancellation removes a pending alarm. A wake already selected can still
+  arrive. A waker runs outside the timer lock. A panic in it does not stop
+  later deliveries; a blocking callback can delay them.
 - If a displaced waker panics when dropped, the panic reaches the code that
   polls the timer. It does not replace a panic that is already unwinding.
 
@@ -153,7 +119,7 @@ number. See [decision 0018](decisions/0018-timing-wheel.md) for the comparison.
 `Instant` does not advance while the machine is suspended on either supported
 system. The standard library reads `CLOCK_UPTIME_RAW` on macOS and
 `CLOCK_MONOTONIC` on Linux, and its timed waits use the same time base. So does
-the timerfd of a worker on Linux. After a
+the runtime timerfd on Linux. After a
 resume, a timer still waits for the rest of its duration. A one-hour timer that
 sees thirty minutes of suspension fires ninety minutes later by the wall clock.
 The standard library does not promise this choice of clocks. For deadlines in
@@ -201,13 +167,6 @@ notification selected by a concurrent advance can still arrive.
 
 ### Timer occupancy after cancellation
 
-The [weak occupancy client](../crates/verus-memory/irc11/driver_occupancy.rs)
-composes the owner's last count publication with later withdrawals
-and expiry under the store mutex. The count tracks a finite set of
-deadline and stamp pairs. A retained key implies that the owner cannot
-read zero and skip the store. The model takes the lock order, exact
-key set at each write, publication timestamp and reader visibility as
-premises. The source checks cover count placement, fresh destination
-keys and withdrawal through the previous owner. The equal-key test uses
-two stores with independent stamps. A watchdog without the owner's
-view still relies on a later scan.
+The fixed driver's weak occupancy proof no longer applies. The
+[timer proof](../crates/ritsu-core-proto/proofs/timers.rs) checks the shared
+store. It does not establish a wall-clock bound or verify kernel delivery.

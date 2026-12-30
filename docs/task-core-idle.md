@@ -11,7 +11,7 @@ bound in milliseconds is proved.
 
 ## Proved on the production text
 
-Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled. The
+Verus reads [duty.rs](../crates/ritsu/src/core/duty.rs) as it is compiled. The
 [proof](../crates/ritsu-core-proto/proofs/watch.rs) has 173 checked items.
 
 | Claim | In words |
@@ -31,11 +31,11 @@ are refused.
 
 | Assumption | Where it is | What supports it |
 | --- | --- | --- |
-| Each function of marks.rs is the one atomic operation that its name says | [marks.rs](../crates/ritsu-core-proto/src/marks.rs) | Review. The proof replaces this file |
+| Each function of marks.rs is the one atomic operation that its name says | [marks.rs](../crates/ritsu/src/core/marks.rs) | Review. The proof replaces this file |
 | Sequential consistency | All operations there are SeqCst | The language |
-| A wait ends after a ring at its place | [driver.rs](../crates/ritsu-core-proto/src/driver.rs): a condition variable, the event queue, on macOS a second one for the bell | Loom for the condition variable, tests with the kernel |
-| Each function of `Asleep` does its one step: `has_work` looks under the lock of the queue, `patrol` and `deliver` add tasks only to the own queue |  [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs) | Review, Loom, simulation |
-| A queue is empty when a looker says so under its lock, and the number of its movable tasks is told after each change | `Locked` in [runtime.rs](../crates/ritsu-core-proto/src/runtime.rs) | Review, simulation. An `Empty` can only be made with the guard of the lock |
+| A wait ends after a ring at its place | [driver.rs](../crates/ritsu/src/core/driver.rs): a condition variable, the event queue, on macOS a second one for the bell | Loom for the condition variable, tests with the kernel |
+| Each function of `Asleep` does its one step: `has_work` looks under the lock of the queue, `patrol` and `deliver` add tasks only to the own queue |  [runtime.rs](../crates/ritsu/src/core/runtime.rs) | Review, Loom, simulation |
+| A queue is empty when a looker says so under its lock, and the number of its movable tasks is told after each change | `Locked` in [runtime.rs](../crates/ritsu/src/core/runtime.rs) | Review, simulation. An `Empty` can only be made with the guard of the lock |
 | Whoever gets a `Queued`, `Wake`, `Ring` or `Attend` uses it | The callers of duty.rs | The compiler warns if one is ignored, and CI refuses warnings. `drop` would pass |
 | What waits in the event queue notices a new source, and an earlier timer | The kernel, `hasten` | Loom for the timer, tests with real sockets |
 | Nothing of the program runs between the start of a sleep and the end of `leave` | The contract of `deliver` asks for a worker that has left. That no other function of `Asleep` calls such code | Review, and [hostile wakers](../crates/ritsu-core-proto/tests/hostile_shuttle.rs) in the simulation |

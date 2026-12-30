@@ -94,7 +94,7 @@ handle, and `JoinSet` passes its calls on.
   Then no child is lost, no key is in the queue twice, and `join_next` finds a child for each key.
   [children-proof.py](../scripts/children-proof.py) puts ten wrong rules into the file. All are refused.
 - **For the handle of the new task core** the steps are proved on the compiled text of
-  [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs): it waits only with a waker in its cell, the end of the task
+  [rights.rs](../crates/ritsu/src/core/task/rights.rs): it waits only with a waker in its cell, the end of the task
   returns what lies there exactly once, and after the end the next poll returns the output, and the waker if the end
   does not have it. Only
   reviewed and [tested](../crates/ritsu-core-proto/tests/group_check.rs): that task.rs calls the waker it gets, and the few
@@ -107,7 +107,7 @@ handle, and `JoinSet` passes its calls on.
 production admission, recount, retirement accounting, completion and Toll
 steps, the registration of closers, the scan of all rolls and the zero test
 on the observed counts, not the exact nonzero total. The proof of
-[rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) requires the output
+[rights.rs](../crates/ritsu/src/core/task/rights.rs) requires the output
 to replace the future before creating `Retired`. Matching that token to the
 slot removed is reviewed, not proved. [Obligations and limits](task-core-shutdown.md)
 distinguish these from slab refinement, drop glue, worker exit and wake

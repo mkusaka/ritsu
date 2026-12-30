@@ -36,7 +36,7 @@ from the peer.
 
 ## Registration proof boundary
 
-Readiness means retry, not success. The [retry loop](../crates/ritsu/src/io/readiness.rs)
+Readiness means retry, not success. The [retry loop](../crates/ritsu/src/core/source.rs)
 tries the nonblocking operation, subscribes on `WouldBlock`, then tries
 again before sleeping. The recheck covers an edge before subscription. A
 terminal driver error can end the wait. Do not switch a descriptor back to
@@ -47,28 +47,24 @@ For [hand-written polls](../crates/ritsu/src/io/polling.rs), retain one
 are separate. Repolling updates the waker. Dropping the state cancels the
 wait, not an operation that already succeeded.
 
-The [readiness proof](../crates/ritsu/proofs/readiness.rs) checks token and
-listener decisions, not the kernel. The [Loom model](../crates/ritsu/loom/tests/readiness.rs)
-checks an edge racing subscription. See also [socket tests](../crates/ritsu/tests/readiness.rs)
-and the [proof record](record/io.md#registration-proof-boundary).
+The [readiness proof](../crates/ritsu-core-proto/proofs/readiness.rs) covers
+source and waiter transitions, not the kernel. See the [socket tests](../crates/ritsu/tests/readiness.rs).
+If a source and a timeout race, event observation determines which is seen
+first. An API promising a stronger order needs its own check.
 
 ## Linux placement decision
 
-The [Runtime builder](../crates/ritsu/src/runtime/builder.rs) defaults to
-`IoDriver::Worker`, not the dedicated reactor used as the baseline in the
-[placement experiments](record/io.md#linux-placement-decision). Workers
-wait for sockets and timers when idle. A plain [LocalExecutor](../crates/ritsu/src/executor.rs)
-uses the reactor thread. A worker that cannot create its queue also falls
-back. See [driver ownership and fallback](driver.md). Progress depends on
-the driver running and tasks returning from poll.
+[Workers](../crates/ritsu/src/core/driver.rs) share one native queue per runtime.
+Both `IoDriver` choices use it. A [local executor](local-executor-new-core.md)
+creates its own queue on demand and drives it on its caller; a shared socket
+can move to the process queue. A blocking poll can delay private events.
+The placement comparisons below describe the fixed core, not this candidate.
 
 ### Borrowed Linux readiness registrations
 
-[epoll](../crates/ritsu/src/io/linux.rs) uses registration tokens. In the
-[shared readiness code](../crates/ritsu/src/io/readiness.rs), async waits
-borrow a `BorrowedEvent` by default. The `inline-readiness` feature selects
-[another implementation](../crates/ritsu/src/io/edge.rs). Hand-written polls
-keep an owned listener in either case. [Registration record](record/io.md#borrowed-linux-readiness-registrations).
+[epoll](../crates/ritsu/src/core/sys/epoll.rs) reports a key. Delivery uses the
+live source, not a recycled descriptor number. The old `inline-readiness`
+feature and its direct slot are gone. [Historical registration record](record/io.md#borrowed-linux-readiness-registrations).
 
 ### Linux readiness registration and loopback cost
 
@@ -88,7 +84,7 @@ keep an owned listener in either case. [Registration record](record/io.md#borrow
 
 ## macOS readiness
 
-The [macOS driver](../crates/ritsu/src/io/kqueue.rs) uses kqueue, not a
+The [macOS driver](../crates/ritsu/src/core/sys/kqueue.rs) uses kqueue, not a
 periodic descriptor scan. It tracks descriptor ownership as well as tokens:
 adding a filter twice for the same descriptor can change an existing
 registration. [Backend evidence](record/io.md#macos-readiness).

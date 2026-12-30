@@ -68,7 +68,7 @@ from what the shared functions prove; do not infer API success from D alone.
 ## Results and remaining checks
 
 [Verus](../crates/ritsu-core-proto/proofs/closing.rs) includes the
-[production methods](../crates/ritsu-core-proto/src/closing_steps.rs).
+[production methods](../crates/ritsu/src/core/closing_steps.rs).
 The proof supplies the field declarations and a slab adapter. It checks a
 single arbitrary step from a valid roll, not a bounded history. Initially
 `ending` and `refusing` are false. Ending implies refusing; once refusing,
@@ -102,7 +102,7 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    deadline.
 
    **F1: proved when the token can be made.** `Running::end` in
-   [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) makes a
+   [rights.rs](../crates/ritsu/src/core/task/rights.rs) makes a
    `Retired` and hands it to `Schedule::finished`. Implementations that overrode
    `finished(&self)` must now implement `finished(&self, retired: Retired)`;
    the default still returns an empty `Later`. The

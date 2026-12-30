@@ -15,7 +15,7 @@ task runs on. In Ritsu, call `detach` for that. See
 | --- | --- | --- |
 | Run one future | `Runtime::block_on(f)` | `LocalExecutor::new().run_until(f)`, or `Runtime::block_on(f)` |
 | Main function | `#[tokio::main]` | `#[ritsu::main]` or `#[ritsu::main(workers = 4)]`, with the `macros` feature |
-| Start a task | `tokio::spawn(f)` | `runtime.spawn(f)?`, or `Spawner::current()?.spawn(f)?` in a task. It fails when the worker is full |
+| Start a task | `tokio::spawn(f)` | `runtime.spawn(f)?`, or `Spawner::current()?.spawn(f)?` in a task. It fails when the shared limit is full |
 | Let it run without a handle | `drop(handle)` | `handle.detach()` |
 | Cancel it | `handle.abort()` | `drop(handle)` or `handle.abort()` |
 | Tasks that are not `Send` | `LocalSet`, `spawn_local` | `LocalExecutor::spawn_local` |
@@ -70,7 +70,7 @@ thread. A `Runtime` owns worker threads for `Send` tasks. Most programs use both
 use ritsu::{LocalExecutor, Runtime};
 
 fn main() -> std::io::Result<()> {
-    // Two workers, each accepting up to 64 unfinished tasks.
+    // Two workers sharing a limit of 128 unfinished tasks.
     let runtime = Runtime::new(2, 64)?;
     let spawner = runtime.spawner();
 
@@ -92,17 +92,16 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-- **Spawning can fail.** Each worker has a fixed capacity, and `spawn` does not
+- **Spawning can fail.** All workers share one limit, and `spawn` does not
   wait for room. The error returns your future. `spawn_wait` waits instead,
-  and `spawn_on_wait` waits for one worker.
+  and `spawn_on_wait` checks the index without pinning. See the [open retry issue](runtime.md#waiting-for-capacity).
 - Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
   panic from cancellation. Unlike in Tokio, dropping the handle cancels the task.
   Use `Spawner::shield` for a step that must finish even if its caller is gone.
   Both `shield` and `spawn_wait` need a free slot for the child. See the
-  [listener task budget](../crates/ritsu/src/runtime.rs#L294-L301).
-- `Runtime::new` keeps a task on the worker it was assigned to.
-  `Runtime::builder` offers work stealing and other
-  [options](runtime.md#configuration).
+  [admission rules](runtime.md#admission-and-wakeups).
+- `Send` tasks can move between polls. Use `spawn_local` on a `LocalExecutor`
+  for a task that must stay on its thread. See [configuration](runtime.md#configuration).
 - Shutting down or dropping the runtime cancels outstanding tasks and joins the
   workers. It blocks the thread, and a task that never yields blocks it forever.
   See [Shutting down](#shutting-down) for the bounded forms.
@@ -164,12 +163,11 @@ if let Err(error) = result {
 - `shutdown_background()` does not wait. Use it to drop a runtime inside a task.
 - During a graceful shutdown, running tasks cannot spawn others. The submission
   fails and returns the future.
-- A blocked worker keeps its tasks. Their handles stay pending until the blocking
-  call returns. See [the details](runtime.md#shutdown-with-a-deadline).
+- A task blocked inside a poll cannot be interrupted. Other tasks can move. See [the details](runtime.md#shutdown-with-a-deadline).
 
 ## Blocking work
 
-A blocking call stalls every task on its worker. Hand it to the shared pool and
+A blocking call ties up one worker. Hand it to the shared pool and
 await the result.
 
 ```rust
@@ -189,7 +187,7 @@ assert_eq!(total, 500500);
   pool. [Wait for important jobs](../crates/ritsu/src/blocking/shared.rs#L49-L67)
   before shutdown. See [the details](runtime.md#shared-blocking-pool).
 
-There is no `block_in_place`, because a started task cannot leave its worker. Move
+There is no `block_in_place`, and moving tasks does not interrupt a poll. Move
 the data into the closure and return it. The
 [reasons and alternatives](runtime.md#why-there-is-no-block_in_place) are listed
 separately.
@@ -336,9 +334,8 @@ waits for a slow reader.
 ## Current limits
 
 - No release or stable API yet.
-- Linux and macOS have native readiness drivers. Runtime workers wait for their
-  own sockets there. A worker in a long computation notices its sockets only
-  between polls, so move blocking work to `blocking::spawn`. Other platforms use a fallback
+- Linux and macOS have native readiness drivers. Runtime workers share one
+  event queue. Move blocking work to `blocking::spawn`. Other platforms use a fallback
   based on `async-io`.
 - Libraries that require a Tokio runtime or its I/O traits do not work directly.
 - No tracing integration. Metrics are limited to the [diagnostics](diagnostics.md) counters.

@@ -21,7 +21,7 @@ one part of proving that every queued task gets service.
 ## Park: what one seat guarantees
 
 [The SC induction](../crates/ritsu-core-proto/proofs/token.rs) calls the
-[production operations](../crates/ritsu-core-proto/src/token.rs) on a mutable
+[production operations](../crates/ritsu/src/core/token.rs) on a mutable
 word per location. In `marks.rs` those words are references to atomics. The
 proof supplies sequential swap, strong CAS, load and bit operations, not a
 second implementation of the protocol. Start at `arm` or a successful
@@ -51,7 +51,7 @@ this interval. Other seats have distinct bits.
 The owner arms before looking. A negative answer under the lock means
 that the actual queue, including pinned work and the latest slot, is empty.
 A positive hint can only shorten this path. A successful external push or
-batch issues one [publication](../crates/ritsu-core-proto/src/publication.rs)
+batch issues one [publication](../crates/ritsu/src/core/publication.rs)
 under the guard. Rejection issues none. `after_unlock` consumes the guard
 and returns the same destination. The length fits at construction and is
 checked again before release, given space for the incoming work.
@@ -64,7 +64,7 @@ steps; the proof client's vector collects outstanding returns, not copies
 of the queue or additional runtime storage. Once any tell completes, the
 bit is clear and a call or token covers all publications in that window.
 A sleeper after a push therefore has an outstanding tell, a wake in flight,
-or a ring requested. The [production routing steps](../crates/ritsu-core-proto/src/sleep.rs)
+or a ring requested. The [production routing steps](../crates/ritsu/src/core/sleep.rs)
 carry the worker through claim, set and the bed read. Seven more controls
 break the unlock destination or one of these steps.
 
@@ -86,7 +86,7 @@ Actual signal delivery and progress of the worker are outside the proof.
 
 `place.rs` does not allocate task IDs. Workers can choose the same queue
 repeatedly. The slot here is `(group, index)` before the batch is drained.
-[Batch::assign](../crates/ritsu-core-proto/src/place.rs) executes the runtime's
+[Batch::assign](../crates/ritsu/src/core/place.rs) executes the runtime's
 choice and append. It updates one estimate with saturation and appends one
 task at the old group length, leaving every other group unchanged.
 [The induction step](../crates/ritsu-core-proto/proofs/place.rs) preserves any
@@ -99,7 +99,7 @@ transfer of a drained group.
 
 ## Queue ownership
 
-[The checked operations](../crates/ritsu-core-proto/src/runtime/queue.rs)
+[The checked operations](../crates/ritsu/src/core/runtime/queue.rs)
 count occurrences of the runnable itself, not a task ID or a length hint.
 The invariant is the sum of movable, pinned and latest-slot multisets plus
 all local pinned deques, groups and hands. The roll is a separate set of
@@ -139,7 +139,7 @@ also verify the optional slot build; the default root verifies FIFO.
 | A fitting head has a server, even during cancellation | `Take::{poll,leave}`, `Room::{give_back,settle,serve}` | Locked FIFO proved given valid tickets; stop versus return tested | A client can strand other requests despite available units |
 | Close hands every registered waiter and observer to notification | `Room::close`, `Closed::poll`, `Later::run` | Tested in part; callback progress assumed | Shutdown can leave a client asleep |
 
-[Locked service](../crates/ritsu-core-proto/src/room/line.rs) declines a
+[Locked service](../crates/ritsu/src/core/room/line.rs) declines a
 new request when closed, when anyone waits or when it does not fit. Each
 iteration removes the minimum key, charges the exact request, records its
 reservation and appends its waker. It stops at the first request that does
@@ -210,7 +210,7 @@ std, the lock, tickets or outstanding returns.
 
 ### Bounded checks, not the combined theorem
 
-The [cut model](../crates/ritsu-core-proto/src/room/model.rs) reached a
+The [cut model](../crates/ritsu/src/core/room/model.rs) reached a
 fixed point of 1,575 states with capacity three, batch two, two parts,
 one repeating stock caller and two one-shot requests of three and two
 in that order.

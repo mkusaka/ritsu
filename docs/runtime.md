@@ -1,52 +1,53 @@
 # Worker placement and admission
 
+**This branch rehearses the [replacement](task-core-stage2.md).** The fixed core is not an option in this build. The owner has not approved adoption.
+
 ## Configuration
 
-`Runtime::new(workers, capacity)` needs two positive counts. The
-[builder](../crates/ritsu/src/runtime/builder.rs) defaults to available
-parallelism (one on lookup failure), 1,024 outstanding tasks per worker,
-no stealing and the platform [I/O default](defaults.md).
+`Runtime::new(workers, capacity)` accepts 1–64 workers and a positive capacity.
+Their product must fit in `usize`. The [builder](../crates/ritsu/src/runtime/builder.rs)
+uses available parallelism (one on lookup failure, capped at 64) and 1,024 per worker.
+`work_stealing` and `io_driver` are compatibility settings with no effect.
 
 ## Admission and wakeups
 
-[Spawner](../crates/ritsu/src/runtime.rs) tries each worker once from a
-rotating start. `spawn_on` pins to one worker. `spawn_preferred` targets
-one worker too, but allows stealing if enabled. Only unstarted, movable
-jobs can change owners. Once polling starts, a blocked worker stalls its
-other started tasks too.
+All workers share the product as **one** limit. A wake requests another poll,
+not another place. A started `Send` task can resume on any worker, but never
+runs twice at once. Do not use thread identity or thread-local data as task
+identity. Use `LocalExecutor::spawn_local` for a task tied to its caller.
 
-A failed submission returns the future via `SpawnError::into_inner`.
-Distinguish `Full`, `Closed` and (for targeted calls) `InvalidWorker`.
-A pending task still occupies a place. A wake asks for another poll of
-that task, not a new admission.
+`spawn_on` and `spawn_preferred` check the index and then submit as `spawn`
+does. A rejected submission returns the unpolled future via `SpawnError::into_inner`.
+Distinguish `Full`, `Closed` and (for indexed calls) `InvalidWorker`.
+`outstanding_on` samples the live tasks listed by one worker, not the tasks
+it is polling. The total samples these lists in succession.
 
 ### Waiting for capacity
 
-`spawn_wait` retries rather than returning `Full`. First attempts can
-pass queued callers. Within a line, waiters get retries in order, not
-reserved places. A failed retry keeps its position. Poll or drop a woken
-waiter: leaving it suspended can delay successors. Dropping a pending
-wait forwards its wake and drops the unsubmitted future unpolled.
-If every slot is held by a task waiting for another, none may come free.
-See the [proof limits](vacancy-proof.md) and [cost discussion](record/runtime.md#waiting-for-capacity).
+**Open incompatibility:** the [room](../crates/ritsu/src/core/room.rs) assigns
+returned capacity to a waiter before waking it. The fixed core offered a retry
+and let a competing submission use the place first. A waiter that is neither
+polled nor dropped can hold the place even if its waker panics. Ten unchanged
+[admission tests](../crates/ritsu/tests/spawn.rs) expose this difference. It is
+not an approved change to the public contract.
 
 ## Shared remote ownership
 
-Dropping a [remote task](../crates/ritsu/src/runtime/reply.rs) requests
-cancellation unless detached. An abort handle can request cancellation
-without consuming the join. Neither request interrupts a poll. A result
-can still win. Joining distinguishes `JoinError::is_cancelled()` from
-`is_panic()`; `try_into_panic` recovers a captured unwind payload.
+Dropping a [remote task](../crates/ritsu/src/runtime.rs) requests cancellation.
+`detach` leaves it running. Both abort handles use weak references. A move
+passes the execution right, not ownership of the future to a new allocation.
+See [task state and rights](task-core-prototype.md).
 
 ## Returning admission capacity
 
-On normal worker completion the place is freed before publishing the
-result. The worker wakes capacity waiters after publication. See the
-[accounting record](record/runtime.md#returning-admission-capacity).
+A task holds capacity until cleanup. A completed result waiting for its caller
+holds no capacity. A worker does not transfer a second charge when it takes a
+runnable task from another queue. The [room proof](../crates/ritsu-core-proto/proofs/room.rs)
+checks allocation and return rules, not the retry contract above.
 
 ## Shutdown with a deadline
 
-All [shutdown paths](../crates/ritsu/src/runtime/shutdown.rs) close
+All [shutdown paths](../crates/ritsu/src/core/runtime.rs) close
 admission, including to running tasks. Choose what to wait for:
 
 | Call | Accepted tasks | Wait for workers |
@@ -59,7 +60,7 @@ admission, including to running tasks. Choose what to wait for:
 Graceful shutdown panics on a worker of the same runtime. Timed shutdown
 skips the calling worker, including in the report. Other workers still
 running at expiry are detached and listed in `ShutdownTimeout::workers()`.
-They keep their tasks until they can clean up on their own thread. A
+A poll in progress cannot be interrupted. A
 thread-local destructor can block a join even after the worker loop exits.
 A duration beyond the clock's range gives no deadline.
 
@@ -71,10 +72,9 @@ reach the shutdown call. See [supervision](futures.md#supervision).
 
 ### A waker must not block
 
-A blocking waker delays later notifications. For timed and background
-shutdown, a helper or exiting worker can run admission wakers. If thread
-creation fails, the caller can run them and exceed its deadline. Plain
-shutdown and drop can also run them on the caller.
+A blocking waker can delay the delivery of later notifications. The
+[shutdown review](task-core-shutdown.md) distinguishes the verified roll and
+retirement transitions from assumptions about worker exit and callbacks.
 
 ## Shared blocking pool
 
@@ -93,8 +93,7 @@ progress still needs workers to run and jobs to return. See the
 
 ### Why there is no block_in_place
 
-Adding a replacement worker cannot move already polled neighbours off a
-blocked owner. [Alternatives and examples](record/runtime.md#why-there-is-no-block_in_place).
+Another worker can run a queued neighbour, but cannot interrupt the running poll. [Alternatives and examples](record/runtime.md#why-there-is-no-block_in_place).
 
 ## Evidence
 

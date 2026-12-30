@@ -666,7 +666,7 @@ impl<T: Send> Join<T> for Ended<T> {
 ///
 /// **It keeps memory.** While one exists, the allocation of the task stays, although its
 /// future and output are gone. That is at most about 2.1 KB, because a future or an output above
-/// [`LARGE`] has an allocation of its own.
+/// the large-value threshold has an allocation of its own.
 #[derive(Clone)]
 pub struct AbortHandle(Weak<dyn Abort>);
 

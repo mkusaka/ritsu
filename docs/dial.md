@@ -29,7 +29,7 @@ No public network, host timing or inference about family failure rates.
 
 ## 1. Deadlines and broken families
 
-The [prototype](../crates/ritsu-core-proto/src/net.rs)
+The [prototype](../crates/ritsu/src/core/net.rs)
 accepts one `SocketAddr`, not a name or a list. Its `SocketBuilder` leaves the
 limit to the OS unless wrapped in a timeout. There is no second address to
 schedule there. Do not add a second client API for a measurement core.

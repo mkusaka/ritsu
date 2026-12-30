@@ -200,17 +200,8 @@ impl HyperExecutor {
         }
     }
 
-    /// Run all tasks on the worker with this index, counted from zero.
-    ///
-    /// hyper hands each piece of a body from the task of the connection to the
-    /// one that consumes it. On two workers, each piece can wake a thread. For
-    /// one large download, spawn the consumer with
-    /// [`spawn_on`](Spawner::spawn_on) for the same worker.
-    ///
-    /// The connection and all of its streams then have one worker. Do not use
-    /// this for many large streams at once, or for handlers that compute. This
-    /// may become unnecessary once a spawn stays on its worker by itself. A
-    /// worker that does not exist rejects every task.
+    /// Check the index as in [`Spawner::spawn_on`]. An invalid index rejects
+    /// every task. A valid one does not constrain placement.
     pub fn on_worker(spawner: Spawner, worker: usize) -> Self {
         Self {
             worker: Some(worker),

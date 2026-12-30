@@ -26,8 +26,6 @@ Each proof library is checked separately for normal and build dependencies.
 | Executors, channels, synchronization | Tested | Tested | Tested | Compiles |
 | Readiness for TCP and UDP | epoll, tested | kqueue, tested | async-io, tested | async-io, compiles |
 | Unix stream sockets | Tested | Tested | Not available | Compiles |
-| `shutdown_idle_reactor` | Tested | Tested | Not available | Not available |
-| `inline-readiness` feature | Tested | Tested | No effect | No effect |
 | Timers | Tested | Tested | Tested | Compiles |
 | `FileSystem` and blocking pools | Tested | Tested | Tested | Compiles |
 | Positional file driver | Tested | Tested | Tested | Compiles |
@@ -36,15 +34,14 @@ Each proof library is checked separately for normal and build dependencies.
 | Child processes | Feature `process`, tested in CI | Feature `process`, tested in CI | Not implemented | Not implemented |
 | Async standard streams | Tested in CI | Tested in CI | Tested in CI | Compiles |
 
-Timers use the monotonic clock of the standard library on every target. On Linux and
-macOS a runtime worker fires its own timers by default, see the
-[decision](decisions/0017-timers-in-driver.md). Everything else uses one Ritsu thread.
+Timers use the monotonic clock of the standard library. Runtime workers share
+one queue. Local waits run on the caller. The test results above predate the
+replacement rehearsal; repeat them on the candidate before adoption.
 
 ## Limits of the fallback
 
 - **Dependencies.** Targets other than Linux and macOS pull in `async-io`
-  and its helper thread. `shutdown_idle_reactor` does not exist there, so
-  that thread cannot be joined.
+  and its helper thread, which the runtime cannot join.
 - **Performance.** Not measured. The figures in [I/O](io.md) are for Linux
   and macOS.
 
@@ -66,9 +63,9 @@ macOS a runtime worker fires its own timers by default, see the
 
 ## The new core on Windows
 
-The [prototype](task-core-prototype.md) of the new task core has the same level there as `ritsu`: tasks, timers, limits, scopes and
+The [prototype results](task-core-prototype.md) cover: tasks, timers, limits, scopes and
 supervisors. Blocking work, files, standard streams and the TCP and UDP sockets are those of `ritsu`, and wake a task as any other thread does.
-Its event queue there has only a bell and a time limit, see [plain.rs](../crates/ritsu-core-proto/src/sys/plain.rs).
+Its event queue there has only a bell and a time limit, see [plain.rs](../crates/ritsu/src/core/sys/plain.rs).
 
 | Not promised on Windows | Instead |
 | --- | --- |
