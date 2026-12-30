@@ -8,7 +8,7 @@ use crate::{
         encode_request, response_framing, BodyDecoder, BodyLength, Framing, Headers, Limits,
         Method, ResponseHead, ResponseParser, Status,
     },
-    transport::{now, Transport},
+    transport::Transport,
     upgrade::{Upgrade, Upgraded},
     Error,
 };
@@ -441,7 +441,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                 idle: None,
             });
         }
-        let read = now(|| self.io.fill()).await;
+        let read = self.io.probe().await;
         let checked = steps::observe(
             self.phase,
             reusable,

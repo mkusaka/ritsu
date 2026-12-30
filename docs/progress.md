@@ -4016,3 +4016,19 @@ The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
 passes with it. No defect of the library was found, but the composed wake path
 has no model or proof. Does the repair pass on the machine type of the failures?
+
+## Interrupted HTTP/1 idle probes
+
+2026-12-31 — Scripted server and client tests reproduced a dropped arrived
+request and a write to a closed idle connection. Both now use one bounded
+read probe: one interruption is retried, while a second leaves the result
+unknown and prevents client reuse. The server does not extend its idle wait.
+The pool test also replaces an inconclusive connection before sending a POST.
+
+Run `cargo +stable test --locked -p ritsu-http --test server --test client`
+and `cargo +stable test --locked -p ritsu --lib io_probe` with and without
+`--features retained-readiness`. The native counting test calls Unix socket
+`read` once with data, and twice without data (once with retained readiness),
+with and without the new probe. The HTTP tests count scripted attempts, not
+kernel calls. Neither test measures latency or proves OS or adapter behavior.
+The remaining check is the Linux execution of these cases in CI.
