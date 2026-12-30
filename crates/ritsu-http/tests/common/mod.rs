@@ -30,6 +30,8 @@ pub enum Step {
     Pause(Duration),
     /// Never becomes readable again.
     Stall,
+    /// Interrupt one read without consuming input.
+    Interrupt,
     /// Fail the read.
     Reset,
     /// Fail the read once the output contains this text.
@@ -100,6 +102,10 @@ impl AsyncRead for Script {
         }
         let ready = match self.steps.front() {
             None => return Ok(0),
+            Some(Step::Interrupt) => {
+                self.steps.pop_front();
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             Some(Step::Reset) => return Err(io::ErrorKind::ConnectionReset.into()),
             Some(Step::ResetAfter(text)) if self.output.text().contains(text) => {
                 return Err(io::ErrorKind::ConnectionReset.into());

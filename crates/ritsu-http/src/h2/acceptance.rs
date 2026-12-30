@@ -1557,6 +1557,127 @@ fn configured_deadlines_apply() {
 }
 
 #[test]
+fn system_model_http2() {
+    for path in include_str!("../../../../scripts/models/Http2.trace")
+        .trim()
+        .split("\n\n")
+    {
+        let (rt, mut d) = setup();
+        let h = Arc::new(hang);
+        let mut expected = vec![4]; // The initial SETTINGS acknowledgement.
+        let mut written = 0;
+        d.wire.io.write = 0;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        for line in path.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [op, stream, phase, conn, _, _, refund, replies, away] = fields[..] else {
+                panic!("{line}")
+            };
+            match op {
+                "Ping" | "Settings" => {
+                    let ty = if op == "Ping" { 6 } else { 4 };
+                    expected.push(ty);
+                    d.wire
+                        .io
+                        .frame(ty, 0, 0, if ty == 6 { &[0; 8] } else { &[] });
+                    d.turn(&mut cx(), 0, &h).unwrap();
+                    assert_eq!(d.wire.controls.len(), 1 + replies.parse::<usize>().unwrap());
+                }
+                "Write" => {
+                    // One production turn can drain both modeled writes.
+                    written += 1;
+                    if replies == "0" {
+                        d.wire.io.write = PAGE;
+                        pump(&mut d, &h, |d| d.wire.controls.is_empty());
+                        let acks: Vec<_> = d
+                            .wire
+                            .io
+                            .frames()
+                            .iter()
+                            .filter(|f| f.1 == 1)
+                            .map(|f| f.0)
+                            .collect();
+                        assert_eq!(acks, expected);
+                        assert_eq!(acks.len(), written + 1);
+                    }
+                }
+                "FloodPing" | "FloodSettings" => {
+                    // Expand the model's two tokens to the native fixed-time bursts.
+                    let (ty, limit) = if op == "FloodPing" { (6, 16) } else { (4, 8) };
+                    let spent = expected.iter().filter(|&&t| t == ty).count();
+                    for i in spent..=limit {
+                        d.wire
+                            .io
+                            .frame(ty, 0, 0, if ty == 6 { &[0; 8] } else { &[] });
+                        let turn = d.turn(&mut cx(), 0, &h);
+                        if i == limit {
+                            assert_eq!(turn, Err(FULL));
+                        } else {
+                            turn.unwrap();
+                        }
+                    }
+                    let replies = d
+                        .wire
+                        .io
+                        .frames()
+                        .iter()
+                        .filter(|f| f.0 == ty && f.1 == 1)
+                        .count();
+                    assert_eq!(replies, limit);
+                }
+                "Open" => d.wire.io.frame(1, 4, 1, GET),
+                "Reset" => {
+                    d.wire.io.frame(3, 0, 1, &[0; 4]);
+                    d.wire.io.write = PAGE;
+                    d.turn(&mut cx(), 0, &h).unwrap();
+                    assert_eq!(stream, "Reset");
+                    assert!(d.tasks.is_empty());
+                    d.wire.io.out.clear();
+                }
+                "LateData" => {
+                    assert_eq!((conn, refund), ("1", "1"));
+                    d.wire.io.frame(0, 0, 1, &[42]);
+                }
+                "Grant" => {
+                    d.turn(&mut cx(), 0, &h).unwrap();
+                    assert_eq!((conn, refund), ("2", "0"));
+                    assert_eq!(d.wire.io.frames(), [(8, 0, 0, &[0, 0, 0, 1][..])]);
+                }
+                "Refuse" => {
+                    let budget = d.budget.clone();
+                    let _full = budget
+                        .reserve(16 * MIB - budget.used.load(Relaxed), false)
+                        .unwrap();
+                    d.wire.io.write = PAGE;
+                    d.wire.io.frame(1, 5, 1, GET);
+                    d.turn(&mut cx(), 0, &h).unwrap();
+                    assert_eq!(
+                        d.wire.io.frames().iter().filter(|f| f.0 == 7).count(),
+                        away.parse::<usize>().unwrap()
+                    );
+                }
+                "Finish" => {
+                    let run = d.run(
+                        Clock::default(),
+                        CancellationToken::new(),
+                        ServeConfig::default(),
+                        h.clone(),
+                    );
+                    assert_eq!(
+                        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), run))
+                            .unwrap(),
+                        (Ok(()), 0)
+                    );
+                    assert_eq!(phase, "Closed");
+                    break;
+                }
+                _ => panic!("{line}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_stopped_connection_closes_once_it_is_empty() {
     let (rt, mut d) = setup();
     let budget = d.budget.clone();
