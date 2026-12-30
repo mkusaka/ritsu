@@ -7,8 +7,8 @@ and failed the busy-worker check at twelve. Neither clears both **531 / 358 µs*
 1,000 connections, 64 bytes. These are predictions, not new timings.
 
 The replay can produce the missing spread even with exact shortest-queue
-placement: **an enqueued request pays for other batches its worker serves
-before it gets to the front**. Equal queue lengths don't give workers equal
+placement: **in the model, an enqueued request pays for other batches its
+worker serves before it gets to the front**. Equal queue lengths don't give workers equal
 time to drain them. The archive identifies the size of the spread, not its
 unique cause. Get request-linked timestamps before acting on this explanation.
 
@@ -151,7 +151,7 @@ on every exchange. The two queue columns together are runnable wait.
 | 12 all | 7.0 | 5.6 | 6.2 | 7.5 | 46.5 | 283.6 | 3.7 |
 | 12 near p99 | 7.0 | 4.7 | 6.2 | 7.4 | **220.5** | 284.8 | 3.7 |
 
-**Inference:** concentrating work on fetch winners adds about **215 / 174 µs**
+**In the model, not identified in the run:** concentrating work on fetch winners adds about **215 / 174 µs**
 in queue on these paths. Redistribute the entire budget uniformly to polls
 (`flat`, still 4.29) and p99 is **550 / 369**, down 204 / 167. A 25 µs
 client trip instead yields 723 / 542; reducing the serialized part to .11

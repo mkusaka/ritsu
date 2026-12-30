@@ -4077,5 +4077,6 @@ path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
 with the same binary directory passed for all three arms: the launched server
 joined the fixture's process list, the statistics parsed and the echo burst
 returned 16 replies. Fixture files do not validate kernel throttling. The next questions
-are the public retry gap from rehearsal and the matched protocol/CPU rows on
-the actual replacement.
+are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
+closes the public retry gap in a new rehearsal, and the matched protocol/CPU
+rows on the actual replacement.
