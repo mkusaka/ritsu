@@ -108,7 +108,11 @@ keeps barriers but skips signalling an already-set latch or non-sleeper.
 Neither saves a peer call when there is none, nor replaces blocked-owner
 service. No steady allocation or successful data syscall to remove.
 
-Ranked by plausible saving, not additive:
+## Decision 0410
+
+**2026-12-30 — Reject another singleton wake shortcut for ARM64.**
+This refines [the stopped-callback decision](decisions.md#decisions) with
+counts and the blocked-worker result. Ranked by plausible saving, not additive:
 
 1. **Skip singleton publication and slow empty looks: no.** On the
    [sharded trial](https://github.com/mkusaka/ritsu/blob/9e8e53df/docs/direct-handoff.md),
