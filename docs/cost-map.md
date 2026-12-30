@@ -61,8 +61,10 @@ atomic loads/stores: e.g. a relaxed load may be an ordinary `mov` or `ldr`.
 acquired or allocations executed. Inlining and unrecognized names can erase
 this attribution. `may-syscalls` follows direct local calls and tail transfers,
 including linked syscall instructions and named wrappers. A wrapper may not
-enter the kernel. `?` marks a call outside the linked graph, including dynamic
-linking, indirect branches, some outlined entry points, and unwind callbacks.
+enter the kernel. The two unknown-edge columns distinguish indirect calls or
+branches from unresolved direct transfers. `?` means reachability stops at
+one of those edges, for example a vtable call, PLT thunk or unlabeled entry.
+Unwind-only edges are not enumerated.
 CFA bytes come from unwind metadata, excluding the x86 return address; a
 lower bound or `?` is not a frame limit, and this is not total call-stack depth.
 Red-zone data, heap-stored coroutine frames and dynamic alloca are not included.
@@ -97,6 +99,43 @@ No samples here measure contention cost, cache misses, branch prediction,
 context-switch cost, the kernel's internal work or latency. For adoption, use
 the matched multi-host throughput, CPU, p99 and help-delay checks.
 
+## Example: counts, not a speed ranking
+
+An arm64 Linux diagnostic of `952b045c` with Rust 1.101.0, Valgrind 3.24.0,
+`N=40` and the harness above completed all 24 cells. These are the sum of
+exclusive `Ir` per operation, rounded; the command prints the function rows,
+syscalls, allocation counts, and the ELF-only RMW and fence estimates.
+
+| Operation | Present | proto-lazy | Tokio |
+| --- | ---: | ---: | ---: |
+| Spawn and join | 4,165 | 3,023 | 3,843 |
+| Cross-thread wake | 2,010 | 2,046 | 3,184 |
+| Channel send and receive | 269 | 244 | 479 |
+| Set and cancel timer | 839 | 1,283 | 878 |
+| TCP echo | 677 | 4,061 | 1,314 |
+| HTTP/1.1 | 11,579 | 12,193 | 9,666 |
+| WebSocket | 5,795 | 8,760 | 22,129 |
+| HTTP/2 | 27,320 | 26,162 | 23,224 |
+
+For example, both Ritsu arms ran the same emitted 1,054-instruction
+`channel_turn` poll body at 208 exclusive instructions/message. The difference
+in the table is elsewhere in the process, not a faster channel in the prototype.
+That body contains both channel branches, setup and error paths that need not
+execute. Conversely the big Tokio WebSocket row includes about 16,346
+instructions per message in libc `memset` in this run, across a call edge not
+resolved in the linked executable. Signed net counts that should be nonnegative
+(e.g. −0.05 channel syscalls in the prototype) show measurement noise, not
+negative work. Inclusive deltas can be much less stable than self deltas when
+startup/shutdown paths or recursive arcs change between samples.
+
+The same-host `--operation echo --core ritsu --n 40 --compare 31bf66f8
+5b14debd` replay gave +25.55 self instructions/op overall, including +2.10 in
+`Attempt::poll` for TCP writes (+3 emitted instructions in the body). The
+largest positive self delta was +17.02 in libc `malloc_consolidate` with no
+ELF match. This sample shows where to inspect the interrupted-I/O change and
+where allocator or scheduling variation can dominate; it is not a regression
+verdict.
+
 ## Tools considered
 
 | Tool | Static or run? | Why use it or not here? |
@@ -108,6 +147,19 @@ the matched multi-host throughput, CPU, p99 and help-delay checks.
 | WCET tools and amortized proof | Static under assumptions | Need control-flow, hardware and environment bounds. A protocol argument can bound wakes, retries or frames, but not kernel time or unbounded external interference. Pair a relevant bound with the observed count instead of assuming a loop trip count. |
 | Callgrind / Gungraun | Run | Callgrind gives instruction sites and call edges, including vtable callees that executed. Gungraun is useful for statistical microbench automation but would add another dependency; the program and Callgrind alone suffice. Neither sees in-kernel instructions. Valgrind changes scheduling. |
 | `perf stat`, `strace`, kernel tracepoints/eBPF | Run | `perf stat` gives hardware totals when available, not semantic per-function costs. `strace` gets real syscall counts at the cost of perturbing the runs. Scheduler wakeup tracepoints and thread backtraces can distinguish causes when further attribution is needed; `/proc/*/schedstat` includes preemption. |
+
+## Five places to investigate next
+
+The ranking is by evidence and scope, not a prediction of CPU or p99. Keep the
+blocked-worker and lost-notification controls in any trial.
+
+| Priority | Path | Why start here |
+| --- | --- | --- |
+| 1 | Prototype `Lookout::leave` → `Shared::keep_watch` after a rest | Keep the resume signal and the fast first sample; see if the quiet confirmation can share an already-proved park transition rather than waking a second time. This needs a fresh lost-wake and blocked-worker argument. |
+| 2 | `Duty::sleep` and `Shared::has_work` on light load | They account for 321 and 242 self instructions per prototype echo in the example. Try avoiding a second queue-lock acquisition when park already holds a valid empty observation; preserve offer and pinned-work checks. |
+| 3 | `Queue::wait` and `Alarm::update` entering the light-load park | They account for 252 and 141 self instructions; keep an unchanged driver alarm without recomputing or programming it, if the clock and ownership protocol allow. Count event waits and timer updates separately. |
+| 4 | `Driver::collect` → `Timers::take_due` in readiness-only batches | 191 and 100 self instructions per prototype echo. Skip timer-queue work only with a current empty or future-deadline observation; race it with the first insertion and with a due timer. |
+| 5 | `Readiness::edge` → `Woken::append` and `Shared::deliver` | 146, 81 and 74 self instructions per prototype echo. Check whether the single-recipient case needs the same batching and placement as a burst. Keep the no-callback-under-lock rule and never delay another ready peer for batching. |
 
 ## After rest: what to count before changing the scheduler
 
@@ -137,6 +189,47 @@ if worker `wake_look` drops without the dedicated lookout return count moving,
 that separates patrol from the lookout. Do not adopt a longer interval if it
 changes the help contract. Repeat on three separate Actions hosts before making
 any CPU, tail or help claim; this tool itself does not take timings.
+
+**Count result:** one arm64 Linux diagnostic per cell, 100 bursts and no
+missing or wrong replies. Activations below exclude the blocking client.
+Prototype worker wait-return reasons are separate counts, not a partition
+of Linux activations. A dash means that arm has no prototype counter.
+
+| Load / core | Activations | Lookout activations | Lookout signals / returns | Worker event / look / spare returns |
+| --- | ---: | ---: | ---: | ---: |
+| Eight peers / present | 934 | — | — | — |
+| Eight peers / proto-lazy | 972 | 300 | 100 / 300 | 165 / 308 / 170 |
+| Eight peers / Tokio | 466 | — | — | — |
+| One peer / present | 505 | — | — | — |
+| One peer / proto-lazy | 812 | 306 | 100 / 300 | 100 / 298 / 100 |
+| One peer / Tokio | 100 | — | — | — |
+
+The dedicated lookout's **three returns per rest** explain the repeatable part.
+The first worker to leave rest signals the lookout. It then wakes at the 1 ms
+baseline sample and again at the 10 ms quiet confirmation before resting.
+Barring interference this is three additional activations per burst, about
+30/s at the historical cadence, on the scale of the observed extra 34–37/s.
+On the one-peer replay, present core worker plus reactor made 505 activations;
+prototype workers made 506, and the lookout made another 306. On the eight-peer
+replay, the present reactor alone activated 307 times, and the two prototype
+workers made 672 activations vs 627 present worker activations. The +45 worker
+activations and the lookout are distinct effects. The original server's
+aggregate rates do not uniquely determine the per-thread split. The 308
+prototype `wake_look` returns and 251 empty fetches make worker park/patrol,
+not retries or application submissions, the next path to inspect. These are
+measured causes in the diagnostic and an attribution for the historic gap,
+not a retroactive per-thread trace of that run.
+
+**Do not lengthen the patrol interval.** The 4 ms trial verified the same
+number of replies. Light load had 53 fewer activations, but the eight-peer
+sample had 173 more. The dedicated lookout count did not fall. These are
+single count samples, so the paired latency/CPU verdict is unmeasured. The
+trial also lengthens the worker help interval; no runtime default changed.
+
+| 100 bursts, proto-lazy | Activations, 1 → 4 ms | Worker look returns | Empty fetches | Lookout signals / returns |
+| --- | ---: | ---: | ---: | ---: |
+| Eight peers | 972 → 1,145 (+173) | 308 → 334 | 251 → 256 | 100/300 → 100/303 |
+| One peer | 812 → 759 (−53) | 298 → 269 | 272 → 191 | 100/300 → 100/300 |
 
 | Observed category | Bound or gap |
 | --- | --- |
