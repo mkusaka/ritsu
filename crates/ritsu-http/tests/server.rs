@@ -69,6 +69,40 @@ fn pipelined_requests_answer_in_order_for_every_split() {
 }
 
 #[test]
+fn a_raised_limit_does_not_hide_lost_bytes() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        exchange.limit_body(3);
+        let (mut all, mut raised) = (Vec::new(), false);
+        loop {
+            let mut piece = [0; 2];
+            match exchange.read(&mut piece).await {
+                Ok(0) => break,
+                Ok(n) => all.extend_from_slice(&piece[..n]),
+                Err(Error::BodyTooLarge) if !raised => {
+                    raised = true;
+                    exchange.limit_body(9);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        exchange.respond(Response::new(Status::OK).body(all)).await
+    };
+    let head = "POST / HTTP/1.1\r\nHost: a\r\n";
+    let input = format!(
+        "{head}Transfer-Encoding: chunked\r\n\r\n\
+         2\r\nab\r\n2\r\ncd\r\n2\r\nef\r\n0\r\n\r\n"
+    );
+    let (text, result) = run(Script::text(&input), config(), handler);
+    assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+    assert!(matches!(result, Err(Error::BodyTooLarge)));
+    // An announced length fails before any byte, so nothing is lost.
+    let input = format!("{head}Content-Length: 6\r\n\r\nabcdef");
+    let (text, result) = run(Script::text(&input), config(), handler);
+    assert!(text.ends_with("\r\n\r\nabcdef"), "{text}");
+    result.unwrap();
+}
+
+#[test]
 fn ready_pipeline_wins_even_with_no_wait_budget() {
     let mut limits = config();
     limits.idle_timeout = Duration::ZERO;

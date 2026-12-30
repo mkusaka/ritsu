@@ -229,6 +229,8 @@ struct Core<S> {
     waited: Duration,
     /// Longest body the handler accepts.
     limit: Option<u64>,
+    /// A read beyond the limit has lost its bytes, so no later one may succeed.
+    overrun: bool,
     version: Version,
     head_only: bool,
     keep_alive: bool,
@@ -260,6 +262,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             received: 0,
             waited: Duration::ZERO,
             limit: None,
+            overrun: false,
             version: Version::Http11,
             head_only: false,
             keep_alive: false,
@@ -373,12 +376,14 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
 
     /// Fail if more than the accepted length has arrived or is announced.
     fn check_limit(&mut self, added: u64) -> Result<(), Error> {
-        if !steps::account(
+        let fits = steps::account(
             &mut self.received,
             added,
             self.body.remaining().unwrap_or(0),
             self.limit,
-        ) {
+        );
+        if self.overrun || !fits {
+            self.overrun |= added > 0;
             self.reject(Status::CONTENT_TOO_LARGE);
             return Err(Error::BodyTooLarge);
         }
@@ -735,7 +740,9 @@ impl<S: AsyncRead + AsyncWrite> Exchange<S> {
     /// [ServerConfig::max_body_bytes]. This can lower or raise the limit, and
     /// applies to this request only. A read that finds a longer body fails with
     /// [Error::BodyTooLarge], before any byte if the length is announced. If
-    /// the handler then gives up, the client gets 413. The time for the body
+    /// the handler then gives up, the client gets 413. Without an announced
+    /// length that read loses bytes, so raising the limit afterwards does not
+    /// help and every later read fails too. The time for the body
     /// stays [ServerConfig::body_total_timeout].
     pub fn limit_body(&mut self, bytes: u64) {
         self.core().limit = Some(bytes);
