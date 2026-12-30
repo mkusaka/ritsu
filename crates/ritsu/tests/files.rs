@@ -84,7 +84,8 @@ fn strict_native_conformance() -> io::Result<()> {
     match Driver::new(Policy::Native, 3) {
         Ok(driver) => {
             assert_eq!(driver.backend(), Backend::Native);
-            conformance(driver)
+            conformance(driver)?;
+            shutdown_with_loan(Driver::new(Policy::Native, 1)?)
         }
         Err(e)
             if matches!(e.raw_os_error(), Some(1 | 13 | 38))
@@ -278,6 +279,57 @@ fn pooled_round_trip_keeps_the_same_allocation() -> io::Result<()> {
         assert_eq!(&*recycled, &[0; 4]);
     }
     Ok(())
+}
+
+// Shutdown can race either side of publication. Keep the request or its
+// receipt in the task until the runtime destroys it, not just until wakeup.
+fn shutdown_with_loan(mut driver: Driver) -> io::Result<()> {
+    use std::{future, future::Future, sync::mpsc, task::Poll, time::Duration};
+
+    let (path, file) = scratch()?;
+    let pool = ritsu::io::BufferPool::new(1, 4)?;
+    let mut bytes = pool.try_acquire().unwrap();
+    bytes.copy_from_slice(b"loan");
+    let mut op = Box::pin(driver.write_pooled(file, bytes, 0).map_err(|e| e.error)?);
+    let runtime = ritsu::Runtime::new(1, 1)?;
+    let (polled, wait) = mpsc::channel();
+    let task = runtime
+        .spawn(async move {
+            let receipt = future::poll_fn(|cx| Poll::Ready(op.as_mut().poll(cx))).await;
+            polled.send(()).unwrap();
+            future::pending::<()>().await;
+            drop((op, receipt));
+        })
+        .unwrap();
+    let limit = Duration::from_secs(30);
+    wait.recv_timeout(limit).unwrap();
+    assert_eq!(pool.available(), 0);
+    runtime.shutdown_timeout(limit).unwrap();
+    assert!(LocalExecutor::new()
+        .run_until(task)
+        .unwrap_err()
+        .is_cancelled());
+    if driver.backend() == Backend::Manual {
+        // Force the late receipt after the task and its executor are gone.
+        assert_eq!(pool.available(), 0);
+        assert!(driver.step()?);
+        assert_eq!(std::fs::metadata(&path.0)?.len(), 0);
+    }
+    driver.shutdown()?;
+    assert_eq!(pool.available(), 1);
+    let contents = std::fs::read(&path.0)?;
+    assert!(contents.is_empty() || contents == b"loan");
+    Ok(())
+}
+
+#[test]
+fn manual_shutdown_with_loan() -> io::Result<()> {
+    shutdown_with_loan(Driver::new(Policy::Manual, 1)?)
+}
+
+#[test]
+fn blocking_shutdown_with_loan() -> io::Result<()> {
+    shutdown_with_loan(Driver::new(Policy::Blocking, 1)?)
 }
 
 #[test]

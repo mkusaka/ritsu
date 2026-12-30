@@ -32,6 +32,29 @@ RITSU_FILE_ROUNDS=65536 cargo +stable run --release --locked -p ritsu --features
 
 Run the strict second command on Linux with ring access. It rejects unavailable native setup and automatic fallback. Without the environment flag the native test tolerates EPERM, EACCES and ENOSYS.
 
+### Before core replacement
+
+[The prototype harness](../crates/ritsu-core-proto/tests/threads.rs) runs the same
+file, filesystem, blocking pool and ring cases. The drivers are unchanged;
+the shim substitutes the prototype's local executor and worker runtime.
+Run the pool cases on any host and the strict command on Linux with ring access:
+
+```sh
+cargo +stable test --locked -p ritsu-core-proto --test threads
+RITSU_REQUIRE_URING=1 cargo +stable test --locked -p ritsu-core-proto --features uring --test threads -- files:: uring:: fs:: pool:: shutdown_does_not a_task_gets
+```
+
+[The shutdown case](../crates/ritsu/tests/files.rs) polls a pooled write once
+on a worker, then shuts down the runtime while the task holds the pending
+operation or its receipt. The manual driver forces cancellation before dispatch
+and retires the loan only after shutdown. Blocking and strict native drivers
+can win dispatch; the test allows the write to take effect and checks that the
+loan returns after driver shutdown. These races do not guarantee both orders
+on a real driver. Repeat on the replacement, including the private owner tests
+in the [audit rehearsal](audit-rehearsal.md).
+
+### Pipeline and proof
+
 The [pipeline](../crates/ritsu/examples/file_pipeline.rs) runs eight tasks over distinct 4 KiB file regions and checks every read against its task and round number. A local blocking run completed 1,048,576 operations in 7,549 ms. This includes validation and uses cached data without a durability barrier. See the [soak](soak.md) for group cancellation and cleanup checks.
 
 The [Verus proof](../crates/ritsu/proofs/files.rs) checks executable fallback and dispatch decisions against their contracts and composes dispatch with the shared gate transition. A cancelled request cannot dispatch, a start consumes the only start opportunity, and finish reaches a terminal state. Changing automatic fallback to accept every setup error in a scratch copy failed the fallback postcondition. The proof assumes a single consumer, linearized gate updates and a truthful setup error classification. It does not verify the channel, semaphore, OS, ring implementation, completion delivery or cleanup order.
