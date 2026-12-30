@@ -4016,3 +4016,29 @@ The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
 passes with it. No defect of the library was found, but the composed wake path
 has no model or proof. Does the repair pass on the machine type of the failures?
+
+## Third public core rehearsal
+
+2026-12-31 — The trial on `952b045c` drives the public crates with the moving
+core and the repaired FIFO handoff. On arm64 macOS, nextest ran 1,611 tests
+with all features in `ritsu`, HTTP, TLS, WebSocket, compat and demo: 1,565
+passed, 44 failed, two timed out and three were skipped. Of the 46 non-passes,
+41 require old scheduler internals or old public contracts. The public
+panicking-waker regression and both blocked-worker progress tests pass.
+The remaining nine old admission tests prescribe advisory vacancy semantics;
+23 prototype tests, including their FIFO counterparts, pass.
+
+The bounded HTTP/2 replay completed in both binaries when isolated, with the
+same corpus totals as each other and without changing the test. Two resource
+censuses sampled before all lazy runtime storage was warm; a blocked-worker
+wake and a foreign wait before sampling preserve their exact assertions.
+The public wait wrapper now stores the unpolled body once; the unchanged size
+regression passes. Linux cross-Clippy caught an omitted accepted-socket
+adapter; the port keeps atomic nonblocking accept and cross-Clippy passed.
+
+The rehearsal source projection matched 28 queue, 64 park, 21 room and 34
+closing obligations. Neither those obligations nor the passing tests prove
+kernel delivery or shutdown of the finished system. Do not merge the trial.
+Can the real candidate retain the portable assertions, retire the fixed-only
+ones, and repeat the socket and timer progress checks on both Linux
+architectures without opening any security or shutdown obligations?
