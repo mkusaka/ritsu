@@ -752,13 +752,16 @@ mod tests {
         }
         assert_eq!(next.get(), 2);
         let mut calls = 0;
-        let result: Poll<io::Result<()>> = attempt().poll(&mut slot, &mut cx, |_| {
-            calls += 1;
-            match calls {
-                1 => Err(io::ErrorKind::Interrupted.into()),
-                2..=4 => Err(io::ErrorKind::WouldBlock.into()),
-                _ => panic!("failed to park on the fresh ticket"),
-            }
+        // Without a budget the interruption would end this poll.
+        let result: Poll<io::Result<()>> = coop::scoped(|| {
+            attempt().poll(&mut slot, &mut cx, |_| {
+                calls += 1;
+                match calls {
+                    1 => Err(io::ErrorKind::Interrupted.into()),
+                    2..=4 => Err(io::ErrorKind::WouldBlock.into()),
+                    _ => panic!("failed to park on the fresh ticket"),
+                }
+            })
         });
         assert!(result.is_pending());
         assert_eq!(calls, 4);
