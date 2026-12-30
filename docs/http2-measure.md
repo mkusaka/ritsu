@@ -5,6 +5,45 @@ regression screen against hyper on Tokio. The bulk changes narrow the gap,
 notably for plain 1 MiB downloads, but serial small replies still cost 19%
 more CPU on x64 and 12% more on ARM. No 100-stream result is usable.
 
+## Paced 100-stream screen (fixed before dispatch)
+
+The closed loop saturated the client. Keep its exclusions and change the
+question: what does a burst cost at a fixed offered rate? Use the native
+screen setup below, substituting `small,1,100,512,10000,100`: one warmed
+connection, 100 concurrent slots each issuing one request at the same due
+instant every 10 ms, 512 bursts, 51,200 checked 64 B replies per sample.
+Late slots never shift the schedule. This is not sustained saturation or a
+guarantee that 100 streams are simultaneously on the wire.
+
+Use fresh processes for hyper on Tokio, an identical Tokio duplicate and
+native, in that permutation order then the remaining five permutations in
+lexicographic index order, then repeat the first. Run plain and TLS separately.
+Apply pilot exclusions to the whole triple; also void zero CPU or nonpositive
+latency. Keep raw rows. For each host report medians of seven within-round
+native/Tokio and duplicate/Tokio ratios for server CPU/reply and scheduled
+p50, p99 and p99.9 (nearest rank through body completion), plus replies/s.
+Require seven valid triples on at least three of four hosts per transport and
+architecture. Use medians of those host ratios, never pool requests or drop
+noisy hosts. If any duplicate median differs from unity by >3%, call that
+cell inconclusive. Require ≥10% CPU saving, no latency rise >3% and no
+throughput loss >3% in **all four** cells to advance to dedicated-host
+confirmation. Otherwise keep private. Offered rate caps throughput; this
+screen alone cannot authorize publication.
+
+After integration run from the repository (one dispatch per architecture):
+
+```sh
+for runner in ubuntu-24.04 ubuntu-24.04-arm; do
+  gh workflow run dissect.yml --ref main -f group=h2-native -f only=burst100 -f runner="$runner" -f hosts='[1,2,3,4]'
+done
+```
+
+Expect about 215 s of scheduled traffic per host (42 samples), plus setup,
+smoke and two builds. Budget 10–20 min per host, two waves per dispatch
+at three parallel jobs, excluding queue time. Check matching SHAs in
+`host.txt` before comparing. The `paired` lines add p50 and p99.9 after
+the five native columns. Local check: `python3 perf/h2.py --native --burst100 --smoke`.
+
 ## Bulk replay
 
 `6f5d44a0` [x64](https://github.com/mkusaka/ritsu/actions/runs/52621528542)

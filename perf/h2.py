@@ -14,6 +14,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path(__file__).with_suffix('.csv').read_text().splitlines()
 ARMS = ('tokio', 'ritsu')
+BURST = 'small,1,100,{},10000,100'
 
 
 def snapshot(proc):
@@ -68,12 +69,16 @@ def sample(binary, arm, script, tls, smoke, native=False):
                     c = 1  # The connection column counts only idle peers here.
                 if client.wait() or server.poll() is not None or n != int(c)*int(s)*int(r):
                     raise RuntimeError('incomplete replay')
+                burst = script == BURST.format(r)
+                if burst and not (ns > 0 and 0 < p50 <= p99 <= tail and lag >= 0):
+                    raise RuntimeError('invalid burst summary')
                 if smoke:
                     return
                 client_cpu, _, _, busiest = delta(after[1], before[1])
                 cpu, reads, writes, _ = delta(after[0], before[0])
                 seconds = ns / 1e9
-                valid = (client_cpu < 1.6 * seconds and busiest < 0.9 * seconds
+                valid = ((not burst or cpu > 0)
+                         and client_cpu < 1.6 * seconds and busiest < 0.9 * seconds
                          and (not int(rate) or lag < 5000))
                 return [n / seconds, cpu / n, p99, reads / n, writes / n,
                         p50, tail, lag, client_cpu / seconds, busiest / seconds, int(valid)]
@@ -87,10 +92,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--native', action='store_true')
+    parser.add_argument('--burst100', action='store_true')
     args = parser.parse_args()
     smoke = args.smoke
     arms = (*ARMS, 'native') if args.native else ARMS
     scripts = (ROOT / 'perf/h2-native.csv').read_text().splitlines() if args.native else SCRIPTS
+    if args.burst100:
+        if not args.native:
+            parser.error('--burst100 requires --native')
+        arms = ('tokio', 'duplicate', 'native')
+        scripts = [BURST.format(2 if smoke else 512)]
+    runtimes = {arm: 'tokio' if arm == 'duplicate' else arm for arm in arms}
     target = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve()
     toolchain = os.environ.get('BASELINE_RUST', 'stable')
     subprocess.run(['cargo', '+' + toolchain, 'build', '--manifest-path', ROOT / 'perf/receive/Cargo.toml',
@@ -101,15 +113,17 @@ def main():
     if smoke:
         checks = ['small,2,2,2,0,1', 'upload,1,1,1,0,1']
         checks += ['download1m,1,1,1,0,1', 'idle,2,1,2,0,1'] if args.native else ['mixed,1,2,2,100,2']
+        if args.burst100:
+            checks = scripts
         for arm in arms:
             for tls in (False, True):
                 for script in checks:
                     signal.alarm(120)
-                    sample(binary, arm, script, tls, True, args.native)
+                    sample(binary, runtimes[arm], script, tls, True, args.native)
                     signal.alarm(0)
             # A controller that leaves at the warmup barrier must not start a run.
             signal.alarm(120)
-            with process(binary, None, arm, '-', '1') as server:
+            with process(binary, None, runtimes[arm], '-', '1') as server:
                 port = str(int(server.stdout.readline()))
                 aborted = subprocess.run([binary, 'client', port, '-', SCRIPTS[0]],
                                          input='', capture_output=True, text=True, timeout=30)
@@ -129,7 +143,7 @@ def main():
                 for arm in orders[(i - 1) % len(orders)]:
                     signal.alarm(120)
                     try:
-                        row = sample(binary, arm, script, tls, False, args.native)
+                        row = sample(binary, runtimes[arm], script, tls, False, args.native)
                     except (RuntimeError, ValueError, OSError) as e:
                         print('void', cell, tls, i, arm, e, file=sys.stderr)
                         row = [0] * 11
@@ -141,12 +155,14 @@ def main():
                 if all(row[-1] for row in rows.values()):
                     pairs.append(rows)
             if len(pairs) == 7:
-                for ref in arms[:-1]:
-                    columns = zip(*(zip(row[arms[-1]], row[ref]) for row in pairs))
+                comparisons = [('native', 'tokio'), ('duplicate', 'tokio')] if args.burst100 else [
+                    (arms[-1], ref) for ref in arms[:-1]]
+                for candidate, ref in comparisons:
+                    columns = zip(*(zip(row[candidate], row[ref]) for row in pairs))
                     ratios = [statistics.median(a/b for a, b in col) if all(a and b for a, b in col)
                               else None for col in columns]
-                    label = [f'native/{ref}'] if args.native else []
-                    print('paired', cell, tls, *label, ratios[:5], file=sys.stderr)
+                    label = [f'{candidate}/{ref}'] if args.native else []
+                    print('paired', cell, tls, *label, ratios[:7 if args.burst100 else 5], file=sys.stderr)
 
 
 if __name__ == '__main__':
