@@ -23,6 +23,7 @@ OPS = ("echo", "ws", "timer")
 FRAMES = {"ws": (b"\x82\x84\x01\x02\x03\x04\x2b\x28\x29\x2e", b"\x82\x04****")}
 PAYLOAD = bytes([42]) * 64
 PARK_WAIT = ("ep_poll", "do_epoll_wait", "futex_wait", "__arm64_sys_epoll_", "__x64_sys_epoll_")
+BATCH = {"park": 1, "train": 8, "stream": 1024}
 
 
 def worker_waits(task):
@@ -87,7 +88,7 @@ def workload(command, core, op, n, mode):
                 while remaining:
                     if mode == "park":
                         parked(task, observations)
-                    batch = min(remaining, 1 if mode == "park" else 8)
+                    batch = min(remaining, BATCH[mode])
                     exchange(peer, request, reply, batch)
                     remaining -= batch
             if server.wait(timeout=30):
@@ -134,7 +135,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", choices=CORES, action="append")
     parser.add_argument("--op", choices=OPS, action="append")
-    parser.add_argument("--mode", choices=("park", "train"), action="append")
+    parser.add_argument("--mode", choices=BATCH, action="append")
     parser.add_argument("--sizes", nargs="+", type=int, default=[256, 512, 1024])
     parser.add_argument("--target-dir", type=Path, help="optional reusable Cargo target directory")
     parser.add_argument("--ref", help="build an archive of this revision instead of the worktree")
@@ -159,7 +160,7 @@ def main():
             code = cost.disassemble(asm.splitlines())
             for core in group:
                 for op in args.op or OPS:
-                    for mode in args.mode or ("park", "train"):
+                    for mode in args.mode or ("park", "stream"):
                         for n in args.sizes:
                             sample(binary, code, scratch, core, op, mode, n)
 
