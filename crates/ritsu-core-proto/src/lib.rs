@@ -10,6 +10,10 @@
 mod base;
 pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]
+mod coop {
+    pub(crate) use crate::base::checkpoint;
+}
+#[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/io/datagram.rs"]
 mod datagram;
 mod driver;

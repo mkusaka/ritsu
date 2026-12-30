@@ -129,6 +129,18 @@ fn termination_requests_can_repeat_during_a_drain() {
 }
 
 #[test]
+fn a_later_interrupt_does_not_overtake_a_pending_termination() {
+    let _guard = exclusive();
+    let mut requests = Termination::new().unwrap();
+    raise(SignalKind::TERMINATE);
+    raise(SignalKind::INTERRUPT);
+    assert_eq!(within(requests.recv()).unwrap(), SignalKind::INTERRUPT);
+    raise(SignalKind::INTERRUPT);
+    assert_eq!(within(requests.recv()).unwrap(), SignalKind::TERMINATE);
+    assert_eq!(within(requests.recv()).unwrap(), SignalKind::INTERRUPT);
+}
+
+#[test]
 fn unusable_signals_are_errors() {
     let _guard = exclusive();
     for number in signal_hook::consts::FORBIDDEN {
