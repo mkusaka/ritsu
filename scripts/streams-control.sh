@@ -11,7 +11,7 @@ mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
     exhausted threshold scope force defer remote capacity terminal \
-    lookup unread queued commit writable suffix preserve slots stop dispatch late body_end cancel_key settings payment probe index peer wire underflow; do
+    lookup unread queued commit writable suffix preserve slots stop forgotten reopen dispatch late body_end cancel_key settings payment probe index peer wire underflow; do
     file=limits
     diagnostic='postcondition not satisfied'
     case "$rule" in
@@ -47,6 +47,8 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         preserve) file=machine; old='rules::release(&mut s.receive, n);'; new='s.ends.local = true; rules::release(&mut s.receive, n);'; expected='consumed(*old(self)' ;;
         slots) file=machine; old='self.controls == 128'; new='self.controls == 129'; expected='quiet(*old(self)' ;;
         stop) file=machine; old='self.cut = Some(last)'; new='self.cut = Some(LAST)'; expected='cut(*final(self)) == r' ;;
+        forgotten) file=input; old='self.dispatched = id;'; new='self.dispatched = 0;'; expected='header(*old(self)' ;;
+        reopen) file=input; old='if self.cut.is_some() {'; new='if false {'; expected='header(*old(self)' ;;
         dispatch) file=input; old='return Ok(Action::Trailers(key))'; new='return Ok(Action::Open(key, end))'; expected='header(*old(self)' ;;
         late) file=input; old=$'return Ok(Action::None);\n        };\n        if let Some(e) = error'; new=$'return Ok(Action::Data(self.key(id), body, end));\n        };\n        if let Some(e) = error'; expected='payload(*old(self)' ;;
         body_end) file=input; old='return self.data(id, f.len, body, end);'; new='return self.data(id, f.len, body, false);'; expected='step(*old(self)' ;;
@@ -77,7 +79,8 @@ done
 for rule in no_padding double_release stale withhold lost_credit; do
     if "$verus" crates/ritsu-http-proto/proofs/h2_streams.rs --cfg "h2_$rule" \
         --verify-root --verify-function "$rule" >"$tmp/log" 2>&1 ||
-       ! grep -Fq 'assertion failed' "$tmp/log"; then
+       ! grep -Fq 'assertion failed' "$tmp/log" ||
+       { [[ $rule == lost_credit ]] && ! grep -Fq 'assert(next == 0);' "$tmp/log"; }; then
         cat "$tmp/log" >&2
         exit 1
     fi

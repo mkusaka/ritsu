@@ -3752,3 +3752,30 @@ commands and negative controls. Driver tests cover cancellation after a wake;
 a table test fills the shared connection window with 17 unread streams.
 Neither is a liveness proof. Can the [mailbox boundary](tcb.md#http2-request-pages)
 carry a notification obligation through relock or endpoint destruction?
+
+## Five first programs
+
+2026-12-30 — Five external path consumers exercised loopback chat with
+SIGINT, JSON with two connection slots and a timed blocking job, 50 HTTPS
+paths with eight active requests, a bidirectional split WebSocket relay and
+a cancelled file copy. The first HTTPS client implemented `Connect` by hand:
+default rustdoc hid the `ritsu-tls` feature. The same fixture passed with
+`HttpsConnector` and `future::buffered`. These are smoke tests, not proofs
+or throughput measurements. The TLS fixture trusted a local test root.
+
+Recheck the [examples](coming-from-tokio.md#first-programs) with
+`cargo +stable test --locked --doc -p ritsu -p ritsu-http -p ritsu-tls -p ritsu-ws --features ritsu/signal,ritsu-tls/http`
+(93 passed on macOS). Should the owned write keep the short name? See the
+[ranked proposals](api-review.md#five-first-programs-ranked-proposals).
+
+## TLS split wake and resumed output
+
+2026-12-30 — [Reproduction and limits](tls-proof.md#reproduce). Verus checks
+registration, detachment and dispatch on the production pair, send error
+installation through both reports, and the collected prefix across a later
+record drain. All four roots passed fresh. The two control scripts rejected
+missing wakes, a lost failure, a premature drain and the earlier controls.
+The targeted TLS tests passed (67), as did six bounded Loom cases. These
+are not proofs of callback service, pinned I/O effects or the rustls alert
+queue. How can the close request and the ciphertext FIFO share a history
+when rustls may already have queued a fatal alert?

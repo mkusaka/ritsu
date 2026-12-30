@@ -829,7 +829,7 @@ fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>)
 ///
 /// Some threads serve the whole process: one for sockets and one for timers that are used outside
 /// of a runtime, and one for child processes. The first also helps the blocked workers of every
-/// runtime. **So a [`Waker`](std::task::Waker) of your own must not block.** One that does can hold up
+/// runtime. **So a [`Waker`] of your own must not block.** One that does can hold up
 /// other runtimes too.
 pub struct Runtime {
     spawner: Spawner,

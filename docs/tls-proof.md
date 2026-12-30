@@ -439,6 +439,29 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   A final count or a pinning contract alone cannot establish this. Flush,
   close and physical progress on failure also remain external.
 
+  `resume_records` now checks `write` followed by another caller driving
+  `records`, as during shutdown. Pending accepts nothing even across this
+  cut. Success adds exactly the reported prefix. Until failure the entire
+  collection at the cut prefixes sent plus remaining bytes; only a ready
+  drain puts that prefix wholly on the wire. This uses the same sender and
+  the `Records` contract, not a proof of the lock or pinned adapter.
+
+  Even before the flush, Verus rejects this smaller close-order check:
+
+  ```rust
+  fn close_queue<C: steps::Notify + output::Queue>(mut conn: C) {
+      let ghost prior = output::queued(conn);
+      let mut closed = false;
+      steps::begin_close(&mut closed, &mut conn);
+      assert(prior.is_prefix_of(output::queued(conn)));
+  }
+  ```
+
+  `Notify` describes requests, not ciphertext. Linking accepted plaintext
+  to those requests and the alert to the actual FIFO needs a rustls contract
+  covering suppressed alerts too. The once-only request and authenticated
+  EOF proofs do not establish once-only transmission.
+
   ```rust
   // Same cut, with an additional n: usize argument for the batch length.
   requires old(op).obeys_future_laws(), 0 <= confirmed(*old(op)) <= physical(*old(op)) <= n,
@@ -457,6 +480,12 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   This says nothing about a write already admitted before the failure, or
   when a notified task runs. A deferred input error is separate and consumed
   once. The rustls operations and translation to typed events remain trusted.
+  For transport errors, `both_halves` now starts at `fault::record` with an
+  empty latch and checks both reports. An unconditional end of both halves
+  would contradict `poll_input`: ready input wins before `Sender::check`,
+  and an ordinary read error never calls `record`. See
+  `a_failed_send_is_permanent_but_received_data_stays_readable`. The proof
+  needs both callers to reach the same latch, not just share a connection.
 - **E — unbounded wake delivery.** The outer loan's requests are proved above.
   With the shared std guard contracts, the inner fan-out probe still rejected
   `Waker`, `Waker::wake` and explicit `drop(guard)`. Even a generic `Turn`
@@ -464,19 +493,24 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   `self.waiting.take()`: vstd's `Option::take` may open invariants that Drop
   cannot. This is not evidence of a missing wake. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
   registration, finish, wake, loan return, cancelled turn and paused-writer
-  code with Loom synchronization. The coverage scanner no longer lists
-  `finish` as a direct change because `mem::take` matches a shared function
-  name. This is not a new proof: `wakers.rs` remains on the no-proof list.
-  Moving registration after the readiness check
-  strands a reader in the control. Next link a tracked wake obligation to
-  removal under the lock and discharge it at callback delivery, including
-  replacement and cancellation. The models do not explore the executor,
+  code with Loom synchronization. Moving registration after the readiness
+  check strands a reader in the control.
+
+  [Split wake](../crates/ritsu-tls/proofs/split_wake.rs) now verifies the
+  [production pair](../crates/ritsu-tls/src/stream/fanout.rs). Registration
+  replaces only its own side. Detachment empties both slots and returns both
+  exact values. Transport wake dispatches each present task once in read,
+  write order; completion dispatches only the other side. This includes
+  replacement after cancellation, even for equal task identities. The
+  scanner drops `register` from direct gaps because of the shared name;
+  `wakers.rs` itself remains unverified. Linking each detach to one dispatch
+  across unlock, reentry and unwinding still needs a tracked obligation. The models do not explore the executor,
   arbitrary user futures, all timer races or an unbounded number of turns.
 
 ## Reproduce
 
 ```sh
-python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history,suspended_send}.rs
+python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history,suspended_send,split_wake}.rs
 bash scripts/tls-control.sh
 bash scripts/tls-send-control.sh
 cargo +stable test --locked -p ritsu-compat --features hyper --test requests

@@ -12,6 +12,54 @@ use ritsu_http::{
 };
 use std::{io, net::SocketAddr, time::Duration};
 
+#[test]
+fn request_setup_panic_is_a_setup_failure() {
+    use ritsu_http_replay::{requests::serve_requests, Error, Event, Monitor, ServeConfig, Stage};
+
+    let runtime = Runtime::new(2, 64).unwrap();
+    for on_call in [true, false] {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (monitor, mut events) = Monitor::with_events(1);
+        let mut config = ServeConfig::default();
+        config.monitor = monitor.clone();
+        let stop = CancellationToken::new();
+        let serving = serve_requests::<_, _, TcpStream, _, _>(
+            listener,
+            runtime.spawner(),
+            config,
+            stop.clone(),
+            move |_| {
+                assert!(!on_call, "setup call");
+                async { panic!("setup poll") }
+            },
+            |_| async { unreachable!() },
+        );
+        let task = runtime.spawn(serving).unwrap();
+        within(async {
+            let client = TcpStream::connect(address).await.unwrap();
+            let event = events.recv().await.unwrap();
+            stop.cancel();
+            let report = task.await.unwrap().unwrap();
+            match event {
+                Event::Failed {
+                    peer,
+                    stage: Stage::Setup,
+                    error: Error::Io(_),
+                } => {
+                    assert_eq!(peer, client.local_addr().unwrap());
+                }
+                other => panic!(
+                    "{other:?}, failed={}, aborted={}",
+                    report.failed, report.aborted
+                ),
+            }
+            assert_eq!((report.accepted, report.failed, report.aborted), (1, 1, 0));
+            assert_eq!(monitor.stats().failed, 1);
+        });
+    }
+}
+
 struct Server {
     runtime: Runtime,
     address: SocketAddr,
@@ -55,6 +103,7 @@ fn start(capacity: usize, change: impl FnOnce(&mut ServeConfig)) -> Server {
         stream.read_exact(&mut byte).await?;
         match byte[0] {
             b'+' => Ok(stream),
+            b'!' => panic!("requested"),
             _ => Err(io::Error::other("handshake")),
         }
     };
@@ -135,6 +184,10 @@ fn every_failure_names_its_client_stage_and_reason() {
         let (stage, error) = server.failure(&client).await;
         assert!(matches!((stage, error), (Stage::Setup, Error::Io(_))));
 
+        let client = server.send("!").await;
+        let (stage, error) = server.failure(&client).await;
+        assert!(matches!((stage, error), (Stage::Setup, Error::Io(_))));
+
         let client = server.send("+GET\r\n\r\n").await;
         let (stage, error) = server.failure(&client).await;
         let expected = ParseError::InvalidRequestLine;
@@ -188,9 +241,9 @@ fn every_failure_names_its_client_stage_and_reason() {
         until(&server.monitor, 0, 0).await;
         assert!(server.events.try_recv().is_none());
         let stats = server.monitor.stats();
-        assert_eq!((stats.failed, stats.total_connections), (9, 10));
+        assert_eq!((stats.failed, stats.total_connections), (10, 11));
         assert_eq!((stats.total_requests, stats.lost_events), (6, 0));
-        assert_eq!(server.stop().await.failed, 9);
+        assert_eq!(server.stop().await.failed, 10);
     });
 }
 

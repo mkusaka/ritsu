@@ -36,6 +36,12 @@ reject request_pages 'if eof { Some(0) } else { None }' 'None' 'r.is_none() ==' 
 reject request_pages 'if lost || matches!(slot, Slot::Closed)' 'if lost' 'r.is_err() ==' '' readable
 reject request_pages 'let lost = !eof || pages.len() != 0;' 'let lost = !eof;' 'lost == (!eof' '' discard
 reject request_pages '|| now >= expires ||' '|| now > expires ||' 'r == (now >= expires' '' retire
+reject routes '*last = Some(s.stop());' 's.stop(); *last = Some(0);' '*final(last) == Some(streams::dispatched' '' stop
+reject routes 'if !*closed {' 'if true {' '*final(last) == *old(last)' '' stop
+reject routes 'Some(t) if now >= t' 'Some(t) if now > t' 'r == (abort ||' '' expired
+reject routes 'return First::GoAway(id);' 'return First::GoAway(0);' 'r == First::GoAway' '' first
+reject routes 'q.pop_front()' 'q.pop_back()' 'r == Some(old(q)@[0])' '' dequeue
+reject routes '*alt = false;' '*alt = true;' 'r == First::<T>::Data' '' first
 reject routes 'return Some(i);' 'return Some(0);' 'key_id(live@[i.unwrap() as int].key) == id' '' find
 reject routes 'live[i].command = cmd;' 'live[0].command = cmd;' 'final(live)@ == old(live)@.update' '' written
 reject routes 'live[i].key == key' 'live[i].key.id() == key.id()' 'live@[r.unwrap() as int].key == key' '' keyed

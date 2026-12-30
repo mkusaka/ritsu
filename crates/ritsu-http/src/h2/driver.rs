@@ -146,10 +146,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             .sum()
     }
     fn stop(&mut self) {
-        if !self.stopped {
-            self.stopped = true;
-            self.goaway = Some(self.streams.stop());
-        }
+        routes::stop(&mut self.streams, &mut self.stopped, &mut self.goaway);
     }
     fn reset(&mut self, id: u32, error: Error) {
         if error == Error::Refused && (self.wire.initial || self.wire.codec.awaiting_ack()) {
@@ -376,15 +373,21 @@ impl<S: PollRead + PollWrite> Driver<S> {
     }
     fn select(&mut self, remaining: &mut usize) -> Result<bool, Error> {
         *remaining -= 1;
-        if let Some(last) = self.goaway.take() {
-            self.wire.goaway(last, Error::NoError);
-            return Ok(true);
+        match routes::first(
+            &mut self.goaway,
+            &mut self.alternate,
+            &mut self.wire.controls,
+        ) {
+            routes::First::GoAway(last) => {
+                self.wire.goaway(last, Error::NoError);
+                return Ok(true);
+            }
+            routes::First::Control(action) => {
+                self.wire.send_control(&mut self.streams, action);
+                return Ok(true);
+            }
+            routes::First::Data => (),
         }
-        if !self.alternate && self.wire.control(&mut self.streams) {
-            self.alternate = true;
-            return Ok(true);
-        }
-        self.alternate = false;
         if credit::grant(
             &mut self.wire.codec,
             &mut self.wire.selected,
@@ -645,7 +648,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     self.stop();
                     grace = Some(now.saturating_add(config.grace.as_millis() as u64));
                 }
-                if config.abort.is_cancelled() || grace.is_some_and(|t| now >= t) {
+                if routes::expired(now, grace, config.abort.is_cancelled()) {
                     break Err(Error::Cancel);
                 }
                 let turn = poll_fn(|cx| {

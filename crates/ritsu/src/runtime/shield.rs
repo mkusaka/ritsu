@@ -8,8 +8,8 @@ use std::{
 
 /// A join handle that leaves its task running when dropped.
 ///
-/// Returned by [`RemoteTask::detach_on_drop`]. Awaiting it returns the same
-/// result as the handle.
+/// Call `task.detach_on_drop()` on a [`RemoteTask`] to get this handle.
+/// Awaiting it returns the same result as awaiting the original task.
 #[must_use = "await this for the result, or call RemoteTask::detach"]
 #[derive(Debug)]
 pub struct DetachOnDrop<T: Send + 'static>(Option<RemoteTask<T>>);
