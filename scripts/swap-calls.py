@@ -74,7 +74,7 @@ def swaps(path, text):
     for at, line in enumerate(lines[:cut]):
         if named := re.search(r"\bfn (\w+)", line):
             function = named[1]
-        if line.lstrip().startswith(("//", "#[")) or not CALL.search(line) or re.search(r"\bfn ", line):
+        if line.lstrip().startswith(("//", "#[", "use ")) or not CALL.search(line) or re.search(r"\bfn ", line):
             continue
         block = statements(lines, at)
         # Alone in its block, it moves together with what is around it.

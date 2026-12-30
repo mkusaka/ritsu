@@ -230,6 +230,7 @@ fn ordered_settings_and_receipts() {
         (4, 0),
         (4, 0x7fff_ffff),
         (99, 123),
+        (0x0102, 123), // Unknown, not ENABLE_PUSH.
         (9, 1),
         (5, 0xff_ffff),
         (2, 0),
