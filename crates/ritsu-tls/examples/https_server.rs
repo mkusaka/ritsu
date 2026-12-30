@@ -2,6 +2,9 @@
 //!
 //! Serves a greeting with a new certificate for localhost and writes the
 //! authority that signed it to ritsu-ca.pem in the temporary directory.
+//! This example runs until killed. For graceful shutdown pass a clone of
+//! `stop` to [the signal handler](https://github.com/mkusaka/ritsu/blob/main/crates/ritsu-http/examples/kv_server.rs)
+//! before serving, with the `ritsu/signal` feature enabled.
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
 use ritsu::{io::TcpListener, sync::CancellationToken, LocalExecutor, Runtime};
 use ritsu_http::{proto::Status, serve_with, Exchange, Response, ServeConfig};
@@ -50,6 +53,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = ServeConfig::default();
     let stop = CancellationToken::new();
     let serving = serve_with(listener, runtime.spawner(), config, stop, setup, handler);
-    LocalExecutor::new().run_until(serving)?;
+    let result = LocalExecutor::new().run_until(serving);
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5))?;
+    let report = result?;
+    if !report.running.is_empty() {
+        return Err(format!("{} connections did not drain", report.running.len()).into());
+    }
     Ok(())
 }

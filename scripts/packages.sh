@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Regular copies also work on Windows checkouts without symlink support.
+for crate in ritsu ritsu-http-proto ritsu-http ritsu-tls ritsu-ws ritsu-compat; do
+  files=$(cargo +stable package --locked --offline --allow-dirty --list -p "$crate")
+  for file in LICENSE-MIT LICENSE-APACHE README.md; do
+    grep -Fxq "$file" <<<"$files" || { echo "$crate: missing $file in package" >&2; exit 1; }
+  done
+  cmp LICENSE-MIT "crates/$crate/LICENSE-MIT"
+  cmp LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
+  echo "$crate: LICENSE-MIT LICENSE-APACHE README.md"
+done

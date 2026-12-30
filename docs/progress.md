@@ -3278,3 +3278,16 @@ and four locks per 125/125 exchange. The targeted TLS tests and six Loom cases
 passed. Both Verus roots still verify the same contracts; concrete callback
 delivery and transport behavior remain assumptions. Next rerun the four-host
 CPU and p99 screen, including the two large transfers.
+
+## 2026-12-30 — User package lists and compiler floor
+
+`bash scripts/packages.sh` checked six Cargo lists and compared both licence
+texts with the originals. This tests file selection, not delivery. On macOS
+with the workspace lockfile, Rust 1.88 rejected `AtomicU64::try_update`
+(E0658); the first stable version with that method, 1.95.0, checked the six
+crates' tests and examples with `ritsu-compat/hyper,ritsu-tls/http` enabled.
+On 1.95.0 and stable, `cargo test --locked -p ritsu-http --doc` exercised a
+503 then 200 on loopback. `cargo test --locked -p ritsu-ws --test connection
+chat_disconnects_only_the_stalled_reader` used bounded in-memory streams,
+not kernel congestion. Which compiler and feature sets should the
+[release checks](one-zero.md#api-comparison) support?

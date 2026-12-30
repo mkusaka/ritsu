@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 publish = false
+repository = "https://github.com/mkusaka/ritsu"
+readme = "README.md"
+categories = ["web-programming::http-client", "web-programming::http-server"]
+keywords = ["http", "async", "ritsu"]
 description = "HTTP/1.1 server and client over Ritsu byte streams"
 
 [features]
@@ -15,22 +19,22 @@ test-clock = ["ritsu/test-clock"]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("unstable-h2"))'] }
 
 [dependencies]
-ritsu = { path = "../ritsu" }
+ritsu = { version = "0.1.0", path = "../ritsu" }
 # The parser and encoder, shared with ritsu-ws.
-ritsu-http-proto = { path = "../ritsu-http-proto" }
+ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
 
 [dev-dependencies]
 # Join the shared timeout thread after the in-memory Miri replay.
-ritsu = { path = "../ritsu", features = ["internals"] }
-ritsu-http-replay = { path = "../../perf/h2-server", features = ["unstable-h2"] }
+ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
+ritsu-http-replay = { version = "0.1.0", path = "../../perf/h2-server", features = ["unstable-h2"] }
 # The tests of the HTTP/2 driver, which is not part of the library yet.
-ritsu-http-proto = { path = "../ritsu-http-proto", features = ["unstable-h2"] }
+ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 # Graceful shutdown on Ctrl-C in the example service.
-ritsu = { path = "../ritsu", features = ["signal"] }
+ritsu = { version = "0.1.0", path = "../ritsu", features = ["signal"] }
 
 [[test]]
 name = "age"

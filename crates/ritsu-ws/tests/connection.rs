@@ -360,6 +360,38 @@ fn a_divided_connection_can_be_reunited() {
 }
 
 #[test]
+fn chat_disconnects_only_the_stalled_reader() {
+    // One writer per peer. A timeout drops that socket, never replays a frame.
+    async fn deliver(mut peer: WebSocket<End>, line: &str) -> Option<WebSocket<End>> {
+        assert!(line.len() <= 128);
+        timeout(Duration::from_millis(100), peer.send(line))
+            .await
+            .ok()?
+            .unwrap();
+        Some(peer)
+    }
+
+    run(async {
+        let mut config = Config::default();
+        config.limits.max_message = 128;
+        config.limits.max_frame = 128;
+        // One byte cannot hold even the frame header. No kernel buffer guesses.
+        let (mut stalled, slow) = sockets(TINY, &config);
+        let (mut reader, fast) = sockets(WIDE, &config);
+        let (slow, fast) = join(deliver(slow, "hello"), async {
+            let fast = deliver(fast, "hello").await.unwrap();
+            assert_eq!(reader.recv().await.unwrap(), Some(text("hello")));
+            fast
+        })
+        .await;
+        assert!(slow.is_none());
+        assert!(matches!(stalled.recv().await, Err(Error::Eof)));
+        let _fast = deliver(fast, "still here").await.unwrap();
+        assert_eq!(reader.recv().await.unwrap(), Some(text("still here")));
+    });
+}
+
+#[test]
 fn split_sides_exchange_large_messages_at_the_same_time() {
     let shape = Shape {
         capacity: 64,

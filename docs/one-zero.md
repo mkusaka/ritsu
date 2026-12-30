@@ -21,10 +21,31 @@
 | Real application | **Open** — [paste and chat service](demo.md#runs) ran on the old core | Repeat sustained load and bounded shutdown on the release build. |
 | Platforms | **Met** — [support matrix](platforms.md): Linux primary, macOS tested, Windows fallback | Refresh CI links and feature exceptions after migration. |
 | Stable API | **Open** — [breaking changes identified](api-review.md) | Finish admission, placement and abort changes together with adapters; freeze features and cancellation contracts. |
-| Semver checks | **Open** — [public TLS dependency](../CONTRIBUTING.md#tls-compatibility-at-release-time) | Save a reviewed API baseline and compare supported feature sets in CI, including re-exported types. |
-| User documentation | **Open** — [guide](guide.md) still describes experimental APIs | Check missing docs, links and examples from packaged crates; publish migration and support notes. |
+| Semver checks | **Open** — [baseline proposal](#api-comparison) includes rustls type identity | Check cost and negative controls before adding an informational job. |
+| User documentation | **Open** — tested [503 retry](../crates/ritsu-http/README.md#retry-a-busy-get-once) and [chat disconnect](../crates/ritsu-ws/README.md#connection); [HTTPS](../crates/ritsu-tls/examples/https_server.rs) checks drain | Check links and examples outside the checkout, including the [guide](guide.md) used by runtime doctests; publish migration and support notes. |
 | Repository licence | **Met** — [MIT](../LICENSE-MIT) or [Apache-2.0](../LICENSE-APACHE) | Keep manifest declarations consistent with [these terms](../README.md#license). |
-| Archive contents | **Open** — `cargo +stable package --list -p NAME` finds neither licence in `ritsu`, `ritsu-http`, `ritsu-tls` or `ritsu-ws`; [ritsu](../crates/ritsu/Cargo.toml) also lacks a packaged README | Include both texts and a user guide; check each archive outside the checkout. |
-| Minimum Rust version | **Waits for the owner** — no `rust-version` in [runtime manifest](../crates/ritsu/Cargo.toml) | Choose a floor and raise policy, declare it and test dependency resolution on that compiler. |
+| Archive contents | **Met for lists** — [package check](../scripts/packages.sh) requires a README and both licence texts matching the repository in all six user crates | Run after fetching locked dependencies. Verify extracted archives separately before release. |
+| Minimum Rust version | **Waits for the owner** — Rust 1.95.0 builds the six crates with the current lockfile on macOS; [operation IDs](../crates/ritsu/src/sim/completion.rs) require [AtomicU64::try_update](https://doc.rust-lang.org/std/sync/atomic/struct.AtomicU64.html#method.try_update), stable since 1.95 | Choose a support and raise policy before declaring `rust-version`; check other targets and fresh resolution. |
 | Published names | **Waits for the owner** — [workspace](../Cargo.toml) names are local, not evidence of registry ownership | Choose the public crates and verify name availability, owners and publishing rights for every dependency. |
-| Package metadata and delivery | **Open** — [runtime](../crates/ritsu/Cargo.toml) and [HTTP](../crates/ritsu-http/Cargo.toml) disable publication and use path-only dependencies | Add descriptions, repository and README links, version internal edges and dry-run packaging in dependency order. Install a clean consumer without path overrides. |
+| Package metadata and delivery | **Open** — six [user crates](../scripts/packages.sh) have metadata and versioned paths; `publish = false` remains | Plan delivery of the [runtime dependencies](../crates/ritsu/Cargo.toml), separate private test tools, dry-run in dependency order and install a clean consumer without path overrides. |
+
+## API comparison
+
+Proposed, not a gate. Pin `cargo-semver-checks` and Rust in a read-only CI job.
+Use the PR base SHA on main (the previous main SHA for a push), not a registry
+release. With both commits available run `cargo semver-checks check-release
+-p NAME --baseline-rev SHA --default-features` for each package in
+[the list](../scripts/packages.sh). Repeat with supported opt-ins such as
+`ritsu` macros and process, `ritsu-ws/http`, the three compatibility adapters
+and `ritsu-tls/http` with each provider separately. Keep test hooks and unstable
+protocols out. Save diagnostics and both SHAs; review changes even if the
+package version already permits a break.
+
+A signature diff can miss a [change of rustls identity](../CONTRIBUTING.md#tls-compatibility-at-release-time).
+Compare the resolved rustls package ID on the direct TLS edge in each locked
+`cargo metadata` graph. Flag changes for review. Compile a consumer of each
+revision against the baseline rustls dependency, passing its `ClientConfig`
+and `ServerConfig` where `ritsu_tls::rustls` types are expected. An incompatible
+second copy must fail that check. Before enabling the job, demonstrate detection
+of both a removed export and a rustls mismatch, and confirm a cold run including
+tool setup takes less than five minutes without a new secret.
