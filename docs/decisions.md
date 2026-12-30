@@ -394,6 +394,8 @@ row itself only when new evidence confirms or refines it.
 | 0360 | 2026-12-30 | Return to idle after a split HTTP/1.1 empty line | adopted | Keeping the 10 s header timer after the LF caused a spurious 408 during a 20 s idle wait and delayed shutdown, while a lone CR still needs a deadline. | [Wait proof and tests](http-server-proof.md#wait-and-shutdown-boundaries) |
 | 0361 | 2026-12-31 | Finish an HTTP client upload without reading after its response | adopted | A peer can half-close its output while still reading the request. Previously the finish call reported EOF instead of sending the remaining body. It now notices a disconnected peer only on the next write, so a silent body source without a deadline can keep it waiting. | [Half-close test](../crates/ritsu-http/tests/duplex.rs) |
 | 0362 | 2026-12-31 | Keep HTTP client response reads failed after their body prefix is lost | adopted | A failed read of `abcdef` could discard `abc` and report `def` as a complete body; a failed next request could expose old trailers. Later reads of the damaged response fail, while a limit rejected before taking bytes can be retried. | [Client tests](../crates/ritsu-http/tests/client.rs) |
+| 0363 | 2026-12-31 | Trim the TLS receive window to 17 KiB | open | Both cores saved 1024 bytes at the same 95 busy allocation calls, but fragmentation and tail latency remain unmeasured across hosts. | [Idle connections](connection-memory.md) |
+| 0364 | 2026-12-31 | Set nonblocking mode in Linux TCP accept4 | adopted | Calls per accept fell from 12.56 to 10.26. Credit only the 2 eliminated fcntl calls: the same flags are set at creation without changing placement or wakes. No time was measured. | [Accept flags](io.md#linux-tcp-accept-flags) |
 
 ## Sources that disagree
 

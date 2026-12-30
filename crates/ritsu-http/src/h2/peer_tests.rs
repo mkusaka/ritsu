@@ -29,6 +29,22 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
+/// Park the real driver without the accept loop for the allocation census.
+#[cfg(feature = "scripted-peer")]
+pub async fn idle_driver(io: impl PollRead + PollWrite + 'static) {
+    static SERVER: OnceLock<Arc<Server>> = OnceLock::new();
+    let server = SERVER.get_or_init(|| Arc::new(Server(Default::default(), usize::MAX)));
+    let driver = Driver::new(io, runtime().spawner(), server.clone(), 1).unwrap();
+    let _ = driver
+        .run(
+            ritsu::time::Monotonic::new(),
+            CancellationToken::new(),
+            ServeConfig::default(),
+            Arc::new(|_: Endpoint| async { Err(()) }),
+        )
+        .await;
+}
+
 const WINDOW: i64 = 65_535;
 /// Bytes at the start of a reply that tell which handler wrote it.
 const TAG: usize = 8;

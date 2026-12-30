@@ -3862,3 +3862,24 @@ writing and flushing before returning the tunnel; a completed output queue is
 not a flush receipt. The tests check the scripted I/O and client decisions,
 not peer receipt. See decisions 0361 and 0362 for write-only upload completion
 and keeping damaged responses failed.
+
+## Idle connection allocation census
+
+2026-12-31 — [Method and owner tables](connection-memory.md). Build the
+isolated `perf/connmem` workspace on stable in release mode and run
+`python3 perf/connmem/check.py`. On macOS arm64 the 17 KiB TLS prototype
+saved 1024 requested bytes on both cores at 95 busy allocation calls in
+either arm. The stream tests passed. These are allocator observations and
+tests, not proofs or speed measurements. The default stays at 18 KiB. Does
+fragmentation change p99 or CPU on Linux x64 and ARM?
+
+## macOS counter test isolation
+
+The macOS workspace test shared the prototype's process-global counters
+between unit tests. `cargo +stable test --locked -p ritsu-core-proto
+--all-features --lib` reproduced the CI failure: the observation test found
+40,016 polls where it expected 40,000. The macOS readiness suite and the
+optional whole-workspace demo repeat now run the prototype with nextest,
+which starts a fresh process for each test. The rest of the workspace still
+uses Cargo's test harness. This is test isolation, not a runtime change or a
+proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.

@@ -149,6 +149,11 @@ and a safeguard that does not depend on the signal. The CockroachDB authors also
 **Next places:** how often a busy worker looks for events (0.38 looks for each reply with 5,000 connections against 0.03 in Tokio), how many workers take part in a small load,
 how many tasks a thief takes, and the size of an io_uring batch. The safeguard for the first is a separate limit for timers and for stuck workers.
 
+For retained memory, count the live blocks after a completed exchange **and**
+the allocation calls on return to work. A smaller idle footprint can just
+move allocations to the next request. Separate shared table growth from
+per-connection reservations; see the [idle connection counts](connection-memory.md).
+
 ## 6. Count who can run, not who exists
 
 | System | How it knows that a thread is blocked (read) |

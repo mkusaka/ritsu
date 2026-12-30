@@ -32,7 +32,7 @@ def report(log, seconds, *, checkpoints=False):
     )
     require(waves > 0 and elapsed >= seconds * 1000, "Incomplete soak")
     require(lost == 4 * waves and delayed == 2 * waves, "Missing lane")
-    require(0 < end_fd <= fd and 0 < end_threads <= threads, "Resource growth")
+    require(0 < end_fd <= fd and end_threads <= threads, "Resource growth")
     require(0 < p50 <= p95 <= p99 <= min(worst, 10000), "Invalid quantiles")
     require(overflow <= waves and (overflow > 0) == (worst >= 10000), "Overflow mismatch")
     for percentile, value in ((50, p50), (95, p95), (99, p99)):
@@ -46,9 +46,10 @@ def report(log, seconds, *, checkpoints=False):
             match = re.fullmatch(
                 r"fault_progress waves=(\d+) worst_ms=(\d+) resources=\((\d+), (\d+)\)", line)
             require(match, "Malformed recovery checkpoint")
-            step, high, descriptors, workers = map(int, match.groups())
+            step, high, descriptors, _ = map(int, match.groups())
             require(step == 256 * index and previous <= high <= worst, "Invalid checkpoint")
-            require(descriptors > 0 and workers > 0, "Invalid resource sample")
+            # The isolated harness can be quiescent with no Ritsu threads.
+            require(descriptors > 0, "Invalid resource sample")
             previous = high
     require(min(a, b, c, d) > 0 and max(a, b, c, d) <= worst <= elapsed, "Impossible maximum")
     return (
@@ -73,7 +74,7 @@ def pressure_report(log, seconds, paired=False, mixed=False):
     count, elapsed, worst, peak, fd, threads, end_fd, end_threads = map(int, records[0])
     require(count > 0 and elapsed >= seconds * 1000 and 0 < worst <= elapsed,
             "Incomplete pressure run")
-    require(0 < end_fd <= peak == fd and 0 < end_threads <= threads, "Pressure leak")
+    require(0 < end_fd <= peak == fd and end_threads <= threads, "Pressure leak")
     require(sum(line.startswith("descriptor pressure checked") for line in log.splitlines()) == 1,
             "Malformed or duplicate pressure record")
     classifications = [line for line in log.splitlines() if line.startswith(("paired ", "mixed "))]
