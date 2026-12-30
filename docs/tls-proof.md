@@ -42,8 +42,10 @@ Returning the last loan settles both counts.
 unlocks, clones, retirements and wake requests. The retry uses a fresh lock
 observation, not the state before cloning. Restore empties both obligations
 before unlock. A subsequent poll may already hold the sender at callback
-time. `push` skips transport work on contention and otherwise drives `records`
-under the same RAII loan as a write. The adapter, normal return of callbacks,
+time. The `push` client composes `acquire`, `records` and `release`. Contention
+leaves a waiter; otherwise the returned sender includes the exact post-poll
+state even on Pending. This assumes that `Batch` projects the loan's record
+state and that the RAII wrapper makes those calls. The adapter, normal return of callbacks,
 exclusive access to each half and Drop running on every exit are [premises](tcb.md),
 not progress theorems. If an inner poll unwinds, the panic propagates but the
 future is retired and subsequent sends fail. This is tested, not verified.
@@ -159,20 +161,26 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   `old(f).obeys_future_laws()`, `Pin::new(f).poll(cx)` fails the postcondition
   `r is Pending ==> consumed(*final(f)) == consumed(*old(f))` for a stream
   consumption observation. A specification of intermediate effects is needed
-  for cancellation, not just a bound on the eventual result.
+  for cancellation, not just a bound on the eventual result. A direct probe
+  of `append_from`'s scratch loan also rejected `LocalKey::with` and `RefCell`.
 - **B — handshake publication and no cleartext bypass.** `handshake_exit`
   rules out both success flags while handshaking and the ticket shortcut on
   failure. The actual `is_handshaking`, `writer` and `write_tls` calls had no
   specifications. A generic handshake loop with async `flush` and `process`
   was rejected: `Verus does not currently support impl Trait types in trait
-  definitions`. Next expose the resume decisions as ordinary poll operations,
+  definitions`. Lending the driver to an async callback instead failed at
+  `advance(&mut driver, flush).await`: `AsyncFnMut` is not declared to Verus.
+  Next expose the resume decisions as ordinary poll operations,
   carry completion evidence to construction, and bind accepted bytes to the
   rustls record queue. The wire marker test is a regression check, not secrecy.
 - **C — cancellation of the concrete send, limits and shutdown on the wire.**
   `Pin<Box<dyn Future<Output=T> + Send>>` failed with `Verus does not currently
   support dyn with more than one trait`. `Transfer::new` and `write_all` also
   lack imported contracts. The pinned vstd Future specification relates a
-  lawful future's eventual result across polls, not its partial I/O. Next
+  lawful future's eventual result, not its partial I/O. Even before erasure,
+  polling `F: Future<Output=usize> + Unpin` with the future-law premise fails
+  both prefix growth of `sent` and conservation of `sent + unsent` on Pending
+  for independent byte-history observations. Next
   verify a generic slot before type erasure with a retained byte cursor and
   relate it to the actual `Transfer` and close/flush sequence. Do not remove
   `Send` or replace the retained future with a fresh write on each poll.
@@ -189,9 +197,11 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   when a notified task runs. A deferred input error is separate and consumed
   once. The rustls operations and translation to typed events remain trusted.
 - **E — unbounded wake delivery.** The outer loan's requests are proved above.
-  For the inner fan-out and unsplit transport, the register/replace probe lacked `Waker`,
-  `Mutex::lock` and guard specifications. A guard contract alone cannot prove
-  delivery. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
+  With the shared std guard contracts, the inner fan-out probe still rejected
+  `Waker`, `Waker::wake` and explicit `drop(guard)`. Even a generic `Turn`
+  destructor with `opens_invariants none` and `no_unwind` failed on
+  `self.waiting.take()`: vstd's `Option::take` may open invariants that Drop
+  cannot. This is not evidence of a missing wake. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
   registration, finish, wake, loan return, cancelled turn and paused-writer
   code with Loom synchronization. Moving registration after the readiness check
   strands a reader in the control. Next link a tracked wake obligation to
@@ -210,6 +220,6 @@ cargo +stable test --locked -p ritsu-tls --features test-clock,ritsu/internals \
 bash scripts/check.sh affected
 ```
 
-`library-proofs` discovers the root, `io-controls` runs the production mutations,
+`library-proofs` discovers the roots, `io-controls` runs the production mutations,
 `models` includes Loom, and `duplex` watches the extracted stream modules.
-The controls require the specific failed postcondition, not a compile error.
+The controls require the specific failed precondition or postcondition, not a compile error.

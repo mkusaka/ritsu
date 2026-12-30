@@ -937,11 +937,22 @@ mod tests {
         let count = Arc::new(Count::default());
         let waker = Waker::from(count.clone());
         let mut cx = Context::from_waker(&waker);
-        for _ in 0..8 {
-            assert!(shared.poll_flush(&mut cx, Side::Write).is_pending());
-            assert!(shared.poll_input(&mut cx, |_| Poll::Pending).is_pending());
-        }
+        // The reader contends twice in one poll, then services the return wake.
+        let Poll::Ready(mut loan) = shared.sending(&cx) else {
+            panic!()
+        };
+        assert!(shared.poll_input(&mut cx, |_| Poll::Pending).is_pending());
+        assert!(shared
+            .poll_records(loan.sender.as_mut().unwrap(), &mut cx, Side::Write)
+            .is_pending());
         assert_eq!(count.0.load(Relaxed), 0);
+        drop(loan);
+        assert_eq!(count.0.load(Relaxed), 1);
+        for _ in 0..8 {
+            assert!(shared.poll_input(&mut cx, |_| Poll::Pending).is_pending());
+            assert!(shared.poll_flush(&mut cx, Side::Write).is_pending());
+        }
+        assert_eq!(count.0.load(Relaxed), 1);
     }
 
     #[test]

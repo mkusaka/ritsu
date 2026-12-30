@@ -1,6 +1,8 @@
 #![feature(proc_macro_hygiene)]
 use vstd::{future::*, prelude::*};
 use std::future::Future;
+#[path = "../src/stream/output.rs"]
+mod output;
 #[path = "../src/stream/send_slot.rs"]
 mod send_slot;
 #[path = "../src/stream/session_steps.rs"]
@@ -63,6 +65,34 @@ fn packet_and_poll<C:session_steps::Packets<F>,F:session_steps::Error<E>,E,G:Gat
             events.push(Event::Unlock).push(Event::Notify(listeners(slot.available.unwrap()))));
     } else {
         assert(next == read && write.is_err() == closed && log(gate) == events);
+    }
+}
+
+// Compose the three calls of push. Project the loan through its Batch for
+// records. Other polls can change both obligations before Drop reacquires.
+fn push<G:Gate>(mut entry:G, w:&G::Waiter, mut exit:G)
+    where G::Sender: output::Records,
+    requires !locked(entry), clean(state(entry)), !locked(exit), state(exit).available.is_none(),
+        state(entry).available.is_some() ==> output::intact(state(entry).available.unwrap()),
+        state(entry).available.is_none() && recheck(entry).available.is_some() ==>
+            output::intact(recheck(entry).available.unwrap()),
+{
+    let ghost before = state(exit);
+    let ghost events = log(exit);
+    let mut held = acquire(&mut entry,w);
+    assert(!locked(entry));
+    if let Some(batch) = &mut held {
+        let ghost accepted = output::accepted(*batch);
+        let ready = output::records(batch);
+        let ghost after = *batch;
+        release(&mut exit,&mut held);
+        assert(!locked(exit) && held.is_none() && state(exit).available == Some(after));
+        assert(output::intact(after) && output::accepted(after) == accepted);
+        assert(!ready ==> !output::idle(after));
+        assert(log(exit) == events.push(Event::Unlock) + delivery(before.waiting,
+            if before.notify { Some(listeners(after)) } else { None }));
+    } else {
+        assert(state(entry).waiting == Some(*w) && state(entry).available.is_none());
     }
 }
 
