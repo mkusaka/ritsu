@@ -62,7 +62,10 @@ and driver drop. The Loom test covers one locked race, not the driver loop.
 [Ledger](../crates/ritsu-http/src/h2/ledger.rs) checks the actual update
 closure, three-stage reservation and rollback, shrink and page handoff.
 A failed attempt leaves each account untouched or with one matched pair.
-On success each participating account has exactly one new charge. Shrink
+On success each participating account has exactly one new charge. A refusal
+names its cause: `Output` only after both memory claims succeeded, so a
+sender may wait for the queue to drain; `Memory` never touched the queue.
+The wake that ends this wait is tested, not proved. Shrink
 subtracts only the difference on those same accounts, including when the
 new size is zero. A failed output claim now rolls back explicitly through
 that step before constructing the Arc owner. The counter order is unchanged.

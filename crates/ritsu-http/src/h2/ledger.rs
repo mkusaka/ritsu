@@ -57,15 +57,29 @@ pub(super) struct Amount {
     pub(super) output: bool,
 }
 
+/// Memory can stay exhausted. Queued output drains as the peer reads.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Full {
+    Memory,
+    Output,
+}
+
 #[cfg_attr(verus_only, verus_spec(r =>
     requires 0 <= net(*old(server)), 0 <= net(*old(used)), 0 <= net(*old(queued)),
-    ensures r.is_some() ==> r.unwrap() == (Amount { n, output }),
-    transaction(*old(server), *final(server), limit, n, r.is_some()),
-    transaction(*old(used), *final(used), 16777216, n, r.is_some()),
-    transaction(*old(queued), *final(queued), 1048576, n, r.is_some() && output),
-    net(*final(server)) == net(*old(server)) + if r.is_some() { n as int } else { 0 },
-    net(*final(used)) == net(*old(used)) + if r.is_some() { n as int } else { 0 },
-    net(*final(queued)) == net(*old(queued)) + if r.is_some() && output { n as int } else { 0 },
+    ensures r.is_ok() ==> r == Ok::<Amount, Full>(Amount { n, output }),
+    // Output: both memory claims succeeded, so only the queue refused.
+    match r {
+        Err(Full::Output) => output && charges(*final(server)) == charges(*old(server)).push((limit, n))
+            && charges(*final(used)) == charges(*old(used)).push((16777216, n)),
+        Err(Full::Memory) => charges(*final(used)) == charges(*old(used)) && charges(*final(queued)) == charges(*old(queued)),
+        Ok(_) => true,
+    },
+    transaction(*old(server), *final(server), limit, n, r.is_ok()),
+    transaction(*old(used), *final(used), 16777216, n, r.is_ok()),
+    transaction(*old(queued), *final(queued), 1048576, n, r.is_ok() && output),
+    net(*final(server)) == net(*old(server)) + if r.is_ok() { n as int } else { 0 },
+    net(*final(used)) == net(*old(used)) + if r.is_ok() { n as int } else { 0 },
+    net(*final(queued)) == net(*old(queued)) + if r.is_ok() && output { n as int } else { 0 },
 ))]
 pub(super) fn reserve<C: Counter>(
     server: &mut C,
@@ -74,21 +88,21 @@ pub(super) fn reserve<C: Counter>(
     limit: usize,
     n: usize,
     output: bool,
-) -> Option<Amount> {
+) -> Result<Amount, Full> {
     if !server.claim(n, limit) {
-        return None;
+        return Err(Full::Memory);
     }
     if !used.claim(n, 16 * MIB) {
         server.release(n);
-        return None;
+        return Err(Full::Memory);
     }
     let mut amount = Amount { n, output: false };
     if output && !queued.claim(n, MIB) {
         shrink(server, used, queued, &mut amount, 0);
-        return None;
+        return Err(Full::Output);
     }
     amount.output = output;
-    Some(amount)
+    Ok(amount)
 }
 
 #[cfg_attr(verus_only, verus_spec(

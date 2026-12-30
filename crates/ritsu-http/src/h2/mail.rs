@@ -94,6 +94,9 @@ impl Budget {
         self.signalled.swap(false, Acquire);
     }
     pub(crate) fn reserve(self: &Arc<Self>, n: usize, output: bool) -> Option<Charge> {
+        self.charge(n, output).ok()
+    }
+    fn charge(self: &Arc<Self>, n: usize, output: bool) -> Result<Charge, ledger::Full> {
         let amount = ledger::reserve(
             &mut Tally(&self.server.0),
             &mut Tally(&self.used),
@@ -102,20 +105,22 @@ impl Budget {
             n,
             output,
         )?;
-        Some(Charge {
+        Ok(Charge {
             budget: self.clone(),
             amount,
         })
     }
     /// None if the siblings hold all the output. Signal the driver, then wait.
     fn queue(self: &Arc<Self>, n: usize) -> Result<Option<Charge>, ()> {
-        if let Some(charge) = self.reserve(n, true) {
-            return Ok(Some(charge));
+        match self.charge(n, true) {
+            Ok(charge) => Ok(Some(charge)),
+            Err(ledger::Full::Output) => {
+                self.starved.store(true, Relaxed);
+                Ok(None)
+            }
+            // Nothing says when memory returns.
+            Err(ledger::Full::Memory) => Err(()),
         }
-        // The refusal does not name the counter. Without memory, waiting cannot help.
-        self.reserve(n, false).ok_or(())?;
-        self.starved.store(true, Relaxed);
-        Ok(None)
     }
     /// Whether to wake the streams that found the output full. True only with space
     /// for any piece, so that each round of retries admits one and nobody spins.
