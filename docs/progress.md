@@ -4098,13 +4098,16 @@ on arm64 macOS, using stable Rust 1.101.0. Run
 | test(=a_full_runtime_services_a_remote_wake_and_readmits_work)
 | test(=a_release_during_waker_replacement_reaches_both_submitters)
 | test(=dropping_selected_group_admission_releases_the_body_and_services_the_next_waiter)'`
-in each checkout.
+in each checkout. The moving core ran in the public rehearsal, which is not on
+main, so on main this command checks the present core only.
 
 The tests check the aggregate default limit, a foreign wake at capacity,
 registration that releases a seat while replacing an observer, and cleanup
 of a selected but unclaimed group submission. They do not require a worker
 to own a seat or a release to leave an unreserved seat for immediate callers.
-The pre-existing tests remain unchanged. These tests rely on the selected
+The pre-existing admission tests remain unchanged. Two HTTP resource checks
+now open a lazily created queue and event batch before their first count;
+their equality assertions are the same. These tests rely on the selected
 thread schedules and standard waker delivery; they are not liveness proofs.
 Can the Linux and Windows rehearsals preserve these outcomes as well as
 native ring, readiness and shutdown behavior?
