@@ -379,7 +379,7 @@ run, and macOS is not covered. Missing evidence means normal selection.
 ### Current fuzz targets
 
 The 12 targets in the December 29 timing sample were the set at the time.
-Today, when a push selects `fuzz`, it runs all 16 targets, not just those
+Today, when a push selects `fuzz`, it runs all 17 targets, not just those
 whose files changed. The daily and manual long runs use [Fuzzing](../.github/workflows/fuzz.yml),
 not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
 so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
@@ -394,7 +394,8 @@ The last two columns are the default time budgets per target, not measured times
 | HTTP client and pool | `http_client` | Response head and body agree with expected values; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
 | URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
 | HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
-| HTTP/2 codec and stream state, not the async driver | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
+| HTTP/2 codec and stream state | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
+| HTTP/2 connection, the async driver with handlers | `h2_driver` | A scripted peer mixes legal and raw frames with short and blocked reads and writes, late flushes, resets, windows, time and shutdown. Written frames are legal and within the windows, a confirmed reply is flushed whole, budgets return to zero and no poll repeats without progress. A [stable test](../crates/ritsu-http/src/h2/tests.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | HPACK | `hpack` | Field bounds, round-trip and sensitivity preservation | 60 s | 20 min |
 | HTTP/3 control and request frames | `h3_frame` | Split traces agree, frames round-trip and terminal errors persist | 60 s | 20 min |
 | HTTP/3 request stream | `h3_request` | Field validation, body length and stream completion agree | 60 s | 20 min |

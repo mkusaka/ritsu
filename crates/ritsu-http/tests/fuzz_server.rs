@@ -4,6 +4,9 @@ mod common;
 mod properties;
 #[path = "common/replay.rs"]
 mod replay;
+#[allow(dead_code)]
+#[path = "../../ritsu-check/src/rng.rs"]
+mod rng;
 #[path = "common/server.rs"]
 mod server;
 

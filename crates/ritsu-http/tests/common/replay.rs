@@ -1,7 +1,6 @@
 //! Run a fuzz target without a fuzzer: its stored inputs, then changed copies.
-#[path = "../../../ritsu-check/src/rng.rs"]
-#[allow(dead_code)]
-mod rng;
+//! The user names the generator of ritsu-check as the module rng.
+use super::rng::Rng;
 
 /// Shows an input only if a property fails.
 struct Case<'a>(&'a str, &'a [u8]);
@@ -32,7 +31,7 @@ pub fn replay(name: &str, cases: usize, mut run: impl FnMut(&[u8])) {
         seeds.push(std::fs::read(&path).unwrap());
         run(&path.display().to_string(), seeds.last().unwrap());
     }
-    let mut rng = rng::Rng::new(1);
+    let mut rng = Rng::new(1);
     for case in 0..cases {
         let mut data = seeds[rng.below(seeds.len())].clone();
         for _ in 0..1 + rng.below(6) {

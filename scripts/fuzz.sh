@@ -19,8 +19,8 @@ fuzz() {
     local limit memory=2048
     case $1 in
         hpack|qpack|http_server|tls_accept) limit=65536 ;;
-        # The HTTP/2 and HTTP/3 trace comparisons cap input at 4096 bytes.
-        h2_connection|h2_frame|h3_frame|h3_request) limit=4096 ;;
+        # The HTTP/2 and HTTP/3 targets cap input at 4096 bytes.
+        h2_connection|h2_driver|h2_frame|h3_frame|h3_request) limit=4096 ;;
         http_client) limit=16384 memory=16 ;;
         http_request|http_response|http_body|ws_handshake) limit=16384 ;;
         http_url|ws_frames|ws_encode) limit=4096 ;;
