@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison
         default: ritsu,tokio,proto-lazy
       only:
-        description: Regular expression for the scenarios, or burst100 for the paced h2-native screen
+        description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
         default: closed-1000-64
       group:
         description: dissect, threads, instructions, profile, prototype-scaling or h2-native (fixed arms, seven rounds, one worker)
@@ -60,6 +60,15 @@ jobs:
           { git rev-parse HEAD; rustc +"$BASELINE_RUST" -Vv; lscpu; } > host.txt
           args=(--native)
           if [[ "$ONLY" == burst100 ]]; then args+=(--burst100); fi
+          if [[ "$ONLY" == profile ]]; then
+            sudo apt-get update -q
+            sudo apt-get install -qy "linux-tools-$(uname -r)"
+            sudo sysctl -qw kernel.kptr_restrict=0 kernel.perf_event_paranoid=-1
+            perf version >> host.txt
+            python3 perf/h2.py --native --profile --smoke
+            python3 perf/h2.py --native --profile | tee report.txt
+            exit 0
+          fi
           python3 perf/h2.py "${args[@]}" --smoke
           python3 perf/h2.py "${args[@]}" > samples.csv 2> report.txt
           tee -a "$GITHUB_STEP_SUMMARY" < report.txt
