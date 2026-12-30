@@ -74,6 +74,45 @@ fn it_serves_every_executor_and_returns_panics() {
 }
 
 #[test]
+fn dropping_a_published_but_unobserved_result_runs_its_destructor_here() {
+    use std::{
+        future::Future,
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+
+    struct Published(mpsc::Sender<()>);
+    impl Wake for Published {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+        }
+    }
+    struct Output(mpsc::Sender<thread::ThreadId>);
+    impl Drop for Output {
+        fn drop(&mut self) {
+            self.0.send(thread::current().id()).unwrap();
+        }
+    }
+
+    let (release, gate) = mpsc::channel();
+    let (published, ready) = mpsc::channel();
+    let (retired, dropped) = mpsc::channel();
+    let mut wait = Box::pin(blocking::spawn(move || {
+        gate.recv_timeout(LONG).unwrap();
+        Output(retired)
+    }));
+    let waker = Waker::from(Arc::new(Published(published)));
+    assert!(wait
+        .as_mut()
+        .poll(&mut Context::from_waker(&waker))
+        .is_pending());
+    release.send(()).unwrap();
+    ready.recv_timeout(LONG).unwrap();
+    drop(wait);
+    assert_eq!(dropped.recv_timeout(LONG).unwrap(), thread::current().id());
+}
+
+#[test]
 fn a_runtime_does_not_wait_for_the_shared_pool() {
     for start in runtimes::ALL {
         let rt = start(1, 1).unwrap();
