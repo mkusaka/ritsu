@@ -51,10 +51,13 @@ class JoinedScreen(unittest.TestCase):
             arms = ("ritsu", "tokio", "proto-lazy", baseline.ADAPTIVE,
                     baseline.ADAPTIVE + "@w2", baseline.SHARDS)
             paths = []
-            for arch in ("x64", "arm64"):
+            revision = "a" * 64
+            for arch, machine in (("x64", "x86_64"), ("arm64", "aarch64")):
                 for host in range(1, 4):
                     path = root / arch / f"baseline-any-{host}" / "any.csv"
                     path.parent.mkdir(parents=True)
+                    path.with_name("environment.txt").write_text(
+                        f"{revision}\nhost: {machine}-unknown-linux-gnu\nrelease: 1.101.0\n")
                     paths.append(path)
                     with path.open("w", newline="") as file:
                         writer = csv.writer(file)
@@ -72,7 +75,20 @@ class JoinedScreen(unittest.TestCase):
             self.assertEqual({(r['target'], r['cell']) for r in rows},
                              {(8, 'closed-250-64'), (12, 'closed-166-64')})
             bad = paths[-1]
-            bad.write_text(bad.read_text().replace('client_busiest,0.89', 'client_busiest,0.9', 1))
+            env = bad.with_name("environment.txt")
+            metadata = env.read_text()
+            env.write_text(metadata.replace(revision, "b" * 64))
+            with self.assertRaisesRegex(ValueError, 'checkout .+ differs from'):
+                free_depth(root)
+            env.write_text(metadata.replace('aarch64', 'x86_64'))
+            with self.assertRaisesRegex(ValueError, 'need checkout and stable 1.101.0 host metadata'):
+                free_depth(root)
+            env.write_text(metadata)
+            rows = bad.read_text()
+            bad.write_text(rows + rows.splitlines()[1] + '\n')
+            with self.assertRaisesRegex(ValueError, 'repeated ritsu round 0 metric counts'):
+                free_depth(root)
+            bad.write_text(rows.replace('client_busiest,0.89', 'client_busiest,0.9', 1))
             with self.assertRaisesRegex(ValueError, 'only 2 valid common rounds'):
                 free_depth(root)
 

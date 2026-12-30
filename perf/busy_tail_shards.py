@@ -2,6 +2,7 @@
 import csv
 import heapq
 import random
+import re
 from collections import defaultdict, deque
 from functools import cache
 from pathlib import Path
@@ -200,11 +201,20 @@ def free_depth(root):
     arms = ('ritsu', 'tokio', 'proto-lazy', 'proto-lazy-adaptive',
             'proto-lazy-adaptive@w2', 'proto-lazy-shards')
     keys = ('cpu_us', 'p99_us', 'per_second')
-    rows, passes = [], True
-    for arch in ('x64', 'arm64'):
-        paths = sorted((root / arch).glob('baseline-any-*/any.csv'))
-        if len(paths) != 3:
+    rows, passes, revision = [], True, None
+    for arch, machine in (('x64', 'x86_64'), ('arm64', 'aarch64')):
+        paths = [root / arch / f'baseline-any-{host}' / 'any.csv' for host in range(1, 4)]
+        if not all(path.is_file() for path in paths):
             raise ValueError(f'{arch}: need all three same-depth artifacts')
+        for host, path in enumerate(paths, 1):
+            env = path.with_name('environment.txt')
+            lines = env.read_text().splitlines() if env.is_file() else []
+            if (not lines or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', lines[0])
+                    or 'release: 1.101.0' not in lines or f'host: {machine}-unknown-linux-gnu' not in lines):
+                raise ValueError(f'{arch} host {host}: need checkout and stable 1.101.0 host metadata')
+            if revision is not None and lines[0] != revision:
+                raise ValueError(f'{arch} host {host}: checkout {lines[0]} differs from {revision}')
+            revision = lines[0]
         for workers, count in ((8, 250), (12, 166)):
             cell = f'closed-{count}-64'
             hosts = []
@@ -213,7 +223,11 @@ def free_depth(root):
                 with path.open(newline='') as source:
                     for r in csv.DictReader(source):
                         if r['scenario'] == cell:
-                            data[r['runtime'], int(r['round'])][r['metric']] = float(r['value'])
+                            metrics = data[r['runtime'], int(r['round'])]
+                            if r['metric'] in metrics:
+                                raise ValueError(f'{arch} {cell} host {host}: repeated {r["runtime"]} '
+                                                 f'round {r["round"]} metric {r["metric"]}')
+                            metrics[r['metric']] = float(r['value'])
                 pairs = [p for i in range(8) if all((r := data[a, i]).get('counts') == 1
                          and 0 < r['client_busiest'] < .90 and r['busy_workers'] >= 1.8
                          and r['fewest_of_a_connection'] > 0
@@ -242,6 +256,7 @@ def free_depth(root):
                 mid = median(ratios)
                 passes &= mid >= .98 if key == 'per_second' else mid <= 1.03
                 print(f'{arch} {cell} {key}: join/{ref} host ratios {ratios}, median {mid:.3f}')
+    print(f'Same-depth artifacts use checkout {revision} on both architectures')
     return rows, passes
 
 
@@ -301,7 +316,7 @@ def screen(reference, shard_root=None, depth=None):
     if depth is not None:
         try:
             calibrated, depth_passes = free_depth(depth)
-        except (ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError) as error:
             raise SystemExit(f'UNQUALIFIED: {error}; no paid run') from error
     passed = True
     for workers in (8, 12):

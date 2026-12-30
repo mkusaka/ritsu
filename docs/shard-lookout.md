@@ -227,9 +227,13 @@ done
 ```
 
 Once all checks are green, download each architecture's artifacts into its
-subdirectory of `free`. The joined CPU cost and p99/mean residual replace the
-historical fit at the corresponding depth (no second watch discount). The
-replay refuses to substitute the historical fit for missing same-depth data.
+subdirectory of `free`. Keep each `any.csv` with its `environment.txt`.
+Calibration requires hosts 1–3 on both architectures, one checkout revision
+across all six artifacts, stable 1.101.0 for the expected host architecture,
+and no repeated depth metrics. The joined CPU cost and p99/mean residual
+replace the historical fit at the corresponding depth (no second watch
+discount). The replay does not substitute the historical fit for missing
+or mismatched same-depth data.
 
 ```sh
 gh run download "$x64_run" -D free/x64
