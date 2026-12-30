@@ -70,7 +70,10 @@ leave an unnecessarily early alarm. The tree, not that alarm, decides expiry.
 The proof interprets the writer's SeqCst accesses with vstd's `PAtomicU64`
 and a tracked permission belonging to that slot. The scan reads each index
 once. Its inputs are the answers of those loads, **not** an atomic snapshot.
-An addition to an already sampled store can require another scan. `alarm_loom`
+An addition to an already sampled store can require another scan. For a new
+store minimum, `needs_hasten` verifies the driver's comparison with the scan
+result, including equality and an empty scan. This is a local decision, not
+proof that an outstanding wait covers the live minimum. `alarm_loom`
 checks the real scan, alarm lock and earlier cross-store reset together.
 
 ## Range and limits
@@ -125,7 +128,7 @@ positions. This counts direct requests on normal return, not polls.
 
 `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
 checks the root in `library-proofs`. `bash scripts/timer-control.sh` runs the
-25 production-text controls also reached by `io-controls`. Six break wake
+26 production-text controls also reached by `io-controls`. Six break wake
 delivery: drop, omission, lost deferred call, duplicate, exchanged targets
 and draining while the guard is live. The controls require the
 specific failed clause, including skipped ties, lost pushes, stale renewals,

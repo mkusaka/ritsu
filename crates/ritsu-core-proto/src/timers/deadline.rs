@@ -8,6 +8,17 @@ use vstd::prelude::*;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const NEVER: u64 = u64::MAX;
 
+/// Whether a new store minimum needs the driver's hasten path.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out == (sample.is_none() || sample.unwrap() >= due),
+))]
+pub(crate) fn needs_hasten(sample: Option<Instant>, due: Instant) -> bool {
+    match sample {
+        Some(at) => at >= due,
+        None => true,
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out == offset(begin, time), out < NEVER,
 ))]

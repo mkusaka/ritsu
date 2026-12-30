@@ -60,6 +60,7 @@ reject 'self.one.take()' 'None' 'final(self).one.is_none()'
 reject 'publish(p, Some(k.0));' 'publish(p, None);' 'final(p).published(old(p), final(self).timers@)'
 reject 'Some(same(present))' 'Some(true)' 'same.ensures'
 source_file=$src/timers/deadline.rs
+reject 'Some(at) => at >= due' 'Some(at) => at > due' 'out == (sample.is_none()' 'postcondition not satisfied' --verify-only-module deadline --verify-function '*needs_hasten'
 reject 'if first != p.read()' 'if first == p.read()' 'final(p).value() == offset'
 reject 'first.min(stores[i].read_first())' 'first.max(stores[i].read_first())' 'first <= #[trigger]' 'invariant not satisfied'
 reject 'first <= after_begin' 'first < after_begin' 'out == (first <= offset'

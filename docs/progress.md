@@ -3594,3 +3594,12 @@ of a pinned poll. [WebSocket reports](websocket-proof.md#shutdown-and-peer-waits
 preserve distinctions by I/O kind; the adapter and actual timer service are
 tested. Can a poll contract relate the registered deadline and physical
 progress before and after cancellation, rather than just the final result?
+
+## 2026-12-30 — Timer registration decision
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
+verified 50 obligations. `bash scripts/timer-control.sh` rejected 26 changes,
+including skipping a tie in the [registration decision](core-timers-proof.md).
+The existing clock and publication boundaries still apply. The local contract
+does not establish concurrent coverage. What connects the decision to a
+particular wait across changes to other stores? Driver service stays assumed.

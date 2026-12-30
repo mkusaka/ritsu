@@ -469,7 +469,7 @@ impl Driver {
             return alarm;
         }
         // Another store can have an earlier one.
-        if first && self.timers.first().is_none_or(|first| first >= due) {
+        if first && crate::timers::deadline::needs_hasten(self.timers.first(), due) {
             self.hasten(current);
         }
         // Only the first timer of a store can be the first thing that needs a waiter.

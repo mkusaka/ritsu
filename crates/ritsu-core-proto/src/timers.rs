@@ -21,7 +21,7 @@ use std::{
 };
 
 #[path = "timers/deadline.rs"]
-mod deadline;
+pub(crate) mod deadline;
 use deadline::NEVER;
 
 #[path = "timers/detach.rs"]
