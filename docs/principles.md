@@ -168,6 +168,8 @@ Count driver returns separately from task polls: [two event batches per poll](re
 | The same, [SQLite](https://github.com/cloudflare/workerd/blob/d414dccaea47e4ce00b4e9019739efab0c1120f6/src/workerd/io/actor-sqlite.h#L29) | Writes of one turn join one transaction, which nobody asked for |
 | [Bun](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/event_loop/DeferredTaskQueue.rs) | A streamed write goes out at the end of the turn, unless the buffer is full or the program flushes |
 
+Separate receiving bytes from acting on them. A [header in a short read's spare space](http2-native-turns.md#ready-upload-bursts) saved a receive without moving the point where the driver collects credit. Readiness alone does not mean two pages can be decoded in the same turn.
+
 **Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
 Neither may weaken what a completed call promises today.
 

@@ -133,6 +133,15 @@ impl<S: PollRead + PollWrite> Wire<S> {
 
     // A read opens one batch. Launch nothing from it until the suffix is empty.
     fn read(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error> {
+        self.read_into(cx, now, &mut []).map(|_| ())
+    }
+
+    fn read_into(
+        &mut self,
+        cx: &mut Context<'_>,
+        now: u64,
+        header: &mut [u8],
+    ) -> Result<usize, Error> {
         if self.terminal || self.controls.len() >= 128 {
             return Err(FULL);
         }
@@ -143,6 +152,9 @@ impl<S: PollRead + PollWrite> Wire<S> {
         }
         if self.pos == self.end {
             let dst = match self.incoming {
+                Some((_, flags, len, filled)) if flags & 1 == 0 && len < PAGE / 2 => {
+                    &mut self.buf[filled..len + header.len()]
+                }
                 Some((_, _, len, filled)) => &mut self.buf[filled..len],
                 // A full DATA frame needs two reads anyway. Split before the body
                 // rather than moving almost a page to fit its last nine bytes.
@@ -156,6 +168,17 @@ impl<S: PollRead + PollWrite> Wire<S> {
                     self.next_header = false;
                     self.pos = 0;
                     self.end = n;
+                    if let Some((_, _, len, filled)) = self.incoming {
+                        if n > len - filled {
+                            // The page may move to the mailbox before the next turn.
+                            return Ok(ledger::split_header(
+                                dst,
+                                &mut self.end,
+                                len - filled,
+                                header,
+                            ));
+                        }
+                    }
                 }
                 Poll::Pending => {
                     self.pos = 0;
@@ -163,7 +186,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
                 }
             }
         }
-        Ok(())
+        Ok(0)
     }
 
     fn next(&mut self, now: u64) -> Result<Option<Frame<'_>>, Error> {

@@ -97,6 +97,58 @@ grace. Refresh the registration on a waker change. A virtual-clock test
 checks the original wake at 1000 ms and a new 7 ms grace. These are tests,
 not a proof of async wake delivery or evidence about CPU or p99.
 
+## Ready upload bursts
+
+`cargo +stable test --locked -p ritsu-http --lib upload_counts -- --nocapture`
+compares the paced POST below with 32 bursts of two pages. At 87c8a14b
+we expect deferring notification to save nothing unless at least two
+pages reach the same reader in a turn. Require fewer delivery wakes or
+successful reads with unchanged updates, bytes, EOF and turn bounds.
+Count only body delivery (initial poll included, no reply); poll on wake,
+rearm once when input remains, collect credit between bursts. These are
+socket replay counts, not scheduler or latency measurements.
+
+1. With both 16 KiB DATA frames ready, 128 successful reads took 128
+   input turns with 64 delivery wakes, 65 handler polls and 33 updates.
+   A second layout splits the second page at one byte as at a window
+   boundary: 192 reads, 160 turns, 96 wakes, 97 polls and 33 updates.
+2. `Driver::input` decodes one buffer. A full payload fills it. `run`
+   can rearm after collection but cannot decode that read until next turn.
+   Even the prefetched one-byte DATA ends its own delivery turn.
+3. Moving `notify_one` to the loop exit thus still wakes once per delivery.
+   For multiple small frames a waiting reader is already taken on the
+   first notification unless it runs and waits again concurrently.
+4. Waiting across turns for another page would delay a lone page, possibly
+   behind credit that only consumption can release. Decoding another buffer
+   would change the fairness and collection rules. Keep immediate delivery;
+   the paced test checks a wake before the next frame is supplied.
+
+### Carry the next header after a short payload
+
+Against d76f3d53 predict one fewer receive per ready short remainder,
+not fewer turns. In the split layout the count fell from **192 to 160**;
+160 input turns, 96 wakes, 97 polls and 33 updates stayed fixed. Both
+full-page schedules above and below were unchanged. The 32 splits are
+synthetic: a peer waiting for credit may have no next header ready.
+These counts cannot predict how often that happens on a real connection.
+
+`PollRead` takes one contiguous destination. A full page has no spare
+nine bytes; enlarging every page that can move to a reader would change
+memory accounting. Instead `read_into` uses the existing space after
+non-final direct DATA below half a page. Only the input pass offers room
+for a header, never the rearm. Save at most nine bytes on the stack before
+the mailbox can take the page. Put them back, even after stream reset,
+with the receipt deadline and leave decoding until after collection. No
+extra read, decode or wait for a slow peer. The existing codec handles a
+split header; `remainder_keeps_every_prefix_of_the_following_header`
+checks all nine nonempty prefixes across a pause and a cancelled read.
+
+The executable `ledger::split_header` proof covers the exact suffix and
+payload boundary given valid slice lengths. The negative control in
+`scripts/h2-output-control.sh` copies the prefix instead. Poll lengths,
+the driver's save and restore, scheduling and credit timing are tested,
+not established by this proof.
+
 ## One less probe between upload pages
 
 The warm 1 MiB POST now takes **205 mailbox locks instead of 268** at
@@ -129,7 +181,7 @@ The profiles do not count hyper handler polls, wakes or page charges. Neither
 near-zero plain copy samples nor zero samples in a native-specific group
 establish zero work. See [bulk counts](http2-measure.md#bulk-body-counts):
 16 KiB moved and 28 window updates with short remainders, a different peer
-schedule. Keep separate header reads and collect before the next full page:
+schedule. Keep separate header reads after full pages and collect before the next full page:
 reading ahead previously raised updates to 48. There is no spare page in
 the single input buffer. Keep all 64 reservations and refunds in this replay.
 

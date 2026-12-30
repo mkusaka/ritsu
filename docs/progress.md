@@ -3633,3 +3633,14 @@ not the destructor. No new trusted declarations. Can a receipt link an
 opaque wake to the same live allocation through cancellation? The
 [reduced failures](core-park-proof.md#from-a-queue-value-to-a-task-allocation)
 also separate queue identity from stock accounting.
+
+## 2026-12-30 — Ready HTTP/2 upload bursts
+
+`cargo +stable test --locked -p ritsu-http --lib upload_counts -- --nocapture`
+counts [two ready pages](http2-native-turns.md#ready-upload-bursts): 64 delivery
+wakes still require 64 distinct input turns with DATA. Splitting the second
+page at one byte saves 32 receives versus the same split before read-ahead,
+not a wake or update. `python3 scripts/run-proofs.py crates/ritsu-http/proofs/{h2_output,h2_refunds}.rs`
+checks the suffix split and existing page and charge rules, not socket
+readiness or notification. How often is another header already available
+when a real peer spends its last window bytes?

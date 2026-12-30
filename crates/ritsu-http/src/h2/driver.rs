@@ -169,7 +169,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
             }
         }
-        self.wire.read(cx, now)?;
+        let mut header = [0; 9];
+        let ahead = self.wire.read_into(cx, now, &mut header)?;
         let mut blocks = 0;
         self.frames = 0;
         // 16 KiB read, two 64 KiB decodes, leaving room for 96 KiB of writes.
@@ -265,6 +266,14 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 Action::Reset(id, e) => self.reset(id, e),
             }
+        }
+        if ahead != 0 {
+            // Keep collection before decoding the next frame, even on reset.
+            self.wire.buf[..ahead].copy_from_slice(&header[..ahead]);
+            self.wire.pos = 0;
+            self.wire.end = ahead;
+            self.wire.next_header = false;
+            self.wire.partial = Some(now);
         }
         Ok(())
     }

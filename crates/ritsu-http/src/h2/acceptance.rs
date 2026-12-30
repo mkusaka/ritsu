@@ -865,6 +865,40 @@ fn window_remainders_preserve_page_alignment() {
 }
 
 #[test]
+fn remainder_keeps_every_prefix_of_the_following_header() {
+    for prefix in 1..=9 {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        let mut x = rx.try_recv().unwrap();
+        d.wire.io.frame(0, 0, 1, &[42]);
+        d.wire.io.frame(0, 1, 1, &[43; PAGE]);
+        d.wire.io.read = 9;
+        d.wire.read(&mut cx(), 1).unwrap();
+        d.wire.io.read = 1 + prefix;
+        d.turn(&mut cx(), 2, &h).unwrap();
+        assert_eq!(d.wire.end, prefix);
+        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [42]);
+        d.wire.io.read = 0;
+        d.turn(&mut cx(), 3, &h).unwrap();
+        assert_eq!(d.wire.deadline(), 10002);
+        assert!(std::pin::pin!(x.read_chunk()).poll(&mut cx()).is_pending());
+        d.wire.io.read = PAGE;
+        for _ in 0..2 {
+            d.turn(&mut cx(), 4, &h).unwrap();
+        }
+        assert_eq!(rt.block_on(x.read_chunk()).unwrap(), [43; PAGE]);
+        assert!(rt.block_on(x.read_chunk()).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn split_data_moves_the_read_page_and_preserves_the_next_frame() {
     for first in [5, 9, 10, PAGE] {
         let (rt, mut d) = setup();

@@ -137,6 +137,23 @@ pub(super) fn shrink<C: Counter>(
     }
 }
 
+#[cfg_attr(verus_only, verus_spec(n =>
+    requires remaining < *old(end) <= input.len(), *old(end) - remaining <= old(header).len(),
+    ensures *final(end) == remaining, n + remaining == *old(end), n <= final(header).len(),
+        final(header)@.take(n as int) == input@.subrange(remaining as int, *old(end) as int),
+))]
+pub(super) fn split_header(
+    input: &[u8],
+    end: &mut usize,
+    remaining: usize,
+    header: &mut [u8],
+) -> usize {
+    let n = *end - remaining;
+    header[..n].copy_from_slice(&input[remaining..*end]);
+    *end = remaining;
+    n
+}
+
 // Hand the charge back to the reader, not to the recipient of the Vec.
 #[cfg_attr(verus_only, verus_spec(r =>
     requires old(pages)@.len() > 0 ==> *old(offset) <= old(pages)@[0].0.len()
