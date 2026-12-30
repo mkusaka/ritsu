@@ -397,7 +397,7 @@ def comparison(old, new, top):
             print(*key, name, *(f"{x:+.2f}" for x in delta), sep="\t")
 
 
-def archived(ref, source):
+def archived(ref, source, *, legacy=True):
     # Archive, not checkout: this never changes refs, the index or another worktree.
     sha = run("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}", stdout=subprocess.PIPE).stdout.strip()
     source.mkdir()
@@ -407,6 +407,8 @@ def archived(ref, source):
     extract.check_returncode()
     if p.wait():
         raise RuntimeError(f"cannot archive {sha}")
+    if not legacy:
+        return sha
     for path in HARNESS:
         target = source / path
         if not target.resolve().is_relative_to(source.resolve()):

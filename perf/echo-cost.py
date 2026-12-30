@@ -137,6 +137,7 @@ def main():
     parser.add_argument("--mode", choices=("park", "train"), action="append")
     parser.add_argument("--sizes", nargs="+", type=int, default=[256, 512, 1024])
     parser.add_argument("--target-dir", type=Path, help="optional reusable Cargo target directory")
+    parser.add_argument("--ref", help="build an archive of this revision instead of the worktree")
     args = parser.parse_args()
     if sorted(set(args.sizes)) != args.sizes or min(args.sizes) <= 0:
         parser.error("sizes must be positive and increasing")
@@ -144,14 +145,16 @@ def main():
     with tempfile.TemporaryDirectory(prefix="echo-cost-") as tmp:
         scratch = Path(tmp)
         target = args.target_dir or scratch / "target"
-        print("#", cost.run("git", "-C", cost.ROOT, "rev-parse", "HEAD", capture_output=True).stdout.strip(),
-              cost.run("rustc", "+" + cost.toolchain(), "-vV", capture_output=True).stdout.replace("\n", " ").strip())
+        root = scratch / "source" if args.ref else cost.ROOT
+        rev = (cost.archived(args.ref, root, legacy=False) if args.ref else
+               cost.run("git", "-C", root, "rev-parse", "HEAD", capture_output=True).stdout.strip() + "+worktree")
+        print("#", rev, cost.run("rustc", "+" + cost.toolchain(), "-vV", capture_output=True).stdout.replace("\n", " ").strip())
         print("core\top\tmode\tn\tkind\tname\tcount", flush=True)
         for feature, selected in (("cost-map", CORES[:3]), ("echo-cost", CORES[3:])):
             group = [core for core in cores if core in selected]
             if not group:
                 continue
-            binary = cost.build(cost.ROOT, target, feature=feature)
+            binary = cost.build(root, target, feature=feature)
             asm = cost.run("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", binary, capture_output=True).stdout
             code = cost.disassemble(asm.splitlines())
             for core in group:
