@@ -233,6 +233,18 @@ handle. `no_waker_stays_behind_after_the_end`,
 `detach_on_either_side_of_finish_and_join_after_take` exercise these paths,
 not all races. No new verifier axiom.
 
+### Supervisor run events
+
+[Run phases](core-scopes-proof.md#supervisor-runs) require one matching end
+per outstanding run, no restart after terminal removal, and no early end
+from a still-live task on a restart path. Start and stop tokens must match.
+The clock must give monotone times and classify expiry by saturated elapsed
+time at least the configured window. The budget is fixed per child. No new
+axiom models the clock, abort hook, unwind, result conversion or select loop.
+See `spawned_children_are_aborted_after_the_grace_period_and_destroyed_first`,
+`a_group_restart_waits_for_an_aborted_child_until_the_shutdown`,
+`old_restarts_leave_the_window` and `an_explicit_limit_still_stops_the_group`.
+
 ### Recent ownership and service boundaries
 
 - Optional inline readiness relies on a descriptor-local mutex and

@@ -5,7 +5,25 @@ import runpy
 refuse = runpy.run_path(str(Path(__file__).with_name("wrong_rules.py")))["refuse"]
 CORE = "crates/ritsu-core-proto"
 
+
+def supervisor_controls():
+    for routine, wrong in [
+        ("begin", [("start over an outstanding run", "_ => return None,", "_ => {}")]),
+        ("stop", [("leave a cancelled run eligible", "let mut previous = Self::Stopping;",
+                   "let Self::Running { since, .. } = *self else { return None }; let mut previous = Self::Waiting(since);")]),
+        ("finish", [("ignore shutdown after a stop", "return Err(reason);", "return Ok(None);")]),
+        ("charge", [
+            ("exceed the restart limit", "recent.len() >= max", "recent.len() > max"),
+            ("forget the newest restart", "recent.push_back(now);", ""),
+            ("expire a live restart", "!expired(recent[0])", "expired(recent[0])"),
+        ]),
+    ]:
+        refuse("crates/ritsu", "src/supervisor/restarts.rs", "proofs/supervisor_runs.rs", wrong,
+               "--verify-only-module", "restarts", "--verify-function", f"*{routine}")
+
+
 if __name__ == "__main__":
+    supervisor_controls()
     refuse(CORE, "src/term/steps.rs", "proofs/term.rs", [
         ("admit after expiry", "if over {\n            return Err(member);", "if false {\n            return Err(member);"),
         ("retire a different task", "self.members.remove(&number)", "self.members.remove(&0)"),
