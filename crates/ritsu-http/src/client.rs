@@ -228,6 +228,10 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                 return Err(Error::UnexpectedInterim);
             }
         }
+        // The peer may agree before it has taken the whole request.
+        if !self.upload.is_complete() {
+            self.send_rest().await?;
+        }
         let stream = Upgraded::new(self.io.into_parts());
         Ok(Upgrade::Accepted(head, stream))
     }
@@ -370,15 +374,19 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         if !self.body.is_done() || !self.io.buffered().is_empty() {
             return Err(Error::InvalidState("the response has not been read"));
         }
-        let result = match self.receive(Wait::Sent).await {
-            Ok(_) => match self.upload.take_failure() {
-                None => return Ok(()),
-                Some(error) => Err(error.into()),
-            },
-            Err(error) => Err(error),
-        };
-        self.phase = advance(self.phase, Event::Fail);
+        let result = self.send_rest().await;
+        if result.is_err() {
+            self.phase = advance(self.phase, Event::Fail);
+        }
         result
+    }
+
+    async fn send_rest(&mut self) -> Result<(), Error> {
+        self.receive(Wait::Sent).await?;
+        match self.upload.take_failure() {
+            None => Ok(()),
+            Some(error) => Err(error.into()),
+        }
     }
 
     /// Read the rest of the response body into memory. A longer body fails
