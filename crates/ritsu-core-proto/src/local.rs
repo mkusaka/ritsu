@@ -6,7 +6,7 @@
 use crate::{
     runtime::start_pinned,
     slab::Slab,
-    task::{AbortHandle, Handle, JoinError},
+    task::{discard, AbortHandle, Handle, JoinError},
 };
 use pin_project_lite::pin_project;
 use std::{
@@ -42,9 +42,10 @@ where
         let mut this = self.project();
         let future = this.future.as_mut().as_pin_mut();
         let output = ready!(future.expect("polled after its end").poll(context));
+        // First, so that a panic of the destructor does not drop the output while it unwinds.
+        *this.output = Some(output);
         // The destructor runs here, on the worker and before the handle is told.
         this.future.set(None);
-        *this.output = Some(output);
         Poll::Ready(())
     }
 
@@ -81,27 +82,45 @@ impl Future for Number {
         // The table is free during the poll, which can start local tasks.
         let job =
             JOBS.with_borrow_mut(|all| all.get_mut(self.0).and_then(|entry| entry.job.take()));
-        let mut job = job.expect("a local task ran on another thread");
-        let result = job.as_mut().poll(context);
+        let mut polled = Polled {
+            number: self.0,
+            job: Some(job.expect("a local task ran on another thread")),
+            ended: false,
+        };
+        let result = polled.job.as_mut().unwrap().as_mut().poll(context);
+        polled.ended = result.is_ready();
+        result
+    }
+}
+
+/// Puts the job back, also after a panic. Then the task destroys it outside of the unwinding,
+/// where a second panic does not end the process.
+struct Polled {
+    number: u32,
+    job: Option<Pin<Box<dyn Run>>>,
+    ended: bool,
+}
+
+impl Drop for Polled {
+    fn drop(&mut self) {
         JOBS.with_borrow_mut(|all| {
-            if let Some(entry) = all.get_mut(self.0) {
-                entry.job = Some(job);
-                entry.ended = result.is_ready();
+            if let Some(entry) = all.get_mut(self.number) {
+                entry.job = self.job.take();
+                entry.ended = self.ended;
             }
         });
-        result
     }
 }
 
 impl Drop for Number {
     fn drop(&mut self) {
-        release(self.0, |entry| !(entry.ended && entry.wanted));
+        drop(release(self.0, |entry| !(entry.ended && entry.wanted)));
     }
 }
 
-/// Remove an entry if nobody needs it any more. Its value is dropped when the table is
-/// free again.
-fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) {
+/// Remove an entry if nobody needs it any more. The caller drops it, when the table is free
+/// again.
+fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) -> Option<Entry> {
     let removed = JOBS.try_with(|all| {
         let mut all = all.borrow_mut();
         match all.get_mut(number).map(is_over) {
@@ -109,7 +128,7 @@ fn release(number: u32, is_over: impl FnOnce(&mut Entry) -> bool) {
             _ => None,
         }
     });
-    drop(removed);
+    removed.ok().flatten()
 }
 
 /// A task that stays on its worker. Its handle cannot leave the thread either.
@@ -180,14 +199,15 @@ impl<T> LocalTask<T> {
         }
     }
 
+    /// As for every output that nobody takes, a panic of its destructor is reported and stays here.
     fn forget(&self) {
-        release(self.number, |entry| {
+        discard(release(self.number, |entry| {
             if entry.id != self.id {
                 return false;
             }
             entry.wanted = false;
             entry.ended
-        });
+        }));
     }
 }
 

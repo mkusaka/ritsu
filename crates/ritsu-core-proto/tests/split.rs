@@ -239,6 +239,26 @@ fn nothing_asked_for_is_nothing_read_at_once() {
     });
 }
 
+/// The system takes a limited number of buffers in one call. Such a read fills all that it was
+/// given, so more can be there.
+#[test]
+fn a_read_into_more_buffers_than_one_call_takes_leaves_the_rest_readable() {
+    run(async {
+        let (mut a, mut b) = tcp_pair();
+        // Only a stream that has waited trusts a short read.
+        assert!(soon(a.read(&mut [0; 1])).await.is_none());
+        b.write_all(&[7; 2000]).await.unwrap();
+        sleep(Duration::from_millis(20)).await;
+        let mut bytes = [0; 2000];
+        let mut parts: Vec<_> = bytes.chunks_mut(1).map(IoSliceMut::new).collect();
+        let count = a.split().0.read_vectored(&mut parts).await.unwrap();
+        assert!(count < 2000, "one call took all buffers");
+        let mut rest = vec![0; 2000 - count];
+        let read = soon(a.read_exact(&mut rest)).await;
+        read.expect("the rest has arrived already").unwrap();
+    });
+}
+
 /// A dropped read has taken nothing, on either half.
 #[test]
 fn a_dropped_read_loses_nothing() {

@@ -14,6 +14,7 @@
 //! | Condition | Otherwise |
 //! | --- | --- |
 //! | The caller says so. Only the plain reads and writes of a TCP stream do | Pipes, terminals and datagrams return short although more is there. A Unix stream does it at a passed descriptor |
+//! | All of the bytes asked for were passed to the kernel | It takes 1,024 buffers in one call, and more can be there |
 //! | Edge-triggered epoll or kqueue | Another driver would not report the rest |
 //! | More than 0 and less than 1 GiB | 0 is the end, and the kernel cuts very long transfers |
 //! | No end of the stream was reported | It came in the same edge, and none follows |
@@ -314,7 +315,8 @@ impl<S: Watch> Io<S> {
     /// Run an operation when the source is ready, until it does not block.
     ///
     /// `asked` turns on the shortcut for short transfers. Give the number of bytes only
-    /// for a plain read or write of a TCP stream, and None for everything else.
+    /// for a plain read or write of a TCP stream, and None for everything else. Do not count
+    /// buffers that one call cannot take.
     pub fn poll_io(
         &mut self,
         context: &mut Context<'_>,

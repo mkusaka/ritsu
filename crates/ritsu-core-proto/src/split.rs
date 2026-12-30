@@ -114,6 +114,12 @@ pub(crate) fn own<S: Stream>(stream: S) -> (OwnedReadHalf<S>, OwnedWriteHalf<S>)
 // The futures below are made by hand and not from nested async functions, which keep a copy of
 // each argument at each level. A connection that waits holds one of them.
 
+/// What one call can transfer. The standard library passes on 1,024 parts at most, so bytes in
+/// later ones do not make a transfer short.
+fn asked(sizes: impl Iterator<Item = usize>) -> usize {
+    sizes.take(1024).sum()
+}
+
 /// The caller has the only way to read.
 pub(crate) fn poll_read<S: Stream>(
     stream: &S,
@@ -124,7 +130,7 @@ pub(crate) fn poll_read<S: Stream>(
     if parts.iter().all(|part| part.is_empty()) {
         return Poll::Ready(Ok(0));
     }
-    let asked = parts.iter().map(|part| part.len()).sum();
+    let asked = asked(parts.iter().map(|part| part.len()));
     let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked);
     let read = |handle: &S::Handle| S::read(handle, parts);
     let io = stream.io();
@@ -137,7 +143,7 @@ pub(crate) fn poll_write<S: Stream>(
     context: &mut Context<'_>,
     parts: &[IoSlice<'_>],
 ) -> Poll<io::Result<usize>> {
-    let asked = parts.iter().map(|part| part.len()).sum();
+    let asked = asked(parts.iter().map(|part| part.len()));
     let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked);
     let write = |handle: &S::Handle| S::write(handle, parts);
     let io = stream.io();
