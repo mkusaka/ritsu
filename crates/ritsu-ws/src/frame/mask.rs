@@ -55,7 +55,8 @@ fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
             bytes@.skip(i as int) == old(bytes)@.skip(i as int),
         decreases bytes.len() - i,
     ))]
-    while bytes.len() - i >= 16 {
+    // Hoist the last valid start so the slice needs no second bounds check.
+    while bytes.len() >= 16 && i <= bytes.len() - 16 {
         #[cfg(verus_only)]
         proof_decl! { let ghost start = i as int; let ghost original = old(bytes)@; }
         #[cfg(verus_only)]

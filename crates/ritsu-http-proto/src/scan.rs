@@ -288,6 +288,8 @@ impl<T> Head<T> {
         self.cr || self.start.is_some() || !self.incoming.is_empty()
     }
 
+    // Keep the completed head in the caller rather than returning a second large Result.
+    #[inline]
     pub(super) fn parse(
         &mut self,
         input: &[u8],
@@ -308,6 +310,7 @@ impl<T> Head<T> {
         ensures out.is_some() == (self.failure.is_none() && input.len()>0 && self.incoming.content().len()==0),
             out.is_some() ==> out.unwrap() <= self.limits.head_bytes-self.total+12*(self.limits.headers+1) && out.unwrap() <= isize::MAX,
     ))]
+    #[inline]
     fn reservation(&self, input: &[u8]) -> Option<usize> {
         if self.failure.is_none() && !input.is_empty() && self.incoming.is_empty() {
             Some(head_size(
@@ -328,6 +331,7 @@ impl<T> Head<T> {
             out.is_some(), out.unwrap().1.wf(), out.unwrap().0 == old(self).start.unwrap(),
             out.unwrap().1.raw_bytes() == old(self).incoming.records(),
     ))]
+    #[inline]
     pub(super) fn finish(&mut self, empty: Incoming) -> Option<(T, Headers)> {
         self.total = 0;
         let headers = self.incoming.take(empty);
