@@ -4,11 +4,78 @@ use ritsu::{
     channel::{self, actor, broadcast, mpsc, oneshot, pipe, priority, spsc},
     fs::FileSystem,
     io::{BufReader, BufferPool},
-    supervisor::{ChildSpec, Restart},
+    supervisor::{ChildSpec, Restart, Supervisor},
+    sync::CancellationToken,
     time::{timeout, Interval, MissedTick, RateLimiter},
     LocalExecutor, Runtime,
 };
-use std::{future::pending, io::ErrorKind, panic::catch_unwind, time::Duration};
+use std::{
+    future::pending,
+    io::ErrorKind,
+    panic::{catch_unwind, AssertUnwindSafe},
+    time::Duration,
+};
+
+#[test]
+fn recursive_entry_panics_without_poisoning_the_executor() {
+    let ex = LocalExecutor::new();
+    for spin in [false, true] {
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            ex.run_until(async {
+                if spin {
+                    ex.run_until_with_spin_budget(async {}, 1);
+                } else {
+                    ex.run_until(async {});
+                }
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(ex.run_until(async { 42 }), 42);
+    }
+}
+
+#[test]
+fn restart_callback_panic_drops_the_other_child() {
+    let group = Supervisor::new(CancellationToken::new()).on_restart(|_, _| panic!("restart"));
+    let (tx, rx) = oneshot::channel::<()>();
+    let mut sender = Some(tx);
+    let spec = ChildSpec::new(Restart::OnFailure);
+    group.add(spec, move |_| {
+        let guard = sender.take().unwrap();
+        async move {
+            let _guard = guard;
+            pending().await
+        }
+    });
+    group.add(spec, |_| async { Err(()) });
+    let ex = LocalExecutor::new();
+    let panic = catch_unwind(AssertUnwindSafe(|| ex.run_until(group.run()))).unwrap_err();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"restart"));
+    assert_eq!(
+        ex.run_until(timeout(Duration::from_secs(5), rx)),
+        Ok(Err(oneshot::Closed))
+    );
+}
+
+#[test]
+fn ordered_set_skips_a_panicking_child() {
+    let mut set = ritsu::future::OrderedSet::new(2.try_into().unwrap());
+    for n in [0, 1] {
+        assert!(set
+            .try_push(async move {
+                assert_ne!(n, 0);
+                n
+            })
+            .is_ok());
+    }
+    let ex = LocalExecutor::new();
+    assert!(catch_unwind(AssertUnwindSafe(|| ex.run_until(set.next()))).is_err());
+    assert_eq!(
+        ex.run_until(timeout(Duration::from_secs(5), set.next())),
+        Ok(Some(1))
+    );
+    assert!(set.is_empty());
+}
 
 #[test]
 fn default_slots_are_per_worker() {
