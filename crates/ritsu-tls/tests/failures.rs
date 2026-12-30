@@ -159,11 +159,17 @@ fn exhausted_tls12_keys_end_the_stream_cleanly() {
             try_join(connector.connect(name("localhost"), a), acceptor.accept(b))
                 .await
                 .unwrap();
+        let outgoing = client.get_ref().outgoing();
+        let (_idle, writer) = client.split();
         let mut accepted = 0;
         let error = loop {
-            match client.write(b"x").await {
+            let before = outgoing.buffered();
+            match writer.write(b"x").await {
                 Ok(count) => accepted += count,
-                Err(error) => break error,
+                Err(error) => {
+                    assert!(outgoing.buffered() > before, "close not sent on rejection");
+                    break error;
+                }
             }
         };
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);

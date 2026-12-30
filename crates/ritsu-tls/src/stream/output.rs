@@ -57,6 +57,8 @@ pub(super) fn drain<C: Queue>(conn: &mut C, buffer: &mut Vec<u8>) {
 
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) trait Records: Sized {
+    type Guard;
+
     #[cfg_attr(verus_only, verus_spec(ready =>
         requires !staged(*old(self)),
         ensures !staged(*final(self)), idle(*final(self)) == ready,
@@ -79,8 +81,9 @@ pub(super) trait Records: Sized {
             sent(*final(self)) == sent(*old(self)),
             collected(*final(self)) == collected(*old(self)) + remaining(*final(self)),
             more == (remaining(*final(self)).len() > 0),
+            guard.is_some() && !closed(*old(self)) ==> remaining(*final(self)) == queued(guard.unwrap()),
     ))]
-    fn collect(&mut self) -> bool;
+    fn collect(&mut self, guard: Option<Self::Guard>) -> bool;
 
     #[cfg_attr(verus_only, verus_spec(
         requires idle(*old(self)), !failed(*old(self)), staged(*old(self)),
@@ -113,7 +116,7 @@ pub(super) fn records<S: Records>(io: &mut S) -> bool {
         if !io.poll_idle() {
             return false;
         }
-        if io.failed() || !io.collect() {
+        if io.failed() || !io.collect(None) {
             return true;
         }
         io.start();
@@ -134,12 +137,29 @@ pub(super) trait Writer<P, E>: Records {
     #[cfg_attr(verus_only, verus_spec(out =>
         requires idle(*old(self)), !closed(*old(self)), !failed(*old(self)), remaining(*old(self)).len() == 0,
         ensures unchanged(*old(self), *final(self)),
-            match out {
+            match out.0 {
                 Ok(n) => n <= 64 * 1024 && n <= offered(parts@).len() && accepted(*final(self)) == accepted(*old(self)) + offered(parts@).take(n as int),
                 Err(_) => accepted(*final(self)) == accepted(*old(self)),
             },
     ))]
-    fn accept(&mut self, parts: &[P]) -> Result<usize, E>;
+    fn accept(&mut self, parts: &[P]) -> (Result<usize, E>, Self::Guard);
+}
+
+// Include the entire queue at acceptance, even if the first poll blocks
+// or a concurrent read adds control records before the next collection.
+#[cfg_attr(verus_only, verus_spec(ready =>
+    requires intact(*old(io)), idle(*old(io)), !failed(*old(io)), !closed(*old(io)),
+        remaining(*old(io)).len() == 0,
+    ensures intact(*final(io)), ready == idle(*final(io)), accepted(*final(io)) == accepted(*old(io)),
+        (collected(*old(io)) + queued(guard)).is_prefix_of(collected(*final(io))),
+        !failed(*final(io)) ==> sent(*old(io)).is_prefix_of(sent(*final(io))),
+))]
+fn first_batch<S: Records>(io: &mut S, guard: S::Guard) -> bool {
+    if !io.collect(Some(guard)) {
+        return true;
+    }
+    io.start();
+    records(io)
 }
 
 /// No path to Pending after acceptance. A synchronous send error can mask
@@ -165,8 +185,9 @@ pub(super) fn write<P, E, S: Writer<P, E>>(io: &mut S, parts: &[P]) -> Option<Re
     if let Err(error) = io.check() {
         return Some(Err(error));
     }
-    let result = io.accept(parts);
-    let _ = records(io);
+    // Even an acceptance error can queue a close. Release the guard before start.
+    let (result, guard) = io.accept(parts);
+    let _ = first_batch(io, guard);
     if let Err(error) = io.check() {
         return Some(Err(error));
     }

@@ -164,6 +164,49 @@ fn a_failed_send_is_permanent_but_received_data_stays_readable() {
 }
 
 #[test]
+fn a_reader_sends_the_alert_without_a_writer_poll() {
+    run(async {
+        let (client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let outgoing = client.get_ref().outgoing();
+        let (mut reader, _idle) = client.into_split();
+        server.write_all(b"bad").await.unwrap();
+        server.get_ref().outgoing().corrupt();
+        assert_eq!(outgoing.buffered(), 0);
+        let error = reader.read(&mut [0]).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(outgoing.buffered() > 0);
+        let alert = server.read(&mut [0]).await.unwrap_err();
+        assert!(alert.to_string().contains("BadRecordMac"), "{alert}");
+    });
+}
+
+#[test]
+fn a_reader_finishes_a_cancelled_writers_close() {
+    run(async {
+        let (client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();
+        let tap = client.get_ref().outgoing();
+        let (mut reader, mut writer) = client.into_split();
+        writer.write_all(b"x").await.unwrap();
+        assert!(tap.buffered() > 0, "first batch needed a reader poll");
+        server.read_exact(&mut [0]).await.unwrap();
+        tap.resize(0);
+        {
+            let mut close = std::pin::pin!(writer.shutdown());
+            std::future::poll_fn(|cx| {
+                assert!(std::future::Future::poll(close.as_mut(), cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+        }
+        tap.resize(4096);
+        server.write_all(b"y").await.unwrap();
+        reader.read_exact(&mut [0]).await.unwrap();
+        assert!(tap.buffered() > 0, "read skipped a suspended close");
+        assert_eq!(server.read(&mut [0]).await.unwrap(), 0);
+    });
+}
+
+#[test]
 fn a_corrupt_record_fails_both_peers() {
     run(async {
         let (mut client, mut server) = pair(SMOOTH, SMOOTH).await.unwrap();

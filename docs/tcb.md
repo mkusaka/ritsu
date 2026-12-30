@@ -38,7 +38,11 @@ logic or generated code. Inspect safety comments on every change.
   must report errors faithfully. The poll and stream tests exercise these
   premises; Verus does not check rustls, the mutex guards or the implementation
   of the trait. `Records` and `Writer` similarly describe `Batch` under the
-  sender lock. They require FIFO collection, exclusive transfer to the pinned
+  exclusive sender loan. The guarded case of FIFO collection projects the
+  queue of the same session guard returned by `accept`; `drain` checks its
+  exact append under the `Queue` contract. `Batch` drops that guard before
+  `start`. The idle probe uses the same `wants_write` observation under both
+  locks. They require FIFO collection, exclusive transfer to the pinned
   send, conservation across short polls up to permanent failure, and the
   rustls vectored prefix contract. Cancellation, duplex and failure tests
   exercise these premises. `Input` requires a bounded poll read with no

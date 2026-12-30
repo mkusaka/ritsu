@@ -70,7 +70,7 @@ fn packet_and_poll<C:session_steps::Packets<F>,F:session_steps::Error<E>,E,G:Gat
 
 // Compose the three calls of push. Project the loan through its Batch for
 // records. Other polls can change both obligations before Drop reacquires.
-fn push<G:Gate>(mut entry:G, w:&G::Waiter, mut exit:G)
+fn push<G:Gate,C:output::Queue>(mut entry:G, w:&G::Waiter, mut exit:G, session:Option<&C>)
     where G::Sender: output::Records,
     requires !locked(entry), clean(state(entry)), !locked(exit), state(exit).available.is_none(),
         state(entry).available.is_some() ==> output::intact(state(entry).available.unwrap()),
@@ -79,7 +79,20 @@ fn push<G:Gate>(mut entry:G, w:&G::Waiter, mut exit:G)
 {
     let ghost before = state(exit);
     let ghost events = log(exit);
-    let mut held = acquire(&mut entry,w);
+    let ghost initial = state(entry);
+    let ghost prior = log(entry);
+    let slot = entry.lock();
+    if let Some(conn) = session {
+        if skip_push(slot,conn) {
+            entry.unlock();
+            assert(!locked(entry) && state(entry) == initial && log(entry) == prior.push(Event::Unlock));
+            assert(initial.available.is_some() && idle(initial.available.unwrap()));
+            assert(initial.waiting.is_none() && !initial.notify && output::queued(*conn).len() == 0);
+            return;
+        }
+    }
+    let sender = slot.probe();
+    let mut held = finish_acquire(&mut entry,w,sender);
     assert(!locked(entry));
     if let Some(batch) = &mut held {
         let ghost accepted = output::accepted(*batch);

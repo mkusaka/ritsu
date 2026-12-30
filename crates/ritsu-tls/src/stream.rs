@@ -257,7 +257,9 @@ struct Batch<'a, 'cx, W> {
     side: Side,
 }
 
-impl<W: AsyncWrite + 'static> output::Records for Batch<'_, '_, W> {
+impl<'a, W: AsyncWrite + 'static> output::Records for Batch<'a, '_, W> {
+    type Guard = std::sync::MutexGuard<'a, Session>;
+
     fn poll_idle(&mut self) -> bool {
         self.sender.poll_idle(self.cx, self.side).is_ready()
     }
@@ -266,8 +268,8 @@ impl<W: AsyncWrite + 'static> output::Records for Batch<'_, '_, W> {
         self.sender.failed()
     }
 
-    fn collect(&mut self) -> bool {
-        let mut session = self.shared.session.lock().unwrap();
+    fn collect(&mut self, guard: Option<Self::Guard>) -> bool {
+        let mut session = guard.unwrap_or_else(|| self.shared.session.lock().unwrap());
         output::drain(&mut session.conn, &mut self.sender.buffer);
         drop(session);
         if self.sender.is_closed() {
@@ -291,10 +293,10 @@ impl<W: AsyncWrite + 'static> output::Writer<io::IoSlice<'_>, io::Error> for Bat
         self.sender.check()
     }
 
-    fn accept(&mut self, parts: &[io::IoSlice<'_>]) -> io::Result<usize> {
+    fn accept(&mut self, parts: &[io::IoSlice<'_>]) -> (io::Result<usize>, Self::Guard) {
         // Exhausted TLS 1.2 keys fail this and queue close_notify.
         let mut session = self.shared.session.lock().unwrap();
-        session.conn.writer().write_vectored(parts)
+        (session.conn.writer().write_vectored(parts), session)
     }
 }
 
@@ -333,7 +335,25 @@ impl<W: AsyncWrite + 'static> Shared<W> {
 
     /// Send what the inner stream takes now, without waiting for the rest.
     fn push(&self, cx: &mut Context<'_>, side: Side) {
-        if let Poll::Ready(mut loan) = self.sending(cx) {
+        use send_slot::Gate as _;
+        let mut gate = Gate::new(&self.sender);
+        let slot = gate.lock();
+        if slot.extractable() {
+            // Never wait for the session while holding the sender mutex.
+            if let Ok(session) = self.session.try_lock() {
+                if send_slot::skip_push(slot, &session.conn) {
+                    drop(session);
+                    gate.unlock();
+                    return;
+                }
+            }
+        }
+        let sender = slot.probe();
+        if let Some(sender) = send_slot::finish_acquire(&mut gate, cx.waker(), sender) {
+            let mut loan = Sending {
+                slot: &self.sender,
+                sender: Some(sender),
+            };
             let _ = self.poll_records(loan.sender.as_mut().unwrap(), cx, side);
         }
     }

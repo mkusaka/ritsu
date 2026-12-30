@@ -3206,3 +3206,13 @@ with a fake verifier checks that a successful mutant fails the pool. An
 actual mixed solver-limit diagnostic also failed it. These are checks of
 fault detection, not new proofs. The whole workflow still took 28 min 17 s.
 Next: how does the larger round-17 set change the longest script?
+
+## 2026-12-30 — Ready TLS reads and writes
+
+[Source counts and reproduction](tls-proof.md#work-per-operation): 12 to 9
+locks per ready read, 10 to 9 per small write. The two TLS roots verify
+idle omission and first-batch conservation under the existing slot, queue
+and FIFO contracts. All 37 controls were rejected and 67 targeted tests
+passed. The alert, suspended close and rejection tests failed with deliberate
+omissions. Neither lock implementation nor eventual wake delivery is proved.
+Next: compare CPU and latency with the TLS case in `perf/h1cost.py`.
