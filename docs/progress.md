@@ -3249,3 +3249,13 @@ changes and the sliding budget. Twelve new negative controls were refused.
 bounded schedules. Neither the ready-key contract nor a reported run end
 proves concrete payload or destruction identity. Next carry that identity
 through the waker, saved result and spawned-run adapters.
+
+## 2026-12-30 — Redirect origin and header isolation
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/redirects.rs scripts/http-client-proof.py`
+verified the [production steps](http-client-proof.md#redirect-fields) and rejected
+10 new wrong rules. The header history covers arbitrary origin pairs and never
+restores credentials. `cargo +stable test --locked -p ritsu-http --test client`
+includes a return to the first origin. Authority parsing, text adapters and
+async sequencing remain tested boundaries. Can a contract for derived key
+equality connect canonical host bytes to pool lookup?

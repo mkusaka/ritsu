@@ -158,17 +158,9 @@ impl Headers {
 
     /// Move the entries to keep over the others. The first argument is where
     /// an entry began.
-    fn keep(&mut self, mut keep: impl FnMut(usize, &[u8]) -> bool) {
-        let (mut from, mut to) = (0, 0);
-        while let Some((size, name, _)) = Entries(&self.text[from..self.end]).split() {
-            if keep(from, name) {
-                self.text.copy_within(from..from + size, to);
-                to += size;
-            }
-            from += size;
-        }
-        self.text.truncate(to);
-        self.end = to;
+    fn keep(&mut self, keep: impl FnMut(usize, &[u8]) -> bool) {
+        super::compact::compact(&mut self.text, self.end, keep);
+        self.end = self.text.len();
     }
 
     /// First value of this name. Another program can use the last one, so read a

@@ -36,7 +36,32 @@ URL = [
     ("discard an ordinary segment", "0 => kept.push(segment),", "0 => (),"),
 ]
 
+def redirects():
+    root = "ritsu-http/proofs/redirects.rs"
+    policy = "ritsu-http/src/origin_steps.rs"
+    compact = "ritsu-http-proto/src/compact.rs"
+    packed = "ritsu-http-proto/src/packed.rs"
+    for routine, reason, old, new in [
+        ("port", "default HTTPS to 80", "Scheme::Https => 443", "Scheme::Https => 80"),
+        ("Origin::same_as", "ignore the port", "&& self.port == other.port\n", ""),
+        ("Origin::same_as", "ignore the scheme", "matches!(other.scheme, Scheme::Https)",
+         "matches!(self.scheme, Scheme::Https)"),
+        ("fold", "stop folding uppercase letters", "if b.is_ascii_uppercase()", "if false"),
+        ("matches", "compare the first byte only", "i += 1;", "i = a.len();"),
+        ("is_preference", "allow Cookie in place of Accept", 'matches(n, "accept".', 'matches(n, "cookie".'),
+        ("forward", "forward unknown fields on a move", "!moved || is_preference(name)", "true"),
+        ("filter_needed", "skip filtering a move without GET", "moved || get", "get"),
+    ]:
+        refuse("crates", policy, root, [(reason, old, new)], "--verify-only-module", "steps",
+               "--verify-function", routine, also=(compact, packed))
+    refuse("crates", compact, root, [
+        ("discard accepted duplicates", "if retain {", "if retain && to == 0 {"),
+        ("leave the discarded suffix for the next hop", "text.truncate(to);", "text.truncate(end);"),
+    ], "--verify-only-module", "compact", "--verify-function", "compact", also=(policy, packed))
+
+
 if __name__ == "__main__":
+    redirects()
     refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG)
     refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)
     refuse("crates/ritsu-http", "src/idle_steps.rs", "proofs/idle.rs", IDLE)

@@ -113,6 +113,23 @@ interruption into progress. `Stopwatch` must be dropped exactly once. See
 and the system random source are outside Verus; the frame tests check wire
 behavior, not entropy.
 
+### HTTP redirects
+
+The [redirect proof](http-client-proof.md#redirect-fields) starts after authority
+splitting, scheme recognition, host lowercasing and numeric port parsing. It
+trusts `Url::join` to supply the next parsed key and the pool's derived Eq and
+Hash to compare normalized keys. `redirects_and_pool_keys_agree` checks lookup,
+including explicit defaults and bracketed IPv6. `Headers::retain` must pass
+complete packed entries, convert validated names to text and back without
+changing bytes, and install the truncated length. The callback used for the
+proof is a pure name predicate; arbitrary stateful callbacks need not satisfy
+it. `retention_preserves_bytes_and_visits_repeated_names_in_order` checks the
+adapter and opaque values. `redirects_are_opt_in_and_shed_credentials_across_origins`
+checks that `follow` reuses the filtered list, including after returning to the
+first origin, and passes the right rewrite and move decisions. The proofs do
+not verify async dispatch, header serialization or arbitrary secrets embedded
+in allowed values. No new external specifications are used.
+
 ### Address family
 
 [Connect](../crates/ritsu/proofs/shared/connect.rs) treats `SocketAddr` as opaque
