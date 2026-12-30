@@ -298,6 +298,41 @@ impl Decoder {
         result
     }
 
+    /// Commit consumption before the session can suspend again.
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires *old(start) <= old(input).len(), old(self).failed().is_some() || old(self).wf(),
+        ensures final(self).bounds() == old(self).bounds(),
+            r.is_err() ==> final(self).failed() == Some(r.unwrap_err()) && *final(start) == *old(start),
+            r.is_ok() ==> ({
+                let end = *final(start) as int;
+                &&& old(self).failed().is_none() && final(self).wf() && final(self).failed().is_none()
+                &&& final(self).held() <= old(self).bounds().max_message
+                &&& *old(start) <= end <= old(input).len()
+                &&& final(input)@.skip(end) == old(input)@.skip(end)
+                &&& stream::run(old(self).state(), old(input)@.subrange(*old(start) as int,end))
+                    == stream::observe(final(self).state(),r.unwrap())
+                &&& r.unwrap().is_none() ==> end == old(input).len()
+                &&& r.unwrap().is_some() ==> end > *old(start) && r.unwrap().unwrap().bounded(old(self).bounds().max_message)
+            })
+    ))]
+    pub(crate) fn buffered(
+        &mut self,
+        input: &mut [u8],
+        start: &mut usize,
+    ) -> Result<Option<Event>, ProtocolError> {
+        let (used, event) = self.decode(&mut input[*start..])?;
+        *start += used;
+        #[cfg(verus_only)]
+        proof! {
+            assert(old(input)@.skip(*old(start) as int).take(used as int) =~= old(input)@.subrange(*old(start) as int,*start as int));
+            let i = *old(start) as int;
+            assert(input@.skip(i).skip(used as int) =~= old(input)@.skip(i).skip(used as int));
+            assert(input@.skip(*start as int) =~= input@.skip(i).skip(used as int));
+            assert(old(input)@.skip(*start as int) =~= old(input)@.skip(i).skip(used as int));
+        }
+        Ok(event)
+    }
+
     /// Whether the input so far ends between messages. EOF elsewhere truncates.
     #[cfg_attr(verus_only, verus_spec(r => ensures r == self.idle()))]
     pub fn is_idle(&self) -> bool {

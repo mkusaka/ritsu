@@ -401,11 +401,10 @@ impl Outbound {
                 Err(error)
             };
         }
-        if !chunk.is_done() {
-            return Ok(true);
-        }
-        if !self.pending() {
-            return Ok(false);
+        match self.frames.next(chunk) {
+            outgoing::Next::Resume => return Ok(true),
+            outgoing::Next::Idle => return Ok(false),
+            outgoing::Next::Load => {}
         }
         if let Err(error) = self.reserve_keys(self.frames.pongs.len() + 2) {
             self.halt(Stop::Io(error.kind()));
@@ -674,9 +673,8 @@ impl Inbound {
         if *start == bytes.len() {
             return Step::NeedInput;
         }
-        match self.decoder.decode(&mut bytes[*start..]) {
-            Ok((used, event)) => {
-                *start += used;
+        match self.decoder.buffered(bytes, start) {
+            Ok(event) => {
                 // The next one may begin in the same input.
                 if self.decoder.is_idle() {
                     self.waited = Duration::ZERO;

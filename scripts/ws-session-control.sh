@@ -33,11 +33,16 @@ control port chunk 'self.sent += count' 'self.sent += 0'
 control port chunk 'self.sent == self.bytes.len() && !self.unflushed' 'self.sent == self.bytes.len() || !self.unflushed'
 control port chunk 'self.sent..]' '0..]'
 control port chunk '*closed |= self.closes' '*closed = self.closes'
+control port port_steps 'deadline_changed || before != after' 'deadline_changed' stale
+control port port_steps '        s.changed();' '        let _ = s;' signal_change
 control port port_steps 'slot.take()' 'None' take_port
 control port port_steps '*slot = held.take()' '*slot = None' restore_port
 control port port_steps 'pending || !finished' 'pending && !finished'
 control port port_steps 's.released();' 's.residue();'
 control port port_steps 'if s.pending()' 'if !s.pending()'
+control ws_session frame '*start += used;' '*start += 0;' buffered
+control ws_session outgoing 'if !chunk.is_done()' 'if chunk.is_done()' next
+control ws_session outgoing 'else if self.pending()' 'else if !self.pending()' next
 control ws_session outgoing 'n.saturating_sub(1) / size + 1' 'n / size + 1'
 control ws_session outgoing 'let fin = tail.is_empty()' 'let fin = true'
 control ws_session outgoing 'bytes.append(&mut self.queue)' 'self.queue.clear()'

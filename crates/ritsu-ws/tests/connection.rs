@@ -645,6 +645,36 @@ fn admission_is_bounded_while_the_peer_does_not_read() {
 }
 
 #[test]
+fn cancelled_reads_keep_the_fragment_charge_and_one_reply() {
+    let mut config = Config::default();
+    config.limits.max_frame = 3;
+    config.limits.max_message = 3;
+    let (mut peer, server) = raw_peer(WIDE, &config);
+    run(async {
+        let (mut rx, mut tx) = server.into_split(End::split);
+        // Two legal two-byte fragments exceed the cumulative limit. Cancel
+        // after each byte until the continuation length establishes overflow.
+        for byte in b"\x02\x82\0\0\0\0ab\x89\x81\0\0\0\0p\x80" {
+            peer.raw(std::slice::from_ref(byte)).await;
+            assert!(common::poll_times(2, rx.recv()).await.is_none());
+        }
+        peer.raw(b"\x82").await;
+        assert!(matches!(
+            rx.recv().await,
+            Err(Error::Protocol(ProtocolError::MessageTooBig))
+        ));
+        assert!(matches!(tx.send("x").await, Err(Error::Closed)));
+        drop((rx, tx));
+        assert_eq!(peer.next().await, Some(Event::Pong(b"p".into())));
+        assert_eq!(
+            peer.next().await,
+            Some(Event::Close(Some(CloseCode::TOO_BIG.into())))
+        );
+        assert_eq!(peer.next().await, None);
+    });
+}
+
+#[test]
 fn violations_are_reported_to_both_sides() {
     let mut config = Config::default();
     config.limits.max_frame = 100;
