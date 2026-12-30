@@ -26,9 +26,20 @@ reject read 'count += n' 'return (Poll::Ready(Ok(count)), None)' 'match out.0' '
 reject read '    (Poll::Ready(Ok(count)), None)' '    (Poll::Ready(Ok(0)), None)' 'match out.0' 'full buffer reported as EOF'
 reject handshake_exit 'let finished = !handshaking;' 'let finished = true;' 'out.0 == !handshaking' 'premature handshake exit'
 reject flight 'if shortcut {' 'if tickets {' 'out is Tickets' 'tickets during handshake or failure'
-reject flight 'AfterFlush(finished && !failed)' 'AfterFlush(true)' 'finished(next)' 'premature flush permission'
+reject flight 'AfterFlush(finished && !failed, shared)' 'AfterFlush(true, shared)' 'finished(next)' 'premature flush permission'
 reject resume 'Ok(()) if next.0' 'Ok(()) if true' 'match out' 'publication on incomplete flush state'
-reject resume 'Err(error) => Err(error),' 'Err(_) => Ok(Some(Complete(()))),' 'match out' 'publication after failed flush'
+reject resume 'Err(error) => Err(error),' 'Err(_) => Ok(Resume::Done(Complete(next.1))),' 'match out' 'publication after failed flush'
+# Equal handshake observations on another connection do not authorize this one.
+cp crates/ritsu-tls/src/stream/steps.rs "$tmp/src/stream/"
+python3 scripts/mutate.py crates/ritsu-tls/proofs/transport.rs "$tmp/proofs/transport.rs" \
+    'steps::flight(shared, observe)' 'steps::flight(_other, observe)'
+if "$verus" "$tmp/proofs/transport.rs" --verify-root --verify-function publication >"$tmp/log" 2>&1 ||
+    ! grep -Fq 'postcondition not satisfied' "$tmp/log" || ! grep -Fq 'steps::owner(done.unwrap()) == shared' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected publication for another session'
+cp crates/ritsu-tls/proofs/transport.rs "$tmp/proofs/"
 reject write 'let _ = first_batch(io, guard);' 'let _ = guard;' 'match out' 'accepted bytes without record collection' output
 reject begin_close 'if !*closed {' 'if true {' 'requests(*final(conn))' 'repeated close notification'
 reject begin_close 'conn.notify();' '' 'requests(*final(conn))' 'lost close notification'

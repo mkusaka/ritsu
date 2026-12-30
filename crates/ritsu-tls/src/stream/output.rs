@@ -182,8 +182,8 @@ fn first_batch<S: Records>(io: &mut S, guard: S::Guard) -> bool {
                     && (collected(cut) + #[trigger] encoded(cut, offered(parts@).take(n as int))).is_prefix_of(collected(*final(io)))),
         },
 ))]
-pub(super) fn write<P, E, S: Writer<P, E>>(
-    _complete: &super::steps::Complete,
+pub(super) fn write<P, E, S: Writer<P, E>, H>(
+    _complete: &super::steps::Complete<H>,
     io: &mut S,
     parts: &[P],
 ) -> Option<Result<usize, E>> {

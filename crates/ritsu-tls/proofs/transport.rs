@@ -13,15 +13,24 @@ fn main() {}
 
 verus! {
 // An arbitrary iteration, also the first after any number of input waits.
-fn publication(handshaking: bool, tickets: bool, failed: bool, sent: Result<(), u8>)
-    -> (done: Option<steps::Complete>)
+fn publication<S>(shared: S, _other: S, handshaking: bool, tickets: bool, failed: bool, sent: Result<(), u8>)
+    -> (done: Option<steps::Complete<S>>)
     ensures done.is_some() == (!handshaking && !failed && (tickets || sent.is_ok())),
+        done.is_some() ==> steps::owner(done.unwrap()) == shared,
 {
-    match steps::flight(handshaking, tickets, failed) {
+    let observe = |_: &S| -> (v: (bool, bool, bool))
+        ensures v == (handshaking, tickets, failed)
+    { (handshaking, tickets, failed) };
+    match steps::flight(shared, observe) {
         steps::Flight::Tickets(done) => Some(done),
-        steps::Flight::Flush(next) => match steps::resume(next, sent) {
-            Ok(done) => done,
-            Err(_) => None,
+        steps::Flight::Flush(next) => {
+            let flush = next.shared();
+            assert(*flush == shared);
+            match steps::resume(next, sent) {
+                Ok(steps::Resume::Done(done)) => { let write = done.shared(); assert(*write == shared); Some(done) },
+                Ok(steps::Resume::Read(s)) => { assert(s == shared); None },
+                Err(_) => None,
+            }
         },
     }
 }

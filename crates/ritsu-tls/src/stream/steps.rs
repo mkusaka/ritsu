@@ -155,45 +155,81 @@ pub(super) fn handshake_exit(handshaking: bool, tickets: bool, failed: bool) -> 
 
 /// Only the handshake can issue the application writer's capability.
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) struct Complete(());
+pub(super) struct Complete<S>(S);
 
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) struct AfterFlush(bool);
+impl<S> Complete<S> {
+    #[cfg_attr(verus_only, verus_spec(r => ensures *r == owner(*self)))]
+    pub(super) fn shared(&self) -> &S {
+        &self.0
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == owner(self)))]
+    pub(super) fn into_shared(self) -> S {
+        self.0
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct AfterFlush<S>(bool, S);
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<S> AfterFlush<S> {
+    #[cfg_attr(verus_only, verus_spec(r => ensures *r == flushing(*self)))]
+    pub(super) fn shared(&self) -> &S {
+        &self.1
+    }
+}
 
 #[cfg(verus_only)]
 verus! {
-pub(super) closed spec fn finished(next: AfterFlush) -> bool { next.0 }
+pub(super) closed spec fn finished<S>(next: AfterFlush<S>) -> bool { next.0 }
+pub(super) closed spec fn flushing<S>(next: AfterFlush<S>) -> S { next.1 }
+pub(super) closed spec fn owner<S>(done: Complete<S>) -> S { done.0 }
 }
 
 #[cfg_attr(verus_only, verus_verify)]
-pub(super) enum Flight {
-    Tickets(Complete),
-    Flush(AfterFlush),
+pub(super) enum Flight<S> {
+    Tickets(Complete<S>),
+    Flush(AfterFlush<S>),
 }
 
-#[cfg_attr(verus_only, verus_spec(out => ensures
-    (out is Tickets) == (!handshaking && tickets && !failed),
-    match out { Flight::Flush(next) => finished(next) == (!handshaking && !failed), _ => true },
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Resume<S> {
+    Done(Complete<S>),
+    Read(S),
+}
+
+#[cfg_attr(verus_only, verus_spec(out => requires call_requires(observe, (&shared,)), ensures
+    exists|v: (bool, bool, bool)| #[trigger] call_ensures(observe, (&shared,), v) && {
+        &&& (out is Tickets) == (!v.0 && v.1 && !v.2)
+        &&& match out {
+            Flight::Flush(next) => flushing(next) == shared && finished(next) == (!v.0 && !v.2),
+            Flight::Tickets(done) => owner(done) == shared,
+        }
+    },
 ))]
-pub(super) fn flight(handshaking: bool, tickets: bool, failed: bool) -> Flight {
+pub(super) fn flight<S, F: FnOnce(&S) -> (bool, bool, bool)>(shared: S, observe: F) -> Flight<S> {
+    let (handshaking, tickets, failed) = observe(&shared);
     let (finished, shortcut) = handshake_exit(handshaking, tickets, failed);
     if shortcut {
-        Flight::Tickets(Complete(()))
+        Flight::Tickets(Complete(shared))
     } else {
-        Flight::Flush(AfterFlush(finished && !failed))
+        Flight::Flush(AfterFlush(finished && !failed, shared))
     }
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures
     match out {
         Err(error) => sent == Err(error),
-        Ok(done) => sent.is_ok() && done.is_some() == finished(next),
+        Ok(Resume::Done(done)) => sent.is_ok() && finished(next) && owner(done) == flushing(next),
+        Ok(Resume::Read(shared)) => sent.is_ok() && !finished(next) && shared == flushing(next),
     },
 ))]
-pub(super) fn resume<E>(next: AfterFlush, sent: Result<(), E>) -> Result<Option<Complete>, E> {
+pub(super) fn resume<S, E>(next: AfterFlush<S>, sent: Result<(), E>) -> Result<Resume<S>, E> {
     match sent {
         Err(error) => Err(error),
-        Ok(()) if next.0 => Ok(Some(Complete(()))),
-        Ok(()) => Ok(None),
+        Ok(()) if next.0 => Ok(Resume::Done(Complete(next.1))),
+        Ok(()) => Ok(Resume::Read(next.1)),
     }
 }
