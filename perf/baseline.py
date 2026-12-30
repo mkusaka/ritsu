@@ -60,7 +60,8 @@ RUST_RUNTIMES = RUNTIMES[:3]
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot")}
 ADAPTIVE = "proto-lazy-adaptive"
-PROTOTYPES[ADAPTIVE] = "proto-lazy,ritsu-core-proto/adaptive-lookout"
+SHARDS = "proto-lazy-shards"
+PROTOTYPES[ADAPTIVE] = PROTOTYPES[SHARDS] = "proto-shards"
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -81,9 +82,14 @@ def is_prototype(runtime):
     return runtime.partition("@")[0].partition("+")[0] in PROTOTYPES
 
 
+def prototype_build(name):
+    variant, sep, commit = name.partition("+")
+    return ADAPTIVE + sep + commit if variant == SHARDS else name
+
+
 def built(name, counters=False):
     """Where the programs of a prototype are built."""
-    return HOME / "target" / (name + "-counters" * counters)
+    return HOME / "target" / (prototype_build(name) + "-counters" * counters)
 
 
 def placed(runtime, cpus):
@@ -93,7 +99,7 @@ def placed(runtime, cpus):
 
 
 def build_prototypes(runtimes, counters=False):
-    for name in dict.fromkeys(name.partition("@")[0] for name in runtimes):
+    for name in dict.fromkeys(prototype_build(name.partition("@")[0]) for name in runtimes):
         if not is_prototype(name):
             continue
         variant, _, commit = name.partition("+")
@@ -120,6 +126,8 @@ def program(kind, runtime, counters=False):
         names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL", "s": "PROTO_SPREAD"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
                     for part in options.split(":") if part and part[0] not in "wc"]
+        if name.partition("+")[0] == SHARDS:
+            settings.append("PROTO_OWN_EVENT_QUEUES=1")
         command = [built(name, counters) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
     return [RELEASE / kind, name]
@@ -405,6 +413,7 @@ BALANCE = [
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
 BLOCKED_HELP = {f"blocked-worker-{part}": f"rescue-{part}" for part in ("first", "series")}
 RESCUE_STARTS = 500
+DEPTH = {"closed-166-64": 166, "closed-250-64": 250}
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
@@ -565,6 +574,19 @@ def capacity_sample(case, runtime, cpus):
     return sample(cell, runtime, argparse.Namespace(place=lambda workers: cpus))
 
 
+def depth_sample(scene, runtime, cpus):
+    from multicore.measure import sample
+    own, workers = placed(runtime, cpus[0])
+    if workers != 2 or not LINUX or not own or len(cpus[1]) != 2:
+        raise defaults.Failure("queue depth screen needs two Linux CPUs per side")
+    cell = dict(workers=workers, conns=DEPTH[scene], load="closed", mode="plain", noisy=1,
+                payload=SMALL, window=PACED_WINDOW)
+    row = sample(cell, runtime, argparse.Namespace(place=lambda _: (own, cpus[1])))
+    row["counts"] = int(row["counts"] and row["fewest_of_a_connection"] > 0
+                        and 0 < row["client_busiest"] < .90 and row["busy_workers"] >= 1.8)
+    return row
+
+
 def capacity_report(root):
     """Only common rounds count. Never rank servers in a client qualification."""
     for scenario in CAPACITY:
@@ -603,7 +625,7 @@ def rescue_probe(scene, runtime, cpus, counters=False):
         raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
     if counters:
         looks, calls = looks / RESCUE_STARTS, calls / RESCUE_STARTS
-        adaptive = runtime == ADAPTIVE
+        adaptive = runtime.partition("@")[0] in (ADAPTIVE, SHARDS)
         found, other = (calls, looks) if adaptive else (looks, calls)
         if not (0.98 <= found <= 1 and 0 <= other <= 0.02):
             raise defaults.Failure(f"{scene} {runtime}: patrol={looks:.1%}, call={calls:.1%}")
@@ -628,8 +650,12 @@ def measure(options):
         # Scenarios of several groups on one host, chosen with --only.
         cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
-    if group == "any" and ADAPTIVE in options.runtimes:
+    help_arms = tuple(name for name in options.runtimes
+                      if name.partition("@")[0] in ("proto-lazy", ADAPTIVE, SHARDS))
+    if group == "any" and any(name in options.runtimes for name in (ADAPTIVE, SHARDS)):
         cases = cases + [(scene,) for scene in BLOCKED_HELP]
+    if group == "any" and SHARDS in options.runtimes:
+        cases = cases + [(scene,) for scene in DEPTH]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
     cpus = processors()
@@ -642,8 +668,9 @@ def measure(options):
         for case in cases:
             scene = case[0]
             if scene in BLOCKED_HELP:
-                runtimes = tuple(name for name in options.runtimes
-                                 if name in ("proto-lazy", "proto-lazy@w2", ADAPTIVE))
+                runtimes = help_arms
+            elif scene in DEPTH:
+                runtimes = options.runtimes
             else:
                 able = case[4] if group == "micro" else RUNTIMES
                 runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
@@ -651,22 +678,25 @@ def measure(options):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
                     try:
-                        row = (rescue_probe(scene, runtime, cpus[0]) if scene in BLOCKED_HELP
-                               else take(case, runtime, cpus))
+                        if scene in BLOCKED_HELP:
+                            row = rescue_probe(scene, runtime, cpus[0])
+                        elif scene in DEPTH:
+                            row = depth_sample(scene, runtime, cpus)
+                        else:
+                            row = take(case, runtime, cpus)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
                         failures += 1
                         print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
                         continue
                     for metric, value in row.items():
-                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" else f"{value:.6g}"))
+                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" or scene in DEPTH else f"{value:.6g}"))
                     file.flush()
             print(f"{scene}: done after {time.monotonic() - start:.0f} s", flush=True)
         if rescue_cases:
             # Never instrument the samples, and qualify attribution on each measurement host.
-            arms = ("proto-lazy", ADAPTIVE)
-            build_prototypes(arms, counters=True)
+            build_prototypes(help_arms, counters=True)
             for scene in rescue_cases:
-                for runtime in arms:
+                for runtime in help_arms:
                     try:
                         row = rescue_probe(scene, runtime, cpus[0], counters=True)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
@@ -699,7 +729,8 @@ def verdict(values, scene, metric, other, hosts):
 def prototype_counts(options):
     """Counts of the prototype beside those of Ritsu and Tokio. They have no limits yet."""
     build()
-    names = [name for name in options.runtimes if is_prototype(name)]
+    # The allocation binary has no builder switch; prototype-work counts the join.
+    names = [name for name in options.runtimes if is_prototype(name) and name != SHARDS]
     build_prototypes(names)
     build_prototypes(names, counters=True)
     rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]
@@ -719,7 +750,7 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
-        if name == ADAPTIVE:
+        if name.partition("@")[0] == ADAPTIVE:
             # The split cases qualify attribution on the same host as the samples.
             continue
         # A round can wait until the next patrol, so a rare patrol gets fewer rounds.

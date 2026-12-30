@@ -308,7 +308,14 @@ mod on_proto {
             let text = std::env::var(name).ok();
             text.map_or(default, |text| text.parse().unwrap())
         };
-        let runtime = Builder::new(workers)
+        let builder = Builder::new(workers);
+        #[cfg(feature = "proto-shards")]
+        let builder = if std::env::var_os("PROTO_OWN_EVENT_QUEUES").is_some() {
+            builder.own_event_queues()
+        } else {
+            builder
+        };
+        let runtime = builder
             .watch(every)
             .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
             .level(size("PROTO_LEVEL", 1) == 1)

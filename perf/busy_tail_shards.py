@@ -195,11 +195,63 @@ def runs(workers, budget, connections=1000, case='busy'):
     return median(p99), median(mean), median(rate), max(notice), median(moves)
 
 
-def predict(workers, reference, rows, arch):
+def free_depth(root):
+    """Require both depths and all three hosts per architecture, no fallback."""
+    arms = ('ritsu', 'tokio', 'proto-lazy', 'proto-lazy-adaptive',
+            'proto-lazy-adaptive@w2', 'proto-lazy-shards')
+    keys = ('cpu_us', 'p99_us', 'per_second')
+    rows, passes = [], True
+    for arch in ('x64', 'arm64'):
+        paths = sorted((root / arch).glob('baseline-any-*/any.csv'))
+        if len(paths) != 3:
+            raise ValueError(f'{arch}: need all three same-depth artifacts')
+        for workers, count in ((8, 250), (12, 166)):
+            cell = f'closed-{count}-64'
+            hosts = []
+            for host, path in enumerate(paths, 1):
+                data = defaultdict(dict)
+                with path.open(newline='') as source:
+                    for r in csv.DictReader(source):
+                        if r['scenario'] == cell:
+                            data[r['runtime'], int(r['round'])][r['metric']] = float(r['value'])
+                pairs = [p for i in range(8) if all((r := data[a, i]).get('counts') == 1
+                         and 0 < r['client_busiest'] < .90 and r['busy_workers'] >= 1.8
+                         and r['fewest_of_a_connection'] > 0
+                         and all(0 < r[k] < float('inf') for k in (*keys, 'mean_us')) for a in arms)
+                         for p in [{a: data[a, i] for a in arms}]]
+                if len(pairs) < 3:
+                    raise ValueError(f'{arch} {cell} host {host}: only {len(pairs)} valid common rounds')
+
+                def ratio(a, b, key):
+                    return median(p[a][key] / p[b][key] for p in pairs)
+
+                _, _, shared, adaptive, repeat, joined = arms
+                duplicates = [ratio(repeat, adaptive, key) for key in keys]
+                if not all(.97 <= x <= 1.03 for x in duplicates):
+                    raise ValueError(f'{arch} {cell} host {host}: duplicate outside the 3% band: {duplicates}')
+                hosts.append(pairs)
+                rows.append(dict(arch=arch, host=host, cell=cell, target=workers, pairs=len(pairs),
+                                 equal_cpu=duplicates[0], equal_p99=duplicates[1],
+                                 shard_shared_cpu=ratio(joined, shared, 'cpu_us'),
+                                 shard_cpu=median(p[joined]['cpu_us'] for p in pairs),
+                                 spread=median(p[joined]['p99_us'] / p[joined]['mean_us'] for p in pairs)))
+            for key in keys:
+                best = max if key == 'per_second' else min
+                ref = best(arms[:2], key=lambda a: median(median(p[a][key] for p in pairs) for pairs in hosts))
+                ratios = [median(p[joined][key] / p[ref][key] for p in pairs) for pairs in hosts]
+                mid = median(ratios)
+                passes &= mid >= .98 if key == 'per_second' else mid <= 1.03
+                print(f'{arch} {cell} {key}: join/{ref} host ratios {ratios}, median {mid:.3f}')
+    return rows, passes
+
+
+def predict(workers, reference, rows, arch, matched=False):
     print(f'{arch} {workers} workers; historical reference {reference:.1f} us')
     predictions = []
     for row in rows:
         if row['arch'] != arch or not row['cell'].startswith('closed') or int(row['pairs']) < 3:
+            continue
+        if matched and row['target'] != workers:
             continue
         if not all(.97 <= float(row[key]) <= 1.03 for key in ('equal_cpu', 'equal_p99')):
             continue
@@ -210,20 +262,24 @@ def predict(workers, reference, rows, arch):
         budget = 4.29 * factor
         raw, _, rate, *_ = runs(workers, budget)
         predicted = raw * residual
-        # Remove the old 2,500-look/s cadence, generously crediting 6 us
-        # for each return at the historical reply rate, then normalize CPU.
-        old_rate = 2e6 / cpu
-        credit = 4.29 / cpu * (2500 / old_rate - 100 / rate) * 6
-        best_watch = runs(workers, budget - credit)[0] * residual
+        if matched:
+            best_watch = predicted  # The joined samples already pay for the joined lookout.
+        else:
+            # Give away 6 us per old 400-us watch return removed, normalizing by reply rate.
+            old_rate = 2e6 / cpu
+            credit = 4.29 / cpu * (2500 / old_rate - 100 / rate) * 6
+            best_watch = runs(workers, budget - credit)[0] * residual
+        watch = '' if matched else f', generous watch credit {best_watch:.1f}'
         print(f"  host {row['host']} {count} conns {row['pairs']} pairs: CPU ratio {factor:.4f}, "
               f"spread {spread:.4f}, raw 2w {p99 / mean:.4f}, residual {residual:.4f}; "
-              f"raw {raw:.1f}, calibrated {predicted:.1f}, old watch credit {best_watch:.1f} us")
+              f"raw {raw:.1f}, calibrated {predicted:.1f}{watch} us")
         predictions.append((count, predicted, budget, raw, best_watch))
     assert predictions, arch
     count = min(row[0] for row in predictions)
     defaults = [row[1:] for row in predictions if row[0] == count]
     p99, budget, raw, credit = map(median, zip(*defaults))
-    print(f'  selected {count} conns: p99 {p99:.1f}, balanced/raw {raw:.1f}, generous watch credit {credit:.1f} us')
+    watch = '' if matched else f', generous watch credit {credit:.1f}'
+    print(f'  selected {count} conns: p99 {p99:.1f}, balanced/raw {raw:.1f}{watch} us')
     for case in ('one', 'repeated', 'stopped'):
         p99_stress, mean, rate, notice, moves = runs(workers, budget, case=case)
         delivery = f'worst rescued edge {notice:.1f} us' if notice else 'no rescued edges sampled'
@@ -232,7 +288,7 @@ def predict(workers, reference, rows, arch):
     return p99
 
 
-def screen(reference, shard_root=None):
+def screen(reference, shard_root=None, depth=None):
     with FIXTURE.open(newline='') as source:
         rows = list(csv.DictReader(source))
     if shard_root:
@@ -241,10 +297,16 @@ def screen(reference, shard_root=None):
         print('two-worker shard fixture verified against six Actions artifacts')
         early_shards(shard_root)
     limits = {8: 530, 12: 357}
+    calibrated, depth_passes = rows, False
+    if depth is not None:
+        try:
+            calibrated, depth_passes = free_depth(depth)
+        except (ValueError, KeyError) as error:
+            raise SystemExit(f'UNQUALIFIED: {error}; no paid run') from error
     passed = True
     for workers in (8, 12):
         for arch in ('x64', 'arm64'):
-            p99 = predict(workers, reference[workers], rows, arch)
+            p99 = predict(workers, reference[workers], calibrated, arch, depth is not None)
             if arch == 'arm64':
                 passed &= p99 <= limits[workers]
         for cell in WORKLOADS[2:]:
@@ -260,4 +322,10 @@ def screen(reference, shard_root=None):
                 low = ratio * (1 - saving * (1 - decay))
                 print(f'  {workers} {arch} {cell}: {low:.3f}–{ratio:.3f} CPU/{ref}, '
                       f'about {p99:.1f} us if the two-worker owner-wake tail carries over (diagnostic)')
-    print('OPEN: model permits prototype' if passed else 'CLOSED: model does not reach both busy gates')
+    if depth is None:
+        print('OPEN FOR FREE SCREEN: historical replay ' + ('reaches' if passed else 'misses')
+              + ' the busy gates; same-depth calibration absent, no paid run')
+    elif not (passed and depth_passes):
+        print('NO PAID RUN: same-depth screen or recalibrated busy projection misses a limit')
+    else:
+        print('Depth screen and replay pass; light, service and joined verification gates still required')

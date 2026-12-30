@@ -89,7 +89,7 @@ jobs:
             echo "300 rounds of $program with '$VARIANT'"
           done <programs
   adaptive-checks:
-    if: inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')
+    if: inputs.checks && (contains(inputs.runtimes, 'proto-lazy-adaptive') || contains(inputs.runtimes, 'proto-lazy-shards'))
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -181,6 +181,18 @@ jobs:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'
         run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
+      - name: Joined socket, timer and idle checks on this architecture
+        if: inputs.checks && matrix.host == 1 && matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-shards')
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,own-event-queues,counters --test lookout --test sockets --test counters -- --test-threads 1
+      - name: Joined light-load attribution on this architecture
+        if: inputs.checks && matrix.host == 1 && matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-shards')
+        run: |
+          set -o pipefail
+          python3 perf/baseline.py prototype-work --runtimes proto-lazy-adaptive,proto-lazy-shards \
+            --only 'single-5000(-64)?' | tee results/shard-counts.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

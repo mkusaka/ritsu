@@ -1,7 +1,7 @@
 """Closed-loop sensitivity replay, not a benchmark. See docs/busy-tail.md.
 
 python3 -B perf/busy_tail.py [paid archive]
-python3 -B perf/busy_tail.py [paid archive] --shards [shard archive parent]
+python3 -B perf/busy_tail.py [paid archive] --shards [shard archive parent] [--depth free archive parent]
 """
 import argparse
 import csv
@@ -173,7 +173,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('paid', nargs='?', type=Path)
     parser.add_argument('--shards', nargs='?', type=Path, const=True)
+    parser.add_argument('--depth', type=Path, help='same-depth artifacts in x64/ and arm64/')
     options = parser.parse_args()
+    if options.depth and options.shards is None:
+        parser.error('--depth requires --shards')
     refs = {}
     for workers in (8, 12):
         if options.paid:
@@ -218,7 +221,7 @@ def main():
     if options.shards is not None:
         from busy_tail_shards import screen
 
-        screen(refs, None if options.shards is True else options.shards)
+        screen(refs, None if options.shards is True else options.shards, options.depth)
 
 
 if __name__ == '__main__':
