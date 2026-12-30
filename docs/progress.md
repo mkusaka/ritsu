@@ -3350,3 +3350,15 @@ assumes no polling or panic recovery. `bash scripts/timer-control.sh` and
 `cargo +stable test --locked -p ritsu-core-proto --lib driver` passed 9 tests,
 including repeated targets and a panicking callback. Can `Later` collection
 and splitting preserve each position through shutdown?
+
+## 2026-12-30 — HTTP/2 terminal relock
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`
+verified 285 obligations and routines in the [output root](http2-output-proof.md#terminal-command).
+Terminal success needs the command's covering flush; the first relock after
+close fails under the [same-mailbox await contract](tcb.md#http2-driver-replay).
+`bash scripts/h2-output-control.sh` rejected the four new production changes.
+`cargo +stable test --locked -p ritsu-http --lib h2::` passed 60 tests,
+including 36 reset, close and exit schedules. `driver_poll_counts` still
+reported 3 and 104 polls. Can the std mutex contract carry the checked
+resource through implicit guard drop without an async adapter assumption?

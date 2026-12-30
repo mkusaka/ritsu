@@ -293,6 +293,17 @@ buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
 
+**Same-mailbox await.** Across `changed.notified().await`, assume the future
+retains the borrow returned by `enqueue` or `finish`, resumes at the receipt
+loop and locks that same `Mail`. Each successful lock transfers the current
+sealed state for that mutex; guard drop restores it. Other holders can run
+between polls. This is the link from the checked resource transfers to Rust
+`Arc`, std mutex guards and async lowering, not an assumption that the slot
+stayed unchanged or that the send succeeded. `seeded_terminal_relock_after_reset_close_or_exit`
+checks the live future through spurious notifications, closure and driver
+row reuse. `close_between_last_write_and_flush_never_reports_success` also
+covers cancellation. No wake delivery or destructor scheduling is inferred.
+
 The [budget induction](http2-output-proof.md#budget-lifetime) assumes a
 modification order per address, not a snapshot. `Tally` must install only
 the successful `try_update` candidate against its actual predecessor;

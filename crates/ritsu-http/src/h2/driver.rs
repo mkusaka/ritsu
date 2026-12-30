@@ -138,6 +138,11 @@ impl<S: PollRead + PollWrite> Driver<S> {
         );
     }
     #[cfg(test)]
+    pub(super) fn stream_address(&self, id: u32) -> usize {
+        let stream = self.live.iter().find(|s| s.key.id() == id).unwrap();
+        std::ptr::from_ref(stream).addr()
+    }
+    #[cfg(test)]
     pub(super) fn queued_data(&self) -> usize {
         self.live
             .iter()

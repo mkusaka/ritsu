@@ -18,22 +18,26 @@ pub(super) open spec fn waiting<T>(q: [Option<T>; 2], s: Slot<T>) -> Seq<T> {
 
 #[cfg_attr(verus_only, verus_spec(r =>
     requires packed(*old(q)), *old(s) == Slot::Empty, end || old(q)[1].is_none(),
-    ensures r.is_ok(), packed(*final(q)),
+    ensures r == Ok(if end { Some(mail) } else { None }), packed(*final(q)),
         waiting(*final(q), *final(s)) == waiting(*old(q), *old(s)).push(cmd),
         if end { *final(q) == *old(q) && *final(s) == Slot::Ready(cmd) } else { *final(s) == Slot::Empty },
 ))]
-pub(super) fn enqueue<T>(
+pub(super) fn enqueue<'a, T, M>(
+    mail: &'a M,
     q: &mut [Option<T>; 2],
     s: &mut Slot<T>,
     cmd: T,
     end: bool,
-) -> Result<(), T> {
+) -> Result<Option<&'a M>, T> {
     if end {
-        s.publish(cmd)
+        match s.publish(cmd) {
+            Ok(()) => Ok(Some(mail)),
+            Err(item) => Err(item),
+        }
     } else {
         let index = if q[0].is_some() { 1 } else { 0 };
         q[index] = Some(cmd);
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -63,6 +67,20 @@ pub(super) fn close<T>(q: &mut [Option<T>; 2], s: &mut Slot<T>) -> (Slot<T>, [Op
     let mut old = [None, None];
     std::mem::swap(q, &mut old);
     (s.close(), old)
+}
+
+// A notification is not a receipt. Keep the terminal borrow until resolution.
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r == Err(()) <==> *s == Slot::Closed,
+    r == Ok(None) <==> *s == Slot::Flushed,
+    r == Ok(Some(mail)) <==> *s != Slot::Closed && *s != Slot::Flushed,
+))]
+pub(super) fn finish<'a, M, T>(mail: &'a M, s: &Slot<T>) -> Result<Option<&'a M>, ()> {
+    match s.receipt() {
+        Ok(false) => Ok(Some(mail)),
+        Ok(true) => Ok(None),
+        Err(()) => Err(()),
+    }
 }
 
 // Driver-owned: claim a covered end before taking the mailbox lock.
