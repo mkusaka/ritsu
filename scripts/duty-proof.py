@@ -245,12 +245,19 @@ def check_delivery():
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
+        "sys/epoll.rs": [
+            "let deadline = if first.is_none() || self.set_alarm(|| first) { limit } "
+            "else { first.into_iter().chain(limit).min() }; self.fetch(raw, events, super::limit(false, deadline));",
+        ],
         "driver.rs": [
+            "let mut driver = Self::build(Kind::Worker, 0, 0, duty)?; driver.descriptors = Some(descriptors);",
             "let (alarm, first) = self.timers.add(current, due, waker, || { let (one, attend) = self.duty.add(); "
             "by = Some(attend); one }); if self.bells.is_empty() { if first && current.is_none() { self.queue.notify(); } "
             "return alarm; } if let Some(waiter) = crate::timers::deadline::hasten(first, current, || self.duty.waiter()) "
             "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } if by.is_some() { self.attend(by); }",
-            "self.queue .wait(raw, events, false, || self.timers.first(), limit);",
+            "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
+            "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
+            "self.queue.wait(raw, events, false, first, limit);",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
             "else { self.bells[ring.worker].0.ring(); } }",

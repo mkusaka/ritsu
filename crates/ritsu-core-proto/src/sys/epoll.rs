@@ -102,6 +102,28 @@ impl Queue {
         } else {
             super::limit(look, first().into_iter().chain(limit).min())
         };
+        self.fetch(raw, events, limit);
+    }
+
+    #[cfg(feature = "own-event-queues")]
+    pub fn wait_owned(
+        &self,
+        raw: &mut Buffer,
+        events: &mut Vec<Event>,
+        first: Option<Instant>,
+        limit: Option<Instant>,
+    ) {
+        // Only the owner sets its timerfd. A remote minimum interrupts this wait instead.
+        let deadline = if first.is_none() || self.set_alarm(|| first) {
+            limit
+        } else {
+            first.into_iter().chain(limit).min()
+        };
+        self.fetch(raw, events, super::limit(false, deadline));
+    }
+
+    #[inline]
+    fn fetch(&self, raw: &mut Buffer, events: &mut Vec<Event>, limit: Option<Duration>) {
         let limit = limit.map(|limit| Timespec::try_from(limit).expect("at most a day"));
         raw.clear();
         super::waited(epoll::wait(
@@ -140,6 +162,21 @@ fn notify_after_consuming_the_last_counter_edge() {
     queue.notify();
     queue.wait(&mut raw, &mut Vec::new(), true, || None, None);
     assert_eq!(raw.len(), 1);
+}
+
+#[cfg(all(test, not(miri), feature = "own-event-queues"))]
+#[test]
+fn owned_wait_arms_a_timer_after_an_empty_wait() {
+    let queue = Queue::new().unwrap();
+    let mut raw = Queue::buffer(1);
+    let mut events = Vec::new();
+    let limit = Instant::now() + Duration::from_secs(1);
+    queue.notify();
+    queue.wait_owned(&mut raw, &mut events, None, Some(limit));
+    assert_eq!(raw.len(), 1);
+    queue.wait_owned(&mut raw, &mut events, Some(Instant::now()), Some(limit));
+    assert_eq!(raw.len(), 1);
+    assert!(events.is_empty());
 }
 
 fn go_off_after(timer: &OwnedFd, left: Duration) {
