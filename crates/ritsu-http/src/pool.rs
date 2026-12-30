@@ -1,7 +1,7 @@
 //! A client that keeps idle connections for each origin.
 #[path = "pool_open.rs"]
 mod pool_open;
-use pool_open::{Opened, OriginSlots};
+use pool_open::{Lease, Opened, OriginSlots};
 #[path = "idle_steps.rs"]
 mod idle_steps;
 #[path = "pool_steps.rs"]
@@ -171,15 +171,6 @@ struct Pooled<S> {
     opened: Opened,
 }
 
-/// The right to use one connection. Taken before looking for an idle one
-/// and released after returning it, so a waiter always finds it.
-struct Lease {
-    _origin: OwnedPermit,
-    /// Keeps the entry of this origin alive.
-    slots: Arc<OriginSlots>,
-    _total: OwnedPermit,
-}
-
 struct Idle<S> {
     since: Instant,
     pooled: Pooled<S>,
@@ -229,32 +220,6 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
         drop(idle);
         drop(removed);
         result
-    }
-
-    /// Wait in line for this origin, then in line for the total. No holder
-    /// of a total permit waits for an origin, so this cannot deadlock.
-    /// Dropping the future gives up both places.
-    async fn acquire(&self, origin: &Origin) -> Lease {
-        let slots = {
-            let mut origins = self.origins.lock().unwrap();
-            // Without a second owner nobody holds or awaits a permit.
-            origins.retain(|_, slots| pool_open::keep_account(Arc::strong_count(slots)));
-            origins
-                .entry(origin.clone())
-                .or_insert_with(|| {
-                    Arc::new(OriginSlots {
-                        permits: Semaphore::new(self.max_per_origin),
-                        open: AtomicUsize::new(0),
-                        total: self.open.clone(),
-                    })
-                })
-                .clone()
-        };
-        Lease {
-            _origin: slots.permits.acquire().await,
-            slots,
-            _total: self.slots.acquire().await,
-        }
     }
 
     /// Prefer the most recently used connection, which is the least likely
