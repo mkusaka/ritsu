@@ -133,16 +133,28 @@ number of workers in range and any legal next step:
   This is a decision at a sample, not exclusion of concurrent progress:
   relaxed reads can lag, a counter can wrap, and a worker can return during
   dispatch. There is no lock across user code. The first sample after
-  startup or rest is only a baseline.
+  startup or rest is only a baseline for I/O collection.
+* With `adaptive-lookout`, a mixed sample with an observed awake owner and
+  movable work cannot enter rest. If the turn matches, it requests help and
+  refreshes the fast budget; otherwise the next look is due after one fast
+  interval. The executable witness takes both samples, including the
+  slow-to-fast confirmation, and finds a persistent observed stall within
+  two fast intervals or one slow and one fast interval. A quiet sample can
+  demote the last fast tick but still has a finite next wait and does not
+  suppress all-awake I/O collection at equal turns.
 
 [Controls](../scripts/lookout-control.sh) break the production contracts.
 [Separate Loom and Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
-race two departures with registration, including lost signals if the gate
-is split. They model wait registration, not the kernel or elapsed time.
+race two departures with registration at demotion, including lost signals
+if the gate is split. They also race a departure with the last fast tick
+and take the slow sample, fast confirmation and help at unchanged turns.
+They model wait registration and sample order, not the kernel or elapsed time.
 The general runtime models still omit this clock thread. Pairing the
 adapter calls, locking, sampling and actual notification remain
-[assumptions](tcb.md#shared-queue-lookout). Neither a running callback nor
-an OS thread is proved to finish within 20 ms.
+[assumptions](tcb.md#shared-queue-lookout). Eventual visibility of an unchanged
+turn and a movable hint, progress of the sleeper and the steal under its
+queue lock, and return of foreign callbacks are still premises. Neither a
+running callback nor an OS thread is proved to finish within 20 ms.
 
 ## Placement: a fresh position in a batch
 

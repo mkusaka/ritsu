@@ -3,6 +3,78 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_only, verus_verify)]
+pub(crate) const FAST_MS: u64 = 1;
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) const SLOW_MS: u64 = 10;
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) const FAST_LOOKS: u8 = 8;
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Cadence {
+    pub(crate) left: u8,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Cadence {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0))]
+    pub(crate) fn slow() -> Self {
+        Self { left: 0 }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ms => ensures
+        ms == if first || self.left > 0 { FAST_MS } else { SLOW_MS },
+        0 < ms <= SLOW_MS,
+    ))]
+    pub(crate) fn millis(&self, first: bool) -> u64 {
+        if first || self.left > 0 {
+            FAST_MS
+        } else {
+            SLOW_MS
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ensures
+        final(self).left == if found { FAST_LOOKS as int } else if old(self).left > 1 {
+            old(self).left - 1
+        } else if retry { 1 } else { 0 },
+    ))]
+    pub(crate) fn sampled(&mut self, found: bool, retry: bool) {
+        self.left = if found {
+            FAST_LOOKS
+        } else if self.left > 1 {
+            self.left - 1
+        } else if retry {
+            1
+        } else {
+            0
+        };
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Work {
+    None,
+    Retry,
+    Help,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_spec(result => ensures
+    (result is Help) == (available && before == now),
+    (result is Retry) == (available && before != now),
+))]
+pub(crate) fn waiting_work(before: u32, now: u32, available: bool) -> Work {
+    if !available {
+        Work::None
+    } else if before == now {
+        Work::Help
+    } else {
+        Work::Retry
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct State {
     pub(crate) sleepers: usize,
     pub(crate) quiet: bool,

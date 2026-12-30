@@ -109,6 +109,32 @@ fn an_idle_runtime_with_a_socket_rests() {
     });
 }
 
+#[cfg(feature = "adaptive-lookout")]
+#[test]
+fn the_default_sleeper_has_no_patrol_deadline() {
+    alone(|| {
+        let runtime = Builder::new(2).build().unwrap();
+        let (started, running) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let task = runtime.spawn(async move {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        running.recv().unwrap();
+        let (wakes, limits) = (count("lookout_wakes"), count("limits"));
+        while count("lookout_wakes") < wakes + 3 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let found = count("limits");
+        release.send(()).unwrap();
+        runtime.block_on(task).unwrap();
+        assert_eq!(
+            found, limits,
+            "a sleeping worker patrolled beside the lookout"
+        );
+    });
+}
+
 #[test]
 fn socket_reply_counts_after_idle() {
     alone(|| {

@@ -727,7 +727,10 @@ these transitions. `counters` tests idle rest and the first socket after
 it. The native `lookout` tests use the real queue, monotone clock and
 scheduler, including a departure with the worker watcher disabled. A
 sample describes the observed relaxed turn words only. Inferring a stall
-requires timely observations and no full wrap between them. Nonblocking
+requires timely observations and no full wrap between them. Adaptive task
+help also uses a movable hint; the offer may be stale and grants no poll
+right before the ordinary queue-lock recheck. The cadence proof assumes
+a persistent observation, not eventual visibility or successful theft. Nonblocking
 kernel looks can overlap another nonblocking look, not a worker park.
 `net` tests concurrent delivery. Last exit, and a shutdown that leaves a
 worker behind, must stop collection before closing the driver. `shutdown`

@@ -1,12 +1,10 @@
-//! The worker watcher still owns help with tasks. Only an entire stalled
-//! runtime needs this thread, which never takes a worker seat.
+//! Rescue stalled runtimes without taking a worker seat. The adaptive clock
+//! also asks sleepers to help when a peer's turn stops making progress.
 use super::{
-    arming::{Action, State},
+    arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
 use crate::sys::sync::Condvar;
-
-const INTERVAL: Duration = Duration::from_millis(10);
 
 pub(super) struct Lookout {
     state: Mutex<State>,
@@ -54,12 +52,14 @@ impl Shared {
         let mut before = vec![0; self.workers.len()];
         let mut now = before.clone();
         let mut first = true;
+        let mut cadence = Cadence::slow();
+        let adaptive = lookout_watches(self.watch);
         let mut gate = state.lock().unwrap();
         let mut start = Instant::now();
         loop {
             // Sample startup (and the first turn out of rest) after one worker tick.
             // Otherwise two full waits can already exhaust the rescue allowance.
-            let interval = if first { WATCH } else { INTERVAL };
+            let interval = Duration::from_millis(cadence.millis(first));
             while !gate.stopped {
                 // No absolute deadline to overflow. Ignore spurious wakes.
                 let left = interval.saturating_sub(start.elapsed());
@@ -75,7 +75,8 @@ impl Shared {
                 *turn = worker.turns.load(Relaxed);
             }
             let action = gate.look(&before, &now);
-            std::mem::swap(&mut before, &mut now);
+            let mut help = 0u64;
+            let mut retry = false;
             match action {
                 Action::Stop => return,
                 Action::Rest => {
@@ -86,8 +87,33 @@ impl Shared {
                     }
                     // The next look is a new baseline, not a missed tick.
                     first = true;
+                    cadence = Cadence::slow();
+                    std::mem::swap(&mut before, &mut now);
                     start = Instant::now();
                     continue;
+                }
+                Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {
+                    let asleep = self.driver.duty.sleepers();
+                    for worker in &self.workers {
+                        let w = worker.number;
+                        let bit = 1 << w;
+                        let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0;
+                        match waiting_work(before[w], now[w], available) {
+                            Work::Help => help |= bit,
+                            Work::Retry => retry = true,
+                            Work::None => {}
+                        }
+                    }
+                    drop(gate);
+                    let mut offers = help;
+                    while offers != 0 {
+                        let worker = offers.trailing_zeros() as usize;
+                        offers &= offers - 1;
+                        // A sampled singleton is enough to call; theft rechecks under the queue lock.
+                        self.offer(Pile::behind(worker, 1));
+                    }
+                    self.driver.attend(None);
+                    gate = state.lock().unwrap();
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
@@ -98,6 +124,8 @@ impl Shared {
                 }
                 _ => {}
             }
+            std::mem::swap(&mut before, &mut now);
+            cadence.sampled(help != 0, retry);
             first = false;
         }
     }

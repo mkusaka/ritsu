@@ -186,9 +186,19 @@ def check_delivery():
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
+            "let interval = Duration::from_millis(cadence.millis(first)); while !gate.stopped { "
+            "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
+            "gate = bell.wait_timeout(gate, left).unwrap().0;",
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
-            "std::mem::swap(&mut before, &mut now); match action { Action::Stop => return, "
+            "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, "
             "Action::Rest => { while gate.resting { gate = bell.wait(gate).unwrap();",
+            "first = true; cadence = Cadence::slow(); std::mem::swap(&mut before, &mut now); "
+            "start = Instant::now(); continue;",
+            "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
+            "Work::Retry => retry = true, Work::None => {} }",
+            "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
+            "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
+            "std::mem::swap(&mut before, &mut now); cadence.sampled(help != 0, retry); first = false;",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",

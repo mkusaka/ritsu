@@ -3,7 +3,7 @@
 #![cfg(not(miri))]
 #[path = "../src/runtime/arming.rs"]
 mod arming;
-use arming::{Action, State};
+use arming::{waiting_work, Action, Cadence, State, Work, FAST_LOOKS, FAST_MS, SLOW_MS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
@@ -29,6 +29,11 @@ macro_rules! schedules {
 
             fn race(fault: Fault) {
                 let mut state = State::new();
+                let mut clock = Cadence::slow();
+                clock.sampled(true, false);
+                for _ in 1..FAST_LOOKS {
+                    clock.sampled(false, false);
+                }
                 state.enter();
                 state.enter();
                 if fault == Fault::EarlyRest {
@@ -55,6 +60,9 @@ macro_rules! schedules {
                 let a = worker();
                 let b = worker();
                 let mut g = gate.lock().unwrap();
+                assert_eq!(clock.millis(false), FAST_MS);
+                clock.sampled(false, false);
+                assert_eq!(clock.millis(false), SLOW_MS);
                 if g.state.look(&[1, 1], &[1, 2]) == Action::Rest {
                     if fault == Fault::SplitWait {
                         drop(g);
@@ -72,6 +80,45 @@ macro_rules! schedules {
                 assert_eq!(g.state.look(&[2, 1], &[2, 1]), Action::Collect);
                 g.state.stop();
                 assert_eq!(g.state.look(&[2, 1], &[2, 1]), Action::Stop);
+            }
+
+            #[test]
+            fn a_stall_at_demotion_still_has_a_fast_confirmation() {
+                ($run)(|| {
+                    let mut state = State::new();
+                    state.enter();
+                    state.enter();
+                    let gate = Arc::new(Mutex::new(state));
+                    let worker = {
+                        let gate = gate.clone();
+                        thread::spawn(move || assert!(!gate.lock().unwrap().leave()))
+                    };
+                    let mut clock = Cadence::slow();
+                    clock.sampled(true, false);
+                    for _ in 1..FAST_LOOKS {
+                        clock.sampled(false, false);
+                    }
+                    assert_eq!(clock.millis(false), FAST_MS);
+                    {
+                        let mut g = gate.lock().unwrap();
+                        assert_eq!(g.look(&[1, 1, 1], &[2, 1, 1]), Action::Wait);
+                        clock.sampled(false, false);
+                        assert_eq!(clock.millis(false), SLOW_MS);
+                    }
+                    worker.join().unwrap();
+                    let mut g = gate.lock().unwrap();
+                    let before = [2, 1, 1];
+                    let now = [3, 1, 1];
+                    assert_eq!(g.look(&before, &now), Action::Wait);
+                    assert_eq!(waiting_work(before[0], now[0], true), Work::Retry);
+                    clock.sampled(false, true);
+                    assert_eq!(clock.millis(false), FAST_MS);
+                    assert_eq!(g.look(&now, &now), Action::Wait);
+                    assert_eq!(waiting_work(now[0], now[0], true), Work::Help);
+                    clock.sampled(true, false);
+                    assert_eq!(clock.left, FAST_LOOKS);
+                    assert_eq!(clock.millis(false), FAST_MS);
+                });
             }
 
             #[test]
