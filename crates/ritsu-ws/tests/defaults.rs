@@ -8,6 +8,11 @@ use std::time::Duration;
 fn handshake_size_line_and_field_ceilings_are_inclusive() {
     for (input, error) in [
         ("GET / HTTP/1.1\n", HeadError::LineEnding),
+        ("GET / HTTP/1.1\r\n\r\n", HeadError::Field),
+        (
+            "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+            HeadError::Field,
+        ),
         ("GET / HTTP/1.1\r\nBad Field: a\r\n\r\n", HeadError::Field),
     ] {
         assert_eq!(
