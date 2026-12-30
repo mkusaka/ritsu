@@ -380,6 +380,7 @@ row itself only when new evidence confirms or refines it.
 | 0346 | 2026-12-30 | Size the HTTP/2 opening receive grant for 100 stream windows | open | A reader beside 17 unread bodies consumed 65,536 instead of 0 bytes, but the connection could hold 5,504,924 more bytes and upload throughput is unmeasured. | [Window sharing](http2-window-sharing.md) |
 | 0347 | 2026-12-30 | Alternate grants and retries with 10 ms expiry | rejected | With 1 seat an immediate submission can win every retry offer. The older retry rearms ahead of the next on every cycle, so the second gets 0 wakes. | [Schedule](progress.md#repeated-retry-losses) |
 | 0348 | 2026-12-30 | Return to idle after a split HTTP/1.1 empty line | adopted | Keeping the 10 s header timer after the LF caused a spurious 408 during a 20 s idle wait and delayed shutdown, while a lone CR still needs a deadline. | [Wait proof and tests](http-server-proof.md#wait-and-shutdown-boundaries) |
+| 0349 | 2026-12-31 | A dropped `Next` releases its stream also after an element, and the buffers do not release for each output | adopted | A buffer that returned an output, or a timeout that elapsed, kept its place at a shared channel while idle, so the next value woke no other receiver. A release for each output inside the adapters would also cost a busy `for_each_concurrent` its place in line. | [streams](futures.md#streams), [tests](../crates/ritsu/tests/stream.rs) |
 
 ## Sources that disagree
 
