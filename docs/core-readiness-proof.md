@@ -151,7 +151,9 @@ claim that normal shutdown overlaps this look. The read destructor waits
 for repoll. Retaining a clone past the lock in the control puts the last
 drop on the dispatcher and must fail that assertion, even though publication
 still precedes it. These are tests, not a proof of scheduling or a bound
-on callbacks. `edge_calls` covers the rows and drain, not these lifetimes.
+on callbacks. The [`edge_calls` proof](../crates/ritsu-core-proto/proofs/readiness.rs)
+covers the [rows and drain](#what-happens-under-the-source-lock), not these
+lifetimes.
 
 ## Open compositions and next checks
 
