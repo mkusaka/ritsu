@@ -3185,3 +3185,14 @@ the existing standard-library and allocation assumptions. Frame properties,
 chunk boundaries and negative controls test those changes separately.
 Next: measure the guard and recover single-pass masking without weakening the
 append proof.
+
+## 2026-12-30 — Mask bounds and HTTP/1 head results
+
+[Assembly and counts](http-framing.md#mask-and-chunk-follow-up-obligations)
+show a vector mask loop without the extra slice check and no intermediate
+completed head return in the request parser. The append still copies first.
+The same fresh proof command above reported 268, 58 and 134 verified,
+zero errors and no new trust assumptions. Four mask, three scan and
+one extension mutation were rejected. Targeted frame, property, client,
+protocol and chunk boundary tests passed. Repeat the four-host comparison
+before drawing a CPU conclusion.

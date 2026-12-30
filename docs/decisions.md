@@ -302,6 +302,8 @@ row itself only when new evidence confirms or refines it.
 | 0268 | 2026-12-30 | Charge HTTP response flushes on the same clock as writes | adopted | Two 20 s flushes on the test clock passed a 30 s grace period because only writes charged virtual time. The system clock remains the default. | [Regression](../crates/ritsu-http/tests/age.rs) |
 | 0269 | 2026-12-30 | Append once before verified in-place masking | adopted | Against the pre-proof control, 4 KiB and 1 MiB ratios fell from 2.34 and 2.49 to 1.32 and 1.39 in separate runs. Only 125 B now passes the 3% gate. | [HTTP/1 proof costs](http-framing.md#http1-proof-costs) |
 | 0270 | 2026-12-30 | Skip chunk extension validation only for the empty suffix | open | The loop change alone cost 4.0% more CPU. Empty extensions accounted for 25 validator instructions per upload. The guard is proved but its CPU benefit is unmeasured. | [Follow-up](http-framing.md#follow-up-isolate-the-regressions) |
+| 0271 | 2026-12-30 | Guard the last legal 16-byte mask start rather than widen the slice or append in pieces | open | The x86_64 append loop covers 64 bytes per branch, while 64 and 128 byte slices lost vector XOR and 1 KiB pieces repeated both passes. | [Assembly and counts](http-framing.md#mask-and-chunk-follow-up-obligations) |
+| 0272 | 2026-12-30 | Inline the HTTP/1 head wrapper with reservation and finish | open | Avoiding the intermediate result reduces the request parser stack adjustment by 96 bytes on x86_64 and 112 on arm64, with CPU still unmeasured. | [Assembly and counts](http-framing.md#mask-and-chunk-follow-up-obligations) |
 
 ## Sources that disagree
 

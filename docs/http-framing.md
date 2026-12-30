@@ -370,3 +370,50 @@ After both runs, skip the validator only on an empty suffix, proving that the
 grammar accepts it and rejecting the inverted guard. **Inconclusive** for
 this guard's CPU effect until the paired test is repeated against the original
 control. Neither change relaxes the parser or mask contract.
+
+#### Mask and chunk follow-up obligations
+
+| Property | Production function | Before trial | Failure impact |
+| --- | --- | --- | --- |
+| Preserve first error, limits and exact payload boundary across splits | `ChunkedDecoder::decode`, `step`, `chunk_size` | Proved against byte fold | Peer can desynchronize requests |
+| Preserve prefix and append exactly the masked suffix | `extend_masked` | Proved assuming successful vector growth | Peer can corrupt a fragmented message |
+| XOR at arbitrary phase including the tail | `apply_mask`, `blocks` | Proved including inverse | Split changes payload |
+
+Keep the same four-case gate and duplicate control against `25b88bb1`.
+Screen 1 KiB pieces for extra capacity checks and fixed widths for vector
+instructions per branch on both targets. Neither counts nor assembly can
+establish the CPU gate.
+
+Stable 1.101.0, `1479874f` plus this trial. In isolated `rustc +stable -O
+--emit=asm` builds of the mask module on x86_64 Linux and arm64 macOS,
+1 KiB pieces still call memcpy and the mask loop per piece (four times for
+4 KiB, 1024 times for 1 MiB). They may improve locality but do not fuse the
+passes. Changing the fixed slice directly to 64 or 128 bytes lost vector
+XOR on both targets. Instead test the last legal start after guarding the
+subtraction. The old remaining-length test left a second comparison and
+failure branch per 16 bytes. `cargo +stable rustc --release -p ritsu-ws
+--target TARGET --lib -- --emit=asm` now shows four `pxor` per loop branch
+in x86_64 append, one `eor.16b` on arm64 and one vector per branch in both
+in-place loops. Append still does one memcpy followed by a read and rewrite
+of the destination, unlike the fused `25b88bb1` iterator. No new trusted
+adapter without paired evidence that the verified alternatives miss.
+
+For the upload, the old Callgrind totals above imply +37 exclusive decoder
+instructions and +25 validator instructions out of +85 per operation; the
+remaining net +23 spans other functions. These are not CPU percentages.
+In `rustc +stable -O -Ccodegen-units=16 --edition 2021 --crate-type lib
+--crate-name ritsu_http_proto --emit asm` builds, `7b915438` calls the
+validator even on empty extensions and returns the completed head through
+a separate `Head::parse` result. The current guard skips all five calls.
+Hint inlining of parse, reservation and finish together: parse alone moved
+both helpers out of line. The caller now calls `feed` directly and no longer
+reloads the intermediate completed head. `RequestParser::parse` stack
+subtraction falls from 280 to 184 bytes on x86_64 and 368 to 256 on arm64
+versus `1479874f`. This does not measure total stack depth or isolate the
+cause of the 4% CPU difference. The byte loop and error checks are unchanged.
+
+`perf/h1cost.rs` with `--cfg=counts`, 20 operations per case in each of the
+control, pieces, both widths and final builds: one allocation per WS message,
+five per upload, no reallocations, logical bytes 125, 4096, 1048576 and 4096
+respectively. These counters do not see the extra memory pass. **CPU open**
+for all four cases on this revision; repeat `only=followup` before adoption.
