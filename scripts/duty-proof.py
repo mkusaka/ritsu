@@ -167,6 +167,7 @@ def check_delivery():
             "else { self.driver.duty.sleep(place, &mut sleeper); }",
             "Asleep::new(self, current, own); if self.owns_events() { self.driver.duty.sleep_owned(place, &mut sleeper, true); } "
             "else { self.driver.duty.sleep_at_end(place, &mut sleeper); }",
+            "let (duty, places) = Duty::new( self.workers, !owned && self.watch.is_some() && !lookout_watches(self.watch), );",
             "if self.shared.owns_events() { self.shared.lookout.leave_owner(self.own.me); } "
             "else { self.shared.lookout.leave(); } self.own.kept.take()",
             "self.lookout.stop(); self.exits.announce(self.close_events());",
@@ -237,7 +238,10 @@ def check_delivery():
             "self.used.fetch_add(1, SeqCst); (Use(()), Attend(()))",
             "fn remove(&self, _one: Use) { self.used.fetch_sub(1, SeqCst); }",
         ],
-        "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
+        "duty.rs": [
+            "match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }",
+            "self.marks.take_token(me); sleeper.keep(parked); } self.marks.clear_asleep(me); self.deliver(me, sleeper);",
+        ],
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
