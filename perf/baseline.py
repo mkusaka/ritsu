@@ -418,7 +418,8 @@ BALANCE = [
     ("single-5000-64", 64, SMALL, "=5000", "plain"),
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
 ]
-EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
+TAILS = [(f"tail-{mode}", 64, SMALL, "=20000", mode) for mode in ("busy", "block", "one", "spike200")]
+EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE + TAILS
 BLOCKED_HELP = {f"blocked-worker-{part}": f"rescue-{part}" for part in ("first", "series")}
 HOLD_CELLS = {"blocked-worker-active": "rescue-active", "blocked-worker-rest": "rescue-rest",
               "lookout-rare": "rescue-rare"}
@@ -523,14 +524,18 @@ def load_client(cpus, address, conns, payload, load, window):
     return defaults.Child(cpus, defaults.BIN / "defaults_client", f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus):
+def socket_sample(case, runtime, cpus, quota=None):
+    from swap_checks import quota_command, quota_stats, rates, snapshot
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
     window = WINDOW if load == "closed" else PACED_WINDOW
     children = []
     own, workers = placed(runtime, cpus[0])
     try:
-        server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
+        command = program("server", runtime)
+        if quota is not None:
+            command = quota_command(command, quota)
+        server = defaults.Child(own, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
         client = load_client(cpus[1], address[0], conns, payload, load, window)
@@ -540,8 +545,14 @@ def socket_sample(case, runtime, cpus):
         client.send("go")
         client.expect("begin")
         before, spent = cpu_time(server.process.pid), whole_time(client.process.pid)
+        limited = case[0].startswith("quota-")
+        if limited:
+            first, start = snapshot(server.process.pid), time.monotonic()
+        quota_before = quota_stats(quota, server.process.pid) if quota else {}
         client.expect("end")
         used = cpu_time(server.process.pid) - before
+        quota_after = quota_stats(quota, server.process.pid) if quota else {}
+        quota_load = rates(first, snapshot(server.process.pid), time.monotonic() - start) if limited else {}
         # Its threads end about now, so their own times cannot be read any more.
         ended = whole_time(client.process.pid)
         _, lines = client.expect("done")
@@ -549,26 +560,36 @@ def socket_sample(case, runtime, cpus):
         for child in children:
             child.close()
     row = {} if spent is None or ended is None else {"client_cpus": (ended - spent) / 1e6 / window}
+    row.update(quota_load)
+    row.update({key: value - quota_before[key] for key, value in quota_after.items()})
     for line in lines:
         if line[0] == "replies":
             replies = int(line[1])
+            row["replies"] = replies
             row["per_second"] = replies * 1000 / window
             row["cpu_us"] = used / 1000 / max(replies, 1)
         elif line[0] == "arrivals":
+            row["sent"] = int(line[1])
             row["near"] = float(line[2])
         elif line[0] == "average":
             row["mean_us"], row["p90_us"] = map(float, line[1:])
-        elif line[0] == "lag" and float(line[3]) > 100:
-            raise defaults.Failure(f"the client was late, {line[3]} us at p99")
-        elif line[0] == "latency" and "." in line[2]:
-            # The other client has no owners.
-            row |= {name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[2:])}
+        elif line[0] == "lag":
+            row["client_lag_us"] = float(line[3])
+        elif line[0] == "busy":
+            row["client_busiest"] = max(map(float, line[1:]))
+        elif line[0] == "latency" and len(line) == 6:
+            # multicore_client has no per-owner rows.
+            row["latency_samples"] = int(line[1])
+            row |= dict(zip(("p50_us", "p99_us", "p999_us", "max_us"), map(float, line[2:]), strict=True))
         elif line[0] == "latency" and int(line[2]):
             # Only Ritsu can say which worker owns a connection.
             if line[1] != "all" and (runtime.partition("@")[0] != "ritsu" or mode == "plain"):
                 continue
             prefix = "" if line[1] == "all" else line[1] + "_"
-            row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[3:])}
+            row[prefix + "latency_samples"] = int(line[2])
+            row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us", "max_us"), line[3:], strict=True)}
+    if (not case[0].startswith(("quota-", "tail-")) and row.get("client_lag_us", 0) > 100):
+        raise defaults.Failure(f"the client was late, {row['client_lag_us']} us at p99")
     return row
 
 
@@ -711,6 +732,22 @@ def measure(options):
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample
+    elif group == "swap":
+        import swap_checks
+        cases = [(case,) for case in swap_checks.CASES]
+
+        def take(case, runtime, cpus):
+            return swap_checks.sample(case[0], cpus, program("probe", runtime), program("server", runtime),
+                                      WORKERS, options.window, False)
+    elif group == "quota":
+        path = Path(os.environ["BASELINE_SERVER_CGROUP"])
+        if WORKERS != 2 or (path / "cpu.max").read_text().split() != ["50000", "100000"]:
+            raise SystemExit("quota requires two workers and a cgroup with cpu.max = 50000 100000")
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
+        cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu")]
+
+        def take(case, runtime, cpus):
+            return socket_sample(case, runtime, (cpus[0][:1], cpus[1]), path if case[0] == "quota-half-cpu" else None)
     elif group == "capacity":
         if options.runtimes != CAPACITY_ARMS or WORKERS != 2 or options.rounds != 5 or not LINUX:
             raise SystemExit("capacity needs Linux, two workers, five rounds and " + ",".join(CAPACITY_ARMS))
@@ -733,7 +770,15 @@ def measure(options):
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
     hold_cases = [case[0] for case in cases if case[0] in HOLD_CELLS]
+    if group in ("swap", "quota") and not cases:
+        raise SystemExit("no swap or quota scenario selected")
     cpus = processors()
+    if group == "quota":
+        from swap_checks import burst, quota_command
+        for runtime in options.runtimes:
+            row = burst(quota_command(program("server", runtime), path),
+                        (cpus[0][:1], cpus[1]), WORKERS, True, quota=path)
+            print(f"quota native smoke {runtime}: server membership, cpu.stat and {row['replies']} replies", flush=True)
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
     start, failures = time.monotonic(), 0
@@ -1360,7 +1405,7 @@ def report(options):
 def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", *SOCKETS, "plan", "report", "tighten",
+    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", *SOCKETS, "plan", "report", "tighten",
                                           "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
@@ -1372,7 +1417,34 @@ def main():
     parser.add_argument("--only", default=".*", help="regular expression for whole scenario names")
     parser.add_argument("--runtimes", type=lambda text: tuple(text.split(",")), default=RUNTIMES,
                         help="runtimes to measure, such as ritsu,tokio,proto-lazy")
+    parser.add_argument("--smoke", type=Path, help="check swap or quota plumbing using binaries in DIR, without timing")
     options = parser.parse_args()
+    if options.smoke:
+        if options.group not in ("swap", "quota"):
+            parser.error("--smoke requires swap or quota")
+        import swap_checks
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            if options.group == "quota":
+                # Portable smoke uses regular files; Linux Actions checks the real cgroup before sampling.
+                (path / "cpu.stat").write_text("nr_periods 0\nnr_throttled 0\nthrottled_usec 0\n")
+            for runtime in ("ritsu", "tokio", "proto"):
+                server = [options.smoke / "server", runtime]
+                if options.group == "quota":
+                    command = swap_checks.quota_command(server, path, native=False)
+                    row = swap_checks.burst(command, (None, None), options.workers, True, quota=path)
+                    print(f"quota fixture smoke {runtime}: server membership, cpu.stat and {row['replies']} replies (no kernel quota)")
+                else:
+                    for case in swap_checks.CASES:
+                        row = swap_checks.sample(case, (None, None), [options.smoke / "probe", runtime],
+                                                 server, options.workers, 0, True)
+                        print(f"{runtime} {case}: {row}")
+        return 0
+    if options.group in ("swap", "quota"):
+        if not LINUX or os.getenv("GITHUB_ACTIONS") != "true":
+            parser.error("swap and quota timings require Linux Actions; use swap --smoke for a local check")
+        if any(name not in ("ritsu", "tokio") and name not in PROTOTYPES for name in options.runtimes):
+            parser.error("swap and quota require ritsu, tokio and/or a prototype without placement or watch overrides")
     unknown = {name for name in options.runtimes if name.partition("@")[0] not in RUNTIMES and not is_prototype(name)}
     if unknown:
         parser.error(f"unknown runtimes: {', '.join(sorted(unknown))}")

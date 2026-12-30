@@ -21,6 +21,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "probe/swap.rs"]
+mod swap;
+
 const WORKERS: usize = 2;
 const SIZE: usize = 64;
 
@@ -32,6 +35,40 @@ fn until_closed() {
     std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
 }
 
+// The runtime adapters differ; the work done before each barrier does not.
+macro_rules! swap_arm {
+    ($workers:ident, $build:expr, |$runtime:ident, $job:ident| $spawn:expr, $shutdown:expr) => {
+        pub fn swap(work: &str, count: usize, $workers: usize) {
+            match work {
+                "lifecycle" | "lifecycle-smoke" => {
+                    swap::lifecycle(
+                        count,
+                        work == "lifecycle",
+                        || $build,
+                        |$runtime, $job| $spawn,
+                        $shutdown,
+                    );
+                }
+                "idle-sockets" => {
+                    let runtime = $build;
+                    let peers = swap::idle(count, |socket, ready| {
+                        let $runtime = &runtime;
+                        let $job = Box::pin(async move {
+                            let mut socket = TcpStream::from_std(socket).unwrap();
+                            swap::idle_wait(socket.read_exact(&mut [0]), sleep(swap::FAR), ready)
+                                .await;
+                        });
+                        $spawn
+                    });
+                    ($shutdown)(runtime);
+                    drop(peers);
+                }
+                _ => panic!("unknown swap work {work}"),
+            }
+        }
+    };
+}
+
 mod on_ritsu {
     use super::*;
     use ritsu::{
@@ -41,6 +78,13 @@ mod on_ritsu {
         Runtime,
     };
     use ritsu_http::{proto::Status, serve, Exchange, Response, ServeConfig};
+
+    swap_arm!(
+        workers,
+        Runtime::new(workers, 1024).unwrap(),
+        |rt, job| rt.spawn(job).ok().unwrap().detach(),
+        |rt: Runtime| rt.shutdown_timeout(swap::LIMIT).unwrap()
+    );
 
     async fn echo(mut socket: TcpStream) {
         let mut frame = [0; SIZE];
@@ -107,9 +151,16 @@ mod on_tokio {
         time::sleep,
     };
 
-    fn start() -> Runtime {
+    swap_arm!(
+        workers,
+        start(workers),
+        |rt, job| drop(rt.spawn(job)),
+        |rt: Runtime| rt.shutdown_timeout(swap::LIMIT)
+    );
+
+    fn start(workers: usize) -> Runtime {
         Builder::new_multi_thread()
-            .worker_threads(WORKERS)
+            .worker_threads(workers)
             .enable_all()
             .build()
             .unwrap()
@@ -134,7 +185,7 @@ mod on_tokio {
     }
 
     pub fn run(work: &str, count: usize) {
-        let runtime = start();
+        let runtime = start(WORKERS);
         match work {
             "echo" | "accept" => {
                 runtime.spawn(accept());
@@ -153,7 +204,7 @@ mod on_tokio {
     }
 
     pub fn wake(count: usize) {
-        let runtime = start();
+        let runtime = start(WORKERS);
         ring(count, |job| drop(runtime.spawn(job)));
     }
 }
@@ -209,9 +260,16 @@ mod on_proto {
     use super::*;
     use ritsu_core_proto::{
         net::{TcpListener, TcpStream},
-        runtime::{Builder, Spawner},
+        runtime::{Builder, Runtime, Spawner},
         source::sleep,
     };
+
+    swap_arm!(
+        workers,
+        Builder::new(workers).limit(workers * 1024).build().unwrap(),
+        |rt, job| rt.spawn(job).detach(),
+        |rt: Runtime| rt.shutdown(swap::LIMIT).unwrap()
+    );
 
     async fn echo(mut socket: TcpStream) {
         let mut frame = [0; SIZE];
@@ -591,6 +649,17 @@ impl Future for Bell {
 fn main() {
     std::env::set_var("SMOL_THREADS", WORKERS.to_string());
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [runtime, work, count, workers] = &args[..] {
+        let (count, workers) = (count.parse().unwrap(), workers.parse().unwrap());
+        match runtime.as_str() {
+            "ritsu" => on_ritsu::swap(work, count, workers),
+            "tokio" => on_tokio::swap(work, count, workers),
+            #[cfg(feature = "proto")]
+            "proto" => on_proto::swap(work, count, workers),
+            _ => panic!("unknown swap runtime {runtime}"),
+        }
+        return;
+    }
     let [runtime, work, count] = &args[..] else {
         panic!("usage: probe RUNTIME echo|http|accept|sleep|wake N");
     };
