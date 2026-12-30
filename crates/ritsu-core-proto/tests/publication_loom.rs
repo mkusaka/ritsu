@@ -38,7 +38,10 @@ fn check<T: Default + Send + Sync + 'static>(publish: fn(&T), seen: fn(&T) -> bo
         let stale = seen(&pair.0) && !pair.1.load(Relaxed);
         handle.join().unwrap();
         assert!(seen(&pair.0));
-        assert!(!stale && pair.1.load(Relaxed), "publication without payload");
+        assert!(
+            !stale && pair.1.load(Relaxed),
+            "publication without payload"
+        );
     };
     #[cfg(not(miri))]
     loom::model(run);
