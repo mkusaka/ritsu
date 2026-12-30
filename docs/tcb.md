@@ -54,6 +54,7 @@ logic or generated code. Inspect safety comments on every change.
   delivery. The single-byte transfer and repeated shutdown tests cover those
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
+- TLS `flight` takes the same locked rustls completion, version, role and sticky failure observations. The async driver must check the same session after flushing, carry the private completion value to that connection only and call the gated writer on both entry paths. `encoded` denotes the actual queue under the returned guard after rustls accepts the prefix, not a cryptographic specification. Only `write_tls` drains it into the sender. See `application_bytes_do_not_reach_the_wire_in_clear`, `a_dropped_handshake_closes_the_stream` and `both_orders_singletons_and_missing_alpn`.
 - [TLS sender loan](tls-proof.md): `Gate` models a single caller's lock
   observations, not a shared mutable snapshot after unlocking. Its adapter
   must lock the same mutex, expose its exact value, drop the guard on unlock,
@@ -66,6 +67,7 @@ logic or generated code. Inspect safety comments on every change.
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
+- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. These projections of the pinned `perform` future and the underlying writer are not verified. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The adapter still trusts registration, panic cleanup, and the failure latch being installed before another caller can borrow the sender.
 - TLS `Packets` interprets `read_tls` as a bounded count or oversized-input
   error, then `process_new_packets` as the observed optional protocol error.
   The adapter must map only WouldBlock to absent plaintext and preserve the

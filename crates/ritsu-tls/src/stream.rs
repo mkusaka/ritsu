@@ -82,6 +82,7 @@ pub struct TlsReadHalf<S: Transport> {
 /// Dropping it neither sends `close_notify` nor closes the inner writer, which
 /// lives as long as either half. Call [`shutdown`](Self::shutdown) first.
 pub struct TlsWriteHalf<S: Transport> {
+    complete: steps::Complete,
     shared: Arc<Shared<S::Writer>>,
 }
 
@@ -405,6 +406,7 @@ impl<W: AsyncWrite + 'static> Shared<W> {
 
     fn poll_parts(
         &self,
+        complete: &steps::Complete,
         cx: &mut Context<'_>,
         parts: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
@@ -417,7 +419,7 @@ impl<W: AsyncWrite + 'static> Shared<W> {
             cx,
             side: Side::Write,
         };
-        match output::write(&mut batch, parts) {
+        match output::write(complete, &mut batch, parts) {
             Some(result) => Poll::Ready(result),
             None => Poll::Pending,
         }
@@ -461,34 +463,37 @@ pub(crate) async fn handshake<S: Transport>(
         deferred: None,
         shared: shared.clone(),
     };
-    loop {
-        let (finished, only_tickets) = {
+    let complete = loop {
+        let flight = {
             let session = shared.session.lock().unwrap();
             let handshaking = session.conn.is_handshaking();
             let server = matches!(session.conn, Connection::Server(_));
             let version = session.conn.protocol_version();
             let tickets = server && version == Some(ProtocolVersion::TLSv1_3);
-            steps::handshake_exit(handshaking, tickets, session.failure.is_some())
+            steps::flight(handshaking, tickets, session.failure.is_some())
         };
-        if only_tickets {
-            // The client may never read them, or may already have sent its
-            // request and left. Neither is a failure of the handshake.
-            read.push().await;
-            break;
-        }
+        let next = match flight {
+            steps::Flight::Tickets(complete) => {
+                // The client may never read the tickets.
+                read.push().await;
+                break complete;
+            }
+            steps::Flight::Flush(next) => next,
+        };
         // This also sends an alert queued by a failure.
         let sent = shared.flush().await;
         shared.failure()?;
-        if let Err(error) = sent {
-            // The peer may have explained why it closed the connection.
-            while let Ok(1..) = read.process().await {
+        match steps::resume(next, sent) {
+            Ok(Some(complete)) => break complete,
+            Ok(None) => (),
+            Err(error) => {
+                // The peer may have explained why it closed the connection.
+                while let Ok(1..) = read.process().await {
+                    shared.failure()?;
+                }
                 shared.failure()?;
+                return Err(error);
             }
-            shared.failure()?;
-            return Err(error);
-        }
-        if finished {
-            break;
         }
         if read.process().await? == 0 {
             shared.failure()?;
@@ -497,11 +502,11 @@ pub(crate) async fn handshake<S: Transport>(
                 "peer closed the connection during the TLS handshake",
             ));
         }
-    }
+    };
     let facts = Facts::new(&shared.session.lock().unwrap().conn);
     Ok(TlsStream {
         read,
-        write: TlsWriteHalf { shared },
+        write: TlsWriteHalf { shared, complete },
         facts,
     })
 }
@@ -588,7 +593,7 @@ impl<S: Transport> TlsWriteHalf<S> {
             return Ok(0);
         }
         ritsu::coop::checkpoint().await;
-        poll_fn(|cx| self.shared.poll_parts(cx, parts)).await
+        poll_fn(|cx| self.shared.poll_parts(&self.complete, cx, parts)).await
     }
 
     /// As [`TlsStream::write_all`].

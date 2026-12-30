@@ -2,6 +2,8 @@
 mod common;
 #[path = "common/tls.rs"]
 mod tls;
+#[path = "common/tls_requests.rs"]
+mod tls_requests;
 use bytes::Bytes;
 use common::{bind, open, within};
 use http_body_util::{BodyExt, Full};

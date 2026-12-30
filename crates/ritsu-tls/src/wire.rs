@@ -81,15 +81,23 @@ pub(crate) enum Task {
     Close,
 }
 
-struct Done<W> {
-    io: W,
-    buffer: Vec<u8>,
-    result: io::Result<()>,
+#[path = "stream/transfer_slot.rs"]
+mod transfer_slot;
+use transfer_slot::{Done, Operation, Slot};
+
+type SendFuture<W> = Pin<Box<dyn Future<Output = Done<W, io::Error>> + Send>>;
+
+impl<W, F: Future<Output = Done<W, io::Error>> + ?Sized> Operation<W, io::Error, &mut Context<'_>>
+    for Pin<Box<F>>
+{
+    fn progress(&mut self, context: &mut Context<'_>) -> Poll<Done<W, io::Error>> {
+        self.as_mut().poll(context)
+    }
 }
 
 /// Own the writer and the bytes for the whole operation. A write that made
 /// unreported progress before suspending can then always be resumed.
-async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<W> {
+async fn perform<W: AsyncWrite>(mut io: W, buffer: Vec<u8>, task: Task) -> Done<W, io::Error> {
     let result = match task {
         Task::Records => Transfer::new(&buffer[..]).write_all(&mut io).await,
         Task::Flush => io.flush().await,
@@ -107,13 +115,6 @@ mod wakers;
 pub(crate) use wakers::Side;
 pub(crate) use wakers::Wakers;
 
-enum Slot<W> {
-    Idle(W),
-    Busy(Pin<Box<dyn Future<Output = Done<W>> + Send>>),
-    /// Moving into a send, or permanently unavailable after a panic.
-    Vacant,
-}
-
 #[path = "stream/fault.rs"]
 mod fault;
 use fault::Fault;
@@ -130,7 +131,7 @@ impl fault::Error<io::ErrorKind> for io::Error {
 
 /// The writer and at most one operation in progress.
 pub(crate) struct Sender<W> {
-    slot: Slot<W>,
+    slot: Slot<W, SendFuture<W>>,
     /// Output for the next send. Keeps its allocation.
     pub(crate) buffer: Vec<u8>,
     fault: Option<Fault<io::Error, io::ErrorKind>>,
@@ -159,14 +160,14 @@ impl<W: AsyncWrite + 'static> Sender<W> {
     /// Finish the operation in progress, if any. A failure is kept for
     /// [`Self::check`].
     pub(crate) fn poll_idle(&mut self, cx: &mut Context<'_>, side: Side) -> Poll<()> {
-        if let Slot::Busy(operation) = &mut self.slot {
+        if matches!(self.slot, Slot::Busy(_)) {
             self.wakers.register(side, cx.waker());
             let waker = Waker::from(self.wakers.clone());
             // A future that unwound cannot be resumed by the other half.
             let poll = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                operation.as_mut().poll(&mut Context::from_waker(&waker))
+                transfer_slot::advance(&mut self.slot, &mut Context::from_waker(&waker))
             }));
-            let mut done = match poll {
+            let (mut buffer, result) = match poll {
                 Ok(result) => ready!(result),
                 Err(payload) => {
                     self.slot = Slot::Vacant;
@@ -175,10 +176,9 @@ impl<W: AsyncWrite + 'static> Sender<W> {
                     std::panic::resume_unwind(payload);
                 }
             };
-            self.slot = Slot::Idle(done.io);
-            done.buffer.clear();
-            self.buffer = done.buffer;
-            if let Err(error) = done.result {
+            buffer.clear();
+            self.buffer = buffer;
+            if let Err(error) = result {
                 self.fault = Some(Fault::Fresh(error));
             }
             self.wakers.finish(side);

@@ -9,7 +9,7 @@
 | Network I/O | **Open** — [readiness checks](io.md#registration-proof-boundary) stop at the kernel | Exercise cancellation, stale events and shutdown on each driver after migration. |
 | HTTP/1.1 | **Open** — [client and server](../crates/ritsu-http/README.md) work today | Replay framing, body limits, pool reuse and graceful drain on the candidate. |
 | HTTP/2 | **Open** — [test-only server](http2-api.md) missed the [comparison](http2-measure.md) | Resolve [h2spec and driver checks](status.md#in-work), agree on the handler and budgets, pass the adoption gate and ship the server. |
-| TLS | **Open** — [loopback tests](../crates/ritsu-tls/tests/https.rs) cover HTTP/1.1 | Settle ALPN defaults and test negotiation, handshake deadlines and close on both protocols. |
+| TLS | **Waits for the owner** — [loopback checks](tls-proof.md#loopback-release-checks) cover 25 ALPN pairs, handshake deadlines, close and drain on HTTP/1.1 and private HTTP/2 | Choose server preference and absent-ALPN policy before shipping HTTP/2. Repeat on the release candidate. |
 | WebSocket | **Open** — [bounded frames and writes](../crates/ritsu-ws/README.md) | Repeat upgrade, slow-reader, cancellation and close tests over plain and encrypted streams. |
 | Client isolation | **Waits for the owner** — [admission policy](fair-admission.md) unresolved | Choose pre-authentication and tenant limits; test excess tasks, bytes, jobs and time against a healthy neighbour. |
 | Attack review | **Open** — [runtime](security-runtime.md) and [protocol](security-protocols.md) reviews predate replacement | Repeat both on shipping code and dependencies; close every applicable finding and rerun [controls](audit-rehearsal.md). |

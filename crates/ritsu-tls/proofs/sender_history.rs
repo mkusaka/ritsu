@@ -3,6 +3,8 @@ use vstd::{future::*, prelude::*};
 use std::future::Future;
 #[path = "../src/stream/output.rs"]
 mod output;
+#[path = "../src/stream/steps.rs"]
+mod steps;
 #[path = "../src/stream/send_slot.rs"]
 mod send_slot;
 #[path = "../src/stream/session_steps.rs"]

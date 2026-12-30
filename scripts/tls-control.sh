@@ -25,6 +25,11 @@ reject read 'Some(e));' 'None);' 'match out.0' 'lost deferred error'
 reject read 'count += n' 'return (Poll::Ready(Ok(count)), None)' 'match out.0' 'unreported plaintext prefix'
 reject read '    (Poll::Ready(Ok(count)), None)' '    (Poll::Ready(Ok(0)), None)' 'match out.0' 'full buffer reported as EOF'
 reject handshake_exit 'let finished = !handshaking;' 'let finished = true;' 'out.0 == !handshaking' 'premature handshake exit'
+reject flight 'if shortcut {' 'if tickets {' 'out is Tickets' 'tickets during handshake or failure'
+reject flight 'AfterFlush(finished && !failed)' 'AfterFlush(true)' 'finished(next)' 'premature flush permission'
+reject resume 'Ok(()) if next.0' 'Ok(()) if true' 'match out' 'publication on incomplete flush state'
+reject resume 'Err(error) => Err(error),' 'Err(_) => Ok(Some(Complete(()))),' 'match out' 'publication after failed flush'
+reject write 'let _ = first_batch(io, guard);' 'let _ = guard;' 'match out' 'accepted bytes without record collection' output
 reject begin_close 'if !*closed {' 'if true {' 'requests(*final(conn))' 'repeated close notification'
 reject begin_close 'conn.notify();' '' 'requests(*final(conn))' 'lost close notification'
 reject drain 'while conn.wants_write()' 'while false' 'queued(*final(conn)).len() == 0' 'skipping queued records' output

@@ -152,3 +152,48 @@ pub(super) fn handshake_exit(handshaking: bool, tickets: bool, failed: bool) -> 
     let finished = !handshaking;
     (finished, finished && tickets && !failed)
 }
+
+/// Only the handshake can issue the application writer's capability.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Complete(());
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct AfterFlush(bool);
+
+#[cfg(verus_only)]
+verus! {
+pub(super) closed spec fn finished(next: AfterFlush) -> bool { next.0 }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Flight {
+    Tickets(Complete),
+    Flush(AfterFlush),
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    (out is Tickets) == (!handshaking && tickets && !failed),
+    match out { Flight::Flush(next) => finished(next) == (!handshaking && !failed), _ => true },
+))]
+pub(super) fn flight(handshaking: bool, tickets: bool, failed: bool) -> Flight {
+    let (finished, shortcut) = handshake_exit(handshaking, tickets, failed);
+    if shortcut {
+        Flight::Tickets(Complete(()))
+    } else {
+        Flight::Flush(AfterFlush(finished && !failed))
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    match out {
+        Err(error) => sent == Err(error),
+        Ok(done) => sent.is_ok() && done.is_some() == finished(next),
+    },
+))]
+pub(super) fn resume<E>(next: AfterFlush, sent: Result<(), E>) -> Result<Option<Complete>, E> {
+    match sent {
+        Err(error) => Err(error),
+        Ok(()) if next.0 => Ok(Some(Complete(()))),
+        Ok(()) => Ok(None),
+    }
+}

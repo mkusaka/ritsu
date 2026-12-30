@@ -8,6 +8,8 @@ verus! {
 // Histories count bytes, including any progress hidden by a pending write.
 pub(super) uninterp spec fn queued<C>(conn: C) -> Seq<u8>;
 pub(super) uninterp spec fn accepted<S>(s: S) -> Seq<u8>;
+// The record queue returned under the admission guard, including control traffic.
+pub(super) uninterp spec fn encoded<S>(before: S, prefix: Seq<u8>) -> Seq<u8>;
 pub(super) uninterp spec fn offered<P>(parts: Seq<P>) -> Seq<u8>;
 pub(super) uninterp spec fn collected<S>(s: S) -> Seq<u8>;
 pub(super) uninterp spec fn sent<S>(s: S) -> Seq<u8>;
@@ -138,7 +140,9 @@ pub(super) trait Writer<P, E>: Records {
         requires idle(*old(self)), !closed(*old(self)), !failed(*old(self)), remaining(*old(self)).len() == 0,
         ensures unchanged(*old(self), *final(self)),
             match out.0 {
-                Ok(n) => n <= 64 * 1024 && n <= offered(parts@).len() && accepted(*final(self)) == accepted(*old(self)) + offered(parts@).take(n as int),
+                Ok(n) => n <= 64 * 1024 && n <= offered(parts@).len()
+                    && accepted(*final(self)) == accepted(*old(self)) + offered(parts@).take(n as int)
+                    && queued(out.1) == encoded(*old(self), offered(parts@).take(n as int)),
                 Err(_) => accepted(*final(self)) == accepted(*old(self)),
             },
     ))]
@@ -172,10 +176,17 @@ fn first_batch<S: Records>(io: &mut S, guard: S::Guard) -> bool {
             None => accepted(*final(io)) == accepted(*old(io)),
             Some(Err(_)) => failed(*final(io)) || accepted(*final(io)) == accepted(*old(io)),
             Some(Ok(n)) => !failed(*final(io)) && n <= 64 * 1024 && n <= offered(parts@).len()
-                && accepted(*final(io)) == accepted(*old(io)) + offered(parts@).take(n as int),
+                && accepted(*final(io)) == accepted(*old(io)) + offered(parts@).take(n as int)
+                && (exists|cut: S| accepted(cut) == accepted(*old(io))
+                    && collected(*old(io)).is_prefix_of(collected(cut))
+                    && (collected(cut) + #[trigger] encoded(cut, offered(parts@).take(n as int))).is_prefix_of(collected(*final(io)))),
         },
 ))]
-pub(super) fn write<P, E, S: Writer<P, E>>(io: &mut S, parts: &[P]) -> Option<Result<usize, E>> {
+pub(super) fn write<P, E, S: Writer<P, E>>(
+    _complete: &super::steps::Complete,
+    io: &mut S,
+    parts: &[P],
+) -> Option<Result<usize, E>> {
     if let Err(error) = io.writable() {
         return Some(Err(error));
     }

@@ -8,13 +8,47 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Property | Production path | Evidence today | If wrong, a peer could |
 | --- | --- | --- | --- |
 | No clean end on truncation for nonempty reads | `Session::feed`, `take`, `steps::{more,read}`, `read_plaintext` | Poll loops proved given reader contract; async path tested, open A | Truncate a message undetected |
-| No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Exit decision proved; publication and routing tested, open B; protection assumed | Obtain confidential bytes |
+| No application writes before handshake completion or in clear | `handshake`, `handshake_exit`, `poll_parts`, `perform` | Completion and guarded record collection proved conditionally; async binding open B; protection assumed | Obtain confidential bytes |
 | Consume ciphertext once, in order, within 18 KiB | `Receiver::{fill,poll_fill,input,consume}`, `Window` | Poll refill, async result, exact slice and cut proved; cancellation open A | Desynchronize records or cause panic |
 | Return plaintext once across short reads and cancellation | `steps::{more,read}`, `read_plaintext`, `read_append` | Poll history proved; cancellation tests, open A | Repeat or suppress application data |
-| Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write and drain loops proved under batch contracts; actual suspended send open C | Duplicate a request or exhaust memory |
+| Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write, drain and retained slot proved under batch and poll contracts; concrete future open C | Duplicate a request or exhaust memory |
 | One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
+
+## Loopback release checks
+
+The [request tests](../crates/ritsu-compat/tests/common/tls_requests.rs) use
+`Connector`, `Acceptor` and `serve_requests` built from the production HTTP
+sources by the private replay manifest. The 25 ALPN pairs cross absence, each
+singleton and both orders. The server's first common protocol wins. Disjoint
+nonempty lists produce `NoApplicationProtocol`, not a retry. If either list
+is empty, no protocol is selected. The dual server maps that to HTTP/1.1;
+only `h2` selects HTTP/2. An echo checks both the handler's protocol and the
+client's response version and bytes. Unknown selections are setup errors.
+
+No default changed. Generic TLS leaves ALPN to the caller. `HttpsConnector`
+replaces offers with HTTP/1.1 because its client cannot drive HTTP/2.
+Keeping absence compatible serves old HTTP/1.1 peers. Preferring `h2` on a
+dual server moves capable clients to the private driver; preferring HTTP/1.1
+keeps dual clients there. A strict h2 endpoint must reject absence explicitly:
+an h2-only offer alone does not do that. The owner must choose the release policy.
+
+For each offer a 500 ms server setup deadline covers silence, a continuing
+one-byte trickle, missing client Finished, and a suspended server flight.
+The last case holds a write after one real byte, independent of kernel buffer
+size. Each produces a setup timeout, socket EOF, zero active connections,
+release of the writer and config references, and a healthy echo on the sole
+slot. Client timeouts cover silence, a partial reply and suspended Hello and
+Finished writes. These are lifetime witnesses, not heap measurements.
+
+After a complete body (including HTTP/2 END_STREAM), client-first and
+server-first close report no failure. Server-first also requires authenticated
+TLS EOF. Dropping TCP midway through a declared request body or after the
+first bytes of a large response reports one failure, no forced abort and no
+active request. The [drain test](../crates/ritsu-compat/tests/requests.rs)
+stops both drivers with handlers active and checks both full replies and
+zero live connections. These are tests, not proofs of timer or kernel service.
 
 ## Ready-path lock obligations
 
@@ -340,9 +374,18 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   was rejected: `Verus does not currently support impl Trait types in trait
   definitions`. Lending the driver to an async callback instead failed at
   `advance(&mut driver, flush).await`: `AsyncFnMut` is not declared to Verus.
-  Next expose the resume decisions as ordinary poll operations,
-  carry completion evidence to construction, and bind accepted bytes to the
-  rustls record queue. The wire marker test is a regression check, not secrecy.
+  The smaller `async fn flush<D, A: AsyncFnMut(&mut D) -> bool>(mut d: D,
+  mut a: A) -> bool { a(&mut d).await }` still fails there. Instead, `flight`
+  and `resume` are production steps. `publication` checks an arbitrary iteration:
+  only completed, nonfailed handshakes can issue `Complete`, and only server
+  TLS 1.3 tickets can skip a successful flush. The driver first checks sticky
+  failure after flushing. The private zero-sized value moves into `TlsWriteHalf`;
+  both poll and async paths must borrow it for `output::write`. On success
+  the collected history contains the entire guarded `encoded` queue for the
+  accepted prefix after any previous drain. The control skipping `first_batch`
+  fails even if it returns the right count. No extra wait, lock, buffer or
+  transport call. Rust ownership and review, not Verus, connect the observations,
+  value and concrete writer to one session. The wire marker test is not secrecy.
 - **C — cancellation of the concrete send, limits and shutdown on the wire.**
   `Pin<Box<dyn Future<Output=T> + Send>>` failed with `Verus does not currently
   support dyn with more than one trait`. `Transfer::new` and `write_all` also
@@ -350,10 +393,28 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   lawful future's eventual result, not its partial I/O. Even before erasure,
   polling `F: Future<Output=usize> + Unpin` with the future-law premise fails
   both prefix growth of `sent` and conservation of `sent + unsent` on Pending
-  for independent byte-history observations. Next
-  verify a generic slot before type erasure with a retained byte cursor and
-  relate it to the actual `Transfer` and close/flush sequence. Do not remove
-  `Send` or replace the retained future with a fresh write on each poll.
+  for independent byte-history observations. Minimal failing body and clause
+  (`delivered` is an uninterpreted observation returning `Seq<u8>`):
+
+  ```rust
+  fn cut<F: Future<Output=usize> + Unpin>(op:&mut F, cx:&mut Context<'_>) -> (p:Poll<usize>)
+      requires old(op).obeys_future_laws(),
+      ensures p is Pending ==> delivered(*old(op)).is_prefix_of(delivered(*final(op))),
+  { Pin::new(op).poll(cx) }
+  ```
+
+  The production [slot](../crates/ritsu-tls/src/stream/transfer_slot.rs)
+  is now generic over the operation. `advance` polls once. Pending must retain
+  that operation and batch, with the old wire plus unsent suffix unchanged.
+  Ready restores the writer and batch; success discharges the entire tail.
+  [Cancellation](../crates/ritsu-tls/proofs/suspended_send.rs) composes arbitrary
+  cuts: the wire grew by precisely the interval between the two byte cursors.
+  The ghost cursor counts physical progress, **not** just `Transfer::position()`:
+  one inner write may have moved bytes before reporting a count. `perform`
+  still owns the same pinned future and buffer; no second cursor, allocation,
+  lock, poll or change to batching. The [poll contract](tcb.md) remains an
+  assumption about that future. Next relate its hidden progress to the confirmed
+  count and the transport's flush and close effects, including failure.
 - **D — session failure visibility.** `packet_and_poll` composes the
   [session steps](../crates/ritsu-tls/src/stream/session_steps.rs) with
   `Window::consume` and `report` from arbitrary previous state. Ingest failure
@@ -385,8 +446,10 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
 ## Reproduce
 
 ```sh
-python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history}.rs
+python3 scripts/run-proofs.py --fresh crates/ritsu-tls/proofs/{transport,sender_history,suspended_send}.rs
 bash scripts/tls-control.sh
+bash scripts/tls-send-control.sh
+cargo +stable test --locked -p ritsu-compat --features hyper --test requests
 cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test tls
 cargo +stable test --locked -p ritsu-tls --features test-clock,ritsu/internals \
   --lib --test cancellation --test duplex --test failures --test negotiation --test poll --test rhythm --test stream

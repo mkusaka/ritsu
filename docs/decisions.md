@@ -340,6 +340,8 @@ row itself only when new evidence confirms or refines it.
 | 0306 | 2026-12-30 | Read every prefetched DATA payload before collecting consumption | rejected | Driver polls fell from 168 to 151 for an upload, but late credit forced 48 window updates instead of 28. | [Counts](http2-measure.md#bulk-body-counts) |
 | 0307 | 2026-12-30 | Admit two static HTTP/2 pages together when both fit | rejected | It saves 16 of 203 locks and 48 of 400 counter updates per MiB, but no poll or wake, and adds a second path to the proved send. | [Counts](http2-measure.md#bulk-body-counts) |
 | 0308 | 2026-12-30 | Reuse the completed TLS send operation up to 1 KiB | rejected | 326 to 227 allocations for a download of 1 MiB, but no CPU change above the spread of eight hosts, and an idle connection keeps up to 1 KiB more. | [Counts and screen](http2-measure.md#bulk-body-counts) |
+| 0309 | 2026-12-30 | Require a zero-sized completion value for TLS application writes | adopted | Two verified handshake exits supply the write half without adding a future, lock or allocation. | [Handshake publication](tls-proof.md#open-compositions-and-attempted-checks) |
+| 0310 | 2026-12-30 | Check the TLS send slot with a generic operation and an erased byte cursor | adopted | One pinned send survives cancellation, and four controls reject losing its state or reporting an incomplete send as complete. | [Suspended writes](tls-proof.md#open-compositions-and-attempted-checks) |
 
 ## Sources that disagree
 

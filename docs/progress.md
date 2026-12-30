@@ -3390,3 +3390,18 @@ checkout at an exact sampled age, not the map or the clock. The [adapter tests](
 include cancellation during connect and a reset after a stream write. Can a
 reservation be tracked from the locked observation to creation of `Opened`
 while also accounting for deferred drops?
+
+## 2026-12-30 — TLS publication, suspended writes and loopback setup
+
+The [TLS checks](tls-proof.md#reproduce) verified `transport`, `sender_history`
+and `suspended_send` (27, 41 and 2 checks reported by Verus). The two
+control scripts rejected 42 and 6 changes, including a premature completion,
+missing guarded collection and two wrong resumed intervals. The slot proof
+assumes the inner poll's physical prefix. Can the verifier connect it to
+`Transfer` when the writer has moved bytes but has not returned a count?
+
+`cargo +stable test --locked -p ritsu-compat --features hyper --test requests`
+passed eight tests including the [loopback matrix](tls-proof.md#loopback-release-checks).
+The targeted TLS library and nine test binaries passed 83 tests. These are
+lifetime and protocol checks, not timing measurements or a proof of rustls.
+ALPN defaults remain an owner decision.
