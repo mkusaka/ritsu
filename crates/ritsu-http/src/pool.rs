@@ -230,7 +230,7 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
     }
 
     fn put(&self, origin: Origin, pooled: Pooled<S>) {
-        if self.per_origin == 0 || self.total == 0 {
+        if !idle_steps::cache_enabled(self.per_origin, self.total) {
             return;
         }
         self.update(|idle, removed| {
@@ -533,11 +533,11 @@ impl<S: AsyncRead + AsyncWrite> ClientResponse<S> {
 
 impl<S: AsyncRead + AsyncWrite> Drop for ClientResponse<S> {
     fn drop(&mut self) {
-        if let Some(mut pooled) = self.pooled.take() {
-            if pooled.connection.is_reusable() {
-                pooled.connection.relax();
-                self.pool.put(self.url.origin().clone(), pooled);
-            }
+        if let Some(mut pooled) =
+            idle_steps::take_reusable(&mut self.pooled, |p| p.connection.is_reusable())
+        {
+            pooled.connection.relax();
+            self.pool.put(self.url.origin().clone(), pooled);
         }
     }
 }
