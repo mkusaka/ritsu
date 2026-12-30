@@ -661,10 +661,9 @@ def hold_rows(scene, text, count, cpu, counters):
             if len(attempts) != 1 or len(attempts[0]) != 2 or int(attempts[0][0]) != count:
                 raise defaults.Failure("rare: missing attempts")
             missed = int(attempts[0][1])
-            if counters:
-                if missed or not 0.95 <= finds / seconds <= 1.05:
-                    raise defaults.Failure(f"rare: {finds:g} finds, {missed} misses in {seconds:.2f}s")
-            else:
+            if missed or (counters and not 0.95 <= finds / seconds <= 1.05):
+                raise defaults.Failure(f"rare: {finds:g} instrumented finds, {missed} misses in {seconds:.2f}s")
+            if not counters:
                 row |= {"cpu_us_per_second": cpu * 1e6 / seconds, "missed": missed}
             continue
         seeds = [parts[2:] for parts in lines if parts[:2] == ["seed", label]]

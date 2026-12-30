@@ -276,7 +276,8 @@ mod on_proto {
                 let _ = before;
             }
             let pause = if work == "rescue-first" {
-                50
+                // Expire even the longest trial hold before rearming.
+                125
             } else {
                 round as u64 % 7
             };

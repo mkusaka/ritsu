@@ -457,16 +457,20 @@ class Coverage(unittest.TestCase):
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.
 
-        Other measurements on ARM use the machine that the variable ARM_RUNNER names."""
+        ARM measurements use ARM_RUNNER unless the prototype explicitly requests GitHub-hosted ARM."""
         root = select["ROOT"]
         paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
         for name in ("prototype", "dissect"):
             workflow = (root / f".github/workflows/{name}.yml").read_text()
-            self.assertIn("type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm]", workflow)
+            free = name == "prototype"
+            extra_choice = ", github-arm64" if free else ""
+            self.assertIn(f"type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm{extra_choice}]", workflow)
             # API dispatch must not pass a label through even if it bypasses the menu.
+            force_free = "inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || " if free else ""
             self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), [
-                "${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"
+                "${{ " + force_free +
+                "inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"
             ])
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
