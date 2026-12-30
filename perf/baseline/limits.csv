@@ -41,7 +41,7 @@ system_calls/sleep_1ms,2.7
 system_calls/wake_from_outside,2.7
 system_calls/http_request,6.8
 system_calls/echo_request,6.8
-system_calls/accepted_connection,13.3
+system_calls/accepted_connection,11.3
 instructions/spawn_and_join,3312.9
 instructions/turn_after_a_wake,654.6
 instructions/uncontended_lock,156.3

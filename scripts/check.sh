@@ -264,7 +264,9 @@ case "${1:-all}" in
     cargo +stable clippy --locked -p ritsu --lib -- -D warnings
     cargo +stable test --locked -p ritsu --lib io::
     cargo +stable test --locked -p ritsu --lib --features inline-readiness io::
-    cargo +stable test --locked --workspace --all-features
+    cargo +stable test --locked --workspace --all-features --exclude ritsu-core-proto
+    # Exact counter assertions need a fresh process for each test.
+    cargo +stable nextest run --locked -p ritsu-core-proto --all-features
     cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
     ;;
   temporal)

@@ -10,6 +10,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/macos.yml'
+      - 'scripts/bootstrap.sh'
+      - 'scripts/check.sh'
       - 'crates/ritsu/src/internal.rs'
       - 'crates/ritsu/src/io.rs'
       - 'crates/ritsu/src/io/**'
@@ -76,6 +78,7 @@ jobs:
             echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
           fi
       - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: bash scripts/bootstrap.sh --nextest
       - id: run
         env:
           GITHUB_TOKEN: ${{ github.token }}

@@ -34,7 +34,6 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 | Problem | Effect | State |
 | --- | --- | --- |
-| HTTP/1.1 empty line split between CR and LF | A lone CR starts `header_timeout`. After the LF the server can still send 408 instead of waiting idle or noticing shutdown. | Return to the idle wait after a skipped line |
 | HTTP/2 uses more CPU than hyper on Tokio for one request at a time | Medians on x64 and ARM without TLS: 12% and 3% more for serial small replies, 21% and 12% for an upload of 1 MiB ([screen](http2-measure.md#warm-download-replay)). A download of 1 MiB uses 19% and 11% less. On ARM most of the serial gap is the runtime, not HTTP/2. With bursts of 100 small replies it uses less, about 15% on x64 and 25% on ARM, but by the rules that is no proven win ([screen](http2-measure.md#paced-100-stream-results)) | Private until the owner decides |
 | Small masked WebSocket messages cost more than before the proof | About 10% more CPU at 125 bytes and 3% at 4 KiB on x64, none at 1 MiB ([measurement](http-framing.md#mask-and-chunk-follow-up-obligations)) | Accepted, below 10 ns for each message |
 | Small TLS exchanges cost more than before the proof | 4% to 9% more CPU at 125 bytes on four x64 hosts, without any system call in the count. 16 KiB and 1 MiB pass ([measurement](tls-proof.md#small-exchange-timing)) | Accepted. Revisit with a profile of a service with such small exchanges |

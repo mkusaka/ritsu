@@ -52,10 +52,21 @@ pub(super) fn scan(_head: Head, config: &ServerConfig) -> (Duration, Scanning) {
     (config.header_timeout, Scanning(()))
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (head.is_none() && partial)))]
+pub(super) fn refill<T>(head: &Option<T>, partial: bool) -> bool {
+    head.is_none() && partial
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Scanned<T> {
+    Idle(Head),
+    Parsed(T, Parsed),
+}
+
 #[cfg_attr(verus_only, verus_spec(out => ensures
     match result {
-        Ok(Ok(Some(h))) => match out { Ok(Some((v, _))) => v == h, _ => false },
-        Ok(Ok(None)) => out == Ok(None),
+        Ok(Ok(Some(h))) => match out { Ok(Scanned::Parsed(v, _)) => v == h, _ => false },
+        Ok(Ok(None)) => matches!(out, Ok(Scanned::Idle(_))),
         Ok(Err(e)) => out == Err(e),
         Err(_) => out == Err(expired),
     },
@@ -64,10 +75,10 @@ pub(super) fn scanned<T, E, X>(
     _scan: Scanning,
     result: Result<Result<Option<T>, E>, X>,
     expired: E,
-) -> Result<Option<(T, Parsed)>, E> {
+) -> Result<Scanned<T>, E> {
     match result {
-        Ok(Ok(Some(head))) => Ok(Some((head, Parsed(())))),
-        Ok(Ok(None)) => Ok(None),
+        Ok(Ok(Some(head))) => Ok(Scanned::Parsed(head, Parsed(()))),
+        Ok(Ok(None)) => Ok(Scanned::Idle(Head(()))),
         Ok(Err(error)) => Err(error),
         Err(_) => Err(expired),
     }

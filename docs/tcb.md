@@ -159,7 +159,9 @@ priority and timer delivery are not verified. `each_wait_has_its_own_timeout`,
 The adapter must call `first` only at connection start, advance permits
 on the same connection, report a caught poll panic as `None`, return the core
 once, preserve send order and pass the actual flush result and retained
-input cursor. `exchange_drop_requires_a_clean_finish_before_another_handler`,
+input cursor. `next_head` must pass the parser's actual head and partial
+flag to `refill` and report a skipped line only when both are absent.
+`split_empty_line_returns_to_idle`, `exchange_drop_requires_a_clean_finish_before_another_handler`,
 `cancelled_reads_resume_and_cancelled_writes_close` and
 `pipelined_requests_answer_in_order_for_every_split` exercise these cuts.
 No assumption of panic-free user code, or guarantee of recovery from a

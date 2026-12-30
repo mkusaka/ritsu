@@ -51,9 +51,8 @@ pub struct ServerConfig {
     /// [idle_timeout](Self::idle_timeout) as before.
     pub max_connection_age: Duration,
     /// Longest time from the first byte of a request to the end of its head.
-    /// A skipped empty line normally leaves the connection idle. If its CR and
-    /// LF arrive in separate reads, the CR starts this timeout and the LF does
-    /// not reset it.
+    /// A lone CR is subject to this limit. If the next read completes only
+    /// a skipped empty line, the connection returns to the idle wait.
     pub header_timeout: Duration,
     /// Largest request body, counted in decoded bytes, so without the sizes
     /// and extensions of chunks. The default is 1 MiB. A read that finds a
@@ -282,12 +281,10 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// Return None on a clean end between requests.
     async fn next_head(
         &mut self,
-        permit: wait::Head,
+        mut permit: wait::Head,
         parser: &mut RequestParser,
     ) -> Result<Option<(RequestHead, wait::Parsed)>, Error> {
-        let mut head = None;
-        // A skipped empty line begins no request, so the connection is still idle.
-        while head.is_none() && !parser.is_partial() {
+        loop {
             if self.io.buffered().is_empty() {
                 self.io.relax();
                 let shutdown = self.shutdown.clone();
@@ -307,23 +304,26 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                     }
                 }
             }
-            head = self.parse_head(parser)?;
-        }
-        let (limit, scan) = wait::scan(permit, &self.config);
-        let head = async {
-            while head.is_none() {
-                if self.io.fill().await? == 0 {
-                    return Err(Error::UnexpectedEof);
-                }
-                head = self.parse_head(parser)?;
+            let mut head = self.parse_head(parser)?;
+            if head.is_none() && !parser.is_partial() {
+                continue;
             }
-            Ok(head)
-        };
-        wait::scanned(
-            scan,
-            timeout(limit, head).await,
-            Error::Timeout("request head"),
-        )
+            let (limit, scan) = wait::scan(permit, &self.config);
+            let read = async {
+                while wait::refill(&head, parser.is_partial()) {
+                    if self.io.fill().await? == 0 {
+                        return Err(Error::UnexpectedEof);
+                    }
+                    head = self.parse_head(parser)?;
+                }
+                Ok(head)
+            };
+            let result = timeout(limit, read).await;
+            match wait::scanned(scan, result, Error::Timeout("request head"))? {
+                wait::Scanned::Idle(next) => permit = next,
+                wait::Scanned::Parsed(head, parsed) => return Ok(Some((head, parsed))),
+            }
+        }
     }
 
     fn parse_head(&mut self, parser: &mut RequestParser) -> Result<Option<RequestHead>, Error> {
