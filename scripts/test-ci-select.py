@@ -66,6 +66,10 @@ class Table(unittest.TestCase):
     def test_nothing(self):
         self.check(NONE)
 
+    def test_similarity_key_tracks_production_sources(self):
+        files = FILES | {"crates/ritsu-http/src/h2/api.rs": "100644 changed"}
+        self.assertNotEqual(keys(files, {})["similar"], BEFORE["similar"])
+
     def test_records(self):
         self.check(NONE, edit=["docs/plan.md"])
         self.check(NONE, edit=["docs/progress.md", "docs/decisions.md", "docs/proof-guide.md", "docs/memory.md"])
