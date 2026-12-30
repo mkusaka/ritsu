@@ -46,6 +46,31 @@ fn write_wait(start: Instant, limit: Duration, chance: Duration, mut polls: Vec<
     }
 }
 
+// Polls after a limit. The environment may interrupt any number of them in a
+// row. Only a poll that really waits, or the end of all repeats, is silence.
+fn silence(mut polls: Vec<(std::task::Poll<usize>,bool)>, repeats: u32) {
+    let mut left = repeats;
+    let ghost mut interrupted: nat = 0;
+    while polls.len() != 0
+        invariant left + interrupted == repeats,
+        decreases polls.len(),
+    {
+        let (poll,woken) = polls.pop().unwrap();
+        match super::waits::settle(look(poll,woken),&mut left) {
+            std::task::Poll::Ready(Some(n)) => { assert(poll == std::task::Poll::Ready(n)); return; },
+            std::task::Poll::Ready(None) => {
+                assert(poll == std::task::Poll::<usize>::Pending);
+                assert(!woken || interrupted == repeats);
+                return;
+            },
+            std::task::Poll::Pending => {
+                assert(poll == std::task::Poll::<usize>::Pending && woken);
+                proof { interrupted = interrupted + 1; }
+            },
+        }
+    }
+}
+
 // Continuously waiting for one unfinished message. A ping or a cancelled
 // poll is not a received byte. Time away from the application is not charged.
 fn quiet(mut now: Instant, ka: KeepAlive, span: Duration, mut turns: Vec<(Duration,Option<Instant>)>)

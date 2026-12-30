@@ -1,7 +1,9 @@
 use crate::{
     frame::Role,
     handshake::{hidden, ClientRequest, RequestReader, ServerOptions},
-    session::{receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited},
+    session::{
+        attempt, receive, waits, Chunk, Config, Inbound, Input, Link, Outbound, Stop, Waited,
+    },
     split::{self, Receiver, Sender},
     CloseFrame, Error, Message, Payload,
 };
@@ -266,6 +268,8 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                     continue;
                 }
                 probed = true;
+                // The last chance goes to the output, not to a turn of the input.
+                self.link.turn = None;
                 ritsu::coop::yield_now().await;
             }
             let first = Turn::Output {
@@ -277,9 +281,9 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
                     let end = deadline.map_or(end, |deadline| deadline.min(end));
                     let step = {
                         let _clock = self.inbound.clock();
-                        timeout_at(end, self.link.step()).await
+                        attempt(Some(end), || self.link.step()).await
                     };
-                    if let Ok(result) = step {
+                    if let Some(result) = step {
                         result?;
                         self.link.turn = None;
                     } else {
@@ -445,7 +449,7 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         // The first attempt may come late. Give the peer another chance.
         for _ in 0..2 {
             let end = self.out.output_deadline();
-            if timeout_at(end, self.pump()).await.is_ok() {
+            if attempt(end, || self.pump()).await.is_some() {
                 return;
             }
             ritsu::coop::yield_now().await;
@@ -481,10 +485,10 @@ impl<S: AsyncRead + AsyncWrite> Link for Whole<S> {
         }
         let retry = self.retry.map(|(at, _)| at);
         let end = waits::earlier(wake, retry);
-        match timeout_at(end, unconstrained(input.read(&mut self.stream))).await {
-            Ok(result) => Waited::Read(result),
-            Err(_) if waits::receive_expired(wake, end, Instant::now) => Waited::Expired,
-            Err(_) => Waited::Changed,
+        match attempt(end, || unconstrained(input.read(&mut self.stream))).await {
+            Some(result) => Waited::Read(result),
+            None if waits::receive_expired(wake, end, Instant::now) => Waited::Expired,
+            None => Waited::Changed,
         }
     }
 }

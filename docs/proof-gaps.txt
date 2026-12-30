@@ -83,6 +83,7 @@ direct  crates/ritsu-tls/src/stream/loan.rs read_done
 direct  crates/ritsu-tls/src/stream/loan.rs wanted
 direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs wake
+direct  crates/ritsu-ws/src/session.rs wake
 direct  crates/ritsu/src/io/parker.rs begin
 direct  crates/ritsu/src/io/plain.rs choose
 direct  crates/ritsu/src/io/readiness.rs generation

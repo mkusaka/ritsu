@@ -25,6 +25,7 @@ type Duration = u128;
 #[path = "../src/shutdown.rs"]
 mod shutdown;
 use shutdown::Outcome;
+use std::task::Poll;
 #[path = "../src/waits.rs"]
 mod waits;
 #[path = "support/ws_wait.rs"]
