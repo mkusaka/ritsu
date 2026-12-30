@@ -4,7 +4,7 @@ use loom::{
     sync::atomic::{AtomicUsize, Ordering::SeqCst},
     thread,
 };
-use ritsu_core_loom::room::{NoRoom, Room};
+use ritsu_core_loom::room::{NoRoom, Room, Take};
 use std::{
     future::Future,
     pin::Pin,
@@ -74,6 +74,10 @@ fn sampling_a_moving_unit_at_maximum_capacity() {
 
 // Do not inherit a sampling limit from another Loom run.
 fn exhaustive(check: impl Fn() + Send + Sync + 'static) {
+    eprintln!("{} complete executions", explore(check));
+}
+
+fn explore(check: impl Fn() + Send + Sync + 'static) -> usize {
     let mut model = loom::model::Builder::new();
     model.preemption_bound = None;
     model.max_permutations = None;
@@ -85,7 +89,7 @@ fn exhaustive(check: impl Fn() + Send + Sync + 'static) {
         check();
         runs.fetch_add(1, SeqCst);
     });
-    eprintln!("{} complete executions", count.load(SeqCst));
+    count.load(SeqCst)
 }
 
 #[test]
@@ -308,29 +312,223 @@ fn retry_mixed_returns_and_immediate_race_the_selected_poll() {
 
 #[test]
 fn retry_failed_delivery_races_claim() {
-    exhaustive(|| {
-        let room = Arc::new(Room::with_batch(1, 1, 1));
-        assert!(room.try_take(1));
-        let mut first = room.take(1);
-        let waker = Waker::from(Arc::new(Fail));
-        assert!(Pin::new(&mut first)
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending());
-        let (second, b) = parked(&room);
-        let wake = room.give_back_at(0);
-        let delivery = thread::spawn(move || wake.run());
-        let mut cx = Context::from_waker(Waker::noop());
-        let result = Pin::new(&mut first).poll(&mut cx);
-        delivery.join().unwrap();
-        assert_eq!(b.0.load(SeqCst), usize::from(result.is_pending()));
-        assert!(!room.try_take_at(0));
-        drop(second);
-        if result.is_pending() {
-            assert_eq!(Pin::new(&mut first).poll(&mut cx), Poll::Ready(Ok(())));
-        } else {
-            assert_eq!(result, Poll::Ready(Ok(())));
+    for n in 2..=3 {
+        let runs = explore(move || {
+            let room = Arc::new(Room::with_batch(1, 1, 1));
+            assert!(room.try_take(1));
+            let mut first = room.take(1);
+            let waker = Waker::from(Arc::new(ScriptedWake {
+                room: room.clone(),
+                calls: AtomicUsize::new(0),
+                mode: 3,
+            }));
+            assert!(Pin::new(&mut first)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            let successors: Vec<_> = (1..n).map(|_| parked(&room)).collect();
+            let wake = room.give_back_at(0);
+            let delivery = thread::spawn(move || wake.run());
+            let calls = Arc::new(Calls(AtomicUsize::new(0)));
+            let waker = Waker::from(calls.clone());
+            let mut cx = Context::from_waker(&waker);
+            let result = Pin::new(&mut first).poll(&mut cx);
+            delivery.join().unwrap();
+            assert!(!room.try_take_at(0));
+            for (successor, observer) in successors {
+                assert_eq!(observer.0.load(SeqCst), usize::from(result.is_pending()));
+                assert_eq!(calls.0.load(SeqCst), 0);
+                drop(successor);
+            }
+            if result.is_pending() {
+                assert_eq!(calls.0.load(SeqCst), 1);
+                assert_eq!(Pin::new(&mut first).poll(&mut cx), Poll::Ready(Ok(())));
+            } else {
+                assert_eq!(result, Poll::Ready(Ok(())));
+            }
+            assert_eq!(room.used(), 1);
+            room.give_back_at(0).run();
+            assert_eq!(room.used(), 0);
+        });
+        eprintln!("refund vs claim with {n} waiters: {runs} complete executions");
+    }
+}
+
+struct ScriptedWake {
+    room: Arc<Room>,
+    calls: AtomicUsize,
+    mode: usize,
+}
+
+impl Wake for ScriptedWake {
+    fn wake(self: Arc<Self>) {
+        let first = self.calls.fetch_add(1, SeqCst) == 0;
+        if self.mode & 1 != 0 && self.room.try_take(1) {
+            self.room.give_back(1).run();
         }
-        assert_eq!(room.used(), 1);
+        if self.mode & 2 != 0 && first {
+            panic!("scripted wake failure");
+        }
+    }
+}
+
+struct ReturnOnDrop(Arc<Room>, bool);
+impl Wake for ReturnOnDrop {
+    fn wake(self: Arc<Self>) {
+        panic!("displaced observer was selected");
+    }
+}
+impl Drop for ReturnOnDrop {
+    fn drop(&mut self) {
+        self.0.give_back(1).run();
+        assert!(!self.1, "scripted destructor failure after release");
+    }
+}
+
+fn replacement_schedules(n: usize) {
+    let mut runs = 0;
+    // For every waiter independently: notify, reenter, panic, or reenter then panic.
+    // Withdraw any one successor concurrently (or none), with either destructor outcome.
+    for modes in 0..4usize.pow(n as u32) {
+        for withdraw in 0..n {
+            for drop_panics in [false, true] {
+                runs += explore(move || {
+                    let room = Arc::new(Room::new(1));
+                    assert!(room.try_take(1));
+                    let watchers: Vec<_> = (0..n)
+                        .map(|i| {
+                            Arc::new(ScriptedWake {
+                                room: room.clone(),
+                                calls: AtomicUsize::new(0),
+                                mode: (modes >> (2 * i)) & 3,
+                            })
+                        })
+                        .collect();
+                    let mut tickets: Vec<_> = (0..n).map(|_| Some(room.take(1))).collect();
+                    let poll = |ticket: &mut Take, waker: &Waker| {
+                        Pin::new(ticket).poll(&mut Context::from_waker(waker))
+                    };
+                    let mut head = tickets[0].take().unwrap();
+                    assert!(poll(
+                        &mut head,
+                        &Arc::new(ReturnOnDrop(room.clone(), drop_panics)).into()
+                    )
+                    .is_pending());
+                    for (ticket, observer) in tickets[1..].iter_mut().zip(&watchers[1..]) {
+                        assert!(
+                            poll(ticket.as_mut().unwrap(), &observer.clone().into()).is_pending()
+                        );
+                    }
+                    let cancel = tickets[withdraw]
+                        .take()
+                        .map(|ticket| thread::spawn(move || drop(ticket)));
+                    let result = poll(&mut head, &watchers[0].clone().into());
+                    if let Some(cancel) = cancel {
+                        cancel.join().unwrap();
+                    }
+                    if result.is_ready() {
+                        assert_eq!(result, Poll::Ready(Ok(())));
+                        room.give_back(1).run();
+                    } else {
+                        assert_ne!(watchers[0].mode & 2, 0, "a successful delivery was lost");
+                    }
+                    for (i, (ticket, observer)) in tickets.into_iter().zip(&watchers).enumerate() {
+                        if let Some(mut ticket) = ticket {
+                            // Never rescue an unnotified reservation by polling it.
+                            assert_eq!(observer.calls.load(SeqCst), 1);
+                            if observer.mode & 2 == 0 {
+                                if result.is_pending() {
+                                    assert_eq!(watchers[0].calls.load(SeqCst), 1);
+                                }
+                                for (j, younger) in watchers.iter().enumerate().skip(i + 1) {
+                                    if j != withdraw {
+                                        assert_eq!(younger.calls.load(SeqCst), 0);
+                                    }
+                                }
+                                assert_eq!(poll(&mut ticket, Waker::noop()), Poll::Ready(Ok(())));
+                                assert!(!room.try_take(1));
+                                room.give_back(1).run();
+                            }
+                        }
+                    }
+                    if result.is_pending() {
+                        assert_eq!(
+                            watchers[0].calls.load(SeqCst),
+                            2,
+                            "refunded head lost its binding"
+                        );
+                        assert_eq!(poll(&mut head, Waker::noop()), Poll::Ready(Ok(())));
+                        room.give_back(1).run();
+                    } else {
+                        assert_eq!(watchers[0].calls.load(SeqCst), 1);
+                    }
+                    assert_eq!(room.used(), 0);
+                    assert!(room.try_take(1));
+                    assert!(!room.try_take(1));
+                    room.give_back(1).run();
+                });
+            }
+        }
+    }
+    eprintln!(
+        "{n} waiters: {} callback/withdrawal cases, {runs} complete executions",
+        2 * n * 4usize.pow(n as u32)
+    );
+}
+
+#[test]
+fn hostile_replacement_two_waiters() {
+    replacement_schedules(2);
+}
+
+#[test]
+fn hostile_replacement_three_waiters() {
+    replacement_schedules(3);
+}
+
+#[test]
+fn a_refunded_poll_rechecks_after_cloning_a_fresh_waker() {
+    use std::{
+        cell::Cell,
+        task::{RawWaker, RawWakerVTable},
+    };
+
+    thread_local! {
+        static CLOSE_ON_SECOND_CLONE: Cell<Option<(Arc<Room>, bool)>> = const { Cell::new(None) };
+    }
+    fn clone(_: *const ()) -> RawWaker {
+        CLOSE_ON_SECOND_CLONE.with(|hook| match hook.take() {
+            Some((room, true)) => room.close().run(),
+            Some((room, false)) => hook.set(Some((room, true))),
+            None => (),
+        });
+        raw()
+    }
+    fn raw() -> RawWaker {
+        fn fail(_: *const ()) {
+            panic!("refund");
+        }
+        static OPS: RawWakerVTable = RawWakerVTable::new(clone, fail, fail, |_| {});
+        RawWaker::new(std::ptr::null(), &OPS)
+    }
+
+    exhaustive(|| {
+        let room = Arc::new(Room::new(1));
+        assert!(room.try_take(1));
+        let mut take = room.take(1);
+        let old = Waker::from(Arc::new(ReturnOnDrop(room.clone(), false)));
+        assert!(Pin::new(&mut take)
+            .poll(&mut Context::from_waker(&old))
+            .is_pending());
+        drop(old);
+        CLOSE_ON_SECOND_CLONE.set(Some((room.clone(), false)));
+        // SAFETY: the static vtable ignores the null data and only accesses thread-local state.
+        let waker = unsafe { Waker::from_raw(raw()) };
+        assert_eq!(
+            Pin::new(&mut take).poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Err(NoRoom::Closed))
+        );
+        assert_eq!(room.used(), 0);
+        assert!(!room.try_take(1));
     });
 }
 

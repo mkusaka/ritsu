@@ -3773,6 +3773,19 @@ from scratch. No retry loop, priority change, expiry, or change to `Full`.
 | Scope close/deadline observers polled alongside admission | Separate from the FIFO: their clone, retirement and notification can also reenter. The proof boundary is the room's locked decision, not the whole surrounding future. |
 
 All 22 tests in `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests`
-pass with the repair. Public adapter wiring and
+pass with the repair. `cargo +stable test --locked -p ritsu-core-proto --test
+room_loom -- --show-output --test-threads=1` passed 16 tests. The two- and
+three-waiter replacement matrices explore 64 and 384 callback/withdrawal
+cases, respectively, with 1,272 and 13,938 complete executions. They include
+a return from the displaced destructor (which can also panic), independent
+wake behavior per waiter, and optional concurrent withdrawal of a successor.
+Separate cases race refund against claim and close the room from a fresh
+waker clone. These are bounded checks of the actual room, not arbitrary
+callback execution or liveness.
+
+The Verus [room proof](core-park-proof.md#retry-admission) verified 21
+obligations (`verus --cfg verus_only crates/ritsu-core-proto/proofs/room.rs`).
+It includes withdrawal and refund of the watched number and counts refunds
+of other tickets toward the service bound. Public adapter wiring and
 [the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
 remain open.

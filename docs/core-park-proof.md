@@ -327,28 +327,40 @@ See the [owner decision](task-core-stage2.md#owner-decision-capacity-handoff).
 A deferred wake costs one wrapper allocation per selected ticket. It runs
 outside the lock. If it panics, `leave` refunds only a still-served number,
 so a concurrent claim or drop cannot refund twice. Failed deliveries drain
-iteratively. A later poll of a failed ticket joins at the tail. Replacing
-a pending waker preserves the number; its destructor can release capacity,
-so poll rechecks after discarding it. Close detaches pending calls; a served
-permit remains valid at the room boundary.
+iteratively. Replacing a pending waker preserves the number while it is
+registered. After discarding the old waker, poll decides under the lock:
+claim a served ticket, report closure, keep a live binding, or use the
+fresh enrollment path for a refunded number. Fresh enrollment can take
+unreserved capacity or join at the tail. It cannot reuse the refunded number.
+Close detaches pending calls; a served permit remains valid at the room boundary.
 
 **Proof.** In the [history checker](../crates/ritsu-core-proto/proofs/support/handoff.rs),
 `locked` calls production join, rebind, immediate take, claim, release and
-leave and establishes the step relation. `batch` inducts over the actual
-FIFO prefix. While a ticket remains pending, each returned unit (including
-refunds) consumes one older ticket, withdrawals can only help, and arrivals
-and immediate attempts cannot increase the number ahead. `fifo` inducts over
-arbitrary finite histories: with `a` tickets ahead at registration, at most
-`a` seats pass; the next belongs to this ticket. Once served it stays served
-until its own claim or withdrawal. No bound on immediate submissions or
-assumption that a retry wins a race. The controls inject the distinguishing
-turns of grant priority and a non-reserving retry into production release.
+leave and establishes the step relation. Withdrawal removes a waiting
+entry or credits its served unit; a failed delivery, modeled separately as
+`Refund`, can credit only a still-served number. Both run the same locked
+`leave`. `batch` inducts over the actual FIFO prefix. While a watched ticket
+remains waiting, every returned unit (including another ticket's refund)
+consumes one older ticket. Older withdrawals can only help; arrivals and
+immediate attempts cannot increase the number ahead.
+
+`fifo` inducts over arbitrary finite histories, including events after the
+watched ticket's own claim, withdrawal or refund. Those outcomes permanently
+retire its number; a stale failure cannot credit it again. Without a terminal
+outcome, an already served ticket stays served and a waiting ticket with
+`a` ahead at registration is served by the `(a + 1)`st returned seat. A
+refunded future can rejoin, but the new number has a new bound. No bound on
+immediate submissions or assumption that a retry wins a race. The controls
+inject grant priority and a non-reserving retry into production release.
 
 This is a service bound, not elapsed time. It assumes an open room, valid
 unit tickets, fresh numbers and valid credits under mutual exclusion. Progress
 needs actual returns, lock service and callbacks that finish. Stock atomics,
-projection of the lock and callbacks (including failure as withdrawal),
-RAII, shutdown coordination and adapter wiring are not verified by `fifo`.
+projection of lock and callback code onto the steps, Rust RAII, shutdown
+coordination and adapter wiring are not verified by `fifo`. The implementation
+checks registration at the final locked poll decision. A waker that fails
+before scheduling *after* that decision gets its reservation refunded, but
+cannot be made to schedule a new poll; any later poll can enroll anew.
 
 **Stock hit counts, not timings.** On stable 1.101.0, arm64 macOS, both
 `df213da7` and the handoff build take 33 instructions for `try_take_at`
