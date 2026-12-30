@@ -161,7 +161,7 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 | 1.55 #8359 failure after spawn leaves zombie | `Command::launch` installs kill-on-drop handle before fallible setup | `kill_on_drop_covers_handles_and_cancelled_output` exercises handle cleanup |
 | 1.55 #8619 ChildStdin shutdown leaves writer open | `close_write` removes pipe | `close_write_ends_the_input_of_a_child` |
 | 1.55 #8642 saved write error overtakes operation | No saved background write error slot; cursor returns operation result | `vectored_cursor_returns_allocations_on_eof_and_error` |
-| 1.55 #8650 signal socket setup aborts | Signal creation returns I/O errors | `unusable_signals_are_errors` covers rejection, not OS resource exhaustion |
+| 1.55 #8650 signal socket setup aborts | `Signal::new` propagates the socket pair error | `an_owner_needs_no_timer_thread_and_falls_back_to_it` with `signal` checks EMFILE in a child |
 | 1.55 #8726 failed ring registration leaks setup | Setup owns budget until success or drop | `invalid_setup_refunds_capacity` |
 | 1.55 #8750 exit just before orphan insertion | Reaper owns dropped child, not just an exit notification | `many_dropped_children_are_all_reaped` |
 | 1.55 #8751/#8768 metadata races buffered write | No deferred file-write buffer in cursor | `vectored_and_positioned_io_preserve_cursor` |

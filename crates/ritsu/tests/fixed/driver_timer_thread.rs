@@ -56,6 +56,16 @@ fn without_descriptors() {
         }
     }
     assert!(files.len() < 64, "the limit had no effect");
+    #[cfg(feature = "signal")]
+    {
+        use ritsu::signal::{Signal, SignalKind};
+        // Self-pipe setup must return the OS error, not panic or abort.
+        let err = Signal::new(SignalKind::USER_DEFINED1).err().unwrap();
+        assert_eq!(
+            err.raw_os_error(),
+            Some(rustix::io::Errno::MFILE.raw_os_error())
+        );
+    }
     // None at all, then not enough for everything an owner needs.
     for free in 0..3 {
         files.truncate(files.len() - usize::from(free > 0));
