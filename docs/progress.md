@@ -3849,3 +3849,16 @@ client. The three HTTP/2 roots verified with Verus `--output-json
 --time-expanded`. Their highest use was `Streams::process` in `h2_output`,
 20,388,292 of 30,000,000 units (67.96%) on macOS. No contract or limit was
 weakened. Confidence on Linux still depends on its own verification.
+
+## HTTP client completion after early input
+
+2026-12-31 — On the old client, independent assertions saw a five-byte
+`CONNE` prefix handed over as a tunnel, trailers from the preceding response
+visible after a failed request, and `finish_request` succeed on that failed
+request. The review also saw a full write with a still-pending flush reach
+handoff after the five repairs. `accepted_tunnel_flushes_the_request_before_handoff`
+uses a buffered transport that suspends its first flush. The client must finish
+writing and flushing before returning the tunnel; a completed output queue is
+not a flush receipt. The tests check the scripted I/O and client decisions,
+not peer receipt. See decisions 0361 and 0362 for write-only upload completion
+and keeping damaged responses failed.

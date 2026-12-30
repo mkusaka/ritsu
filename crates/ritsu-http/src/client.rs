@@ -232,8 +232,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                 return Err(Error::UnexpectedInterim);
             }
         }
-        // The peer may agree before it has taken the whole request.
-        if !self.upload.is_complete() {
+        // An early acceptance does not flush any buffered request bytes.
+        if !self.upload.is_complete() || self.io.is_unflushed() {
             self.send_rest().await?;
         }
         let stream = Upgraded::new(self.io.into_parts());
