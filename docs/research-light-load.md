@@ -152,3 +152,28 @@ for runner in ubuntu-24.04 ubuntu-24.04-arm; do
     -f traffic_control=proto-lazy+0a580979 -f workers=2 -f hosts='[1,2,3]' -f rounds=8 -f window=10000 -f checks=true
 done
 ```
+
+## Result of the repeat
+
+**2026-12-30, at `9e8e53df`: not accepted by the rules above.** Runs
+[x64](https://github.com/mkusaka/ritsu/actions/runs/52659064092) and
+[ARM64](https://github.com/mkusaka/ritsu/actions/runs/52659068069), three hosts each, eight rounds, checks
+passed. CPU/reply ratios, median of the hosts (lowest to highest):
+
+| Cell | x64: control | x64: Tokio | ARM64: control | ARM64: Tokio |
+| --- | --- | --- | --- | --- |
+| Duplicate, 5k singles, 64 | 0.999 (0.998–1.003) | | 0.983 (0.980–1.004) | |
+| Duplicate, 5k singles, 1,000 | 1.002 (0.988–1.009) | | **0.961 (0.938–0.989)** | |
+| Handoff and deadlines, 5k singles, 64 | 0.895 (0.865–0.909) | **1.041** (1.038–1.063) | 0.941 (0.893–0.978) | **1.127** (1.050–1.141) |
+| Handoff and deadlines, 5k singles, 1,000 | 0.901 (0.897–0.924) | 1.019 (1.017–1.053) | 0.913 (0.912–0.924) | 1.050 (1.037–1.085) |
+| No helper, 5k singles, 64 | 0.849 (0.832–0.874) | | 0.907 (0.834–0.927) | |
+| Deadlines only, 5k singles, 64 | 0.997 (0.983–1.004) | | 0.940 (0.923–1.028) | |
+
+- On x64 the duplicate is valid and the handoff saves about 10%, but parity fails: 4.1%
+  over Tokio for 64 connections and 8.0% over the present core for `even-paced`.
+- ARM64 is inconclusive, because the duplicate left 3%. No verdict from its other numbers.
+- Deadlines without the handoff save nothing on x64 and cost 4% to 6% at 20k singles.
+- With a blocked worker p99 is 1.12 times the control on x64; the present core and Tokio are
+  about 160 times the control there, as neither helps a blocked worker.
+- Even without helpers x64 is at about 0.99 of Tokio. So most of what remains
+  above Tokio on x64 pays for that help, not for the queue.
