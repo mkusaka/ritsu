@@ -103,6 +103,33 @@ against hyper, before → after:
 - Downloads of 1 MiB cost 10% to 22% more CPU everywhere, also against hyper on Ritsu, so
   that is a cost of this server.
 
+## Warm download replay
+
+`cargo +stable test --locked -p ritsu-compat --features hyper --test h2_driver -- counts hundred_ready_replies --nocapture` on stable 1.101.0. One worker,
+one connection, warm with a 64-byte reply, then check 64 bytes and 1 MiB.
+Count calls on a ready in-memory transport **below** TLS, through retirement,
+including the final empty DATA. No kernel waits. Predict roughly 32 writes
+if the two queued pages can travel together; require fewer on both paths,
+no extra writes, locks or polls for 64 bytes or the 100-reply cohort and no
+change to budgets, receipts or credit. Apply the native screen separately.
+
+| Before | Writes | Bytes/write | Reads (Pending) | Handler/driver polls | Mailbox locks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain 64 B | 1 | 129 | 5 (4) | 2/4 | 13 |
+| TLS 64 B | 1 | 151 | 6 (5) | 2/4 | 13 |
+| Plain MiB | 66 | 15,897 | 37 (36) | 34/36 | 203 |
+| TLS MiB | 66 | 15,940 | 38 (37) | 34/36 | 203 |
+
+[Run 52680059360](https://github.com/mkusaka/ritsu/actions/runs/52680059360)
+reported 93 vs 77 syscall entries plain and 102 vs 75 TLS against hyper on
+Ritsu. Futex was zero on all four arms. Two extra writes in replay cannot
+identify the other calls. A Pending
+read need not enter the kernel: the stream retains its blocked registration.
+The profile now separates read/readv, recvfrom/recvmsg, write/writev,
+sendto/sendmsg, epoll waits, futex, sched_yield and a residual. Read and
+receive exit counts include only EAGAIN, not extra syscall entries. Compare
+within host; do not assign the old +16/+27 to empty reads by subtraction.
+
 ## Bulk body counts
 
 One warm request of 1 MiB through `h2bench`, server only, macOS. Counts, not times.
