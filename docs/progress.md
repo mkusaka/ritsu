@@ -3405,3 +3405,12 @@ passed eight tests including the [loopback matrix](tls-proof.md#loopback-release
 The targeted TLS library and nine test binaries passed 83 tests. These are
 lifetime and protocol checks, not timing measurements or a proof of rustls.
 ALPN defaults remain an owner decision.
+
+## 2026-12-30 — Consumer archive rehearsal
+
+`bash scripts/packages.sh` ran 23 example targets and 21 Rust snippets from
+six packaged READMEs and the guide on macOS with stable Rust. The reader also
+called the function-only snippets on loopback. These are tests, not proofs or
+measurements. The [delivery plan](package-delivery.md) lists the local patches,
+private replay manifest and repository fixtures that still separate this from
+a registry install. Which runtime helpers should have their own public names?
