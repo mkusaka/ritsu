@@ -34,6 +34,14 @@ fn tree_round_trip_and_missing_path() -> io::Result<()> {
             io::ErrorKind::NotFound
         );
         fs.write(&a, b"abc".to_vec()).await?;
+        let read_only = fs.open(&a).await?;
+        let bytes = b"xyz".to_vec();
+        let ptr = bytes.as_ptr();
+        let (returned, result) = read_only.write_owned(bytes).await?;
+        assert!(result.is_err());
+        assert_eq!(returned.as_ptr(), ptr);
+        assert_eq!(returned, b"xyz");
+        read_only.close().await?;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         assert_eq!(

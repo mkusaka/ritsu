@@ -69,7 +69,9 @@ fn ordered_set_skips_a_panicking_child() {
             .is_ok());
     }
     let ex = LocalExecutor::new();
+    assert_eq!(set.len(), 2);
     assert!(catch_unwind(AssertUnwindSafe(|| ex.run_until(set.next()))).is_err());
+    assert_eq!(set.len(), 1);
     assert_eq!(
         ex.run_until(timeout(Duration::from_secs(5), set.next())),
         Ok(Some(1))
@@ -170,7 +172,8 @@ fn child_directory_and_environment_follow_the_builder() {
     let mut cmd = ritsu::process::Command::new("/bin/sh");
     cmd.env("BEFORE", "discarded").env_clear().current_dir("/");
     cmd.as_std_mut().env("AFTER", "kept");
-    cmd.args(["-c", "printf '%s:%s:' \"$BEFORE\" \"$AFTER\"; pwd"]);
+    cmd.env("REMOVED", "discarded").env_remove("REMOVED");
+    cmd.args(["-c", "printf '%s:%s:' \"$BEFORE$REMOVED\" \"$AFTER\"; pwd"]);
     let output = LocalExecutor::new().run_until(cmd.output()).unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, b":kept:/\n");
@@ -280,4 +283,117 @@ fn oneshot_after_completion_is_closed_even_after_success() {
             assert_eq!(rx.await, Err(oneshot::Closed));
         });
     }
+}
+
+#[test]
+fn endpoint_state_tracks_admission_removal_and_close() {
+    let (tx, rx) = priority::bounded(1);
+    assert!(tx.is_empty() && rx.is_empty());
+    tx.try_send(7, 42).unwrap();
+    assert_eq!((tx.len(), rx.len()), (1, 1));
+    assert!(tx.is_full() && rx.is_full());
+    let full = tx.try_send(1, 9).unwrap_err();
+    assert!(full.is_full() && !full.is_closed());
+    assert_eq!(full.into_inner(), 9);
+    assert_eq!(rx.try_recv(), Ok((7, 42)));
+    assert!(!tx.is_full() && !rx.is_full());
+    rx.close();
+    let failed = LocalExecutor::new().run_until(tx.send(1, 10)).unwrap_err();
+    assert_eq!(failed.into_inner(), 10);
+
+    let (plain, receiver) = channel::bounded(1);
+    drop(receiver);
+    assert_eq!(plain.try_send(11).unwrap_err().into_inner(), 11);
+    assert_eq!(
+        LocalExecutor::new()
+            .run_until(plain.send(12))
+            .unwrap_err()
+            .into_inner(),
+        12
+    );
+
+    let (tx, rx) = channel::rendezvous::channel::<()>();
+    assert!(!tx.is_closed() && !rx.is_closed());
+    assert!(tx.close());
+    assert!(tx.is_closed() && rx.is_closed());
+    assert!(!rx.close());
+
+    let (tx, rx) = channel::watch::channel(0);
+    let other = tx.subscribe();
+    assert_eq!(tx.receiver_count(), 2);
+    drop((rx, other));
+    assert_eq!(tx.receiver_count(), 0);
+}
+
+#[test]
+fn closed_pool_returns_the_unrun_job() {
+    let pool = Pool::new(1, 1).unwrap();
+    LocalExecutor::new().run_until(pool.drain()).unwrap();
+    let rejected = pool.submit(|| 42).err().unwrap();
+    assert!(rejected.is_closed() && !rejected.is_full());
+    assert_eq!(rejected.into_inner()(), 42);
+}
+
+#[test]
+fn keyed_poll_visits_each_self_waking_child_at_most_once_per_turn() {
+    use std::{
+        cell::Cell,
+        future::poll_fn,
+        task::{Context, Poll, Waker},
+    };
+    let polls = Cell::new(0);
+    let mut set = ritsu::future::FutureSet::new();
+    let key = set.push(poll_fn(|cx| {
+        polls.set(polls.get() + 1);
+        if polls.get() == 1 {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(42)
+        }
+    }));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(set.poll_next_with_key(&mut cx).is_pending());
+    assert_eq!(polls.get(), 1);
+    assert_eq!(
+        set.poll_next_with_key(&mut cx),
+        Poll::Ready(Some((key, 42)))
+    );
+    assert_eq!(set.poll_next_with_key(&mut cx), Poll::Ready(None));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn udp_adoption_peek_and_connected_peer() -> std::io::Result<()> {
+    use ritsu::io::UdpSocket;
+    use rustix::fs::{fcntl_getfl, OFlags};
+    let raw = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let duplicate = raw.try_clone()?;
+    let receiver = UdpSocket::from_std(raw)?;
+    let mut byte = [0];
+    assert!(fcntl_getfl(&duplicate)?.contains(OFlags::NONBLOCK));
+    receiver.set_recv_buffer_size(8192)?;
+    receiver.set_send_buffer_size(8192)?;
+    assert!(receiver.recv_buffer_size()? > 0 && receiver.send_buffer_size()? > 0);
+    receiver.set_ttl(7)?;
+    assert_eq!(receiver.ttl()?, 7);
+    assert!(receiver.take_error()?.is_none());
+    let sender = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    receiver.connect(sender.local_addr()?)?;
+    assert_eq!(receiver.peer_addr()?, sender.local_addr()?);
+    sender.send_to(b"ab", receiver.local_addr()?)?;
+    LocalExecutor::new().run_until(async {
+        assert_eq!(
+            receiver.peek_from(&mut byte).await?,
+            (1, sender.local_addr()?)
+        );
+        assert_eq!(byte, *b"a");
+        let mut pair = [0; 2];
+        assert_eq!(receiver.peek(&mut pair).await?, 2);
+        assert_eq!(pair, *b"ab");
+        assert_eq!(receiver.recv(&mut pair).await?, 2);
+        Ok::<_, std::io::Error>(())
+    })?;
+    assert!(fcntl_getfl(receiver.into_std()?)?.contains(OFlags::NONBLOCK));
+    Ok(())
 }

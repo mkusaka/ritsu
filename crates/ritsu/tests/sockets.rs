@@ -51,8 +51,11 @@ impl Drop for Directory {
 fn stream_options_round_trip_and_zero_linger_resets() {
     within(async {
         let listener = TcpListener::bind(loopback()).unwrap();
+        listener.set_ttl(41).unwrap();
+        assert_eq!(listener.ttl().unwrap(), 41);
         let client = TcpStream::connect(listener.local_addr().unwrap()).await;
         let (client, mut server) = accept_one(&listener, client.unwrap()).await;
+        assert_eq!(server.ttl().unwrap(), 41);
         client.set_ttl(42).unwrap();
         assert_eq!(client.ttl().unwrap(), 42);
         client.set_nodelay(true).unwrap();
@@ -142,6 +145,45 @@ fn unix_addresses_and_datagrams_by_path() {
         assert!(a.recv_from(&mut bytes).await.unwrap().1.is_unnamed());
         drop(a);
         assert!(b.send(b"gone").await.is_err());
+    });
+}
+
+#[test]
+fn unix_socket_round_trips_preserve_nonblocking_mode_and_endpoints() {
+    use rustix::fs::{fcntl_getfl, OFlags};
+    use std::net::Shutdown;
+
+    macro_rules! round_trip {
+        ($ty:ident, $socket:expr) => {{
+            let raw = $socket.into_std().unwrap();
+            assert!(fcntl_getfl(&raw).unwrap().contains(OFlags::NONBLOCK));
+            raw.set_nonblocking(false).unwrap();
+            let duplicate = raw.try_clone().unwrap();
+            let socket = $ty::from_std(raw).unwrap();
+            assert!(fcntl_getfl(&duplicate).unwrap().contains(OFlags::NONBLOCK));
+            assert!(socket.take_error().unwrap().is_none());
+            socket.set_recv_buffer_size(8192).unwrap();
+            socket.set_send_buffer_size(8192).unwrap();
+            assert!(socket.recv_buffer_size().unwrap() > 0);
+            assert!(socket.send_buffer_size().unwrap() > 0);
+            socket
+        }};
+    }
+    let directory = Directory::new("adopt");
+    within(async {
+        let path = directory.0.join("listen");
+        let listener = round_trip!(UnixListener, UnixListener::bind(&path).unwrap());
+        assert!(timeout(Duration::ZERO, listener.accept()).await.is_err());
+        let client = UnixStream::connect(&path).await.unwrap();
+        let mut peer = round_trip!(UnixStream, listener.accept().await.unwrap());
+        client.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+        let (tx, rx) = UnixDatagram::pair().unwrap();
+        let tx = round_trip!(UnixDatagram, tx);
+        tx.send(b"x").await.unwrap();
+        assert_eq!(rx.recv(&mut [0]).await.unwrap(), 1);
+        tx.shutdown(Shutdown::Write).unwrap();
+        assert!(tx.send(b"y").await.is_err());
     });
 }
 
