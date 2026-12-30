@@ -101,6 +101,26 @@ fn returned_after_checkout_transfers_both_places() {
 }
 
 #[test]
+fn global_transfer_keeps_only_the_replacement_account() {
+    loom::model(|| {
+        let (pool, old) = seeded(1);
+        let new = pool.slots();
+        let kept = |slots| pool_open::keep_account(Arc::strong_count(slots));
+        assert!(kept(&old));
+        let held = pool.open(&false, &new).unwrap();
+        assert!(!kept(&old));
+        assert_eq!(old.open.load(Ordering::Relaxed), 0);
+        assert!(kept(&new));
+        assert_eq!(new.open.load(Ordering::Relaxed), 1);
+        assert_eq!(pool.open.load(Ordering::Relaxed), 1);
+        drop(held);
+        assert!(!kept(&new));
+        assert_eq!(new.open.load(Ordering::Relaxed), 0);
+        assert_eq!(pool.open.load(Ordering::Relaxed), 0);
+    });
+}
+
+#[test]
 fn detached_streams_still_occupy_both_places() {
     loom::model(|| {
         for limit in [1, 2] {

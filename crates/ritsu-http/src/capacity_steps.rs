@@ -61,6 +61,29 @@ pub(super) fn reserve<C: Counter, T>(
     }
 }
 
+// The map itself owns one reference.
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (owners > 1)))]
+pub(crate) fn keep_account(owners: usize) -> bool {
+    owners > 1
+}
+
+// After victim destruction, only a global transfer displaces an origin charge.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures match replacement {
+        Some(p) => *final(origin) == p && out == Some(*old(origin)),
+        None => *final(origin) == *old(origin) && out.is_none(),
+    },
+))]
+pub(super) fn rebind<P>(origin: &mut P, replacement: Option<P>) -> Option<P> {
+    match replacement {
+        Some(mut place) => {
+            std::mem::swap(origin, &mut place);
+            Some(place)
+        }
+        None => None,
+    }
+}
+
 // Keep the provisional guard alive even while selecting a global victim.
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Opening<T, P> {
