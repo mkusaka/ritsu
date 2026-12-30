@@ -653,6 +653,30 @@ proof fn pushed(a: Streams, b: Streams, id: u32)
     assert(b.live@[a.live.len() as int] == b.live@.last());
 }
 
+proof fn connection_grant(a: Streams, before: Streams, b: Streams, f: Frame, n: u32)
+    requires valid(before), before == (Streams { rates: before.rates, ..a }),
+        b == (Streams { send: b.send, ..before }), b.send == a.send + n <= LAST,
+        f.stream == 0, f.payload == Payload::WindowUpdate(n), n < 256 ==> paid(a,before,4),
+    ensures step(a,b,f,Ok(Action::None)),
+{
+    connection_change(before,b);
+    assert forall|i: int| 0 <= i < b.live.len() implies b.live@[i].id != 0 by {
+        assert(b.live@[i].id % 2 == 1);
+    }
+    assert(window_result(a,b,0,n,Ok(Action::None)));
+}
+
+proof fn idle_insert(a: Streams, b: Streams, id: u32)
+    requires valid(a), b == (Streams { idle: b.idle, ..a }), b.idle@ == a.idle@.push(id),
+        a.idle.len() + a.live.len() < MAX, a.high < id <= LAST, id % 2 == 1,
+    ensures valid(b),
+{
+    assert forall|i: int| 0 <= i < b.idle.len() implies b.high < b.idle@[i] <= LAST && b.idle@[i] % 2 == 1 by {
+        if i < a.idle.len() { assert(b.idle@[i] == a.idle@[i]); }
+        else { assert(b.idle@[i] == id); }
+    }
+}
+
 proof fn connection_change(a: Streams, b: Streams)
     requires valid(a), b == (Streams { send: b.send, peer_cut: b.peer_cut, awaiting: b.awaiting, ..a }),
         a.send <= b.send <= LAST, b.peer_cut <= a.peer_cut, b.awaiting == a.awaiting || b.awaiting.is_none(),
