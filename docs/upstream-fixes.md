@@ -112,7 +112,7 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 | 1.55 #8699 manual clock change leaves driver asleep | Clock resumes pending timer | `one_resume_wakes_an_existing_timer_without_a_repoll` |
 | mio 1.1 #1895 peek after WouldBlock stops getting events | Socket peek uses readiness retry | `peek_leaves_data_for_the_next_read`, `data_before_or_after_subscription_is_never_lost` |
 | mio 1.2.1 #1948 long epoll timeout changes sign | Far deadline must not suppress a nearer one | `the_farthest_deadline_neither_fires_nor_delays_others` |
-| mio 1.2.3 #1998 Unix accept not rearmed | No native `poll(2)` listener backend; retry after subscription | `unix_connect_finishes_while_its_listener_closes` |
+| mio 1.2.3 #1998 Unix accept not rearmed | Subscribe again after draining the listener | `unix_accept_rearms_after_each_empty_queue` connects after two separate Pending polls |
 | mio 1.2.5 #2027 user event lacks read flag | Wake routed by interrupt identity, not user socket flags | `parked_root_handles_timer_socket_and_external_wakes` |
 | mio 1.2.6 #2068 accepted address too long | No accepted address conversion | `unix_addresses_and_datagrams_by_path` |
 | mio 1.2.6 #2069 abstract address shortened | No raw abstract-name encoder | Absent; std owns socket addresses |
