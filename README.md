@@ -50,7 +50,9 @@ bash scripts/check.sh fast
 bash scripts/check.sh extended
 ```
 
-On an arm64 Mac, `bash scripts/bootstrap.sh` provides only the pinned Verus release and Rust 1.100.1. Then run `bash scripts/check.sh proofs`. The other suites that run mutation controls need GNU tools and Linux.
+On an arm64 Mac, `bash scripts/bootstrap.sh` provides only the pinned Verus release and Rust 1.100.1. Then run `bash scripts/check.sh proofs`. Most other mutation suites need GNU tools and Linux.
+
+On x86-64 Linux or an arm64 Mac, `bash scripts/bootstrap.sh --kani` installs the pinned Kani bundle and compiler under `.tools/kani`, without changing the default toolchain. Run `bash scripts/check.sh kani` for the bounded checks and their defect controls. `bash scripts/check.sh affected` also selects Kani checks whose inputs changed.
 
 Use [Ohm](https://github.com/astral-experiments/ohm-rust) for local iteration only. Set `WITH_OHM=0` to skip its installation and omit the fast command. The default check runs official stable formatting, Clippy, nextest, doctests, the example and standalone Verus checks. Use `stable` or `proofs` to run one suite. Override `VERUS` with an absolute executable path for a separate installation. Cargo alone does not run proofs.
 

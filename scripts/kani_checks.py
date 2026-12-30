@@ -1,0 +1,110 @@
+"""Run bounded Kani harnesses on live source and check their planted defects in a disposable tree."""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from mutate import mutate
+from proof_inputs import reached
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ".tools/kani/bundle/bin/kani"
+HTTP = "crates/ritsu-http-proto/src/"
+WS = "crates/ritsu-ws/src/"
+CELL = "crates/ritsu-core-proto/src/task/cell.rs"
+# Harness, production file, original, mutation, required failed check.
+CASES = {
+    HTTP + "lib.rs": [
+        ("hpack_integer", HTTP + "h2/hpack/encode.rs", "out.push(tag | n as u8);", "out.push(tag | (n as u8 ^ 1));", "HPACK integer round trip"),
+        ("hpack_huffman", HTTP + "h2/hpack/bits.rs", "output[written] = octet;", "output[written] = octet ^ 1;", "HPACK Huffman symbol"),
+        ("http1_head", HTTP + "encode.rs", "target.as_bytes(),", 'b"/",', "HTTP/1 request round trip"),
+        ("http1_chunks", HTTP + "encode.rs", "write_chunk(out, data);", "write_chunk(out, &data[..data.len().saturating_sub(1)]);", "HTTP/1 chunk split round trip"),
+        ("quic_varint", HTTP + "h3/varint.rs", "write(out, n, 1, 0);", "write(out, n ^ 1, 1, 0);", "QUIC integer round trip"),
+        ("h3_header", HTTP + "h3/frame.rs", "varint::encode(&mut bytes, kind);", "varint::encode(&mut bytes, kind ^ 1);", "HTTP/3 frame round trip"),
+        ("h2_header", HTTP + "h2/frame.rs", "word(&bytes[5..]) & MASK,", "word(&bytes[5..]) & (MASK & !1),", "HTTP/2 reserved stream bit"),
+        ("qpack_section_and_stream", HTTP + "h3/qpack/stream.rs", "State::Decoder if b == 0x7f => State::More(63, 0),", "State::Decoder if b == 0x7f => State::Decoder,", "QPACK cancellation continuation"),
+    ],
+    "scripts/checkers/ws_wire.rs": [
+        ("websocket_head", WS + "frame.rs", "out.push(first);", "out.push(first ^ 8);", "WebSocket binary round trip"),
+        ("websocket_mask", WS + "frame/mask.rs", "chunks.iter().copied()", "chunks.iter().rev().copied()", "WebSocket mask block order"),
+    ],
+    "scripts/checkers/task_cell.rs": [
+        ("replace_one_waker_slot", CELL, "&mut *value", "&mut *value.add(1)", "pointer outside object bounds"),
+    ],
+    "scripts/checkers/task_pin.rs": [
+        ("projected_future_drops_in_place", "crates/ritsu-core-proto/src/task.rs", "running.with(|stage| *stage = Stage::Empty)", "running.with(|stage| drop(mem::replace(stage, Stage::Empty)))", "task destroyed at its pinned address"),
+    ],
+    "scripts/checkers/runtime_words.rs": [
+        ("packed_tickets", "crates/verus-memory/src/word_steps.rs", "ticket >= 128", "false", "ticket byte and metadata"),
+        ("ticket_revision_and_stamp", "crates/ritsu/src/primitives/version_steps.rs", "(next, next == u64::MAX, true)", "(next, false, true)", "last revision seals"),
+        ("seats_and_credits", "crates/ritsu/src/permit_steps.rs", "(free + 1, false)", "(free, false)", "credit conservation"),
+        ("arena_layout", "crates/verus-memory/src/arena_lookup.rs", "matches_generation(generation, cell.generation) && ", "", "stale generation cannot edit reused slot"),
+    ],
+    # For std contracts the defect is an incorrect call at the adapter boundary,
+    # not a patch to the pinned compiler's standard library.
+    "scripts/checkers/std_boundaries.rs": [
+        ("checked_utf8", "scripts/checkers/std_boundaries.rs", "e.valid_up_to(),", "e.valid_up_to() + 1,", "UTF-8 error starts at the lead octet"),
+        ("reserve_drain_extend_rotate", "scripts/checkers/std_boundaries.rs", "deque.rotate_left(cut);", "deque.rotate_left(0);", "deque rotation preserves order"),
+        ("minimum_binding", "scripts/checkers/std_boundaries.rs", "map.first_entry()", "map.last_entry()", "first entry is the minimum binding"),
+        ("exclusive_guard", "scripts/checkers/std_boundaries.rs", "*guard = after;", "*guard = before;", "guard writes its own object"),
+        ("string_and_socket", "scripts/checkers/std_boundaries.rs", "text.to_ascii_lowercase()", "text.to_lowercase()", "only ASCII is folded"),
+    ],
+}
+DRIVERS = {"scripts/kani_checks.py", "scripts/bootstrap.sh", "scripts/proof_inputs.py", "scripts/mutate.py"}
+
+
+def check(root, cases, *, controls=True):
+    tool = ROOT / TOOL
+    if not tool.is_file():
+        raise SystemExit("Run bash scripts/bootstrap.sh --kani first")
+    env = dict(os.environ, RUSTFLAGS="--edition=2021 --check-cfg=cfg(verus_only,ritsu_model,test) --check-cfg=cfg(feature,values(any()))")
+    if root == HTTP + "lib.rs":
+        env["RUSTFLAGS"] += ' --cfg=feature="unstable-h2" --cfg=feature="unstable-h3"'
+    with tempfile.TemporaryDirectory(prefix="ritsu-kani-") as temp:
+        work = Path(temp)
+        args = [tool, "--output-format", "terse", "--target-dir", work / "out",
+                "-Z", "unstable-options", "--harness-timeout", "90s", root]
+        # Run the original in the checkout, not a captured version of the production text.
+        subprocess.run([*args, *(arg for harness, *_ in cases for arg in ("--harness", harness))],
+                       cwd=ROOT, env=env, check=True)
+        if not controls:
+            return
+        for source in reached([ROOT / root], {}):
+            target = work / source.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+        for harness, path, old, new, expected in cases:
+            source = (ROOT / path).read_text()
+            (work / path).write_text(mutate(source, old, new))
+            try:
+                result = subprocess.run([*args, "--harness", harness], cwd=work, env=env,
+                                        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                # A compiler error, timeout or unrelated assertion is not a rejected defect.
+                failures = [line for line in result.stdout.splitlines() if line.startswith("Failed Checks:")]
+                if not result.returncode or not any(expected in line for line in failures):
+                    raise SystemExit(f"{harness}: expected failed check {expected!r}\n{result.stdout}")
+                print(f"Rejected {harness}: {next(line for line in failures if expected in line)}", flush=True)
+            finally:
+                (work / path).write_text(source)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roots", choices=tuple(CASES), nargs="*")
+    parser.add_argument("--harness", help="run one named harness")
+    parser.add_argument("--positive-only", action="store_true", help="local iteration without the control")
+    args = parser.parse_args()
+    found = False
+    for root in args.roots or CASES:
+        cases = [case for case in CASES[root] if args.harness in (None, case[0])]
+        if cases:
+            check(root, cases, controls=not args.positive_only)
+            found = True
+    if not found:
+        parser.error("no matching harness")
+
+
+if __name__ == "__main__":
+    main()

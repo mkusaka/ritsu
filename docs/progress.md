@@ -4026,5 +4026,6 @@ take lost the required view. The history and the actual ring remain assumed.
 Shuttle exposed the one-poll idle read, Loom reproduced fast retries on the
 adaptive experiment's parent, and proptest shrank a reversed WebSocket block
 order to 32 bytes. These tests do not establish service or kernel behavior.
-Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
-linked page. Will the weekly hosted run justify more native cell harnesses?
+Repeat the cell experiment with `bash scripts/check.sh kani --harness
+replace_one_waker_slot` and the other commands on the linked page. Kani now
+runs in normal Checks; hosted cold and warm setup are reported separately.

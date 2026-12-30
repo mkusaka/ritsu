@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -78,6 +79,24 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_all()[::2], (0, ["one"]))
         self.write("tools/version.json", "2")
         self.assertEqual(self.run_all()[::2], (0, ["one", "two"]))
+
+    def test_every_kani_harness_has_a_control(self):
+        for root, cases in MODULE['KANI_ROOTS'].items():
+            paths = MODULE['inputs'](MODULE['ROOT'], root, {})
+            found = [name for path in paths if path.endswith('.rs')
+                     for name in re.findall(r'#\[kani::proof\](?:\s*#\[.*\])*\s*fn (\w+)',
+                                            (MODULE['ROOT'] / path).read_text())]
+            self.assertCountEqual(found, [case[0] for case in cases], root)
+
+    def test_selects_kani_by_live_inputs_and_driver(self):
+        root = 'scripts/checkers/task_cell.rs'
+        source = 'crates/ritsu-core-proto/src/task/cell.rs'
+        self.write(root, f'#[path = "../../{source}"] mod cell;')
+        self.write(source, 'mod step;')
+        self.write('crates/ritsu-core-proto/src/task/step.rs', '')
+        for path in (source, 'crates/ritsu-core-proto/src/task/step.rs', 'scripts/bootstrap.sh'):
+            self.assertEqual(MODULE['select'](self.fresh(), {path}), [root])
+        self.assertEqual(MODULE['select'](self.fresh(), {'docs/checkers.md'}), [])
 
     def test_deleted_inputs_still_select_roots(self):
         for source, root in [('deep', 'one'), ('step', 'two'), ('lib', 'two')]:
@@ -207,7 +226,7 @@ thread panicked at x'
     def test_cached_import_still_tracks_source(self):
         self.write('scripts/helper.py', 'value = 1')
         self.write('scripts/check.py', 'import helper')
-        for name in ('run-proofs.py', 'proof_inputs.py'):
+        for name in ('run-proofs.py', 'proof_inputs.py', 'kani_checks.py', 'mutate.py'):
             shutil.copy(Path(__file__).with_name(name), self.root / 'scripts')
         for _ in range(2):
             subprocess.run([sys.executable, 'scripts/run-proofs.py', '--trace', 'reads.json', 'scripts/check.py'],

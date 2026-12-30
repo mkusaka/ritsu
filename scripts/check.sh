@@ -180,6 +180,9 @@ case "${1:-all}" in
       bash scripts/ring-start.sh
     fi
     ;;
+  kani)
+    python3 scripts/kani_checks.py "${@:2}"
+    ;;
   affected)
     # Run this before each push. Check selection when a workflow or macOS trigger may change.
     python3 scripts/test-ci-select.py --changed "${2:-}"
@@ -309,6 +312,7 @@ case "${1:-all}" in
   all)
     bash "$0" stable
     bash "$0" proofs
+    bash "$0" kani
     ;;
   extended)
     for suite in all models temporal comparison features; do bash scripts/check.sh "$suite"; done
