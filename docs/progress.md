@@ -4261,3 +4261,14 @@ and `room_check` pass with it. The stock proof checks a single CAS with an
 arbitrary intervening word; Meter checks the loop projections, not external
 fairness. Next: measure hot returns after replacing fetch-add with a load and
 conditional CAS, and connect stop/refill/restart to a native visibility history.
+
+## Cost map for one operation
+
+2026-12-31 — [Cost map](cost-map.md). `python3 perf/cost-map.py` on Linux
+lists executed instructions, atomic operations, allocations and system calls
+per function for eight operations on the present core, the prototype and
+Tokio. One arm64 host gives counts, not a speed ranking. The dedicated
+lookout returns three times per rest, which explains about 30 of the 34 to 37
+extra activations per second. A worker patrol of 4 ms did not lower that count
+and was dropped. Can the quiet confirmation share a park transition that is
+already proved, without a lost wake?
