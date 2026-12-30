@@ -14,6 +14,39 @@ fn signal(tx: &mpsc::Sender<u8>, id: u8) -> Waker {
     Arc::new(Signal(tx.clone(), id)).into()
 }
 
+// Without a movable alarm the waiter needs a token, even before entering the kernel.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn registration_during_scan() {
+    let (duty, mut workers) = Duty::new(2, false);
+    let driver = Driver::new(2, duty).unwrap();
+    let now = Instant::now();
+    let old = driver.alarm(None, now + Duration::from_secs(1), Waker::noop().clone());
+    driver.duty.park_for_test(&mut workers[1]);
+    assert_eq!(driver.timers.scan_part(0..1), None);
+    let due = now + Duration::from_secs(2);
+    driver.alarm(Some(0), due, Waker::noop().clone());
+    driver.cancel(old);
+    assert_eq!(driver.timers.scan_part(1..3), None);
+    assert_eq!(driver.timers.first(), Some(due));
+    assert!(!driver.duty.is_parked(1));
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_saturated_first_deadline_still_interrupts_the_waiter() {
+    let (duty, mut workers) = Duty::new(2, false);
+    let driver = Driver::new(2, duty).unwrap();
+    let Some(due) = Instant::now().checked_add(Duration::from_nanos(u64::MAX)) else {
+        return;
+    };
+    let _source = driver.add(Arc::default(), |_, _| Ok(())).unwrap();
+    driver.duty.park_for_test(&mut workers[1]);
+    driver.alarm(Some(0), due, Waker::noop().clone());
+    assert!(driver.timers.first().is_some_and(|at| at < due));
+    assert!(!driver.duty.is_parked(1));
+}
+
 #[test]
 fn equal_targets_still_receive_one_call_per_timer() {
     let driver = Driver::new(1, Duty::new(1, true).0).unwrap();

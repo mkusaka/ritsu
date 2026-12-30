@@ -13,7 +13,7 @@ cannot recall an already detached waker; the receiving task must recheck time.
 | --- | --- | --- | --- |
 | Each live due key is delivered once unless cancelled | `take_due`, `cancel`, driver wake batch | Proved from a store cut through guard release to one direct request per position on normal drain; Loom races fire, renew and reset | A peer can strand a timeout or amplify work |
 | Stale cancellation or renewal cannot affect a replacement | `add`, `renew`, `cancel`, `Sleep::drop` | Proved for issued keys before serial exhaustion; Loom also moves stores | One request can suppress another's wake |
-| The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `Driver::hasten` | Proved for the sampled stores and requested alarm; Loom races an earlier move with a scan. Concurrent driver service and physical expiry remain open | An earlier timeout can sleep through a later wait |
+| The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `deadline::hasten` | SC induction from each load to a target or outstanding request; Loom and native tests force a split scan. Actual driver linkage and physical expiry remain open | An earlier timeout can sleep through a later wait |
 | Fire in deadline order, then serial order within a store | `take_due` | Proved for the complete locked drain, not between stores | Earlier work can starve behind newer work |
 | Count occupied stores, retain no cancelled registrations | `add`, `publish`, `cancel`, `take_due` | Proved for store tokens and logical entries; Loom checks count visibility | Repeated cancellation can exhaust memory or prevent sleep |
 | A deadline beyond the clock range neither panics nor fires early | `time::later`, `after_begin`, `take_due` | Proved for checked nanosecond arithmetic and the finite fallback; tested at normal and near-limit origins | A huge timeout can panic a worker or expire prematurely |
@@ -70,8 +70,91 @@ leave an unnecessarily early alarm. The tree, not that alarm, decides expiry.
 The proof interprets the writer's SeqCst accesses with vstd's `PAtomicU64`
 and a tracked permission belonging to that slot. The scan reads each index
 once. Its inputs are the answers of those loads, **not** an atomic snapshot.
-An addition to an already sampled store can require another scan. `alarm_loom`
-checks the real scan, alarm lock and earlier cross-store reset together.
+
+### Why every new store minimum checks the waiter
+
+A waiter reads A empty. A worker inserts A at 2 and sees B at 1. B is
+cancelled before the waiter reads it. Neither scan supplies the waiter a
+deadline. Even one store suffices if the new key exceeds the largest finite
+offset: the store's own hint is earlier than the key. Neither hint is proof
+of an armed alarm. `registration_during_scan` failed on both the Loom alarm
+and the native token path before the change. A second native test exercises
+saturation where the instant exists.
+
+After publishing, [hasten](../crates/ritsu-core-proto/src/timers/deadline.rs)
+selects the other worker holding the role, if any. A movable alarm scans
+again under its lock, including when another update has just expired. Other
+queues request a token. A later holder scans after taking the role. No
+comparison uses another store to suppress a request. A non-first insertion
+cannot advance its store. Cancelling the head can expose it, but does not
+move the deadline earlier or recall the head's outstanding request.
+
+### Coverage through a wait
+
+Fix any queue wait and any store. The holder publishes the role before
+looking. Before this store's load it still owes a look. From that load:
+
+1. `sample` reads the publication permission. `Window` records the word,
+   the last serial issued and an empty map of requests since the sample.
+2. `step` calls the locked production operations. Unless `add` returns
+   first, the new word is no smaller. This includes renewal, cancellation,
+   drain, equal deadlines, and saturation. `advance` puts each first result
+   in the map at its fresh serial, even if the word did not change. Moving
+   or resetting a sleep is renewal or removal and a new add, not a hidden
+   key change. No removal pays for a retry.
+3. `route` can select any such entry for the role read. With the [same
+   holder](core-park-proof.md#timer-registrations-and-the-role), the actual
+   `hasten` result names that worker. A sleeping worker is not executing the
+   add. Entries awaiting the read and entries directed to the holder both
+   survive further store steps.
+4. `live` combines the window with `first` on the whole vector, and `cover`
+   for movable alarms. For **each live key**, even one absent at the load,
+   either the requested target is no later (relative to runtime start), or
+   there is a particular first result after the load awaiting the role read
+   or addressed to this worker. This is induction over arbitrary histories
+   up to the serial bound, not enumeration of short races.
+
+The driver must turn that result into a fresh locked scan or a pending wake.
+While the lock holder scans it is awake and owes the update. Each new scan
+starts new windows, so even a late update replacing an expired timer must
+cover the then-live keys or leave newer requests. A token ends the quiet
+wait; another park needs another scan. The request map is a proof device,
+not a runtime queue. The [adapter assumptions](tcb.md#timer-coverage) are
+needed to interpret its entries as outstanding work, not completed calls.
+
+### Serial reply counts
+
+Prefer coverage first, then fewer calls, wakes and atomic operations, then
+less state. An alternative for a fixed wait is to publish the first target,
+scan again, wait for the earlier answer and clear the target before leaving
+the role. A new minimum reads that target after publishing its own word.
+In SC order, either the second scan sees the publication or the adder sees
+the target (or a reset requiring a check). Publishing without the second
+scan can miss an insertion between the first read and publication when the
+adder still sees an old bound. A target retained across roles or a movable
+alarm reset would need its own validity argument.
+
+One count run per arm, stable 1.101.0, macOS, two workers. In
+`socket_reply_counts_after_idle` poll a 30-second sleep to Pending after
+each one-byte read, keep it through the echo write and drop it. Difference
+of `counts()` over 1,000 checked serial replies. Temporary per-worker
+`metrics::add` sites counted queue waits (including looks), notifications,
+store reads, publication loads/stores, waiter reads, notify swaps, bed reads
+and target accesses. These are selected operations on registered threads,
+not all system calls or all atomics. No timing inference.
+
+| Policy | Wait / notify calls | Event / spare / timer wakes | Slot reads / publication ops | Role reads / notify swaps / bed reads | Target ops |
+| --- | --- | --- | --- | --- | --- |
+| Compare stores | 4,227 / 2,282 | 1,944 / 2,244 / 0 | 34,347 / 4,000 | 1,000 / 751 / 2,282 | 0 |
+| Publish target and rescan | 4,068 / 2,170 | 1,897 / 2,102 / 0 | 36,438 / 4,000 | 999 / 584 / 2,170 | 5,992 |
+| Each store minimum | 3,709 / 1,886 | 1,890 / 1,763 / 0 | 25,326 / 4,000 | 1,000 / 369 / 1,886 | 0 |
+
+Scheduling changes the totals. The deterministic difference from the old
+path here is 1,000 fewer three-word registration scans. The handshake saved
+one role read in its run but required another shared word and scans. With
+many overlapping timeouts, more token wakes are possible on fixed waits;
+Linux can retain an earlier alarm without another timer call. Reconsider
+only with evidence from that workload.
 
 ## Range and limits
 
@@ -108,10 +191,12 @@ positions. This counts direct requests on normal return, not polls.
   each returned token to `Duty::remove`, including reentrancy and unwinding. Progress requires advancing time, queue
   service, fair scheduling and terminating callbacks. Shutdown `take_all`
   deliberately detaches future registrations and stops maintaining the count.
-- **Concurrent alarm coverage.** Native atomic specifications do not relate a
-  load to a prior store. Connect the writer permission and per-index samples
-  to an atomic invariant shared with the driver's waiter publication and
-  `hasten` retry. A request is not a wall-clock guarantee: the Linux call uses
+- **Native connection.** With just `let a = AtomicU64::new(u64::MAX);`
+  followed by `a.store(2, SeqCst); assert(a.load(SeqCst) == 2);`, Verus fails
+  the assertion even without another thread. The tracked read above works;
+  a common invariant still has to connect the actual writer, scan loads,
+  role lifetime and discharge at the wake or next scan. Source checks are
+  not that proof. A request is not a wall-clock guarantee: the Linux call uses
   a relative duration after sampling time; other backends can unpark instead.
   Kernel scheduling and delivery remain assumptions. Store order does not
   give a globally sorted batch.
@@ -124,11 +209,12 @@ positions. This counts direct requests on normal return, not polls.
 ## Reproduction
 
 `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
-checks the root in `library-proofs`. `bash scripts/timer-control.sh` runs the
-25 production-text controls also reached by `io-controls`. Six break wake
+checks 54 obligations in `library-proofs`. `bash scripts/timer-control.sh` runs the
+28 production-text controls also reached by `io-controls`. Six break wake
 delivery: drop, omission, lost deferred call, duplicate, exchanged targets
 and draining while the guard is live. The controls require the
-specific failed clause, including skipped ties, lost pushes, stale renewals,
-wrong removals, leaked counts, late or disarmed alarms and range truncation.
+specific failed clause, including the old comparison, a skipped fresh scan,
+the wrong role, lost pushes, stale renewals, wrong removals, leaked counts,
+late or disarmed alarms and range truncation.
 Run `cargo +stable test --locked -p ritsu-core-proto --test timers_loom --test alarm_loom`
 for bounded schedules. Neither Loom nor these proofs measure speed.

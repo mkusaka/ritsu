@@ -122,6 +122,15 @@ pub(crate) struct Duty {
     marks: Marks,
 }
 
+#[cfg(all(test, not(ritsu_model), not(target_os = "linux")))]
+impl Duty {
+    pub(crate) fn park_for_test(&self, me: &mut Me) {
+        assert!(self.take_role(me));
+        self.marks.make_bed(me, true);
+        assert!(self.marks.try_park(me));
+    }
+}
+
 #[cfg(verus_only)]
 verus! {
 impl Duty {
@@ -641,9 +650,16 @@ impl Duty {
     }
 
     /// Who has the role. It may be gone at once.
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(held): Tracked<Option<&Me>>
+        requires self.is_sound(), held.is_some() ==> self.knows(held.unwrap()) && held.unwrap().at() == Place::Queue,
+        ensures held.is_some() ==> out.is_some() && out.unwrap() == held.unwrap().worker(),
+    ))]
     pub(crate) fn waiter(&self) -> Option<usize> {
-        self.marks.waiter().checked_sub(1)
+        #[cfg(verus_only)]
+        proof_with! { Tracked(held) }
+        let role = self.marks.waiter();
+        role.checked_sub(1)
     }
 
     #[cfg(any(ritsu_model, feature = "diagnostics"))]

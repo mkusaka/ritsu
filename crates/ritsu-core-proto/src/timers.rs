@@ -21,7 +21,7 @@ use std::{
 };
 
 #[path = "timers/deadline.rs"]
-mod deadline;
+pub(crate) mod deadline;
 use deadline::NEVER;
 
 #[path = "timers/detach.rs"]
@@ -160,6 +160,11 @@ impl<U> Timers<U> {
         // The waker is code of a user.
         crate::task::discard(removed);
         one
+    }
+
+    #[cfg(all(test, not(ritsu_model), not(target_os = "linux")))]
+    pub(crate) fn scan_part(&self, range: std::ops::Range<usize>) -> Option<Instant> {
+        deadline::first(self.begin, &self.stores[range])
     }
 
     /// The first deadline of all.

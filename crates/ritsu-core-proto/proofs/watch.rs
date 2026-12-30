@@ -2998,11 +2998,22 @@ impl Marks {
         });
         x & mask != 0
     }
-    pub fn waiter(&self) -> usize
-        requires self.is_sound(),
+    pub fn read_role(&self, Tracked(held): Tracked<Option<&Me>>) -> (out: usize)
+        requires self.is_sound(), held.is_some() ==> self.knows(held.unwrap()) && held.unwrap().at() == Place::Queue,
+        ensures held.is_some() ==> out == held.unwrap().worker() + 1,
     {
         let out;
-        open_atomic_invariant!(self.shared.borrow() => s => { out = self.role.load(Tracked(&s.role)); });
+        open_atomic_invariant!(self.shared.borrow() => s => {
+            out = self.role.load(Tracked(&s.role));
+            proof {
+                if let Some(me) = held {
+                    me.place.borrow().agree(&s.places);
+                    reveal(holds);
+                    assert(s.state@.place[me.worker() as nat] == Place::Queue);
+                    assert(s.state@.role == Some(me.worker() as nat));
+                }
+            }
+        });
         out
     }
     pub fn add(&self) -> (out: (Use, Attend))
@@ -3064,6 +3075,13 @@ proof fn counts_me(s: State, w: nat)
 
 #[verus_verify]
 impl marks::Marks {
+    #[verus_spec(out =>
+        with Tracked(held): Tracked<Option<&marks::Me>>
+        requires self.is_sound(), held.is_some() ==> self.knows(held.unwrap()) && held.unwrap().at() == Place::Queue,
+        ensures held.is_some() ==> out == held.unwrap().worker() + 1,
+    )]
+    pub fn waiter(&self) -> usize { verus_exec_expr!(self.read_role(Tracked(held))) }
+
     #[verus_spec(out =>
         with Ghost(watched): Ghost<bool>
         requires 1 <= workers <= 64,

@@ -8,6 +8,30 @@ use vstd::prelude::*;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const NEVER: u64 = u64::MAX;
 
+/// After publication, who needs an alarm rescan or a wake?
+/// Another store's earlier timer can disappear before the waiter reads it.
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires waiter.requires(()),
+    ensures !first ==> out.is_none(),
+        first ==> exists|role: Option<usize>| #[trigger] waiter.ensures((), role) &&
+            out == (if role == current { None } else { role }),
+))]
+pub(crate) fn hasten(
+    first: bool,
+    current: Option<usize>,
+    waiter: impl FnOnce() -> Option<usize>,
+) -> Option<usize> {
+    if !first {
+        return None;
+    }
+    let role = waiter();
+    if role == current {
+        None
+    } else {
+        role
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures out == offset(begin, time), out < NEVER,
 ))]

@@ -82,6 +82,26 @@ are not a proof of the entire driver. The cuts require the corresponding
 worker lock and seat, normal return, and completion of outstanding calls.
 Actual signal delivery and progress of the worker are outside the proof.
 
+### Timer registrations and the role
+
+`Duty::park` takes the role before `try_park` and keeps it through token
+consumption. The [watch proof](../crates/ritsu-core-proto/proofs/watch.rs)
+now checks `Duty::waiter` with an optional tracked borrow of the holder's
+`Me`. With a queue place, `read_role` agrees with the shared places inside
+the atomic invariant: the role word is exactly that worker plus one. With
+no borrow, the read makes no promise about who stays. The wrong subtraction
+is rejected by `python3 scripts/duty-proof.py`.
+
+For an uninterrupted wait this gives the callback contract for [timer
+coverage](core-timers-proof.md#coverage-through-a-wait). A wake before the
+park CAS prevents it; a wake after it owes a ring or coalesces. A delayed
+wake can address the old holder, but its successor takes the role **after**
+publication and scans anew, even if the worker number repeats. A nonblocking
+look does not sleep. With no holder, `used` and `attend` cover the need to
+look, not a particular alarm. The lookout below is not a substitute for a
+missing wake. The source checks pin the add, retry, fresh scan and fallback
+calls; they do not transfer the tracked borrow between proof roots.
+
 ## Rest and rescue on the shared event queue
 
 The lookout is not a worker seat. The `asleep` bits cannot count sleepers

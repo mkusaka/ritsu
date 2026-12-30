@@ -201,9 +201,18 @@ def check_delivery():
             "sleep::make_bed(&mut &self.seats[me.worker].in_queue, in_queue);",
             "token::try_park(&mut &self.seats[me.worker].token)",
             "sleep::find(&self.seats[ring.worker].in_queue, ring)",
+            "fn waiter(&self) -> usize { self.role.load(SeqCst) }",
         ],
         "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
+        "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
+        "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
+                         "arm::update(&mut current, due, time::now(), set);"],
         "driver.rs": [
+            "let (alarm, first) = self.timers.add(current, due, waker, || { let (one, attend) = self.duty.add(); "
+            "by = Some(attend); one }); if self.bells.is_empty() { if first && current.is_none() { self.queue.notify(); } "
+            "return alarm; } if let Some(waiter) = crate::timers::deadline::hasten(first, current, || self.duty.waiter()) "
+            "{ if !self.queue.set_alarm(|| self.timers.first()) { self.unpark(waiter); } } if by.is_some() { self.attend(by); }",
+            "self.queue .wait(raw, events, false, || self.timers.first(), limit);",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
             "else { self.bells[ring.worker].0.ring(); } }",
@@ -221,10 +230,13 @@ def main():
     check_pushes()
     check_delivery()
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
-    refuse("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs", WRONG,
-           "--verify-only-module", "duty",
-           also=("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",
-                 "verus-memory/proofs/support/std_specs.rs"))
+    files = ("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs")
+    also = ("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",
+            "verus-memory/proofs/support/std_specs.rs")
+    refuse(*files, [("a timer reads the wrong holder", "role.checked_sub(1)", "role.checked_sub(2)")],
+           "--verify-only-module", "duty", "--verify-function", "*waiter", also=also,
+           expected=("postcondition not satisfied",))
+    refuse(*files, WRONG, "--verify-only-module", "duty", also=also)
 
 
 if __name__ == "__main__":

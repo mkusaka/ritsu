@@ -368,6 +368,7 @@ row itself only when new evidence confirms or refines it.
 | 0334 | 2026-12-30 | Map HTTP schemes in the WebSocket upgrade example | adopted | Two match arms show how to set SameOrigin without adding a conversion API or making HTTP mandatory for standalone handshakes. | [Doctest](../crates/ritsu-ws/src/http.rs) |
 | 0335 | 2026-12-30 | Remember bounded short stream reads on epoll with a checked generation | open | A small fake request makes 0 instead of 2 empty receives without clearing a later report; Unix streams also need a readiness probe and Linux CPU and tails remain open. | [Short-read trial](http2-cpu.md#linux-short-read-trial) |
 | 0336 | 2026-12-30 | Write nondefault Host ports as decimal digits | adopted | Formatting did not prove even host-prefix preservation; at most five digits and a colon fit one preallocated string and default ports still use one clone. | [Request bytes](http-client-proof.md#request-bytes) |
+| 0337 | 2026-12-30 | Check the waiter for every new store minimum in the prototype | adopted | A split scan missed a live deadline; over 1,000 serial replies this removes 3,000 registration loads without the handshake's 5,992 target accesses (1,886 notification calls versus 2,282 before and 2,170 with the handshake, schedule dependent). | [Coverage and counts](core-timers-proof.md#serial-reply-counts) |
 
 ## Sources that disagree
 

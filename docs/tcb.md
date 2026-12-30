@@ -586,6 +586,24 @@ The induction treats the returned candidate as handed off, not evidence of
 a completed destructor. No allocation identity or stock contract is assumed
 inside the verifier.
 
+### Timer coverage
+
+The [timer induction](core-timers-proof.md#coverage-through-a-wait) uses
+per-slot SC permissions and the [held role](core-park-proof.md#timer-registrations-and-the-role).
+The native loads must denote those slots in order, with publication under
+the store lock, a fresh scan after acquisition and no alarm replacement
+outside the scan lock. The runtime must supply the right worker identity,
+finish each first result by rechecking under that lock or setting the token,
+and retain the role through the wait. A completed wake or new scan ends the
+corresponding proof window. There is no joint invariant for these adapters.
+`registration_during_scan` exercises the lock and token paths; `timers_loom`
+covers publication and removal, `call_loom` the park race. The kernel must
+honor requests; a cached future target describes an outstanding alarm, not
+an observed expiry. The private local queue has only owner adds; foreign
+pollers use the process queue with direct notification on each new minimum.
+`local_executor` and `local_park` exercise ownership and migration. Neither
+helper-thread progress nor shutdown service is inferred from a timer hint.
+
 ### Shared queue lookout
 
 The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
