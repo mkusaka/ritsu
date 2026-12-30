@@ -89,8 +89,10 @@ monotonic time. The machine tests use real `Instant` arithmetic.
 
 - **End-to-end delivery and counts.** The outer loop, driver batch, destruction
   of a detached waker and release of a returned token are not verified.
-  vstd has no `Waker::wake` contract. Connect each batch position to a
-  consumed callback obligation and each returned token to `Duty::remove`,
+  [Verus rejected a tracked wake receipt](tcb.md#waker-identity-is-not-a-call-receipt).
+  Two due keys can share a target, so a persistent notification fact cannot
+  count both calls. Connect each `base.len() + i` from `delivered` to a fresh
+  request in the scratch drain and each returned token to `Duty::remove`,
   including reentrancy and unwinding. Progress requires advancing time, queue
   service, fair scheduling and terminating callbacks. Shutdown `take_all`
   deliberately detaches future registrations and stops maintaining the count.
