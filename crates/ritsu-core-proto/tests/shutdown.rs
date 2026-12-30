@@ -434,6 +434,48 @@ fn whoever_waits_for_a_place_hears_of_the_end_at_once() {
     });
 }
 
+#[test]
+fn a_runtime_stops_with_timers_pending() {
+    async fn register(timer: &mut ritsu_core_proto::source::Sleep) {
+        std::future::poll_fn(|cx| {
+            assert!(std::pin::Pin::new(&mut *timer).poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+    within(|| {
+        let first = runtime(2);
+        let alive = Arc::new(());
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..16 {
+            let (alive, tx) = (alive.clone(), tx.clone());
+            first
+                .spawn(async move {
+                    let mut timer = sleep(EVER);
+                    register(&mut timer).await;
+                    tx.send(timer).unwrap();
+                    sleep(EVER).await;
+                    drop(alive);
+                })
+                .detach();
+        }
+        let mut kept: Vec<_> = (0..16).map(|_| rx.recv_timeout(LONG).unwrap()).collect();
+        first.shutdown(LONG).unwrap();
+        assert_eq!(Arc::strong_count(&alive), 1);
+        // Sleep has no reset. Repoll one escaped registration elsewhere and cancel the rest.
+        let mut last = kept.pop().unwrap();
+        drop(kept);
+        let next = runtime(1);
+        block_on(next.spawn(async move {
+            register(&mut last).await;
+            drop(last);
+            sleep(SHORT).await;
+        }))
+        .unwrap();
+        next.shutdown(LONG).unwrap();
+    });
+}
+
 /// Whoever waits outside for a time still sees it come, whether the timer was set before the end or
 /// after it.
 #[test]
