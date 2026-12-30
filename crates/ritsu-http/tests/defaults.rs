@@ -9,6 +9,7 @@ fn status_and_date_boundaries() {
         http_date(UNIX_EPOCH)
     );
     for code in 100..=599 {
+        assert_eq!(Status::from_static(code).is_informational(), code < 200);
         assert_eq!(
             Status::from_static(code).is_bodiless(),
             matches!(code, 100..=199 | 204 | 304)
@@ -28,6 +29,15 @@ fn tokens_are_case_insensitive_but_not_substrings() {
     fields.append("connection", "foo, Upgrade").unwrap();
     assert!(fields.has_token("CONNECTION", "UPGRADE"));
     assert!(!fields.has_token("connection", "grade"));
+    assert_eq!(fields.get_only("connection"), None);
+    assert_eq!(
+        fields.get_all("Connection").collect::<Vec<_>>(),
+        [b"keep-alive".as_slice(), b"foo, Upgrade"]
+    );
+    fields.set("x-name", [0xff]).unwrap();
+    assert_eq!(fields.get_only("X-Name"), None);
+    fields.set("x-name", "single").unwrap();
+    assert_eq!(fields.get_only("X-Name"), Some("single"));
 }
 
 #[test]
@@ -95,4 +105,57 @@ fn documented_server_limits_and_redirect_policy() {
         assert_eq!(rate.grace, Duration::from_secs(30));
     }
     assert_eq!(ClientConfig::default().max_redirects, 0);
+}
+
+#[test]
+fn only_a_request_skips_a_leading_blank_line() {
+    use ritsu_http::proto::{Limits, RequestParser, ResponseParser};
+    let mut request = RequestParser::new(Limits::default());
+    request.parse(b"\r\n").unwrap();
+    assert!(!request.is_partial());
+    request.parse(b"GET / HTTP/1.1\r\nHost: a\r\n").unwrap();
+    assert!(request.is_partial());
+    let (_, head) = request
+        .parse(b"Connection: Upgrade\r\nUpgrade: chat\r\n\r\n")
+        .unwrap();
+    let head = head.unwrap();
+    assert!(head.wants_keep_alive());
+    assert!(head.offers_upgrade("chat"));
+    assert!(!head.offers_upgrade("hat"));
+    assert!(!request.is_partial());
+
+    let mut response = ResponseParser::new(Limits::default());
+    let error = response.parse(b"\r\n").unwrap_err();
+    assert_eq!(error, ritsu_http::proto::ParseError::InvalidStatusLine);
+    assert_eq!(
+        response.parse(b"HTTP/1.1 200 OK\r\n\r\n").unwrap_err(),
+        error
+    );
+    let mut response = ResponseParser::new(Limits::default());
+    assert!(!response.is_partial());
+    response.parse(b"HTTP/1.1 200 OK\r\n").unwrap();
+    assert!(response.is_partial());
+    let (_, head) = response.parse(b"Connection: close\r\n\r\n").unwrap();
+    assert!(!head.unwrap().wants_keep_alive());
+    assert!(!response.is_partial());
+}
+
+#[test]
+fn end_of_input_distinguishes_truncation_from_close_delimiting() {
+    use ritsu_http::proto::{BodyDecoder, ChunkedDecoder, Framing, Limits};
+    let mut fixed = BodyDecoder::new(Framing::Length(3), Limits::default());
+    assert_eq!(fixed.decode(b"abc", 2).unwrap().0, 2);
+    assert_eq!(fixed.remaining(), Some(1));
+    assert!(!fixed.end_input());
+    assert!(!fixed.is_done());
+    let mut eof = BodyDecoder::new(Framing::UntilClose, Limits::default());
+    assert_eq!(eof.remaining(), None);
+    assert!(!eof.is_done());
+    assert!(eof.end_input());
+    assert!(eof.is_done());
+    let mut chunked = ChunkedDecoder::new(Limits::default());
+    chunked.decode(b"0\r\nX: y\r\n", 1).unwrap();
+    assert!(!chunked.is_done());
+    assert_eq!(chunked.decode(b"\r\nnext", 1).unwrap().0, 2);
+    assert!(chunked.is_done());
 }

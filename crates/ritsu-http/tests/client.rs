@@ -202,6 +202,37 @@ async fn fetch(client: &Client<Scripts>, method: Method, url: &str) -> Result<Ve
 }
 
 #[test]
+fn pooled_response_exposes_the_head_before_the_trailers() {
+    within(async {
+        let reply =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n0\r\nT: done\r\n\r\n";
+        let (client, _) =
+            Scripts::client([vec![Step::Data(reply.into())]], ClientConfig::default());
+        let mut response = client
+            .request(
+                Method::Get,
+                "http://a/base/path",
+                Headers::new(),
+                ritsu_http::Body::empty(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response.url().join("../next?q").unwrap().target(),
+            "/next?q"
+        );
+        assert_eq!(response.head().status, Status::OK);
+        assert_eq!(
+            response.head().headers.get_only("transfer-encoding"),
+            Some("chunked")
+        );
+        assert!(response.trailers().is_none());
+        assert_eq!(response.read_to_end(1).await.unwrap(), b"x");
+        assert_eq!(response.trailers().unwrap().get_only("t"), Some("done"));
+    });
+}
+
+#[test]
 fn response_debug_shows_only_the_status() {
     within(async {
         let reply = "HTTP/1.1 200 private\r\nX-Key: secret\r\nContent-Length: 4\r\n\r\nbody";
