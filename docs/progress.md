@@ -3603,3 +3603,14 @@ including skipping a tie in the [registration decision](core-timers-proof.md).
 The existing clock and publication boundaries still apply. The local contract
 does not establish concurrent coverage. What connects the decision to a
 particular wait across changes to other stores? Driver service stays assumed.
+
+## 2026-12-30 — Cover new timer minima during a scan
+
+Each new store minimum now checks the queue holder. `registration_during_scan`
+failed before and passed after on Loom and the native fixed-wait path. See
+[coverage and operation counts](core-timers-proof.md#coverage-through-a-wait),
+not timings. `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{timers,watch}.rs`
+checks 54 and 198 obligations. `bash scripts/timer-control.sh` rejects 28
+changes; `python3 scripts/duty-proof.py` rejects 45. The unbounded SC window
+proof needs the native observation and retry adapters. Can the same tracked
+invariant span the actual scan loads, role borrow and wake or rearm?

@@ -650,9 +650,16 @@ impl Duty {
     }
 
     /// Who has the role. It may be gone at once.
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound()))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(held): Tracked<Option<&Me>>
+        requires self.is_sound(), held.is_some() ==> self.knows(held.unwrap()) && held.unwrap().at() == Place::Queue,
+        ensures held.is_some() ==> out.is_some() && out.unwrap() == held.unwrap().worker(),
+    ))]
     pub(crate) fn waiter(&self) -> Option<usize> {
-        self.marks.waiter().checked_sub(1)
+        #[cfg(verus_only)]
+        proof_with! { Tracked(held) }
+        let role = self.marks.waiter();
+        role.checked_sub(1)
     }
 
     #[cfg(any(ritsu_model, feature = "diagnostics"))]

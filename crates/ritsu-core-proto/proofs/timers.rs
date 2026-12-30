@@ -131,22 +131,25 @@ fn empty<U, W>(begin: Instant) {
 enum Change<W> { Add(Instant, W), Renew(Key, W), Cancel(Key), Fire(Instant) }
 
 fn step<U, W>(s: &mut queue::Waiting<U, W>, p: &mut Publication, change: Change<W>,
-              take: impl FnOnce() -> U, batch: &mut Vec<W>) -> (released: Option<U>)
+              take: impl FnOnce() -> U, batch: &mut Vec<W>) -> (out: (Option<U>, bool))
     requires old(p).valid(), old(s).valid(), represents(old(p).begin, old(p).value(), old(s).timers@),
         change is Add ==> old(s).last < u64::MAX && take.requires(()),
     ensures final(s).valid(), final(p).published(old(p), final(s).timers@),
         final(s).last >= old(s).last,
         forall|k: Key| k.1 <= old(s).last && !old(s).timers@.contains_key(k) ==>
             !#[trigger] final(s).timers@.contains_key(k),
-        released.is_some() == (old(s).one.is_some() && final(s).one.is_none()),
-        released.is_some() ==> released == old(s).one,
+        out.0.is_some() == (old(s).one.is_some() && final(s).one.is_none()),
+        out.0.is_some() ==> out.0 == old(s).one,
+        out.1 ==> change is Add && final(s).last > old(s).last,
+        !out.1 ==> final(p).value() >= old(p).value(),
         old(s).one.is_some() && final(s).one.is_some() ==> final(s).one == old(s).one,
         old(s).one.is_none() && final(s).one.is_some() ==> change is Add && take.ensures((), final(s).one.unwrap()),
 {
-    match change {
+    let out = match change {
         Change::Add(due, w) => {
-            s.add(due, w, take, p);
-            None
+            let (key, first) = s.add(due, w, take, p);
+            assert(!first ==> !minimum(s.timers@, key));
+            (None, first)
         },
         Change::Renew(k, mut w) => {
             s.renew(k, &mut w);
@@ -158,11 +161,88 @@ fn step<U, W>(s: &mut queue::Waiting<U, W>, p: &mut Publication, change: Change<
                     assert(minimum(s.timers@, first));
                 }
             }
-            None
+            (None, false)
         },
-        Change::Cancel(k) => s.cancel(k, p).1,
-        Change::Fire(now) => s.fire(now, batch, p),
+        Change::Cancel(k) => (s.cancel(k, p).1, false),
+        Change::Fire(now) => (s.fire(now, batch, p), false),
+    };
+    proof {
+        if !out.1 && !s.timers@.dom().is_empty() {
+            let head = choose|k: Key| #[trigger] minimum(s.timers@, k)
+                && p.value() == offset(p.begin, k.0);
+            assert(old(s).timers@.contains_key(head));
+            lower_bound(old(p).begin, old(p).value(), old(s).timers@);
+        }
     }
+    out
+}
+
+// Project an uninterrupted wait onto one store. A new role or a new locked
+// alarm scan starts a fresh window at *each* load, not at a common cut.
+struct Window {
+    sample: u64,
+    through: u64,
+    worker: usize,
+    // First results since the load: awaiting a role read or directed to
+    // the holder. Removing a key cannot withdraw the obligation.
+    owed: Map<u64, Option<usize>>,
+}
+
+impl Window {
+    spec fn valid(self, word: u64, last: u64) -> bool {
+        &&& self.through <= last
+        &&& forall|id: u64| #[trigger] self.owed.contains_key(id) ==> self.through < id <= last &&
+            (self.owed[id].is_none() || self.owed[id] == Some(self.worker))
+        &&& self.sample <= word || !self.owed.dom().is_empty()
+    }
+}
+
+fn sample<U, W>(s: &Waiting<U, W>, p: &Publication, worker: usize) -> (out: (Store<()>, Ghost<Window>))
+    requires p.valid(), represents(p.begin, p.value(), s.timers@),
+    ensures out.1@.valid(p.value(), s.last), out.1@.owed.dom().is_empty(), out.1@.worker == worker,
+        out.1@.sample == out.0.sample, out.1@.through == s.last,
+        represents(p.begin, out.0.sample, s.timers@),
+{
+    let word = p.read();
+    (Store { sample: word, unused: () },
+     Ghost(Window { sample: word, through: s.last, worker, owed: Map::empty() }))
+}
+
+// This step can repeat while a scan is still reading other stores, after
+// arming, or while any number of earlier registrations are in flight.
+fn advance<U, W>(s: &mut Waiting<U, W>, p: &mut Publication, change: Change<W>,
+                 take: impl FnOnce() -> U, batch: &mut Vec<W>, Ghost(w): Ghost<Window>)
+                 -> (out: (bool, Ghost<Window>))
+    requires w.valid(old(p).value(), old(s).last), old(p).valid(), old(s).valid(),
+        represents(old(p).begin, old(p).value(), old(s).timers@),
+        change is Add ==> old(s).last < u64::MAX && take.requires(()),
+    ensures final(s).valid(), final(p).published(old(p), final(s).timers@),
+        out.1@.valid(final(p).value(), final(s).last),
+        out.1@.sample == w.sample, out.1@.through == w.through, out.1@.worker == w.worker,
+        out.1@.owed == if out.0 { w.owed.insert(final(s).last, None) } else { w.owed },
+        out.0 ==> change is Add && final(s).last > old(s).last,
+{
+    let (_, first) = step(s, p, change, take, batch);
+    let ghost owed = if first { w.owed.insert(s.last, None) } else { w.owed };
+    assert(first ==> owed.contains_key(s.last));
+    (first, Ghost(Window { owed, ..w }))
+}
+
+// Any outstanding first result can reach its role read next. Duty::waiter
+// gives this callback contract while the queue holder retains its place.
+fn route(current: Option<usize>, waiter: impl FnOnce() -> Option<usize>,
+         Ghost(w): Ghost<Window>, Ghost(id): Ghost<u64>, Ghost(word): Ghost<u64>, Ghost(last): Ghost<u64>)
+    -> (out: (Option<usize>, Ghost<Window>))
+    requires w.valid(word, last), w.owed.contains_key(id), w.owed[id].is_none(),
+        current != Some(w.worker), waiter.requires(()),
+        forall|r: Option<usize>| #[trigger] waiter.ensures((), r) ==> r == Some(w.worker),
+    ensures out.0 == Some(w.worker), out.1@.valid(word, last),
+        out.1@ == (Window { owed: w.owed.insert(id, out.0), ..w }),
+{
+    let to = deadline::hasten(true, current, waiter);
+    let ghost owed = w.owed.insert(id, to);
+    assert(owed.contains_key(id));
+    (to, Ghost(Window { owed, ..w }))
 }
 
 // An arbitrary vector of observations from any number of stores. In
@@ -172,8 +252,11 @@ fn cover<U, W>(begin: Instant, stores: &[Store<U>], Ghost(trees): Ghost<Seq<Map<
     requires trees.len() == stores.len(), begin <= now,
         forall|j: int| 0 <= j < stores.len() ==> represents(begin, #[trigger] stores@[j].sample, trees[j]),
         forall|at: Instant, left: Duration| #[trigger] set.requires((at, left)),
-    ensures forall|j: int, k: Key| 0 <= j < trees.len() && #[trigger] trees[j].contains_key(k) ==>
-        final(current).is_some() && final(current).unwrap() <= if k.0 < begin { begin } else { k.0 },
+    ensures
+        forall|j: int| 0 <= j < stores.len() && #[trigger] stores@[j].sample < u64::MAX ==>
+            final(current).is_some() && final(current).unwrap() <= begin + stores@[j].sample,
+        forall|j: int, k: Key| 0 <= j < trees.len() && #[trigger] trees[j].contains_key(k) ==>
+            final(current).is_some() && final(current).unwrap() <= if k.0 < begin { begin } else { k.0 },
 {
     assert forall|j: int| 0 <= j < stores.len() && #[trigger] stores@[j].sample < u64::MAX
         implies begin + stores@[j].sample <= u128::MAX by {
@@ -188,6 +271,40 @@ fn cover<U, W>(begin: Instant, stores: &[Store<U>], Ghost(trees): Ghost<Seq<Map<
         lower_bound(begin, stores@[j].sample, trees[j]);
         assert(stores@[j].sample <= offset(begin, k.0));
         assert(first.is_some() && first.unwrap() <= begin + stores@[j].sample);
+    }
+}
+
+// Compose the scan with any later store history. A live key need not
+// have been in the sampled tree. An earlier independent limit is harmless.
+fn live<U, W>(s: &Waiting<U, W>, p: &Publication, Ghost(w): Ghost<Window>,
+              stores: &[Store<()>], Ghost(trees): Ghost<Seq<Map<Key, W>>>, Ghost(i): Ghost<int>,
+              movable: bool, now: Instant, target: &mut Option<Instant>, set: impl FnOnce(Instant, Duration))
+    requires represents(p.begin, p.value(), s.timers@), w.valid(p.value(), s.last),
+        0 <= i < stores.len(), w.sample == stores@[i].sample,
+        trees.len() == stores.len(), p.begin <= now,
+        forall|j: int| 0 <= j < stores.len() ==> represents(p.begin, #[trigger] stores@[j].sample, trees[j]),
+        forall|at: Instant, left: Duration| #[trigger] set.requires((at, left)),
+    ensures forall|k: Key| #[trigger] s.timers@.contains_key(k) ==>
+        (final(target).is_some() && final(target).unwrap() <= (if k.0 < p.begin { p.begin } else { k.0 })) ||
+        exists|id: u64| #[trigger] w.owed.contains_key(id) && w.through < id <= s.last &&
+            (w.owed[id].is_none() || w.owed[id] == Some(w.worker)),
+{
+    if movable {
+        cover::<(), W>(p.begin, stores, Ghost(trees), now, target, set);
+    } else {
+        assert forall|j: int| 0 <= j < stores.len() && #[trigger] stores@[j].sample < u64::MAX
+            implies p.begin + stores@[j].sample <= u128::MAX by {
+            lower_bound(p.begin, stores@[j].sample, trees[j]);
+        }
+        *target = deadline::first(p.begin, stores);
+    }
+    proof {
+        assert(w.sample < u64::MAX ==> target.is_some() && target.unwrap() <= p.begin + w.sample);
+        lower_bound(p.begin, p.value(), s.timers@);
+        if !w.owed.dom().is_empty() {
+            let id = w.owed.dom().choose();
+            assert(w.owed.contains_key(id));
+        }
     }
 }
 
