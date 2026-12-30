@@ -568,6 +568,18 @@ See `spawned_children_are_aborted_after_the_grace_period_and_destroyed_first`,
 `a_group_restart_waits_for_an_aborted_child_until_the_shutdown`,
 `old_restarts_leave_the_window` and `an_explicit_limit_still_stops_the_group`.
 
+### Queue retirement
+
+[Queue ownership](core-park-proof.md#from-a-queue-value-to-a-task-allocation)
+assumes that the worker supplies its own local pop and accurate live pinned
+count under the queue lock. The worker must keep the selected `Runnable`
+until the drop outside the lock. `local_tasks_are_waited_for`,
+`a_local_future_is_dropped_on_its_worker` and
+`dropping_the_runtime_destroys_every_future_once` exercise this boundary.
+The induction treats the returned candidate as handed off, not evidence of
+a completed destructor. No allocation identity or stock contract is assumed
+inside the verifier.
+
 ### Shared queue lookout
 
 The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)

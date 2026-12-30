@@ -12,7 +12,27 @@ WRONG = [
     ("tell the wrong seat", "Ok(self.enqueue(worker, task, pinned, false))", "Ok(self.enqueue(0, task, pinned, false))"),
 ]
 
-if __name__ == "__main__":
+RETIRE = [
+    ("drop a local candidate during retirement", "Some(task) => Some(task),", "Some(_) => None,"),
+    ("close with a live pinned owner", "next.is_none() && live == 0", "next.is_none()"),
+]
+
+ORDER = [
+    ("rotate the delivered queue without changing its bag", "self.movable.extend(taken);",
+     "self.movable.extend(taken); if let Some(x) = self.movable.pop_front() { self.movable.push_back(x); }"),
+]
+
+COLLECT = [("lose the slot in transit", "taken.push(task);", "let _ = task;")]
+
+
+def check(changes, *options, **kwargs):
     refuse("crates", "ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/proofs/queue.rs",
-           WRONG, "--cfg", 'feature="wake-slot"',
-           also=("ritsu-core-proto/src/publication.rs", "verus-memory/proofs/support/std_specs.rs"))
+           changes, "--cfg", 'feature="wake-slot"', *options,
+           also=("ritsu-core-proto/src/publication.rs", "verus-memory/proofs/support/std_specs.rs"), **kwargs)
+
+
+if __name__ == "__main__":
+    check(WRONG)
+    for routine, changes in [("retire_one", RETIRE), ("haul", ORDER), ("take", COLLECT)]:
+        check(changes, "--verify-only-module", "queue", "--verify-function", f"*{routine}",
+              expected=("postcondition not satisfied",))

@@ -3620,3 +3620,16 @@ be linked to these steps without assuming their results?
 verified 22 and 53 obligations and rejected ten capacity mutations among the client controls.
 The [paired decision](http-client-proof.md#open-capacity) preserves both bounds given serialized counters and owned releases. The semaphore history stops at the wake request.
 `cargo +stable test --locked -p ritsu-http --lib pool::tests` checked a provisional refund and cancellation with both queues occupied. The client and Loom pool capacity tests passed. How can generated cancellation and guard destruction be connected to these steps without assuming the releases?
+
+## 2026-12-30 — In-flight steals and retirement
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/queue.rs`
+verified 28 obligations (29 with `--cfg 'feature="wake-slot"'` passed to
+Verus). `python3 scripts/queue-proof.py` rejected 12 changes, including
+rotation without loss. `cargo +stable test --locked -p ritsu-core-proto --test runtime --test shutdown`
+passed 32 tests with and without `--features wake-slot`. The induction
+covers separate collection and delivery and the locked retirement choice,
+not the destructor. No new trusted declarations. Can a receipt link an
+opaque wake to the same live allocation through cancellation? The
+[reduced failures](core-park-proof.md#from-a-queue-value-to-a-task-allocation)
+also separate queue identity from stock accounting.

@@ -170,6 +170,70 @@ valid home indices, representable lengths, normal cursor consumption and
 creation, user callbacks or destruction. [Controls](../scripts/queue-proof.py)
 also verify the optional slot build; the default root verifies FIFO.
 
+### From a queue value to a task allocation
+
+`round_trip` proves that the first pop after one enqueue into a fresh
+queue returns the supplied value, for either pin choice and either wake
+choice. `lifetime` can now split a steal or level into `Collect` and
+`Deliver`: arbitrary intervening moves can leave the vector in the frame.
+`haul` appends that exact sequence. During shutdown, `retire_one` gives
+priority to the local pop and closes exactly when both sources are empty
+and the supplied pinned count is zero. The selected value leaves the
+inventory for retirement, not for another pop. Controls discard a stolen
+slot or a local candidate, rotate a haul without changing its bag, and
+ignore a live pinned owner.
+
+**The end-to-end claim is open.** Room stock counts permits, not queued
+futures. The lookout passes a batch of `Waker`s to `task::deliver`, not a
+vector of runnables to `haul`. A [direct request](tcb.md#waker-identity-is-not-a-call-receipt)
+can coalesce with a previous wake or reach an already finished task.
+Neither the request log nor equality of generic queue values proves that
+one specific live allocation reaches `Run::run` or `Run::cancel`.
+
+Here are reduced failures with the pinned verifier. Save as `probe.rs`
+and run `"$VERUS" probe.rs`, then `"$VERUS" --cfg identity probe.rs`:
+
+```rust
+use std::sync::{Arc, atomic::{AtomicU64, Ordering::{Acquire, AcqRel}}};
+use vstd::prelude::*;
+fn main() {}
+verus! {
+fn debit() {
+    let w = AtomicU64::new(1);
+    if w.compare_exchange_weak(1, 0, AcqRel, Acquire).is_ok() {
+        let seen = w.fetch_or(0, AcqRel);
+        assert(seen == 0);
+    }
+}
+#[cfg(identity)]
+fn identity<T>(x: Arc<T>) {
+    let y = x.clone();
+    let same = Arc::ptr_eq(&x, &y);
+    assert(same);
+}
+}
+```
+
+The debit assertion fails without a competitor, even conditional on
+success. The identity check rejects `Arc::ptr_eq` as unsupported. The
+same diagnostic occurs with `let y = round_trip(x.clone(), false, false);`
+in the queue root. Equal contents cannot distinguish two allocations.
+For the wake edge, add this function inside the `verus!` block of
+`proofs/support/requests.rs` and check the timers root:
+
+```rust
+fn target<T: std::task::Wake + Send + Sync + 'static>(x: std::sync::Arc<T>) {
+    let _w = Waker::from(x.clone());
+}
+```
+
+Even with the opaque `Waker` declaration the isolated probe rejects the
+undeclared external `Wake` trait. Declaring a trait would not prove the
+callback. Missing are a live allocation receipt through clone, type erasure,
+wake coalescing, Begin and destruction, and a separate matched grant/return
+history through the [stock atomics](#why-the-stock-proof-is-still-open).
+These are verifier limits, not runtime counterexamples.
+
 ## Shutdown at the park check
 
 `Asleep::ends` uses the [shared phase decision](task-core-shutdown.md#results-and-remaining-checks).
