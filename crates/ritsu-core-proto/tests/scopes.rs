@@ -363,6 +363,7 @@ fn time(limit: Duration) -> Limits {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "the thread of the process queue never ends")]
 fn the_end_of_the_runtime_is_not_the_end_of_the_time() {
     let runtime = runtime(1);
     let scope = Scope::new(runtime.spawner(), time(Duration::from_secs(3_600)));

@@ -681,7 +681,9 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
             let mut state = owner.lock().unwrap();
             let (items, overdue, waiting) = &mut *state;
             let mut older = Some(0);
-            assert!(overdue.remove(&0));
+            assert!(overdue.contains(&0));
+            reservation::release(overdue, 0);
+            assert!(!overdue.contains(&0));
             let (stale, selected) = cancel_retry!(
                 abandon(waiting, &mut older),
                 retry_ready(false, false, items.len(), 2),
@@ -697,7 +699,9 @@ fn cancelling_an_older_selected_reader_cannot_strand_a_restored_reader() {
                 assert_eq!(consume(items, false), Ok(17));
                 false
             } else {
-                assert!(overdue.insert(1));
+                assert!(!overdue.contains(&1));
+                reservation::mark(overdue, 1);
+                assert!(overdue.contains(&1));
                 assert!(rejoin(waiting, 1, 21));
                 true
             }

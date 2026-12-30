@@ -307,12 +307,11 @@ impl Reactor {
         let token =
             next_token(table.high).ok_or_else(|| io::Error::other("epoll token exhaustion"))?;
         table.high = token;
-        epoll::add(
-            &self.epoll,
-            fd,
-            epoll::EventData::new_u64(token),
-            Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP | Flags::PRI,
-        )?;
+        let flags = Flags::ET | Flags::IN | Flags::OUT | Flags::RDHUP;
+        // Miri's epoll_ctl does not support urgent data.
+        #[cfg(not(miri))]
+        let flags = flags | Flags::PRI;
+        epoll::add(&self.epoll, fd, epoll::EventData::new_u64(token), flags)?;
         publish(&mut table.live, token, Arc::downgrade(interest));
         self.occupancy.set(table.live.len());
         Ok(token)
