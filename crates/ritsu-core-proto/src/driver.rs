@@ -197,9 +197,7 @@ impl Driver {
         if !scratch.wakers.is_empty() {
             crate::metrics::useful();
         }
-        for waker in scratch.wakers.drain(..) {
-            crate::task::call(waker);
-        }
+        crate::task::deliver(&mut scratch.wakers);
     }
 
     /// Call a sleeper if there can be events and nobody waits for them. `by` comes from the one

@@ -199,10 +199,19 @@ pub(crate) fn discard<T>(value: T) {
     }
 }
 
-/// Wakers are code of a user and can panic.
-pub(crate) fn call(waker: Waker) {
-    discard(catch_unwind(AssertUnwindSafe(|| waker.wake())));
+// Verus cannot capture a mutable tracked log in a closure. Keep only the
+// standard panic boundary outside the checked callback body.
+macro_rules! contain {
+    ($(#[$attr:meta])* pub(crate) fn call($w:ident: Waker) $body:block) => {
+        pub(crate) fn call($w: Waker) {
+            super::discard(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || $body,
+            )));
+        }
+    };
 }
+mod requests;
+pub(crate) use requests::{call, deliver};
 
 /// Wakers of others that still have to be called. They are code of users and can block for any time.
 /// So call them last: without a lock, and after everything that somebody else waits for.
@@ -221,13 +230,8 @@ impl Later {
     #[inline]
     pub fn run(self) {
         if let Some(wakers) = self.0 {
-            Self::call(*wakers);
+            requests::deferred(*wakers);
         }
-    }
-
-    #[cold]
-    fn call(wakers: VecDeque<Waker>) {
-        wakers.into_iter().for_each(call);
     }
 
     /// These come after the others.

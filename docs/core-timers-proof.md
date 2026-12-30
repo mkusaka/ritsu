@@ -11,7 +11,7 @@ cannot recall an already detached waker; the receiving task must recheck time.
 
 | Property | Production operation | Evidence today | If it fails |
 | --- | --- | --- | --- |
-| Each live due key is delivered once unless cancelled | `take_due`, `cancel`, driver wake batch | Proved to batch insertion under the lock; Loom races fire, renew and reset; callback service assumed | A peer can strand a timeout or amplify work |
+| Each live due key is delivered once unless cancelled | `take_due`, `cancel`, driver wake batch | Proved from a store cut through guard release to one direct request per position on normal drain; Loom races fire, renew and reset | A peer can strand a timeout or amplify work |
 | Stale cancellation or renewal cannot affect a replacement | `add`, `renew`, `cancel`, `Sleep::drop` | Proved for issued keys before serial exhaustion; Loom also moves stores | One request can suppress another's wake |
 | The alarm covers the earliest live deadline through additions, moves, resets and removals | `publish`, `first`, `Alarm::update`, `Driver::hasten` | Proved for the sampled stores and requested alarm; Loom races an earlier move with a scan. Concurrent driver service and physical expiry remain open | An earlier timeout can sleep through a later wait |
 | Fire in deadline order, then serial order within a store | `take_due` | Proved for the complete locked drain, not between stores | Earlier work can starve behind newer work |
@@ -85,15 +85,27 @@ sleep: at the last representable instant a later finite instant is impossible.
 The clock adapter assumes exact nanosecond differences, checked addition and
 monotonic time. The machine tests use real `Instant` arithmetic.
 
+## From a due position to a request
+
+[detach](../crates/ritsu-core-proto/src/timers/detach.rs) owns the store
+guard. Its contract preserves the call log and gives `cut`, the exact prefix
+and future-only remainder from `fire`. Rust releases the guard at return.
+`dispatch` composes that step with the [production scratch drain](../crates/ritsu-core-proto/src/task/requests.rs).
+The loop maintains `calls + remaining == incoming_calls + input`. Only the
+[one-line wake boundary](tcb.md#waker-identity-is-not-a-call-receipt) earns a
+request. The vector ends empty; its capacity stays with the driver.
+
+`receipts` works at any store cut, not just the last. Later appends preserve
+the incoming prefix. Each due key has one index `i` in its store's ordered
+keys and one call at `incoming_calls.len() + base.len() + i`. The base may
+already contain socket events and other stores. Equal targets cannot share
+positions. This counts direct requests on normal return, not polls.
+
 ## Open connections and next checks
 
-- **End-to-end delivery and counts.** The outer loop, driver batch, destruction
-  of a detached waker and release of a returned token are not verified.
-  [Verus rejected a tracked wake receipt](tcb.md#waker-identity-is-not-a-call-receipt).
-  Two due keys can share a target, so a persistent notification fact cannot
-  count both calls. Connect each `base.len() + i` from `delivered` to a fresh
-  request in the scratch drain and each returned token to `Duty::remove`,
-  including reentrancy and unwinding. Progress requires advancing time, queue
+- **Service and counts.** The proof composes the two production steps, not
+  the outer traversal of stores or the decision to run the drain. Connect
+  each returned token to `Duty::remove`, including reentrancy and unwinding. Progress requires advancing time, queue
   service, fair scheduling and terminating callbacks. Shutdown `take_all`
   deliberately detaches future registrations and stops maintaining the count.
 - **Concurrent alarm coverage.** Native atomic specifications do not relate a
@@ -113,7 +125,9 @@ monotonic time. The machine tests use real `Instant` arithmetic.
 
 `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/timers.rs`
 checks the root in `library-proofs`. `bash scripts/timer-control.sh` runs the
-19 production-text controls also reached by `io-controls`. They require the
+25 production-text controls also reached by `io-controls`. Six break wake
+delivery: drop, omission, lost deferred call, duplicate, exchanged targets
+and draining while the guard is live. The controls require the
 specific failed clause, including skipped ties, lost pushes, stale renewals,
 wrong removals, leaked counts, late or disarmed alarms and range truncation.
 Run `cargo +stable test --locked -p ritsu-core-proto --test timers_loom --test alarm_loom`
