@@ -440,7 +440,16 @@ echo 'Rejected reopening owner service after handoff to retirement.'
 
 cp crates/ritsu/proofs/connect.rs "$tmp/clock/proofs/"
 mkdir -p "$tmp/clock/proofs/shared"
-cp crates/ritsu/proofs/shared/attempt.rs "$tmp/clock/proofs/shared/"
+cp crates/ritsu/proofs/shared/{attempt,connect}.rs "$tmp/clock/proofs/shared/"
+python3 scripts/mutate.py crates/ritsu/src/io/connect_steps.rs "$tmp/clock/src/io/connect_steps.rs" \
+    'prefer_v6: !self.prefer_v6,' 'prefer_v6: self.prefer_v6,'
+if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||
+   ! grep -Fq 'prefer_v6: self.prefer_v6,' "$tmp/log"; then
+    cat "$tmp/log"
+    exit 1
+fi
+echo 'Rejected keeping the same preferred family after a start.'
 sed 's/if result.is_err() {/if result.is_ok() {/' crates/ritsu/src/io/connect_steps.rs >"$tmp/clock/src/io/connect_steps.rs"
 if "$verus" "$tmp/clock/proofs/connect.rs" >"$tmp/log" 2>&1 ||
    ! grep -Fq 'postcondition not satisfied' "$tmp/log" ||

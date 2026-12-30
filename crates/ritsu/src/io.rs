@@ -156,9 +156,10 @@ impl TcpListener {
     }
 }
 impl TcpStream {
-    /// Connect to the first address that answers. They start in the order of the list, the
-    /// next one 250 ms after the last, or at once when an attempt fails. So one silent address
-    /// costs about that long. At most eight run at a time, each for `per_attempt` at most.
+    /// Connect to the first address that answers. Start with the first list entry, then alternate
+    /// IPv4 and IPv6 while both remain, preserving list order within each family. Each entry,
+    /// including duplicates, counts separately. Start the next after 250 ms or at once on failure.
+    /// At most eight run across both families, each for `per_attempt` at most.
     ///
     /// The others are closed before this returns, and all of them if it is dropped. A peer may
     /// already have seen such a connection. If all fail, returns the error of the last

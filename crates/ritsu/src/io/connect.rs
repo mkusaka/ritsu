@@ -1,5 +1,5 @@
 //! Connect to the first address of a list that answers, as RFC 8305 describes it.
-use super::connect_steps::Attempts;
+use super::connect_steps::{Attempts, Order};
 use crate::{
     future::{either, Either, FutureSet},
     time::{now, timeout_at, Timer},
@@ -56,16 +56,36 @@ pub(super) async fn first_connected<T, F: Future<Output = io::Result<T>>>(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut attempts = Attempts::new(addresses.len());
+    let mut order = Order::new(addresses[0]);
+    let mut start = |attempts: &mut Attempts| {
+        attempts.start();
+        let (index, next) = order.next(addresses).expect("one address per start");
+        order = next;
+        index
+    };
+    // The last input may fail before the race even reaches the staggered path.
+    let mut last_error = None;
+    let mut finish = |attempts: &mut Attempts, index: usize, result: io::Result<T>| {
+        let result = result.map_err(|error| {
+            if index + 1 == addresses.len() {
+                last_error = Some(error);
+            }
+        });
+        attempts
+            .finish(result)
+            .map(|done| done.map_err(|()| last_error.take().expect("all attempts failed")))
+    };
     // Keep the original single timeout on the fast path, even for a long list.
     // Only its deadline changes. A stagger never restarts the socket or its budget.
     let mut first = pin!(None::<F>);
     let (index, limit) = loop {
         crate::coop::checkpoint().await;
-        let index = attempts.start();
+        let index = start(&mut attempts);
         let limit = attempt_deadline(per_attempt)?;
         let socket = open(addresses[index]);
         if !attempts.may_start() {
-            return attempt(limit, socket).await;
+            return finish(&mut attempts, index, attempt(limit, socket).await)
+                .expect("last attempt");
         }
         first.set(Some(socket));
         let stagger = limit - per_attempt.saturating_sub(DELAY);
@@ -75,16 +95,15 @@ pub(super) async fn first_connected<T, F: Future<Output = io::Result<T>>>(
         }
         first.set(None);
         let result = result.unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
-        if let Some(done) = attempts.finish(result) {
+        if let Some(done) = finish(&mut attempts, index, result) {
             return done;
         }
     };
     let mut running = FutureSet::new();
     running.push(indexed(index, limit, Either::Left(first)));
-    let mut last_error = None;
     loop {
         crate::coop::checkpoint().await;
-        let index = attempts.start();
+        let index = start(&mut attempts);
         let limit = attempt_deadline(per_attempt)?;
         running.push(indexed(index, limit, Either::Right(open(addresses[index]))));
         let next = limit - (per_attempt - DELAY);
@@ -99,13 +118,8 @@ pub(super) async fn first_connected<T, F: Future<Output = io::Result<T>>>(
                 break;
             };
             let (index, result) = ended.expect("one runs, or the next one has started");
-            let result = result.map_err(|error| {
-                if index + 1 == addresses.len() {
-                    last_error = Some(error);
-                }
-            });
-            if let Some(result) = attempts.finish(result) {
-                return result.map_err(|()| last_error.expect("all attempts failed"));
+            if let Some(done) = finish(&mut attempts, index, result) {
+                return done;
             }
             if attempts.may_start() {
                 break;
@@ -327,25 +341,18 @@ mod tests {
     }
 
     #[test]
-    fn moving_the_other_family_second_trades_one_deadline_for_another() {
+    fn one_delay_for_a_silent_family_can_cost_a_deadline_for_one_broken_server() {
         use std::net::{Ipv4Addr, Ipv6Addr};
-        let dial = |prefix: u16, promote: bool, family_down: bool, budget: u32| {
+        let dial = |prefix: u16, reply: u32, family_down: bool, budget: u32| {
             let mut list: Vec<SocketAddr> = (1..=prefix)
                 .map(|port| (Ipv6Addr::LOCALHOST, port).into())
                 .collect();
-            list.insert(
-                if promote { 1 } else { list.len() },
-                (Ipv4Addr::LOCALHOST, 1).into(),
-            );
+            list.push((Ipv4Addr::LOCALHOST, 1).into());
             let open = |addr: SocketAddr| async move {
                 if addr.is_ipv6() && (family_down || addr.port() == 1) {
                     pending::<()>().await;
                 }
-                let delay = if !family_down && addr.is_ipv4() {
-                    200
-                } else {
-                    10
-                };
+                let delay = if addr.is_ipv4() { reply } else { 10 };
                 Timer::after(delay * MS).await;
                 Ok(addr)
             };
@@ -360,14 +367,46 @@ mod tests {
                 .ok()
                 .map(|winner| (winner.unwrap().is_ipv4(), clock.now() - start))
         };
-        for (prefix, elapsed) in [(1, 260), (4, 1010), (8, 5010)] {
-            assert_eq!(dial(prefix, false, true, 10000), Some((true, elapsed * MS)));
+        for prefix in [1, 4, 8, 16] {
+            assert_eq!(dial(prefix, 0, true, 10000), Some((true, 250 * MS)));
+            assert_eq!(dial(prefix, 10, true, 400), Some((true, 260 * MS)));
         }
-        assert_eq!(dial(16, false, true, 10000), None);
-        assert_eq!(dial(4, false, true, 400), None);
-        assert_eq!(dial(4, true, true, 400), Some((true, 260 * MS)));
-        assert_eq!(dial(4, false, false, 400), Some((false, 260 * MS)));
-        assert_eq!(dial(4, true, false, 400), None);
+        assert_eq!(dial(4, 200, false, 400), None);
+        assert_eq!(dial(4, 200, false, 10000), Some((true, 450 * MS)));
+        assert_eq!(dial(4, 300, false, 10000), Some((false, 510 * MS)));
+    }
+
+    #[test]
+    fn stable_starts_and_original_last_error() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+        let v4 = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let v6 = |port| SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+        for (list, expected) in [
+            (vec![v6(1), v6(2), v6(3)], vec![1, 2, 3]),
+            (vec![v4(1), v4(2), v4(2), v6(3), v6(4)], vec![1, 3, 2, 4, 2]),
+            (vec![v6(1), v4(2), v4(3), v6(4), v4(5)], vec![1, 2, 4, 3, 5]),
+        ] {
+            for stagger in [false, true] {
+                let mut starts = Vec::new();
+                let clock = TestClock::new();
+                let race = first_connected(&list, LIMIT, |addr| {
+                    starts.push(addr.port());
+                    async move {
+                        if stagger && addr.port() == 1 {
+                            Timer::after(600 * MS).await;
+                        }
+                        Err::<(), _>(io::Error::from_raw_os_error(addr.port().into()))
+                    }
+                });
+                let error = clock.run_until(&LocalExecutor::new(), race).unwrap_err();
+                assert_eq!(starts, expected);
+                assert_eq!(
+                    error.raw_os_error(),
+                    Some(list.last().unwrap().port().into())
+                );
+                assert!(!clock.advance_to_next());
+            }
+        }
     }
 
     #[test]

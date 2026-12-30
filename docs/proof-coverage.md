@@ -69,7 +69,7 @@ Other rows hold up well. Deadlines are the best example. Selection, removal
 and late registration are the production bodies, and
 [temporal/deadline.rs:15-43](../crates/verus-async/temporal/deadline.rs) ties each
 progress step to them. Connection attempts use the same pattern through
-[connect.rs:74-91](../crates/ritsu/proofs/connect.rs). The ledger also states
+[candidate](../crates/ritsu/proofs/shared/connect.rs). The [ordering client](../crates/ritsu/proofs/connect.rs) exhausts the production cursors, not the async race. The ledger also states
 openly that pointer correspondence and arbitrary interleavings are unproved.
 
 The `arena_claim!` projection checks the retry assignment against the

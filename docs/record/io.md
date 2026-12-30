@@ -568,7 +568,7 @@ reported zero allocations. The remaining gap to smol is open.
 
 ### Connecting to one of several addresses
 
-`TcpStream::connect_any` starts the addresses in the order of the list and returns the first that answers, as
+`TcpStream::connect_any` starts the first entry, alternates families in stable order while both remain and returns the first that answers, as
 [RFC 8305](https://www.rfc-editor.org/rfc/rfc8305) describes it. `connect_host` resolves a name first and then does the same, and so does
 the `TcpConnector` of ritsu-http. ritsu-compat adapts streams rather than connecting them;
 its HTTPS client example benefits through `connect_host`.
@@ -595,7 +595,7 @@ Use `timeout_at` around the whole call to include resolution and bound total tim
   The list machinery adds **0 → 0 allocations and 0 → 0 system calls** beyond those operations,
   even for multiple addresses. Only the deadline changes. `pin!` keeps the first future in place;
   `FutureSet` is constructed only after the delay with a socket still pending.
-- The families are not mixed: if a name has four silent IPv6 addresses before the first IPv4 one, that costs a second.
+- [Interleaving](../dial.md) puts the first IPv4 address after one silent IPv6 address, not four, and vice versa. The eight slots are shared.
 - An empty list and a zero or unrepresentable limit are InvalidInput. An empty answer of the resolver is AddrNotAvailable. A resolver job
   that has begun can finish after its caller stopped waiting.
 

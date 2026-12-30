@@ -3228,3 +3228,14 @@ and FIFO contracts. All 37 controls were rejected and 67 targeted tests
 passed. The alert, suspended close and rejection tests failed with deliberate
 omissions. Neither lock implementation nor eventual wake delivery is proved.
 Next: compare CPU and latency with the TLS case in `perf/h1cost.py`.
+
+## 2026-12-30 — Interleaved TCP starts
+
+[Dial trial and commands](dial.md): an immediate alternate-family answer now
+wins at 250 ms after 1, 4, 8 or 16 silent entries in virtual time. The second
+same-family server can lose one interval. The 2,000 generated races passed.
+`python3 scripts/run-proofs.py --fresh crates/ritsu/proofs/connect.rs` verifies
+stable permutation and first choices over the production steps; suppressing
+the switch failed verification. This trusts the standard family query and
+does not prove async scheduling. How often do isolated server failures rather
+than family failures determine the remaining deadline in deployments?

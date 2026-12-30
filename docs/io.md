@@ -15,9 +15,11 @@ and [stream contracts](record/io.md#stream-trait-contracts).
 
 ## Connecting to one of several addresses
 
-`TcpStream::connect_any` starts in list order, normally staggering attempts
-by 250 ms. Failure can start the next attempt sooner. At most eight run at
-once. Each has its own deadline. `connect_host` resolves names first, for at
+`TcpStream::connect_any` starts the first listed address, then [alternates
+IPv4 and IPv6](dial.md) while both remain. Even for explicit lists, order is
+preserved within each family, not across families. Starts are 250 ms apart
+unless a failure allows an earlier start. At most eight attempts run at
+once across both families, counting duplicates separately. Each has its own deadline. `connect_host` resolves names first, for at
 most 30 seconds; use an outer timeout to include that wait. On success the other sockets close. On
 cancellation all attempts close, but a peer may have seen a connection.
 If all fail, the error is for the last address in the list, not necessarily

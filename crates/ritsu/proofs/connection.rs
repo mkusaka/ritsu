@@ -1,6 +1,7 @@
 // The OS supplies both observations. The proof checks the decision
 // and the exact stream or error crossing the ownership boundary.
-include!("connect.rs");
+#![feature(proc_macro_hygiene)]
+include!("shared/connect.rs");
 include!("../src/io/connection_steps.rs");
 
 macro_rules! verify_connection {
