@@ -21,6 +21,8 @@ Keep the existing gate, rest rearm, and all-awake I/O rescue. Only the lookout o
 
 ## Replay and the choice of 1 ms
 
+The [follow-up schedules](lookout-schedules.md) show where this series shape stops predicting help, including 15 ms periods and rest between stalls. They do not change the screen above.
+
 Run `python3 perf/lookout_replay.py`. It replays workload shapes, not measured latency traces: the 50 ms gap from the legacy blocked-worker traffic cell, the old rescue probe's 0–6 ms gaps plus one tick of phase slack, and 5,000 single replies/s with no queued child behind a blocked poll. The clock is virtual. With one through seven fast quiet looks there is a phase that falls back to a 10 ms sample in the series. Eight is the first hold that covers the replay: isolated maximum 11 ms, series maximum 2 ms (one fast tick per sample), and 100 looks per active no-find second. A settled idle second has no samples. These are model observations, not service measurements.
 
 Why not Go's 20 µs? Go marks syscall entry and exit and can look at that state to decide whether to retake a processor. Ritsu does not mark arbitrary blocking polls and cannot distinguish a stopped poll from a long one. It compares two turn samples and only then asks for help. At 20 µs there would be 50,000 looks per active second instead of 1,000 at 1 ms or 100 at 10 ms. Over the same 8 ms hold that's 400 looks instead of eight; even reusing the eight-look count would cover only 160 µs, not the recorded series. This replay does not identify a cheaper submillisecond phase, so it does not add one.

@@ -143,6 +143,8 @@ and a safeguard that does not depend on the signal. The CockroachDB authors also
 **Next places:** how often a busy worker looks for events (0.38 looks for each reply with 5,000 connections against 0.03 in Tokio), how many workers take part in a small load,
 how many tasks a thief takes, and the size of an io_uring batch. The safeguard for the first is a separate limit for timers and for stuck workers.
 
+For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
+
 For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just
 move allocations to the next request. Separate shared table growth from
