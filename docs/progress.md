@@ -4033,23 +4033,31 @@ model or proof.
 2026-12-31 — An interrupted read ends its poll and wakes the task. A probe
 that polls once took that for an empty socket: the server dropped a request
 that had arrived at the idle limit, and the client wrote to a connection that
-the server had closed. `Transport::probe` now polls the same read twice. The
-second poll repeats an interrupted read. A read that waits receives nothing
-again, as `async_idle_repolls_already_wait_without_receiving` counts.
+the server had closed. `Transport::probe` now polls with a waker of its own.
+Pending without a wake means that the read waits, so there is no input. After a
+wake it polls once more, and if that ends the same way the probe fails with
+`Interrupted`. The client then refuses the connection and the server closes it.
+So no number of interruptions counts as no input, also below TLS, where the
+session passes the wake on.
 
-A first repair kept an allowance for one retry in the cooperative budget. It
-needed a third budget state and a public function, and refused reuse after two
-interruptions in a row. The second poll covers one interruption, below TLS too,
-because every layer keeps its suspended read. The scripted connections of the
-client fuzz model now stay silent for two polls. Before, they ended after one.
+A stream that wakes its own task for another reason is treated the same: at
+worst a usable connection is replaced. Each check allocates one waker. The cost
+was not measured. A first repair kept an allowance for one retry in the
+cooperative budget instead. It avoids the allocation but needs a third budget
+state and a public function.
 
 Run `cargo +stable test --locked -p ritsu-http --test server --test client`
 and `cargo +stable test --locked -p ritsu-tls --features http --test https`.
-Four tests failed with a single poll and pass with two, one of them with an
-interruption below a real TLS session. The interruptions are scripted. Two in
-a row still count as no input, and input can still arrive just after the
-probe. Then a client learns of the end of the connection from its write, as
-before. The latency of the second poll was not measured.
+A single poll fails four tests, one of them with interruptions below a real TLS
+session. Two polls without the wake fail three of them, at two interruptions.
+The tests go up to 1,000 interruptions in a row. All of them are scripted.
+Input can still arrive just after the probe. Then a client learns of the end of
+the connection from its write, as before.
+
+Idle connections of the client fuzz model now wait for a timer instead of
+waking themselves, since silence must not look like an interruption. The model
+still fails when the client reuses a silent connection with unread input: with
+that check removed on purpose, the stored inputs found a stray answer.
 
 ## 2026-12-31 — Busy-worker replay
 

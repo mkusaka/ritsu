@@ -124,7 +124,10 @@ fn on(runtime: &Runtime, future: impl Future<Output = ()> + Send + 'static) {
 #[test]
 fn an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection() {
     const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
-    for closed in [false, true] {
+    for (interruptions, closed) in [1, 2, 3, 1000]
+        .into_iter()
+        .flat_map(|count| [(count, false), (count, true)])
+    {
         run(async {
             let ca = Authority::new();
             let (a, b) = pipe(1 << 16, SMOOTH, SMOOTH);
@@ -141,12 +144,15 @@ fn an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection() {
             let mut request = [0; 256];
             for round in 0..2 {
                 if round == 1 {
-                    received.interrupt();
+                    received.interrupt(interruptions);
                     if closed {
                         server.shutdown().await.unwrap();
+                    }
+                    // Repeated interruptions leave open whether the server has closed.
+                    if closed || interruptions > 1 {
                         let result = client.send(&Method::Get, "/", &host, b"").await;
                         assert!(matches!(result, Err(Error::InvalidState(_))));
-                        assert_eq!(sent.buffered(), 0, "wrote to a closed connection");
+                        assert_eq!(sent.buffered(), 0, "wrote without a finished check");
                         return;
                     }
                 }
