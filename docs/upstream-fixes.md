@@ -104,7 +104,7 @@ addresses from raw lengths; `UnixListener::accept` returns just the stream.
 | 1.53.2 #8550 cancellation retains waker | Timer drop removes registration | `a_dropped_clock_and_timer_release_their_wakers` |
 | 1.53.2 #8552 timer drops waker under lock | Deadline observers detached first | `hostile_wakers_stop_neither_the_owner_nor_other_timers` |
 | 1.53.2 #8570 shutdown rotates through distant deadlines | No wheel walk to end of time | `a_runtime_stops_with_timers_pending` |
-| 1.53.3 #8595 paused time jumps despite ready I/O | Test clock follows executor idleness | `idle_executor_visits_deadlines_in_order` |
+| 1.53.3 #8595 paused time jumps despite ready I/O | Automatic advance sees runnable tasks, not sockets; [hold the clock](time.md#order-and-limits) during external I/O | `a_hold_keeps_a_socket_wake_ahead_of_virtual_timeout`, `idle_executor_visits_deadlines_in_order` |
 | 1.54 #8334 wrapped top wheel slot expires incorrectly | Ordered deadlines, no wheel slot reuse | `absolute_deadlines_past_the_tick_range_stay_pending` |
 | 1.54 #8385 interval deadline overflow | Checked phase advance | `skip_exact_boundary_and_exhaustion` |
 | 1.54 #8497 shutdown timeout overflow | Checked far times | `a_time_without_an_end_is_no_failure` (core) |

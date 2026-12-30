@@ -301,6 +301,37 @@ fn overflow_leaves_the_clock_usable() {
     assert_eq!(clock.now(), start + HOUR);
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_hold_keeps_a_socket_wake_ahead_of_virtual_timeout() {
+    bounded(|| {
+        let clock = TestClock::new();
+        clock.run_until(&LocalExecutor::new(), async {
+            let start = now();
+            let hold = clock.hold_auto_advance();
+            let (tx, rx) = std::os::unix::net::UnixDatagram::pair().unwrap();
+            let rx = ritsu::io::UnixDatagram::from_std(rx).unwrap();
+            let mut byte = [0];
+            let mut sent = false;
+            let mut read = std::pin::pin!(rx.recv(&mut byte));
+            let receive = std::future::poll_fn(|cx| {
+                let result = read.as_mut().poll(cx);
+                if !sent {
+                    assert!(result.is_pending());
+                    assert_eq!(tx.send(b"x").unwrap(), 1);
+                    sent = true;
+                }
+                result
+            });
+            assert_eq!(timeout(HOUR, receive).await.unwrap().unwrap(), 1);
+            assert_eq!(now(), start);
+            drop(hold);
+            sleep(MS).await;
+            assert_eq!(now(), start + MS);
+        });
+    });
+}
+
 #[test]
 fn a_hold_stops_automatic_time_until_external_work_finishes() {
     bounded(|| {
