@@ -74,6 +74,11 @@ const MOST_WORKERS: usize = 64;
 pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
 /// Every worker looks at the others once in this time, also from its sleep.
 const WATCH: Duration = Duration::from_millis(1);
+
+fn lookout_watches(watch: Option<Duration>) -> bool {
+    cfg!(all(feature = "adaptive-lookout", not(ritsu_model))) && watch == Some(WATCH)
+}
+
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back
 /// soon. If more than one task became ready, the spare ones call a sleeper, which ends up
 /// in the queue. If the worker stays away, a sleeper whose limit ends takes the role.
@@ -1100,7 +1105,11 @@ impl Shared {
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
                     if looked >= own.patrol {
-                        self.patrol(own, looked, true);
+                        if lookout_watches(self.watch) {
+                            own.patrol = later(looked, WATCH);
+                        } else {
+                            self.patrol(own, looked, true);
+                        }
                     }
                 }
                 continue;
@@ -1750,7 +1759,8 @@ impl Builder {
     }
 
     /// How often a worker looks at the others, 1 ms by default. Tests use None, so that it
-    /// cannot hide a lost wake.
+    /// cannot hide a lost wake. With `adaptive-lookout`, sleeping workers delegate the
+    /// default patrol to the lookout; other intervals retain worker patrols.
     pub fn watch(mut self, every: Option<Duration>) -> Self {
         self.watch = every;
         self
@@ -1807,7 +1817,10 @@ impl Builder {
         if let Some(problem) = problem {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
         }
-        let (duty, places) = Duty::new(self.workers, self.watch.is_some());
+        let (duty, places) = Duty::new(
+            self.workers,
+            self.watch.is_some() && !lookout_watches(self.watch),
+        );
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver: Arc::new(Driver::new(self.workers, duty)?),

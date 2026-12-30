@@ -78,6 +78,10 @@ const NAMES: &[&str] = &[
     "fetch_role_miss",
     "lookout_locks",
     "lookout_signals",
+    "lookout_looks",
+    "lookout_finds",
+    "lookout_retries",
+    "lookout_rests",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]
@@ -257,6 +261,14 @@ pub enum Lookout {
     Work,
     /// Another thread took over.
     Replaced,
+    /// Took a turn sample.
+    Look = 69 - 42,
+    /// Saw waiting work beside a matching turn.
+    Find,
+    /// Saw waiting work beside a changed turn.
+    Retry,
+    /// Entered indefinite rest.
+    Rest,
 }
 impl Lookout {
     /// Count this action on the registered thread.
@@ -472,6 +484,10 @@ fn observations() {
                 Lookout::Timers,
                 Lookout::Work,
                 Lookout::Replaced,
+                Lookout::Look,
+                Lookout::Find,
+                Lookout::Retry,
+                Lookout::Rest,
             ] {
                 action.record();
             }
@@ -489,6 +505,15 @@ fn observations() {
     assert_eq!(all[21], ("migrations", 39996));
     assert_eq!(all[26], ("sleep_work", 28));
     assert_eq!(all[24], ("sleep_event", 4));
+    assert_eq!(
+        &all[69..73],
+        &[
+            ("lookout_looks", 4),
+            ("lookout_finds", 4),
+            ("lookout_retries", 4),
+            ("lookout_rests", 4),
+        ]
+    );
     assert_eq!(all[25], ("sleep_timer", 4));
     assert_eq!(all[27], ("sleep_look", 4));
     assert!(all[28..47].iter().all(|pair| pair.1 == 4));

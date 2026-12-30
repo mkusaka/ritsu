@@ -137,16 +137,31 @@ number of workers in range and any legal next step:
   This is a decision at a sample, not exclusion of concurrent progress:
   relaxed reads can lag, a counter can wrap, and a worker can return during
   dispatch. There is no lock across user code. The first sample after
-  startup or rest is only a baseline.
+  startup or rest is only a baseline for I/O collection.
+* With `adaptive-lookout`, a mixed sample with an observed awake owner and
+  movable work cannot enter rest. If the turn matches, it requests help and
+  refreshes the selected fast budget. A changed turn consumes the current
+  tick; only a slow look can request a fast confirmation. The witness takes
+  both samples and confirms a persistent observed stall within two fast
+  intervals if at least two held ticks remain, or a slow plus a fast interval
+  at any cadence. A quiet sample can demote the last fast tick without
+  suppressing all-awake I/O collection at equal turns. First departure still
+  requests the wake. The elapsed time can only reduce the remaining hold;
+  an expired hold takes a fast baseline only if the elapsed rest pays for it.
+  See the [budget and temporal properties](lookout-budget.md).
 
 [Controls](../scripts/lookout-control.sh) break the production contracts.
 [Separate Loom and Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
-race two departures with registration, including lost signals if the gate
-is split. They model wait registration, not the kernel or elapsed time.
+race two departures with registration at demotion, including lost signals
+if the gate is split. They also race a departure with the last fast tick
+and take the slow sample, fast confirmation and help at unchanged turns.
+They model wait registration and sample order, not the kernel or elapsed time.
 The general runtime models still omit this clock thread. Pairing the
 adapter calls, locking, sampling and actual notification remain
-[assumptions](tcb.md#shared-queue-lookout). Neither a running callback nor
-an OS thread is proved to finish within 20 ms.
+[assumptions](tcb.md#shared-queue-lookout). Eventual visibility of an unchanged
+turn and a movable hint, progress of the sleeper and the steal under its
+queue lock, and return of foreign callbacks are still premises. Neither a
+running callback nor an OS thread is proved to finish within 20 ms.
 
 ## Placement: a fresh position in a batch
 

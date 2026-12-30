@@ -12,9 +12,9 @@ on:
         description: Regular expression for the scenarios
         default: '.*'
       runner:
-        description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
+        description: x64, ARM64 using ARM_RUNNER if set, or GitHub-hosted ARM64 regardless of ARM_RUNNER
         type: choice
-        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        options: [ubuntu-24.04, ubuntu-24.04-arm, github-arm64]
         default: ubuntu-24.04
       rounds:
         description: Rounds of all runtimes for each scenario
@@ -96,6 +96,19 @@ jobs:
             done
             echo "300 rounds of $program with '$VARIANT'"
           done <programs
+  adaptive-checks:
+    if: inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role
   miri:
     if: inputs.checks
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
@@ -135,7 +148,7 @@ jobs:
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
     if: inputs.groups != '[]'
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -197,6 +210,18 @@ jobs:
           python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --runtimes "$RUNTIMES" --only "$ONLY" --workers "$WORKERS" --window "$WINDOW" --out results
       - if: always() && matrix.group == 'quota'
         run: if [[ -n "${BASELINE_SERVER_CGROUP:-}" ]]; then sudo rmdir "$BASELINE_SERVER_CGROUP"; fi
+      - name: Adaptive service and settled idle on this architecture
+        if: matrix.host == 1 && matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive-h') || (inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')))
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        shell: bash
+        run: |
+          for hold in 8 16 100; do
+            if [[ $hold != 8 && ",$RUNTIMES," != *,proto-lazy-adaptive-h"$hold",* ]]; then continue; fi
+            echo "Service and settled idle: hold $hold"
+            RITSU_TRIAL_LOOKOUT_HOLD=$hold cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -206,7 +231,7 @@ jobs:
   protocols:
     if: inputs.protocol_candidate != ''
     # Only the untimed plumbing check can use a configured ARM runner.
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false

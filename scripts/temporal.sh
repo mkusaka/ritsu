@@ -377,6 +377,7 @@ echo 'Rejected a coalesced release counted as resumption.'
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/deadline.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/lookout.rs"
 
 mkdir -p "$tmp/clock/src/io" "$tmp/clock/proofs"
 cp crates/ritsu/proofs/deadline.rs "$tmp/clock/proofs/"

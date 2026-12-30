@@ -133,7 +133,7 @@ charges and its sockets do not change.
 | **The watching worker is stuck in a waker of the program** | **No limit, although others sleep.** It delivers events before it hands the watch on. Older than the review, found on 2026-12-29 | A simulated test |
 | Windows | Timed waits end about every 15.6 ms, so none of these times holds there | Measured |
 
-The owner wants help within about 1 ms kept. Repairing the third and the fourth case belongs to the design of the looks, together with
+The table describes the present core. The owner revised the target for the next core on 2026-12-31 (see below). Repairing the third and the fourth case belongs to the design of the looks, together with
 [rule 3](task-core-balance.md#proposed-design) and the lookout.
 
 ### Driver, two candidates
@@ -192,7 +192,7 @@ The default core of `ritsu` does not change in them. **Since 2026-12-29 stage 2 
 
 - **The aim is to be better than Tokio in CPU, p99 and throughput, in every scenario.** That includes the load that one
   worker could carry, where the CPU is 1.41 of Ritsu and Tokio is at 1.39.
-- **Help within about 1 ms stays promised.** No gain in CPU may be paid with a worse p99.
+- **Help after quiet within about 10 ms plus the look, and stalls in series within about 1 ms.** The owner revised the target on 2026-12-31 for the [adaptive lookout trial](adaptive-lookout.md). A sampling interval is not a deadline. No CPU gain may come at the expense of ordinary p99.
 - **Order:** first how workers sleep, wake each other and look after busy ones. The proof of shutdown waits until that
   design stands. Work that does not depend on it, such as `JoinSet`, goes on beside it.
 - **Measurements with eight or more cores come early.**
@@ -228,7 +228,7 @@ cheaply than in a server ([run](https://github.com/mkusaka/ritsu/actions/runs/52
 
 ### Conditions for replacing the present core
 
-Set by the owner, in this form since 2026-12-29. Making the new core the default and deleting the old one stay the owner's decision. Steps that can be taken back need none.
+Set by the owner, in this form since 2026-12-29. On 2026-12-31 the owner authorized making the new core the default and deleting the old one without further approval once all conditions below pass. The conditions themselves are unchanged.
 
 **The measure in each cell is the better one of the present core and Tokio.** Up to 3% counts as equal. All are measured on the same machine in the same rounds.
 
@@ -251,7 +251,7 @@ Tokio only. The better of these two is the measure for that value in that cell, 
   load. It is measured and judged once for both.
 - p99 with 5,000 busy connections and two workers is reported beside it and not judged.
 - **If only the second one is missed,** that is no exception by itself. A report shows the distance to the present core and to Tokio apart, what was tried and what one gets for it, and the owner decides.
-- Help within about 1 ms stays promised, and CPU is not bought with a worse p99.
+- The 2026-12-31 help target distinguishes the first stall after quiet (about 10 ms plus the look) from stalls in series (about 1 ms). CPU is not bought with a worse ordinary p99.
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.

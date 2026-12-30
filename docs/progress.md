@@ -4148,3 +4148,45 @@ socket; no production contract changed. This and the debug smoke are tests,
 not proofs or timing observations. Next: collect paired 1,000/5,000-connection
 and overload samples on both free Linux runner architectures, with the
 exact reviewed replacement, and review the native overload policy separately.
+
+## Adaptive lookout trial
+
+2026-12-31 — [Screen fixed before timing](adaptive-lookout.md). The opt-in
+lookout replaces sleeping workers' default patrols, not busy-worker
+patrols. `python3 perf/lookout_replay.py` chooses eight empty looks at
+1 ms before returning to 10 ms in the recorded series shape. The
+[gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+checks the production cadence and persistent observations through the
+switch, with native socket/timer checks and separate Loom and Shuttle
+schedules. To recheck the tests, run `cargo +stable test --locked
+-p ritsu-core-proto --features lazy-role,adaptive-lookout,counters
+--test lookout --test lookout_park --test counters`. The proof does not
+guarantee visibility, scheduling or the return of callbacks. No host
+performance result is available. Do the isolated and series probes pass
+their two help limits without losing ordinary p99 or light-load CPU?
+
+## Lookout hold trial
+
+2026-12-31 — [Criteria, replay and free-runner commands](lookout-hold.md).
+The trial arms use fixed holds of 8, 16 and 100. Only a confirmed find
+refreshes the hold. A short rest can carry an unexpired remainder, aged on
+wake without an idle timer. The gate proof checks the executable transitions
+with arbitrary hold and elapsed values; the Loom/Shuttle schedules race
+departures at demotion for each arm. Native service and idle tests are
+separate from those models. Run `python3 perf/lookout_replay.py` for virtual
+sample counts, not CPU or service times. A short Mac smoke exercised the
+active-gap and rest-separated probes; it is not a performance result.
+Does hold 100 meet the 3 ms p99 and the 5% rare-find CPU budget on both
+Linux architectures?
+
+## Adaptive lookout budget and progress
+
+2026-12-31 — The [production-clock proof](lookout-budget.md) bounds looks
+by `11L ≤ 2T + 9HF + 9` for any hold. It exposed a second way to spend
+unfunded fast ticks: retry at demotion or rearm cold after a short rest.
+The clock now requires a slow sample or sufficient rest time, respectively.
+Run `bash scripts/check.sh affected` for the budget and verus-tla roots;
+`scripts/lookout-control.sh` changes the production bodies, not the model.
+The virtual replay still puts hold 100 at about 2 ms for 9–30 ms gaps;
+this is not a host result. Does the corrected clock pass the unchanged
+native acceptance gates on both Linux architectures?

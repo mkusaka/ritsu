@@ -59,6 +59,9 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # plus sign takes the prototype of that commit, as in proto-lazy+9f616ee3@w1, beside the present one.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot")}
+ADAPTIVE = "proto-lazy-adaptive"
+HOLD_ARMS = {ADAPTIVE: "8", f"{ADAPTIVE}-h16": "16", f"{ADAPTIVE}-h100": "100"}
+PROTOTYPES.update(dict.fromkeys(HOLD_ARMS, "proto-lazy,ritsu-core-proto/adaptive-lookout"))
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -97,6 +100,8 @@ def build_prototypes(runtimes, counters=False):
         variant, _, commit = name.partition("+")
         home = HOME
         if commit:
+            if variant in HOLD_ARMS and variant != ADAPTIVE:
+                raise SystemExit("hold trial variants use the current source")
             # The programs have to be the same, or the arms would not do the same work.
             run("git", "diff", "--exit-code", commit, "HEAD", "--", "perf/baseline/src", cwd=ROOT.parent)
             tree = HOME / "target" / "at" / commit
@@ -105,8 +110,12 @@ def build_prototypes(runtimes, counters=False):
             subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
             home = tree / "perf" / "baseline"
         features = PROTOTYPES[variant] + (",proto-counters" if counters else "")
+        env = os.environ.copy()
+        env.pop("RITSU_TRIAL_LOOKOUT_HOLD", None)
+        if variant in HOLD_ARMS and not commit:
+            env["RITSU_TRIAL_LOOKOUT_HOLD"] = HOLD_ARMS[variant]
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
-            "--target-dir", built(name, counters), cwd=home)
+            "--target-dir", built(name, counters), cwd=home, env=env)
 
 
 def program(kind, runtime, counters=False):
@@ -402,6 +411,10 @@ BALANCE = [
 ]
 TAILS = [(f"tail-{mode}", 64, SMALL, "=20000", mode) for mode in ("busy", "block", "one", "spike200")]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE + TAILS
+BLOCKED_HELP = {f"blocked-worker-{part}": f"rescue-{part}" for part in ("first", "series")}
+HOLD_CELLS = {"blocked-worker-active": "rescue-active", "blocked-worker-rest": "rescue-rest",
+              "lookout-rare": "rescue-rare"}
+RESCUE_STARTS = 500
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
@@ -608,6 +621,87 @@ def capacity_report(root):
         print(f"**{scenario}: {'qualified subject to checks' if passed else 'no verdict'}**\n")
 
 
+def rescue_probe(scene, runtime, cpus, counters=False):
+    own, workers = placed(runtime, cpus)
+    if workers != 2:
+        raise defaults.Failure("blocked-worker help requires two workers")
+    prefix = ["taskset", "-c", ",".join(map(str, own))] if own else []
+    text = run(*prefix, *program("probe", runtime, counters=counters), BLOCKED_HELP[scene],
+               RESCUE_STARTS, timeout=120)
+    p50, p99, p999, looks, calls = map(float, text.strip().split(","))
+    if not 0 < p50 <= p99 <= p999 < math.inf:
+        raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
+    if counters:
+        looks, calls = looks / RESCUE_STARTS, calls / RESCUE_STARTS
+        adaptive = runtime.partition("@")[0] in HOLD_ARMS
+        found, other = (calls, looks) if adaptive else (looks, calls)
+        if not (0.98 <= found <= 1 and 0 <= other <= 0.02):
+            raise defaults.Failure(f"{scene} {runtime}: patrol={looks:.1%}, call={calls:.1%}")
+        return {"patrol_fraction": looks, "call_fraction": calls}
+    return dict(p50_us=p50, p99_us=p99, p999_us=p999)
+
+
+def hold_probe(scene, runtime, cpus, raw, counters=False):
+    own, workers = placed(runtime, cpus)
+    if workers != 2:
+        raise defaults.Failure("lookout hold requires two workers")
+    prefix = ["taskset", "-c", ",".join(map(str, own))] if own else []
+    rare = scene == "lookout-rare"
+    count = 20 if rare else RESCUE_STARTS
+    def usage():
+        return sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
+
+    before = usage()
+    text = run(*prefix, *program("probe", runtime, counters=counters), HOLD_CELLS[scene], count, timeout=150)
+    cpu = usage() - before
+    raw.write_text(text)
+    return hold_rows(scene, text, count, cpu, counters)
+
+
+def hold_rows(scene, text, count, cpu, counters):
+    lines = list(csv.reader(text.splitlines()))
+    rare = scene == "lookout-rare"
+    labels = ("rare",) if rare else ("rest",) if scene == "blocked-worker-rest" else ("short", "long")
+    row = {}
+    for label in labels:
+        stem = label + "_"
+        marks = [parts[2:] for parts in lines if parts[:2] == ["counts", label]]
+        if len(marks) != 1 or len(marks[0]) != 5:
+            raise defaults.Failure(f"{label}: missing lookout counts")
+        looks, finds, retries, rests, seconds = map(float, marks[0])
+        if not 0 < seconds < math.inf:
+            raise defaults.Failure(f"{label}: invalid sample duration")
+        if counters:
+            # No rest in an active cohort; a rest should precede every rest-separated attempt.
+            if (label == "rest" and rests != count) or (label in ("short", "long") and rests):
+                raise defaults.Failure(f"{label}: unexpected rest count {rests:g} for {count} attempts")
+            row |= {stem + key: value for key, value in
+                    zip(("looks_per_second", "finds", "retries", "rests"), (looks, finds, retries, rests))}
+        if rare:
+            attempts = [parts[1:] for parts in lines if parts[0] == "rare"]
+            if len(attempts) != 1 or len(attempts[0]) != 2 or int(attempts[0][0]) != count:
+                raise defaults.Failure("rare: missing attempts")
+            missed = int(attempts[0][1])
+            if missed or (counters and not 0.95 <= finds / seconds <= 1.05):
+                raise defaults.Failure(f"rare: {finds:g} instrumented finds, {missed} misses in {seconds:.2f}s")
+            if not counters:
+                row |= {"cpu_us_per_second": cpu * 1e6 / seconds, "missed": missed}
+            continue
+        seeds = [parts[2:] for parts in lines if parts[:2] == ["seed", label]]
+        if len(seeds) != 1 or len(seeds[0]) != 2 or seeds[0][1] != "0":
+            raise defaults.Failure(f"{label}: seed did not get help")
+        attempts = [parts[2:] for parts in lines if parts[:2] == ["attempt", label]]
+        if len(attempts) != count or any(len(parts) != 4 or parts[3] not in ("0", "1") for parts in attempts):
+            raise defaults.Failure(f"{label}: incomplete attempt data")
+        if not counters:
+            waits = sorted(int(parts[2]) for parts in attempts)
+            row |= {stem + metric: waits[math.ceil(count * share) - 1] for metric, share in
+                    (("p50_us", .5), ("p99_us", .99), ("p999_us", .999), ("max_us", 1))}
+            row[stem + "missed"] = sum(int(parts[3]) for parts in attempts)
+            row[stem + "seed_us"] = int(seeds[0][0])
+    return row
+
+
 def measure(options):
     build()
     build_prototypes(options.runtimes)
@@ -640,9 +734,14 @@ def measure(options):
         # Scenarios of several groups on one host, chosen with --only.
         cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
+    hold_arms = tuple(name for name in options.runtimes if name.partition("@")[0] in HOLD_ARMS)
+    if group == "any" and hold_arms:
+        cases = cases + [(scene,) for scene in BLOCKED_HELP | HOLD_CELLS]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     if group in ("swap", "quota") and not cases:
         raise SystemExit("no swap or quota scenario selected")
+    rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
+    hold_cases = [case[0] for case in cases if case[0] in HOLD_CELLS]
     cpus = processors()
     if group == "quota":
         from swap_checks import burst, quota_command
@@ -657,13 +756,26 @@ def measure(options):
         writer = csv.writer(file)
         writer.writerow(("scenario", "runtime", "round", "metric", "value"))
         for case in cases:
-            able = case[4] if group == "micro" else RUNTIMES
-            runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
+            scene = case[0]
+            if scene in HOLD_CELLS:
+                runtimes = hold_arms
+            elif scene in BLOCKED_HELP:
+                runtimes = tuple(name for name in options.runtimes
+                                 if name in ("proto-lazy", "proto-lazy@w2") or name in hold_arms)
+            else:
+                able = case[4] if group == "micro" else RUNTIMES
+                runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
             for number in range(options.rounds):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
                     try:
-                        row = take(case, runtime, cpus)
+                        if scene in HOLD_CELLS:
+                            raw = options.out / f"{scene}-{runtime}-{number}.log"
+                            row = hold_probe(scene, runtime, cpus[0], raw)
+                        elif scene in BLOCKED_HELP:
+                            row = rescue_probe(scene, runtime, cpus[0])
+                        else:
+                            row = take(case, runtime, cpus)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
                         failures += 1
                         print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
@@ -671,7 +783,34 @@ def measure(options):
                     for metric, value in row.items():
                         writer.writerow((case[0], runtime, number, metric, value if group == "capacity" else f"{value:.6g}"))
                     file.flush()
-            print(f"{case[0]}: done after {time.monotonic() - start:.0f} s", flush=True)
+            print(f"{scene}: done after {time.monotonic() - start:.0f} s", flush=True)
+        if rescue_cases:
+            # Never instrument the samples, and qualify attribution on each measurement host.
+            arms = ("proto-lazy", *hold_arms)
+            build_prototypes(arms, counters=True)
+            for scene in rescue_cases:
+                for runtime in arms:
+                    try:
+                        row = rescue_probe(scene, runtime, cpus[0], counters=True)
+                    except (defaults.Failure, subprocess.SubprocessError) as error:
+                        failures += 1
+                        print(f"FAILED attribution: {error}", flush=True)
+                        continue
+                    for metric, value in row.items():
+                        writer.writerow((scene, runtime, 0, metric, value))
+        if hold_cases:
+            build_prototypes(hold_arms, counters=True)
+            for scene in hold_cases:
+                for runtime in hold_arms:
+                    raw = options.out / f"{scene}-{runtime}-counters.log"
+                    try:
+                        row = hold_probe(scene, runtime, cpus[0], raw, counters=True)
+                    except (defaults.Failure, subprocess.SubprocessError) as error:
+                        failures += 1
+                        print(f"FAILED {scene} {runtime} counters: {error}", flush=True)
+                        continue
+                    for metric, value in row.items():
+                        writer.writerow((scene, runtime, 0, metric, value))
     return bool(failures)
 
 
@@ -716,6 +855,9 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
+        if name.partition("@")[0] in HOLD_ARMS:
+            # The split cases qualify attribution on the same host as the samples.
+            continue
         # A round can wait until the next patrol, so a rare patrol gets fewer rounds.
         look = next((int(part) for part in name.partition("@")[2].split(":") if part.isdigit()), 1000)
         rounds = min(2000, max(100, 200_000_000 // look))
@@ -728,6 +870,7 @@ def prototype_counts(options):
             raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {looked} saw a patrol "
                              f"and {called} saw a call. Expected at least 98% and at most 2% respectively.")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
+    for name in names:
         waits = run(*program("probe", name), "gap", 1000, timeout=300).strip().split(",")
         rows += [(f"socket_after_the_waiter_left/{part}/us", name, float(value))
                  for part, value in zip(("one/p50", "one/p99", "eight/p50", "eight/p99"), waits)]
@@ -1146,7 +1289,7 @@ def compare(options):
         return
     names = [name for name in options.runtimes if is_prototype(name)]
     known = [name for name in options.runtimes if not is_prototype(name)]
-    print("Medians of the hosts. In brackets, the ratio to Ritsu and to Tokio, lowest to highest host.\n")
+    print("Medians of the hosts. In brackets, paired ratios to references, lowest to highest host.\n")
     print("| Scenario | Metric | " + " | ".join(known + names) + " |\n| --- | --- |" + " ---: |" * len(known + names))
     for key in order:
         cells = []
@@ -1154,13 +1297,19 @@ def compare(options):
             medians = [statistics.median(rounds.values()) for host in hosts[key]
                        if (rounds := values.get((*key, name, host)))]
             text = show(statistics.median(medians)) if medians else ""
-            for other in ("ritsu", "tokio") if is_prototype(name) else ():
+            others = ("ritsu", "tokio") if is_prototype(name) else ()
+            if name == ADAPTIVE:
+                others += ("proto-lazy",)
+            elif name.partition("@")[0] in HOLD_ARMS:
+                others += (ADAPTIVE,)
+            for other in others:
                 ratios = []
                 for host in hosts[key]:
                     ours, theirs = (values.get((*key, one, host), {}) for one in (name, other))
                     pairs = [ours[n] / theirs[n] for n in ours.keys() & theirs.keys() if theirs[n]]
                     ratios += [statistics.median(pairs)] if pairs else []
-                text += f" ({other[0]} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
+                label = {"proto-lazy": "control", ADAPTIVE: "hold 8"}.get(other, other[0])
+                text += f" ({label} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
             cells.append(text)
         print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")
 
