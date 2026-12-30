@@ -1,5 +1,7 @@
 # Coming from Tokio
 
+Moving an existing service? See the [migration table](coming-from-tokio.md) for HTTP, WebSocket, TLS and trait adapters.
+
 This page shows how to write a program with Ritsu if you know Tokio. Ritsu is
 experimental and unpublished. Read [current limits](#current-limits) before
 choosing it. The API documentation, built with `cargo doc -p ritsu --open`,

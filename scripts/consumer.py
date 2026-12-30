@@ -64,8 +64,8 @@ def reader(root):
     src = root / 'src'
     src.mkdir()
     shutil.copy('scripts/consumer.rs', src / 'main.rs')
-    shutil.copy('docs/guide.md', root)
-    docs = [root / 'guide.md', *(root / 'crates' / n / 'README.md' for n in USERS)]
+    pages = [Path(shutil.copy(f'docs/{name}', root)) for name in ('guide.md', 'coming-from-tokio.md')]
+    docs = [*pages, *(root / 'crates' / n / 'README.md' for n in USERS)]
     with (src / 'lib.rs').open('w') as lib, (src / 'snippets.rs').open('w') as snippets:
         for index, doc in enumerate(docs):
             text = doc.read_text()
@@ -73,8 +73,8 @@ def reader(root):
                 raise ValueError(f'{doc}: untested snippet')
             print(doc.relative_to(root), text.count('```rust'), 'snippets', flush=True)
             print(f'#[doc = include_str!("../{doc.relative_to(root)}")] pub struct Page{index};', file=lib)
-            if not index:
-                continue  # The guide is a repository page, not an archive member.
+            if doc in pages:
+                continue  # Repository pages are not archive members.
             for link in re.findall(r'\]\(([^)#]+)', text):
                 if '://' not in link:
                     target = (doc.parent / link).resolve()
