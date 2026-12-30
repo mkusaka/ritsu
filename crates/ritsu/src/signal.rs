@@ -185,8 +185,8 @@ pub fn ctrl_c() -> impl Future<Output = io::Result<()>> + Send {
 pub struct Termination {
     interrupt: Signal,
     terminate: Signal,
-    /// SIGTERM has arrived and was not returned yet.
-    terminated: bool,
+    /// Already consumed from the socket, but not returned yet.
+    pending: Option<SignalKind>,
 }
 
 impl Termination {
@@ -195,7 +195,7 @@ impl Termination {
         Ok(Self {
             interrupt: Signal::new(SignalKind::INTERRUPT)?,
             terminate: Signal::new(SignalKind::TERMINATE)?,
-            terminated: false,
+            pending: None,
         })
     }
 
@@ -204,23 +204,31 @@ impl Termination {
     /// the same kind coalesce as in [Signal]. Pressing Ctrl-C twice quickly
     /// can therefore count once. Cancellation loses nothing.
     pub async fn recv(&mut self) -> io::Result<SignalKind> {
-        if !self.terminated {
-            let first = race(arrival(&mut self.interrupt), arrival(&mut self.terminate)).await?;
-            if first == SignalKind::INTERRUPT {
-                return Ok(first);
-            }
-            self.terminated = true;
+        if let Some(kind) = self.pending {
+            crate::coop::checkpoint().await;
+            self.pending = None;
+            return Ok(kind);
         }
-        // A driver can report SIGTERM although SIGINT came before it. So ask the system.
+        let first = race(arrival(&mut self.interrupt), arrival(&mut self.terminate)).await?;
+        // The driver may report either socket first. Reserve the second request
+        // now so a new interrupt cannot overtake it on the next call.
+        let other = if first == SignalKind::INTERRUPT {
+            &self.terminate
+        } else {
+            &self.interrupt
+        };
         loop {
-            match drain(self.interrupt.wakeups.get_ref()) {
-                Ok(()) => return Ok(SignalKind::INTERRUPT),
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.terminated = false;
-                    return Ok(SignalKind::TERMINATE);
+            match drain(other.wakeups.get_ref()) {
+                Ok(()) => {
+                    self.pending = Some(SignalKind::TERMINATE);
+                    return Ok(SignalKind::INTERRUPT);
                 }
-                Err(error) => return Err(error),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(first),
+                Err(error) => {
+                    self.pending = Some(first);
+                    return Err(error);
+                }
             }
         }
     }
