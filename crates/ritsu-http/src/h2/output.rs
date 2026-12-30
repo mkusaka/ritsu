@@ -1,5 +1,5 @@
 //! One irrevocable selection, transport attempt or flush. The codec owns
-//! the prefix; only the final DATA suffix can live outside it.
+//! the prefix; two DATA frames can follow it without copying their bodies.
 pub(super) use super::Codec as Batch;
 #[cfg(verus_only)]
 pub(super) use crate::wire_header as header;
@@ -41,7 +41,12 @@ pub(super) trait Transport: Sized {
         accepted(*final(self)) == accepted(*old(self)) + (first@ + second@).take(count(r)),
         covered(*final(self)) == covered(*old(self)),
     ))]
-    fn write(&mut self, first: &[u8], second: &[u8]) -> Result<Option<usize>, ()>;
+    fn write(
+        &mut self,
+        prefix: &[u8],
+        first: (&[u8], &[u8]),
+        second: (&[u8], &[u8]),
+    ) -> Result<Option<usize>, ()>;
 
     #[cfg_attr(verus_only, verus_spec(r => ensures
         accepted(*final(self)) == accepted(*old(self)),
@@ -78,33 +83,98 @@ pub(super) fn send(c: &mut Batch, selected: &mut u64, ty: u8, flags: u8, id: u32
         *final(selected) == *old(selected) + 9 + bytes(cmd).len() - offset,
 ))]
 pub(super) fn data<P: Payload>(
-    c: &mut Batch,
     selected: &mut u64,
-    p: &mut Option<(P, usize)>,
+    p: &mut Chain<P>,
     id: u32,
     end: bool,
     cmd: P,
     offset: usize,
+    len: usize,
 ) {
-    let len = cmd.data().len() - offset;
-    c.data_prefix(id, end, len).expect("reserved DATA");
+    let flags = if end { 1 } else { 0 };
+    let head = [
+        (len >> 16) as u8,
+        (len >> 8) as u8,
+        len as u8,
+        0,
+        flags,
+        (id >> 24) as u8,
+        (id >> 16) as u8,
+        (id >> 8) as u8,
+        id as u8,
+    ];
+    let part = Part {
+        head,
+        sent: 0,
+        id,
+        cmd,
+        pos: offset,
+        end: offset + len,
+    };
+    if p.first.is_none() {
+        p.first = Some(part);
+    } else {
+        p.second = Some(part);
+    }
     *selected += 9 + len as u64;
-    *p = Some((cmd, offset));
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Part<P> {
+    head: [u8; 9],
+    sent: usize,
+    pub id: u32,
+    pub cmd: P,
+    pub pos: usize,
+    pub end: usize,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Chain<P> {
+    pub first: Option<Part<P>>,
+    pub second: Option<Part<P>>,
+}
+
+fn slices<P: Payload>(part: &Option<Part<P>>) -> (&[u8], &[u8]) {
+    match part {
+        None => (&[], &[]),
+        Some(a) => (&a.head[a.sent..], &a.cmd.data()[a.pos..a.end]),
+    }
+}
+
+fn size<P>(part: &Option<Part<P>>) -> usize {
+    match part {
+        None => 0,
+        Some(a) => 9 - a.sent + (a.end - a.pos),
+    }
+}
+
+// Transfer the owner only on the cut that covers its last selected byte.
+fn advance<P>(part: &mut Option<Part<P>>, n: usize) -> Option<Part<P>> {
+    if n == 0 {
+        return None;
+    }
+    let a = part.as_mut().expect("over-reported write");
+    let h = n.min(9 - a.sent);
+    a.sent += h;
+    assert!(n - h <= a.end - a.pos);
+    a.pos += n - h;
+    if a.pos == a.end {
+        part.take()
+    } else {
+        None
+    }
 }
 
 #[cfg_attr(verus_only, verus_spec(n => requires valid(*c, *p), ensures n == remaining(*c, *p).len()))]
-pub(super) fn pending<P: Payload>(c: &Batch, p: &Option<(P, usize)>) -> usize {
-    c.pending().len()
-        + match p {
-            Some((cmd, pos)) => cmd.data().len() - *pos,
-            None => 0,
-        }
+pub(super) fn pending<P: Payload>(c: &Batch, p: &Chain<P>) -> usize {
+    c.pending().len() + size(&p.first) + size(&p.second)
 }
 
 #[cfg_attr(verus_only, verus_spec(ok => requires valid(*c,*p),
     ensures ok == (remaining(*c,*p).len() == 0), ok ==> c.entry() && p.is_none(),
 ))]
-pub(super) fn begin<P: Payload>(c: &Batch, p: &Option<(P, usize)>) -> bool {
+pub(super) fn begin<P: Payload>(c: &Batch, p: &Chain<P>) -> bool {
     pending(c, p) == 0
 }
 
@@ -113,8 +183,8 @@ pub(super) fn begin<P: Payload>(c: &Batch, p: &Option<(P, usize)>) -> bool {
     ensures ok == (p.is_none() && prefix(*c).len() <= limit),
         ok ==> c.entry() && p.is_none() && prefix(*c).len() <= limit,
 ))]
-pub(super) fn gather<P: Payload>(c: &Batch, p: &Option<(P, usize)>, limit: usize) -> bool {
-    p.is_none() && pending(c, p) <= limit
+pub(super) fn gather<P: Payload>(c: &Batch, p: &Chain<P>, limit: usize) -> bool {
+    p.first.is_none() && p.second.is_none() && pending(c, p) <= limit
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
@@ -130,33 +200,28 @@ pub(super) fn gather<P: Payload>(c: &Batch, p: &Option<(P, usize)>, limit: usize
 ))]
 pub(super) fn attempt<P: Payload, W: Transport>(
     c: &mut Batch,
-    p: &mut Option<(P, usize)>,
+    p: &mut Chain<P>,
     io: &mut W,
-) -> Result<Option<usize>, ()> {
-    let first = c.pending();
-    let second: &[u8] = match p.as_ref() {
-        Some((cmd, pos)) => &cmd.data()[*pos..],
-        None => &[],
+) -> (Result<Option<usize>, ()>, Chain<P>) {
+    let prefix = c.pending();
+    let result = io.write(prefix, slices(&p.first), slices(&p.second));
+    let mut done = Chain {
+        first: None,
+        second: None,
     };
-    let result = io.write(first, second);
     if let Ok(Some(n)) = result {
-        let header = n.min(first.len());
+        let header = n.min(prefix.len());
         assert!(c.advance(header));
-        if n > header {
-            let (cmd, pos) = p.as_mut().expect("over-reported write");
-            assert!(n - header <= cmd.data().len() - *pos);
-            *pos += n - header;
-            if *pos == cmd.data().len() {
-                *p = None;
-            }
-        }
+        let first = (n - header).min(size(&p.first));
+        done.first = advance(&mut p.first, first);
+        done.second = advance(&mut p.second, n - header - first);
     }
     #[cfg(verus_only)]
     proof! {
         assert(remaining(*c, *p) =~= remaining(*old(c), *old(p)).skip(count(result)));
         assert(accepted(*io) + remaining(*c, *p) =~= accepted(*old(io)) + remaining(*old(c), *old(p)));
     }
-    result
+    (result, done)
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>

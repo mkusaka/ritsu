@@ -72,12 +72,12 @@ pub(super) trait Command: Payload {
 ))]
 pub(super) fn select<P: Command>(
     c: &mut Batch,
-    p: &mut Option<(P, usize)>,
+    p: &mut Chain<P>,
     selected: &mut u64,
     s: &mut Streams,
     (key, gather): (Key, bool),
     cmd: &mut Option<P>,
-    pos: &mut usize,
+    (pos, receipt): (&mut usize, &mut Option<u64>),
 ) -> Option<bool> {
     let current = cmd.as_ref().unwrap();
     let headers = current.headers();
@@ -92,11 +92,11 @@ pub(super) fn select<P: Command>(
         n
     };
     let done = *pos + n == current.data().len();
-    let chain = done && !headers && n >= 256;
+    let chain = !headers && n >= 256;
     if (gather && !done)
         || (n == 0 && !(current.end() && current.data().is_empty()))
-        || (chain && pending(c, p) != 0)
-        || pending(c, p) + n > 16384
+        || p.second.is_some()
+        || (!chain && (p.first.is_some() || pending(c, p) + n > 16384))
     {
         return None;
     }
@@ -111,7 +111,7 @@ pub(super) fn select<P: Command>(
     }
     let id = key.id();
     if chain {
-        data(c, selected, p, id, end, cmd.take().unwrap(), *pos);
+        data(selected, p, id, end, cmd.take().unwrap(), *pos, n);
     } else {
         let ty = if headers { 1u8 } else { 0u8 };
         let flags = 4 * ty + if end { 1 } else { 0 };
@@ -124,6 +124,9 @@ pub(super) fn select<P: Command>(
         *pos = 0;
     } else {
         *pos += n;
+    }
+    if end {
+        *receipt = Some(*selected);
     }
     Some(end)
 }

@@ -120,6 +120,15 @@ change to budgets, receipts or credit. Apply the native screen separately.
 | Plain MiB | 66 | 15,897 | 37 (36) | 34/36 | 203 |
 | TLS MiB | 66 | 15,940 | 38 (37) | 34/36 | 203 |
 
+**Paired DATA:** plain 34 writes (30,859 bytes/write), TLS 34 (30,922).
+One head with a page, 31 pairs, one last page and an empty finish. No need
+to defer a wake: the handler already fills two free pages. Reads, Pending
+reads and polls stayed as above. Returning space under one lock per completed
+pair cost 205 locks per MiB versus 267 with separate returns. The 64-byte
+rows were unchanged. The ready cohort stayed at 10 writes, 61 driver turns,
+200 child polls and 1,300 locks; `driver_poll_counts` stayed at 3/104 polls
+for 1/100 streams. This is not a throughput or latency result.
+
 [Run 52680059360](https://github.com/mkusaka/ritsu/actions/runs/52680059360)
 reported 93 vs 77 syscall entries plain and 102 vs 75 TLS against hyper on
 Ritsu. Futex was zero on all four arms. Two extra writes in replay cannot

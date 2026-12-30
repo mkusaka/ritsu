@@ -60,8 +60,17 @@ impl Stream {
             streams,
             (self.key, gather),
             &mut self.command,
-            &mut self.offset,
+            (&mut self.offset, &mut self.receipt),
         )
+    }
+
+    fn held(&self, p: &output::Chain<Command>) -> usize {
+        [&p.first, &p.second]
+            .into_iter()
+            .flatten()
+            .filter(|a| a.id == self.key.id())
+            .map(|a| a.cmd.bytes.len())
+            .sum()
     }
 
     fn load(
@@ -341,8 +350,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     .publish(Command::fixed(b"\x8e"))
                     .map_err(|_| FULL)?;
             }
-            let load = !closed && s.command.is_none() && s.receipt.is_none() && !s.finished;
-            let next = load.then(|| state.take_command());
+            let load = !closed
+                && s.command.is_none()
+                && s.offset == 0
+                && s.receipt.is_none()
+                && !s.finished;
+            let next = load.then(|| state.take_command(s.held(&self.wire.payload)));
             drop(state);
             if let Some(next) = next {
                 s.load(&mut self.streams, next)?;
@@ -380,6 +393,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         }
         for _ in 0..self.live.len() {
             self.live.rotate_left(1);
+            let siblings = self.live.len() > 1;
             let s = self.live.front_mut().unwrap();
             let key = s.key;
             if credit::grant(
@@ -391,24 +405,32 @@ impl<S: PollRead + PollWrite> Driver<S> {
             ) {
                 return Ok(true);
             }
-            if s.command.is_none() {
-                continue;
+            let Some(cmd) = &s.command else { continue };
+            // End the small-frame batch before the next stream's bulk turn.
+            if siblings
+                && !cmd.headers
+                && cmd.bytes.len() >= 256
+                && !self.wire.codec.pending().is_empty()
+                && self.streams.writable(key) >= 256
+            {
+                self.live.rotate_right(1);
+                return Ok(false);
             }
             let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, false) else {
                 continue;
             };
-            if s.command.is_none() {
+            if s.command.is_none() && s.offset == 0 {
                 // Rotate after at most head, piece and finish even if a producer refills.
                 let stop = remaining.saturating_sub(2);
                 while !terminal {
-                    let next = s.mail.lock().take_command();
+                    let next = s.mail.lock().take_command(s.held(&self.wire.payload));
                     s.load(&mut self.streams, next)?;
                     let Some(next) = &s.command else { break };
                     let len = next.bytes.len() as u32;
                     if *remaining == stop
                         || next.headers
-                        || len >= 256
-                        || self.wire.payload.is_some()
+                        || (len >= 256 && siblings)
+                        || self.wire.payload.first.is_some()
                     {
                         break;
                     }
@@ -418,14 +440,60 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     terminal = end;
                     *remaining -= 1;
                 }
-                if terminal {
-                    s.receipt = Some(self.wire.selected);
-                }
             }
             return Ok(true);
         }
         Ok(self.wire.control(&mut self.streams))
     }
+    // Give the next ready stream the second frame, including a second lap
+    // of the same stream. Do not bypass a smaller frame to make a pair.
+    fn pair(&mut self, remaining: &mut usize) {
+        let n = self.live.len();
+        for step in 1..=n {
+            let s = &mut self.live[step % n];
+            let Some(cmd) = &s.command else { continue };
+            if !cmd.headers && !cmd.bytes.is_empty() && self.streams.writable(s.key) == 0 {
+                continue;
+            }
+            if s.select(&mut self.wire, &mut self.streams, false).is_some() {
+                *remaining -= 1;
+                self.live.rotate_left(step);
+            }
+            break;
+        }
+    }
+
+    fn written(&mut self, mut done: output::Chain<Command>) -> Result<(), Error> {
+        // Both pages completed in one call: return their space under one lock.
+        let mut extra = 0;
+        if let (Some(a), Some(b)) = (&done.first, &done.second) {
+            if a.id == b.id && b.end == b.cmd.bytes.len() {
+                extra = a.cmd.bytes.len();
+                done.first = None;
+            }
+        }
+        for a in [done.first, done.second].into_iter().flatten() {
+            let Some(s) = self.live.iter_mut().find(|s| s.key.id() == a.id) else {
+                continue;
+            };
+            if a.end < a.cmd.bytes.len() {
+                // Only a window prefix was committed; return the original owner.
+                debug_assert_eq!(s.offset, a.end);
+                s.command = Some(a.cmd);
+            } else {
+                let len = a.cmd.bytes.len() + extra;
+                let terminal = a.cmd.end;
+                drop(a.cmd);
+                let (next, waiting) = s.mail.lock().written(len, terminal);
+                s.load(&mut self.streams, (next, false))?;
+                if waiting {
+                    s.mail.changed.notify_one();
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn receipts(&mut self) -> Result<(), Error> {
         let mut i = 0;
         while i < self.live.len() {
@@ -504,14 +572,22 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         break;
                     }
                 }
+                if remaining != 0
+                    && self.wire.controls.is_empty()
+                    && self.wire.payload.first.is_some()
+                {
+                    self.pair(&mut remaining);
+                }
             } else {
                 remaining -= 1;
             }
             bytes += self.wire.pending();
-            if !self.wire.write(cx, &mut self.streams)? {
+            let Some(done) = self.wire.write(cx, &mut self.streams)? else {
                 break;
-            }
-            if bytes >= 80 * 1024 || remaining == 0 || self.wire.pending() != 0 {
+            };
+            self.written(done)?;
+            // Leave room for a full codec prefix and two pages in the 96 KiB turn.
+            if bytes > 96 * 1024 - 3 * (PAGE + 9) || remaining == 0 || self.wire.pending() != 0 {
                 again = true;
                 break;
             }

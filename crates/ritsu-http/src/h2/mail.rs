@@ -178,10 +178,18 @@ pub(super) struct State {
     pub returned: bool,
 }
 impl State {
-    pub fn take_command(&mut self) -> (Option<Command>, bool) {
+    pub fn take_command(&mut self, held: usize) -> (Option<Command>, bool) {
         let next = locked::dequeue(&mut self.queue, &mut self.slot);
-        self.active = next.as_ref().map_or(0, |c| c.bytes.len());
-        (next, std::mem::take(&mut self.waiting))
+        self.active = held + next.as_ref().map_or(0, |c| c.bytes.len());
+        (next, held == 0 && std::mem::take(&mut self.waiting))
+    }
+    pub fn written(&mut self, len: usize, terminal: bool) -> (Option<Command>, bool) {
+        self.active -= len;
+        if self.active == 0 && !terminal {
+            self.take_command(0)
+        } else {
+            (None, std::mem::take(&mut self.waiting))
+        }
     }
     pub fn discard(&mut self) {
         self.lost = !self.eof || !self.pages.is_empty();

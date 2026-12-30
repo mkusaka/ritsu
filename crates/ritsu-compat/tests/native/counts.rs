@@ -173,7 +173,7 @@ async fn replay(
         let handler = polls.load(Relaxed);
         eprintln!("tls={tls} size={size} {counts:?} bytes/write={} handler={handler} driver={turns} locks={locks}", counts.bytes / counts.writes);
         if id != 1 {
-            assert_eq!(counts.writes, if size == MIB { 66 } else { 1 });
+            assert_eq!(counts.writes, if size == MIB { 34 } else { 1 });
             if size == 64 {
                 assert!(handler <= 2 && turns <= 4 && locks <= 13);
             }

@@ -41,15 +41,26 @@ impl credit::Command for mail::Command {
 
 struct Writer<'a, 'b, S>(&'a mut S, &'a mut PollState, &'a mut Context<'b>);
 impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
-    fn write(&mut self, first: &[u8], second: &[u8]) -> Result<Option<usize>, ()> {
+    fn write(
+        &mut self,
+        prefix: &[u8],
+        first: (&[u8], &[u8]),
+        second: (&[u8], &[u8]),
+    ) -> Result<Option<usize>, ()> {
         use std::io::IoSlice;
-        let result = if second.is_empty() {
-            self.0.poll_write(self.1, self.2, first)
-        } else if first.is_empty() {
-            self.0.poll_write(self.1, self.2, second)
+        let result = if first.1.is_empty() && second.1.is_empty() {
+            self.0.poll_write(self.1, self.2, prefix)
         } else {
-            self.0
-                .poll_write_vectored(self.1, self.2, &[IoSlice::new(first), IoSlice::new(second)])
+            // A scalar-only adapter may write just the first nonempty slice.
+            let mut parts = [IoSlice::new(&[]); 5];
+            let mut n = 0;
+            for bytes in [prefix, first.0, first.1, second.0, second.1] {
+                if !bytes.is_empty() {
+                    parts[n] = IoSlice::new(bytes);
+                    n += 1;
+                }
+            }
+            self.0.poll_write_vectored(self.1, self.2, &parts[..n])
         };
         match result {
             Poll::Pending => Ok(None),
@@ -68,7 +79,7 @@ struct Wire<S> {
     io: S,
     state: PollState,
     codec: Codec,
-    payload: Option<(mail::Command, usize)>,
+    payload: output::Chain<mail::Command>,
     buf: Vec<u8>,
     // Validated unpadded DATA spanning reads: stream, flags, length, filled.
     incoming: Option<(u32, u8, usize, usize)>,
@@ -96,7 +107,10 @@ impl<S: PollRead + PollWrite> Wire<S> {
             state: PollState::new(),
             selected: codec.pending().len() as u64,
             codec,
-            payload: None,
+            payload: output::Chain {
+                first: None,
+                second: None,
+            },
             buf: vec![0; PAGE],
             incoming: None,
             next_header: false,
@@ -227,7 +241,10 @@ impl<S: PollRead + PollWrite> Wire<S> {
         output::pending(&self.codec, &self.payload)
     }
 
-    fn attempt(&mut self, cx: &mut Context<'_>) -> Result<Option<usize>, ()> {
+    fn attempt(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> (Result<Option<usize>, ()>, output::Chain<mail::Command>) {
         output::attempt(
             &mut self.codec,
             &mut self.payload,
@@ -236,13 +253,18 @@ impl<S: PollRead + PollWrite> Wire<S> {
     }
 
     // One transport attempt. Never retry Pending in a loop or infer progress from readiness.
-    fn write(&mut self, cx: &mut Context<'_>, streams: &mut Streams) -> Result<bool, Error> {
+    fn write(
+        &mut self,
+        cx: &mut Context<'_>,
+        streams: &mut Streams,
+    ) -> Result<Option<output::Chain<mail::Command>>, Error> {
         if self.pending() == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         streams.written(0, true);
-        match self.attempt(cx) {
-            Ok(None) => Ok(false),
+        let (result, done) = self.attempt(cx);
+        match result {
+            Ok(None) => Ok(None),
             Ok(Some(0)) | Err(()) => Err(Error::Cancel),
             Ok(Some(n)) => {
                 self.dirty = true;
@@ -251,7 +273,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
                     self.initial = false;
                     streams.settings_written();
                 }
-                Ok(true)
+                Ok(Some(done))
             }
         }
     }
