@@ -1,11 +1,71 @@
 # Can a single readiness wake skip the queue?
 
-**Inconclusive. Keep the control.** Handoff saved an apparent 7–13% CPU
-on the 5k singles but delayed replies beside a blocked worker on all six
-hosts. Deadlines alone missed the CPU goal. Both checks jobs failed and
-the identical control missed its tolerance on both architectures. Neither
-arm qualifies for adoption. The [follow-up](#confirming-a-stall) changes
-only the prototype and has no Linux timing result yet.
+**Inconclusive. Keep the control.** The 700 µs confirmation reduced
+blocked-worker p99 relative to handoff alone, but not to control levels.
+Both checks jobs failed, the duplicate missed its band and the apparent
+ARM64 CPU saving at 64 connections was only 1.1% (required: over 3%).
+
+## Confirmation at 3c8925d2
+
+[Linux x64](https://github.com/mkusaka/ritsu/actions/runs/52630960609)
+and [ARM64](https://github.com/mkusaka/ritsu/actions/runs/52630966591),
+stable 1.101.0. Same [rules](#decision-fixed-before-ci), three hosts each,
+five rounds per host. T = `proto-lazy` at the tip; C, U, D and H are the
+[original arms](#results-at-875df8a6). Compare within these runs, not
+across host pools. All six CSVs contain five matched rounds for the cells
+below. Take the median of paired ratios on each host, then the median of
+those three. Absolute values use host medians separately.
+
+| 5k singles | T/C CPU | D/C CPU | Duplicate CPU/C by host 1, 2, 3 |
+| --- | ---: | ---: | --- |
+| x64 64 | .8763 | .9709 | .984, .974, 1.003 |
+| x64 1,000 | .8840 | .9882 | 1.012, .991, .996 |
+| ARM64 64 | .9887 | 1.0931 | **.957**, .994, .982 |
+| ARM64 1,000 | .9568 | 1.1069 | .996, .998, 1.008 |
+
+Deadlines alone cost 9.3% and 10.7% more CPU on ARM64 singles at 5k,
+13.2% more at 20k/64. Blocked-worker p99 (H → T; C) in µs was
+840.8 → 139.1; 95.5 on x64 and 2,073 → 57.6; 51.8 on ARM64.
+The blocked CPU duplicate also missed on x64 host 2 (1.041) and ARM64
+host 1 (.960), as did even-paced on ARM64 host 3 (1.036).
+
+Tip CPU in µs/reply and latency in µs; ratios to C/Ritsu/Tokio. Median
+rates round to 20,000 replies/s for 20k and paced-64 and 5,000 otherwise.
+These are observations, not valid wins. Even against Tokio alone the tip
+misses CPU parity on both 64-connection 5k cells.
+
+| Load | CPU | CPU ratios | p50/p99/p99.9 | p99 ratios |
+| --- | ---: | --- | --- | --- |
+| x64 5k/64 | 11.80 | .876/1.002/1.042 | 20/28.9/41.6 | .938/1.014/1.023 |
+| x64 5k/1k | 13.13 | .884/.987/1.024 | 24.5/38/121.6 | .974/1.056/1.254 |
+| x64 20k/64 | 11.02 | .946/.980/.996 | 19.1/27.6/269.3 | .938/1.038/1.008 |
+| x64 paced-64 | 11.18 | .985/1.029/1.020 | 59.3/147.9/212.4 | .992/1.005/1.003 |
+| x64 even-paced | 15.90 | .970/1.119/1.068 | 34.3/60.5/127.1 | 1.060/1.105/.923 |
+| x64 blocked | 18.63 | .955/1.500/1.466 | 38.3/139.1/1289.1 | 1.164/.003/.003 |
+| ARM64 5k/64 | 8.01 | .989/.988/1.123 | 11.9/16.2/19.9 | 1.006/1.058/1.095 |
+| ARM64 5k/1k | 9.09 | .957/.947/1.071 | 14.6/18.8/22.6 | .984/.990/1.034 |
+| ARM64 20k/64 | 6.40 | .985/.944/1.025 | 10.1/13.2/17.5 | .964/1.015/1.000 |
+| ARM64 paced-64 | 7.27 | 1.007/1.052/1.067 | 35.1/84.1/104.3 | .979/.910/1.067 |
+| ARM64 even-paced | 9.95 | .957/.993/1.077 | 18.6/34/42.1 | 1.018/.982/.953 |
+| ARM64 blocked | 11.86 | .984/1.283/1.563 | 21.4/57.6/1065.7 | 1.152/.001/.001 |
+
+T, C and U idle medians were zero ms/s on each host. T lone-child p99
+was 731/833/731 µs on x64 and 712/713/712 µs on ARM64. Separate probes
+reported 499–500 looks and zero calls per 500 starts across watched arms.
+Tip socket/timer maxima rounded up were 1.398/.405 ms and 1.378/.022 ms.
+
+### Shutdown timeout
+
+Both **checks** jobs ran x64, regardless of the measurement architecture.
+All five native variants passed the drop test and all four busy-CPU variants
+completed 300 runtime repetitions per job. The first strict-provenance Miri
+pass (nightly `543beefeb`, default features) failed at `runtime.rs:46` in
+`dropping_the_runtime_destroys_every_future_once`. That 30-second watchdog
+covers creation, 200 spawns, drop, joins and late rejection for **both**
+worker counts. It does not identify a stuck drop. This test has no socket
+readiness callback. Miri uses eventfd without timerfd or child epoll watches.
+Unlike the [earlier timeout](#why-checks-failed), progress at expiry is
+unknown. Capture the phase and worker turns in CI before changing the test.
 
 ## Results at 875df8a6
 
@@ -173,13 +233,19 @@ Require socket and timer maxima ≤20 ms in `rescue.txt` on the candidate tip.
 That test covers only the tip: rerun on a deadline-only tip before choosing it.
 No paid scaling run or adoption from this screen.
 
-## Dispatch after integration (preserve archive commits)
+## Repeat after resolving the shutdown timeout
+
+Preserve the archive commits and use the integrated candidate as the tip.
+Eight rounds rotate each of the eight traffic arms through every position.
+Budget about 165 minutes per measurement host (102–104 minutes for five
+rounds scaled by 8/5; job cap 180). Checks run separately. More rounds
+cannot guarantee a valid duplicate: keep every host and the original gates.
 
 ```sh
 for runner in ubuntu-24.04 ubuntu-24.04-arm; do
-  gh workflow run prototype.yml --ref exp/direct-handoff -f runner="$runner" -f groups='["lookout"]' -f only='.*' \
-    -f runtimes=ritsu,tokio,proto-lazy+d65a1fdb,proto-lazy+d65a1fdb@h32,proto-lazy+c88214fe,proto-lazy+a52aaa0b \
-    -f traffic_control=proto-lazy+0a580979 -f workers=2 -f hosts='[1,2,3]' -f rounds=5 -f window=10000 -f checks=true
+  gh workflow run prototype.yml --ref exp/direct-handoff-2 -f runner="$runner" -f groups='["lookout"]' -f only='.*' \
+    -f runtimes=ritsu,tokio,proto-lazy+d65a1fdb,proto-lazy+d65a1fdb@h32,proto-lazy+c88214fe,proto-lazy+a52aaa0b,proto-lazy \
+    -f traffic_control=proto-lazy+0a580979 -f workers=2 -f hosts='[1,2,3]' -f rounds=8 -f window=10000 -f checks=true
 done
 ```
 
