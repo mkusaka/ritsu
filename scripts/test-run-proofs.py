@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,40 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.run_all()[::2], (0, ["one"]))
         self.write("tools/version.json", "2")
         self.assertEqual(self.run_all()[::2], (0, ["one", "two"]))
+
+    def test_deleted_inputs_still_select_roots(self):
+        for source, root in [('deep', 'one'), ('step', 'two'), ('lib', 'two')]:
+            path = f'crates/a/src/{source}.rs'
+            (self.root / path).unlink()
+            with self.subTest(source=source):
+                self.assertEqual(MODULE['select'](self.fresh(), {path}), [f'crates/a/proofs/{root}.rs'])
+
+    def test_raw_literals_and_spaced_include(self):
+        self.write('crates/a/proofs/one.rs', 'include ! (r#"../src/deep.rs"#);')
+        self.write('crates/a/proofs/two.rs', '#[path = r"../src/deep.rs"] mod shared;')
+        self.run_all()
+        self.write('crates/a/src/deep.rs', '// edited')
+        self.assertEqual(self.run_all()[2], ['one', 'two'])
+
+    def test_tool_and_environment_changes(self):
+        name = 'crates/a/proofs/one.rs'
+        self.run_all()
+        checks = self.fresh()
+        checks.environment['VERUS_EXTRA_ARGS'] = '--verify-root'
+        self.assertFalse(checks.passed(name))
+
+    def test_replaced_tools(self):
+        self.run_all()
+        for tool in ('z3', 'rust_verify', 'verus'):
+            self.write('tools/' + tool, VERIFIER + '# new version\n')
+            with self.subTest(tool=tool):
+                self.assertEqual(self.run_all()[2], ['one', 'two'])
+
+    def test_removed_executable_invalidates_pass(self):
+        self.run_all()
+        (self.root / 'tools/verus').unlink()
+        with self.assertRaises(SystemExit):
+            self.run_all()
 
     def test_edit_during_a_run_is_not_stored(self):
         os.utime(self.root / "crates/a/src/step.rs", (time.time() + 60,) * 2)
@@ -151,6 +186,21 @@ class Runner(unittest.TestCase):
         reads = json.loads(output.read_text())["files"]
         self.assertIn("scripts/ordered-set.py", reads)
         self.assertIn("crates/ritsu/src/future/set.rs", reads)
+
+    def test_cached_import_still_tracks_source(self):
+        self.write('scripts/helper.py', 'value = 1')
+        self.write('scripts/check.py', 'import helper')
+        for name in ('run-proofs.py', 'proof_inputs.py'):
+            shutil.copy(Path(__file__).with_name(name), self.root / 'scripts')
+        for _ in range(2):
+            subprocess.run([sys.executable, 'scripts/run-proofs.py', '--trace', 'reads.json', 'scripts/check.py'],
+                           cwd=self.root, capture_output=True, check=True)
+            self.assertIn('scripts/helper.py', json.loads((self.root / 'reads.json').read_text())['files'])
+
+    def test_empty_error_message_is_still_a_failure(self):
+        script = self.root / 'exit.py'
+        script.write_text("raise SystemExit('')")
+        self.assertEqual(self.trace(self.root / 'reads.json', script).returncode, 1)
 
     def test_a_failing_script_names_the_text_that_changed(self):
         output, script = self.root / "reads.json", self.root / "check.py"

@@ -17,6 +17,7 @@ edit to any of them runs the check again. Failures are never stored.
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ import time
 import traceback
 import urllib.request
 
-from proof_inputs import reached, shared
+from proof_inputs import reached, shared, verifier_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ".tools/proof-cache"
@@ -72,9 +73,9 @@ TLA_REVISION = "ff97d67bd2dd1e3f277dbf182d4c907aa7b0eee8"
 TLA_DIGEST = "4029d04ac2ac78bf94dd99a0bea9b98accd77aa80344187c17817f7ac3902864"
 
 
-def inputs(root, start, cache):
+def inputs(root, start, cache, *, include_missing=False):
     """Files below root that start can read, by a scan that may only include too many."""
-    return {p.relative_to(root).as_posix() for p in reached([root / start], cache) if p.is_relative_to(root)}
+    return {p.relative_to(root).as_posix() for p in reached([root / start], cache, include_missing=include_missing) if p.is_relative_to(root)}
 
 
 class Checks:
@@ -122,18 +123,18 @@ class Checks:
     def trace(self, name):
         return self.cache / "reads" / (name.replace("/", "-") + ".json")
 
-    def inputs(self, name):
+    def inputs(self, name, *, include_missing=False):
         """The files a check depends on, or None for a script never seen to pass."""
         # Shell controls always remake their mutations and inspect the diagnostics.
         if self.kind(name) == "control":
             return None
         if self.kind(name) != "script":
-            return inputs(self.root, name, self.scanned)
+            return inputs(self.root, name, self.scanned, include_missing=include_missing)
         try:
             reads = json.loads(self.trace(name).read_text())["files"]
         except (OSError, ValueError, KeyError, TypeError):
             return None
-        return set().union(*(inputs(self.root, r, self.scanned) or {r} for r in reads), {name})
+        return set().union(*(inputs(self.root, r, self.scanned, include_missing=include_missing) or {r} for r in reads), {name})
 
     def digest(self, path):
         if path not in self.digests:
@@ -143,14 +144,12 @@ class Checks:
     def version(self, verifier):
         """Identify a verifier by its release and its standard library."""
         if verifier not in self.versions:
-            folder, total = Path(verifier).resolve().parent, hashlib.sha256()
+            folder = Path(verifier).resolve().parent
             # A source build has version.txt instead of version.json.
             release = [folder / name for name in ("version.json", "version.txt") if (folder / name).is_file()]
-            if not release or not (folder / "vstd.vir").is_file():
+            if not release or not (folder / "vstd.vir").is_file() or not os.access(verifier, os.X_OK):
                 raise SystemExit(f"No Verus release at {verifier}. Run scripts/bootstrap.sh or set VERUS")
-            for path in (*release, folder / "vstd.vir"):
-                total.update(path.read_bytes())
-            self.versions[verifier] = total.hexdigest()
+            self.versions[verifier] = verifier_identity(verifier, self.environment)
         return self.versions[verifier]
 
     def key(self, name):
@@ -263,6 +262,8 @@ def trace(output, script):
         if event == "open" and isinstance(arguments[0], (str, os.PathLike)):
             path = Path(os.path.abspath(arguments[0]))
             if path.is_relative_to(ROOT):
+                if path.parent.name == '__pycache__' and path.suffix == '.pyc':
+                    path = Path(importlib.util.source_from_cache(str(path)))
                 reads.add(path.relative_to(ROOT).as_posix())
 
     def kept():
@@ -274,7 +275,7 @@ def trace(output, script):
     try:
         runpy.run_path(script, run_name="__main__")
     except SystemExit as stop:
-        failed = stop.code
+        failed = stop.code is not None and not (isinstance(stop.code, int) and stop.code == 0)
         if isinstance(failed, str):
             print(failed, file=sys.stderr)
     except Exception:
@@ -376,7 +377,7 @@ def control_inputs(checks):
         for line in re.findall(r"^\s*for \w+ in (.*?);? *(?:do)?$", text, re.M):
             tails |= {f"proofs/{stem}.rs" for stem in line.split()}
         named = {p for p in sources if any(p.endswith("/" + tail) for tail in tails)}
-        found[suite] = set(scripts).union(*(inputs(checks.root, name, checks.scanned) for name in named))
+        found[suite] = set(scripts).union(*(inputs(checks.root, name, checks.scanned, include_missing=True) for name in named))
     return found
 
 
@@ -388,7 +389,8 @@ def suites(checks, files):
 def select(checks, files):
     picked = []
     for name in checks.roots():
-        reads = checks.inputs(name)
+        # A deleted include must still select its reader. Hash only existing files.
+        reads = checks.inputs(name, include_missing=True)
         if reads is None or reads & files:
             picked.append(name)
     return picked
