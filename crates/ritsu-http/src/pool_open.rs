@@ -2,7 +2,7 @@ use super::*;
 #[path = "capacity_steps.rs"]
 mod capacity;
 pub(super) use capacity::evict;
-use capacity::{release, reserve, Reservation::*};
+use capacity::{complete, release, reserve, Opening::*};
 
 impl capacity::Counter for &AtomicUsize {
     fn read(&self) -> usize {
@@ -43,21 +43,22 @@ impl<S: AsyncRead + AsyncWrite> Pool<S> {
     // until their destructors return. Never wait for those under the lock.
     pub(super) fn open(&self, origin: &Origin, slots: &Arc<OriginSlots>) -> Option<Opened> {
         let (mut opened, victim, replacement) = self.update(|idle, _| {
-            let place = match reserve(&mut &slots.open, self.max_per_origin, || {
+            let first = reserve(&mut &slots.open, self.max_per_origin, || {
                 evict(idle.get_mut(origin)?)
-            }) {
-                Fresh => Place(slots.clone()),
-                Transfer(Idle { pooled, .. }) => {
-                    return Some((pooled.opened, Some(pooled.connection), None))
-                }
-                Wait => return None,
-            };
-            match reserve(&mut &*self.open, self.max_open, || pop_oldest(idle)) {
-                Fresh => Some((Opened { origin: place }, None, None)),
-                Transfer(Idle { pooled, .. }) => {
+            });
+            match complete(
+                first,
+                || Place(slots.clone()),
+                &mut &*self.open,
+                self.max_open,
+                || pop_oldest(idle),
+            ) {
+                Same(Idle { pooled, .. }) => Some((pooled.opened, Some(pooled.connection), None)),
+                New(origin) => Some((Opened { origin }, None, None)),
+                Replace(Idle { pooled, .. }, place) => {
                     Some((pooled.opened, Some(pooled.connection), Some(place)))
                 }
-                Wait => None, // Drop the provisional origin place.
+                Refund(_) | Blocked => None,
             }
         })?;
         drop(victim);

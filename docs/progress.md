@@ -3557,3 +3557,10 @@ All four now pass. The local test backdates the last look, not a measurement.
 verified 34 obligations and rejected 21 wrong rules. [Worker decisions](task-core-shutdown.md#results-and-remaining-checks)
 assume phase visibility and returning callbacks; the proof does not cover
 worker exit. What do the extra clock reads cost with a busy local queue?
+
+## 2026-12-30 — Paired pool reservations
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/open_bound.rs crates/ritsu/proofs/semaphore_history.rs scripts/http-client-proof.py`
+verified 22 and 53 obligations and rejected ten capacity mutations among the client controls.
+The [paired decision](http-client-proof.md#open-capacity) preserves both bounds given serialized counters and owned releases. The semaphore history stops at the wake request.
+`cargo +stable test --locked -p ritsu-http --lib pool::tests` checked a provisional refund and cancellation with both queues occupied. The client and Loom pool capacity tests passed. How can generated cancellation and guard destruction be connected to these steps without assuming the releases?
