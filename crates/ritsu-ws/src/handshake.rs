@@ -37,12 +37,6 @@ pub struct UpgradeRequest<'a> {
     headers: Vec<(&'a str, &'a [u8])>,
 }
 
-/// For Debug output. Browser clients put tokens into this header.
-fn hide_protocol(mut headers: Headers) -> Headers {
-    headers.mark_sensitive("Sec-WebSocket-Protocol");
-    headers
-}
-
 /// Stands for subprotocols in Debug output.
 pub(crate) fn hidden(protocols: &[String]) -> Vec<&'static str> {
     vec!["<redacted>"; protocols.len()]
@@ -53,10 +47,7 @@ impl fmt::Debug for UpgradeRequest<'_> {
         f.debug_struct("UpgradeRequest")
             .field("method", &self.method)
             .field("target", &without_query(self.target))
-            .field(
-                "headers",
-                &Headers::from_pairs(self.headers()).map(hide_protocol),
-            )
+            .field("headers", &Headers::from_pairs(self.headers()))
             .finish()
     }
 }
@@ -724,7 +715,7 @@ impl fmt::Debug for ClientHandshake {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClientHandshake")
             .field("target", &without_query(&self.target))
-            .field("headers", &hide_protocol(self.headers.clone()))
+            .field("headers", &self.headers)
             .finish_non_exhaustive()
     }
 }
