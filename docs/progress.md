@@ -4028,3 +4028,13 @@ adaptive experiment's parent, and proptest shrank a reversed WebSocket block
 order to 32 bytes. These tests do not establish service or kernel behavior.
 Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
 linked page. Will the weekly hosted run justify more native cell harnesses?
+
+## Stable Rust IR under GenMC
+
+2026-12-31 — [Reproduction and bounds](checkers.md#genmc-on-stable-rust-ir).
+`python3 scripts/checkers/genmc.py park` and the `seat` and `oneshot` variants
+checked 3, 2 and 4 complete executions respectively under each of RC11 and IMM.
+Relaxed take and return exposed stale bytes; relaxed mutex release exposed a
+race. These are two-thread cuts, not proofs of service, std or Rust aliasing.
+The external LLVM 23 port passed 77 unit tests. Can the upstream maintainers
+supply the missing parallel driver so both LLVM versions can run all of CTest?

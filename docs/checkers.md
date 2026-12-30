@@ -129,7 +129,7 @@ Kani, is **not** a proof beyond the stated domain.
 | [Shuttle 0.9.12](https://github.com/awslabs/shuttle/tree/v0.9.12) (Dec) | Sampled schedules or finite DFS, SC | Seeds, steps, runnable threads, substituted synchronization | Both model builds, hostile and stalled workers. Not a weak-memory check; add the idle cut. |
 | [Kani 0.69.0](https://github.com/model-checking/kani/releases/tag/kani-0.69.0) (Dec) | Bounded symbolic Rust/CBMC, machine-width arithmetic and pointer checks; sequential here | Harness inputs, loop unwinding, recursion and allocation; require unwinding checks | New weekly native cell; not arbitrary Rust aliasing or the scheduler. |
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
-| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of supported LLVM executions, RC11 or selected model | Finite threads/loops, supported IR and primitives | Not installed in checks. Upstream lists LLVM 19–22, local compiler uses 23; revisit for `room::change` retries, not a C rewrite. |
+| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir), manual only. No unbounded retry or service claim. |
 | [herd7 7.59](https://github.com/herd/herdtools7/releases/tag/7.59) (Dec) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | No Rust source link. Use for a disputed lowering only. |
 | [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | Existing verus-tla is neither. Consider a cyclic starvation witness before a protocol rewrite, not a parallel production spec. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
@@ -146,6 +146,76 @@ Kani, is **not** a proof beyond the stated domain.
 | [Lincheck 4.0](https://github.com/JetBrains/lincheck/releases/tag/lincheck-4.0) (Dec), style only | Search for a sequential explanation of a finite concurrent history; generator determines memory behavior | Logged intervals, legal pending operations, spec and search limit | Rust [checker](checking.md), not JVM library; 2 million search steps then panic. No service guarantee for parked calls. |
 | [Deterministic simulation](../crates/ritsu-check/src/sim.rs) 0.1.0 at `952b045c` (Dec) | Sampled replay, virtual clock, SC Shuttle workers | Seed, turns, injected faults and simulated world | Existing sockets, repeats, short reads and stalls; kernel semantics and real elapsed time absent. |
 | [iRC11 d2b273e8](https://github.com/verus-lang/verus/tree/d2b273e8d5831a607c144597d57e885f8050d34a) (Nov snapshot) | Deductive weak-memory histories and thread views | Relations, order projection, identity and history premises | Existing release chains and new worker token. Not a proof that Rust or hardware generates these histories. |
+
+## GenMC on stable Rust IR
+
+**Three bounded checks, not a proof of the runtime.** The [driver](../scripts/checkers/genmc.py)
+compiles the [harness](../scripts/checkers/genmc.rs) with stable Rust 1.101.0,
+`-O -Cpanic=abort --emit=llvm-ir`. It runs the actual operations, then changes
+one ordering in a temporary source tree and recompiles. For each model it
+requires a completed search with at least one complete execution, then exit
+42 with the specified failure. A compile error or an interpreter crash is not
+a rejected control. The counts below are complete executions per memory model
+on LLVM 23.1.8, not counts of all possible thread schedules.
+
+| Name | RC11 / IMM | Cut and observation | Relaxed control |
+| --- | --- | --- | --- |
+| `park` | 3 / 3 | One armed worker, one publisher. `Queued`, `sleep::tell`, set, bed, park CAS, optional ring lookup and take. A park that lost the CAS must see the notification; a ring selects the right bed and a notified take sees the publisher's byte. A timeout can precede the set. | `token::take` swap: `stale token` |
+| `seat` | 2 / 2 | One empty `room::Part`, one `give_back_at` fetch-add and one `Part::take`. Success consumes the unit, preserves the high return count and sees the returner's byte. This tests a visibility edge, not a claim that admission requires that byte. | Return fetch-add: `stale seat` |
+| `oneshot` | 4 / 4 | One `complete(7)` and one `poll_once` on the shared slot with a unit observer. A poll sees empty or 7. The publication edge belongs to the mutex, **not** a separate atomic slot. | Linux std mutex unlock swap: non-atomic race |
+
+One spawned thread and the main thread use GenMC's 64-bit create/join ABI.
+Storage is static; no allocator, unwinding or Rust thread runtime. Unexpected
+external declarations fail the check. The seat has no competing taker, spare
+unit, wrap or refill. Do not infer anything about spurious retries: GenMC
+can strengthen a weak CAS annotated as a spin loop.
+The park cut starts **after** arming; queue locking, a concurrent last look,
+actual ringing and OS delivery are outside it. The one-shot runs the Linux
+`rust-src` futex mutex's `try_lock` (the same CAS as fast `lock`) and `unlock`,
+even on a non-Linux host. A failed attempt stops that side; a kernel call is
+an error. No poisoning, contention loop, callback or destructor. These are
+LLVM executions, not an aliasing check or a hardware mapping. In particular
+GenMC labels exchange dependency tracking experimental under IMM.
+
+Compare [the token proof](../crates/verus-memory/irc11/core_token.rs):
+iRC11 also loses visibility on a relaxed take, but assumes an adjacent history
+and covers any finite coalesced sequence. The [Loom call test](../crates/ritsu-core-proto/tests/call_loom.rs)
+adds an independent notice and counts rings. [Room Loom](../crates/ritsu-core-proto/tests/room_loom.rs)
+checks a moving unit across two parts; [one-shot Loom](../crates/ritsu-check/tests/oneshot.rs)
+checks histories with the substituted mutex. Neither is an oracle for these
+relaxed controls. No matching iRC11 proof of the concrete seat CAS or std
+mutex is claimed. [Miri-GenMC](https://github.com/rust-lang/miri/blob/a97354f248/doc/genmc.md)
+checks MIR using the library without the LLVM interpreter; it cannot validate
+these IR transformations.
+
+### Reproduce the GenMC checks
+
+Use the external `llvm23` fork at `4cc698df8b2cf497049a5772588f03d663159fcd`
+(based on `fab5bba7d9efaf76990227c2f59d62c11c7ea2a3`). No GenMC code is
+linked into Ritsu. With the fork checked out in `$src`, a C++23 compiler,
+LLVM and Clang 23, libffi, libedit, zlib, CMake, bc and `rust-src` installed:
+
+```sh
+cmake -S "$src" -B "$src/RelWithDebInfo" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(llvm-config-23 --prefix)" -DBUILD_TESTS=ON
+cmake --build "$src/RelWithDebInfo" -j2
+export GENMC="$src/RelWithDebInfo/bin/genmc"
+for model in park seat oneshot; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
+ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
+```
+
+The `.ll` input bypasses GenMC's experimental Cargo builder. The manual
+[workflow](../.github/workflows/genmc.yml) needs the owner to publish that
+exact commit first. It caches the executable by architecture, LLVM version
+and commit, and times build and checks separately. `upstream=true` rebuilds
+on both LLVM 22 and 23 and runs all registered tests. **Not a green upstream
+suite:** the release registers `run-parallel` but does not ship
+`scripts/run-parallel.sh`. Also, `MODELS=rc11 scripts/fast-driver.sh` in the
+fork found no safety violation for `spin-fmutex` but counted 6,189 complete
+and 31,200 blocked executions instead of 1,719 and 8,484. Restore the missing
+driver and compare that case's transformed IR and spin-loop annotations with
+LLVM 22 before trusting the port. Do not drop the test or change the expected
+counts to fit. No hosted timing yet.
 
 ## What remains worth checking
 
