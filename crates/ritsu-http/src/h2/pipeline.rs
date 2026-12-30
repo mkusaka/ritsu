@@ -208,6 +208,91 @@ fn accepted_bytes_still_need_a_successful_flush() {
 }
 
 #[test]
+fn seeded_terminal_relock_after_reset_close_or_exit() {
+    for seed in 0..36u32 {
+        let gap = seed % 4;
+        let cause = (seed / 4) % 3;
+        let (rt, mut d, mut x, _) = replay(64);
+        let address = d.stream_address(1);
+        x.started = true;
+        let bytes = seed.to_be_bytes();
+        let mut old = std::pin::pin!(x.send(false, true, &bytes));
+        assert!(old.as_mut().poll(&mut cx()).is_pending());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |x: Endpoint| {
+            tx.send(x).unwrap();
+            async { Ok(()) }
+        });
+        // Queued, short write, accepted without flush, published before repoll.
+        if gap != 0 {
+            d.wire.io.write = if gap == 1 {
+                1 + seed as usize % 12
+            } else {
+                PAGE
+            };
+            d.wire.io.flush = gap == 3;
+            d.turn(&mut cx(), 0, &h).unwrap();
+            assert_eq!(d.wire.pending() != 0, gap == 1);
+            assert_eq!(x.mail.lock().slot.receipt(), Ok(gap == 3));
+        }
+        for _ in 0..seed / 12 {
+            if gap != 3 {
+                x.mail.changed.notify_one();
+                assert!(old.as_mut().poll(&mut cx()).is_pending());
+            }
+        }
+        match cause {
+            0 => d.wire.io.frame(3, 0, 1, &8u32.to_be_bytes()),
+            1 => {
+                x.mail.close();
+                x.mail.signal();
+            }
+            _ => {
+                drop(d);
+                assert_eq!(old.as_mut().poll(&mut cx()), Poll::Ready(Err(())));
+                continue;
+            }
+        }
+        d.wire.io.write = PAGE;
+        d.wire.io.flush = true;
+        d.turn(&mut cx(), 0, &h).unwrap();
+        // A reset after retirement cannot retract an already published flush.
+        let published = cause == 0 && gap == 3;
+        assert_eq!(
+            x.mail.lock().slot.receipt(),
+            if published { Ok(true) } else { Err(()) },
+            "seed {seed}"
+        );
+        if published {
+            assert!(d.wire.io.frames().contains(&(0, 1, 1, &bytes[..])));
+        } else {
+            // Keep the old future alive through reuse of the driver's actual row.
+            for id in (3..35).step_by(2) {
+                d.wire.io.frame(1, 5, id, GET);
+                d.turn(&mut cx(), 0, &h).unwrap();
+                join(&rt, &mut d);
+                let next = rx.try_recv().unwrap();
+                let reused = d.stream_address(id) == address;
+                assert!(!Arc::ptr_eq(&next.mail, &x.mail));
+                let mut send = std::pin::pin!(next.send(true, true, b"\x88"));
+                assert!(send.as_mut().poll(&mut cx()).is_pending());
+                d.turn(&mut cx(), 0, &h).unwrap();
+                assert_eq!(send.as_mut().poll(&mut cx()), Poll::Ready(Ok(())));
+                if reused {
+                    break;
+                }
+                assert!(id < 33, "no row reuse for seed {seed}");
+            }
+        }
+        assert_eq!(
+            old.as_mut().poll(&mut cx()),
+            Poll::Ready(if published { Ok(()) } else { Err(()) }),
+            "seed {seed}"
+        );
+    }
+}
+
+#[test]
 fn close_between_last_write_and_flush_never_reports_success() {
     for cause in ["peer", "connection", "cancel", "drop"] {
         let (_rt, mut d, mut x, server) = replay(5);
