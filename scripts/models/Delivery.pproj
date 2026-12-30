@@ -1,0 +1,5 @@
+<Project>
+  <ProjectName>Delivery</ProjectName>
+  <InputFiles><PFile>./Delivery.p</PFile></InputFiles>
+  <OutputDir>./PGenerated/</OutputDir>
+</Project>

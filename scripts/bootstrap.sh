@@ -3,6 +3,27 @@
 # On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == --models ]]; then
+    mkdir -p .tools/models
+    cd .tools/models
+    fetch_model() {
+        if ! echo "$2  $1" | shasum -a 256 --check --status 2>/dev/null; then
+            curl --retry 3 -fsSL "$3" -o "$1"
+        fi
+        echo "$2  $1" | shasum -a 256 --check
+    }
+    fetch_model tla2tools.jar 660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8 \
+        https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+    fetch_model apalache.tgz a756e96af249bf33cd7629667a49472cb26ac8227c48583da139b414834d59df \
+        https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache-0.63.0.tgz
+    fetch_model p.zip b2a212e3b1af1bf2fdc9b80899da2901d6625d1a2e478d478e30028872a4bdc1 \
+        https://api.nuget.org/v3-flatcontainer/p/3.1.0/p.3.1.0.nupkg
+    tar -xzf apalache.tgz
+    unzip -qo p.zip -d p
+    # Stateright and its dependencies are pinned by the separate Cargo.lock.
+    cargo +stable fetch --locked --manifest-path ../../scripts/models/stream/Cargo.toml
+    exit 0
+fi
 if [[ $(uname -s) == Darwin && ${1:-} == --nextest ]]; then
     archive=.tools/nextest-macos.tgz
     digest=0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8
