@@ -3169,3 +3169,15 @@ failed their assertions as intended. These are not production mutation runs.
 The [proof](http2-proof.md) accounts for logical bytes, not storage lifetime.
 Next: can the driver connect each page reservation to its final release
 through cancellation and a short write?
+
+## 2026-12-30 — HTTP/2 output links
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs`
+checks production stream selection and codec output together, including the
+commit assertion, byte headroom over bounded selections, charged page
+removal and the persistent terminal fact. See the [cuts and controls](http2-output-proof.md).
+`cargo +stable test --locked -p ritsu-http --lib pipeline:: -- --nocapture`
+reproduced 66 writes for 1 MiB and ten for 100 replies. These are replay
+counts, not timings. The transport, Relaxed RMW effects, destruction and
+same-authority relock are not proved. Can the mutex contract carry a
+tracked mailbox authority through a suspended send?

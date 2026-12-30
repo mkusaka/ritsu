@@ -4,6 +4,7 @@ mod streams;
 use streams::{h2, Key, Streams};
 include!("../../ritsu-http-proto/proofs/support/h2_frame.rs");
 use frame::Codec;
+use vstd::resource::map::{GhostMapAuth, GhostPersistentPointsTo};
 use vstd::prelude::*;
 #[path = "../src/h2/credit.rs"]
 mod credit;
@@ -152,11 +153,96 @@ fn batch_cut<P: credit::Command,W: Transport>(c: &mut Batch,p: &mut Option<(P,us
     true
 }
 
+// Each mailbox has its own authority. Keep the first resolution even if
+// a later close changes a flushed slot to Closed before the sender polls.
+enum Decision { Closed, Covered(u64,u64) }
+type Fact = GhostPersistentPointsTo<Key, Decision>;
+tracked struct History {
+    tracked log: GhostMapAuth<Key,Decision>,
+    tracked stamp: Option<Fact>,
+}
+
+spec fn resolved(d: Decision, end: u64) -> bool {
+    match d { Decision::Closed => true, Decision::Covered(e,f) => e == end && e <= f }
+}
+
+spec fn protects_slot<T>(h: History,k: Key,end: u64,s: Slot<T>) -> bool {
+    &&& h.log@.contains_key(k) == (s == Slot::Closed || s == Slot::Flushed)
+    &&& h.stamp.is_some() == h.log@.contains_key(k)
+    &&& h.stamp.is_some() ==> {
+        let f = h.stamp.unwrap();
+        &&& f.id() == h.log.id() && f.key() == k && f.value() == h.log@[k]
+        &&& resolved(f.value(),end) && (s == Slot::Flushed ==> f.value() is Covered)
+    }
+}
+
+proof fn history<T>(k: Key,end: u64,s: Slot<T>) -> (tracked h: History)
+    requires s != Slot::Flushed,
+    ensures protects_slot(h,k,end,s),
+{
+    let tracked (mut log,_) = GhostMapAuth::new(Map::<Key,Decision>::empty());
+    let tracked stamp = if s == Slot::Closed { Some(log.insert(k,Decision::Closed).persist()) } else { None };
+    History { log, stamp }
+}
+
+// The covered claim happens outside the lock. Closing can win that race.
+fn publish_cut<T>(q: &mut [Option<T>;2],s: &mut Slot<T>,k: Key,end: u64,flushed: u64,
+    pending: &mut Option<u64>,close: bool,Tracked(h): Tracked<&mut History>)
+    requires protects_slot(*old(h),k,end,*old(s)), *old(pending) == Some(end),
+        *old(s) == Slot::Sending || *old(s) == Slot::Closed,
+    ensures protects_slot(*final(h),k,end,*final(s)), final(h).log.id() == old(h).log.id(),
+        close || *old(s) == Slot::Closed ==> *final(s) == Slot::Closed,
+        !close && end > flushed ==> *final(s) == *old(s),
+        !close && end <= flushed && *old(s) == Slot::Sending ==> *final(s) == Slot::Flushed,
+        *final(s) == Slot::Flushed ==> final(h).log@[k] == Decision::Covered(end,flushed),
+        *final(pending) == if end <= flushed { None } else { Some(end) },
+{
+    let claimed = locked::take_covered(pending,flushed);
+    if close { let _ = locked::close(q,s); }
+    if claimed { s.flush(); }
+    proof {
+        if !h.log@.contains_key(k) && (close || claimed) {
+            let d = if close { Decision::Closed } else { Decision::Covered(end,flushed) };
+            let tracked entry = h.log.insert(k,d);
+            h.stamp = Some(entry.persist());
+        }
+    }
+}
+
+// Duplicate evidence, never the driver's one-shot right to claim the end.
+proof fn remember<T>(tracked h: &History,k: Key,end: u64,s: Slot<T>) -> (tracked f: Fact)
+    requires protects_slot(*h,k,end,s), s == Slot::Closed || s == Slot::Flushed,
+    ensures f.id() == h.log.id(), f.key() == k, f.value() == h.log@[k], resolved(f.value(),end),
+{ h.stamp.tracked_borrow().duplicate() }
+
+fn recheck<T>(s: &Slot<T>,k: Key,end: u64,Tracked(h): Tracked<&History>,Tracked(f): Tracked<&Fact>)
+    -> (r: Result<bool,()>)
+    requires protects_slot(*h,k,end,*s), f.id() == h.log.id(), f.key() == k,
+    ensures r != Ok(false), r.is_err() == (*s == Slot::Closed),
+        r == Ok(true) ==> f.value() is Covered && resolved(f.value(),end),
+        f.value() == Decision::Closed ==> r.is_err(),
+{
+    proof { f.agree(&h.log); }
+    s.receipt()
+}
+
+// A cancellation after publication cannot revoke the historical fact or
+// turn a subsequent read of the closed slot into success.
+fn late_close<T>(q: &mut [Option<T>;2],s: &mut Slot<T>,k: Key,end: u64,Tracked(h): Tracked<&History>)
+    requires protects_slot(*h,k,end,*old(s)), *old(s) == Slot::Closed || *old(s) == Slot::Flushed,
+    ensures protects_slot(*h,k,end,*final(s)), *final(s) == Slot::Closed,
+{
+    let tracked fact = remember(h,k,end,*s);
+    let _ = locked::close(q,s);
+    let r = recheck(s,k,end,Tracked(h),Tracked(&fact));
+    assert(r.is_err());
+}
+
 // Arbitrary polls after selection. A close can precede publication under
 // the lock, even after the driver claimed the byte offset. At the final
 // cut force teardown rather than assume a stalled transport makes progress.
 fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Option<(P, usize)>, io: &mut W,
-    selected: u64, mut flushed: u64, end: u64, initial: Slot<T>, turns: usize,
+    selected: u64, mut flushed: u64, end: u64, key: Key, initial: Slot<T>, turns: usize,
     close_at: usize, race: bool) -> (success: bool)
     requires valid(initial_c, initial_p), selected == accepted(*old(io)).len() + remaining(initial_c, initial_p).len(),
         flushed == covered(*old(io)) <= accepted(*old(io)).len(),
@@ -169,6 +255,8 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Opti
     let mut c = initial_c;
     let mut p = initial_p;
     let mut slot = initial;
+    let mut queue = [None,None];
+    let tracked mut h = history(key,end,initial);
     let ghost wire = accepted(*io) + remaining(c, p);
     let mut receipt = Some(end);
     let mut i = 0;
@@ -177,17 +265,17 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Opti
             selected == wire.len(), wire == accepted(*io) + remaining(c, p),
             wire == accepted(*old(io)) + remaining(initial_c, initial_p),
             flushed == covered(*io) <= accepted(*io).len(),
-            slot == initial, slot == Slot::Sending || slot == Slot::Closed,
+            slot == initial, slot == Slot::Sending || slot == Slot::Closed, protects_slot(h,key,end,slot),
         decreases turns - i,
     {
         if i == close_at && !race { break; }
         if !poll(&mut c, &mut p, io, selected, &mut flushed, true, true) { break; }
-        if locked::take_covered(&mut receipt, flushed) {
-            if i == close_at { let _ = slot.close(); }
-            slot.flush();
+        publish_cut(&mut queue,&mut slot,key,end,flushed,&mut receipt,i == close_at && end <= flushed,Tracked(&mut h));
+        if receipt.is_none() {
             let again = locked::take_covered(&mut receipt, u64::MAX);
             assert(!again);
-            let r = slot.receipt();
+            let tracked fact = remember(&h,key,end,slot);
+            let r = recheck(&slot,key,end,Tracked(&h),Tracked(&fact));
             assert(r != Ok(false));
             assert(initial == Slot::Closed ==> r.is_err());
             assert(accepted(*io).is_prefix_of(wire));
@@ -198,9 +286,10 @@ fn settle<T, P: output::Payload, W: Transport>(initial_c: Batch, initial_p: Opti
         i += 1;
     }
     assert(accepted(*io).is_prefix_of(wire));
-    let _ = slot.close();
+    publish_cut(&mut queue,&mut slot,key,end,flushed,&mut receipt,true,Tracked(&mut h));
+    let tracked fact = remember(&h,key,end,slot);
     slot.flush();
-    let r = slot.receipt();
+    let r = recheck(&slot,key,end,Tracked(&h),Tracked(&fact));
     assert(r.is_err());
     false
 }
@@ -240,7 +329,7 @@ fn terminal_command<P: credit::Command, W: Transport, A: Counter>(
     let mut pos = 0;
     let choice = credit::select(&mut c, &mut payload, &mut selected, streams, (key,false), &mut cmd, &mut pos);
     assert(choice == Some(true) && cmd.is_none());
-    let ok = settle(c, payload, io, selected, flushed, selected, slot, turns, close_at, race);
+    let ok = settle(c, payload, io, selected, flushed, selected, key, slot, turns, close_at, race);
     ledger::shrink(server, used, queued, &mut charge, 0);
     ok
 }

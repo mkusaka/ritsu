@@ -70,6 +70,21 @@ at or below the flush frontier. `abandon` checks close before selection;
 before or during settlement and forced teardown at the final cut. It proves
 success implies coverage and that the driver cannot claim the end again.
 
+`publish_cut` records the first resolution under a per-mailbox ghost map
+authority, keyed by the stream including its connection epoch. A persistent
+point records either closure or the end and covering frontier. `recheck`
+agrees that point with the authority at a later observation: no more
+Pending, and success requires coverage. `late_close` preserves the fact but
+makes the read fail. `settle` now uses these operations at the final cut.
+
+The remaining missing specification is on the real guard. After installing
+a persistent closed point, unlocking, awaiting and locking the same mutex
+again, the [std contract](../crates/verus-memory/proofs/support/std_specs.rs)
+provides `protects` but neither the client invariant nor equality of the
+new authority ID with the point's ID. Even a single successful relock after
+close cannot prove `receipt().is_err()`. A guard protocol must transfer the
+same tracked authority on acquire and require restoration on release.
+
 `receipt` observes the slot, not a consuming read. The single waiting future
 must return once or be dropped. The proof clients do not establish that the
 async driver supplies the right stream's end, calls close on every exit or
