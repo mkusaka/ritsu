@@ -57,6 +57,13 @@ pub(super) fn port(scheme: Scheme, explicit: Option<u16>) -> u16 {
     })
 }
 
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    out == (value == effective(scheme, None)),
+))]
+pub(super) fn omit_port(scheme: Scheme, value: u16) -> bool {
+    value == port(scheme, None)
+}
+
 #[cfg_attr(verus_only, verus_spec(out => ensures out == lower(b)))]
 fn fold(b: u8) -> u8 {
     if b.is_ascii_uppercase() {

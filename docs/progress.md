@@ -3362,3 +3362,14 @@ close fails under the [same-mailbox await contract](tcb.md#http2-driver-replay).
 including 36 reset, close and exit schedules. `driver_poll_counts` still
 reported 3 and 104 polls. Can the std mutex contract carry the checked
 resource through implicit guard drop without an async adapter assumption?
+
+## 2026-12-30 — HTTP client pool boundaries
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/{client,idle,pool,redirects,url}.rs`
+verified 89 routines and obligations across five roots. `python3 scripts/http-client-proof.py`
+rejected 45 controls, nine new. `cargo +stable test --locked -p ritsu-http --test client --test url`
+passed 27 tests. [Pool contracts](http-client-proof.md) cover keyed insertion and
+checkout at an exact sampled age, not the map or the clock. The [adapter tests](tcb.md#http-pool-adapters)
+include cancellation during connect and a reset after a stream write. Can a
+reservation be tracked from the locked observation to creation of `Opened`
+while also accounting for deferred drops?

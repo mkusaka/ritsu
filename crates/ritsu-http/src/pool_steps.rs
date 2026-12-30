@@ -55,11 +55,13 @@ pub(super) fn prepare<T>(replay: Option<T>, idempotent: bool) -> Option<T> {
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures
-    out == (if unanswered { prepared } else { None }),
+    out == (if unanswered { *old(prepared) } else { None }),
+    *final(prepared) == None::<T>,
 ))]
-pub(super) fn retry_body<T>(prepared: Option<T>, unanswered: bool) -> Option<T> {
+pub(super) fn retry_body<T>(prepared: &mut Option<T>, unanswered: bool) -> Option<T> {
+    let body = prepared.take();
     if unanswered {
-        prepared
+        body
     } else {
         None
     }

@@ -3,6 +3,42 @@ use std::collections::VecDeque;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (count >= limit)))]
+pub(super) fn full(count: usize, limit: usize) -> bool {
+    count >= limit
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (age >= timeout)))]
+pub(super) fn elapsed(age: u128, timeout: u128) -> bool {
+    age >= timeout
+}
+
+#[cfg_attr(verus_only, verus_spec(
+    requires limit > 0, old(queue)@.len() <= limit, make.requires(()),
+    ensures
+        final(queue)@.len() <= limit,
+        make.ensures((), final(queue)@.last()),
+        final(queue)@.len() > 0,
+        old(removed)@ + old(queue)@.push(final(queue)@.last()) == final(removed)@ + final(queue)@,
+        final(removed)@.len() == old(removed)@.len() + if old(queue)@.len() == limit { 1int } else { 0int },
+))]
+pub(super) fn insert<T>(
+    queue: &mut VecDeque<T>,
+    removed: &mut Vec<T>,
+    limit: usize,
+    make: impl FnOnce() -> T,
+) {
+    if full(queue.len(), limit) {
+        removed.push(queue.pop_front().unwrap());
+    }
+    let item = make();
+    queue.push_back(item);
+    #[cfg(verus_only)]
+    proof! {
+        assert(old(removed)@ + old(queue)@.push(item) =~= removed@ + queue@);
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(
     requires
         forall|i: int| 0 <= i < old(queue)@.len() ==> expired.requires((&old(queue)@[i],)),

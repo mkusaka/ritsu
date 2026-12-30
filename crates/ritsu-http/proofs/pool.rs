@@ -8,7 +8,12 @@ verus! {
 fn transport_retry<T>(body: Option<T>, idempotent: bool, unanswered: bool) -> (out: Option<T>)
     ensures out == (if idempotent && unanswered { body } else { None }),
 {
-    retry_body(prepare(body, idempotent), unanswered)
+    let mut credit = prepare(body, idempotent);
+    let out = retry_body(&mut credit, unanswered);
+    let again = retry_body(&mut credit, true);
+    assert(again.is_none());
+    assert(body.is_none() ==> out.is_none());
+    out
 }
 
 // None is a stream. Some(b) is replayable, with b true for nonempty bytes.

@@ -333,6 +333,7 @@ row itself only when new evidence confirms or refines it.
 | 0299 | 2026-12-30 | Compare public APIs outside required Checks | adopted | Eleven local comparisons plus binary setup took 85.6 s, and locked metadata caught the rustls change that all three TLS comparisons missed. | [Controls](one-zero.md#api-comparison), [cost](ci.md#public-api) |
 | 0300 | 2026-12-30 | Count direct requests with an erased positional log at a one-call wrapper | adopted | All 6 delivery controls fail, including two calls instead of one and a target exchange with the same count. No extra runtime storage. | [Wake boundary](tcb.md#waker-identity-is-not-a-call-receipt) |
 | 0301 | 2026-12-30 | Pass the readiness vector explicitly under the source lock | adopted | Verus rejects mutable closure captures. Both rows now prove ordered append, while refusal keeps immediate calls outside both locks. | [Readiness](core-readiness-proof.md#what-happens-under-the-source-lock) |
+| 0302 | 2026-12-30 | Check the HTTP authority boundary and decimal port on bytes | adopted | A reverse scan and a bounded decimal fold expose the last colon and the 1–65535 range to Verus without a string allocation. Two controls change the split and the multiplier. | [Authority bytes](http-client-proof.md#authority-bytes) |
 
 ## Sources that disagree
 

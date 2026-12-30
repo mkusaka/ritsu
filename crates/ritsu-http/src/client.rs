@@ -254,15 +254,11 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                     Error::Io(error) => is_closed(error),
                     _ => false,
                 };
-                // A failed write is the earlier sign of the same problem.
-                let (error, closed) = match self.upload.take_failure() {
-                    Some(error) => {
-                        let closed = is_closed(&error);
-                        (error.into(), closed)
-                    }
-                    None => (error, closed),
-                };
-                let unanswered = !received && closed;
+                let write = self.upload.take_failure().map(|error| {
+                    let closed = is_closed(&error);
+                    (error.into(), closed)
+                });
+                let (error, unanswered) = steps::failure((error, closed), write, received);
                 return Err(Failed { error, unanswered });
             }
         };
