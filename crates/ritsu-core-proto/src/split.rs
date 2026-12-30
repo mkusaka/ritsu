@@ -114,10 +114,15 @@ pub(crate) fn own<S: Stream>(stream: S) -> (OwnedReadHalf<S>, OwnedWriteHalf<S>)
 // The futures below are made by hand and not from nested async functions, which keep a copy of
 // each argument at each level. A connection that waits holds one of them.
 
-/// What one call can transfer. The standard library passes on 1,024 parts at most, so bytes in
-/// later ones do not make a transfer short.
+/// Rust 1.101 std/sys/fd/unix.rs caps Linux and Apple calls at 1,024 parts.
+/// Elsewhere count only the POSIX minimum: undercounting just costs a retry.
 fn asked(sizes: impl Iterator<Item = usize>) -> usize {
-    sizes.take(1024).sum()
+    let limit = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        1024
+    } else {
+        16
+    };
+    sizes.take(limit).sum()
 }
 
 /// The caller has the only way to read.

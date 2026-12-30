@@ -14,6 +14,43 @@ fn a_backlog_above_the_signed_range_still_accepts_connections() {
 }
 
 #[test]
+fn capped_vectors_leave_both_directions_ready() {
+    use std::io::{IoSlice, IoSliceMut};
+    within(async {
+        let listener = SocketBuilder::new().listen(loopback()).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut a, mut b) = accept_one(&listener, client).await;
+        // Register both sockets and let the initial writable events arrive.
+        for socket in [&mut a, &mut b] {
+            assert!(timeout(Duration::from_millis(10), socket.read(&mut [0]))
+                .await
+                .is_err());
+        }
+        let data = [7; 2000];
+        let parts: Vec<_> = data.chunks(1).map(IoSlice::new).collect();
+        let n = a.split().1.write_vectored(&parts).await.unwrap();
+        assert!((1..data.len()).contains(&n));
+        // Check before the driver can supply a second writable edge.
+        let next = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::pin::pin!(a.write(&data[n..])).poll(cx))
+        })
+        .await;
+        let std::task::Poll::Ready(Ok(m)) = next else {
+            panic!("a capped write cleared readiness: {next:?}");
+        };
+        a.write_all(&data[n + m..]).await.unwrap();
+        let mut bytes = [0; 2000];
+        let mut parts: Vec<_> = bytes.chunks_mut(1).map(IoSliceMut::new).collect();
+        let n = b.split().0.read_vectored(&mut parts).await.unwrap();
+        assert!((1..data.len()).contains(&n));
+        b.read_exact(&mut bytes[n..]).await.unwrap();
+        assert_eq!(bytes, data);
+    });
+}
+
+#[test]
 fn builder_options_apply_before_bind_and_connect() {
     within(async {
         let builder = SocketBuilder::new()
