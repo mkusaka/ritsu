@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run just these production controls, or as part of sync-control.sh.
+# Roots for affected selection: proofs/files.rs proofs/recovery_window.rs
+# proofs/pool.rs proofs/pool_places.rs
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .tools

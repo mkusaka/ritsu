@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import traceback
 import urllib.request
@@ -52,7 +53,14 @@ PROJECTED = {
 SUITES = {
     "liveness": ["scripts/temporal.sh"],
     "runtime-controls": ["scripts/slot-control.sh", "scripts/e2e.sh"],
-    "io-controls": ["scripts/buffer-control.sh", "scripts/ring-control.sh", "scripts/sync-control.sh", "scripts/tls-control.sh", "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh", "scripts/ws-session-control.sh"],
+    "io-controls": [
+        "scripts/ring-control.sh", "scripts/http1-control.sh", "scripts/websocket-control.sh",
+        "scripts/buffer-control.sh", "scripts/sync-control.sh", "scripts/http2-control.sh",
+        "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh",
+        "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh",
+        "scripts/timer-control.sh", "scripts/h2-output-control.sh", "scripts/blocking-control.sh",
+        "scripts/ws-session-control.sh", "scripts/tls-control.sh",
+    ],
     "storage-controls": ["crates/verus-memory/check-controls.sh"],
     "weak-even": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
     "weak-odd": ["scripts/memory.sh", "crates/verus-memory/check-controls.sh"],
@@ -90,6 +98,8 @@ class Checks:
         return subprocess.run(install, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
 
     def kind(self, name):
+        if name.endswith(".sh"):
+            return "control"
         if name.endswith(".py"):
             return "script"
         return {"temporal": "temporal", "irc11": "weak"}.get(Path(name).parent.name, "proof")
@@ -113,6 +123,9 @@ class Checks:
 
     def inputs(self, name):
         """The files a check depends on, or None for a script never seen to pass."""
+        # Shell controls always remake their mutations and inspect the diagnostics.
+        if self.kind(name) == "control":
+            return None
         if self.kind(name) != "script":
             return inputs(self.root, name, self.scanned)
         try:
@@ -284,6 +297,14 @@ def trace(output, script):
 
 def verify(checks, name):
     start = time.monotonic()
+    if checks.kind(name) == "control":
+        with tempfile.TemporaryDirectory() as folder:
+            errors = Path(folder) / 'errors'
+            env = dict(checks.environment, VERUS=checks.launcher(), RITSU_CONTROL_ERRORS=str(errors), RITSU_SUITE=name)
+            result = subprocess.run(['bash', name], cwd=checks.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if errors.exists():
+                return 1, result.stdout + errors.read_bytes(), time.monotonic() - start
+            return result.returncode, result.stdout, time.monotonic() - start
     environment = dict(checks.environment, VERUS=checks.launcher()) if checks.kind(name) == "script" else checks.environment
     result = subprocess.run(
         checks.command(name), cwd=checks.root, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
@@ -311,14 +332,14 @@ def run(checks, names, jobs, fresh=False):
             code, log, elapsed = task.result()
             print(f"Checking {name}", flush=True)
             # Keep results and rejected controls of a pass, and everything of a failure.
-            sys.stdout.buffer.write(log if code else b"".join(
+            sys.stdout.buffer.write(log if code or checks.kind(name) == 'control' else b"".join(
                 line for line in log.splitlines(keepends=True) if re.match(rb"verification results|[A-Z]", line)
             ))
             sys.stdout.buffer.flush()
             print(f"Finished {name} in {elapsed:.2f}s (exit {code})", flush=True)
             if code:
                 failures.append(name)
-            else:
+            elif checks.kind(name) != 'control':
                 checks.record(name, started)
     print(f"Verified {len(names) - len(failures)}/{len(names)} checks in "
           f"{time.monotonic() - start:.2f}s with {jobs} workers")
@@ -400,7 +421,7 @@ def main(arguments):
         names = [Path(os.path.relpath(p, ROOT)).as_posix() for p in options.names]
         if absent := [n for n in names if not (ROOT / n).is_file()]:
             parser.error(f"no such root: {', '.join(absent)}")
-        names = sorted({PROJECTED.get(n, n) for n in names})
+        names = list(dict.fromkeys(PROJECTED.get(n, n) for n in names))
     elif options.all:
         names = checks.roots()
     else:

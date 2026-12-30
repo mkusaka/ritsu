@@ -135,7 +135,7 @@ coverage without selecting again.
 
 `scripts/check.sh` includes this root in `runtime-proofs`, the
 [wrapper checks](../scripts/fair-queue.py) in `library-proofs` and the
-[loop and writer mutations](../scripts/sync-control.sh) in `io-controls`.
+[loop and writer mutations](../scripts/channel-control.sh) in `io-controls`.
 The async wrapper, fast path and callback order are text checks, not a
 proof of generated future code. As for `recv`, the lock, correspondence
 of set sizes to live tickets, and actual callback execution are outside

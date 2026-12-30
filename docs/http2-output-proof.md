@@ -104,4 +104,4 @@ clock progress, application callbacks, allocation failure or unwind.
 (64 vectored) and 33 waits for 1 MiB, and 10 writes, 61 turns, 100 child
 wakes and 1,300 mailbox locks for 100 replies. These are test observations,
 not timings. The output root runs in `library-proofs`; `io-controls` calls
-[the negative controls](../scripts/h2-output-control.sh) from `sync-control.sh`.
+[the negative controls](../scripts/h2-output-control.sh) in `io-controls`.

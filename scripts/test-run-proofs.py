@@ -92,6 +92,25 @@ class Runner(unittest.TestCase):
             self.assertEqual(output.count("automatic trigger"), 1)
             self.assertIn("Failed: crates/a/proofs/one.rs", output)
 
+    def test_broken_control_fails_the_pool_and_prints_its_log(self):
+        # The mutation unexpectedly verifies. A passing sibling must not hide it.
+        self.write('mutant.rs', 'BROKEN')
+        self.write('reject.sh', 'if "$VERUS" mutant.rs; then echo "unexpected pass"; exit 1; fi\necho Rejected')
+        self.write('other.sh', 'echo "Rejected another control"')
+        self.checks.launcher = lambda: self.checks.verus
+        for expected in (0, 1):
+            raw = io.BytesIO()
+            output = io.TextIOWrapper(raw, write_through=True)
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                code = MODULE['run'](self.checks, ['reject.sh', 'other.sh'], 2)
+            text = raw.getvalue().decode()
+            self.assertEqual(code, expected, text)
+            self.assertIn('Rejected another control', text)
+            if expected:
+                self.assertIn('unexpected pass', text)
+                self.assertIn('Failed: reject.sh', text)
+            self.write('mutant.rs', 'correct')
+
     def test_a_root_can_leave_included_roots_to_their_own_check(self):
         name = "crates/a/proofs/one.rs"
         self.assertEqual(self.checks.command(name)[1:], [name])

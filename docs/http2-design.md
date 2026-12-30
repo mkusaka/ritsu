@@ -298,7 +298,7 @@ bounded generated histories, rate boundaries, ordered settings and late frames.
 [Verus](../crates/ritsu-http-proto/proofs/h2_streams.rs) checks the production
 stream table, commands and frame dispatcher. The [stream proof](http2-proof.md)
 links retirement, credit and window accounting, GOAWAY cuts and frame costs to
-those calls. `scripts/sync-control.sh` rejects 30 production mutations and three
+those calls. `scripts/streams-control.sh` rejects 38 production mutations and five
 false claims. The codec and field contracts, monotone clock and owner discipline
 remain boundaries.
 The [instrumented frame split comparison](https://github.com/mkusaka/ritsu/actions/runs/52475036502)

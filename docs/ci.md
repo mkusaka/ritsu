@@ -31,7 +31,10 @@ must not delay the start of stress and duplex tests.
   estimated work for affected Checks or seven for full. A group can exceed
   the target. These are packing estimates, not timeouts. Inside parallel
   groups start the longest suite first, assigning the next to the first free
-  worker. This puts fresh I/O controls and liveness ahead of shorter proofs.
+  worker. Full Checks put fresh I/O controls on a separate runner: there
+  are no shared answers to reuse, and liveness can start immediately on the
+  proof runner. Affected Checks keep the shared cache. The dedicated job has
+  its own cache key so the two saves cannot race.
 - Full Checks give each demo server a separate job. Both Miri models of the
   prototype run concurrently. Each runs `room_check` separately from the
   other six targets, with its own Cargo directory. All four processes must
@@ -85,6 +88,46 @@ must not delay the start of stress and duplex tests.
   runners of Ubicloud, for [measurements with many workers](multicore.md). It
   starts only by hand, one run at a time, with at most 60 minutes for a job and
   no secrets. A quick check fails if another workflow names these runners.
+
+## Parallel I/O controls
+
+On GitHub `ubuntu-24.04` (4 CPUs, 16 GiB), the same round-16 controls took
+**1557 s serial and 280 s parallel**. These are single full Checks samples
+with fresh Verus answers, not a prediction for other runners. The experiment
+changed both scheduling and the scope of individual negative proofs. The
+positive roots did not change. Both runs made 374 verifier calls (367 nonzero,
+7 successful); sorting the `Rejected` lines in the `io-controls` group, without
+removing duplicates, gave the same 303 lines. Some lines cover several edits.
+
+| Run and revision | I/O seconds | Largest verifier tree (MiB) | Job peak (MiB) |
+| --- | ---: | ---: | ---: |
+| [Serial](https://github.com/mkusaka/ritsu/actions/runs/52628291254), `6050e620`, shared with other proofs | 1557 | 745 | 6226 |
+| [Parallel](https://github.com/mkusaka/ritsu/actions/runs/52637580055), `949f6c2b`, dedicated job | 280 | 745 | 2577 |
+
+The longest serial calls were `late_status_control` (14.23 s),
+`false_success_control` (14.13 s) and `skip_live_window_control` (12.23 s).
+By root, framing took 188 s, HTTP/2 frames 161 s and drain batches 128 s.
+The parallel scripts took 248 s for HTTP/1, 203 for ring, 154 for buffer,
+117 for HTTP/2, 103 for sync, 100 for WebSocket, 77 for channel, 60 for
+HPACK and 25 for TLS. They overlap. Later additions to the suite are not
+part of this comparison. Full Checks passed in 28 min 17 s including queue
+and setup, versus 29 min 25 s before. The remaining proof job took 14 min
+14 s (4452 MiB peak); `stable ohm` took 26 min 24 s. I/O no longer set the
+finish time. The four-CPU workflow did not meet a ten-minute target.
+
+The first trial rejected an ambiguous `payload` selector and a solver limit
+when checking `read_head` alone. At module scope the blank-line mutation
+produced the expected postcondition **and** a resource limit during further
+error search. The suite failed despite identical rejection lines. Keeping
+module scope and raising just that search budget from 10 to 100 let it finish
+in 30.77 s. See [how to repeat a control](checking.md#verifier-controls).
+
+The live job log, step summary and `verus-times.md` artifact give elapsed
+seconds and peak summed RSS per launcher, including Verus and solver children,
+and for the whole suite runner. Samples every 100 ms can miss short peaks and
+count shared pages more than once. Neither sample implicates memory pressure;
+the earlier lost runner left no job log. Proof pools divide available CPUs
+among concurrent suites rather than each claiming all CPUs.
 
 ## Time to a result
 

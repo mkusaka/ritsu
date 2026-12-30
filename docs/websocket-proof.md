@@ -147,4 +147,4 @@ objdump -d --demangle target/ws.o
 bash scripts/check.sh affected
 ```
 
-The library proof glob runs the roots. The WebSocket section of `scripts/sync-control.sh` mutates production decisions, not contracts, and requires verification diagnostics. It covers ordered errors, admission, charge, progress, key phase, control and fragment retention, terminal calls, length serialization and message delivery. The codec and header clients also pass with `--smt-option smt.random_seed=1`, `3` and `7`.
+The library proof glob runs the roots. `scripts/websocket-control.sh` mutates production decisions, not contracts, and requires verification diagnostics. It covers ordered errors, admission, charge, progress, key phase, control and fragment retention, terminal calls, length serialization and message delivery. The codec and header clients also pass with `--smt-option smt.random_seed=1`, `3` and `7`.

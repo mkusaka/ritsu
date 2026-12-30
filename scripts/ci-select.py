@@ -80,7 +80,7 @@ SUITES = {
     "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.8},
     "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 4.2},
     "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.5},
-    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 5.4},
+    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 5.0},
     "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.8},
     "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.5},
     "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.9},
@@ -250,7 +250,7 @@ class Tree:
                 if path.split("/")[-1] in words:
                     found.add(path)
                     names = self.named(path)
-                    # The proof runner starts Python checks. It only prints the names of control scripts.
+                    # check.sh names the shell controls separately for each suite.
                     if path == RUNNER:
                         names = {n for n in names if n.endswith(".py")}
                     # A test loads the script under test and names others as examples.
@@ -279,7 +279,12 @@ class Tree:
         stems = re.findall(r"[\w-]+", " ".join(re.findall(r"\{([\w,-]+)\}", text)))
         # An older commit need not have a script that a rule of today names.
         listed = self.files.keys() & set(SUITES[suite].get("scripts", []))
-        return self.scripts(set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems}) | listed
+        words = set(re.findall(r"[\w.-]+", text)) | {f"{stem}.py" for stem in stems}
+        # The shell list is explicit. No Python proof roots run in this pool.
+        if suite == 'io-controls' and 'run-proofs.py' in words:
+            words.remove('run-proofs.py')
+            listed.add(RUNNER)
+        return self.scripts(words) | listed
 
     def known(self):
         """Files that some rule assigns to suites or to another workflow. The rest belongs to every suite."""
@@ -442,9 +447,13 @@ def width(group, full):
 
 def pack(suites, full=False):
     """Fill jobs with whole groups, the longest first. The suites of a group share builds and tools."""
-    groups = {}
+    groups, dedicated = {}, []
     for suite in suites:
-        groups.setdefault(SUITES[suite]["group"], []).append(suite)
+        # Fresh mutations do not share answers. Give them the whole worker pool.
+        if full and suite == 'io-controls':
+            dedicated.append({'suites': suite, 'needs': 'verus', 'minutes': SUITES[suite]['fresh']})
+        else:
+            groups.setdefault(SUITES[suite]["group"], []).append(suite)
 
     def minutes(name):
         rule = SUITES[name]
@@ -472,7 +481,7 @@ def pack(suites, full=False):
         job["minutes"] += cost
         job["suites"] += names
         job["needs"] |= set(GROUPS[group][1].split())
-    return [{"suites": " ".join(j["suites"]), "needs": " ".join(sorted(j["needs"])), "minutes": round(j["minutes"], 1)} for j in jobs]
+    return dedicated + [{"suites": " ".join(j["suites"]), "needs": " ".join(sorted(j["needs"])), "minutes": round(j["minutes"], 1)} for j in jobs]
 
 
 def audit(source, suite, log):

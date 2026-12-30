@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 MINUTES = 45
@@ -62,7 +63,10 @@ def run_all(suites, rules, options, environment):
     results = {}
     with tempfile.TemporaryDirectory() as folder:
         def one(suite, shared):
-            own, log = dict(environment), None
+            own, log = dict(environment, RITSU_SUITE=suite), None
+            if rules['SUITES'][suite].get('proves'):
+                # Parallel suites share one machine, not a CPU pool per suite.
+                own['RITSU_PROOF_JOBS'] = str(max(1, (os.cpu_count() or 1) // width))
             if rules["SUITES"][suite]["group"] == "miri":
                 # Cargo lets only one build at a time use a target directory.
                 own["CARGO_TARGET_DIR"] = str(ROOT / ".tools" / f"target-{suite}")
@@ -111,6 +115,54 @@ def publish(name, text):
             file.write(text + "\n")
 
 
+def resident():
+    """Linux RSS in pages, summed over each process and its descendants."""
+    children, rss = {}, {}
+    for path in Path('/proc').glob('[0-9]*/stat'):
+        try:
+            fields = path.read_text(errors='replace').rsplit(')', 1)[1].split()
+        except OSError:  # Processes can exit during a sample.
+            continue
+        pid = int(path.parent.name)
+        children.setdefault(int(fields[1]), []).append(pid)
+        rss[pid] = int(fields[21])
+
+    def total(pid):
+        return rss.get(pid, 0) + sum(total(child) for child in children.get(pid, ()))
+    return total
+
+
+def monitor(events, stop, report):
+    """Follow verifier processes even when the suite buffers its output."""
+    peak, active, counts = 0, {}, {}
+    pages = 1048576 // os.sysconf('SC_PAGE_SIZE')
+    with events.open() as stream, report.open('w') as log:
+        def emit(line):
+            print(line, flush=True)
+            print(line, file=log, flush=True)
+            publish('GITHUB_STEP_SUMMARY', line)
+
+        emit('| Check | Seconds | Exit | Peak tree RSS MiB | Job peak so far MiB |\n|---|---:|---:|---:|---:|')
+        while True:
+            done = stop.wait(0.1)
+            total = resident()
+            peak = max(peak, total(os.getpid()) // pages)
+            for line in stream:
+                pid, action, info = line.strip().split(' ', 2)
+                if action == 'start':
+                    counts[info] = counts.get(info, 0) + 1
+                    active[int(pid)] = (f'{info} #{counts[info]}', 0)
+                else:
+                    name, high = active.pop(int(pid))
+                    seconds, code = info.split()
+                    emit(f'| `{name}` | {seconds} | {code} | {high or "unsampled"} | {peak} |')
+            for pid, (name, high) in active.items():
+                active[pid] = name, max(high, total(pid) // pages)
+            if done:
+                emit(f'\nJob peak summed RSS: {peak} MiB (100 ms samples; shared pages count per process).\n')
+                return
+
+
 def main(arguments, rules):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("suites", nargs="+")
@@ -134,7 +186,20 @@ def main(arguments, rules):
     environment = {k: v for k, v in os.environ.items() if k not in ("GITHUB_TOKEN", "GH_TOKEN")} | {"RITSU_CI_OUT": str(output)}
     if options.full:
         environment["RITSU_PROOF_FRESH"] = "1"
-    results = run_all([s for s in suites if s not in skipped], rules, options, environment)
+    pending = [s for s in suites if s not in skipped]
+    if sys.platform == 'linux' and any(rules['SUITES'][s].get('proves') for s in pending):
+        with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(1) as pool:
+            events, stop = Path(folder) / 'events', threading.Event()
+            events.touch()
+            environment['RITSU_VERUS_EVENTS'] = str(events)
+            watcher = pool.submit(monitor, events, stop, output / 'verus-times.md')
+            try:
+                results = run_all(pending, rules, options, environment)
+            finally:
+                stop.set()
+                watcher.result()
+    else:
+        results = run_all(pending, rules, options, environment)
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
     rows = [f"| {s} | {'passed' if results[s][0] == 0 else '**failed**'} | {results[s][1]:.0f} |" if s in results
             else f"| {s} | passed before with the same inputs | |" for s in suites]

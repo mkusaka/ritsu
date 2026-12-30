@@ -109,7 +109,7 @@ boundary applies to allocation and the external field callback.
 
 Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http-proto/proofs/h2_streams.rs`
 and `cargo +stable test --locked -p ritsu-http-proto --lib h2::streams`.
-The stream section of `scripts/sync-control.sh` specifies 38 production mutations
+`scripts/streams-control.sh` specifies 38 production mutations
 and five false assertions, including withholding the last byte at a stall
 and losing a deferred byte on a forced grant. The negative cases include a second dispatch for
 trailers, DATA on a missed lookup, lost unread credit, a stale SETTINGS base,

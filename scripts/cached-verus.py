@@ -35,7 +35,7 @@ OUTPUTS = {"--export", "--out-dir"}
 # Names from mktemp and Python's tempfile. They differ in every run.
 SCRATCH = re.compile(r"(?:tmp[a-z0-9_]{8}|[\w-]+\.[A-Za-z0-9]{8,10})")
 # These depend on the machine and not only on the input.
-UNSTABLE = (b"rlimit", b"timed out", b"panicked at", b"out of memory", b"os error")
+UNSTABLE = (b"rlimit", b"resource limit", b"timed out", b"panicked at", b"out of memory", b"os error")
 
 
 class Uncacheable(Exception):
@@ -139,6 +139,19 @@ def note(word, arguments):
             file.write(f"{word}\t{' '.join(arguments)}\n")
 
 
+def replay(code, out, err):
+    # A mixed diagnostic can match the expected rejection despite solver exhaustion.
+    if (errors := os.getenv('RITSU_CONTROL_ERRORS')) and (
+        code not in (0, 1) or any(word in (out + err).lower() for word in UNSTABLE)
+    ):
+        with open(errors, 'ab') as log:
+            log.write(b'Unstable control result:\n' + out + err)
+    for stream, data in ((sys.stdout, out), (sys.stderr, err)):
+        stream.buffer.write(data)
+        stream.buffer.flush()
+    return code
+
+
 def run(verifier, arguments):
     try:
         root, libraries, written = parse(arguments)
@@ -149,29 +162,24 @@ def run(verifier, arguments):
         place = STORE / key(verifier, arguments, root, libraries, files, names)
     except (Uncacheable, OSError) as error:
         note(f"direct ({error})", arguments)
-        return subprocess.run([verifier, *arguments]).returncode
+        result = subprocess.run([verifier, *arguments], capture_output=True)
+        return replay(result.returncode, result.stdout, result.stderr)
     if not os.environ.get("RITSU_PROOF_FRESH") and (place / "answer.json").is_file():
         answer = json.loads((place / "answer.json").read_text())
         for index, output in enumerate(written):
             write(Path(output), (place / str(index)).read_bytes())
         os.utime(place)
         note("reused", arguments)
-        for stream, text in ((sys.stdout, answer["out"]), (sys.stderr, answer["err"])):
-            stream.buffer.write(names.show(text.encode("utf-8", "surrogateescape")))
-            stream.buffer.flush()
-        return answer["code"]
+        return replay(answer['code'], *(names.show(answer[k].encode('utf-8', 'surrogateescape')) for k in ('out', 'err')))
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "inputs.d"
         emit = f"--emit=dep-info={report}" + (",link" if written else "")
         result = subprocess.run([verifier, *arguments, emit], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        sys.stdout.buffer.write(result.stdout)
-        sys.stdout.buffer.flush()
-        sys.stderr.buffer.write(result.stderr)
-        sys.stderr.buffer.flush()
+        replay(result.returncode, result.stdout, result.stderr)
         reason = None
         if result.returncode not in (0, 1) or (result.returncode and written):
             reason = f"exit {result.returncode}"
-        elif any(word in result.stdout + result.stderr for word in UNSTABLE):
+        elif any(word in (result.stdout + result.stderr).lower() for word in UNSTABLE):
             reason = "the answer may depend on the machine"
         elif not report.is_file():
             reason = "the compiler listed no inputs"
@@ -215,6 +223,16 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--install"] and len(sys.argv) == 3:
         print(install(sys.argv[2]))
     elif len(sys.argv) > 2:
-        sys.exit(run(sys.argv[1], sys.argv[2:]))
+        events = os.getenv("RITSU_VERUS_EVENTS")
+        start = time.monotonic()
+        if events:
+            with open(events, "a") as log:
+                args = ' '.join(Path(arg).name for arg in sys.argv[2:])
+                log.write(f"{os.getpid()} start {os.environ['RITSU_SUITE']} {args}\n")
+        code = run(sys.argv[1], sys.argv[2:])
+        if events:
+            with open(events, "a") as log:
+                log.write(f"{os.getpid()} end {time.monotonic() - start:.3f} {code}\n")
+        sys.exit(code)
     else:
         sys.exit(__doc__)

@@ -811,7 +811,7 @@ pointer with a linear permission. Its `boxed_payload` client runs the slot
 bodies with `Box<T>` and writes through the box. The `boxed_owner_handoff`
 client checks the move out of each borrowed shell, a release with a queued
 successor, rejection of a competing take and an update through the successor's
-box. [Source checks](../../scripts/sync-control.sh) guard both owned constructors,
+box. [Source checks](../../scripts/channel-control.sh) guard both owned constructors,
 the disarm and the two guard destructors. Stable allocation addresses,
 `Arc` lifetimes, forgetting the empty shell and invocation of `Drop` remain
 Rust assumptions. The cell would keep the ticket and payload proofs

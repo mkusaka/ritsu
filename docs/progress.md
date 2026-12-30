@@ -3196,3 +3196,13 @@ zero errors and no new trust assumptions. Four mask, three scan and
 one extension mutation were rejected. Targeted frame, property, client,
 protocol and chunk boundary tests passed. Repeat the four-host comparison
 before drawing a CPU conclusion.
+
+## 2026-12-30 — Parallel negative controls
+
+[Full Checks](ci.md#parallel-io-controls) on four CPUs reduced fresh I/O
+controls from 1557 s to 280 s for the same round-16 workload. Sorting the
+303 rejection lines from both logs gave no difference. A separate test
+with a fake verifier checks that a successful mutant fails the pool. An
+actual mixed solver-limit diagnostic also failed it. These are checks of
+fault detection, not new proofs. The whole workflow still took 28 min 17 s.
+Next: how does the larger round-17 set change the longest script?

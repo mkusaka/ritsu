@@ -107,6 +107,22 @@ class Run(unittest.TestCase):
         (self.root / "output").unlink()
         self.assertEqual(self.job("features", known=["features"])[:1] + self.job("features", known=["features"])[2:3], (0, None))
 
+    def test_verifier_and_job_peaks(self):
+        events, report = self.root / 'events', self.root / 'peaks'
+        events.write_text('123 start io-controls root.rs\n')
+        stop = mock.Mock()
+        def finish():
+            with events.open('a') as stream:
+                stream.write('123 end 1.250 1\n')
+            return True
+        steps = iter([lambda: False, finish])
+        stop.wait.side_effect = lambda _: next(steps)()
+        with mock.patch.dict(self.run['monitor'].__globals__, {'resident': lambda: lambda pid: 512 if pid == 123 else 1024}), \
+                mock.patch('os.sysconf', return_value=4096), mock.patch.dict(os.environ, {'GITHUB_STEP_SUMMARY': str(self.root / 'summary')}):
+            self.run['monitor'](events, stop, report)
+        self.assertIn('root.rs #1` | 1.250 | 1 | 2 | 4 |', report.read_text())
+        self.assertEqual(report.read_text(), (self.root / 'summary').read_text())
+
     def test_complete_run(self):
         code, text, record, summary = self.job("--full", "features", "comparison", known=["features"])
         self.assertEqual(code, 1)

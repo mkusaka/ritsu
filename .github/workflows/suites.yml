@@ -53,6 +53,7 @@ jobs:
         include: ${{ fromJSON(needs.decide.outputs.jobs) }}
     env:
       VERUS_REV: d2b273e8d5831a607c144597d57e885f8050d34a
+      PROOF_CACHE: ${{ matrix.suites == 'io-controls' && 'controls-v1' || 'proofs-v3' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,8 +109,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/proof-cache
-          key: proofs-v3-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: proofs-v3-
+          key: ${{ env.PROOF_CACHE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ env.PROOF_CACHE }}-
       - if: contains(matrix.needs, 'go')
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -185,7 +186,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tools/proof-cache
-          key: proofs-v3-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ env.PROOF_CACHE }}-${{ github.run_id }}-${{ github.run_attempt }}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

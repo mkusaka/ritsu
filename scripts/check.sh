@@ -273,10 +273,13 @@ case "${1:-all}" in
     bash scripts/e2e.sh
     ;;
   io-controls)
-    bash scripts/buffer-control.sh
-    bash scripts/ring-control.sh
-    bash scripts/sync-control.sh
-    bash scripts/tls-control.sh
+    python3 scripts/run-proofs.py \
+      scripts/ring-control.sh scripts/http1-control.sh scripts/websocket-control.sh \
+      scripts/buffer-control.sh scripts/sync-control.sh scripts/http2-control.sh \
+      scripts/streams-control.sh scripts/channel-control.sh scripts/hpack-control.sh \
+      scripts/h3-control.sh scripts/qpack-control.sh scripts/h3-fields-control.sh \
+      scripts/timer-control.sh scripts/h2-output-control.sh scripts/blocking-control.sh \
+      scripts/ws-session-control.sh scripts/tls-control.sh
     ;;
   storage-controls)
     bash crates/verus-memory/check-controls.sh

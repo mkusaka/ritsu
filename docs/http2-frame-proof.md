@@ -64,7 +64,7 @@ fresh partition of that tail after each event. This compares receive-only
 traces, not executions that interleave different writes or settings changes.
 
 `apply` keeps the full ordered fold equal to the fold of the remaining suffix
-from the staged peer. [Controls](../scripts/sync-control.sh) change production
+from the staged peer. [Controls](../scripts/http2-control.sh) change production
 text, not contracts: lose a priorities setting or earlier discard count, drop
 a lock, change a size bound, ignore padding, swap wire fields, lose a failure,
 miscount an ACK or tighten a limit early. Each checks a proof diagnostic.
@@ -74,7 +74,7 @@ length byte or reject an exactly full batch. They target `direct`, the
 prefix wire assertion and `appended`, respectively.
 
 Each row below names a production edit rejected by `proofs/h2_frame.rs`.
-The `codec_control` calls in `scripts/sync-control.sh` apply one edit at a
+The `codec_control` calls in `scripts/http2-control.sh` apply one edit at a
 time with `scripts/mutate.py` and require the expected assertion, invariant
 or postcondition diagnostic, not just a failed build.
 
