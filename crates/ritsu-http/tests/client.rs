@@ -516,6 +516,65 @@ fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
 }
 
 #[test]
+fn system_model_pool() {
+    for path in include_str!("../../../scripts/models/Pool.trace")
+        .trim()
+        .split("\n\n")
+    {
+        let mut first = vec![Step::Data(OK.into())];
+        let half_closed = path.contains("HalfClose");
+        for line in path.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [op, phase, _, _, _, sent] = fields[..] else {
+                panic!("{line}")
+            };
+            match op {
+                "Checkout" | "End" => (),
+                "Interrupt" => first.push(Step::Interrupt),
+                "Stray" => first.push(Step::Data(OK.replace("ok", "no").into())),
+                "Borrow" if !half_closed => first.push(Step::After("/2", OK.into())),
+                "Borrow" => (),
+                "HalfClose" => first.push(Step::After("/2", b"HTTP/1.1 200 OK\r\n\r\nok".to_vec())),
+                "Finish" => assert_eq!(sent, "TRUE"),
+                _ => panic!("{line}"),
+            }
+            if !matches!(phase, "Returned" | "Discard") {
+                continue;
+            }
+            let (client, scripts) = Scripts::client(
+                [first, vec![Step::Data(OK.into())]],
+                ClientConfig::default(),
+            );
+            within(async {
+                fetch(&client, Method::Get, "http://a/1").await.unwrap();
+                assert_eq!(client.idle_connections(), 1);
+                if half_closed {
+                    // The response ends at EOF before the request body is ready.
+                    let (tx, rx) = ritsu::channel::bounded(1);
+                    let body = Body::stream(None, ritsu::stream::from_receiver(rx));
+                    let mut c = client
+                        .request(Method::Post, "http://a/2", Headers::new(), body)
+                        .await
+                        .unwrap();
+                    assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
+                    tx.send(Ok(b"late".to_vec())).await.unwrap();
+                    drop(tx);
+                    c.finish_request().await.unwrap();
+                    assert!(scripts.opened()[0].1.ends_with("4\r\nlate\r\n0\r\n\r\n"));
+                } else {
+                    assert_eq!(
+                        fetch(&client, Method::Post, "http://a/2").await.unwrap(),
+                        b"ok"
+                    );
+                }
+            });
+            assert_eq!(scripts.opened().len(), 1 + usize::from(phase == "Discard"));
+            break;
+        }
+    }
+}
+
+#[test]
 fn a_connection_closed_while_idle_is_replaced_even_for_post() {
     for end in [
         vec![],
