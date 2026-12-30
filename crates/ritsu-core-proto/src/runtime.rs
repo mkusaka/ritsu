@@ -295,6 +295,11 @@ fn current() -> Option<Rc<Current>> {
         .flatten()
 }
 
+#[cfg(all(test, not(ritsu_model), unix, not(miri)))]
+pub(crate) fn queued_on_caller() -> Option<usize> {
+    current().map(|c| c.home.shared.workers[c.home.worker].lock().queue.movable())
+}
+
 /// The scope of the running task. Without one this touches nothing atomic.
 pub(crate) fn current_limit() -> Option<std::sync::Arc<Limit>> {
     limit_of(current().as_deref())
