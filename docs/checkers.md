@@ -1,6 +1,9 @@
 # Which checker should run next?
 
-**Keep the fast checks on the actual calls.** Run the new interrupted-read
+**Check production code with independent methods, even when the claims overlap.**
+The 31 December policy supersedes the cost ranking below as a reason to
+exclude tools. Run the [deductive jobs](#independent-rust-contracts) in full
+Checks. Keep the interrupted-read
 schedule and fragmented WebSocket comparison in the existing `stable` suite,
 the notification proof and its negative control in `weak-even`, and Kani on
 Sundays in [Deep checks](../.github/workflows/deep-checks.yml). The adaptive
@@ -10,9 +13,9 @@ An installed weak verifier can check the changed root there as usual.
 
 At `952b045c` the [gap list](proof-gaps.txt) has 106 direct, 16 no-proof,
 16 no-production, six model-only and three no-source entries. Those are
-**relationships**, not counts of bugs or assumptions. A second checker earns
-its place by observing something the first abstracts away, rejecting a
-specific wrong implementation and having a repeatable positive case. Count
+**relationships**, not counts of bugs or assumptions. Require each new
+checker to reject a specific wrong implementation and have a repeatable
+positive case. A second proof of the same statement is useful. Count
 past defects by the smallest distinguishing observation, not by how many
 engines could execute a failing assertion. Require hosted-runner evidence
 below 60 seconds before proposing a new affected check.
@@ -112,6 +115,67 @@ and the seed command above with the filter `fragmented_append_matches_one_mask`.
 Require an equality failure, not a build error. The other controls are in
 the linked scripts or the test itself.
 
+## Independent Rust contracts
+
+From the checkout root, run `bash scripts/bootstrap.sh --deductive TOOL`
+for each tool below, then its command. These are also the three matrix jobs
+in [Checks](../.github/workflows/ci.yml), not a new prerequisite for `affected`.
+Each has a ten-minute budget including setup; compare the step times on the
+same hosted runner before changing that placement. No hosted timing yet.
+The [installer](../scripts/checkers/install.sh) checks release SHA-256s and
+uses a separate rustup home per tool. Use Ubuntu 24.04 x86-64 with rustup,
+Python 3.11+, Java and the normal bootstrap prerequisites, or an arm64 Mac
+with Java and Rocq 9.3.0. Linux uses the unpacked Coq 8.18 packages.
+
+These are **deductive proofs**, not bounded search or sampled tests. None
+proves a whole crate. [Contracts](../scripts/checkers/contracts.py) selects
+unique free items from production source, including the functions inside
+I/O emitters, then adds attributes only in a temporary crate. No workspace
+dependencies, feature switches or changes to Verus input. Each row names
+one control; rerun the same command to check every defect separately.
+Compiler failure is not a negative proof. Trust the projection, the pinned
+compilers, library specifications and backends. No proof of termination,
+allocator success, kernel behavior or correct choice of call arguments.
+
+* **Flux** — `python3 scripts/checkers/contracts.py flux`, nightly
+  2026-11-23. Strict overflow checking, 21 functions checked, 148
+  constraints solved, 21 defects rejected. All functions in the cursor,
+  copy and window emitters, plus ring consumed prefix, tag and index;
+  HTTP/1 body window, field colon and packed word; HPACK field charge;
+  HTTP/2 size, fragment, take, magic, gather, advance and pending. Examples:
+  four readable bytes imply a 32-bit packed word; the preface loop cannot
+  overrun either slice and returns the remaining length; HPACK success
+  includes the 32-byte overhead and stays within the list limit. The
+  three-byte frame length requires at least three bytes. Returned `Some`
+  bounds need not imply acceptance of every valid input. `gather` bounds
+  the selected count, not the new vector length or contents. Verus proves
+  the actual appended sequence under its library contracts. Without
+  preconditions Flux also flagged two subtractions in the stream rules.
+* **Prusti** — `python3 scripts/checkers/contracts.py prusti`, nightly
+  2026-08-15. Viper checks eight items with overflow checking. For any
+  connection and live stream it checks key matching, the decreasing cut,
+  odd and increasing peer IDs, release replay accounting, credit charge,
+  release and grant, and frame cursor advancement. Check the final borrowed
+  fields on success and refusal, including padding credit. Assume total
+  credit at most 2³¹−1, release within held credit, held within received,
+  and cursor within length where specified. All eight controls failed,
+  including crediting the full wire length instead of only the padding.
+  Without the contracts the complete stream rules module produced five
+  possible overflows; these were missing caller premises, not five bugs.
+* **Aeneas** — `bash scripts/checkers/aeneas.sh`, bundled Charon, nightly
+  2026-11-25. Charon reads the entire production `rules.rs` as a module and
+  starts at `finish`. Aeneas generates Coq from MIR each time. Only the
+  notation import is qualified to distinguish library from inner module.
+  [The theorem](../scripts/checkers/Finish.v) equates the result with both
+  pointwise ORs for arbitrary old ends and events. Four cases on old ends,
+  no assumptions reported by the kernel. Replacing remote OR with AND
+  broke unification after the translation still compiled. Verus states the
+  same equations and their closed-state consequence in five attribute lines;
+  the independent statement and proof take five lines. The Verus stream root
+  verified 143 items including callers. Coq checks a successful return, not
+  just the flags conditional on success, but does not connect the event to
+  a particular stream. Neither found a production discrepancy.
+
 ## Coverage and maintenance inventory
 
 Snapshot 2026-12-31. Links identify upstream release, tag, registry or source
@@ -135,9 +199,9 @@ Kani, is **not** a proof beyond the stated domain.
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | No current use. Prefer existing sequential histories until a global cycle matters. |
 | [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | No use. Another arithmetic proof does not validate the unmodeled native calls. |
-| [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | No use. Possible length invariants, but no new oracle for the iterator. |
-| [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | No use. Another model of locks still misses release and poisoning. |
-| [Aeneas f06cd91e15](https://github.com/AeneasVerif/aeneas/tree/f06cd91e15) (Dec) | Translates supported safe Rust to functional definitions; universal only after backend proofs | Translation subset, external semantics and termination | No use. Wrong target for unsafe cells and native atomics. |
+| [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | [21 production length and index checks](#independent-rust-contracts); does not prove iterator order. |
+| [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | Eight [stream and frame contracts](#independent-rust-contracts), not a lock model. |
+| [Aeneas f06cd91e15](https://github.com/AeneasVerif/aeneas/tree/f06cd91e15) (Dec) | Translates supported safe Rust to functional definitions; universal only after backend proofs | Translation subset, external semantics and termination | [Coq proof of both HTTP/2 half-closes](#independent-rust-contracts); no unsafe cells or native atomics. |
 | [Bolero 0.13.7](https://crates.io/crates/bolero/0.13.7) ([Nov](https://github.com/camshaft/bolero)) | Generated or coverage-guided samples; native execution | Backend, corpus, bytes and budget | No use; 18 libFuzzer targets already share properties. Avoid a second driver for the same oracle. |
 | [proptest 1.12.0](https://crates.io/crates/proptest/1.12.0) + [state machine 0.9.0](https://crates.io/crates/proptest-state-machine/0.9.0) (Oct) | Sampled, shrunk values or sequential action traces, native | Cases, sizes, generator, reference relation | proptest already used; not the extension. Use existing `Spec` and fragmented mask property before adding it. |
 | [cargo-mutants 27.1.0](https://github.com/sourcefrog/cargo-mutants/releases/tag/v27.1.0) (Dec) | Test sensitivity, not correctness; test binary memory model | Operators, files, timeout and tests | Five areas in sevenths plus separate callback swaps. No guarantee against omitted faults or equivalent edits. |
@@ -157,7 +221,7 @@ and existing test names. Do not replace a premise with a successful sample.
 | `assume_specification` for UTF-8, drain/extend, first entry, reserve/rotate, mutex and guard | Keep `verus-memory` tests `checked_utf8` and `std_specs` against real std: split scalars, partial drains, sparse minima, wrapped deque, poison and relock. Compare the retained BTreeMap binding after unused entry drop; this cannot check the verifier's `entry_kept` prophecy. |
 | Opaque child arena, `Ready`/`Next`, request wrappers, `drop` | Sparse key reuse and JoinSet cancellation plus Miri, Loom/hostile wakers and destructor counters after unlocking. Distinguish requests from eventual polls. A contract that only consumes a value gives no receipt for a destructor. |
 | Socket family, string construction and lowercase | Retain mixed-family attempts, redirect/pool key and non-ASCII prefix tests; no DNS or allocation guarantee. |
-| `external_body` for `append_blocks`; codecs | New differential test above. Keep HPACK table eviction/Huffman budget comparisons, QPACK split `Instructions::feed` and round trips, HTTP/1 chunk/trailer limits and every split including pipelined suffixes, WebSocket frame/reference decoding. Prefer generated multi-call histories over proving the same integer helper twice. |
+| `external_body` for `append_blocks`; codecs | New differential test above. Keep HPACK table eviction/Huffman budget comparisons, QPACK split `Instructions::feed` and round trips, HTTP/1 chunk/trailer limits and every split including pipelined suffixes, WebSocket frame/reference decoding. Use generated multi-call histories alongside independent length proofs. |
 | `task/cell.rs`, pin and layout | Kani checks native slot storage. Miri on task histories with both borrow models, alignment tests and native drop counters remain needed; one payload representation cannot cover every future. |
 | `marks`, `timers::write`, `room::change`, TLS loans | Combine small Loom cuts, scripted spurious CAS failure and seeded Shuttle stalls. Distinguish actual failed-CAS observations from the expected operand; keep the [weak wrapper limitation](proof-assumptions.md). Cancel a TLS loan while the read is pending. These direct gaps stay open. |
 | Kernel operations: kqueue deletion, eventfd, ring arming | Compare injected stale, repeated, short and interrupted events with native descriptor reuse, saturated-counter and ring tests. Simulation tests the adapter, never the kernel. Keep platform jobs even if a model passes. |

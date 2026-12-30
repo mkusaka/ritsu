@@ -4028,3 +4028,13 @@ adaptive experiment's parent, and proptest shrank a reversed WebSocket block
 order to 32 bytes. These tests do not establish service or kernel behavior.
 Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
 linked page. Will the weekly hosted run justify more native cell harnesses?
+
+## Independent production contracts
+
+2026-12-31 — [Reproduction and trust boundaries](checkers.md#independent-rust-contracts).
+Flux checked 21 production functions and Prusti eight. Charon and Aeneas
+translated HTTP/2 `finish`; Rocq proved the two half-close equations without
+axioms. All 30 controls failed verification. The Verus stream root verified
+143 items. These proofs rely on the selected Rust bodies, compiler and library
+models, not an execution history. Do setup and controls fit the ten-minute
+budget on the full Checks runners?

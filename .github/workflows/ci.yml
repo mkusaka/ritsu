@@ -53,6 +53,32 @@ jobs:
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
 
+  deductive:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        prover: [flux, prusti, aeneas]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned prover and compiler
+        run: bash scripts/bootstrap.sh --deductive "${{ matrix.prover }}"
+      - name: Check production contracts and negative controls
+        env:
+          PROVER: ${{ matrix.prover }}
+        run: |
+          if [[ $PROVER == aeneas ]]; then
+            bash scripts/checkers/aeneas.sh
+          else
+            python3 scripts/checkers/contracts.py "$PROVER"
+          fi
+
   api:
     needs: first
     if: needs.first.outputs.api == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
