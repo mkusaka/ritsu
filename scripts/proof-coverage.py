@@ -25,7 +25,7 @@ EVENT = re.compile(
     r"\bmacro_rules!\s*(?P<define>\w+)\s*[{(]"
     r"|\bmod\s+(?P<mod>\w+)\s*(?P<open>[;{])"
     r"|\bfn\s+(?P<fn>\w+)"
-    r"|(?<![\w$])(?P<call>\w+)!\s*[({\[]"
+    r"|(?<![\w$])(?P<call>\w+)\s*!\s*[({\[]"
 )
 LITERAL = re.compile(
     r"//[^\n]*|/\*|b?r(?P<hash>#*)\".*?\"(?P=hash)"
@@ -114,7 +114,7 @@ class Source:
             elif name := match["mod"]:
                 attributes = re.search(r"(?:#\[[^\]]*\]\s*|pub(?:\([^)]*\))?\s*)*$", self.code[:start])
                 attributes = text[attributes.start():start]
-                override = re.search(r'path\s*=\s*"([^"]*)"', attributes)
+                override = re.search(r'path\s*=\s*(?:r#*)?"([^"]*)"', attributes)
                 inline = match["open"] == "{"
                 stop = close(self.code, end - 1) if inline else end
                 # Drop negated conditions, then look for a required one.
@@ -125,7 +125,7 @@ class Source:
                     ("mod", start, stop, name, inline, override and override[1], test, feature and feature[1])
                 )
             elif match["call"] == "include":
-                if target := re.match(r'\s*"([^"]*)"', text[end:]):
+                if target := re.match(r'\s*(?:r#*)?"([^"]*)"', text[end:]):
                     self.events.append(("include", start, end, target[1]))
             else:
                 arguments = self.code[end:close(self.code, end - 1) - 1]
