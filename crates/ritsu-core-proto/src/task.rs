@@ -190,7 +190,8 @@ fn broken() -> ! {
 }
 
 /// Drop a value of a user. Its panic has nowhere to go.
-pub(crate) fn discard<T>(value: T) {
+#[doc(hidden)]
+pub fn discard<T>(value: T) {
     if let Err(panic) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
         // The payload can panic as well when it is dropped. That ends here.
         if let Err(second) = catch_unwind(AssertUnwindSafe(|| drop(panic))) {
