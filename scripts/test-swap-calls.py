@@ -27,6 +27,10 @@ impl Room {
 
 
 class Swap(unittest.TestCase):
+    def test_import_is_not_a_call(self):
+        source = "use super::Io;\nuse crate::task::discard;\n"
+        self.assertEqual(list(swaps(Path("polling.rs"), source)), [])
+
     def test_neighbors(self):
         found = [(line, name.split()[-3]) for line, name, _ in swaps(Path("room.rs"), SOURCE)]
         self.assertEqual(found, [(8, "before"), (8, "after"), (10, "after")])
