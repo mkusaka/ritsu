@@ -247,7 +247,17 @@ mod on_proto {
     /// How long a task queued behind a blocked turn waits, in microseconds. Count rounds
     /// with a patrol and rounds with a call. The timer's eager handover can already have
     /// woken the peer, so a patrol after leaving sleep need not count as a sleep limit.
-    async fn rescue(count: usize) {
+    async fn rescue(work: &str, count: usize) {
+        fn child() -> Duration {
+            let start = std::time::Instant::now();
+            let (done, wait) = std::sync::mpsc::channel();
+            Spawner::current()
+                .unwrap()
+                .spawn(async move { done.send(start.elapsed()).unwrap() })
+                .detach();
+            wait.recv_timeout(Duration::from_secs(5)).expect("no help")
+        }
+
         #[cfg(feature = "proto-counters")]
         let marks = || rescue_marks(&ritsu_core_proto::runtime::counts());
         #[cfg(not(feature = "proto-counters"))]
@@ -255,13 +265,28 @@ mod on_proto {
         let (mut looks, mut calls) = (0usize, 0usize);
         let mut waits = Vec::with_capacity(count);
         for round in 0..count {
-            sleep(Duration::from_millis(round as u64 % 7)).await;
+            if work == "rescue-series" && round % 8 == 0 {
+                sleep(Duration::from_millis(50)).await;
+                // Warm the lookout on a first stall, not included in the series percentile.
+                let before = marks();
+                child();
+                #[cfg(feature = "proto-counters")]
+                assert_eq!(marks()[2] - before[2], 1, "moves in the first stall");
+                #[cfg(not(feature = "proto-counters"))]
+                let _ = before;
+            }
+            let pause = if work == "rescue-first" {
+                50
+            } else {
+                round as u64 % 7
+            };
+            if work == "rescue-series" && pause == 0 {
+                ritsu::coop::yield_now().await;
+            } else {
+                sleep(Duration::from_millis(pause)).await;
+            }
             let before = marks();
-            let start = std::time::Instant::now();
-            let (done, wait) = std::sync::mpsc::channel();
-            let child = async move { done.send(start.elapsed()).unwrap() };
-            Spawner::current().unwrap().spawn(child).detach();
-            waits.push(wait.recv().unwrap());
+            waits.push(child());
             let after = marks();
             #[cfg(feature = "proto-counters")]
             assert_eq!(after[2] - before[2], 1, "moves in round {round}");
@@ -360,7 +385,12 @@ mod on_proto {
         let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
         match work {
             "gap" => gap(count, &runtime),
-            "rescue" => runtime.block_on(runtime.spawn(rescue(count))).unwrap(),
+            "rescue" | "rescue-first" | "rescue-series" => {
+                let work = work.to_owned();
+                runtime
+                    .block_on(runtime.spawn(async move { rescue(&work, count).await }))
+                    .unwrap();
+            }
             // Calls while one worker computes and the other is idle, for each ms.
             "beside" => {
                 let task = runtime.spawn(async move { compute(count) });

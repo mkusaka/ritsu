@@ -3824,3 +3824,19 @@ optional whole-workspace demo repeat now run the prototype with nextest,
 which starts a fresh process for each test. The rest of the workspace still
 uses Cargo's test harness. This is test isolation, not a runtime change or a
 proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.
+
+## Adaptive lookout trial
+
+2026-12-31 — [Screen fixed before timing](adaptive-lookout.md). The opt-in
+lookout replaces sleeping workers' default patrols, not busy-worker
+patrols. `python3 perf/lookout_replay.py` chooses eight empty looks at
+1 ms before returning to 10 ms in the recorded series shape. The
+[gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+checks the production cadence and persistent observations through the
+switch, with native socket/timer checks and separate Loom and Shuttle
+schedules. To recheck the tests, run `cargo +stable test --locked
+-p ritsu-core-proto --features lazy-role,adaptive-lookout,counters
+--test lookout --test lookout_park --test counters`. The proof does not
+guarantee visibility, scheduling or the return of callbacks. No host
+performance result is available. Do the isolated and series probes pass
+their two help limits without losing ordinary p99 or light-load CPU?

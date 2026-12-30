@@ -88,6 +88,21 @@ jobs:
             done
             echo "300 rounds of $program with '$VARIANT'"
           done <programs
+  adaptive-checks:
+    if: inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - run: |
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,counters --test lookout --test counters -- --test-threads 1
   miri:
     if: inputs.checks
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}

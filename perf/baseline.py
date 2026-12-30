@@ -59,6 +59,8 @@ RUST_RUNTIMES = RUNTIMES[:3]
 # plus sign takes the prototype of that commit, as in proto-lazy+9f616ee3@w1, beside the present one.
 PROTOTYPES = {name: name for name in (
     "proto", "proto-lazy", "proto-lazy-slot")}
+ADAPTIVE = "proto-lazy-adaptive"
+PROTOTYPES[ADAPTIVE] = "proto-lazy,ritsu-core-proto/adaptive-lookout"
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 FRAME = bytes(64)
 LINUX = sys.platform.startswith("linux")
@@ -401,6 +403,8 @@ BALANCE = [
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
 ]
 EVERY = [case for cases in SOCKETS.values() for case in cases] + BALANCE
+BLOCKED_HELP = {f"blocked-worker-{part}": f"rescue-{part}" for part in ("first", "series")}
+RESCUE_STARTS = 500
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
@@ -587,6 +591,26 @@ def capacity_report(root):
         print(f"**{scenario}: {'qualified subject to checks' if passed else 'no verdict'}**\n")
 
 
+def rescue_probe(scene, runtime, cpus, counters=False):
+    own, workers = placed(runtime, cpus)
+    if workers != 2:
+        raise defaults.Failure("blocked-worker help requires two workers")
+    prefix = ["taskset", "-c", ",".join(map(str, own))] if own else []
+    text = run(*prefix, *program("probe", runtime, counters=counters), BLOCKED_HELP[scene],
+               RESCUE_STARTS, timeout=120)
+    p50, p99, p999, looks, calls = map(float, text.strip().split(","))
+    if not 0 < p50 <= p99 <= p999 < math.inf:
+        raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
+    if counters:
+        looks, calls = looks / RESCUE_STARTS, calls / RESCUE_STARTS
+        adaptive = runtime == ADAPTIVE
+        found, other = (calls, looks) if adaptive else (looks, calls)
+        if not (0.98 <= found <= 1 and 0 <= other <= 0.02):
+            raise defaults.Failure(f"{scene} {runtime}: patrol={looks:.1%}, call={calls:.1%}")
+        return {"patrol_fraction": looks, "call_fraction": calls}
+    return dict(p50_us=p50, p99_us=p99, p999_us=p999)
+
+
 def measure(options):
     build()
     build_prototypes(options.runtimes)
@@ -604,7 +628,10 @@ def measure(options):
         # Scenarios of several groups on one host, chosen with --only.
         cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
+    if group == "any" and ADAPTIVE in options.runtimes:
+        cases = cases + [(scene,) for scene in BLOCKED_HELP]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
+    rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
     cpus = processors()
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
     options.out.mkdir(parents=True, exist_ok=True)
@@ -613,13 +640,19 @@ def measure(options):
         writer = csv.writer(file)
         writer.writerow(("scenario", "runtime", "round", "metric", "value"))
         for case in cases:
-            able = case[4] if group == "micro" else RUNTIMES
-            runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
+            scene = case[0]
+            if scene in BLOCKED_HELP:
+                runtimes = tuple(name for name in options.runtimes
+                                 if name in ("proto-lazy", "proto-lazy@w2", ADAPTIVE))
+            else:
+                able = case[4] if group == "micro" else RUNTIMES
+                runtimes = tuple(name for name in options.runtimes if name.partition("@")[0] in able or is_prototype(name))
             for number in range(options.rounds):
                 turn = (number + options.host) % len(runtimes)
                 for runtime in runtimes[turn:] + runtimes[:turn]:
                     try:
-                        row = take(case, runtime, cpus)
+                        row = (rescue_probe(scene, runtime, cpus[0]) if scene in BLOCKED_HELP
+                               else take(case, runtime, cpus))
                     except (defaults.Failure, subprocess.SubprocessError) as error:
                         failures += 1
                         print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
@@ -627,7 +660,21 @@ def measure(options):
                     for metric, value in row.items():
                         writer.writerow((case[0], runtime, number, metric, value if group == "capacity" else f"{value:.6g}"))
                     file.flush()
-            print(f"{case[0]}: done after {time.monotonic() - start:.0f} s", flush=True)
+            print(f"{scene}: done after {time.monotonic() - start:.0f} s", flush=True)
+        if rescue_cases:
+            # Never instrument the samples, and qualify attribution on each measurement host.
+            arms = ("proto-lazy", ADAPTIVE)
+            build_prototypes(arms, counters=True)
+            for scene in rescue_cases:
+                for runtime in arms:
+                    try:
+                        row = rescue_probe(scene, runtime, cpus[0], counters=True)
+                    except (defaults.Failure, subprocess.SubprocessError) as error:
+                        failures += 1
+                        print(f"FAILED attribution: {error}", flush=True)
+                        continue
+                    for metric, value in row.items():
+                        writer.writerow((scene, runtime, 0, metric, value))
     return bool(failures)
 
 
@@ -672,6 +719,9 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
+        if name == ADAPTIVE:
+            # The split cases qualify attribution on the same host as the samples.
+            continue
         # A round can wait until the next patrol, so a rare patrol gets fewer rounds.
         look = next((int(part) for part in name.partition("@")[2].split(":") if part.isdigit()), 1000)
         rounds = min(2000, max(100, 200_000_000 // look))
@@ -684,6 +734,7 @@ def prototype_counts(options):
             raise SystemExit(f"{name}: of {rounds} single tasks behind a blocked one, {looked} saw a patrol "
                              f"and {called} saw a call. Expected at least 98% and at most 2% respectively.")
         rows += [(f"rescue/{part}/us", name, float(value)) for part, value in zip(("p50", "p99", "p99.9"), waits)]
+    for name in names:
         waits = run(*program("probe", name), "gap", 1000, timeout=300).strip().split(",")
         rows += [(f"socket_after_the_waiter_left/{part}/us", name, float(value))
                  for part, value in zip(("one/p50", "one/p99", "eight/p50", "eight/p99"), waits)]
@@ -1102,7 +1153,7 @@ def compare(options):
         return
     names = [name for name in options.runtimes if is_prototype(name)]
     known = [name for name in options.runtimes if not is_prototype(name)]
-    print("Medians of the hosts. In brackets, the ratio to Ritsu and to Tokio, lowest to highest host.\n")
+    print("Medians of the hosts. In brackets, paired ratios to references, lowest to highest host.\n")
     print("| Scenario | Metric | " + " | ".join(known + names) + " |\n| --- | --- |" + " ---: |" * len(known + names))
     for key in order:
         cells = []
@@ -1110,13 +1161,17 @@ def compare(options):
             medians = [statistics.median(rounds.values()) for host in hosts[key]
                        if (rounds := values.get((*key, name, host)))]
             text = show(statistics.median(medians)) if medians else ""
-            for other in ("ritsu", "tokio") if is_prototype(name) else ():
+            others = ("ritsu", "tokio") if is_prototype(name) else ()
+            if name == ADAPTIVE:
+                others += ("proto-lazy",)
+            for other in others:
                 ratios = []
                 for host in hosts[key]:
                     ours, theirs = (values.get((*key, one, host), {}) for one in (name, other))
                     pairs = [ours[n] / theirs[n] for n in ours.keys() & theirs.keys() if theirs[n]]
                     ratios += [statistics.median(pairs)] if pairs else []
-                text += f" ({other[0]} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
+                label = "control" if other == "proto-lazy" else other[0]
+                text += f" ({label} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
             cells.append(text)
         print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")
 
