@@ -490,6 +490,14 @@ removal or driver destruction, calling `Mail::close` on that row before
 aborting its child; `shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace`
 and `close_between_last_write_and_flush_never_reports_success` exercise it.
 
+[Shutdown and control selection](http2-output-proof.md#shutdown-and-control-selection)
+use that same adapter boundary: observe cancellation before the turn, pass
+`stop` the connection's own pending slot and pass the FIFO result unchanged
+to the encoder. `d13_one_goaway_before_settings_ack_and_finish_admitted_requests`
+and `reset_passes_a_zero_window_reply` exercise these links. The grace test
+above checks the clock input; no bound on repoll or forced reclamation is
+assumed. Peer GOAWAY does not call local stop.
+
 The async loop must forward each action, ID, current index and flush frontier
 faithfully to the checked steps. It must not reuse a connection epoch with
 outstanding keys. It must subtract space once under the mailbox lock (sum

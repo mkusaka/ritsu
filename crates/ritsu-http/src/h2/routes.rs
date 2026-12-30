@@ -1,8 +1,11 @@
 //! Driver rows outlive protocol rows when a terminal flush or join is pending.
-use super::{locked, Key};
+use super::{locked, Key, Streams};
 use std::collections::VecDeque;
 #[cfg(verus_only)]
-use {crate::streams::key_id, vstd::prelude::*};
+use {
+    crate::streams::{self, key_id},
+    vstd::prelude::*,
+};
 
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) trait Shutdown<H> {
@@ -24,6 +27,64 @@ pub(super) struct Row<M: Shutdown<H>, R, H, C> {
 }
 
 type Rows<M, R, H, C> = VecDeque<Row<M, R, H, C>>;
+
+#[cfg_attr(verus_only, verus_spec(
+    requires streams::valid(*old(s)), *old(closed) == streams::stopped(*old(s)),
+    ensures *final(closed), streams::valid(*final(s)), streams::stopped(*final(s)),
+        *old(closed) ==> *final(s) == *old(s) && *final(last) == *old(last),
+        !*old(closed) ==> *final(last) == Some(streams::dispatched(*old(s)))
+            && *final(last) == Some(streams::cut(*final(s))),
+))]
+pub(super) fn stop(s: &mut Streams, closed: &mut bool, last: &mut Option<u32>) {
+    if !*closed {
+        *closed = true;
+        *last = Some(s.stop());
+    }
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r == (abort || (grace.is_some() && now >= grace.unwrap())),
+))]
+pub(super) fn expired(now: u64, grace: Option<u64>, abort: bool) -> bool {
+    abort || matches!(grace, Some(t) if now >= t)
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum First<T> {
+    GoAway(u32),
+    Control(T),
+    Data,
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    old(q)@.len() == 0 ==> r.is_none() && final(q)@ == old(q)@,
+    old(q)@.len() > 0 ==> r == Some(old(q)@[0]) && final(q)@ == old(q)@.drop_first(),
+))]
+pub(super) fn dequeue<T>(q: &mut VecDeque<T>) -> Option<T> {
+    q.pop_front()
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    final(last).is_none(),
+    old(last).is_some() ==> r == First::GoAway(old(last).unwrap()) && *final(alt) == *old(alt) && final(q)@ == old(q)@,
+    old(last).is_none() && !*old(alt) && old(q)@.len() > 0 ==>
+        r == First::Control(old(q)@[0]) && *final(alt) && final(q)@ == old(q)@.drop_first(),
+    old(last).is_none() && (*old(alt) || old(q)@.len() == 0) ==>
+        r == First::<T>::Data && !*final(alt) && final(q)@ == old(q)@,
+))]
+pub(super) fn first<T>(last: &mut Option<u32>, alt: &mut bool, q: &mut VecDeque<T>) -> First<T> {
+    if let Some(id) = last.take() {
+        return First::GoAway(id);
+    }
+    if !*alt {
+        if let Some(action) = dequeue(q) {
+            *alt = true;
+            return First::Control(action);
+        }
+    }
+    *alt = false;
+    First::Data
+}
 
 #[cfg_attr(verus_only, verus_spec(i => ensures
     i.is_some() ==> i.unwrap() < live@.len() && key_id(live@[i.unwrap() as int].key) == id,

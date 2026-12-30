@@ -3,6 +3,24 @@ use std::collections::VecDeque;
 use vstd::prelude::*;
 
 verus! {
+// Track any queued reset by position, even if equal frames occur twice.
+// Appending a suffix leaves the position and rank unchanged.
+fn control_step<T>(last: &mut Option<u32>, alt: &mut bool, q: &mut VecDeque<T>, Ghost(i): Ghost<int>)
+    -> (r: routes::First<T>)
+    requires 0 <= i < old(q)@.len(),
+    ensures match r {
+        routes::First::Control(x) if i == 0 => x == old(q)@[i],
+        _ => {
+            let j = if r is Control { i - 1 } else { i };
+            &&& 0 <= j < final(q)@.len() && final(q)@[j] == old(q)@[i]
+            &&& 2*j + (*final(alt) as int) + (final(last).is_some() as int)
+                < 2*i + (*old(alt) as int) + (old(last).is_some() as int)
+        },
+    },
+{
+    routes::first(last,alt,q)
+}
+
 // One arbitrary stream. Keeping the entire row here also keeps the command,
 // mail identity and selected end together across shifts of the deque.
 pub(crate) open spec fn indexed<M: Shutdown<H>,R,H,C>(q: Seq<Row<M,R,H,C>>, high: u32) -> bool {
@@ -24,6 +42,8 @@ fn receive<M:Shutdown<H>,R,H,C>(s:&mut Streams, live:&mut VecDeque<Row<M,R,H,C>>
     -> (opened:Option<Key>)
     requires streams::valid(*old(s)), streams::codec(frame), indexed(old(live)@,streams::high(*old(s))),
     ensures indexed(final(live)@,streams::high(*final(s))), streams::valid(*final(s)),
+        streams::stopped(*old(s)) ==> opened.is_none() && final(live)@ == old(live)@,
+        opened.is_some() ==> streams::dispatched(*final(s)) == key_id(opened.unwrap()),
         opened.is_some() ==> streams::high(*old(s)) < key_id(opened.unwrap()) == streams::high(*final(s)),
         opened.is_some() ==> final(live)@.last().key == opened.unwrap() && final(live)@.last().mail == mail,
         opened.is_none() ==> final(live)@ == old(live)@,

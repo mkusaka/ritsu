@@ -1046,6 +1046,24 @@ async fn reply(mut x: Endpoint) -> Result<(), ()> {
     .await
 }
 #[test]
+fn reset_passes_a_zero_window_reply() {
+    let (rt, mut d) = setup();
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |d| d.queued_data() == CHUNK);
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 5, 3, &[]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert!(d.wire.io.frames().iter().any(|f| f.0 == 3 && f.2 == 3));
+    assert_eq!(d.queued_data(), CHUNK);
+    d.wire.io.frame(3, 0, 1, &[0; 4]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+}
+
+#[test]
 fn d6_reset_returns_queued_capacity_immediately() {
     let (rt, mut d) = setup();
     let h = Arc::new(reply);

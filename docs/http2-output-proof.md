@@ -159,6 +159,46 @@ pending reset, exit order, final removal and covering flush. The coverage
 scanner reports `routes.rs` as `no-production` for the same feature gate as
 `output.rs`; the replay crate compiles both.
 
+## Shutdown and control selection
+
+With the driver flag matching the stream stop state, `routes::stop` calls
+the [stream stop](http2-proof.md#shutdown-boundary) once
+and queues its result. Repeating it neither replaces a pending announcement
+nor requeues one already taken. The `receive` proof leaves the driver deque
+unchanged after stop. `first` takes GOAWAY before any other work. Otherwise
+it alternates FIFO control service with a data opportunity. For any queued
+reset at index i, `control_step` checks that `2*i + alternate + pending_goaway`
+strictly decreases at each such selection unless that very entry leaves.
+Tail appends do not move i. A newly requested stop can add one unit once.
+When no grant or DATA is available, `select` falls back to the same checked
+`dequeue` without waiting for credit. `reset_passes_a_zero_window_reply`
+checks that path through the driver. `d13_one_goaway_before_settings_ack_and_finish_admitted_requests`
+checks the encoded cut. Encoding and calling these steps in order are still
+[adapter obligations](tcb.md#http2-driver-replay).
+
+These are not unconditional end-to-end guarantees:
+
+- A committed partial DATA frame cannot be preempted. With `pending() > 0`
+  and a writer returning Pending forever, `begin` stays false. Even `fail`
+  tries the suffix only once and skips GOAWAY if bytes remain. Cancellation
+  can discard the queue. No selection rank proves delivery on that transport.
+- One driver removal does not imply exactly one terminal wire event. In
+  `receipts`, a flushed reply can be followed by `cancel` of the open upload.
+  `d12_early_success_flushes_before_65_no_error_resets` observes both on the
+  same IDs. A logical outcome proof needs a first-resolution record across
+  `collect`, `receipts`, child join and exit, distinguishing cleanup resets
+  from failure. `follow` tracks an unchanged row, not those field updates.
+- `expired` checks abort and the inclusive grace boundary at each observation.
+  It cannot force another poll. A peer reset need not close a multiplexed
+  connection, and a continuing sibling can keep it active. Even on shutdown,
+  `run` times out the join loop and returns `tasks.len()`, not necessarily zero.
+  A poll that never returns cannot be preempted by abort. A handed-off endpoint
+  can retain charges after join. Proving zero handlers, permits, charges and
+  frames at return would require bounded service, revocable or scoped owners,
+  and postconditions for async destruction and the [actual refunds](#budget-lifetime).
+  No such guarantees are assumed. The full-slot grace and drain-timeout tests
+  exercise particular schedules only.
+
 ## Paired ownership
 
 `held` counts the full allocation of each command on this stream, not the
