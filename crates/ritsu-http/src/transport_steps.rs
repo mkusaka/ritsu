@@ -2,6 +2,23 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_only, verus_spec(out => requires start <= input.len(),
+    ensures out@ == input@.skip(start as int),
+))]
+pub(super) fn buffered(input: &[u8], start: usize) -> &[u8] {
+    &input[start..]
+}
+
+/// Release the send only after resume has returned success.
+#[cfg_attr(verus_only, verus_spec(out => requires *old(broken),
+    ensures out == result, *final(broken) == result.is_err(),
+))]
+pub(super) fn end_send<E>(broken: &mut bool, result: Result<(), E>) -> Result<(), E> {
+    result?;
+    *broken = false;
+    Ok(())
+}
+
 /// No subsequent send can start until the successful flush path disarms this one.
 #[cfg_attr(verus_only, verus_spec(ok => ensures *final(broken), ok == !*old(broken)))]
 pub(super) fn begin_send(broken: &mut bool) -> bool {

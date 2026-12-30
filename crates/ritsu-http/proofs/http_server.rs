@@ -2,41 +2,61 @@
 mod steps;
 #[path = "../src/transport_steps.rs"]
 mod transport_steps;
+#[path = "../src/server_wait.rs"]
+mod wait;
 use steps::*;
 use vstd::prelude::*;
 fn main() {}
 
 verus! {
+// Duration in nanoseconds, as in the WebSocket wait proof.
+type Duration = u128;
+struct ServerConfig {
+    idle_timeout: Duration, header_timeout: Duration,
+    body_timeout: Duration, body_total_timeout: Duration,
+}
+
+// A sample covers only time inside the body wait. A new rate credit
+// can extend the rate deadline, never the total one.
+fn deadline(c: &ServerConfig, waited: Duration, rate: Duration, begin: Duration, now: Duration)
+    requires begin <= now,
+{
+    let limit = wait::body(c, rate, waited);
+    let elapsed = now - begin;
+    let charged = waited.saturating_add(elapsed);
+    let next = wait::body(c, rate, charged);
+    assert(next <= limit);
+    assert(waited + elapsed >= c.body_total_timeout || waited + elapsed >= rate ==> next == 0);
+    assert(elapsed < limit ==> waited + elapsed < c.body_total_timeout && waited + elapsed < rate);
+}
+
 // Each count is a reported positive prefix of the outstanding slices.
 // Starting with a sent prefix allows a cancelled interim to be resumed.
 // Stopping at any earlier poll or before flush leaves admission poisoned.
-fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flushed: bool)
-    -> (complete: bool)
+fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flushed: bool,
+    broken: &mut bool) -> (receipt: Ghost<Seq<u8>>)
     requires sent <= head.len(),
+    ensures !*final(broken) ==> !*old(broken) && flushed && receipt@ == head@ + tail@,
 {
     let ghost initial = sent;
     let ghost bytes = head@ + tail@;
     let ghost mut written = head@.take(sent as int);
-    let mut broken = false;
-    let allowed = transport_steps::begin_send(&mut broken);
-    assert(allowed);
+    if !transport_steps::begin_send(broken) { return Ghost(written); }
     let mut pos = 0usize;
     let mut i = 0usize;
     while sent < head.len() || pos < tail.len()
-        invariant i <= counts.len(), initial <= sent <= head.len(), pos <= tail.len(), broken,
+        invariant i <= counts.len(), initial <= sent <= head.len(), pos <= tail.len(), *broken, !*old(broken),
             bytes == head@ + tail@, pos > 0 ==> sent == head.len(),
             written == bytes.take(sent + pos), written.len() == sent + pos,
         decreases counts.len() - i,
     {
         if i == counts.len() {
-            let retry = transport_steps::begin_send(&mut broken);
+            let retry = transport_steps::begin_send(broken);
             assert(!retry);
-            let gate = Sending::Complete.conclude(false, broken, false, true, true, 0);
-            assert(gate == Next::Stop);
-            return false;
+            return Ghost(written);
         }
         let n = counts[i];
-        if n == 0 || n > (head.len()-sent).saturating_add(tail.len()-pos) { return false; }
+        if n == 0 || n > (head.len()-sent).saturating_add(tail.len()-pos) { return Ghost(written); }
         let ghost pending = head@.skip(sent as int) + tail@.skip(pos as int);
         assert(pending =~= bytes.skip(sent+pos));
         if pos < tail.len() {
@@ -54,14 +74,11 @@ fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flu
     }
     assert(written =~= bytes);
     transport_steps::sent_all(&mut sent, &mut head);
-    transport_steps::after_flush(&mut broken, flushed);
-    let gate = Sending::Complete.conclude(false, broken, !flushed, true, true, 0);
-    assert(gate == Next::Stop);
-    if !flushed { return false; }
-    broken = false;
-    let gate = Sending::Complete.conclude(false, broken, false, true, true, 0);
-    assert(gate == Next::Drain(0) && sent == 0 && head.len() == 0);
-    true
+    transport_steps::after_flush(broken, flushed);
+    let gate = Sending::Complete.conclude(false, *broken, !flushed, true, true, 0);
+    assert(gate == Next::Stop && sent == 0 && head.len() == 0);
+    let _ = transport_steps::end_send(broken, if flushed { Ok(()) } else { Err(()) });
+    Ghost(written)
 }
 
 // Each Exchange owns one settlement. Any number of checks can precede
@@ -89,7 +106,7 @@ fn handoff<T>(value: Slot<T>, mut checks: usize) -> (out: Slot<T>)
 // Inputs to successive synchronous calls. A cancelled connection, failed
 // decoder or taken stream ends the prefix. A dropped read may resume.
 #[derive(Clone, Copy)]
-enum Call {
+enum Call<'a> {
     Admit { connect: bool, unknown: bool, head: bool, expect: bool, persistent: bool },
     Read(bool),
     Begin { code: u16, length: Option<u64>, modern: bool, streamed: bool,
@@ -98,9 +115,9 @@ enum Call {
     Finish,
     Switch(bool, bool),
     Reject,
-    InterruptedWrite,
+    Send { queued: &'a [u8], sent: usize, tail: &'a [u8], counts: &'a [usize], flushed: bool },
     InterimFlush(bool),
-    Conclude { clean: bool, gone: bool, unflushed: bool },
+    Conclude { outcome: Option<Result<(), ()>>, gone: bool, unflushed: bool },
     Decode(Option<u64>, bool),
 }
 
@@ -125,12 +142,15 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
     let ghost mut ended = true;
     let ghost mut flushed = true;
     let ghost mut drained = 0int;
+    let ghost mut offered = Seq::<u8>::empty();
+    let ghost mut accepted = Seq::<u8>::empty();
     let ghost mut declared = None::<u64>;
     let ghost mut written = 0int;
     while i < calls.len()
         invariant
             i <= calls.len(), finals <= admitted <= i, admitted <= finals + 1,
             (admitted != finals) == (sending == Sending::NotStarted),
+            !broken ==> accepted == offered,
             interim ==> !expect,
             suppressed ==> sending == Sending::Discard || sending == Sending::Complete,
             retired ==> !keep,
@@ -157,7 +177,7 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
             (Some(Next::Reuse), Call::Admit { connect, unknown, head: h, expect: e, persistent }) => {
                 if !matches!(route(connect, unknown), Route::Handle) { break; }
                 assert(!connect && !unknown);
-                assert(finals == admitted && flushed && ended && drained <= budget);
+                assert(finals == admitted && flushed && ended && drained <= budget && accepted == offered);
                 admitted += 1;
                 next = None;
                 sending = Sending::NotStarted;
@@ -217,7 +237,9 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
             },
             (None, Call::Reject) => {
                 next = None;
-                keep = false;
+                let mut status = None;
+                reject(&mut status, &mut keep, 408u16);
+                assert(status == Some(408u16));
                 proof { retired = true; }
             },
             (None, Call::InterimFlush(success)) => {
@@ -225,13 +247,28 @@ fn connection(calls: &[Call], budget: u64) -> (counts: (usize, usize))
                 transport_steps::after_flush(&mut broken, success);
                 assert(!success ==> broken);
             },
-            (None, Call::InterruptedWrite) => {
+            (None, Call::Send { queued, sent, tail, counts, flushed: ok }) => {
+                if sent > queued.len() { break; }
                 next = None;
-                transport_steps::begin_send(&mut broken);
+                let mut bytes = Vec::new();
+                bytes.extend_from_slice(queued);
+                let receipt = output(bytes, sent, tail, counts, ok, &mut broken);
+                proof {
+                    offered = offered + (queued@ + tail@);
+                    accepted = accepted + receipt@;
+                }
             },
-            (None, Call::Conclude { clean, gone, unflushed }) => {
+            (None, Call::Conclude { outcome, gone, unflushed }) => {
+                let clean = failure(outcome, ()).is_none();
+                // A clean return can supply the missing finish, including
+                // the terminal chunk on a successful flush.
+                if clean && !matches!(sending, Sending::NotStarted) {
+                    if sending.finish().is_err() { break; }
+                    sending = Sending::Complete;
+                }
                 let result = sending.conclude(gone, broken, unflushed, clean, keep, budget);
                 if !matches!(result, Next::Drain(_)) { break; }
+                assert(outcome.is_some() && outcome.unwrap().is_ok());
                 assert(clean && !gone && !broken && !unflushed && !retired && finals == admitted);
                 proof { flushed = true; }
                 next = Some(result);
