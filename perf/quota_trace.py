@@ -21,20 +21,20 @@ def probes(cpu, port, tids):
     return f'''
 BEGIN {{ printf("start\\n"); }}
 tracepoint:sched:sched_switch /cpu == {cpu}/ {{
-    printf("S %llu %d %d %lld\\n", nsecs, args->prev_pid, args->next_pid, args->prev_state);
+    printf("S %llu %d %d %lld\\n", nsecs(monotonic), args.prev_pid, args.next_pid, args.prev_state);
 }}
-tracepoint:sched:sched_wakeup /{known('args->pid')}/ {{
-    printf("A %llu %d\\n", nsecs, args->pid);
+tracepoint:sched:sched_wakeup /{known('args.pid')}/ {{
+    printf("A %llu %d\\n", nsecs(monotonic), args.pid);
 }}
 tracepoint:syscalls:sys_exit_epoll_pwait* /{known('tid')}/ {{
-    printf("I %llu %d %ld\\n", nsecs, tid, args->ret);
+    printf("I %llu %d %ld\\n", nsecs(monotonic), tid, args.ret);
 }}
 tracepoint:syscalls:sys_enter_sched_yield /{known('tid')}/ {{
-    printf("Y %llu %d\\n", nsecs, tid);
+    printf("Y %llu %d\\n", nsecs(monotonic), tid);
 }}
 kprobe:sock_def_readable /((struct sock *)arg0)->__sk_common.skc_num == {port}/ {{
     $remote = ((struct sock *)arg0)->__sk_common.skc_dport;
-    printf("K %llu %u\\n", nsecs, bswap($remote));
+    printf("K %llu %u\\n", nsecs(monotonic), bswap($remote));
 }}
 interval:s:5 {{ exit(); }}
 END {{ printf("end\\n"); }}

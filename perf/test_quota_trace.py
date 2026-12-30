@@ -5,10 +5,17 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from defaults import Failure
-from quota_trace import RECORD, analyze
+from quota_trace import RECORD, analyze, probes
 
 
 class QuotaTrace(unittest.TestCase):
+    def test_probes_share_the_user_clock_and_filter_server_threads(self):
+        source = probes(0, 1234, [1, 2])
+        self.assertEqual(source.count('nsecs(monotonic)'), 5)
+        self.assertIn('/args.pid == 1 || args.pid == 2/', source)
+        self.assertIn('/cpu == 0/', source)
+        self.assertIn('skc_num == 1234', source)
+
     def test_paired_request_stage_accounting(self):
         with TemporaryDirectory() as directory:
             path = Path(directory)
