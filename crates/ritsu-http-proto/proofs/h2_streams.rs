@@ -620,6 +620,17 @@ pub closed spec fn published(a: Streams,b: Streams,f: Frame,r: Result<(Action,Op
     step(a,b,f, match r { Ok((action,_)) => Ok(action), Err(e) => Err(e) })
 }
 
+pub closed spec fn high(s: Streams) -> u32 { s.high }
+
+// The driver may still hold rows which the protocol has already retired.
+pub proof fn admission(a: Streams,b: Streams,f: Frame,r: Result<(Action,Option<Fields>), Error>)
+    requires published(a,b,f,r),
+    ensures valid(b), high(a) <= high(b), match r {
+        Ok((Action::Open(k,_),_)) | Ok((Action::NotImplemented(k),_)) => high(a) < key_id(k) == high(b),
+        _ => true,
+    },
+{}
+
 proof fn pushed(a: Streams, b: Streams, id: u32)
     requires valid(a), a.high < id, b.high == id, a.now == b.now, b.live.len() == a.live.len()+1,
         b.live@.drop_last() == a.live@, entry(b.live@.last(),id,b.now), b.live@.last().id == id,

@@ -30,6 +30,11 @@ machine. `interval` chains those contracts across an arbitrary number of calls.
 look it up again. An absent ID cannot reappear through a swap, a SETTINGS
 update, a new admission or a stale command.
 
+`admission` exposes the same high-water fact to the [driver row
+history](http2-output-proof.md#driver-row-reuse). The driver can retain an
+already retired ID until receipt or join; it need not mirror the protocol
+vector's positions or length.
+
 The live held suffix starts after `received − held`. `settled` says a prefix
 has passed this boundary or the stream is retired. It stays settled through
 new DATA, swaps and interleaved calls. Credit is always split between free,

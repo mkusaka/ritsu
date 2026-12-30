@@ -21,7 +21,7 @@ pub const PACE: Pace = Pace {
 
 /// A command destination. Connection epochs must not be reused while commands exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_verify, derive(Structural))]
 pub struct Key {
     connection: u64,
     id: u32,
