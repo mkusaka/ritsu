@@ -870,6 +870,67 @@ fn active_pair_blocks_refill_and_split_grant_keeps_the_allocation() {
 }
 
 #[test]
+fn warm_upload_counts() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.out.clear();
+    d.wire.io.reads = 0;
+    d.wire.io.writes = 0;
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, b"\x83\x86\x84\x01\x01x");
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    let wakes = Arc::new(Wakes::default());
+    let waker = std::task::Waker::from(wakes.clone());
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut handler = std::pin::pin!(async move {
+        for _ in 0..MIB / PAGE {
+            assert_eq!(x.read_chunk().await.unwrap(), [42; PAGE]);
+        }
+        assert!(x.read_chunk().await.unwrap().is_empty());
+        x.started = true;
+        let head = block(Some((Status::OK, Some(64))), &Headers::new()).unwrap();
+        x.send(true, false, &head).await.unwrap();
+        x.body(Piece::Keep(std::borrow::Cow::Borrowed(&[1; 64])), false)
+            .await
+            .unwrap();
+        x.send(false, true, &[]).await.unwrap();
+    });
+    assert!(handler.as_mut().poll(&mut context).is_pending());
+    // One page per delivery; the header turn collects the previous consumption.
+    for i in 1..=MIB / PAGE {
+        d.wire
+            .io
+            .frame(0, u8::from(i == MIB / PAGE), 1, &[42; PAGE]);
+        for _ in 0..2 {
+            d.turn(&mut cx(), 0, &h).unwrap();
+        }
+        assert_eq!(wakes.0.load(Relaxed), i);
+        assert!(handler.as_mut().poll(&mut context).is_pending());
+    }
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(wakes.0.load(Relaxed), 65);
+    assert!(handler.as_mut().poll(&mut context).is_ready());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let io = &d.wire.io;
+    let locks = d.budget.locks.load(Relaxed);
+    let signals = d.budget.signals.load(Relaxed);
+    eprintln!(
+        "upload MiB: reads={} writes={} handler=66 wakes=65 signals={signals} locks={locks}",
+        io.reads, io.writes
+    );
+    assert!(locks <= 268);
+    assert_eq!(io.frames().last().unwrap(), &(0, 1, 1, &[][..]));
+    assert_eq!(d.budget.used.load(Relaxed), BASE);
+}
+
+#[test]
 fn serial_response_counts() {
     for size in [64, MIB] {
         let (_rt, mut d, mut x, server) = replay(MIB as u32);

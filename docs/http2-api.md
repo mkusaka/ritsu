@@ -73,7 +73,7 @@ connection, output). The empty finish costs none. This is a source count in
 not a count of retries or CPU cycles. The static payload avoids an allocation,
 not its charge. The [command replay](../crates/ritsu-http/src/h2/pipeline.rs)
 (`cargo +stable test --locked -p ritsu-http --lib serial_response_counts -- --nocapture`)
-counts **9 mailbox locks, 1 driver signal, 1 wait and 1 write** from publication
+now counts [**8 mailbox locks**](http2-native-turns.md#first-receipt-check), **1 driver signal, 1 wait and 1 write** from publication
 through receipt, excluding admission and teardown. It copies the body into
 the command instead of retaining a static slice. Counts cannot rank CPU time.
 

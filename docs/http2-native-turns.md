@@ -41,6 +41,66 @@ grace. Refresh the registration on a waker change. A virtual-clock test
 checks the original wake at 1000 ms and a new 7 ms grace. These are tests,
 not a proof of async wake delivery or evidence about CPU or p99.
 
+## First receipt check
+
+Against `7e49c22c`, predict one fewer mailbox acquisition per terminal send
+without a stored signal. Require a reduction on both serial paths with no
+extra polls, reads, writes or lost receipts. Stable 1.101.0:
+`cargo +stable test --locked -p ritsu-compat --features hyper --test h2_driver -- counts hundred_ready_replies --nocapture`.
+
+| Schedule | Mailbox locks before → after | Handler / driver polls or explicit turns | Reads (Pending) | Writes |
+| --- | ---: | ---: | ---: | ---: |
+| Warm 64 B plain | 13 → 12 | 2 / 4 | 5 (4) | 1 |
+| Warm 64 B TLS | 13 → 12 | 2 / 4 | 6 (5) | 1 |
+| Upload MiB plain, explicit turns | 269 → 268 | 66 / 131 | 131 (2) | 34 |
+| 100 ready | 1300 → 1200 | 200 / 61 | one input batch | 10 |
+
+Only locks changed. These are tests, not timings. The breakdown below is
+from the source and schedule, not an allocator or kernel trace.
+
+1. A warm GET takes one EOF lock, three enqueue locks (head, static body,
+   end), three driver takes, flush, receipt, endpoint return, collection
+   and close. Previously add a receipt probe just after enqueue. The slot
+   was Ready at publication. Flush and close both notify after unlocking;
+   `Notify` stores an early signal for the single waiter. A stale upload or
+   space notification can still cause a pending check. Never infer success
+   from a wake. Keep the guard and recheck after each signal, including the
+   first. See the [proof boundary](http2-output-proof.md).
+2. In the isolated driver probe input wakes admission, publication wakes
+   selection and flush, then return and join independently wake retirement:
+   four calls, three polls. Flush wakes the handler once between publication
+   and completion. The paired transport harness counts four driver polls,
+   not three: one ready read, a drained-page rearm and three more Pending
+   probes, plus one below TLS. It counts polls, not their wake sources.
+   There is no extra isolated driver turn between publication and write.
+   Rearm follows a drained batch only when the step would park; skipping it
+   can miss input while the child waits for DATA. Keep separate return and
+   join for handoff. Gathering three takes under one guard would span stream
+   rotation, credit checks and possible space wakes, or need extra storage
+   for unselected commands. Keep the per-frame bounds and never wake locked.
+3. `warm_upload_counts` starts after SETTINGS and hands the endpoint out of
+   the joined child. One POST admission read, 64 pairs of reads (split first
+   page, then header and payload), two Pending reads for flush and cleanup.
+   Each read is one explicit driver turn. The first handler poll waits, 64
+   DATA wakes deliver pages and the last poll after the flush wake completes.
+   The 65 driver signals are 64 consumption publications (the last merges
+   with the response) and return, not 65 measured executor wakes. Add to the
+   serial locks one joined-child collection, 64 page installs, 64 takes,
+   64 empty probes before delivery and 63 separate consumption collections;
+   the final consumption shares response collection. EOF still needs a check
+   for loss or closure. The 34 writes include window grants and the reply.
+4. Both use the [storage ledger](#native-work-ledger): decoded field storage,
+   request strings, mailbox and Notify, submitted task, reply and signal,
+   response fields, encoded head and command copy. Static DATA and empty end
+   need no payload box. The upload adds queue storage and 64 replacement
+   page allocations, each reserved before transfer and refunded on take.
+   The page spans turns and may stay queued behind a stalled reader. Folding
+   its two claims and two refunds would leave retained storage uncharged.
+   Like hyper 1.13.1 `body/incoming.rs` and h2 0.4.21 `proto/streams/streams.rs`
+   (`poll_data`, `release_capacity`), distinguish delivery and credit return;
+   here the owner must also collect the cumulative offset. See the [comparison](#comparison-boundary)
+   for runtime allocation and locking scope. No new connection state.
+
 ## Comparison boundary
 
 Source walk at `41644f91`, [h2bench](../perf/receive/src/bin/h2bench.rs):39–137,
