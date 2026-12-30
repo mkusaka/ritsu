@@ -766,6 +766,69 @@ mod tests {
         assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
+    #[cfg(feature = "test-clock")]
+    #[test]
+    fn the_connection_age_ends_admission_and_cancels_existing_work() {
+        let runtime = Builder::new(1).build().unwrap();
+        let clock = time::TestClock::new();
+        let age = Duration::from_secs(900);
+        let owner = clock.enter(|| Connection::new(&runtime, age));
+        let budget = &owner.0;
+        let task = budget.try_spawn(std::future::pending::<()>()).unwrap();
+        clock.advance(age - Duration::from_secs(1));
+        assert!(budget.try_charge(1).is_some());
+        assert!(!task.is_finished());
+        clock.advance(Duration::from_secs(2));
+        assert_eq!(block_on(task), Err(JoinError::Late));
+        assert!(budget.try_spawn(async {}).is_err());
+        assert!(budget.try_charge(1).is_none());
+        assert!(matches!(
+            block_on(budget.block(|| ())),
+            Err(BlockError::NoRoom(NoRoom::Late))
+        ));
+        runtime.shutdown(Duration::from_secs(60)).unwrap();
+    }
+
+    #[test]
+    fn shutdown_drains_tasks_but_not_the_bytes_of_a_queued_job() {
+        let runtime = Builder::new(1).build().unwrap();
+        let pool = blocking::Pool::new(1, 1).unwrap();
+        let age = Duration::from_secs(900);
+        let busy = Connection::new(&runtime, age);
+        let (started, running) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        assert!(busy.try_job(&pool, move || {
+            started.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(60)).unwrap();
+        }));
+        running.recv_timeout(Duration::from_secs(60)).unwrap();
+
+        let owner = Connection::new(&runtime, age);
+        let budget = owner.0.clone();
+        let task = budget.try_spawn(std::future::pending::<()>()).unwrap();
+        let bytes = budget.try_charge(16 << 20).unwrap();
+        let (ran, result) = mpsc::channel();
+        assert!(owner.try_job(&pool, move || ran.send(bytes).unwrap()));
+        assert!(budget.try_charge(1).is_none());
+        assert!(busy.0.try_charge(16 << 20).is_some());
+        runtime.shutdown(Duration::from_secs(60)).unwrap();
+        assert!(block_on(task).unwrap_err().is_cancelled());
+        drop(owner);
+        let held = budget.used();
+        assert_eq!(
+            (held.tasks, held.jobs, held.bytes),
+            (Some(0), Some(1), Some(16 << 20))
+        );
+        release.send(()).unwrap();
+        pool.shutdown();
+        assert!(matches!(
+            result.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        let drained = budget.used();
+        assert_eq!((drained.jobs, drained.bytes), (Some(0), Some(0)));
+    }
+
     // No timer of the driver is early today. If one ever is, the scope still has to end.
     #[test]
     fn a_timer_that_is_early_is_set_again() {

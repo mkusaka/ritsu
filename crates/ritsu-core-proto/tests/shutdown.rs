@@ -209,6 +209,56 @@ fn a_worker_inside_the_destructor_of_a_cancelled_task_is_reported() {
 }
 
 #[test]
+fn a_destructor_and_join_waker_can_reenter_and_panic_during_shutdown() {
+    use std::task::{Context, Wake, Waker};
+    struct Callback(Spawner, mpsc::Sender<(&'static str, Result<(), JoinError>)>);
+    impl Callback {
+        fn call(&self, which: &'static str) {
+            let refused = block_on(self.0.spawn(async {}));
+            self.1.send((which, refused)).unwrap();
+            panic!("{which}");
+        }
+    }
+    struct Guard(Callback);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.call("drop");
+        }
+    }
+    impl Wake for Callback {
+        fn wake(self: Arc<Self>) {
+            self.call("wake");
+        }
+    }
+    within(|| {
+        let runtime = runtime(1);
+        let (tx, rx) = mpsc::channel();
+        let guard = Guard(Callback(runtime.spawner(), tx.clone()));
+        let mut task = runtime.spawn(async move {
+            let _guard = guard;
+            pending::<()>().await;
+        });
+        let peer = runtime.spawn(pending::<()>());
+        let waker = Waker::from(Arc::new(Callback(runtime.spawner(), tx)));
+        assert!(std::pin::Pin::new(&mut task)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        runtime.shutdown(LONG).unwrap();
+        let mut calls: Vec<_> = rx.try_iter().collect();
+        calls.sort_by_key(|call| call.0);
+        assert_eq!(
+            calls,
+            [
+                ("drop", Err(JoinError::Closed)),
+                ("wake", Err(JoinError::Closed))
+            ]
+        );
+        assert!(block_on(task).is_err());
+        assert!(block_on(peer).unwrap_err().is_cancelled());
+    });
+}
+
+#[test]
 fn a_task_cannot_end_its_own_runtime_with_a_grace() {
     within(|| {
         for blocked in [false, true] {
