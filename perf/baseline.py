@@ -429,7 +429,7 @@ METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
 # Added after the first run to explain its results. They get no verdict.
-DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "client_cpus": "CPUs that the client uses", "sleeps_per_second": "sleeps of a thread per second"}
+DIAGNOSTIC = {"near": "share of requests less than 25 us after the one before", "busy_cpus": "CPUs in use", "client_cpus": "CPUs that the client uses", "sleeps_per_second": "sleeps of a thread per second", "launch_p99_us": "launch p99, us"}
 PLAN = f"""Two worker threads for every runtime on two CPUs, the client on two others. {len(HOSTS)}
 hosts for each group. Every round visits all runtimes of a scenario before the
 next round. The order rotates by one each round and starts elsewhere on each host.
@@ -1283,7 +1283,8 @@ def compare(options):
         return
     names = [name for name in options.runtimes if is_prototype(name)]
     known = [name for name in options.runtimes if not is_prototype(name)]
-    print("Medians of the hosts. In brackets, paired ratios to references, lowest to highest host.\n")
+    prior_shards = tuple(name for name in names if name.startswith(SHARDS + "+"))
+    print("Medians of the hosts. In brackets, paired ratios to references and controls, lowest to highest host.\n")
     print("| Scenario | Metric | " + " | ".join(known + names) + " |\n| --- | --- |" + " ---: |" * len(known + names))
     for key in order:
         cells = []
@@ -1296,13 +1297,16 @@ def compare(options):
                 others += ("proto-lazy",)
             elif name.partition("@")[0] in HOLD_ARMS:
                 others += (ADAPTIVE,)
+            elif name == SHARDS:
+                others += (ADAPTIVE, *prior_shards)
             for other in others:
                 ratios = []
                 for host in hosts[key]:
                     ours, theirs = (values.get((*key, one, host), {}) for one in (name, other))
                     pairs = [ours[n] / theirs[n] for n in ours.keys() & theirs.keys() if theirs[n]]
                     ratios += [statistics.median(pairs)] if pairs else []
-                label = {"proto-lazy": "control", ADAPTIVE: "hold 8"}.get(other, other[0])
+                label = ({"proto-lazy": "control", ADAPTIVE: "hold 8"}.get(other, other[0])
+                         if other not in prior_shards else other.partition("+")[2])
                 text += f" ({label} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
             cells.append(text)
         print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")
