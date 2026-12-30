@@ -216,6 +216,9 @@ impl<C: Clock, R: RandomSource> Retry<C, R> {
     where
         F: Future<Output = Result<T, E>>,
     {
+        // Without budget an attempt yields, whether or not it is ready, and would
+        // then lose against a deadline that is over.
+        std::future::poll_fn(crate::coop::poll_available).await;
         let start = self.clock.now();
         let deadline = self.limit.map(|limit| start.saturating_add(limit));
         let mut last = None;
@@ -263,6 +266,7 @@ impl<C: Clock, R: RandomSource> Retry<C, R> {
             }
             // Immediate failures without a delay must not spin.
             crate::coop::checkpoint().await;
+            std::future::poll_fn(crate::coop::poll_available).await;
             // The clock may have passed the deadline since the check above.
             if deadline.is_some_and(|at| self.clock.now() >= at) {
                 return Err(RetryError {
