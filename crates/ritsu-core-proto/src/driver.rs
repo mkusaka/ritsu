@@ -184,7 +184,7 @@ impl Driver {
                 let slot = key::slot(event.key);
                 match sources.live.get(slot) {
                     Some((number, source, _)) if key::matches(event.key, *number) => {
-                        source.set(&event, |waker| scratch.wakers.push(waker));
+                        source.set(&event, &mut scratch.wakers);
                     }
                     // The source was removed after the kernel reported it.
                     _ => {}
@@ -467,7 +467,7 @@ impl Driver {
                 closed: true,
                 urgent: false,
             };
-            source.set(&event, |waker| wakers.push(waker));
+            source.set(&event, &mut wakers);
         }
         wakers.into_iter().collect()
     }

@@ -327,6 +327,7 @@ row itself only when new evidence confirms or refines it.
 | 0293 | 2026-12-30 | Poll a new HTTP/2 handler on the connection driver | rejected | Moving the first poll could cut 4 task switches to 2 but still needs a task for the flush receipt and lets a blocking poll stall every sibling. | [Serial turns](http2-native-turns.md) |
 | 0294 | 2026-12-30 | Count Waker calls with a persistent target predicate | rejected | Both a missing second call and a call to another target verified because the first fact remained true. | [Signature probe and controls](tcb.md#waker-identity-is-not-a-call-receipt) |
 | 0295 | 2026-12-30 | Count direct requests with an erased positional log at a one-call wrapper | adopted | All 6 delivery controls fail, including two calls instead of one and a target exchange with the same count. No extra runtime storage. | [Wake boundary](tcb.md#waker-identity-is-not-a-call-receipt) |
+| 0296 | 2026-12-30 | Pass the readiness vector explicitly under the source lock | adopted | Verus rejects mutable closure captures. Both rows now prove ordered append, while refusal keeps immediate calls outside both locks. | [Readiness](core-readiness-proof.md#what-happens-under-the-source-lock) |
 
 ## Sources that disagree
 

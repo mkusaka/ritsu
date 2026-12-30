@@ -28,7 +28,7 @@ use crate::sys::sync::{
 #[cfg(verus_only)]
 use super::*;
 #[cfg(verus_only)]
-use vstd::prelude::*;
+use vstd::prelude::{View as _, *};
 
 pub use crate::waiters::Woken;
 use crate::waiters::{Number, Table};
@@ -333,30 +333,22 @@ impl<W> Readiness<W> {
         woken
     }
 
-    /// Transfer each selected row in order. Under the source lock the sink must only collect.
+    /// The source lock may still be held. Only collect here.
     #[cfg_attr(verus_only, verus_spec(
-        with Tracked(read): Tracked<&mut Ghost<Batch<W>>>, Tracked(write): Tracked<&mut Ghost<Batch<W>>>, Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
-        requires self.is_sound(), forall|f: F, w: W| f.requires((w,)),
-        ensures final(sent)@ == old(sent)@ + contents(final(read)@) + contents(final(write)@),
+        with Tracked(read): Tracked<&mut Ghost<Batch<W>>>, Tracked(write): Tracked<&mut Ghost<Batch<W>>>
+        requires self.is_sound(),
+        ensures final(out)@ == old(out)@ + contents(final(read)@) + contents(final(write)@),
             final(read)@ == (if readable { Some((Side::Read, signs, contents(final(read)@))) } else { None }),
             final(write)@ == (if writable { Some((Side::Write, Signs { urgent: false, ..signs }, contents(final(write)@))) } else { None }),
     ))]
-    pub(crate) fn report<F: FnMut(W)>(
-        &self,
-        readable: bool,
-        writable: bool,
-        signs: Signs,
-        mut wake: F,
-    ) {
+    pub(crate) fn report(&self, readable: bool, writable: bool, signs: Signs, out: &mut Vec<W>) {
         #[cfg(verus_only)]
         proof! { *read = Ghost(None); *write = Ghost(None); }
         if readable {
             #[cfg(verus_only)]
             proof_with! { Tracked(read) }
             let batch = self.edge(Side::Read, signs);
-            #[cfg(verus_only)]
-            proof_with! { Tracked(sent) }
-            batch.wake(&mut wake);
+            batch.append(out);
         }
         if writable {
             let signs = Signs {
@@ -366,10 +358,35 @@ impl<W> Readiness<W> {
             #[cfg(verus_only)]
             proof_with! { Tracked(write) }
             let batch = self.edge(Side::Write, signs);
-            #[cfg(verus_only)]
-            proof_with! { Tracked(sent) }
-            batch.wake(wake);
+            batch.append(out);
         }
+    }
+
+    /// Refusal runs outside both locks. Call readers before detaching writers.
+    #[cfg_attr(verus_only, verus_spec(
+        with Tracked(read): Tracked<&mut Ghost<Batch<W>>>, Tracked(write): Tracked<&mut Ghost<Batch<W>>>, Tracked(sent): Tracked<&mut Ghost<Seq<W>>>
+        requires self.is_sound(), forall|f: F, w: W| f.requires((w,)),
+        ensures final(sent)@ == old(sent)@ + contents(final(read)@) + contents(final(write)@),
+            final(read)@ == Some((Side::Read, signs, contents(final(read)@))),
+            final(write)@ == Some((Side::Write, Signs { urgent: false, ..signs }, contents(final(write)@))),
+    ))]
+    pub(crate) fn refuse<F: FnMut(W)>(&self, signs: Signs, mut wake: F) {
+        #[cfg(verus_only)]
+        proof_with! { Tracked(read) }
+        let readers = self.edge(Side::Read, signs);
+        #[cfg(verus_only)]
+        proof_with! { Tracked(sent) }
+        readers.wake(&mut wake);
+        let signs = Signs {
+            urgent: false,
+            ..signs
+        };
+        #[cfg(verus_only)]
+        proof_with! { Tracked(write) }
+        let writers = self.edge(Side::Write, signs);
+        #[cfg(verus_only)]
+        proof_with! { Tracked(sent) }
+        writers.wake(wake);
     }
 
     /// Whether an operation may run.

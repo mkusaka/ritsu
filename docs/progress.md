@@ -3269,3 +3269,15 @@ verified 111 and 41 obligations respectively, still only to sink or batch.
 `cargo +stable test --locked -p ritsu-core-proto --test readiness --test timers_loom`
 passed 5 native and 8 bounded tests. Can external specifications carry a
 linear effect without changing the Rust signature?
+
+## 2026-12-30 — Direct wake requests by position
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{timers,readiness}.rs`
+verified 49 and 120 obligations. A due position now reaches one request on
+normal drain after guard release. Selected readiness rows append in order;
+the deferred deque drain is checked separately. The [one-call boundary](tcb.md#waker-identity-is-not-a-call-receipt)
+assumes no polling or panic recovery. `bash scripts/timer-control.sh` and
+`python3 scripts/readiness-proof.py` rejected 25 and 50 changes respectively.
+`cargo +stable test --locked -p ritsu-core-proto --lib driver` passed 9 tests,
+including repeated targets and a panicking callback. Can `Later` collection
+and splitting preserve each position through shutdown?
