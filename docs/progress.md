@@ -3824,3 +3824,14 @@ optional whole-workspace demo repeat now run the prototype with nextest,
 which starts a fresh process for each test. The rest of the workspace still
 uses Cargo's test harness. This is test isolation, not a runtime change or a
 proof. Recheck the macOS readiness and whole-workspace demo jobs on Actions.
+
+## 2026-12-31 — Busy-worker replay
+
+`python3 -B perf/busy_tail.py` reproduces the archived shortest-queue p99
+within 0.6% / 3.1% at 8 / 12 workers in a calibrated model. Charging the
+fetch winner for other batches is sufficient to recreate the spread, not
+proof of where a real request waited. Resetting after delivery still gave
+597 / 430 µs against 531 / 358 allowed. A 32-event cap missed at eight
+and ran dry at twelve. No runtime change or new timing. [Evidence and
+refutation tests](busy-tail.md): does other-batch time dominate same-depth
+waits on a request-linked trace?

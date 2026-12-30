@@ -391,6 +391,8 @@ row itself only when new evidence confirms or refines it.
 | 0357 | 2026-12-31 | Discard an unclaimed local output as the task core does | adopted | A panicking destructor of the output escaped from `detach` or the drop of a `LocalTask` into its owner, unlike the handle of a task that can move and the local tasks of `ritsu`. | [Regression](../crates/ritsu-core-proto/tests/runtime.rs), [local tasks](../crates/ritsu-core-proto/src/local.rs) |
 | 0358 | 2026-12-31 | Reset a saturated prototype eventfd and retry the notification | adopted | After consuming the edge at 2^64 − 2, the next notification produced 0 events instead of 1. | [Regression](../crates/ritsu-core-proto/src/sys/epoll.rs) |
 | 0359 | 2026-12-31 | Reserve descriptor numbers per prototype kqueue and probe both filters before reuse | adopted | A second registration replaced the first waiter's key on macOS instead of returning AlreadyExists; after close both filters are absent. | [Regression](../crates/ritsu-core-proto/tests/sockets.rs), [reuse](../crates/ritsu-core-proto/src/sys/kqueue.rs) |
+| 0360 | 2026-12-31 | Start the busy driver's 50 µs interval after delivery instead of at the attempt | rejected | A closed-loop replay gave 597 / 430 µs p99 against ceilings of 531 / 358 with 8 / 12 workers, and a late edge could wait 44 µs longer. | [Busy workers](busy-tail.md) |
+| 0361 | 2026-12-31 | Limit a shortest-queue fetch to one 32-task haul | rejected | At eight workers the replay gave 672 µs p99 against 531 allowed and at twelve one seed ran dry 7,155 times. | [Busy workers](busy-tail.md) |
 
 ## Sources that disagree
 
