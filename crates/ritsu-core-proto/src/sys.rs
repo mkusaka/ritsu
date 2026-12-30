@@ -19,10 +19,15 @@ pub(crate) mod time {
 #[cfg(all(not(ritsu_model), target_os = "linux"))]
 #[path = "sys/epoll.rs"]
 pub mod events;
-#[cfg(all(not(ritsu_model), target_os = "macos"))]
+#[cfg(all(not(ritsu_model), target_os = "macos", not(miri)))]
 #[path = "sys/kqueue.rs"]
 pub mod events;
-#[cfg(all(not(ritsu_model), not(any(target_os = "linux", target_os = "macos"))))]
+// Miri cannot call kqueue. Socket-free tests can use the condition variable queue.
+#[cfg(all(
+    not(ritsu_model),
+    not(target_os = "linux"),
+    any(not(target_os = "macos"), miri)
+))]
 #[path = "sys/plain.rs"]
 pub mod events;
 #[cfg(ritsu_model)]
@@ -61,7 +66,10 @@ fn limit(look: bool, deadline: Option<std::time::Instant>) -> Option<std::time::
 /// The queue of the kernel is private and open, so only a signal or a lack of memory can end a
 /// wait early. Whoever waits then looks again at once, so without memory it is busy until the
 /// kernel has some.
-#[cfg(all(not(ritsu_model), any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    not(ritsu_model),
+    any(target_os = "linux", all(target_os = "macos", any(not(miri), test)))
+))]
 fn waited<T>(result: rustix::io::Result<T>) {
     use rustix::io::Errno;
     match result {

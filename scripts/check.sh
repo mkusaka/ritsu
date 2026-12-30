@@ -80,13 +80,13 @@ case "${1:-all}" in
     for suite in miri-memory miri-tasks miri-sync miri-io miri-proto; do bash "$0" "$suite"; done
     ;;
   miri-proto)
-    # room_check takes as long as the other six targets. Give each half its own Cargo lock.
+    # Give each half its own Cargo lock. Split the longer history and shutdown tests.
     pids=()
     for model in '' -Zmiri-tree-borrows; do
       for part in room rest; do
-        tests=(--test room_check)
+        tests=(--test room_check --test blocking_wakers --test shutdown --test shutdown_compat --test threads)
         if [[ $part == rest ]]; then
-          tests=(--test task_history --test runtime --test groups --test group_check --test scopes --test term_check)
+          tests=(--test task_history --test runtime --test groups --test group_check --test scopes --test term_check --test closing_check --test closing_links)
         fi
         CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/${model:-stacked}-$part" \
           MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto "${tests[@]}" &

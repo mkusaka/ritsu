@@ -22,6 +22,14 @@ impl Queue {
         Ok(Self::default())
     }
 
+    #[cfg(all(miri, target_os = "macos"))]
+    pub fn add(&self, _: &impl std::os::fd::AsFd, _: u64) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(all(miri, target_os = "macos"))]
+    pub fn delete(&self, _: &impl std::os::fd::AsFd) {}
+
     pub fn buffer(_: usize) -> Buffer {
         Buffer
     }
