@@ -1,6 +1,8 @@
 //! The public descriptor API uses the same registrations as the scheduler.
 use super::PollState;
 use crate::core::source::Io;
+#[cfg(target_os = "linux")]
+use rustix::net::SocketFlags;
 use rustix::{
     event::{poll, PollFd, PollFlags, Timespec},
     io::Errno,
@@ -21,6 +23,10 @@ impl<T: AsFd> Async<T> {
     /// Set nonblocking mode and register in the current driver, if any.
     pub fn new(source: T) -> io::Result<Self> {
         rustix::io::ioctl_fionbio(&source, true)?;
+        Self::from_nonblocking(source)
+    }
+
+    fn from_nonblocking(source: T) -> io::Result<Self> {
         let io = Io::new(source);
         io.watch_if_possible()?;
         Ok(Self(io))
