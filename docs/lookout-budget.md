@@ -43,6 +43,14 @@ elapsed rest. An unexpired hold still permits fast rearm, and ordinary long
 idle still gets a 1 ms baseline. If the first observation of a lasting stall
 uses the last held tick, confirmation can now take the slow interval.
 
+The rule for rearming applies to the opt-in `adaptive-lookout` only. The fixed
+clock of the default build still takes its first look 1 ms after every rest,
+because [two full waits left no margin](task-core-blocked.md) for the 20 ms
+rescue of a runtime whose workers are all blocked. The budget above does not
+cover it. In the opt-in clock a rest below 9 ms with an expired hold puts that
+rescue at 20 ms plus the look, which is past the target. This is open in the
+[trial](adaptive-lookout.md).
+
 ## Temporal properties and the boundary
 
 The [verus-tla proof](../crates/verus-async/temporal/lookout.rs) checks the

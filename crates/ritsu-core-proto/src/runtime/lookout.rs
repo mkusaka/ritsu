@@ -102,7 +102,13 @@ impl Shared {
                         crate::metrics::Lookout::Wake.record();
                     }
                     // Age the remaining hold on departure; no timer runs in rest.
-                    cadence.after_rest(start.elapsed().as_millis().min(u8::MAX.into()) as u8);
+                    let rested = if adaptive {
+                        start.elapsed().as_millis().min(u8::MAX.into()) as u8
+                    } else {
+                        // Two full waits would exhaust the rescue allowance of the fixed clock.
+                        u8::MAX
+                    };
+                    cadence.after_rest(rested);
                     first = true;
                     std::mem::swap(&mut before, &mut now);
                     start = Instant::now();

@@ -201,7 +201,8 @@ def check_delivery():
             '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
             "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
             'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
-            "cadence.after_rest(start.elapsed().as_millis().min(u8::MAX.into()) as u8); first = true; "
+            "let rested = if adaptive { start.elapsed().as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }; "
+            "cadence.after_rest(rested); first = true; "
             "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; } "
             "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
             "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "

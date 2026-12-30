@@ -4184,7 +4184,8 @@ Linux architectures?
 2026-12-31 — The [production-clock proof](lookout-budget.md) bounds looks
 by `11L ≤ 2T + 9HF + 9` for any hold. It exposed a second way to spend
 unfunded fast ticks: retry at demotion or rearm cold after a short rest.
-The clock now requires a slow sample or sufficient rest time, respectively.
+The opt-in clock now requires a slow sample or sufficient rest time, respectively.
+The fixed clock of the default build keeps its 1 ms baseline after every rest.
 Run `bash scripts/check.sh affected` for the budget and verus-tla roots;
 `scripts/lookout-control.sh` changes the production bodies, not the model.
 The virtual replay still puts hold 100 at about 2 ms for 9–30 ms gaps;
