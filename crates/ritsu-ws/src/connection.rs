@@ -24,22 +24,22 @@ const MAX_SLICE: Duration = Duration::from_millis(320);
 ///
 /// # Progress
 ///
-/// Pings are answered, close frames are returned and keepalive runs only while
-/// [`recv`](Self::recv) is pending, so keep calling it.
+/// Keep calling [`recv`](Self::recv) to process control frames and run
+/// keepalive. A blocked send can also process control frames during read-ahead.
 ///
 /// [`send`](Self::send) waits until the peer has room. A peer that is itself
 /// blocked in a send makes none until someone reads its message. A blocked send
 /// therefore also receives, and stores messages for the next `recv` within
-/// [`Config::read_ahead`]. Two peers that each send one message of any size at
-/// the same time both finish.
+/// [`Config::read_ahead`]. This lets two peers with room for read-ahead
+/// each send one message at the same time, subject to limits and timeouts.
 ///
 /// **Limit:** once the stored messages reach that bound, a send only waits for
-/// the peer. Two peers that both keep sending without calling `recv` block each
-/// other forever. No bounded buffer can prevent that. Call `recv` between
+/// the peer. Two peers that both keep sending without calling `recv` can
+/// block each other until a timeout. No bounded buffer can prevent that. Call `recv` between
 /// sends, use [`into_split`](Self::into_split) to do both at once, or set
 /// [`Config::send_timeout`] to turn the standstill into an error.
 ///
-/// Conversely, `recv` does not wait for the peer to read. If a reply cannot be
+/// While open, `recv` does not wait for the peer to read. If a reply cannot be
 /// written, it waits for input and tries again after 1 to 20 milliseconds.
 ///
 /// Both need a stream whose read works while its output is blocked, and whose
@@ -55,8 +55,8 @@ const MAX_SLICE: Duration = Duration::from_millis(320);
 /// # Closing
 ///
 /// Before [`recv`](Self::recv) reports the end of the connection for any reason,
-/// it closes the stream for writing. So a TLS peer sees a proper end instead of a
-/// truncated stream. Nothing is left to do but drop the connection, which a
+/// it attempts to close the stream for writing. If that fails or times out,
+/// a TLS peer can see truncation. Drop the connection, which a
 /// server should do at once. A client's last `recv` or `close` waits for that, see
 /// [`Config::server_close_timeout`]. Dropping the connection earlier cuts it off.
 ///

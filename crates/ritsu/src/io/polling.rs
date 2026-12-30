@@ -3,7 +3,7 @@ use crate::primitives::{Event, Listener};
 use std::{
     io,
     sync::Mutex,
-    task::{Context, Poll},
+    task::{ready, Context, Poll},
 };
 
 /// Wait state for `Async::poll_read_with` and `Async::poll_write_with`.
@@ -53,6 +53,25 @@ pub trait PollRead: Send {
         cx: &mut Context<'_>,
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>>;
+}
+
+/// Poll a prefix as with [`super::read_some`]. Interrupted calls spend the poll
+/// budget, or wake and return Pending if no budget is in effect.
+pub fn poll_read_some<R: PollRead + ?Sized>(
+    source: &mut R,
+    state: &mut PollState,
+    cx: &mut Context<'_>,
+    dst: &mut [u8],
+) -> Poll<io::Result<usize>> {
+    loop {
+        match ready!(source.poll_read(state, cx, dst)) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                ready!(crate::coop::poll_retry_interrupted(cx));
+            }
+            Ok(n) if n > dst.len() => return Poll::Ready(Err(io::ErrorKind::InvalidData.into())),
+            result => return Poll::Ready(result),
+        }
+    }
 }
 
 /// Writes for hand-written futures and adapters. Pending has written nothing

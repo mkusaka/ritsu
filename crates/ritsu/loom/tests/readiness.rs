@@ -10,6 +10,7 @@ include!("../../src/io/readiness_steps.rs");
 macro_rules! items { ($($i:item)*)=>{$(#[allow(dead_code)] $i)*}; }
 readiness_steps!(items);
 drain_steps!(items);
+generation_steps!(items);
 
 #[test]
 fn a_new_edge_invalidates_a_short_read() {
@@ -59,6 +60,83 @@ fn subscription_and_recheck_cannot_lose_a_persistent_edge() {
 #[should_panic(expected = "missed edge")]
 fn missing_recheck_can_strand_reader() {
     race(false)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trial {
+    Borrowed,
+    Inline,
+    NoComparison,
+    LateSample,
+    StaleClear,
+}
+
+fn retained_race(trial: Trial) {
+    use loom::sync::atomic::AtomicUsize;
+    loom::model(move || {
+        let ready = Arc::new(Mutex::new(false));
+        let reports = Arc::new(AtomicUsize::new(0));
+        let queue = Arc::new(Mutex::new(None));
+        let notify = {
+            let ready = ready.clone();
+            let reports = reports.clone();
+            let queue = queue.clone();
+            thread::spawn(move || {
+                *ready.lock().unwrap() = true;
+                reports.update(Ordering::AcqRel, Ordering::Acquire, advance_report);
+                queue.lock().unwrap().take()
+            })
+        };
+        let mut seen = reports.load(Ordering::Acquire);
+        let empty = !*ready.lock().unwrap();
+        if empty {
+            // The driver can finish dispatch before the syscall returns to Rust.
+            thread::yield_now();
+            if trial == Trial::LateSample {
+                seen = reports.load(Ordering::Acquire);
+            }
+            *queue.lock().unwrap() = Some(1);
+            if trial == Trial::StaleClear {
+                reports.store(seen, Ordering::Release);
+            }
+            let now = if trial == Trial::Inline {
+                reports.fetch_add(0, Ordering::AcqRel)
+            } else {
+                reports.load(Ordering::Acquire)
+            };
+            if trial == Trial::NoComparison || unchanged(Some(seen), now) {
+                assert_eq!(notify.join().unwrap(), Some(1), "lost report");
+                return;
+            }
+            // A changed generation buys a real retry, not another quiet wait.
+            assert!(*ready.lock().unwrap());
+        }
+        notify.join().unwrap();
+    });
+}
+
+#[test]
+fn report_requires_retry_or_delivery() {
+    retained_race(Trial::Borrowed);
+    retained_race(Trial::Inline);
+}
+
+#[test]
+#[should_panic(expected = "lost report")]
+fn ignoring_generation_loses_report() {
+    retained_race(Trial::NoComparison);
+}
+
+#[test]
+#[should_panic(expected = "lost report")]
+fn sampling_after_miss_loses_report() {
+    retained_race(Trial::LateSample);
+}
+
+#[test]
+#[should_panic(expected = "lost report")]
+fn clearing_newer_generation_loses_report() {
+    retained_race(Trial::StaleClear);
 }
 
 // A confirmed empty retry left observer 1 installed. An unrelated wake

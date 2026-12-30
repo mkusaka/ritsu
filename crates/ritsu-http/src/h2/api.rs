@@ -109,6 +109,7 @@ pub struct RequestExchange {
     peer: SocketAddr,
     stop: CancellationToken,
     remaining: u64,
+    body_failed: bool,
     continued: bool,
     streaming: bool,
     left: Option<u64>,
@@ -123,6 +124,7 @@ impl RequestExchange {
             peer,
             stop,
             remaining: limit.unwrap_or(u64::MAX),
+            body_failed: false,
             continued: false,
             streaming: false,
             left: None,
@@ -174,9 +176,10 @@ impl RequestExchange {
         self.remaining = self.remaining.min(bytes);
     }
     /// Read a piece. An empty destination consumes nothing. Zero otherwise means EOF.
+    /// Once a body read has failed, later reads also fail.
     pub async fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error> {
         if dst.is_empty() {
-            return Ok(0);
+            return self.check_body().map(|()| 0);
         }
         self.prepare_read().await?;
         let cap = self.remaining.min(dst.len() as u64) as usize;
@@ -186,10 +189,11 @@ impl RequestExchange {
         } else {
             &mut dst[..cap]
         };
-        let n = match &mut self.side {
-            Side::One(x) => x.read(buf).await?,
-            Side::Two(x) => x.read(buf).await.map_err(failed)?,
+        let result = match &mut self.side {
+            Side::One(x) => x.read(buf).await,
+            Side::Two(x) => x.read(buf).await.map_err(failed),
         };
+        let n = self.body_result(result)?;
         self.continued = true;
         if n > cap {
             return self.too_large().await;
@@ -203,7 +207,8 @@ impl RequestExchange {
         if self.remaining >= crate::h2::PAGE as u64 {
             self.prepare_read().await?;
             if let Side::Two(x) = &mut self.side {
-                let chunk = x.read_chunk().await.map_err(failed)?;
+                let result = x.read_chunk().await.map_err(failed);
+                let chunk = self.body_result(result)?;
                 self.remaining -= chunk.len() as u64;
                 self.continued = true;
                 return Ok(chunk);
@@ -214,7 +219,18 @@ impl RequestExchange {
         chunk.truncate(n);
         Ok(chunk)
     }
+    fn check_body(&self) -> Result<(), Error> {
+        if self.body_failed {
+            return Err(Error::InvalidState("the request body has failed"));
+        }
+        Ok(())
+    }
+    fn body_result<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        self.body_failed |= result.is_err();
+        result
+    }
     async fn prepare_read(&mut self) -> Result<(), Error> {
+        self.check_body()?;
         if !self.continued {
             if self
                 .request()
@@ -225,7 +241,8 @@ impl RequestExchange {
             }
             if let Side::Two(x) = &mut self.side {
                 if !x.started && x.request.headers.contains("expect") {
-                    x.send(true, false, b"\x08\x03100").await.map_err(failed)?;
+                    let result = x.send(true, false, b"\x08\x03100").await.map_err(failed);
+                    self.body_result(result)?;
                     self.continued = true;
                 }
             }
@@ -233,6 +250,7 @@ impl RequestExchange {
         Ok(())
     }
     async fn too_large<T>(&mut self) -> Result<T, Error> {
+        self.body_failed = true;
         self.respond(Response::new(Status::CONTENT_TOO_LARGE))
             .await?;
         Err(Error::BodyTooLarge)
@@ -250,8 +268,9 @@ impl RequestExchange {
             body.extend_from_slice(&buf[..n]);
         }
     }
-    /// Copy the request trailers after EOF.
+    /// Copy the trailers of a complete, undamaged request body.
     pub fn trailers(&self) -> Option<Headers> {
+        self.check_body().ok()?;
         match &self.side {
             Side::One(x) => x.trailers().cloned(),
             Side::Two(x) => x.trailers(),

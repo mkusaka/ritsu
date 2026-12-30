@@ -6,9 +6,9 @@ use common::*;
 use ritsu::{
     coop::yield_now,
     future::{join, try_join},
-    io::Transfer,
+    io::{PollRead, PollState, Transfer},
 };
-use ritsu_tls::{Acceptor, Connector, TlsStream, Transport};
+use ritsu_tls::{rustls, Acceptor, Connector, TlsStream, Transport};
 use std::{
     cell::Cell,
     future::{poll_fn, Future},
@@ -184,6 +184,98 @@ fn one_dropped_read_at_any_cut_loses_nothing() {
             }
         }
         assert!(completed, "the cuts must cover the whole read");
+    });
+}
+
+#[test]
+fn dropped_refills_preserve_fragments_coalesced_records_and_eof() {
+    run(async {
+        let ca = Authority::new();
+        let acceptor = Acceptor::new(Arc::new(ca.server("localhost")));
+        for version in [
+            &rustls::version::TLS13,
+            #[cfg(feature = "tls12")]
+            &rustls::version::TLS12,
+        ] {
+            let config = rustls::ClientConfig::builder_with_provider(ritsu_tls::crypto_provider())
+                .with_protocol_versions(&[version])
+                .unwrap()
+                .with_root_certificates(ca.roots())
+                .with_no_client_auth();
+            let connector = Connector::new(Arc::new(config));
+            for chunk in [37, 257, usize::MAX] {
+                for clean in [false, true] {
+                    let script = Script {
+                        chunk,
+                        hesitate: true,
+                        ..SMOOTH
+                    };
+                    let (a, b) = pipe(128 * 1024, SMOOTH, script);
+                    let wire = a.outgoing();
+                    let (mut client, mut server) =
+                        try_join(connector.connect(name("localhost"), a), acceptor.accept(b))
+                            .await
+                            .unwrap();
+                    let mut expected = Vec::new();
+                    let mut received = Vec::new();
+                    let mut drops = 0;
+                    for round in 0..3 {
+                        // Poll reads can hide a later wait behind a ready prefix.
+                        // Force a visible cancellation with no input each round.
+                        assert!(cut(1, server.read(&mut [0])).await.is_none());
+                        drops += 1;
+                        // Queue separate records before reading any of them.
+                        for size in [125 + round, 16384, 17] {
+                            let data = pattern(size);
+                            client.write_all(&data).await.unwrap();
+                            expected.extend_from_slice(&data);
+                        }
+                        client.flush().await.unwrap();
+                        let before = wire.reads();
+                        let bytes = wire.buffered();
+                        let mut buf = [0; 811];
+                        while received.len() < expected.len() {
+                            // Drop every Pending read and alternate interfaces on retry.
+                            let result = if drops % 2 == 0 {
+                                cut(1, server.read(&mut buf)).await
+                            } else {
+                                let mut state = PollState::new();
+                                cut(1, poll_fn(|cx| server.poll_read(&mut state, cx, &mut buf)))
+                                    .await
+                            };
+                            match result {
+                                None => drops += 1,
+                                Some(Ok(0)) => panic!("early EOF"),
+                                Some(n) => received.extend_from_slice(&buf[..n.unwrap()]),
+                            }
+                        }
+                        assert_eq!(received, expected);
+                        assert_eq!(wire.buffered(), 0);
+                        if round > 0 {
+                            assert_eq!(wire.reads() - before, bytes.div_ceil(chunk));
+                        }
+                    }
+                    assert!(drops >= 3);
+                    if chunk != usize::MAX {
+                        assert!(drops > 100, "only {drops} drops");
+                    }
+                    if clean {
+                        client.shutdown().await.unwrap();
+                    }
+                    drop(client);
+                    loop {
+                        if let Some(end) = cut(1, server.read(&mut [0])).await {
+                            if clean {
+                                assert_eq!(end.unwrap(), 0);
+                            } else {
+                                assert_eq!(end.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     });
 }
 

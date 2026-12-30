@@ -58,6 +58,8 @@ def pool_boundaries():
                [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine,
                also=("src/idle_steps.rs",))
     for root, routine, reason, old, new in [
+        ("idle", "take_reusable", "return a dirty connection", "if reusable(&item) {", "if !reusable(&item) {"),
+        ("idle", "cache_enabled", "cache despite a disabled limit", "local != 0 && total != 0", "local != 0 || total != 0"),
         ("idle", "full", "miss a full pool", "count >= limit\n}", "count > limit\n}"),
         ("idle", "elapsed", "lend at the timeout", "age >= timeout\n}", "age > timeout\n}"),
         ("idle", "insert", "reverse age order on return", "queue.push_back(item);", "queue.push_front(item);"),

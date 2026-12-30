@@ -45,8 +45,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(10);
 /// # Cancellation
 /// Nothing happens before the first poll. Dropping the future before the job
 /// has a place drops the closure on the current thread. After that the closure
-/// runs to its end regardless, and an unobserved result is dropped on the pool
-/// thread.
+/// runs to its end regardless. If the receiver is already gone when the job
+/// replies, the pool thread drops the result. Dropping the wait after the
+/// reply was stored drops the unobserved result on the dropping thread.
 ///
 /// # Process and runtime exit
 /// Pool threads do not keep the process alive. Returning from `main` ends them,
@@ -272,6 +273,8 @@ fn independent_work_classes() {
     let general = pool(Class::General);
     let file = pool(Class::File);
     let resolver = pool(Class::Resolver);
+    assert_eq!((MAX_THREADS, QUEUE), (512, 1024));
+    assert_eq!(general.keep_alive, Duration::from_secs(10));
     assert!(!Arc::ptr_eq(general, file));
     assert!(!Arc::ptr_eq(general, resolver));
     assert!(!Arc::ptr_eq(file, resolver));

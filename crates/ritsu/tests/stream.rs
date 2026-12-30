@@ -203,6 +203,58 @@ fn timeouts_restart_per_item() {
 }
 
 #[test]
+fn a_ready_element_wins_against_its_timeout_without_budget() {
+    run(async {
+        let (tx, rx) = mpsc::unbounded();
+        let source = stream::from_single_receiver(rx);
+        let mut items = pin!(source.timeout_with(Clock::default(), Duration::ZERO));
+        tx.try_send(1).unwrap();
+        for _ in 0..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        assert_eq!(items.next().await, Some(Ok(1)));
+        // The extra turn is the only one, also beside a future that leaves no budget.
+        let busy = async {
+            for _ in 0..100 * ritsu::coop::DEFAULT_BUDGET {
+                ritsu::coop::checkpoint().await;
+            }
+            None
+        };
+        let next = ritsu::future::race(busy, items.next()).await;
+        assert_eq!(next, Some(Err(Elapsed)));
+    });
+}
+
+#[test]
+fn an_elapsed_stream_timeout_does_not_hold_a_source_receive() {
+    let (tx, rx) = rendezvous::channel();
+    let clock = Clock::default();
+    let source = stream::from_rendezvous(rx.clone());
+    let mut timed = Box::pin(source.timeout_with(clock.clone(), Duration::from_nanos(1)));
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut peer = pin!(rx.recv());
+    {
+        let mut next = pin!(timed.next());
+        let mut quiet = Context::from_waker(Waker::noop());
+        assert!(next.as_mut().poll(&mut quiet).is_pending());
+        assert!(peer.as_mut().poll(&mut cx).is_pending());
+        clock.advance(1);
+        assert_eq!(
+            next.as_mut().poll(&mut quiet),
+            Poll::Ready(Some(Err(Elapsed)))
+        );
+    }
+    let mut send = pin!(tx.send(1));
+    let mut quiet = Context::from_waker(Waker::noop());
+    assert!(send.as_mut().poll(&mut quiet).is_pending());
+    assert!(woken.0.load(Ordering::SeqCst));
+    assert_eq!(peer.as_mut().poll(&mut cx), Poll::Ready(Ok(1)));
+    assert_eq!(send.as_mut().poll(&mut quiet), Poll::Ready(Ok(())));
+}
+
+#[test]
 fn channel_adapters() {
     run(async {
         let (tx, rx) = priority::bounded(4);
@@ -278,6 +330,42 @@ fn an_abandoned_next_leaves_the_line() {
         idle.as_mut().release();
         assert_eq!(run(idle.next()), None);
     }
+}
+
+#[test]
+fn a_ready_unordered_output_does_not_hold_a_source_receive() {
+    check_ready_buffer(false);
+}
+
+#[test]
+fn a_ready_ordered_output_does_not_hold_a_source_receive() {
+    check_ready_buffer(true);
+}
+
+fn check_ready_buffer(ordered: bool) {
+    let (tx, rx) = channel::unbounded();
+    tx.try_send(ready(1)).unwrap();
+    let source = stream::from_receiver(rx.clone());
+    let mut buffer: Pin<Box<dyn Stream<Item = i32>>> = if ordered {
+        Box::pin(source.buffered(size(2)))
+    } else {
+        Box::pin(source.buffer_unordered(size(2)))
+    };
+    assert_eq!(run(buffer.next()), Some(1));
+    // Leave the buffer alive and idle after receiving the output.
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    let mut cx = Context::from_waker(&waker);
+    let mut peer = pin!(rx.recv());
+    assert!(peer.as_mut().poll(&mut cx).is_pending());
+    tx.try_send(ready(2)).unwrap();
+    assert!(woken.0.load(Ordering::SeqCst));
+    let Poll::Ready(Ok(value)) = peer.as_mut().poll(&mut cx) else {
+        panic!("peer did not receive the value");
+    };
+    assert_eq!(run(value), 2);
+    tx.try_send(ready(3)).unwrap();
+    assert_eq!(run(buffer.next()), Some(3));
 }
 
 /// What a queue of futures cannot avoid. Only the owner of a selected

@@ -134,6 +134,63 @@ fn a_raised_limit_does_not_hide_lost_bytes() {
 }
 
 #[test]
+fn failed_collection_cannot_return_the_suffix_or_trailers() {
+    let handler = |mut exchange: Exchange<Script>| async move {
+        let error = exchange.read_to_end(1).await.unwrap_err();
+        assert!(matches!(error, Error::BodyTooLarge));
+        assert!(exchange.read_to_end(32).await.is_err());
+        assert!(exchange.read(&mut [0; 8]).await.is_err());
+        assert!(exchange.read(&mut []).await.is_err());
+        assert!(exchange.trailers().is_none());
+        Err(error)
+    };
+    let (text, result) = run(
+        Script::text(
+            "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n\
+                      2\r\nab\r\n2\r\ncd\r\n0\r\nX-Sum: 4\r\n\r\n",
+        ),
+        config(),
+        handler,
+    );
+    assert!(text.starts_with("HTTP/1.1 413 "), "{text}");
+    assert!(matches!(result, Err(Error::BodyTooLarge)));
+
+    let (text, result) = run(
+        Script::text("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nab"),
+        config(),
+        |mut exchange| async move {
+            assert!(matches!(
+                exchange.read_to_end(1).await,
+                Err(Error::BodyTooLarge)
+            ));
+            let body = exchange.read_to_end(2).await?;
+            exchange.respond(Response::new(Status::OK).body(body)).await
+        },
+    );
+    assert_eq!(text, last("ab"));
+    result.unwrap();
+}
+
+#[test]
+fn a_timed_out_read_stays_failed_when_the_body_becomes_available() {
+    let mut limits = config();
+    limits.body_timeout = Duration::ZERO;
+    let input = Script::new([
+        Step::Data("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\n\r\nab".into()),
+        Step::After("200 OK", "cd".into()),
+    ]);
+    let (_, result) = run(input, limits, |mut exchange| async move {
+        let error = exchange.read_to_end(8).await.unwrap_err();
+        assert!(matches!(error, Error::Timeout("body")));
+        exchange.start(Status::OK, Headers::new(), Some(0)).await?;
+        assert!(exchange.read(&mut [0; 8]).await.is_err());
+        assert!(exchange.read_to_end(8).await.is_err());
+        Err(error)
+    });
+    assert!(matches!(result, Err(Error::Timeout("body"))));
+}
+
+#[test]
 fn ready_pipeline_wins_even_with_no_wait_budget() {
     let mut limits = config();
     limits.idle_timeout = Duration::ZERO;

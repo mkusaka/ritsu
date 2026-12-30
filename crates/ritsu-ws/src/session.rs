@@ -8,7 +8,7 @@ use crate::{
 };
 use ritsu::{
     coop::unconstrained,
-    io::{AsyncRead, AsyncWrite},
+    io::{append_some, AsyncRead, AsyncWrite},
     time::timeout_at,
 };
 use std::{
@@ -550,7 +550,7 @@ impl Input {
         }
         self.bytes.clear();
         self.start = 0;
-        reader.read_append(&mut self.bytes, self.limit).await
+        append_some(reader, &mut self.bytes, self.limit).await
     }
 }
 
@@ -622,7 +622,6 @@ impl Inbound {
                 self.ended = Some(Outcome::Io(io::ErrorKind::InvalidData));
             }
             Ok(_) => self.keepalive.received = Instant::now(),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => self.ended = Some(Outcome::Io(error.kind())),
         }
     }
@@ -757,7 +756,7 @@ async fn wait_for_server<L: Link>(link: &mut L, input: &mut Input) {
         ritsu::coop::checkpoint().await;
         match link.wait(input, end).await {
             Waited::Read(Ok(0)) => return,
-            Waited::Read(Err(error)) if error.kind() != io::ErrorKind::Interrupted => return,
+            Waited::Read(Err(_)) => return,
             _ => {}
         }
     }

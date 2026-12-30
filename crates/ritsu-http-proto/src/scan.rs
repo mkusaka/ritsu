@@ -446,6 +446,7 @@ impl<T> Head<T> {
                 assert(limit == width(prev,l));
                 scanned(prev,full,b,l,skip,f);
                 assert(step == LineStep::Complete ==> !self.cr);
+                assert(current.total == prev.total + n);
                 assert(answer == walk(finish_line(current,l,skip,f),suffix,l,skip,f)) by {
                     assert(b.take(n as int) =~= rest.take(n as int));
                     assert(rest.take(n as int)+suffix =~= rest);
@@ -453,6 +454,7 @@ impl<T> Head<T> {
                     assert(walk(Ok(prev),rest.take(n as int),l,skip,f) == finish_line(current,l,skip,f));
                 }
                 split_head(finish_line(current,l,skip,f),Seq::empty(),suffix,l,skip,f);
+                assert(self.total == old(self).total + used && used <= input.len());
             }
             if !interpret(step, error)? {
                 continue;

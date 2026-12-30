@@ -14,7 +14,7 @@ include!("specs/credits.rs");
 verus! {
 // Every live ticket is either queued or owns a selected credit. Subtract
 // queue cardinality from live rights, counting grants from real keys.
-spec fn balanced<W>(q:Map<u128,W>, live:Set<u128>, next:u128, free:usize, held:nat, cap:usize)->bool {
+pub open spec fn balanced<W>(q:Map<u128,W>, live:Set<u128>, next:u128, free:usize, held:nat, cap:usize)->bool {
     &&& q.dom().subset_of(live)
     &&& forall|id:u128| #[trigger] live.contains(id) ==> id<next
     &&& free>0 ==> q.is_empty()
@@ -24,7 +24,7 @@ spec fn balanced<W>(q:Map<u128,W>, live:Set<u128>, next:u128, free:usize, held:n
 
 // Capacity bounds how many older live reservations can remain when
 // the recipient obtains its guard. This does not bound callback time.
-spec fn admissible(live:Set<u128>,ticket:Option<u128>,held:nat,cap:usize)->bool {
+pub closed spec fn admissible(live:Set<u128>,ticket:Option<u128>,held:nat,cap:usize)->bool {
     let earlier=match ticket {Some(id)=>live.filter(|i:u128|i<id),None=>live};
     &&& earlier.len()+held<cap
     &&& cap==1 ==> at_front(live,ticket)
@@ -54,7 +54,7 @@ proof fn admission_bound<W>(q:Map<u128,W>,live:Set<u128>,ticket:Option<u128>,nex
     }
 }
 
-spec fn advance(live:Set<u128>, old:Option<u128>, new:Option<u128>)->Set<u128> {
+pub open spec fn advance(live:Set<u128>, old:Option<u128>, new:Option<u128>)->Set<u128> {
     let rest=match old {Some(id)=>live.remove(id), None=>live};
     match new {Some(id)=>rest.insert(id), None=>rest}
 }

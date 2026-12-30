@@ -3,6 +3,30 @@ use std::collections::VecDeque;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires old(slot).is_some() ==> reusable.requires((&old(slot).unwrap(),)),
+    ensures final(slot).is_none(), match *old(slot) {
+        None => out.is_none(),
+        Some(item) => reusable.ensures((&item,), out.is_some()) && (out.is_some() ==> out == Some(item)),
+    },
+))]
+pub(super) fn take_reusable<T>(
+    slot: &mut Option<T>,
+    reusable: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    if let Some(item) = slot.take() {
+        if reusable(&item) {
+            return Some(item);
+        }
+    }
+    None
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out == (local > 0 && total > 0)))]
+pub(super) fn cache_enabled(local: usize, total: usize) -> bool {
+    local != 0 && total != 0
+}
+
 #[cfg_attr(verus_only, verus_spec(out => ensures out == (count >= limit)))]
 pub(super) fn full(count: usize, limit: usize) -> bool {
     count >= limit

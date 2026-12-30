@@ -18,8 +18,8 @@ impl<T: Send + 'static> RemoteTask<T> {
     /// Wait for the task without owning it. Dropping a [`RemoteTask`] cancels
     /// the task. Dropping the returned handle detaches it instead.
     ///
-    /// Only [`Spawner::shield`] also covers the time before the task was
-    /// admitted.
+    /// [`Spawner::shield`] waits for admission first. Dropping that wait
+    /// before admission drops the section.
     pub fn detach_on_drop(self) -> DetachOnDrop<T> {
         DetachOnDrop(Some(self))
     }
@@ -42,7 +42,7 @@ impl<T: Send + 'static> Drop for DetachOnDrop<T> {
 }
 
 impl Spawner {
-    /// Run a section to its end even if the caller is dropped.
+    /// Keep an admitted section running if the caller is dropped.
     ///
     /// Use this for steps that must not stop halfway, such as a rename and
     /// the index update that belongs to it. The section runs as its own task
@@ -63,7 +63,8 @@ impl Spawner {
     /// Reports a panic of the section. Reports a cancellation if the runtime
     /// shut down, either before the section started or while it ran.
     /// [`Runtime::shutdown_graceful`](super::Runtime::shutdown_graceful) waits
-    /// for admitted sections, other forms of shutdown cut them off.
+    /// for admitted sections during grace. Other forms request cancellation
+    /// immediately. A poll already running can still finish.
     ///
     /// # Capacity
     /// The section takes a slot like any task and waits for one as

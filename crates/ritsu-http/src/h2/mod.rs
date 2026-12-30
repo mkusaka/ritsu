@@ -1,8 +1,8 @@
 // Shared by the experimental server and the transport replay tests.
-use ritsu::io::{PollRead, PollState, PollWrite};
+use ritsu::io::{poll_read_some, PollRead, PollState, PollWrite};
 use ritsu_http_proto::h2::{
     frame::{self, Codec, Frame},
-    streams::{Action, Error, Key, Streams},
+    streams::{self, Action, Error, Key, Streams},
 };
 use std::{
     collections::VecDeque,
@@ -166,7 +166,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
                 None if self.next_header => &mut self.buf[..9],
                 None => &mut self.buf[..],
             };
-            match self.io.poll_read(&mut self.state, cx, dst) {
+            match poll_read_some(&mut self.io, &mut self.state, cx, dst) {
                 Poll::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),
                 Poll::Ready(Ok(n)) => {
                     self.heard = true;
@@ -346,7 +346,7 @@ impl<S: PollRead + PollWrite> Wire<S> {
             return;
         }
         while let Ok(1..) =
-            poll_fn(|cx| self.io.poll_read(&mut self.state, cx, &mut self.buf)).await
+            poll_fn(|cx| poll_read_some(&mut self.io, &mut self.state, cx, &mut self.buf)).await
         {
             // The caller looks at its limit in between, however fast the peer sends.
             ritsu::coop::yield_now().await;

@@ -269,8 +269,9 @@ impl Clock {
 ///
 /// It can be polled on one thread and later on another. Each poll registers it
 /// where it is polled. With [IoDriver::Worker](super::IoDriver::Worker) that
-/// is the polling thread itself, which then fires it. A task that blocks this
-/// thread delays its timers by up to about 20 ms, see docs/time.md.
+/// is the polling thread itself. If it blocks, the reactor can help wake
+/// other threads after roughly 20 ms, not run tasks on the blocked thread.
+/// See docs/time.md.
 ///
 /// # Panics
 /// A timer that is polled on a thread without its own driver waits with a thread for

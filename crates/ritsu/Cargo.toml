@@ -28,6 +28,8 @@ required-features = ["process"]
 macros = ["dep:ritsu-macros"]
 diagnostics = []
 inline-readiness = []
+# Native async subscription experiment; see docs/readiness-loop.md.
+retained-readiness = []
 signal = ["dep:signal-hook"]
 process = ["signal", "rustix/process"]
 # Opens ritsu::internal for the tests and measurements of this repository.

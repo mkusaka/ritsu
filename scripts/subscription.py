@@ -41,7 +41,15 @@ def project(code, poll=False):
         code = once(code, "return Poll::Pending;", "continue;")
         code = once(code, "Poll::Ready(result)", "result")
         code = once(code, "self.source.polls.subscribe()", "self.source.futures.listen()")
-        code = code.replace("ready!(poll_budget(slot, cx));", "coop::checkpoint().await;")
+        code = once(code, "ready!(poll_budget(slot, cx, false)); loop {",
+                    "coop::checkpoint().await; loop {")
+        code = once(code, "continue; } ready!(poll_budget(slot, cx, false));",
+                    "continue; } coop::checkpoint().await;")
+    # An interruption may suspend earlier without a budget, but leaves the
+    # same listener in place. The trace counts attempts, not scheduler polls.
+    retry = "retry_interrupted(self.failure.get().copied())?; "
+    checkpoint = "ready!(poll_budget(slot, cx, true));" if poll else "coop::retry_interrupted().await;"
+    code = once(code, retry + checkpoint, retry + "coop::checkpoint().await;")
     code = once(code, "let mut listener = None;", "let mut listener = None::<usize>;")
     # Keep branches, listener moves and loop control. The trace supplies
     # operation outcomes and the failure observed at each retry check.
@@ -49,6 +57,22 @@ def project(code, poll=False):
     if poll:
         loop = once(loop, "{Some(index)} else {None}",
                     "{Some(index)} else if pending {expected} else {None}")
+    else:
+        # Each observation is a cut in one direction's modification order.
+        # Charge reports during the syscall and enrollment to the earlier cut.
+        loop = once(loop, "let mut cursor", "let mut word=initial_report; let mut cursor")
+        loop = once(loop, "listener==expected,", """listener==expected,
+            missed.is_some() ==> cursor>0 && expected==Some((cursor-1) as usize)
+                && (trace@[cursor-1].reports==0 || missed.unwrap()<word || word==usize::MAX),""")
+        code = once(code, "let mut missed = None;", "let mut missed = None::<usize>;")
+        code = once(code, "self.source.generation(listener.is_some())", "word")
+        code = once(code, "match op(self.fd, reuse)", """if reuse {
+            assert(index>0 && previous==Some((index-1) as usize));
+            assert(trace@[index-1].kind==Kind::Blocked && trace@[index-1].reports==0);
+            assert(seen < usize::MAX);
+        }
+        word=reports(word,attempt.reports);
+        match op(self.fd)""")
     code = once(code, "loop {", loop)
     code = once(code, "match op(self.fd)", "match attempt.kind")
     code = once(code, "Err(e) if e.kind() == io::ErrorKind::Interrupted", "Kind::Interrupted")
@@ -137,11 +161,11 @@ verus! {
 enum Kind { Interrupted, Blocked, Done }
 #[derive(Copy,Clone)]
 struct Attempt<'a> {
-    before:&'a Vec<embedded::EdgeEdit>, direct_edits:&'a Vec<embedded::EdgeEdit>,
+    reports:usize, before:&'a Vec<embedded::EdgeEdit>, direct_edits:&'a Vec<embedded::EdgeEdit>,
     delivered:Option<usize>, deferred:&'a Vec<usize>, edits:&'a Vec<physical::Edit>, kind:Kind, failure:Option<u8>, after_poll:bool, peer:bool, pending:bool }
 enum End { Done(usize), Failed(usize), Prefix(Option<usize>) }
 
-fn run(trace:&Vec<Attempt<'_>>,use_inline:bool) -> (out:End)
+fn run(trace:&Vec<Attempt<'_>>,use_inline:bool,initial_report:usize) -> (out:End)
     ensures match out {
         End::Done(i)=>i<trace@.len() && trace@[i as int].kind==Kind::Done,
         End::Failed(i)=>i<trace@.len() && trace@[i as int].failure.is_some()
@@ -188,8 +212,10 @@ def check_budget(source):
     _, rest = source.split("fn poll_budget(")
     code, _ = rest.split("\n}\n", 1)
     body = " ".join(re.sub(r"//[^\n]*", "", code).split())
-    if body != ("slot: &mut Option<Listener>, cx: &mut Context<'_>) -> Poll<()> { "
-                "if coop::poll_checkpoint(cx).is_ready() { return Poll::Ready(()); } "
+    if body != ("slot: &mut Option<Listener>, cx: &mut Context<'_>, interrupted: bool) -> Poll<()> { "
+                "let budget = if interrupted { coop::poll_retry_interrupted(cx) } "
+                "else { coop::poll_checkpoint(cx) }; "
+                "if budget.is_ready() { return Poll::Ready(()); } "
                 "if let Some(wait) = slot { let _ = Pin::new(wait).poll(cx); } Poll::Pending"):
         raise ValueError("review deferred refresh")
 
@@ -268,6 +294,30 @@ def check_broadcast(source):
             raise ValueError("review event dispatch at " + expected.splitlines()[0])
 
 
+def check_generation(source):
+    # The trace supplies placement errors and operation outcomes, not the
+    # decision to skip a call. observer-cuts.py guards publication before detach.
+    code = re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", source))
+    for fragment in [
+        '''fn generation(&self, enrolled: bool) -> usize {
+            #[cfg(feature = "retained-readiness")] {
+                if cfg!(feature = "inline-readiness") && enrolled {
+                    return self.reports.fetch_add(0, Ordering::AcqRel);
+                }
+                self.reports.load(Ordering::Acquire)
+            }
+            #[cfg(not(feature = "retained-readiness"))] { let _ = enrolled; usize::MAX }
+        }''',
+        '''move |fd, reuse| {
+            if std::mem::replace(&mut subscribed, true) { home.settle(fd.as_fd(), interest)?; }
+            if reuse { return Err(io::ErrorKind::WouldBlock.into()); } op(fd) }''',
+        'let seen = self.source.generation(listener.is_some()); '
+        'let reuse = unchanged(missed.take(), seen); match op(self.fd, reuse) {',
+    ]:
+        if code.count(re.sub(r"\s+", "", fragment)) != 1:
+            raise ValueError("review report ordering at " + fragment.splitlines()[0])
+
+
 def verify_broadcast():
     source = (RITSU / "src/primitives.rs").read_text()
     check_broadcast(source)
@@ -292,6 +342,7 @@ def verify():
     source = (RITSU / "src/io/readiness.rs").read_text()
     check_budget(source)
     check_release(source)
+    check_generation(source)
     for old, new, reason in [
         ("if let Some(wait) = slot.take()", "if let Some(wait) = slot.as_ref()", "retained listener"),
         ("let _ = crate::blocking::isolated(|| drop(wait));", "drop(wait);", "unprotected release"),
@@ -325,6 +376,9 @@ def verify():
         path.write_text(header + poll + "\n}")
         subprocess.run([VERUS, path], check=True)
         for old, new, reason in [
+            ("unchanged(missed.take(), seen)", "missed.take().is_some()", "assertion failed"),
+            ("missed = Some(seen);", "missed = Some(word);", "invariant"),
+            ("word=reports(word,attempt.reports);", "word=reports(word,attempt.reports); word=seen;", "invariant"),
             ("listener = Some(wait);", "listener = None;", "invariant"),
             ("listener = Some(index);", "listener = None;", "invariant"),
             ("assert(attempt.failure.is_none());", "let wait=index; assert(attempt.failure.is_none());", "assertion failed"),

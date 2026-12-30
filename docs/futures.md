@@ -99,8 +99,9 @@ watch receivers and for real and virtual intervals.
 A value in an MPMC channel wakes one waiting receiver. Dropping a receive
 that was woken passes the wake on, so a plain receive in select! is safe. A
 stream outlives an abandoned next, so dropping the future alone is not
-enough. next therefore calls Stream::release, which adapters forward to
-their source, and the MPMC adapter leaves the line. Code that calls
+enough. An element is no sign either that a buffer has stopped waiting for
+its source. Dropping a polled next therefore calls Stream::release, which adapters
+forward to their source, and the MPMC adapter leaves the line. Code that calls
 poll_next directly must call release or drop the stream before it goes idle.
 
 One case is inherent. A receive or send future that is kept pending, neither

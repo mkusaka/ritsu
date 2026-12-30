@@ -2,6 +2,8 @@
 
 The [acceptance ledger](p0.md) distinguishes proof and performance
 evidence. This page records what remains trusted when executing each path.
+The [assumption audit](proof-assumptions.md) classifies each local declaration,
+including the counterexamples, removed assumptions and executable tests.
 The [lexical inventory](unsafe-sites.txt) covers the three production
 source directories. Stable CI compares path, statement and multiplicity.
 It cannot inspect macro expansions, dependency internals, surrounding
@@ -214,7 +216,11 @@ The indexed proof treats entries as stable connection identities, with one immut
 
 `keep_account` assumes the observed strong count includes the map and a reference for each live place at the observation. `global_transfer_keeps_only_the_replacement_account` checks reference counts and both releases across replacement using ordinary Arc and Loom counters. `rebind` checks the guard returned for destruction, not the call to its destructor. `a_close_is_not_a_permit_release` observes the difference between guard and permit destruction and cancellation of a selected origin grant.
 
-`Arc::strong_count`, FIFO delivery, cancellation at both awaits and destructor execution remain trusted. `cancellation_passes_on_both_stages_of_admission`, `requests_over_the_limit_wait_in_order`, `cancelled_and_timed_out_connects_return_both_places` and `the_last_client_releases_idle_streams` exercise grant transfer and cleanup. An origin account stays alive while any borrower, idle stream or detached place owns it.
+The [delivery proof](http-client-proof.md#permit-delivery) uses the existing normal-return wake log, not evidence of task service. It requires a faithful reuse observation, a matching queue and charge, and one permit release per held line after return or destruction. The count projection starts with one occupied lease; other charges include other queues and detached owners. The permit projection uses the state at its own lock acquisition, not an atomic snapshot of both semaphores. Each live origin ticket or held permit must retain a separate account reference (including while waiting on the total). This lower bound is separate from the open-place bound: one reference need not cover the sum of both bounds. The map must retain accounts under its lock, and a selected cancellation must run the acquisition destructor. Wake requests require faithful clones, eventual dispatch and repoll or cancellation. Budget deferral needs cooperative service.
+
+`registration_races_last_release`, `idle_return_races_origin_cancellation`, `failed_connect_races_total_cancellation` and `cancelling_between_awaits_unblocks_both_lines` run the production acquisition, semaphore and lease cleanup with Loom locks and counters. They use ordinary Arc, small keys in real hash maps, one idle origin, no clock and a test driver instead of the response or connector. They do not verify key equality, reference observations, arbitrary evictions or the generated coroutine. `the_pool_reuses_only_finished_connections_of_the_same_origin` exercises response cleanup.
+
+`Arc::strong_count`, callback delivery, cancellation at both awaits and destructor execution remain trusted. `cancellation_passes_on_both_stages_of_admission`, `requests_over_the_limit_wait_in_order`, `cancelled_and_timed_out_connects_return_both_places` and `the_last_client_releases_idle_streams` exercise grant transfer and cleanup. An origin account stays alive while any borrower, idle stream or detached place owns it.
 
 The [capacity proof](http-client-proof.md#open-capacity) uses `Counter` at a serialized observation: read the count, charge one on success and refund one owned place on release. The idle mutex orders all increments, including those of provisional origin places; per-location coherence of relaxed atomics must include earlier locked increments. Only decrements can intervene, so the sampled count is an upper bound at the increment. Each counter starts at zero. Map lookup must supply the same account and victim selection must remove one entry exactly when available. `two_openers_share_the_last_free_place`, `returned_after_checkout_transfers_both_places` and `detached_streams_still_occupy_both_places` exercise the adapter with Loom. They do not verify mutex scope or generated drops for all schedules.
 
@@ -266,7 +272,9 @@ client uses vstd's Vec contracts; production ordering has no Vec.
 ### New core attempt boundary
 
 The [ticketed store](core-readiness-proof.md#one-report-without-a-retry)
-adds no trusted verifier declaration. The loop still relies on kernel watch
+models successful lock and release with a vstd exclusive guard. The proof
+checks the transfer of both rows and their word views, not the native
+mutex implementation, poisoning or Rust's implicit destructor paths. The loop still relies on kernel watch
 installation reporting existing readiness and later edges (`sockets`),
 SeqCst word operations and mutex handoff (`readiness_check`), and stable
 Arc identities through `OnceLock` and the locked moves map. Promotion must
@@ -571,6 +579,25 @@ removal or driver destruction, calling `Mail::close` on that row before
 aborting its child; `shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace`
 and `close_between_last_write_and_flush_never_reports_success` exercise it.
 
+[Outcome histories](http2-output-proof.md#one-logical-outcome) use the same
+row, queue and mailbox until retirement. The adapter supplies a request or
+built-in command, no producer or endpoint return before launch, the actual
+spawn result, dirty scans, returned and started bits and the correct removal
+cause. Check `connect_releases_its_head_after_the_501_flushes_without_a_child`,
+`interim_response_still_needs_a_final_reply_on_return`, `d1_cancel_both_ways_and_hold_permits_until_join`
+and `cleanup_and_late_join_leave_one_early_reply`. Only the last fragment
+calls `complete`. A split restoration must be the same unfinished command;
+gather and write completion may refill only before a terminal selection.
+`owned_data_keeps_the_exact_suffix_through_short_writes_and_reset` and
+`pair_releases_each_owner_and_receipt_at_its_own_cut` exercise those links.
+The outcome induction allows arbitrary valid protocol snapshots at visits;
+applying the separate `one_end` and `cleanup` proofs requires consecutive
+states of the same connection, not a different valid stream table. See
+`d12_early_success_flushes_before_65_no_error_resets` and the stale cancel
+in `close_between_last_write_and_flush_never_reports_success`. No new
+verifier axiom, eventual flush, application observation or peer delivery
+is assumed.
+
 [Shutdown and control selection](http2-output-proof.md#shutdown-and-control-selection)
 use that same adapter boundary: observe cancellation before the turn, pass
 `stop` the connection's own pending slot and pass the FIFO result unchanged
@@ -663,6 +690,11 @@ codecs. See [stream contracts](http2-proof.md).
 
 ### Task result receiver
 
+The word's waker policy is a parameter, instantiated as `Some` for the
+handle, not a global axiom. The [child queue](../crates/ritsu/proofs/children.rs)
+borrows the hand until the wait ends. The contract supplies a matching
+signal right on a completed await, not on future construction.
+
 [Receiver slots](core-scopes-proof.md#result-ownership) require a side paired
 with the same allocation and a truthful `has_output` for the concrete stage.
 The word proof uses its existing atomic invariant, not a native memory-order
@@ -717,6 +749,11 @@ pollers use the process queue with direct notification on each new minimum.
 helper-thread progress nor shutdown service is inferred from a timer hint.
 
 ### Shared queue lookout
+
+[Duty](../crates/ritsu-core-proto/proofs/watch.rs) checks wrapping addition
+under a finite registration credit budget and checks withdrawal after a
+locked zero observation. The native driver must respect that bound and
+provide the matching queue guard. See the [repair evidence](proof-assumptions.md#repaired-and-removed).
 
 The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
 requires one enter/leave pair per worker sleep, including failed park and

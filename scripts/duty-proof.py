@@ -184,6 +184,8 @@ def check_delivery():
             "let queued = queued.after_unlock(locked); if here { queued.by_itself(); shared.offer(pile); } "
             "else { shared.tell(queued, movable); }",
             "locked.has_offer(&self.driver.duty) || locked.queue.len() > 0",
+            "let found = self.queue.movable() > 0; if !found { "
+            "duty.withdraw(Empty::seen(self.worker.number, &mut self.queue)); } found",
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
             "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
@@ -231,6 +233,9 @@ def check_delivery():
             "token::try_park(&mut &self.seats[me.worker].token)",
             "sleep::find(&self.seats[ring.worker].in_queue, ring)",
             "fn waiter(&self) -> usize { self.role.load(SeqCst) }",
+            "self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);",
+            "self.used.fetch_add(1, SeqCst); (Use(()), Attend(()))",
+            "fn remove(&self, _one: Use) { self.used.fetch_sub(1, SeqCst); }",
         ],
         "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],

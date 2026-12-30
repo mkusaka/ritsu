@@ -183,15 +183,16 @@ impl Duty {
 impl Duty {
     /// Also returns the place of each worker in the rules.
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires 1 <= workers <= 64,
+        with Tracked(free): Tracked<marks::Capacity>
+        requires 1 <= workers <= 64, free@.dom().len() <= usize::MAX,
         ensures
-            out.0.is_sound(), out.0.workers() == workers, out.1.len() == workers,
+            out.0.records().k().capacity == free.id(), out.0.is_sound(), out.0.workers() == workers, out.1.len() == workers,
             forall|w: int| 0 <= w < workers ==> #[trigger] out.1[w].worker() == w && out.0.has(&out.1[w]) && out.0.is_awake(&out.1[w]),
     ))]
     pub(crate) fn new(workers: usize, watched: bool) -> (Self, Vec<Me>) {
         assert!((1..=MOST).contains(&workers), "1 to {MOST} workers");
         #[cfg(verus_only)]
-        proof_with! { Ghost(watched) }
+        proof_with! { Ghost(watched), Tracked(free) }
         let (marks, places) = Marks::new(workers);
         let all = u64::MAX >> (MOST - workers);
         #[cfg(verus_only)]
@@ -632,13 +633,25 @@ impl Duty {
     }
 
     /// Before a source or a timer is added. The caller looks after the role when it is there.
-    #[cfg_attr(verus_only, verus_spec(out => requires self.is_sound(), ensures self.is_use(&out.0), self.attends(Some(out.1))))]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        with Tracked(credit): Tracked<marks::Credit>
+        requires self.is_sound(), credit.id() == self.records().k().capacity,
+        ensures self.is_use(&out.0), self.attends(Some(out.1)),
+    ))]
     pub(crate) fn add(&self) -> (Use, Attend) {
+        #[cfg(verus_only)]
+        proof_with! { Tracked(credit) }
         self.marks.add()
     }
 
-    #[cfg_attr(verus_only, verus_spec(requires self.is_sound(), self.is_use(&one)))]
+    #[cfg_attr(verus_only, verus_spec(
+        with Tracked(r): Tracked<&mut marks::Refund>
+        requires self.is_sound(), self.is_use(&one), old(r).slot is None,
+        ensures final(r).slot is Some, final(r).slot->0.id() == self.records().k().capacity,
+    ))]
     pub(crate) fn remove(&self, one: Use) {
+        #[cfg(verus_only)]
+        proof_with! { Tracked(r) }
         self.marks.remove(one);
     }
 

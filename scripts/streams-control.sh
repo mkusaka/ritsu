@@ -10,7 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
-    exhausted threshold scope force defer remote capacity terminal \
+    exhausted threshold scope force defer remote capacity terminal cleanup second_end \
     lookup unread queued commit writable suffix preserve slots stop forgotten reopen dispatch late body_end cancel_key settings payment probe index peer wire underflow; do
     file=limits
     diagnostic='postcondition not satisfied'
@@ -35,6 +35,8 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         defer) file=machine; old='if force || self.grant_due(key)'; new='if force'; expected='coalesced(*old(self)' ;;
         remote) file=machine; old='if self.live[i].ends.remote {'; new='if true {'; expected='granted(*old(self)' ;;
         capacity) file=machine; old='n > 65_536 - s.queued'; new='n >= 65_536 - s.queued'; expected='queued(*old(self)' ;;
+        cleanup) file=machine; old='if self.live[i].ends.local {'; new='if false {'; expected='r == Ok(Action::Reset(key_id(key)' ;;
+        second_end) file=machine; old=$'if s.ends.local\n            || n > 16_384'; new='if n > 16_384'; expected='accepted(*old(self)' ;;
         terminal) file=machine; old='(end && n != s.queued)'; new='(end && n <= s.queued)'; expected='accepted(*old(self)' ;;
         debit) file=rules; old='*stream -= amount'; new='*stream -= 0'; expected='*final(stream) + n' ;;
         adjust) file=rules; old='0x7fff_ffff..=0x7fff_ffff'; new='0x7fff_ffff..=0x7fff_fffe'; expected='ok == (-2147483647' ;;

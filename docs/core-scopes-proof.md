@@ -73,13 +73,17 @@ access to those cells' output. At detach the returned stage is present exactly
 when DONE was set; at finish it is present exactly when HANDLE was clear.
 Thus whichever of detach and finish comes second gets the disposal right.
 Abort alone is not a take. Six controls lose a side, a raced output or a
-returned disposal right.
+returned disposal right. For a handle, the checked cell policy treats
+`Some(waker)` as callable and `None` as absent; the policy is set at
+construction, not assumed about arbitrary cell types.
 
 **Open: callback, identity and destruction.** The smallest poll probe,
 `cx.waker(); result.is_ready()` for `&mut Context` and `Poll<T>`, fails on
 `Waker`, `Context::waker` and `Poll::is_ready` in pinned Verus. The ready-set
-`Member` premise covers signal rights, not payload identity. The FIFO proves
-head removal on return, not the effect of dropping `Wait`. A plain `Drop`
+`Member` premise covers signal rights, not payload identity. The child queue
+borrows the hand across the wait; its adapter contract supplies a matching
+right only on a completed await. The FIFO proves head removal on return, not
+the effect of dropping `Wait`. A plain `Drop`
 probe with `if let Some(task) = self.0.take() { task.detach(); }` requires
 `opens_invariants none`; even `Option::take` lacks that contract, and detach
 needs a non-unwinding call through the task interface. Next carry one identity

@@ -100,6 +100,8 @@ pub(super) fn select<P: Command>(
         proof! { streams::selection(*s, key, left(*current, *pos), n as int); }
         n
     };
+    #[cfg(verus_only)]
+    proof! { assert(*pos + n <= bytes(*current).len()); }
     let done = *pos + n == current.data().len();
     let chain = !headers && n >= 256;
     if (gather && !done)
@@ -133,15 +135,30 @@ pub(super) fn select<P: Command>(
         assert(remaining(*c,*p) =~= remaining(*old(c),*old(p)) + frame(old(cmd).unwrap(), *old(pos), key, n));
     }
     if done {
-        *cmd = None;
-        *pos = 0;
+        complete(cmd, pos, receipt, end, *selected);
     } else {
         *pos += n;
     }
-    if end {
-        *receipt = Some(*selected);
-    }
     Some(end)
+}
+
+// Only the last fragment transfers the command to a receipt.
+#[cfg_attr(verus_only, verus_spec(ensures
+    final(cmd).is_none(), *final(pos) == 0,
+    *final(receipt) == if end { Some(selected) } else { *old(receipt) },
+))]
+pub(super) fn complete<P>(
+    cmd: &mut Option<P>,
+    pos: &mut usize,
+    receipt: &mut Option<u64>,
+    end: bool,
+    selected: u64,
+) {
+    *cmd = None;
+    *pos = 0;
+    if end {
+        *receipt = Some(selected);
+    }
 }
 
 #[cfg_attr(verus_only, verus_spec(sent =>

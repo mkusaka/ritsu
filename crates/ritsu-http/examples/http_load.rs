@@ -1,6 +1,6 @@
 //! Usage: http_load [requests] [concurrency] [address]
 //!
-//! Sends a fixed number of requests and checks every response byte. Without
+//! Sends a fixed number of requests and checks each status and body. Without
 //! an address it starts its own server. Otherwise the address must belong to
 //! the hello_server example. Exits with an error on any mismatch. The rate is
 //! an observation of this machine, not a benchmark.

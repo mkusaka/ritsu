@@ -331,7 +331,12 @@ fn a_divided_connection_can_be_reunited() {
     let (client, server) = sockets(NARROW, &Config::default());
     let (peer, _other) = sockets(NARROW, &Config::default());
     run(async {
+        let mut client = client.with_protocol(Some("chat".into()));
+        let stream = std::ptr::from_ref(client.get_ref());
+        assert_eq!(stream, std::ptr::from_mut(client.get_mut()).cast_const());
+        assert_eq!(client.protocol(), Some("chat"));
         let (receiver, mut sender) = client.into_split(End::split);
+        assert_eq!(receiver.protocol(), Some("chat"));
         // A part of a frame has been written, and a message is queued.
         let message = Message::Binary(vec![7; 200]);
         assert!(common::poll_times(2, sender.send(&message)).await.is_none());
@@ -343,6 +348,7 @@ fn a_divided_connection_can_be_reunited() {
         let end = |reader, writer| End { reader, writer };
         let mut server = other_receiver.reunite(other_sender, end).unwrap();
         let mut client = receiver.reunite(sender, end).unwrap();
+        assert_eq!(client.protocol(), Some("chat"));
         assert_eq!(client.accepted(), 2);
         let receive = async {
             assert_eq!(server.recv().await.unwrap(), Some(message.clone()));

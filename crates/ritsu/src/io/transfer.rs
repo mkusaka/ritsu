@@ -12,10 +12,12 @@ transfer_steps!(items);
 /// the count is always a valid length. Dropping the future loses no bytes if the
 /// source's own [read](AsyncRead::read) loses none.
 pub async fn read_some<R: AsyncRead + ?Sized>(source: &mut R, dst: &mut [u8]) -> io::Result<usize> {
+    crate::coop::checkpoint().await;
     loop {
-        crate::coop::checkpoint().await;
         match source.read(dst).await {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                crate::coop::retry_interrupted().await
+            }
             Ok(n) if n > dst.len() => return Err(io::ErrorKind::InvalidData.into()),
             result => return result,
         }
@@ -29,10 +31,12 @@ pub async fn append_some<R: AsyncRead + ?Sized>(
     dst: &mut Vec<u8>,
     limit: usize,
 ) -> io::Result<usize> {
+    crate::coop::checkpoint().await;
     loop {
-        crate::coop::checkpoint().await;
         match source.read_append(dst, limit).await {
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                crate::coop::retry_interrupted().await
+            }
             result => return result,
         }
     }

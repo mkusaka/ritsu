@@ -2,7 +2,7 @@
 verus! {
 // Return one credit. The oldest waiter gets it, or else the free count.
 // With merge set, a free credit absorbs the returned one.
-spec fn given<W>(q:Map<u128,W>, free:usize, after:Map<u128,W>, current:usize,
+pub open spec fn given<W>(q:Map<u128,W>, free:usize, after:Map<u128,W>, current:usize,
                  wake:Option<(u128,W)>, merge:bool) -> bool {
     if merge && free>0 {
         after==q && current==free && wake.is_none()
@@ -16,7 +16,7 @@ spec fn given<W>(q:Map<u128,W>, free:usize, after:Map<u128,W>, current:usize,
 }
 
 // The ticket still waits. A live ticket that does not has been granted.
-spec fn in_queue<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
+pub open spec fn in_queue<W>(q:Map<u128,W>,ticket:Option<u128>) -> bool {
     ticket.is_some() && q.contains_key(ticket.unwrap())
 }
 }

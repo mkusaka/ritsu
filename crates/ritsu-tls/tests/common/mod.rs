@@ -107,6 +107,7 @@ struct Direction {
     closed: bool,
     broken: bool,
     flushes: usize,
+    reads: usize,
     waiters: Vec<Waker>,
 }
 
@@ -143,6 +144,9 @@ pub struct Tap(Arc<Mutex<Direction>>);
 impl Tap {
     pub fn buffered(&self) -> usize {
         self.0.lock().unwrap().bytes.len()
+    }
+    pub fn reads(&self) -> usize {
+        self.0.lock().unwrap().reads
     }
     pub fn flushes(&self) -> usize {
         self.0.lock().unwrap().flushes
@@ -278,6 +282,7 @@ impl PollRead for PipeReader {
             }
             return incoming.wait(cx);
         }
+        incoming.reads += 1;
         let count = dst.len().min(self.script.chunk).min(incoming.bytes.len());
         for (slot, byte) in dst.iter_mut().zip(incoming.bytes.drain(..count)) {
             *slot = byte;

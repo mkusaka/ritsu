@@ -53,8 +53,8 @@ macro_rules! std_socket {
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         impl $socket {
-            /// Size of the kernel receive buffer. Linux reports twice the
-            /// requested size because it counts its own overhead.
+            /// Size of the kernel receive buffer. Linux doubles the requested
+            /// size for overhead, subject to kernel limits.
             pub fn recv_buffer_size(&self) -> io::Result<usize> {
                 Ok(sockopt::socket_recv_buffer_size(self)?)
             }
@@ -66,8 +66,8 @@ macro_rules! std_socket {
                 Ok(sockopt::set_socket_recv_buffer_size(self, bytes)?)
             }
 
-            /// Size of the kernel send buffer. Linux reports twice the
-            /// requested size because it counts its own overhead.
+            /// Size of the kernel send buffer. Linux doubles the requested
+            /// size for overhead, subject to kernel limits.
             pub fn send_buffer_size(&self) -> io::Result<usize> {
                 Ok(sockopt::socket_send_buffer_size(self)?)
             }
@@ -97,7 +97,7 @@ macro_rules! ttl {
                 self.0.get_ref().ttl()
             }
 
-            /// Set the time to live of outgoing IPv4 packets. Accepted
+            /// Set the time to live of outgoing IPv4 packets. Accepted TCP
             /// connections inherit the value of their listener.
             pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
                 self.0.get_ref().set_ttl(ttl)

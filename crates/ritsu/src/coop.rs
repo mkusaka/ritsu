@@ -1,14 +1,14 @@
-//! Per-poll work quotas that keep a busy task from starving its peers.
+//! Per-poll work quotas for tasks that reach cooperative checkpoints.
 //!
 //! Each poll of a task starts with [`DEFAULT_BUDGET`] units. Operations that
 //! reach a checkpoint spend one and yield once the budget is gone. These
-//! include socket I/O, [`crate::fs`], all channels, joins on a `JoinSet` or
+//! include socket I/O, [`crate::fs`], async channel operations, joins on a `JoinSet` or
 //! `TaskGroup`, and the mutex, read-write lock, semaphore and `Notify`. Those
 //! yield before taking anything, so yielding never loses a permit or a value.
 //!
 //! Timers, [`CancellationToken`](crate::sync::CancellationToken), `Event`, latches
-//! and barriers are not charged. They stay responsive when raced against a busy
-//! future in the same task. Nonblocking `try_` calls are not charged either, and
+//! and barriers are not charged. They can still make progress when polled with
+//! an exhausted budget. Nonblocking `try_` calls are not charged either, and
 //! computation is never interrupted. Loops using only those need their own
 //! [`checkpoint`].
 #[cfg(not(ritsu_model))]
@@ -103,6 +103,24 @@ pub(crate) fn poll_checkpoint(cx: &mut Context<'_>) -> Poll<()> {
     }
 }
 
+// An unconstrained probe bypasses the ordinary budget, but an interruption
+// is not progress. Give control back even when there is no budget to spend.
+pub(crate) async fn retry_interrupted() {
+    if LEFT.get().is_none() {
+        yield_now().await;
+    } else {
+        checkpoint().await;
+    }
+}
+
+pub(crate) fn poll_retry_interrupted(cx: &mut Context<'_>) -> Poll<()> {
+    if LEFT.get().is_none() {
+        defer(cx)
+    } else {
+        poll_checkpoint(cx)
+    }
+}
+
 // Operations that can stay pending over many polls charge only when they
 // complete. Otherwise polling many idle ones would exhaust the budget before
 // reaching the last of them, on every poll.
@@ -158,7 +176,9 @@ pub async fn yield_now() {
 /// Run a future without a budget, so its checkpoints never yield.
 ///
 /// Use this for a single nonblocking probe, whose pending result must mean
-/// that nothing is ready rather than that the budget is spent. A long loop
+/// that nothing is ready rather than that the budget is spent. The exception is
+/// an I/O call that the system interrupted: it can wake the task and be pending
+/// once instead of trying again in the same poll. A long loop
 /// inside would starve other tasks. The budget of the enclosing task is
 /// neither used nor refilled. Dropping this drops the inner future.
 pub fn unconstrained<F: Future>(future: F) -> impl Future<Output = F::Output> {

@@ -186,6 +186,7 @@ impl Decoder {
                 assert((tag & 0xc0u8 == 0x40) == (64 <= tag < 128)) by (bit_vector);
                 assert((tag & 0xf0u8 == 0x10) == (16 <= tag < 32)) by (bit_vector);
                 assert(room == super::allowance(block, fields@));
+                assert(room <= 8192);
             }
             let (name, value) = if indexed {
                 lookup(number(&mut wire, 127)?, &self.entries, fixed).ok_or(Error::Compression)?

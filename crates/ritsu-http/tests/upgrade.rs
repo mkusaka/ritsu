@@ -168,6 +168,72 @@ fn connect_opens_a_tunnel_or_returns_the_refusal() {
 }
 
 #[test]
+fn an_early_acceptance_does_not_cut_off_the_request() {
+    let slow = |text: &str| {
+        let (mut script, output) = Script::text(text);
+        script.write_size = 5;
+        let config = ConnectionConfig::default();
+        (ClientConnection::new(script, config), output)
+    };
+    within(async {
+        let (c, output) = slow(&format!("{ACCEPTED}first"));
+        let Upgrade::Accepted(_, stream) = c.upgrade("/chat", &offer()).await.unwrap() else {
+            panic!("refused");
+        };
+        assert_eq!(stream.into_parts().1, b"first");
+        assert!(output.text().ends_with("\r\n\r\n"), "{}", output.text());
+
+        let (c, output) = slow("HTTP/1.1 200 \r\n\r\n");
+        let tunnel = c.connect("b:443", &Headers::new()).await.unwrap();
+        assert!(matches!(tunnel, Upgrade::Accepted(..)));
+        assert_eq!(
+            output.text(),
+            "CONNECT b:443 HTTP/1.1\r\nHost: b:443\r\n\r\n"
+        );
+    });
+}
+
+#[test]
+fn accepted_tunnel_flushes_the_request_before_handoff() {
+    use std::{future::pending, io};
+
+    struct Buffered {
+        reply: Script,
+        flushing: bool,
+        flushed: bool,
+    }
+    impl AsyncRead for Buffered {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            self.reply.read(dst).await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            Ok(src.len())
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            // The first flush cannot finish before the early response is read.
+            if !std::mem::replace(&mut self.flushing, true) {
+                pending::<()>().await;
+            }
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    let io = Buffered {
+        reply: Script::text("HTTP/1.1 200 \r\n\r\n").0,
+        flushing: false,
+        flushed: false,
+    };
+    let c = ClientConnection::new(io, ConnectionConfig::default());
+    let Upgrade::Accepted(_, stream) = within(c.connect("b:443", &Headers::new())).unwrap() else {
+        panic!("refused");
+    };
+    assert!(stream.into_parts().0.flushed);
+}
+
+#[test]
 fn both_sides_switch_over_tcp_and_shutdown_waits_for_the_handler() {
     let runtime = Runtime::new(2, 16).unwrap();
     let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();

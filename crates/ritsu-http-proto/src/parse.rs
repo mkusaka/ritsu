@@ -185,8 +185,8 @@ impl ResponseParser {
         Ok((used, head))
     }
 
-    /// True if an unfinished head has begun. A skipped empty line does not
-    /// begin one.
+    /// True if an unfinished head has begun. Unlike a request, a response
+    /// cannot start with an empty line.
     pub fn is_partial(&self) -> bool {
         self.0.is_partial()
     }

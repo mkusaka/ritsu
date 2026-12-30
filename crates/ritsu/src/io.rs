@@ -43,7 +43,7 @@ pub(crate) mod worker;
 #[cfg(target_os = "macos")]
 pub(crate) use driver::Alert;
 pub use driver::Async;
-pub use polling::{PollRead, PollState, PollWrite};
+pub use polling::{poll_read_some, PollRead, PollState, PollWrite};
 pub(crate) mod interval;
 pub(crate) mod time;
 use crate::time::{now, timeout_at};
@@ -70,17 +70,16 @@ pub enum IoDriver {
     /// wake the thread that runs the task.
     ReactorThread,
     /// Each executor thread waits for the sockets and timers of its own tasks
-    /// while it has nothing to run. This saves a thread switch per event.
+    /// while it has nothing to run. This can avoid a wake from another thread.
     ///
     /// A socket belongs to the thread that creates it and follows its task to
     /// another thread once. Used from more threads, it falls back to the
-    /// reactor thread. A timer belongs to the thread that polled it last. A
-    /// task that blocks its thread delays events and timers that others expect
-    /// from that thread by about 20 ms.
+    /// reactor thread. A timer belongs to the thread that polled it last.
+    /// If a task blocks its thread, the reactor can help deliver events and
+    /// timers after roughly 20 ms. It cannot run tasks on the blocked thread.
     ///
     /// Each thread opens three descriptors on Linux and one on macOS. The
-    /// reactor thread also runs, to help a thread that is stuck. It does not
-    /// wake up while all others are idle.
+    /// reactor stops periodic checks when all owners are idle.
     ///
     /// Linux and macOS only. A thread that cannot create its queue, and every
     /// thread on other targets, uses the reactor thread.

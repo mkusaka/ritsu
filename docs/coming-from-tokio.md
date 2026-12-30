@@ -108,8 +108,9 @@ runtime.shutdown();
   blocking pool.
 - **Shutdown:** stop accepting requests, then call `shutdown_graceful(grace,
   limit)` outside the workers. It closes admission, allows accepted tasks to
-  finish for `grace`, then requests cancellation and waits up to `limit`.
-  Check the result. Plain `shutdown()` skips the grace period.
+  finish for up to `grace`, then requests cancellation with a worker exit
+  deadline of `limit`. The [exceptions for bounded shutdown](../crates/ritsu/src/runtime/shutdown.rs)
+  apply. Check the result. Plain `shutdown()` skips grace and has no deadline.
 
 ## Keep a library
 
