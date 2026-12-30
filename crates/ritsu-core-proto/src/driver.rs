@@ -228,7 +228,7 @@ impl Driver {
         &mut scratch.wakers
     }
 
-    fn collect(&self, scratch: &mut Scratch) {
+    pub(crate) fn collect(&self, scratch: &mut Scratch) {
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::metrics::useful();
@@ -287,6 +287,23 @@ impl Driver {
                 self.wake(call);
             }
         }
+    }
+
+    #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+    pub(crate) fn split_wait(&self) -> io::Result<std::os::fd::OwnedFd> {
+        self.queue.split_wait()
+    }
+
+    #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+    pub(crate) fn wait_private(
+        &self,
+        park: &std::os::fd::OwnedFd,
+        limit: Option<Instant>,
+        scratch: &mut Scratch,
+    ) {
+        self.queue
+            .wait_private(park, &mut scratch.raw, || self.timers.first(), limit);
+        self.look_owned(scratch);
     }
 
     /// Wait in the queue, or for the bell of this worker, until it is rung, an event comes or a

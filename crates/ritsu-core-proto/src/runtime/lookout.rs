@@ -81,6 +81,57 @@ impl Lookout {
 }
 
 impl Shared {
+    /// Only on split queues: a busy look cannot consume a park or alarm edge.
+    #[cfg(all(feature = "few-cpus", target_os = "linux"))]
+    pub(super) fn sweep(
+        &self,
+        own: &mut Own,
+        place: &mut Me,
+        again: &mut Option<Runnable<Header>>,
+    ) {
+        #[cfg(feature = "counters")]
+        crate::metrics::add(73, 1);
+        // As for rescue, stop acknowledges the last detach before closing drivers.
+        let gate = self.lookout.state.lock().unwrap();
+        if gate.stopped {
+            return;
+        }
+        for driver in self.event_drivers() {
+            if driver.duty.is_used() {
+                driver.look_owned(&mut own.scratch);
+                driver.collect(&mut own.scratch);
+            }
+        }
+        drop(gate);
+        let wakers = own.scratch.pending_wakers();
+        if wakers.is_empty() {
+            return;
+        }
+        self.measure();
+        self.driver.duty.found(place);
+        let worker = &self.workers[own.me];
+        // A foreign waker can block. Publish the self-wake before calling any.
+        let yielded = again.take_if(|t| !t.header().pinned).map(|task| {
+            let id = task.reference();
+            let mut locked = worker.lock();
+            locked.push(task).by_itself();
+            let left = locked.queue.movable();
+            drop(locked);
+            self.offer(Pile::behind(own.me, left));
+            id
+        });
+        // Deliver here, without scattering the first read to another worker.
+        task::deliver(wakers);
+        if let Some(id) = yielded {
+            let mut locked = worker.lock();
+            let queue = &mut locked.queue.movable;
+            // Let this batch precede the next compute turn, never bypass an older head.
+            if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) {
+                queue.rotate_left(1);
+            }
+        }
+    }
+
     pub(super) fn keep_watch(&self) {
         #[cfg(feature = "counters")]
         let _metrics = crate::metrics::register(usize::MAX);

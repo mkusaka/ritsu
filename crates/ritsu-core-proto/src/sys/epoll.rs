@@ -52,6 +52,48 @@ impl Queue {
         })
     }
 
+    /// Before publication, move both private edges out of reach of busy scans.
+    #[cfg(feature = "few-cpus")]
+    pub fn split_wait(&self) -> io::Result<OwnedFd> {
+        let park = epoll::create(epoll::CreateFlags::CLOEXEC)?;
+        for fd in std::iter::once(&self.bell).chain(&self.timer) {
+            epoll::delete(&self.epoll, fd)?;
+            epoll::add(
+                &park,
+                fd,
+                EventData::new_u64(NOTIFY),
+                EventFlags::IN | EventFlags::ET,
+            )?;
+        }
+        // Level triggered: a bounded batch need not empty the inner set.
+        epoll::add(
+            &park,
+            &self.epoll,
+            EventData::new_u64(NOTIFY),
+            EventFlags::IN,
+        )?;
+        Ok(park)
+    }
+
+    #[cfg(feature = "few-cpus")]
+    pub fn wait_private(
+        &self,
+        park: &OwnedFd,
+        raw: &mut Buffer,
+        first: impl Fn() -> Option<Instant>,
+        limit: Option<Instant>,
+    ) {
+        let limit = if self.set_alarm(&first) {
+            limit
+        } else {
+            first().into_iter().chain(limit).min()
+        };
+        let limit =
+            super::limit(false, limit).map(|d| Timespec::try_from(d).expect("at most a day"));
+        raw.clear();
+        super::waited(epoll::wait(park, spare_capacity(raw), limit.as_ref()));
+    }
+
     /// Room for the events that one wait can return.
     pub fn buffer(events: usize) -> Buffer {
         Vec::with_capacity(events)
@@ -127,6 +169,34 @@ impl Queue {
             }
         }
     }
+}
+
+#[cfg(all(test, feature = "few-cpus", not(miri)))]
+#[test]
+fn scans_leave_private_bells_and_partial_batches_visible() {
+    let queue = Queue::new().unwrap();
+    let park = queue.split_wait().unwrap();
+    let mut raw = Queue::buffer(1);
+    let mut events = Vec::new();
+    queue.notify();
+    queue.wait(&mut raw, &mut events, true, || None, None);
+    assert!(raw.is_empty());
+    queue.wait_private(&park, &mut raw, || None, Some(Instant::now()));
+    assert_eq!(raw.len(), 1);
+    let sockets = [1, 2].map(|key| {
+        let pair = std::os::unix::net::UnixStream::pair().unwrap();
+        queue.add(&pair.0, key).unwrap();
+        pair
+    });
+    for _ in &sockets {
+        queue.wait_private(&park, &mut raw, || None, Some(Instant::now()));
+        assert_eq!(raw.len(), 1);
+        queue.wait(&mut raw, &mut events, true, || None, None);
+    }
+    assert_eq!(events.len(), 2);
+    assert_ne!(events[0].key, events[1].key);
+    queue.wait_private(&park, &mut raw, || None, Some(Instant::now()));
+    assert!(raw.is_empty());
 }
 
 #[cfg(all(test, not(miri)))]

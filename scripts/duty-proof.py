@@ -157,6 +157,11 @@ def check_delivery():
     cuts = {
         "runtime.rs": [
             "fn ends(&mut self) -> bool { self.shared.phase.now().leave_park(self.current.may_tell()) }",
+            "let parks = if std::thread::available_parallelism().is_ok_and(|n| self.workers > n.get()) {",
+            "if sweep { shared.work::<true>(&current, &mut own, &mut me); shared.retire::<true>(&current, &mut own, &mut me); } "
+            "else { shared.work::<false>(&current, &mut own, &mut me); shared.retire::<false>(&current, &mut own, &mut me); }",
+            "let used = (SWEEP && owned) || driver.duty.is_used();",
+            "let index = if self.shared.owns_events() { me } else { 0 }; driver.wait_private(&self.shared.parks[index], limit, scratch);",
             "fn stop_polling(&self) { self.phase.raise(Stage::Stopping); self.refuse(); }",
             "fn close(&self) { self.stop_polling(); self.phase.raise(Stage::Ending); self.unpark_all(); }",
             "let stage = self.phase.now(); if !stage.stops_polling() { self.tell_pinned_gone(current); return false; } "
@@ -189,6 +194,12 @@ def check_delivery():
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
         ],
         "runtime/lookout.rs": [
+            "let gate = self.lookout.state.lock().unwrap(); if gate.stopped { return; } "
+            "for driver in self.event_drivers() { if driver.duty.is_used() { driver.look_owned(&mut own.scratch); "
+            "driver.collect(&mut own.scratch); } } drop(gate); let wakers = own.scratch.pending_wakers();",
+            "locked.push(task).by_itself(); let left = locked.queue.movable(); drop(locked); "
+            "self.offer(Pile::behind(own.me, left)); id }); task::deliver(wakers);",
+            "if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) { queue.rotate_left(1); }",
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
@@ -234,6 +245,12 @@ def check_delivery():
         ],
         "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],
+        # src/sys/epoll.rs is the kernel boundary of the split-wait model.
+        "sys/epoll.rs": [
+            "for fd in std::iter::once(&self.bell).chain(&self.timer) { epoll::delete(&self.epoll, fd)?; "
+            "epoll::add( &park, fd, EventData::new_u64(NOTIFY), EventFlags::IN | EventFlags::ET, )?; } "
+            "epoll::add( &park, &self.epoll, EventData::new_u64(NOTIFY), EventFlags::IN, )?;",
+        ],
         "sys/alarm.rs": ["let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; "
                          "arm::update(&mut current, due, time::now(), set);"],
         "driver.rs": [

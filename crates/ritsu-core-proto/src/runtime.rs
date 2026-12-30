@@ -221,6 +221,8 @@ pub(crate) struct Shared {
     /// Empty in the shared arm; shard zero also holds the scheduler marks.
     shards: Box<[Arc<Driver>]>,
     next_source: AtomicUsize,
+    #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+    parks: Box<[std::os::fd::OwnedFd]>,
     #[cfg(not(ritsu_model))]
     lookout: lookout::Lookout,
     /// The next worker for a task from outside.
@@ -574,13 +576,13 @@ impl Home {
 }
 
 /// A worker between the steps in `duty`.
-struct Asleep<'a> {
+struct Asleep<'a, const SWEEP: bool> {
     shared: &'a Shared,
     current: &'a Current,
     own: &'a mut Own,
 }
 
-impl<'a> Asleep<'a> {
+impl<'a, const SWEEP: bool> Asleep<'a, SWEEP> {
     fn new(shared: &'a Shared, current: &'a Current, own: &'a mut Own) -> Self {
         // Before the park CAS: the lookout must not consume a sleeper's queue ring.
         #[cfg(not(ritsu_model))]
@@ -597,7 +599,7 @@ impl<'a> Asleep<'a> {
     }
 }
 
-impl Sleeper for Asleep<'_> {
+impl<const SWEEP: bool> Sleeper for Asleep<'_, SWEEP> {
     fn ends(&mut self) -> bool {
         self.shared.phase.now().leave_park(self.current.may_tell())
     }
@@ -618,7 +620,15 @@ impl Sleeper for Asleep<'_> {
         let in_queue = in_queue || self.shared.owns_events();
         #[cfg(feature = "counters")]
         driver.before_wait(in_queue, limit);
-        driver.wait(me, in_queue, limit, scratch);
+        if SWEEP && in_queue {
+            #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+            {
+                let index = if self.shared.owns_events() { me } else { 0 };
+                driver.wait_private(&self.shared.parks[index], limit, scratch);
+            }
+        } else {
+            driver.wait(me, in_queue, limit, scratch);
+        }
         #[cfg(feature = "counters")]
         driver.after_wait(
             scratch,
@@ -1108,7 +1118,7 @@ impl Shared {
     }
 
     /// One worker, until the runtime closes.
-    fn work(&self, current: &Current, own: &mut Own, place: &mut Me) {
+    fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
         let driver = self.event_driver(me);
@@ -1121,7 +1131,8 @@ impl Shared {
             turn = turn.wrapping_add(1);
             worker.turns.store(turn, Relaxed);
             turns += 1;
-            let used = driver.duty.is_used();
+            // A worker with an empty shard must still check its peers.
+            let used = (SWEEP && owned) || driver.duty.is_used();
             if used || (!owned && turn.is_multiple_of(READ_CLOCK)) {
                 let now = sys::time::now();
                 #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
@@ -1130,7 +1141,11 @@ impl Shared {
                     #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
                     let long_turn = turns == 1 && now.duration_since(looked) >= LOOK_AFTER;
                     (turns, looked) = (0, now);
-                    let fetched = if owned {
+                    let fetched = if SWEEP {
+                        #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+                        self.sweep(own, place, &mut again);
+                        false
+                    } else if owned {
                         driver.look_owned(&mut own.scratch);
                         true
                     } else {
@@ -1138,7 +1153,7 @@ impl Shared {
                     };
                     #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
                     {
-                        yield_for_events = self.yield_for_events && long_turn && !fetched;
+                        yield_for_events = !SWEEP && self.yield_for_events && long_turn && !fetched;
                     }
                     if fetched {
                         // While this worker searches, nobody else is called for spare work.
@@ -1213,7 +1228,7 @@ impl Shared {
             }
             let Some(task) = next else {
                 if !self.search(place) {
-                    let mut sleeper = Asleep::new(self, current, own);
+                    let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
                     if owned {
                         self.driver.duty.sleep_owned(place, &mut sleeper, false);
                     } else {
@@ -1258,7 +1273,7 @@ impl Shared {
     /// End a worker. Its tasks are destroyed, here or by whoever runs them. It stays
     /// until its queue is empty and no pinned task is left, because nobody else may
     /// destroy those. From then on others refuse to queue anything here.
-    fn retire(&self, current: &Current, own: &mut Own, place: &mut Me) {
+    fn retire<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me) {
         let me = own.me;
         let worker = &self.workers[me];
         self.driver.duty.found(place);
@@ -1301,7 +1316,7 @@ impl Shared {
                 }
                 None if done => break,
                 None => {
-                    let mut sleeper = Asleep::new(self, current, own);
+                    let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
                     if self.owns_events() {
                         self.driver.duty.sleep_owned(place, &mut sleeper, true);
                     } else {
@@ -1949,7 +1964,23 @@ impl Builder {
         } else {
             (Arc::new(Driver::new(self.workers, duty)?), Box::default())
         };
+        #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+        let parks = if std::thread::available_parallelism().is_ok_and(|n| self.workers > n.get()) {
+            let drivers = if owned {
+                &*shards
+            } else {
+                std::slice::from_ref(&driver)
+            };
+            drivers
+                .iter()
+                .map(|d| d.split_wait())
+                .collect::<io::Result<Box<[_]>>>()?
+        } else {
+            Box::default()
+        };
         let shared = Arc::new(Shared {
+            #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+            parks,
             workers: (0..self.workers).map(Worker::new).collect(),
             driver,
             shards,
@@ -2062,8 +2093,18 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         stuck: 0,
         dice: me.worker() as u32 + 1,
     };
-    shared.work(&current, &mut own, &mut me);
-    shared.retire(&current, &mut own, &mut me);
+    // Specialize both loops once, not a parallelism test on every turn or park.
+    #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
+    let sweep = !shared.parks.is_empty();
+    #[cfg(not(all(feature = "few-cpus", target_os = "linux", not(ritsu_model))))]
+    let sweep = false;
+    if sweep {
+        shared.work::<true>(&current, &mut own, &mut me);
+        shared.retire::<true>(&current, &mut own, &mut me);
+    } else {
+        shared.work::<false>(&current, &mut own, &mut me);
+        shared.retire::<false>(&current, &mut own, &mut me);
+    }
     // From here on this thread counts as outside.
     CURRENT.with(|slot| slot.borrow_mut().take());
 }
