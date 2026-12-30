@@ -462,12 +462,16 @@ class Coverage(unittest.TestCase):
     def test_connection_census_dispatch(self):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-        self.assertIn('options: [protocol, memory, overload]\n        default: protocol', workflow)
+        self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
         self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
         self.assertIn('memory|overload)', job)
         self.assertIn('perf/gatecensus.py "$PROTOCOL_WORK"', job)
         self.assertIn('--workers "$WIDTH" --out results', job)
+        self.assertIn('smoke) python3 perf/protocells.py --smoke', job)
+        self.assertIn('^([0-9a-f]{40}|[0-9a-f]{64})$', job)
+        self.assertIn('git rev-parse --verify --end-of-options "$CANDIDATE^{commit}"', job)
+        self.assertIn('results/preflight.log', job)
         self.assertIn('if: always()', job)
         self.assertIn('path: results', job)
 
@@ -492,7 +496,7 @@ class Coverage(unittest.TestCase):
             # API dispatch must not pass a label through even if it bypasses the menu.
             expected = ["${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"]
             if name == 'prototype':
-                expected.append("${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}")
+                expected.append("${{ inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}")
                 protocols = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
                 self.assertIn('timeout-minutes: 55', protocols)
             self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), expected)

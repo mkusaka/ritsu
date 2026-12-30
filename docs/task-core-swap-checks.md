@@ -78,8 +78,13 @@ gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' -f run
 gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=[]' -f runner=ubuntu-24.04-arm -f 'hosts=[1,2,3]' -f rounds=5 -f protocol_candidate="$SHA"
 ```
 
-Use `python3 perf/protocells.py --candidate /path/to/clean/checkout --smoke` for
-the complete debug smoke without timing, or give a Git revision instead. The
+For an untimed Actions plumbing check use `protocol_work=smoke`, `hosts=[1]`,
+`checks=false` and `groups=[]` with the same full candidate commit ID. The ARM
+plumbing job can use the configured `ARM_RUNNER`; the measurement jobs still
+use only the named free runners. Run the smoke on GitHub x64 as well as ARM
+before dispatching measurements. For a local debug replay use
+`python3 perf/protocells.py --candidate /path/to/clean/checkout --smoke`, or give
+a Git revision instead. The
 harness archives the replacement's runtime and its support crates as path
 packages. Both Ritsu builds keep the present protocol and adapter sources; all
 builds use the same peer sources and lockfile. If the candidate's public API

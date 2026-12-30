@@ -36,9 +36,9 @@ on:
         description: Exact replacement commit for the selected three-core protocol job; leave empty to skip
         default: ''
       protocol_work:
-        description: Three-core job (regular protocol load, connection memory, or slow-reader overload)
+        description: Three-core job (protocol load, memory, overload, or untimed plumbing smoke)
         type: choice
-        options: [protocol, memory, overload]
+        options: [protocol, memory, overload, smoke]
         default: protocol
 permissions:
   contents: read
@@ -205,7 +205,8 @@ jobs:
           if-no-files-found: ignore
   protocols:
     if: inputs.protocol_candidate != ''
-    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    # Only the untimed plumbing check can use a configured ARM runner.
+    runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 55
     strategy:
       fail-fast: false
@@ -229,17 +230,27 @@ jobs:
       - name: Compare checked protocol cells on three cores
         shell: bash
         run: |
-          [[ "$CANDIDATE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
-          [[ $(git rev-parse --verify --end-of-options "$CANDIDATE^{commit}") == "$CANDIDATE" ]]
+          trap 'status=$?; echo "::error::Three-core job failed at step line $LINENO (exit $status)" >&2' ERR
           mkdir -p results
+          refuse() {
+            printf '::error::%s\n' "$1" | tee -a results/preflight.log >&2
+            exit 2
+          }
+          if [[ ! "$CANDIDATE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            refuse 'protocol_candidate must be a full lowercase SHA-1 (40 hex digits) or SHA-256 (64 hex digits) commit ID'
+          fi
+          if ! resolved=$(git rev-parse --verify --end-of-options "$CANDIDATE^{commit}") || [[ "$resolved" != "$CANDIDATE" ]]; then
+            refuse 'protocol_candidate did not resolve to that exact commit in the checkout; publish it and use the full object ID'
+          fi
           { git rev-parse HEAD; printf '%s\n' "$CANDIDATE"; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
           case "$PROTOCOL_WORK" in
             protocol) python3 perf/protocells.py --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --out results ;;
             memory|overload)
-              ulimit -n 16384
+              ulimit -n 16384 || refuse 'The runner could not provide the 16384-descriptor limit required by the census'
               python3 perf/gatecensus.py "$PROTOCOL_WORK" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --workers "$WIDTH" --out results
               ;;
-            *) exit 2 ;;
+            smoke) python3 perf/protocells.py --smoke --candidate "$CANDIDATE" --host "$HOST" --out results ;;
+            *) refuse 'Unsupported protocol_work; choose protocol, memory, overload or smoke' ;;
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
