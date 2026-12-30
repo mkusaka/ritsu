@@ -227,13 +227,7 @@ fn main() -> io::Result<()> {
     rt.shutdown();
     driver.shutdown()?;
     assert_eq!(file.metadata()?.len(), (WIDTH * SIZE) as u64);
-    // Worker polling starts a process-wide readiness watchdog. Join it
-    // after its clients stop so both samples include the same services.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let stopped = ritsu::internal::shutdown_idle_reactor()?;
-        println!("reactor_stopped={stopped}");
-    }
+    drop(ex);
     let after = descriptors();
     let rss_after = rss_kib();
     if let (Some(a), Some(b)) = (before, after) {

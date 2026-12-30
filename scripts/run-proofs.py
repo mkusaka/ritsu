@@ -42,14 +42,14 @@ FORMAT = "1"
 SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
-        "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof",
+        "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "moving-proof",
+        "process-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof",
     )),
     "crates/verus-memory/check-arena.py",
 ]
 # These roots hold placeholders. Only their script can fill them in.
 PROJECTED = {
-    f"crates/ritsu/proofs/{name}.rs": f"scripts/{name}-proof.py" for name in ("process", "vacancy", "shutdown")
+    f"crates/ritsu/proofs/{name}.rs": f"scripts/{name}-proof.py" for name in ("process",)
 }
 SUITES = {
     "liveness": ["scripts/temporal.sh"],

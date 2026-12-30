@@ -1,74 +1,159 @@
-//! Fixed-owner workers with bounded admission and cooperative shutdown.
-
+//! Bounded submission to the moving task core.
 use crate::{
-    io::{worker::Driver, IoDriver},
-    LocalExecutor,
+    blocking::isolated,
+    core::{runtime as engine, task},
+};
+use std::{
+    collections::VecDeque,
+    fmt,
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+    time::Duration,
 };
 mod builder;
 pub(crate) mod children;
-mod context;
 mod join_error;
-mod reply;
 mod shield;
-mod shutdown;
 mod spawn_error;
-mod vacancy;
 pub use builder::RuntimeBuilder;
-pub use context::NoRuntime;
 pub use join_error::JoinError;
-use join_error::Payload;
-pub use reply::AbortHandle;
-use reply::Observer;
 pub use shield::DetachOnDrop;
-pub use shutdown::{RunningWorker, ShutdownTimeout};
 pub use spawn_error::{SpawnError, SpawnErrorKind};
-use vacancy::{Ticket, Vacancy};
-/// A cross-thread join handle. Dropping it withdraws observation and requests cancellation.
+pub use task::AbortHandle;
 ///
-/// Call `detach` to leave the task running instead.
+/// Returned by [`Spawner::current`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoRuntime;
+
+impl fmt::Display for NoRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("not called from a runtime worker or Runtime::block_on")
+    }
+}
+
+impl std::error::Error for NoRuntime {}
+/// A worker thread that was still busy when a bounded shutdown gave up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningWorker {
+    index: usize,
+    #[cfg(feature = "diagnostics")]
+    task: Option<&'static str>,
+}
+
+impl RunningWorker {
+    /// The zero-based worker index, as in
+    /// [`Spawner::spawn_on`](Spawner::spawn_on). The thread name ends
+    /// with it.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// The innermost future being polled or destroyed that was wrapped with
+    /// [`diagnostics::instrument`](crate::diagnostics::instrument).
+    #[cfg(feature = "diagnostics")]
+    pub fn task_name(&self) -> Option<&'static str> {
+        self.task
+    }
+}
+
+impl fmt::Display for RunningWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "worker {}", self.index)?;
+        #[cfg(feature = "diagnostics")]
+        if let Some(name) = self.task {
+            write!(f, " in {name:?}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Some worker threads did not stop in time and were left behind.
 ///
-/// Awaiting it returns the value or a [`JoinError`]. A panic in the task
-/// never reaches the awaiting thread unless the caller resumes it.
-pub type RemoteTask<T> = reply::Handle<T, Waker>;
-use crate::blocking::{caught, isolated};
-use std::collections::VecDeque;
-use std::future::{poll_fn, Future};
-use std::io;
-use std::pin::Pin;
-use std::sync::atomic::{fence, AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::task::{Context, Poll, Waker};
-use std::thread::{self, JoinHandle};
-use verus_async::remote::{release_live, transfer_live};
-use verus_memory::AdmissionDeque;
+/// Returned by [`Runtime::shutdown_timeout`] and
+/// [`Runtime::shutdown_graceful`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShutdownTimeout(Vec<RunningWorker>);
 
-trait Job: Future<Output = ()> + Send {
-    fn reservation(&mut self) -> &mut Reservation;
+impl ShutdownTimeout {
+    /// The workers still running at the deadline, by ascending index. Never
+    /// empty. Each may have stopped since.
+    pub fn workers(&self) -> &[RunningWorker] {
+        &self.0
+    }
 }
 
-struct Entry {
-    job: Box<dyn Job>,
-    movable: bool,
+impl fmt::Display for ShutdownTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("still running after shutdown: ")?;
+        for (i, worker) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            worker.fmt(f)?;
+        }
+        Ok(())
+    }
 }
 
-#[derive(Default)]
-struct Inbox {
-    queue: AdmissionDeque<Entry>,
-    movable: usize,
-    waiter: Option<Waker>,
-    // Includes published returns until the next admission or capacity scan.
-    live: usize,
-    // Refuse new jobs. The worker keeps serving those it has.
-    refusing: bool,
-    closed: bool,
-}
+impl std::error::Error for ShutdownTimeout {}
 
-include!("runtime/return_steps.rs");
+impl From<engine::Stuck> for ShutdownTimeout {
+    fn from(stuck: engine::Stuck) -> Self {
+        #[cfg(feature = "diagnostics")]
+        let mut names = stuck.task_names.into_iter();
+        Self(
+            stuck
+                .workers
+                .into_iter()
+                .map(|index| RunningWorker {
+                    index,
+                    #[cfg(feature = "diagnostics")]
+                    task: names.next().expect("one name per stuck worker"),
+                })
+                .collect(),
+        )
+    }
+}
+/// A handle cancels its task on drop unless detached.
+#[must_use = "dropping the handle requests cancellation"]
+pub struct RemoteTask<T>(task::Handle<T>);
+impl<T> fmt::Debug for RemoteTask<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl<T> RemoteTask<T> {
+    /// Request cancellation through a weak reference.
+    pub fn abort_handle(&self) -> AbortHandle {
+        self.0.abort_handle()
+    }
+    /// Equivalent to `abort_handle`; neither retains a live future.
+    pub fn compact_abort_handle(&mut self) -> AbortHandle {
+        self.abort_handle()
+    }
+    /// Request cancellation without waiting for the current poll.
+    pub fn abort(&self) {
+        self.0.abort()
+    }
+    /// Leave the task running when this handle goes away.
+    pub fn detach(self) {
+        self.0.detach()
+    }
+}
+impl<T> Future for RemoteTask<T> {
+    type Output = Result<T, JoinError>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx).map_err(|error| match error {
+            task::JoinError::Panicked(panic) => panic,
+            _ => JoinError::cancelled(),
+        })
+    }
+}
 macro_rules! runtime_items { ($($i:item)*) => { $($i)* }; }
-return_steps!(runtime_items);
-include!("runtime/returns.rs");
 include!("runtime/cleanup_steps.rs");
-cleanup_steps!(runtime_items);
 collection_steps!(runtime_items);
 
 pub(crate) struct Collected<T>(pub(crate) Vec<T>);
@@ -85,280 +170,28 @@ impl<T> Drop for Collected<T> {
     }
 }
 
-// Pin::set installs None even when dropping the old value unwinds. This
-// prevents the subsequent field drop from attempting a second destruction.
-fn destroy<F>(mut payload: Pin<&mut Option<F>>) -> Result<(), Payload> {
-    caught(|| payload.set(None))
-}
-
-// Panics caught while finishing one task. The first is reported. A later
-// one, from destroying a future whose poll already panicked, is kept for
-// disposal after publication.
-#[derive(Default)]
-struct Panics {
-    caught: bool,
-    reported: Option<Payload>,
-    later: Option<Payload>,
-}
-impl Panics {
-    panic_steps!(runtime_items);
-
-    // Take the pending panic, if any. Each payload is reported once.
-    fn reason(&mut self) -> JoinError {
-        self.take_reason()
-            .map_or_else(JoinError::cancelled, JoinError::panic)
-    }
-}
-
 fn discard<T>(value: T) {
     let _ = isolated(|| drop(value));
 }
 
-#[derive(Default)]
-struct SharedInbox {
-    returns: Returns,
-    data: Mutex<Inbox>,
-    vacancy: Arc<Vacancy>,
-    // Waiters for this inbox alone.
-    pinned: Arc<Vacancy>,
-}
-impl SharedInbox {
-    fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Inbox>> {
-        self.data.lock()
-    }
-}
-
-type Shard = Arc<SharedInbox>;
-
-// A reservation covers the inbox, run queue, and waiting or running future.
-struct Reservation(Weak<SharedInbox>);
-
-impl Reservation {
-    // Free the place. From here on a submission can take it. Whoever waits for
-    // one hears of it when the returned value is dropped.
-    fn free(self) -> Option<Freed> {
-        let shard = self.0.upgrade()?;
-        if shard.returns.publish() {
-            let waiter = shard.lock().unwrap().waiter.take();
-            if let Some(waker) = waiter {
-                waker.wake();
-            }
-        }
-        Some(Freed(shard))
-    }
-}
-
-// Tells whoever waits for a place, also when a panic drops it. Their wakers are
-// code of the user and can block, so nobody else may wait for this thread.
-struct Freed(Shard);
-
-impl Drop for Freed {
-    fn drop(&mut self) {
-        let Self(shard) = self;
-        shard.vacancy.released();
-        shard.pinned.offered();
-    }
-}
-
-// Keep this order: even when the executor shuts down before the first poll,
-// destroy the payload and release capacity before closing the result channel.
-pin_project_lite::pin_project! {
-struct Submitted<F: Future,O:Observer> {
-    #[pin]
-    payload: Option<F>,
-    reservation: Option<Reservation>,
-    result: reply::Completion<F::Output,O>,
-}
-
-impl<F: Future, O: Observer> PinnedDrop for Submitted<F, O> {
-    fn drop(mut this: Pin<&mut Self>) {
-        if this.as_mut().project().payload.is_some() {
-            this.settle(Panics::default(), None);
-        }
-    }
-}
-}
-impl<F: Future, O: Observer> Submitted<F, O> {
-    fn settle(self: Pin<&mut Self>, mut panics: Panics, value: Option<F::Output>) {
-        let this = self.project();
-        let outcome = panics.outcome(value);
-        let clean = panics.keeps_result(destroy(this.payload));
-        // Whoever has the result can use the place at once.
-        let freed = this.reservation.take().and_then(Reservation::free);
-        let (result, rejected) = after_cleanup(outcome, Err(panics.reason()), clean);
-        this.result.resolve(result);
-        drop(freed);
-        discard(rejected);
-        discard(panics);
-    }
-}
-impl<F: Future + Send, O: Observer> Job for Submitted<F, O>
-where
-    F::Output: Send,
-{
-    fn reservation(&mut self) -> &mut Reservation {
-        self.reservation.as_mut().unwrap()
-    }
-}
-
-impl<F: Future, O: Observer> Future for Submitted<F, O> {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let mut this = self.as_mut().project();
-        if !this.result.begin(cx) {
-            return Poll::Ready(());
-        }
-        let future = this.payload.as_mut().as_pin_mut().unwrap();
-        let mut panics = Panics::default();
-        let value = match caught(|| future.poll(cx)) {
-            Ok(Poll::Pending) => return Poll::Pending,
-            Ok(Poll::Ready(value)) => Some(value),
-            Err(payload) => {
-                panics.record(payload);
-                None
-            }
-        };
-        self.settle(panics, value);
-        Poll::Ready(())
-    }
-}
-
-// Discovery hints only. The two inbox locks still authorize each transfer.
-// Publish before checking idle, register before checking work. SeqCst keeps
-// the two checks from both missing the opposing publication.
-const WORD: usize = usize::BITS as usize;
-struct Bits(Box<[AtomicUsize]>);
-impl Bits {
-    fn new(n: usize) -> Self {
-        // With only one possible peer, direct notification and scanning
-        // are cheaper than maintaining discovery hints.
-        if n == 2 {
-            return Self(Box::default());
-        }
-        Self((0..n.div_ceil(WORD)).map(|_| AtomicUsize::new(0)).collect())
-    }
-
-    fn set(&self, id: usize) {
-        if self.0.is_empty() {
-            return;
-        }
-        self.0[id / WORD].fetch_or(1 << (id % WORD), Ordering::SeqCst);
-        // Use an explicit store-to-load barrier in both paths so Loom
-        // (which weakens SeqCst accesses) checks the same handshake.
-        fence(Ordering::SeqCst);
-    }
-
-    fn clear(&self, id: usize) -> bool {
-        if self.0.is_empty() {
-            return true;
-        }
-        let bit = 1 << (id % WORD);
-        self.0[id / WORD].fetch_and(!bit, Ordering::SeqCst) & bit != 0
-    }
-
-    // Snapshot one word at a time. A failed claim can only discard a stale
-    // hint. The worker accepting the notification always scans for itself.
-    fn peers(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
-        let first = id / WORD;
-        let candidates = (0..self.0.len()).flat_map(move |offset| {
-            let index = (first + offset) % self.0.len();
-            let mut bits = self.0[index].load(Ordering::SeqCst);
-            if first == index {
-                bits &= !(1 << (id % WORD));
-            }
-            std::iter::from_fn(move || {
-                if bits == 0 {
-                    return None;
-                }
-                let peer = index * WORD + bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                Some(peer)
-            })
-        });
-        self.0
-            .is_empty()
-            .then_some(id ^ 1)
-            .into_iter()
-            .chain(candidates)
-    }
-}
-
-struct Directory {
-    work: Bits,
-    idle: Bits,
-}
-
-/// A shareable submission endpoint. It does not keep worker threads alive.
-///
-/// # Listener task budget
-/// Run one listener in [`Runtime::block_on`] (no worker slot). Cap it at 32
-/// connection tasks. If each handler awaits one child, budget 32 parents +
-/// 32 children = 64 slots: two workers with 32 slots each for unpinned work.
-/// With only 32 slots, every parent could be waiting for a child to start.
-/// Add slots for background tasks and any shielded children that outlive
-/// their parents. Bound those separately: a replacement connection can arrive
-/// before the old child finishes.
+/// A clonable reference to the runtime's queues.
 #[derive(Clone)]
-pub struct Spawner {
-    shards: Arc<[Shard]>,
-    cursor: Arc<AtomicUsize>,
-    stealing: bool,
-    capacity: usize,
-    vacancy: Arc<Vacancy>,
-    directory: Option<Arc<Directory>>,
-}
-
+pub struct Spawner(engine::Spawner);
 impl Spawner {
-    /// Find the runtime that owns the current thread.
-    ///
-    /// Works in tasks on its workers, including their destructors, and in
-    /// the future driven by [`Runtime::block_on`]. A task that blocks on
-    /// another runtime sees that one until the call returns.
-    ///
-    /// # Errors
-    /// Fails on every other thread, including blocking pool threads and a
-    /// standalone [`LocalExecutor`].
-    ///
-    /// ```
-    /// use ritsu::runtime::{Runtime, Spawner};
-    ///
-    /// let runtime = Runtime::new(2, 8).unwrap();
-    /// let task = runtime.spawn(async {
-    ///     let child = Spawner::current().unwrap().spawn(async { 42 });
-    ///     child.unwrap().await.unwrap()
-    /// });
-    /// assert_eq!(runtime.block_on(task.unwrap()), Ok(42));
-    /// assert!(Spawner::current().is_err());
-    /// ```
+    /// Return the spawner of the current worker or enclosing block_on.
     pub fn current() -> Result<Self, NoRuntime> {
-        context::current()
+        engine::Spawner::entered().map(Self).ok_or(NoRuntime)
     }
-
-    /// Number of tasks that hold capacity: waiting for their first poll,
-    /// running, or suspended.
-    ///
-    /// A finished task no longer counts once its result is visible. Each
-    /// worker is counted at a slightly different time, so under load this is
-    /// an estimate, and a task that is being stolen can be missed or counted
-    /// twice. The result is exact while nothing is submitted, stolen or
-    /// finished. It costs nothing until called, then a short visit to every
-    /// worker. Futures driven by [`Runtime::block_on`] and tasks of a
-    /// [`LocalExecutor`] do not count.
+    /// Count tasks on all worker rolls, sampled one after another.
     pub fn outstanding_tasks(&self) -> usize {
-        let count = |id| self.outstanding_on(id).unwrap_or(0);
-        (0..self.shards.len()).map(count).sum()
+        (0..self.0.workers())
+            .filter_map(|i| self.outstanding_on(i))
+            .sum()
     }
-
-    /// Number of tasks that hold capacity of one worker, or None if the index
-    /// does not exist. See [`Self::outstanding_tasks`].
+    /// Count tasks listed here, including those executing elsewhere.
     pub fn outstanding_on(&self, worker: usize) -> Option<usize> {
-        let shard = self.shards.get(worker)?;
-        let mut inbox = shard.lock().unwrap();
-        shard.returns.drain(&mut inbox.live);
-        Some(inbox.live)
+        self.0.listed(worker)
     }
-
     /// Create a collection of owned children, joined as they finish.
     pub fn join_set<T>(&self) -> JoinSet<T> {
         JoinSet::new(self.clone())
@@ -372,52 +205,28 @@ impl Spawner {
         }
     }
 
-    /// Try each worker once, starting at a rotating index.
-    ///
-    /// Never waits for a free slot. A rejected future is returned in the error.
+    /// Submit or recover the unpolled future. Capacity is shared across workers.
     pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawn_observed(future)
+        let Some(seat) = self.0.try_seat() else {
+            return Err(SpawnError::new(
+                if self.0.is_open() {
+                    SpawnErrorKind::Full
+                } else {
+                    SpawnErrorKind::Closed
+                },
+                future,
+            ));
+        };
+        self.0
+            .submit(future, seat)
+            .map(RemoteTask)
+            .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
     }
-
-    fn spawn_observed<F, O: Observer>(
-        &self,
-        future: F,
-    ) -> Result<reply::Handle<F::Output, O>, SpawnError<F>>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        let workers = self.shards.len();
-        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % workers;
-        self.submit((start..workers).chain(0..start), future, self.stealing)
-    }
-
-    /// Wait for capacity on any worker, then submit as [`Self::spawn`] does.
-    ///
-    /// Returns the future in the error if the runtime closes first. That is
-    /// the only error.
-    ///
-    /// # Fairness
-    /// The first attempt does not queue behind earlier waiters. After that,
-    /// waiters are woken in the order they arrived and one per released slot.
-    /// A failed attempt keeps its place. A wakeup does not reserve the slot,
-    /// so any other submission can take it first. There is no bound on the
-    /// wait while others keep submitting.
-    ///
-    /// # Cancellation
-    /// Dropping the wait before it completes drops the future without polling
-    /// it, and passes on any wakeup it received. Nothing was submitted. A
-    /// waiter that was woken but is neither polled nor dropped can delay the
-    /// waiters behind it.
-    ///
-    /// # Deadlock
-    /// A task keeps its slot while it waits here. If every running task waits
-    /// for capacity, none of them can release any. See the
-    /// [listener task budget](Spawner#listener-task-budget).
+    /// Wait for room. The caller keeps its own place while waiting.
     pub fn spawn_wait<F>(
         &self,
         future: F,
@@ -426,36 +235,30 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.spawn_observed_wait(future)
+        self.wait(None, future)
     }
-
-    fn spawn_observed_wait<F, O: Observer>(
+    async fn wait<F>(
         &self,
+        worker: Option<usize>,
         future: F,
-    ) -> impl Future<Output = Result<reply::Handle<F::Output, O>, SpawnError<F>>> + use<'_, F, O>
+    ) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        admit_wait(&self.vacancy, future, |f| self.spawn_observed(f))
-    }
-
-    // Waiters of worker, or None if the index does not exist.
-    fn pinned(&self, worker: usize) -> Option<&Arc<Vacancy>> {
-        self.shards.get(worker).map(|shard| &shard.pinned)
-    }
-
-    fn answer_waiters(&self) {
-        self.vacancy.closed();
-        for shard in self.shards.iter() {
-            shard.pinned.closed();
+        if worker.is_some_and(|i| i >= self.0.workers()) {
+            return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
+        let seat = match self.0.retry_seat().await {
+            Ok(seat) => seat,
+            Err(_) => return Err(SpawnError::new(SpawnErrorKind::Closed, future)),
+        };
+        self.0
+            .submit(future, seat)
+            .map(RemoteTask)
+            .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
     }
-
-    /// Assign the task exclusively to a zero-based worker index.
-    ///
-    /// Never waits for a free slot. A rejected future is returned in the error.
-    /// See [`Self::spawn_on_wait`] for the waiting form.
+    /// Validate the index, without pinning the task to that worker.
     pub fn spawn_on<F>(
         &self,
         worker: usize,
@@ -465,15 +268,12 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if worker >= self.shards.len() {
+        if worker >= self.0.workers() {
             return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
-        self.submit(std::iter::once(worker), future, false)
+        self.spawn(future)
     }
-
-    /// Admit only at this index. Other workers may claim the job before it
-    /// starts if work stealing is enabled. A rejected future is returned in
-    /// the error. See [`Self::spawn_preferred_wait`] for the waiting form.
+    /// Validate the index, without pinning the task to that worker.
     pub fn spawn_preferred<F>(
         &self,
         worker: usize,
@@ -483,43 +283,12 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if worker >= self.shards.len() {
+        if worker >= self.0.workers() {
             return Err(SpawnError::new(SpawnErrorKind::InvalidWorker, future));
         }
-        self.submit(std::iter::once(worker), future, self.stealing)
+        self.spawn(future)
     }
-
-    /// Wait for capacity on one worker, then submit as [`Self::spawn_on`]
-    /// does.
-    ///
-    /// Returns the future in the error at once if the index does not exist,
-    /// or if the runtime closes first. There is no other error.
-    ///
-    /// # Fairness and cancellation
-    /// As for [`Self::spawn_wait`], with one line of waiters per worker. The
-    /// line is shared with [`Self::spawn_preferred_wait`]. A free slot is
-    /// offered to the oldest waiter in this line and to the oldest one in
-    /// `spawn_wait`, and the first to submit takes it.
-    ///
-    /// # Deadlock
-    /// A task that waits here for its own worker keeps a slot on it. If every
-    /// task on that worker does so, none of them can continue, even while
-    /// other workers are idle.
-    ///
-    /// ```
-    /// use ritsu::Runtime;
-    ///
-    /// let runtime = Runtime::new(2, 1).unwrap();
-    /// let spawner = runtime.spawner();
-    /// let last = runtime.block_on(async {
-    ///     for i in 0..8 {
-    ///         // Capacity is one, so this waits for the previous task.
-    ///         spawner.spawn_on_wait(1, async move { i }).await.unwrap().detach();
-    ///     }
-    ///     spawner.spawn_on_wait(1, async { 8 }).await.unwrap().await
-    /// });
-    /// assert_eq!(last, Ok(8));
-    /// ```
+    /// Validate the index, without pinning the task to that worker.
     pub fn spawn_on_wait<F>(
         &self,
         worker: usize,
@@ -529,18 +298,9 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        // The submission refuses an index that does not exist.
-        let line = self.pinned(worker).unwrap_or(&self.vacancy);
-        admit_wait(line, future, move |f| self.spawn_on(worker, f))
+        self.wait(Some(worker), future)
     }
-
-    /// Wait for capacity on one worker, then submit as
-    /// [`Self::spawn_preferred`] does.
-    ///
-    /// It never falls back to another worker for admission. With work
-    /// stealing, an idle worker that takes a queued task from this one frees
-    /// a slot here. Errors, fairness, cancellation and the risk of deadlock
-    /// are those of [`Self::spawn_on_wait`].
+    /// Validate the index, without pinning the task to that worker.
     pub fn spawn_preferred_wait<F>(
         &self,
         worker: usize,
@@ -550,298 +310,16 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        // The submission refuses an index that does not exist.
-        let line = self.pinned(worker).unwrap_or(&self.vacancy);
-        admit_wait(line, future, move |f| self.spawn_preferred(worker, f))
-    }
-
-    fn submit<F, O: Observer>(
-        &self,
-        targets: impl Iterator<Item = usize>,
-        future: F,
-        movable: bool,
-    ) -> Result<reply::Handle<F::Output, O>, SpawnError<F>>
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        let mut kind = SpawnErrorKind::Closed;
-        for id in targets {
-            let shard = &self.shards[id];
-            let mut inbox = shard.lock().unwrap();
-            if inbox.refusing || inbox.closed {
-                continue;
-            }
-            shard.returns.drain(&mut inbox.live);
-            if inbox.live == self.capacity {
-                kind = SpawnErrorKind::Full;
-                continue;
-            }
-            let reservation = Reservation(Arc::downgrade(shard));
-            let (result, join) = reply::pair();
-            let job = Box::new(Submitted {
-                payload: Some(future),
-                reservation: Some(reservation),
-                result,
-            });
-            admit_live(&mut inbox.live);
-            inbox.queue.push_back(Entry { movable, job }, movable);
-            if let Some(dir) = &self.directory {
-                if movable {
-                    inbox.movable += 1;
-                    if inbox.movable == 1 {
-                        dir.work.set(id);
-                    }
-                }
-                if inbox.queue.len() == 1 {
-                    dir.idle.clear(id);
-                }
-            }
-            let waiter = inbox.waiter.take();
-            drop(inbox);
-            if let Some(waker) = waiter {
-                waker.wake();
-            }
-            if movable {
-                let dir = self.directory.as_ref().unwrap();
-                for peer in dir.idle.peers(id) {
-                    if dir.idle.clear(peer) {
-                        let waiter = self.shards[peer].lock().unwrap().waiter.take();
-                        if let Some(waker) = waiter {
-                            waker.wake();
-                            break;
-                        }
-                    }
-                }
-            }
-            return Ok(join);
-        }
-        Err(SpawnError::new(kind, future))
+        self.wait(Some(worker), future)
     }
 }
-
-// Try once, then queue on the vacancy that hears of every slot submit can use.
-fn admit_wait<'a, F, T, S>(
-    vacancy: &'a Arc<Vacancy>,
-    future: F,
-    submit: S,
-) -> impl Future<Output = Result<T, SpawnError<F>>> + use<'a, F, T, S>
-where
-    S: Fn(F) -> Result<T, SpawnError<F>>,
-{
-    // The only place for the future, before and during the wait. A second
-    // variable inside would double the size.
-    let mut future = Some(future);
-    async move {
-        crate::coop::checkpoint().await;
-        let first = future.take().expect("stored above");
-        future = match submit(first) {
-            Err(error) if error.is_full() => Some(error.into_inner()),
-            done => return done,
-        };
-        let mut ticket = Ticket::new(vacancy.clone());
-        poll_fn(|cx| {
-            ticket.register(cx.waker().clone());
-            let next = future.take().expect("polled after completion");
-            match submit(next) {
-                Err(error) if error.is_full() => {
-                    future = Some(error.into_inner());
-                    Poll::Pending
-                }
-                done => Poll::Ready(done),
-            }
-        })
-        .await
-    }
-}
-
-impl Spawner {
-    // Reject later submissions and answer those waiting for capacity.
-    fn refuse(&self) {
-        for shard in self.shards.iter() {
-            shard.lock().unwrap().refusing = true;
-        }
-        self.answer_elsewhere();
-    }
-
-    // The same as answer_waiters on a thread of its own, for a caller with a
-    // limit. The wakers are code of the user and can block. Call after the
-    // inboxes refuse, so that nobody new has to be told.
-    fn answer_elsewhere(&self) {
-        let mut lines = self.shards.iter().map(|shard| &shard.pinned);
-        if self.vacancy.is_empty() && lines.all(|line| line.is_empty()) {
-            return;
-        }
-        let spawner = self.clone();
-        let thread = thread::Builder::new().name("ritsu-refusals".into());
-        if thread.spawn(move || spawner.answer_waiters()).is_err() {
-            self.answer_waiters();
-        }
-    }
-
-    // Whether no task is left. Call after refuse, so that this stays true.
-    fn vacated(&self) -> bool {
-        // A steal moves a reservation between inboxes, so look at all of
-        // them at once. Steals use the same ascending lock order.
-        let mut held = Vec::with_capacity(self.shards.len());
-        for shard in self.shards.iter() {
-            let mut inbox = shard.lock().unwrap();
-            shard.returns.drain(&mut inbox.live);
-            if inbox.live != 0 {
-                return false;
-            }
-            held.push(inbox);
-        }
-        true
-    }
-}
-
-fn close(shard: &Shard) {
-    let waiter = {
-        let mut inbox = shard.lock().unwrap();
-        inbox.closed = true;
-        inbox.waiter.take()
-    };
-    if let Some(waker) = waiter {
-        waker.wake();
-    }
-}
-
-struct Owner(Shard, usize, Option<Arc<Directory>>);
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        close(&self.0);
-        self.0.vacancy.closed();
-        self.0.pinned.closed();
-        if let Some(dir) = &self.2 {
-            dir.work.clear(self.1);
-            dir.idle.clear(self.1);
-        }
-        let discarded = std::mem::take(&mut self.0.lock().unwrap().queue);
-        drop(discarded);
-    }
-}
-
-impl Spawner {
-    fn steal(&self, id: usize) -> Option<Entry> {
-        let local = &self.shards[id];
-        let dir = self.directory.as_ref()?;
-        for victim in dir.work.peers(id) {
-            let remote = &self.shards[victim];
-            // Lock both inboxes in index order. Transfer the reservation
-            // atomically with removing the job, before any local polling.
-            let (mut dst, mut src) = if id < victim {
-                (local.lock().unwrap(), remote.lock().unwrap())
-            } else {
-                let src = remote.lock().unwrap();
-                (local.lock().unwrap(), src)
-            };
-            local.returns.drain(&mut dst.live);
-            if dst.closed || dst.live == self.capacity || !dst.queue.is_empty() {
-                break;
-            }
-            if !src.closed && src.movable > 0 {
-                if let Some(mut entry) = src.queue.steal() {
-                    entry.job.reservation().0 = Arc::downgrade(local);
-                    src.movable -= 1;
-                    if src.movable == 0 {
-                        dir.work.clear(victim);
-                    }
-                    dir.idle.clear(id);
-                    transfer_live(&mut src.live, &mut dst.live);
-                    drop((src, dst));
-                    // Total capacity is unchanged, but a waiter scanning both
-                    // inboxes could have found each full at the wrong moment.
-                    local.vacancy.released();
-                    // The victim itself did gain a slot.
-                    remote.pinned.offered();
-                    return Some(entry);
-                }
-            }
-        }
-        None
-    }
-}
-
-enum Dispatch {
-    Stop,
-    Wait,
-    Admit(Entry, bool),
-}
-
-fn dispatch(owner: &Owner, id: usize, pool: Option<&Spawner>, waiter: &Waker) -> Dispatch {
-    let mut inbox = owner.0.lock().unwrap();
-    if inbox.closed {
-        return Dispatch::Stop;
-    }
-    inbox.waiter.get_or_insert_with(|| waiter.clone());
-    let job = inbox.queue.pop_front();
-    let more = !inbox.queue.is_empty();
-    let mut scan = false;
-    if let Some(pool) = pool {
-        let dir = pool.directory.as_ref().unwrap();
-        if job.as_ref().is_some_and(|e| e.movable) {
-            inbox.movable -= 1;
-            if inbox.movable == 0 {
-                dir.work.clear(id);
-            }
-        }
-        if job.is_none() && owner.0.returns.can_scan(&mut inbox.live, pool.capacity) {
-            dir.idle.set(id);
-            scan = true;
-        }
-    }
-    drop(inbox);
-    let job = if scan { pool.unwrap().steal(id) } else { job };
-    // A successful transfer ran vacancy callbacks after unlocking. They
-    // can block until after a bounded shutdown has abandoned this worker.
-    // Recheck before installing the job. Drop it outside the inbox lock.
-    if scan && job.is_some() && owner.0.lock().unwrap().closed {
-        return Dispatch::Stop;
-    }
-    match job {
-        Some(entry) => Dispatch::Admit(entry, more || pool.is_some()),
-        None => Dispatch::Wait,
-    }
-}
-
-fn drive(owner: Owner, id: usize, pool: Option<Spawner>, driver: Option<Driver>) {
-    let executor = LocalExecutor::with_driver(driver);
-    let admit = poll_fn(|cx| {
-        match dispatch(&owner, id, pool.as_ref(), cx.waker()) {
-            Dispatch::Stop => return Poll::Ready(()),
-            Dispatch::Wait => {}
-            Dispatch::Admit(entry, rescan) => {
-                executor.admit(Box::into_pin(entry.job));
-                // One admission per root poll leaves one tick for local jobs.
-                if rescan {
-                    cx.waker().wake_by_ref();
-                }
-            }
-        }
-        Poll::Pending
-    });
-    executor.run_until_stopped(admit, 0, || owner.0.lock().unwrap().closed);
-}
-
-/// A fixed set of worker threads. Started tasks stay on their owner.
-///
-/// Some threads serve the whole process: one for sockets and one for timers that are used outside
-/// of a runtime, and one for child processes. The first also helps the blocked workers of every
-/// runtime. **So a [`Waker`] of your own must not block.** One that does can hold up
-/// other runtimes too.
+/// A pool of up to 64 workers sharing one admission limit.
 pub struct Runtime {
+    inner: engine::Runtime,
     spawner: Spawner,
-    threads: Vec<JoinHandle<()>>,
-    exits: Arc<shutdown::Exits>,
-    io: IoDriver,
-    polling: usize,
 }
-
 impl Runtime {
-    /// Start fixed-owner workers with a positive per-worker limit on
-    /// outstanding tasks. See [`Self::builder`] for other options.
+    /// Start workers sharing a limit of workers times capacity. See [`Self::builder`] for other options.
     pub fn new(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
         Self::builder()
             .workers(workers)
@@ -849,7 +327,7 @@ impl Runtime {
             .build()
     }
 
-    /// Enable stealing of unstarted jobs except those pinned by Spawner::spawn_on.
+    /// Compatibility spelling of [`Runtime::new`].
     pub fn with_work_stealing(workers: usize, capacity_per_worker: usize) -> io::Result<Self> {
         Self::builder()
             .workers(workers)
@@ -864,71 +342,25 @@ impl Runtime {
     }
 
     fn start(config: RuntimeBuilder) -> io::Result<Self> {
-        let RuntimeBuilder {
-            workers,
-            capacity,
-            stealing,
-            name,
-            io,
-        } = config;
-        let vacancy = Arc::<Vacancy>::default();
-        let mut runtime = Self {
-            spawner: Spawner {
-                shards: (0..workers)
-                    .map(|_| {
-                        Arc::new(SharedInbox {
-                            vacancy: vacancy.clone(),
-                            ..SharedInbox::default()
-                        })
-                    })
-                    .collect(),
-                cursor: Arc::default(),
-                stealing,
-                capacity,
-                vacancy,
-                directory: stealing.then(|| {
-                    Arc::new(Directory {
-                        work: Bits::new(workers),
-                        idle: Bits::new(workers),
-                    })
-                }),
-            },
-            threads: Vec::with_capacity(workers),
-            exits: shutdown::Exits::new(workers),
-            io,
-            polling: 0,
-        };
-        for id in 0..workers {
-            let pool = runtime.spawner.clone();
-            let owner = Owner(pool.shards[id].clone(), id, pool.directory.clone());
-            let exits = runtime.exits.clone();
-            // Fall back to the reactor thread, one worker at a time.
-            let driver = match io {
-                IoDriver::Worker => Driver::new().ok(),
-                IoDriver::ReactorThread => None,
-            };
-            runtime.polling += usize::from(driver.is_some());
-            let worker = thread::Builder::new()
-                .name(format!("{name}-{id}"))
-                .spawn(move || {
-                    // Dropped last. The thread is then done with user code.
-                    let _exit = exits.enter(id);
-                    // Outlives every task, so destructors can use it too.
-                    let _context = context::enter(pool.clone());
-                    drive(owner, id, stealing.then_some(pool), driver);
-                })?;
-            runtime.threads.push(worker);
-        }
-        Ok(runtime)
+        let limit = config
+            .workers
+            .checked_mul(config.capacity)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "capacity overflow"))?;
+        let inner = engine::Builder::new(config.workers)
+            .thread_name(config.name)
+            .limit(limit)
+            .build()?;
+        let spawner = Spawner(inner.spawner());
+        Ok(Self { inner, spawner })
     }
-
-    /// Number of workers that wait for their own sockets. This is lower than
-    /// the number of workers if some could not set this up. It is zero with
-    /// [`IoDriver::ReactorThread`] and on targets other than Linux and macOS.
+    /// Number of workers capable of polling native sockets.
     pub fn polling_workers(&self) -> usize {
-        self.polling
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            self.spawner.0.workers()
+        } else {
+            0
+        }
     }
-
     /// Number of tasks that hold capacity. See [`Spawner::outstanding_tasks`].
     pub fn outstanding_tasks(&self) -> usize {
         self.spawner.outstanding_tasks()
@@ -960,27 +392,14 @@ impl Runtime {
     {
         self.spawner.spawn_wait(future)
     }
-
-    /// Drive a future on the calling thread until it finishes.
-    ///
-    /// The future may hold non-Send values and borrow local ones. It runs on
-    /// a [`LocalExecutor`], uses no worker and takes no capacity. Tasks it
-    /// submits run on the workers and continue after this call returns.
-    /// [`Spawner::current`] finds this runtime inside the future.
-    ///
-    /// # Panics
-    /// Propagates a panic of the future. Panics when called from one of this
-    /// runtime's own workers, which would stop the tasks being waited for.
-    /// Await a task there instead.
+    /// Drive a borrowing root on this thread. Panics on a worker of this runtime.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         assert!(
-            self.current_worker().is_none(),
+            self.inner.own_worker().is_none(),
             "Runtime::block_on called on a worker of the same runtime"
         );
-        let _context = context::enter(self.spawner());
-        LocalExecutor::with_io_driver(self.io).run_until(future)
+        self.inner.block_on(future)
     }
-
     /// Create a collection of owned children, joined as they finish.
     pub fn join_set<T>(&self) -> JoinSet<T> {
         self.spawner.join_set()
@@ -990,28 +409,27 @@ impl Runtime {
     pub fn group<T>(&self) -> TaskGroup<T> {
         self.spawner.group()
     }
-
-    // Tell every worker to exit after its current poll. Repeating is harmless.
-    // The caller answers the waiters.
-    fn stop(&self) {
-        for shard in self.spawner.shards.iter() {
-            close(shard);
-        }
+    /// Cancel outstanding work and wait for workers other than the caller.
+    pub fn shutdown(self) {
+        drop(self.inner)
     }
-}
-
-impl Drop for Runtime {
-    fn drop(&mut self) {
-        self.stop();
-        // The forms with a limit have done it, and end here as well.
-        if !self.threads.is_empty() {
-            self.spawner.answer_waiters();
-        }
-        for worker in self.threads.drain(..) {
-            if worker.thread().id() != thread::current().id() {
-                let _ = worker.join();
-            }
-        }
+    /// Cancel work and report workers still busy at the deadline.
+    pub fn shutdown_timeout(self, limit: Duration) -> Result<(), ShutdownTimeout> {
+        self.inner.shutdown(limit).map_err(Into::into)
+    }
+    /// Request cancellation without waiting for the workers.
+    pub fn shutdown_background(self) {
+        self.inner.shutdown_background()
+    }
+    /// Close admission and allow a grace period before bounded cancellation.
+    pub fn shutdown_graceful(
+        self,
+        grace: Duration,
+        limit: Duration,
+    ) -> Result<(), ShutdownTimeout> {
+        self.inner
+            .shutdown_graceful(grace, limit)
+            .map_err(Into::into)
     }
 }
 
@@ -1075,7 +493,16 @@ impl<T: Send + 'static> TaskGroup<T> {
     pub async fn join_next(&mut self) -> Option<Result<T, JoinError>> {
         let child = self.children.front_mut()?;
         crate::coop::checkpoint().await;
-        let result = child.wait().await;
+        struct Wait<'a, T: Send + 'static>(&'a mut RemoteTask<T>);
+        impl<T: Send + 'static> Drop for Wait<'_, T> {
+            fn drop(&mut self) {
+                self.0 .0.unregister();
+            }
+        }
+        let result = {
+            let wait = Wait(child);
+            (&mut *wait.0).await
+        };
         // No suspension between consuming the result and retiring its handle.
         drop(verus_async::completion_queue::take_ready(
             &mut self.children,
@@ -1098,44 +525,3 @@ impl<T: Send + 'static> TaskGroup<T> {
 mod join_set;
 mod ready;
 pub use join_set::JoinSet;
-
-#[cfg(test)]
-mod tests {
-    use super::{Bits, WORD};
-
-    #[test]
-    fn a_freed_place_bypasses_busy_inbox_without_armed_thief() {
-        use super::{Arc, Reservation, Shard};
-        let shard = Shard::default();
-        let mut guard = shard.lock().unwrap();
-        guard.live = 2;
-        let reservation = Reservation(Arc::downgrade(&shard));
-        let (send, recv) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            drop(reservation.free());
-            let _ = send.send(());
-        });
-        let completed = recv.recv_timeout(std::time::Duration::from_secs(5));
-        shard.returns.drain(&mut guard.live);
-        let remaining = guard.live;
-        drop(guard);
-        worker.join().unwrap();
-        completed.unwrap();
-        assert_eq!(remaining, 1);
-    }
-
-    #[test]
-    fn directory_wraps_across_words_and_excludes_self() {
-        let hints = Bits::new(2 * WORD + 1);
-        for id in [0, WORD - 1, WORD, 2 * WORD] {
-            hints.set(id);
-        }
-        assert_eq!(
-            hints.peers(WORD).collect::<Vec<_>>(),
-            [2 * WORD, 0, WORD - 1]
-        );
-        assert!(hints.clear(2 * WORD));
-        assert!(!hints.clear(2 * WORD));
-        assert_eq!(hints.peers(0).collect::<Vec<_>>(), [WORD - 1, WORD]);
-    }
-}

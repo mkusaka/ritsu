@@ -367,16 +367,17 @@ def set_steps(exact, join_set, children, ready, others):
     # The set itself works with any handle. JoinSet passes each call on, and these wrappers
     # are fixed as well, so that the statements below are what a JoinSet runs.
     #
-    # The proof covers this combined text for the handle of the present core, whose
-    # poll_member it reads from reply.rs. For any other handle, crates/ritsu/proofs/children.rs
-    # proves the set from a contract of poll_member.
+    # The queue proof assumes the Member contract, as in proofs/children.rs.
     for name, wanted in (("get", "self.tasks.get(key)"), ("get_mut", "self.tasks.get_mut(key)"),
                          ("values", "self.tasks.values()")):
         exact(children, name, wanted)
     exact(join_set, "join_next", "self.tasks.join_next()")
-    exact(join_set, "poll_member", "reply::Handle::poll_member(self, make)")
-    exact(join_set, "signal", "Completion::signal(self);")
-    for text, field in ((join_set, "tasks: ReadySet<reply::Handle<T, Completion>>,"),
+    exact(join_set, "poll_member", """
+        let waker=if self.0.is_finished() {Waker::noop().clone()} else {Waker::from(Arc::new(make()))};
+        Pin::new(self).poll(&mut Context::from_waker(&waker))
+    """)
+    exact(ready, "wake", "self.ready.push(self.key);")
+    for text, field in ((join_set, "tasks: ReadySet<RemoteTask<T>>,"),
                         (children, "tasks: Arena<H>,")):
         if text.count(field) != 1:
             raise ValueError(f"review the storage of a JoinSet: {field}")
@@ -400,9 +401,9 @@ def set_steps(exact, join_set, children, ready, others):
             None=>Poll::Pending,
         }
     """)
-    exact(join_set, "abort_handle", "self.tasks.get(key).map(reply::Handle::abort_handle)")
+    exact(join_set, "abort_handle", "self.tasks.get(key).map(RemoteTask::abort_handle)")
     exact(join_set, "compact_abort_handle",
-          "self.tasks.get_mut(key).map(reply::Handle::compact_abort_handle)")
+          "self.tasks.get_mut(key).map(RemoteTask::compact_abort_handle)")
     push = exact(children, "push", """
         let waiter={
             let mut guard=self.0.lock().unwrap();
@@ -419,26 +420,26 @@ def set_steps(exact, join_set, children, ready, others):
         self.ready.push(key);
         key
     """)
-    exact(join_set, "spawn<F>", "Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))")
-    # The same synchronous suffix after the worker accepts or rejects
-    # the child. The wait and the cancellation of a waiting submission are
-    # verified separately by the worker admission client.
+    exact(join_set, "spawn<F>", "Ok(self.tasks.insert(self.spawner.spawn(future)?))")
+    # Admission itself is outside this projection.
     exact(join_set, "spawn_wait<F>", """
-        let admission=self.spawner.spawn_observed_wait(future);
+        let admission=self.spawner.spawn_wait(future);
         crate::future::map(admission, |task| Ok(self.tasks.insert(task?)))
     """)
     # The proof knows insert only as a part of these two spawns.
     if join_set.count("self.tasks.insert(") != 2 or children.count("fn insert(") != 1:
         raise ValueError("review every caller of ReadySet::insert")
     # The module, its one user and the export for the prototype.
+    # The shell builds its own group from these same files, not a public JoinSet.
+    uses = {"internal.rs": 1, "core/base.rs": 1, "core/group.rs": 4}
     for name, text in others.items():
-        if text.count("ReadySet") != (name == "internal.rs"):
+        if text.count("ReadySet") != uses.get(name, 0):
             raise ValueError(f"the arena proof does not cover the ReadySet in {name}")
     # A rejection returns before the call of insert, because the argument comes first. So the
     # body of a spawn is that of insert with the argument in its place and the result in Ok.
     if not insert.endswith("key") or insert.count("(task)") != 1:
         raise ValueError("review the composition of spawn and insert")
-    immediate = insert.replace("(task)", "(self.spawner.spawn_observed(future)?)")
+    immediate = insert.replace("(task)", "(self.spawner.spawn(future)?)")
     immediate = immediate[:-len("key")] + "Ok(key)"
     exact(join_set, "abort_all", """
         for task in self.tasks.values() {
@@ -466,12 +467,12 @@ def set_steps(exact, join_set, children, ready, others):
 
 
 # Changes that set_steps has to refuse: the file, the text and what replaces it.
-SPAWN = "Ok(self.tasks.insert(self.spawner.spawn_observed(future)?))"
+SPAWN = "Ok(self.tasks.insert(self.spawner.spawn(future)?))"
 WAITED = "Ok(self.tasks.insert(task?))"
 PUBLISH = "        self.ready.push(key);\n        key\n"
 SET_CHANGES = (
-    ("set", SPAWN, "self.tasks.insert(self.spawner.spawn_observed(future)?);\n" + SPAWN),
-    ("set", SPAWN, "let task = self.spawner.spawn_observed(future)?;\nself.abort_all();\n"
+    ("set", SPAWN, "self.tasks.insert(self.spawner.spawn(future)?);\n" + SPAWN),
+    ("set", SPAWN, "let task = self.spawner.spawn(future)?;\nself.abort_all();\n"
                    "Ok(self.tasks.insert(task))"),
     ("set", SPAWN, "if self.is_empty() { return Err(full(future)); }\n" + SPAWN),
     ("set", SPAWN, SPAWN.replace("future", "other")),
@@ -480,8 +481,8 @@ SET_CHANGES = (
     ("set", "impl<T: Send + 'static> JoinSet<T> {",
      "impl<T: Send + 'static> JoinSet<T> {\nfn adopt(&mut self, task: Task<T>) { self.tasks.insert(task); }"),
     ("set", "self.tasks.join_next()", "self.tasks.join_other()"),
-    ("set", "reply::Handle::poll_member(self, make)", "Poll::Pending"),
-    ("set", "Completion::signal(self);", "drop(self);"),
+    ("set", "Pin::new(self).poll(&mut Context::from_waker(&waker))", "Poll::Pending"),
+    ("ready", "fn wake(self: Arc<Self>)", "fn ignored(self: Arc<Self>)"),
     ("set", "task.abort();", ""),
     ("set", "tasks: ReadySet<", "tasks: OtherSet<"),
     ("children", PUBLISH, "        key\n"),
@@ -549,7 +550,6 @@ def join_client(exact):
     (HERE / "proofs/strong.rs").read_text()
     (HERE / "proofs/support/strong_steps.rs").read_text()
     join_set = (runtime / "join_set.rs").read_text()
-    reply = (runtime / "reply.rs").read_text()
     children = without_ghosts((runtime / "children.rs").read_text())
     ready = (runtime / "ready.rs").read_text()
     # Every other source, because the proof knows one user of the set only.
@@ -559,45 +559,7 @@ def join_client(exact):
               if path not in (runtime / "children.rs", runtime / "ready.rs", runtime / "join_set.rs")}
     withdraw, register, push, immediate, join_next = set_steps(exact, join_set, children, ready, others)
     refuse_set_changes(exact, join_set, children, ready, others)
-    poll = exact(reply, "poll_member", """
-        let Some(handle)=self.0.as_ref() else {return Poll::Ready(Err(JoinError::cancelled()));};
-        let mut pair=handle.state().lock().unwrap();
-        let observer=matches!(pair.result,Slot::Waiting(_)).then(make);
-        let (previous,unused)=observe(&mut pair.result,observer);
-        drop(pair);
-        drop(release_receipt(&mut self.0,&previous));
-        drop(unused);
-        match previous {
-            Slot::Waiting(_)=>Poll::Pending,
-            Slot::Finished(value)=>Poll::Ready(value),
-            Slot::Taken=>unreachable!("one join consumer"),
-        }
-    """)
-    # Project the handle's stored result as the exclusively borrowed
-    # Slot. Preserve the production receipt and observer sequencing.
-    for site, implementation in (
-        ("let Some(handle) = self.0.as_ref() else", "let Some(_handle)=task.0.as_ref() else"),
-        ("return Poll::Ready(Err(JoinError::cancelled()));", "assert(false); return None;"),
-        ("let mut pair = handle.state().lock().unwrap();",
-         "let ghost mut guarded=true; let pair=&mut task.1;"),
-        ("matches!(pair.result, Slot::Waiting(_)).then(make)",
-         "match &*pair {Slot::Waiting(_)=>Some(key),_=>None}"),
-        ("&mut pair.result", "pair"),
-        ("drop(pair);", "proof {guarded=false;}"),
-        ("drop(release_receipt(&mut self.0, &previous));",
-         "assert(!guarded); let handle=release_receipt(&mut task.0,&previous);"),
-        ("drop(unused);", "assert(unused.is_none());"),
-        ("Poll::Pending", "None"),
-        ("Poll::Ready(value)", "Some((handle.unwrap(),value))"),
-        ('unreachable!("one join consumer")', "{assert(false);None}"),
-    ):
-        if poll.count(site) != 1:
-            raise ValueError(f"review poll_member transition {site}")
-        poll = poll.replace(site, implementation)
     client = (HERE / "proofs/support/join_arena.rs").read_text()
-    if client.count("NATIVE_POLL_MEMBER") != 1:
-        raise ValueError("review poll_member projection")
-    client = client.replace("NATIVE_POLL_MEMBER", poll)
 
     def project_next(marker, body, substitutions):
         if client.count(marker) != 1:
@@ -609,7 +571,7 @@ def join_client(exact):
         return client.replace(marker, body)
 
     client = project_next("NATIVE_ADMIT_BODY", immediate, (
-        ("let key = self.tasks.insert(self.spawner.spawn_observed(future)?);", """
+        ("let key = self.tasks.insert(self.spawner.spawn(future)?);", """
             let handle=match submission {
                 Ok(handle)=>handle,
                 Err(error)=>{
@@ -656,99 +618,6 @@ def join_client(exact):
         ("let mut guard = self.0.lock().unwrap();", ""),
         (decomposition, "let waiter=&mut *observer;"),
         ("waiter.wake();", "return Some(waiter);"),
-    ))
-    member_impl = reply.split("impl<T, O> Handle<T, O> {", 1)[1]
-    abort = exact(member_impl, "abort", """
-        if let Some(handle)=self.0.as_ref() {
-            handle.request();
-        }
-    """)
-    client = project_next("NATIVE_ABORT_MEMBER", abort, (
-        ("self.0.as_ref()", "member.0.as_ref()"),
-        ("handle.request();", """
-            let mut field=handle.replace(Tracked(permission),None);
-            assert(permission.value().is_none());
-            let result=request_worker(&mut field);
-            assert(field.is_none());
-            return result;
-        """),
-    ))
-    native = reply.split("impl<T, O> Cancel for Mutex<Pair<T, O>> {", 1)[1]
-    request = exact(native, "request", """
-        let waiter=disarm(&mut self.lock().unwrap().worker);
-        if let Some(waker)=waiter {
-            waker.wake();
-        }
-    """)
-    client = project_next("NATIVE_REQUEST", request, (
-        ("let waiter = disarm(&mut self.lock().unwrap().worker);",
-         "let waiter = disarm(worker); assert(worker.is_none());"),
-        ("waker.wake();", "return Some(waker);"),
-    ))
-    resolution = exact(reply, "resolve<T, O: Observer>", """
-        let mut pair=shared.lock().unwrap();
-        let Pair{worker,result}=&mut *pair;
-        let (old,outcome)=resolve_pair(worker,result,value);
-        drop(pair);
-        drop(old);
-        match outcome {
-            Ok(Some(waiter))=>{let _=isolated(||waiter.signal());}
-            Ok(None)=>{}
-            Err(value)=>discard(value),
-        }
-    """)
-    # Return the worker and callback separately for delivery by the
-    # caller. The native suffix above pins their post-unlock order.
-    prefix = resolution[:resolution.index("drop(old);")]
-    client = project_next("NATIVE_RESOLVE", prefix, (
-        ("let mut pair = shared.lock().unwrap();", "let ghost mut paired=true;"),
-        ("let Pair { worker, result } = &mut *pair;", ""),
-        ("let (old, outcome)", "let (retired, outcome)"),
-        ("drop(pair);", "proof {paired=false;}"),
-    ))
-    dispatch_outcome = resolution[resolution.index("match outcome"):]
-    client = project_next("NATIVE_POST_UNLOCK", dispatch_outcome, (
-        ("match outcome", "match notification"),
-        ("Ok(Some(waiter))", "Ok(Some(callback))"),
-        ("let _ = isolated(|| waiter.signal());", """
-            assert(callback==key && !old(queue)@.contains(key));
-            proof {
-                assert forall|i:int| #![trigger old(queue)@[i]] 0<=i<old(queue)@.len()
-                    implies old(queue)@[i].index!=key.index by {
-                    let other=old(queue)@[i];
-                    assert(probeable(old(tasks),other));
-                    if other.index==key.index {assert(other==key);assert(false);}
-                }
-                add_probe(tasks,old(queue)@,key);
-            }
-            let notified=push_key(queue,waiter,callback);
-            assert(queue@.len()==old(queue)@.len()+1);
-            assert(queue@[queue@.len()-1]==key);
-            notified
-        """),
-        ("Ok(None) => {}", "Ok(None) => None,"),
-        ("Err(value) => discard(value),", "Err(_)=>{assert(false);None},"),
-    ))
-    withdraw_member = exact(reply, "take_withdrawal", """
-        let mut pair=self.0.as_ref()?.state().lock().unwrap();
-        let Pair{worker,result}=&mut *pair;
-        Some(withdraw_pair(worker,result))
-    """)
-    handle_drop = reply.split("impl<T, O> Drop for Handle<T, O> {", 1)[1]
-    handle_drop = handle_drop.split("impl<T> Future for Handle<T, Waker>", 1)[0]
-    exact(handle_drop, "drop", """
-        let Some((waiter,previous))=self.take_withdrawal() else {return;};
-        if let Some(waker)=waiter {
-            waker.wake();
-        }
-        discard(previous);
-    """)
-    client = project_next("NATIVE_WITHDRAW_MEMBER", withdraw_member, (
-        ("let mut pair = self.0.as_ref()?.state().lock().unwrap();", """
-            let Some(held)=member.0.as_mut() else {return None;};
-        """),
-        ("let Pair { worker, result } = &mut *pair;",
-         "let worker=&mut held.1; let result=&mut member.1;"),
     ))
     # One iteration after checkpoint. Rechecking starts just after
     # publication won a race with an initially empty fast-path pop.

@@ -1,10 +1,9 @@
 //! A clock that tests can stop and move. It replaces the process-wide clock
 //! only for code that runs under it, so parallel tests do not affect each other.
 use super::{
-    check_clock, clock, deadline_head, elapsed, new_stamp, remove_timer, retire_wakers,
-    update_timer,
+    check_clock, deadline_head, elapsed, new_stamp, remove_timer, retire_wakers, update_timer,
 };
-use super::{Key, Registration};
+use super::{Key, SystemAlarm};
 use crate::{blocking::isolated, coop, LocalExecutor};
 use std::{
     cell::RefCell,
@@ -39,18 +38,17 @@ impl Source {
             None => Instant::now(),
         }
     }
-    pub(super) fn enroll(&self, slot: &mut Option<Registration>, due: Instant, waker: &Waker) {
-        let Some(shared) = &self.0 else {
-            return super::enroll(slot, due, waker);
-        };
-        let key = shared.enroll(slot.as_ref().map(|old| old.key), due, waker);
-        *slot = key.map(|key| Registration { owner: None, key });
+    pub(super) fn is_test(&self) -> bool {
+        self.0.is_some()
     }
-    pub(super) fn withdraw(&self, old: Registration) -> Option<Waker> {
-        match &self.0 {
-            Some(shared) => remove_timer(&mut shared.timeline.lock().unwrap().queue, old.key),
-            None => super::withdraw(old),
-        }
+    pub(super) fn enroll(&self, slot: &mut Option<Key>, due: Instant, waker: &Waker) {
+        *slot = self.0.as_ref().unwrap().enroll(*slot, due, waker);
+    }
+    pub(super) fn withdraw(&self, key: Key) -> Option<Waker> {
+        remove_timer(
+            &mut self.0.as_ref().unwrap().timeline.lock().unwrap().queue,
+            key,
+        )
     }
 }
 
@@ -77,18 +75,11 @@ impl Timeline {
 struct Shared {
     timeline: Mutex<Timeline>,
     /// A real timer for the earliest deadline while the clock is running.
-    relay: Mutex<Option<Alarm>>,
+    relay: Mutex<Option<SystemAlarm>>,
 }
 
 /// An entry of the process-wide clock. Any thread can set it, so it never
 /// goes to the driver of one of them.
-struct Alarm(Key);
-impl Drop for Alarm {
-    fn drop(&mut self) {
-        crate::primitives::retire_observer(clock().withdraw(self.0));
-    }
-}
-
 struct Relay(Weak<Shared>);
 impl Wake for Relay {
     fn wake(self: Arc<Self>) {
@@ -162,7 +153,7 @@ impl Shared {
         if elapsed(due, Instant::now()) {
             return false;
         }
-        *relay = clock().enroll(None, due, &waker).map(Alarm);
+        *relay = Some(SystemAlarm::relay(due, waker));
         relay.is_some()
     }
 
@@ -430,7 +421,6 @@ impl TestClock {
         }
     }
 
-    #[cfg(feature = "internals")]
     pub(crate) fn current() -> Option<Self> {
         CURRENT.with_borrow(|current| current.clone().map(Self))
     }

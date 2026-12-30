@@ -40,6 +40,6 @@ pub(crate) use ritsu::{
 };
 #[cfg(not(ritsu_model))]
 pub(crate) use ritsu::{
-    internal::{local_executor, LocalPoller},
-    LocalExecutor, Task,
+    internal::{local_executor, LocalPoller, LocalQueue},
+    Task,
 };

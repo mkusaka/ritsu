@@ -180,4 +180,4 @@ if "$verus" --cfg resurrect_relay_control --verify-root \
 fi
 echo 'Rejected reviving a compact abort relay after its observer is gone.'
 
-VERUS="$verus" python3 scripts/drive-proof.py
+VERUS="$verus" python3 scripts/moving-proof.py

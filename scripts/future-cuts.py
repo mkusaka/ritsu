@@ -271,13 +271,6 @@ if __name__ == "__main__":
 
 def check_retirement(runtime, future, stream, supervisor, reply, pair):
     """Check the sites that hand completed outputs to the verified loop."""
-    submit = body(runtime, "fn submit<F, O: Observer>(")
-    ordered(submit.split("foridintargets{")[-1],
-            "let mut inbox=shard.lock().unwrap();",
-            "if inbox.refusing||inbox.closed{continue;}",
-            "shard.returns.drain(&mut inbox.live);",
-            "if inbox.live==self.capacity{kind=SpawnErrorKind::Full;continue;}",
-            "admit_live(&mut inbox.live);inbox.queue.push_back(Entry{movable,job},movable);")
     group = body(runtime, "impl<T: Send + 'static> TaskGroup<T>")
     if body(group, "fn spawn<F>(") != compact("""
         self.children.push_back(self.spawner.spawn(future)?);
@@ -292,25 +285,25 @@ def check_retirement(runtime, future, stream, supervisor, reply, pair):
     if body(group, "fn join_next(") != compact("""
         let child=self.children.front_mut()?;
         crate::coop::checkpoint().await;
-        let result=child.wait().await;
+        struct Wait<'a,T: Send+'static>(&'a mut RemoteTask<T>);
+        impl<T:Send+'static> Drop for Wait<'_,T> {
+            fn drop(&mut self){self.0.0.unregister();}
+        }
+        let result={let wait=Wait(child);(&mut *wait.0).await};
         drop(verus_async::completion_queue::take_ready(&mut self.children,));
         Some(result)
     """):
         raise ValueError("review ordered child retirement against the group proof")
-    # Abort requests disarm the worker without consuming the receipt.
+    # Abort does not consume the receipt.
     exact(group, "fn abort_all(", """
         for child in &self.children {child.abort();}
     """)
-    if reply.count(compact("""
-        pub fn abort(&self) {
-            if let Some(handle)=self.0.as_ref() {handle.request();}
-        }
-    """)) != 1:
-        raise ValueError("review abort dispatch to the current group receipt")
-    exact(reply, "impl<T, O> Cancel for Mutex<Pair<T, O>>", """
-        fn request(&self) {
-            let waiter=disarm(&mut self.lock().unwrap().worker);
-            if let Some(waker)=waiter {waker.wake();}
+    handle = body(reply, "impl<T> Handle<T>")
+    exact(handle, "fn abort(&self)", "if let Some(task)=&self.task{task.clone().abort();}")
+    exact(handle, "fn unregister(&mut self)", """
+        let Some(task)=&self.task else{return};
+        if let Some(result)=task.unregister(&mut self.side){
+            self.task=Some(Arc::new(Ended(std::sync::Mutex::new(Some(result)))));
         }
     """)
     # The prefix proof assumes no suspension between a successful join and
@@ -321,18 +314,6 @@ def check_retirement(runtime, future, stream, supervisor, reply, pair):
             results.0.push(result);
         }
         results.into_vec()
-    """)
-    exact(reply, "fn wait(&mut self)", """
-        let wait=Borrowed{child:self};
-        (&mut *wait.child).await
-    """)
-    exact(reply, "impl<T> Drop for Borrowed<'_, T>", """
-        fn drop(&mut self) {
-            if let Some(handle)=self.child.0.as_ref() {
-                let observer=verus_async::join::unregister(&mut handle.state().lock().unwrap().result);
-                discard(observer);
-            }
-        }
     """)
     ordered(body(runtime, "impl<T> Drop for Collected<T>"),
             "retire_collected(take_collected(&mut self.0), discard);")
@@ -391,18 +372,18 @@ def check_retirement(runtime, future, stream, supervisor, reply, pair):
 
 if __name__ == "__main__":
     sites = [source(f"crates/ritsu/src/{name}.rs")
-             for name in ("runtime", "future", "stream", "supervisor", "runtime/reply",
+             for name in ("runtime", "future", "stream", "supervisor", "core/task",
                           "future/pair")]
     check_retirement(*sites)
     for index, operation in [
-        (0, "admit_live(&mutinbox.live);"),
+        (0, "self.0.0.unregister();"),
         (0, "self.children.push_back(self.spawner.spawn(future)?);"),
         (0, "self.children.push_back(child?);"),
         (0, "results.0.push(result);"),
         (0, "child.abort();"),
-        (4, "disarm(&mutself.lock().unwrap().worker)"),
-        (4, "letwait=Borrowed{child:self};"),
-        (4, "verus_async::join::unregister"),
+        (4, "task.clone().abort();"),
+        (0, "letwait=Wait(child);"),
+        (4, "task.unregister(&mutself.side)"),
         (0, "verus_async::completion_queue::take_ready(&mutself.children,)"),
         (0, "retire_collected(take_collected(&mutself.0),discard);"),
         (1, "results.0[key.0asusize]"),

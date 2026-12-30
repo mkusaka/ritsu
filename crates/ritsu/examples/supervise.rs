@@ -2,7 +2,6 @@
 //! presses Ctrl-C. Run a command of your own by passing it as arguments.
 use ritsu::{
     future::race,
-    internal::{shutdown_idle_reactor, shutdown_idle_timer},
     process::{Child, Command},
     signal::shutdown,
     stdio::stdout,
@@ -64,7 +63,5 @@ async fn supervise() -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     LocalExecutor::new().run_until(supervise())?;
-    shutdown_idle_timer()?;
-    shutdown_idle_reactor()?;
     Ok(())
 }

@@ -21,25 +21,12 @@
 //! [`Transfer`] to keep their progress.
 mod connect;
 mod connect_steps;
-#[cfg(target_os = "macos")]
-#[path = "io/kqueue.rs"]
-pub(crate) mod driver;
-#[cfg(target_os = "linux")]
-#[path = "io/linux.rs"]
-pub(crate) mod driver;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod driver;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[path = "io/fallback.rs"]
 pub(crate) mod driver;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod parker;
 mod polling;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod readiness;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) mod worker;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-#[path = "io/thread_only.rs"]
-pub(crate) mod worker;
 #[cfg(target_os = "macos")]
 pub(crate) use driver::Alert;
 pub use driver::Async;
@@ -54,35 +41,14 @@ use std::{
     time::Duration,
 };
 
-/// Which thread waits for socket readiness.
-///
-/// Select it with [`RuntimeBuilder::io_driver`](crate::runtime::RuntimeBuilder::io_driver)
-/// or [`LocalExecutor::with_io_driver`](crate::LocalExecutor::with_io_driver).
-/// The choice does not affect which sockets and timers can be used where.
-///
-/// The default, [`Worker`](Self::Worker), is that of a
-/// [`Runtime`](crate::Runtime). A plain
-/// [`LocalExecutor::new`](crate::LocalExecutor::new) uses the reactor thread.
+/// Compatibility setting. Both variants use the same event queue.
+/// Runtime workers share it. A local executor drives its own on the caller.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum IoDriver {
-    /// One reactor thread for the whole process, and one for timers. They
-    /// wake the thread that runs the task.
+    /// Formerly selected a background thread.
     ReactorThread,
-    /// Each executor thread waits for the sockets and timers of its own tasks
-    /// while it has nothing to run. This can avoid a wake from another thread.
-    ///
-    /// A socket belongs to the thread that creates it and follows its task to
-    /// another thread once. Used from more threads, it falls back to the
-    /// reactor thread. A timer belongs to the thread that polled it last.
-    /// If a task blocks its thread, the reactor can help deliver events and
-    /// timers after roughly 20 ms. It cannot run tasks on the blocked thread.
-    ///
-    /// Each thread opens three descriptors on Linux and one on macOS. The
-    /// reactor stops periodic checks when all owners are idle.
-    ///
-    /// Linux and macOS only. A thread that cannot create its queue, and every
-    /// thread on other targets, uses the reactor thread.
+    /// Formerly selected a private queue per worker.
     #[default]
     Worker,
 }

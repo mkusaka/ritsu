@@ -198,8 +198,6 @@ fn timeouts_restart_per_item() {
     assert_eq!(run(items.next()), None);
     let mut never = pin!(stream::poll_fn(|_| Poll::<Option<()>>::Pending).timeout(limit));
     assert_eq!(run(never.next()), Some(Err(Elapsed)));
-    // Miri reports a timer thread that outlives the process.
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]
@@ -452,8 +450,6 @@ fn interval_adapters() {
     let (start, period) = (Instant::now(), Duration::from_millis(1));
     let real = stream::from_interval(Interval::at(start, period).unwrap());
     assert_eq!(run(real.take(2).collect()), [start, start + period]);
-    // Miri reports a timer thread that outlives the process.
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]

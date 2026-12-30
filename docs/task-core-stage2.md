@@ -163,14 +163,25 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 
 ### Owner decision: capacity handoff
 
-**Open:** Should `try_spawn` return `Full` when the last seat has been handed to
-a waiting submission that has not polled yet? The present core allows an
+**Open for the public switch:** Should an immediate submission return `Full`
+when the last seat has been handed to a waiting submission that has not polled yet? The present core allows an
 immediate submission to take it. The revised prototype still reserves only
 that seat: the [FIFO bound](core-park-proof.md#retry-admission) is independent
 of immediate traffic, but the waiter can hold its seat indefinitely by neither
 polling nor dropping it. Other free seats remain available. The
 [refused trial and its repair](progress.md#capacity-handoff-during-waker-replacement)
 do not decide the public behavior.
+
+The third rehearsal uses the adopted prototype handoff, including the scope
+observer repair. Proposed migration text: **Submitting work while saturated:**
+`spawn_wait` queues for a reserved seat. An immediate `spawn` can return
+`Full` even after the previous task finished if a waiting submission has the
+seat. A waiter that is dropped returns its reservation; a panicking wake
+forwards an unclaimed reservation. Do not use a wake callback to take back the
+seat reserved for the waiter or assume separate queues for indexed submissions.
+Use ordinary submission for movable work; use `spawn_local` when a future must
+stay on the calling thread. `HyperExecutor::on_worker` must be retired with
+its affinity promise, not silently kept with different behavior.
 
 ## What falls away from the earlier plan
 

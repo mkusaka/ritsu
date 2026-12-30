@@ -633,7 +633,6 @@ fn miri_driver() {
     reset_middle_or_fail_flush_preserves_first_receipt();
     cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream();
     shutdown_stops_admission_and_joins();
-    ritsu::internal::shutdown_idle_timer().unwrap();
 }
 
 #[test]

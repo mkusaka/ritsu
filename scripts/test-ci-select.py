@@ -123,7 +123,7 @@ class Table(unittest.TestCase):
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
 
     def test_proofs(self):
-        self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
+        self.check(VERIFIED, edit=["crates/ritsu/proofs/recycle.rs"])
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
         self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
@@ -157,7 +157,8 @@ class Table(unittest.TestCase):
         self.check({"uring"}, edit=["scripts/soak-report.py"])
         # Three suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "io-controls", "stable"}, edit=["scripts/run-proofs.py"])
-        self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/vacancy-proof.py"])
+        self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/room-proof.py"])
+        self.check({"runtime-proofs", "library-proofs", "runtime-controls"}, edit=["scripts/moving-proof.py"])
         controls = runpy.run_path(str(SCRIPT.with_name('run-proofs.py')))['SUITES']['io-controls']
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
         self.assertCountEqual(controls, re.findall(r'scripts/[\w-]+-control.sh', source.commands('io-controls')))
