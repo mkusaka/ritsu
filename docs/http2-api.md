@@ -77,10 +77,21 @@ counts **9 mailbox locks, 1 driver signal, 1 wait and 1 write** from publication
 through receipt, excluding admission and teardown. It copies the body into
 the command instead of retaining a static slice. Counts cannot rank CPU time.
 
-Next, try transferring the scratch reservation into the encoded head instead
-of charging both separately. Count counter updates against this control;
-reject on any uncharged live bytes, leaked charge on cancellation, changed
-receipt or missed deadline before repeating the same CPU and p99 screen.
+Reject a direct scratch handoff. Unlike the input page swap, `start` holds
+16 KiB of memory **without output credit**. Moving that charge into `Command`
+would bypass the 1 MiB queue cap. Claiming output up front instead can stall
+before encoding and charge 16 KiB even when a short head fits. The encoder's
+Vec can also have spare capacity: moving it and charging only length is unsafe
+for the budget. `respond` even shares one charge between two blocks.
+
+Reconsider for `start` alone with a [ledger](http2-output-proof.md) transition
+that shrinks to exact retained storage, adds output only on admission and
+preserves the memory owner across full-queue retries and cancellation. This
+would take 8 head counter updates (2 claims, 2 refunds on shrink, 1 output
+claim, 3 final refunds) instead of 10, or 14 instead of 16 per reply. It needs
+new accounting and retry controls, not just a move. It removes no mailbox lock
+or signal; avoiding the command copy may still require a Vec resize. These
+are predictions, not measured savings. Keep the existing copy and charges.
 
 ## What the application writes
 

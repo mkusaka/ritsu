@@ -314,6 +314,7 @@ row itself only when new evidence confirms or refines it.
 | 0280 | 2026-12-30 | Close an HTTP/2 connection once it is empty after any GOAWAY, not only on shutdown | adopted | After refusing early requests the driver admitted nothing more but kept the connection until the client left or 60 s passed. | [Flow](http2-design.md#two-layers-one-owner-of-wire-order), [test](../crates/ritsu-http/src/h2/acceptance.rs) |
 | 0281 | 2026-12-30 | Fuse WebSocket append with a trusted whole-block iterator | adopted | Two passes cost 44.8% extra CPU at 1 MiB. The trusted iterator gives ratios of 0.9996 at 1 MiB and 1.0287 at 4 KiB, where only 2 of 4 hosts pass the 3% gate. The split, XOR and tail stay verified. | [Trial](http-framing.md#mask-and-chunk-follow-up-obligations), [trust](tcb.md#websocket-mask-append) |
 | 0282 | 2026-12-30 | Stage the masked remainder before appending | adopted | Replacing 13 checked pushes with one bounded copy still misses the 3% gate at 125 B (1.0988 versus 1.1029 in separate runs). Accepted, because the difference is below 10 ns per message. No additional trust. | [Trial](http-framing.md#mask-and-chunk-follow-up-obligations) |
+| 0283 | 2026-12-30 | Transfer HTTP/2 scratch directly to a queued head | rejected | Memory alone cannot cover the 1 MiB output cap; saving 2 of 16 counter updates needs a new retryable ledger transition and saves no locks. | [Serial counts](http2-api.md#serial-reply-cost) |
 
 ## Sources that disagree
 
