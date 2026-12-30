@@ -795,3 +795,9 @@ impl<T> Drop for OwnedRwLockWriteGuard<T> {
         self.lock.leave(true, &mut self.value);
     }
 }
+
+#[test]
+fn reader_count_cannot_wrap() {
+    assert!(fits(false, usize::MAX - 1, false));
+    assert!(!fits(false, usize::MAX, false));
+}
