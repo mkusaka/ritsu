@@ -3688,3 +3688,33 @@ checks 54 and 198 obligations. `bash scripts/timer-control.sh` rejects 28
 changes; `python3 scripts/duty-proof.py` rejects 45. The unbounded SC window
 proof needs the native observation and retry adapters. Can the same tracked
 invariant span the actual scan loads, role borrow and wake or rearm?
+
+## 2026-12-30 — Who wakes a worker left at shutdown?
+
+Stopping the lookout at the shutdown limit stranded a worker waiting inside
+its poll. The prototype now closes the driver too. A socket reports closure;
+a sleep or scope alarm that sees closure after registration uses the process
+queue. The first scope alarm can no longer overwrite its successor. See the
+[skipped-wake audit and commands](core-skipped-wakes.md#defects-found)
+(decisions 0338–0340).
+
+- **Tests and models.** `lookout` and `shutdown` exercise real threads. The
+  scope test replays the overwrite on one thread. `timers_loom` races the
+  production store against a model of the close mark, not `Driver::close`.
+  Shuttle's `an_offer_during_a_search_is_not_forgotten` passes with the
+  watcher; the audit reports a stuck first seed without it.
+- **Proof boundary.** The [checked role read and SC wait invariant](core-timers-proof.md#coverage-through-a-wait)
+  do not prove native delivery or the handoff at close. Timely service still
+  needs [scheduling and returning callbacks](tcb.md). The earlier lookout
+  repeats ([x64](https://github.com/mkusaka/ritsu/actions/runs/52702993808),
+  [ARM](https://github.com/mkusaka/ritsu/actions/runs/52702998205)) measured
+  [lookout cost](task-core-blocked.md#small-form-screen-2026-12-30-before-measurement), not these fixes.
+- **Mutation follow-up.** `22bb0ded`, `463d682f` and `25c2c7e9` add tests for
+  reader overflow, packed headers, trailers, frame growth, HTTP/3 fields and
+  QPACK limits. [Six equivalent changes](mutation-gaps.txt) are accounted for
+  separately. `bash scripts/http1-control.sh` adds a negative control for the
+  executable `head_size` proof. `44621124` adds workflow linting and a
+  seven-day minimum age for action updates.
+
+When a searcher finds work, is it worth waking another for a second offer
+rather than waiting for the watcher? [Neither policy was timed](core-skipped-wakes.md#open-the-muted-call-for-spare-work).
