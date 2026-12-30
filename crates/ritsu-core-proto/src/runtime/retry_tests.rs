@@ -691,3 +691,55 @@ fn cancelled_group_admission_can_refill_before_the_forwarded_retry() {
     );
     assert!(group.is_empty());
 }
+
+/// The observer of the scope can hold the last old waker, after the line has decided to wait.
+#[test]
+fn a_scope_observer_cannot_strand_the_admission_during_waker_replacement() {
+    use crate::scope::{Limits, Scope};
+    for successors in [0, 1, 2] {
+        let (_rt, pool, held) = one();
+        let limits = Limits {
+            tasks: Some(1),
+            ..Limits::default()
+        };
+        let scope = Scope::new(pool.clone(), limits);
+        let mut first = Box::pin(scope.reserve());
+        assert!(poll(&mut first, &Arc::new(Release(Some(held))).into()).is_pending());
+        let mut behind = Vec::new();
+        for _ in 0..successors {
+            let owner = pool.clone();
+            let mut next = Box::pin(async move { owner.retry_seat().await });
+            let calls = Count::park(&mut next);
+            behind.push((next, calls));
+        }
+        let replacement = Arc::<FailOnce>::default();
+        let polled = poll(&mut first, &replacement.clone().into());
+        assert_eq!(
+            replacement.0.load(SeqCst),
+            1,
+            "the delivery fails in this poll"
+        );
+        if successors == 0 {
+            // Nobody else wanted the refunded seat.
+            assert!(matches!(polled, Poll::Ready(Ok(_))));
+            continue;
+        }
+        assert!(polled.is_pending());
+        for (next, calls) in &mut behind {
+            assert_eq!(calls.calls(), 1);
+            let Poll::Ready(Ok(seat)) = poll(next, Waker::noop()) else {
+                panic!("the successor has no seat");
+            };
+            drop(seat);
+        }
+        assert_eq!(
+            replacement.0.load(SeqCst),
+            2,
+            "the admission joined the line again"
+        );
+        assert!(matches!(
+            poll(&mut first, Waker::noop()),
+            Poll::Ready(Ok(_))
+        ));
+    }
+}
