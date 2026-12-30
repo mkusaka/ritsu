@@ -8,8 +8,9 @@
 //! | [`Retry`], [`Backoff`] | Repeating what failed, with growing delays |
 //! | [`RateLimiter`] | A limited number of operations per time |
 //!
-//! The first three rows use the clock of the system. The policies below them take a [`Clock`], so tests can run them with virtual time from
-//! [`crate::sim`].
+//! The first three rows use the system clock unless a test clock is active.
+//! `Retry` and `RateLimiter` take a [`Clock`], so tests can run them with
+//! virtual time from [`crate::sim`]. `Backoff` computes delays without a clock.
 #[cfg(feature = "test-clock")]
 pub use crate::io::time::{AutoAdvanceHold, TestClock};
 pub use crate::io::{
@@ -103,10 +104,10 @@ impl Clock for crate::sim::Clock {
     }
 }
 
-/// Delays that grow by a constant factor up to a cap.
+/// Delays multiplied by a constant factor and limited by a cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Backoff {
-    /// The delay for attempt zero.
+    /// The delay for attempt zero before rounding and capping.
     pub initial: Duration,
     /// The growth per attempt. One keeps the delay constant.
     pub factor: u32,
@@ -131,6 +132,8 @@ impl Backoff {
         }
     }
     /// The delay before retry number `attempt`, counted from zero.
+    /// If the product exceeds `u64::MAX` nanoseconds, the calculation rounds down
+    /// to whole seconds, saturating at `u64::MAX` seconds, before applying the cap.
     pub fn delay(&self, attempt: u32) -> Duration {
         let scale = u128::from(self.factor).saturating_pow(attempt);
         let nanos = self.initial.as_nanos().saturating_mul(scale);

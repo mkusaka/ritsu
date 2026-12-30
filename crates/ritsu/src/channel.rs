@@ -6,14 +6,15 @@
 //! | [`mpsc`], [`spsc`] | The same with a single receiver, or also a single sender |
 //! | [`rendezvous`] | Handoff without a buffer |
 //! | [`priority`] | A bounded queue ordered by a priority byte |
-//! | [`broadcast`] | Every receiver sees every value, within a bounded history |
+//! | [`broadcast`] | A bounded history; slow receivers can miss values |
 //! | [`watch`] | The latest value of some state |
 //! | [`actor`] | Requests with typed replies |
 //! | [`pipe`] | A bounded byte stream |
 //! | [`oneshot`] | A single value |
 //!
-//! All channels work with any
-//! executor and across threads when the values are Send.
+//! Channels do not need a Ritsu executor. Sending values across threads requires
+//! `Send`. `broadcast` and `watch` share values through `Arc`, so the values
+//! must also be `Sync` for those channels to cross threads.
 //!
 //! Closing a queue rejects new values and keeps accepted ones readable.
 //! Cancelling a pending receive on any channel consumes nothing. Cancelling a

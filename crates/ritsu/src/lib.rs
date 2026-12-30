@@ -5,7 +5,7 @@
 //! | [`LocalExecutor`] | One future on this thread, and tasks that need not be `Send` |
 //! | [`Runtime`] | Tasks on worker threads |
 //! | [`io`], [`fs`], [`stdio`] | Sockets, files and standard streams |
-//! | `process`, `signal` | Child processes and signals, with the features of these names |
+//! | `process`, `signal` | Unix child processes and signals, with the features of these names |
 //! | [`time`] | Delays, limits, intervals and retries |
 //! | [`channel`], [`sync`] | Tasks that work together |
 //! | [`future`], [`stream`] | Several futures in one task, and sequences |
@@ -21,9 +21,9 @@
 //! });
 //! ```
 //!
-//! Dropping a future stops it. The documentation of each operation says what is lost
-//! then. **Dropping the handle of a task cancels the task**, which is different in
-//! Tokio. The page
+//! Dropping a future stops polling it, but work already dispatched can continue.
+//! **Dropping an attached task handle requests cancellation**, unlike dropping a
+//! Tokio join handle. The page
 //! [Coming from Tokio](https://github.com/mkusaka/ritsu/blob/main/docs/guide.md) compares
 //! both.
 #![warn(missing_docs)]
