@@ -219,7 +219,10 @@ On arm64 the pipe's `TlsStream` / `Shared` / `Wakers` sizes stay at
 184 / 1,376 / 56 bytes from `305d7092`; the old shared value was 1,352.
 No field, buffer limit or allocation changed. The small exchange still
 allocates eight times with no reallocations and counts 838 payload and pipe
-bytes. These are work counts, not evidence that the timing gap has closed.
+bytes. One 500-exchange run reported 4,003 rather than 4,000 allocations
+for the revised arm; the repeat and four instrumented runs gave 4,000.
+The three extra process-wide allocations are unexplained. These are work
+counts, not evidence that the timing gap has closed.
 
 ## What the verifier checks
 
@@ -343,7 +346,10 @@ The attempts used Verus `0.2026.12.27.fb52791` with matching compiler metadata.
   `self.waiting.take()`: vstd's `Option::take` may open invariants that Drop
   cannot. This is not evidence of a missing wake. [Loom](../crates/ritsu/loom/tests/tls.rs) runs the production
   registration, finish, wake, loan return, cancelled turn and paused-writer
-  code with Loom synchronization. Moving registration after the readiness check
+  code with Loom synchronization. The coverage scanner no longer lists
+  `finish` as a direct change because `mem::take` matches a shared function
+  name. This is not a new proof: `wakers.rs` remains on the no-proof list.
+  Moving registration after the readiness check
   strands a reader in the control. Next link a tracked wake obligation to
   removal under the lock and discharge it at callback delivery, including
   replacement and cancellation. The models do not explore the executor,
