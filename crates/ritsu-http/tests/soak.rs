@@ -17,7 +17,13 @@ use ritsu_http::{
     proto::{Headers, Method, Status},
     serve, Body, Client, ClientConfig, Error, ServeReport, TcpConnector,
 };
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::Arc,
+    task::{Context, Waker},
+    time::Duration,
+};
 
 const WORKERS: usize = 2;
 const CAPACITY: usize = 64;
@@ -156,7 +162,15 @@ fn descriptors_and_tasks_return_to_the_start() {
             .run_until(timeout(Duration::from_secs(120), future))
             .expect("the soak stalled")
     };
-    // The first round starts the shared readiness and timer threads.
+    // Foreign waits can lazily open a process-wide queue even if the first
+    // service round never needs to promote a private socket registration.
+    {
+        let mut timer = std::pin::pin!(ritsu::time::sleep(Duration::from_secs(60)));
+        assert!(timer
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+    }
     within(round(&runtime, 1));
     let start = descriptors();
     for _ in 0..rounds {

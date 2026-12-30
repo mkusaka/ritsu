@@ -2,7 +2,13 @@
 use ritsu_http_replay::scripted_peer::{exercise, runtime};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    future::Future,
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc, Arc,
+    },
+    task::{Context, Wake, Waker},
+    time::Duration,
 };
 
 #[path = "common/replay.rs"]
@@ -73,8 +79,35 @@ fn check(name: &str, n: usize, run: impl Fn()) {
     assert_eq!(last.0, first.0, "{name}");
 }
 
+fn warm_blocked_worker() {
+    struct Notify(mpsc::SyncSender<()>);
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            let _ = self.0.try_send(());
+        }
+    }
+    let rt = runtime();
+    let warm = rt
+        .spawn(async {
+            let (send, recv) = mpsc::sync_channel(1);
+            let waker = Waker::from(Arc::new(Notify(send)));
+            let mut timer = std::pin::pin!(ritsu::time::sleep(Duration::from_secs(1)));
+            assert!(timer
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            recv.recv_timeout(Duration::from_secs(30))
+                .expect("blocked worker's timer was lost");
+        })
+        .unwrap();
+    rt.block_on(warm).unwrap();
+}
+
 #[test]
 fn memory_returns_after_connections_end() {
+    // The scheduler may allocate its spare event batch on the first rescue.
+    // Force that path before checking exact live allocations on the same runtime.
+    warm_blocked_worker();
     let cases: &[(&str, &[u8], &str)] = &[
         ("clean", &[22, 0, 0, 1, 15, 3], "confirmed"),
         ("reset", &[22, 0, 1, 0, 4, 0], "peer reset"),
