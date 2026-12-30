@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
       groups:
-        description: JSON list of groups out of micro, echo, skew and any. [] for checks alone; ["rehearsal"] for the public core rehearsal
+        description: JSON list of groups out of micro, echo, skew and any. [] for checks alone; ["rehearsal"] with checks=false for the public core rehearsal
         default: '["micro", "echo", "skew"]'
       only:
         description: Regular expression for the scenarios
@@ -39,7 +39,7 @@ env:
   RUNTIMES: ${{ inputs.runtimes }}
 jobs:
   rehearsal:
-    if: contains(fromJSON(inputs.groups), 'rehearsal')
+    if: ${{ !inputs.checks && contains(fromJSON(inputs.groups), 'rehearsal') }}
     strategy:
       fail-fast: false
       matrix:
@@ -138,7 +138,7 @@ jobs:
           path: results
           if-no-files-found: error
   checks:
-    if: inputs.checks && !contains(fromJSON(inputs.groups), 'rehearsal')
+    if: inputs.checks
     # No time counts for a version that fails here.
     strategy:
       fail-fast: false
@@ -188,7 +188,7 @@ jobs:
             echo "300 rounds of $program with '$VARIANT'"
           done <programs
   miri:
-    if: inputs.checks && !contains(fromJSON(inputs.groups), 'rehearsal')
+    if: inputs.checks
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
@@ -200,7 +200,7 @@ jobs:
           cargo +nightly miri setup
           bash scripts/check.sh miri-proto
   counts:
-    if: inputs.checks && !contains(fromJSON(inputs.groups), 'rehearsal')
+    if: inputs.checks
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
