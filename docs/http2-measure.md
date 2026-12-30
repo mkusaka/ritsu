@@ -103,6 +103,57 @@ against hyper, before → after:
 - Downloads of 1 MiB cost 10% to 22% more CPU everywhere, also against hyper on Ritsu, so
   that is a cost of this server.
 
+## Server CPU attribution (criteria before dispatch)
+
+What explains the [download gap](#driver-turns-measured)? Compare absolute
+µs/request within each host, workload and transport, not percentages across
+machines. Subtract hyper on Ritsu from native first; subtract hyper on Tokio
+from hyper on Ritsu to check the runtime. Pair before taking medians; keep CPU
+models separate. Require three complete hosts per architecture, the same sign
+on each and at least 1,000 samples per cell. Treat lost samples, a missing
+positive gap or unresolved stacks large enough to reverse the lead as
+inconclusive. Screen for a group or related set accounting for at least half
+the gap; otherwise investigate several costs rather than picking a winner.
+
+- Excess scheduler, handler and mailbox time on downloads suggests testing
+  [fewer handoffs](http2-native-turns.md#bulk-output-options). If common to
+  both Ritsu arms, investigate runtime wakes first. Check switches and futex
+  calls: many logical wakes need not mean kernel waits.
+- Driver time without those costs suggests framing, flow control or readiness;
+  compare upload and the 125-byte control for direction and fixed overhead.
+  More network time with more calls suggests batching, not a new task model.
+- Copies, allocation or crypto concentrated in TLS suggest checking record
+  staging and provider paths by CPU model before changing plain output.
+
+Run `gh workflow run dissect.yml --ref main -f group=h2-native -f only=profile -f runner=ubuntu-24.04 -f 'hosts=[1,2,3,4]'` after integration; repeat with
+`runner=ubuntu-24.04-arm`. Each artifact has revision, stable compiler, perf
+version and CPU model in `host.txt`, and the three-arm tables in `report.txt`.
+`python3 perf/h2.py --native --profile --smoke` checks parsing, bodies and
+controller shutdown without reporting times. The diagnostic omits `--smoke`.
+It retains release optimization and adds line tables. One worker, matched
+windows, one warmed connection, one outstanding request: repeat each MiB
+direction 4,096 times and a GET returning 125 bytes 131,072 times, plain and
+TLS. The ordinary `small` case still returns 64 bytes.
+
+After ready, attach disabled `perf stat` and `perf record` to the server PID
+(all threads), await enable acknowledgments before releasing the client,
+then disable at done before teardown. Count context switches, all syscall
+entries and `futex` entries (not waits), cycles and instructions per checked
+completion. Only stat needs privileged tracepoint access. Sample `cpu-clock`
+every 500,000 CPU ns with 8 KiB DWARF stacks even when hardware is available;
+report missing PMU counts rather than zeros. No client or handshake samples.
+[Classification](../perf/h2_profile.py) assigns one group per sample, leaf
+first, never following a kernel stack back into a user task. Check totals
+against an independent PID listing from each recording. Multiply each share
+by the server threads' summed `schedstat` CPU delta per request. Inspect the
+40 most frequent leaves and residual groups for inlining, truncation and
+ambiguous callers. Stack collection and syscall tracing perturb these totals;
+raw stack data stays temporary on the runner.
+
+These are triage criteria, not causal estimates or adoption gates. Recheck
+any prototype uninstrumented with the [native rules](#native-screen-rules-fixed-before-replay),
+including p99, multiplexing and idle controls.
+
 ## Bulk replay
 
 `6f5d44a0` [x64](https://github.com/mkusaka/ritsu/actions/runs/52621528542)

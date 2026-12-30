@@ -248,3 +248,71 @@ Revisit if a driver-only change can remove a post-flush turn without an
 extra timer registration, a lost return or a longer admission burst. Check
 that count first, then use the [native screen and its exclusions](http2-measure.md#native-screen-rules-fixed-before-replay)
 on both architectures. A smaller turn count alone is not CPU evidence.
+
+## Bulk output options
+
+Keep the present queue as control until the [server profile](http2-measure.md#server-cpu-attribution-criteria-before-dispatch)
+shows a cost worth removing. These are predictions, not measurements of new
+code. In the `6f5d44a0` single-download count trace, native took 34 handler
+polls, 38 driver polls, 33 handler wakes, 204 mailbox locks and 400 budget
+updates; the `e2b89eef` trace took 34/35 polls, 33 wakes, 203 locks and
+400 updates. With paired static admission (`37fe1d3e`), 187 locks and 352
+updates still bought no reduction in those polls or wakes. The hyper control took 3/4 polls but **273** stream/buffer locks
+(not the same lock scope). Do not infer contention from acquisition counts.
+`h2bench::native_reply` offers sixteen 64 KiB static slices, then finishes.
+At 16 KiB per DATA and two pages including active output, that is 64 payload
+frames and at least 32 fills, excluding headers, stalls and terminal work.
+One full-page claim and refund on three counters costs six updates, or 384
+for 64 independent pages. Pair admission can already reduce claims without
+changing the fill bound. These are not counts of successful system calls.
+
+The [pinned source comparison](research-http2.md) suggests borrowing slicing,
+not buffering policy. hyper `16ac4b5f` polls capacity before pulling more
+body; h2 `ea0a5d52` can split a buffered DATA and requeue the stream. Its
+send threshold is not our hard bound. nginx `32aaa20e` links shadow buffers
+under both windows. H2O `52a34761` schedules eligible streams into a write
+and resumes producers on completion. Neither event loop has to safely poll
+arbitrary Rust handlers on behalf of all siblings. None establishes our
+[flush, credit and refund obligations](http2-output-proof.md).
+
+Ranked by removable handoffs under the current contract, then by risk:
+
+1. **One external body descriptor, sliced by the driver.** For embedded assets
+   or independently resident cache entries, submit one immutable range and
+   cursor per write: 64 body publications → 16 for this producer, or one for
+   a contiguous MiB. With one outstanding descriptor, 15 or zero inter-body
+   refills replace roughly 31; not a promise of one driver poll. Fewer enqueue
+   locks and notifications, still 64 DATA and potentially all 384 page updates
+   if charged per slice. Bound descriptors and outstanding work; only truly
+   external storage qualifies. An Arc pinning otherwise reclaimable memory
+   counts, even for a short subslice. Today even static **queued bytes** count:
+   require agreement on that distinction, or keep the remainder application-owned.
+   Prove cursor/ordered-prefix conservation on short writes, charge active
+   slices before use, refund once on reset, rotate per frame under both windows
+   and cover the last byte by the terminal receipt. First replay a static
+   64 KiB range with a one-byte window, reset midway and a ready sibling;
+   count publications and peak retained bytes before considering an API.
+2. **Notify once for two free pages.** For continuous file/proxy producers
+   this could cut 64 single-page refill notifications to 32, but the observed
+   33 wakes already include terminal work. Expect nearly zero saving here;
+   still 64 admissions and the same charges. First count wakes that find only
+   one slot free. Replay a stalled second page and a short tail: preserve the
+   waiter until notified, allow one-page progress under global pressure, never
+   defer terminal, cancellation or reset wakes. FIFO and refunds stay; wake
+   progress is tested, not implied by the slot proof.
+3. **Poll locally while alone.** For cooperative streaming handlers this
+   could turn about 33 cross-task resumes into local polls, not remove the
+   34 handler polls, page locks or charges. A first poll alone saves at most
+   one switch. Trace a pending flush, handed-off endpoint, panic and arrival
+   of a second stream during a slow poll. Require exclusive pinned polling,
+   durable waker handoff and cancellation, no lock across user code and the
+   same terminal receipt. A blocking handler denies input and sibling service
+   even on a spare worker; reject unrestricted inline polling as above.
+4. **Raise the cap for a few streams.** A 64 KiB allowance could halve fills
+   to 16 for owned file or proxy data, not frames or per-page updates, and
+   only with more queue capacity. It violates the 32 KiB rule even alone;
+   admitting a sibling cannot revoke accepted bytes. Reject under this contract.
+   Cheapest check: replay the occupancy ledger on paper with a stalled writer
+   and a new sibling. A policy change would require new queue/active/terminal
+   bounds, connection and server admission, refund and fairness arguments;
+   it would not relax final flush.
