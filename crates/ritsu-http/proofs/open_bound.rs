@@ -83,6 +83,79 @@ fn abandon<C: Counter>(c: &mut C, Ghost(limit): Ghost<usize>, Ghost(leases): Gho
     release(c);
 }
 
+// Each account has its own unbounded serial space. A transfer moves a
+// guard without issuing another serial. A refund still owns its serial
+// until the guard drops, just like the old origin of a global victim.
+struct Ledger {
+    next: nat,
+    live: Set<nat>,
+}
+
+impl Ledger {
+    spec fn tracks<C>(self, c: C, limit: usize) -> bool {
+        &&& forall|id:nat| self.live.contains(id) ==> id < self.next
+        &&& self.live.len() == count(c) <= limit
+    }
+
+    spec fn issue(self, fresh: bool) -> Ledger {
+        if fresh { Ledger { next: self.next + 1, live: self.live.insert(self.next) } }
+        else { self }
+    }
+
+    spec fn retire(self, id: nat) -> Ledger {
+        Ledger { next: self.next, live: self.live.remove(id) }
+    }
+}
+
+proof fn start<C>(c: C, limit: usize)
+    requires count(c) == 0,
+    ensures (Ledger { next: 0, live: Set::empty() }).tracks(c,limit),
+{}
+
+proof fn charge<C>(l: Ledger, before: C, after: C, limit: usize, fresh: bool)
+    requires l.tracks(before,limit), count(after) <= limit,
+        count(after) == count(before) + if fresh {1int} else {0int},
+    ensures l.issue(fresh).tracks(after,limit),
+        fresh ==> !l.live.contains(l.next) && l.issue(fresh).live.contains(l.next),
+{
+    assert(!l.live.contains(l.next));
+}
+
+fn pair<C: Counter,T,P>(origin: &mut C, total: &mut C, local: usize, global: usize,
+    same: impl FnOnce() -> Option<T>, any: impl FnOnce() -> Option<T>, place: impl FnOnce() -> P,
+    Ghost(a): Ghost<Ledger>, Ghost(b): Ghost<Ledger>) -> (out: Opening<T,P>)
+    requires a.tracks(*old(origin),local), b.tracks(*old(total),global),
+        same.requires(()), any.requires(()), place.requires(()),
+    ensures a.issue(out is New || out is Replace || out is Refund).tracks(*final(origin),local),
+        b.issue(out is New).tracks(*final(total),global),
+        match out {
+            Opening::Same(t) => same.ensures((),Some(t)) && count(*old(origin)) == local,
+            Opening::Blocked => same.ensures((),None) && count(*old(origin)) == local,
+            Opening::New(p) => place.ensures((),p) && count(*old(origin)) < local && count(*old(total)) < global,
+            Opening::Replace(t,p) => place.ensures((),p) && any.ensures((),Some(t)) && count(*old(total)) == global,
+            Opening::Refund(p) => place.ensures((),p) && any.ensures((),None) && count(*old(total)) == global,
+        },
+{
+    let first = reserve(origin,local,same);
+    let out = complete(first,place,total,global,any);
+    proof {
+        charge(a,*old(origin),*origin,local,out is New || out is Replace || out is Refund);
+        charge(b,*old(total),*total,global,out is New);
+    }
+    out
+}
+
+// The adapter must present the serial of the guard it consumes. It cannot
+// be consumed again, even after later reservations (next never decreases).
+fn retire<C: Counter>(c: &mut C, Ghost(limit): Ghost<usize>, Ghost(l): Ghost<Ledger>, Ghost(id): Ghost<nat>)
+    requires l.tracks(*old(c),limit), l.live.contains(id),
+    ensures l.retire(id).tracks(*final(c),limit), !l.retire(id).live.contains(id),
+        l.retire(id).next == l.next, count(*final(c)) + 1 == count(*old(c)),
+{
+    proof { assert(l.live.len() > 0); }
+    release(c);
+}
+
 // A close between the load and RMW can only improve the bound.
 proof fn intervening_closes(observed: nat, actual: nat, limit: usize)
     requires actual <= observed < limit,

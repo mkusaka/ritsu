@@ -3613,3 +3613,10 @@ tests delivery and budget exhaustion. Rust keeps the exclusive borrow inside
 checkout. [Open attempts](http-client-proof.md#open-composition-obligations) concern Host
 formatting and pinning: how can the actual writes and the poll of `fill`
 be linked to these steps without assuming their results?
+
+## 2026-12-30 — Paired pool reservations
+
+`python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/open_bound.rs crates/ritsu/proofs/semaphore_history.rs scripts/http-client-proof.py`
+verified 22 and 53 obligations and rejected ten capacity mutations among the client controls.
+The [paired decision](http-client-proof.md#open-capacity) preserves both bounds given serialized counters and owned releases. The semaphore history stops at the wake request.
+`cargo +stable test --locked -p ritsu-http --lib pool::tests` checked a provisional refund and cancellation with both queues occupied. The client and Loom pool capacity tests passed. How can generated cancellation and guard destruction be connected to these steps without assuming the releases?

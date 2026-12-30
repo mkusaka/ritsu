@@ -608,6 +608,13 @@ mod tests {
             let mut cancelled = Box::pin(client.get("http://b/"));
             assert!(cancelled.as_mut().poll(&mut cx).is_pending());
             drop(cancelled);
+            let b = Url::parse("http://b/").unwrap();
+            let retry = pool.acquire(b.origin()).await;
+            assert_eq!(retry.slots.open.load(Ordering::Relaxed), 0);
+            assert!(pool.open(b.origin(), &retry.slots).is_none());
+            assert_eq!(retry.slots.open.load(Ordering::Relaxed), 0);
+            assert_eq!(client.open_connections(), 1);
+            drop(retry);
             let mut next = std::pin::pin!(client.get("http://a/"));
             assert!(next.as_mut().poll(&mut cx).is_pending());
             assert_eq!(client.0.connector.0.load(Ordering::Relaxed), 0);
@@ -648,7 +655,27 @@ mod tests {
         assert!(next.as_mut().poll(&mut cx).is_pending());
         drop(held);
         assert!(flag.0.swap(false, Ordering::Relaxed));
-        drop(next); // Cancel after the total grant but before consuming it.
+        // Queue one successor at each stage before cancelling the grant.
+        let mut local = Box::pin(pool.acquire(b.origin()));
+        assert!(local.as_mut().poll(&mut cx).is_pending());
+        let global = Arc::new(Flag::default());
+        let other = Waker::from(global.clone());
+        let mut waiter = std::pin::pin!(pool.acquire(a.origin()));
+        assert!(waiter
+            .as_mut()
+            .poll(&mut Context::from_waker(&other))
+            .is_pending());
+        assert!(!flag.0.load(Ordering::Relaxed));
+        assert!(!global.0.load(Ordering::Relaxed));
+        drop(next);
+        assert!(flag.0.swap(false, Ordering::Relaxed));
+        assert!(global.0.load(Ordering::Relaxed));
+        let grant = waiter.as_mut().poll(&mut noop);
+        assert!(grant.is_ready());
+        assert!(local.as_mut().poll(&mut cx).is_pending());
+        drop(grant);
+        assert!(flag.0.load(Ordering::Relaxed));
+        drop(local);
         assert!(std::pin::pin!(pool.acquire(b.origin()))
             .poll(&mut noop)
             .is_ready());

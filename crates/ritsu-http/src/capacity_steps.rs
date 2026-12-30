@@ -61,6 +61,49 @@ pub(super) fn reserve<C: Counter, T>(
     }
 }
 
+// Keep the provisional guard alive even while selecting a global victim.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) enum Opening<T, P> {
+    Same(T),
+    New(P),
+    Replace(T, P),
+    Refund(P),
+    Blocked,
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires count(*old(total)) <= limit, place.requires(()), victim.requires(()),
+    ensures count(*final(total)) <= limit,
+        count(*final(total)) == count(*old(total)) + if out is New { 1int } else { 0int },
+        match out {
+            Opening::Same(t) => first == Reservation::Transfer(t),
+            Opening::Blocked => first == Reservation::<T>::Wait,
+            Opening::New(p) => first is Fresh && place.ensures((), p) && count(*old(total)) < limit,
+            Opening::Replace(t,p) => first is Fresh && place.ensures((), p)
+                && count(*old(total)) == limit && victim.ensures((), Some(t)),
+            Opening::Refund(p) => first is Fresh && place.ensures((), p)
+                && count(*old(total)) == limit && victim.ensures((), None),
+        },
+))]
+pub(super) fn complete<C: Counter, T, P>(
+    first: Reservation<T>,
+    place: impl FnOnce() -> P,
+    total: &mut C,
+    limit: usize,
+    victim: impl FnOnce() -> Option<T>,
+) -> Opening<T, P> {
+    let guard = match first {
+        Reservation::Transfer(t) => return Opening::Same(t),
+        Reservation::Wait => return Opening::Blocked,
+        Reservation::Fresh => place(),
+    };
+    match reserve(total, limit, victim) {
+        Reservation::Fresh => Opening::New(guard),
+        Reservation::Transfer(t) => Opening::Replace(t, guard),
+        Reservation::Wait => Opening::Refund(guard),
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out =>
     ensures
         out.is_some() == (old(queue)@.len() > 0),

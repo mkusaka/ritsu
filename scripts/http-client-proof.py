@@ -46,6 +46,10 @@ def pool_boundaries():
         ("reserve", "open while every place is closing or used", "Reservation::Wait\n    }", "Reservation::Fresh\n    }"),
         ("evict", "detach the newest entry", "queue.pop_front()", "queue.pop_back()"),
         ("release", "forget a release", "counter.decrement();", ""),
+        ("complete", "skip the total reservation", "reserve(total, limit, victim)", "Reservation::<T>::Fresh"),
+        ("complete", "take a second place for a local victim", "return Opening::Same(t)", "place()"),
+        ("complete", "open instead of refunding the origin", "Opening::Refund(guard)", "Opening::New(guard)"),
+        ("complete", "discard the global victim", "Opening::Replace(t, guard)", "Opening::New(guard)"),
     ]:
         refuse("crates/ritsu-http", "src/capacity_steps.rs", "proofs/open_bound.rs",
                [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine,
