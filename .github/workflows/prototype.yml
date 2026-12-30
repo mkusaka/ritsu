@@ -33,8 +33,13 @@ on:
         description: Worker threads. More than two may share CPUs with the load client; use only as an indication then
         default: '2'
       protocol_candidate:
-        description: Exact replacement commit for the three-core protocol cells; leave empty to skip
+        description: Exact replacement commit for the selected three-core protocol job; leave empty to skip
         default: ''
+      protocol_work:
+        description: Three-core job (regular protocol load, connection memory, or slow-reader overload)
+        type: choice
+        options: [protocol, memory, overload]
+        default: protocol
 permissions:
   contents: read
 env:
@@ -187,9 +192,12 @@ jobs:
       max-parallel: 3
       matrix:
         host: ${{ fromJSON(inputs.hosts) }}
+        width: ${{ fromJSON(inputs.protocol_work == 'memory' && '[2,8]' || '[2]') }}
     env:
       CARGO_INCREMENTAL: '0'
       CANDIDATE: ${{ inputs.protocol_candidate }}
+      PROTOCOL_WORK: ${{ inputs.protocol_work }}
+      WIDTH: ${{ matrix.width }}
       HOST: ${{ matrix.host }}
       ROUNDS: ${{ inputs.rounds }}
     steps:
@@ -201,19 +209,27 @@ jobs:
       - name: Compare checked protocol cells on three cores
         shell: bash
         run: |
-          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$CANDIDATE" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+          [[ $(git rev-parse --verify --end-of-options "$CANDIDATE^{commit}") == "$CANDIDATE" ]]
           mkdir -p results
-          { git rev-parse HEAD; git rev-parse --verify "$CANDIDATE^{commit}"; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
-          python3 perf/protocells.py --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --out results
+          { git rev-parse HEAD; printf '%s\n' "$CANDIDATE"; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
+          case "$PROTOCOL_WORK" in
+            protocol) python3 perf/protocells.py --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --out results ;;
+            memory|overload)
+              ulimit -n 16384
+              python3 perf/gatecensus.py "$PROTOCOL_WORK" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --workers "$WIDTH" --out results
+              ;;
+            *) exit 2 ;;
+          esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: protocols-${{ matrix.host }}
+          name: ${{ inputs.protocol_work == 'protocol' && 'protocols' || inputs.protocol_work }}-${{ matrix.host }}-w${{ matrix.width }}
           path: results
           if-no-files-found: error
   protocol-report:
     needs: protocols
-    if: always() && needs.protocols.result != 'skipped'
+    if: always() && needs.protocols.result != 'skipped' && inputs.protocol_work == 'protocol'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

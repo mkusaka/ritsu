@@ -448,6 +448,18 @@ class Coverage(unittest.TestCase):
             for step in steps:
                 self.assertIn('shell: bash', step, name)
 
+    def test_connection_census_dispatch(self):
+        workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
+        job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
+        self.assertIn('options: [protocol, memory, overload]\n        default: protocol', workflow)
+        self.assertIn('timeout-minutes: 55', job)
+        self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
+        self.assertIn('memory|overload)', job)
+        self.assertIn('perf/gatecensus.py "$PROTOCOL_WORK"', job)
+        self.assertIn('--workers "$WIDTH" --out results', job)
+        self.assertIn('if: always()', job)
+        self.assertIn('path: results', job)
+
     def test_tracing_and_measurements_stay_on_github(self):
         workflows = select["ROOT"] / ".github/workflows"
         suites = (workflows / "suites.yml").read_text()

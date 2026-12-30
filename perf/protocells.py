@@ -49,7 +49,7 @@ def archive(where, rev, dest, *paths):
             raise RuntimeError('git archive failed')
 
 
-def build(candidate, base, target, binaries, smoke):
+def build(candidate, base, target, binaries, smoke, census=False):
     # Like the rehearsal, use path packages from an archive, not Cargo's Git backend.
     # Keep the protocol sources, manifests and lockfile identical for the two Ritsu arms.
     source = binaries / 'source'
@@ -72,7 +72,8 @@ def build(candidate, base, target, binaries, smoke):
         manifest = (source if arm == 'candidate' else ROOT) / 'perf/receive/Cargo.toml'
         print(f'build {arm}', file=sys.stderr, flush=True)
         subprocess.run(['cargo', '+' + toolchain, 'build', '--locked', '--manifest-path', manifest,
-                        '--target-dir', target, '--bin', 'protocells', *([] if smoke else ['--release'])],
+                        '--target-dir', target, '--bin', 'protocells', *(['--features', 'census'] if census else []),
+                        *([] if smoke else ['--release'])],
                        env={**os.environ, 'PROTOCELLS_ARM': arm}, check=True)
         binary = binaries / arm
         shutil.copy2(target / ('debug' if smoke else 'release') / 'protocells', binary)

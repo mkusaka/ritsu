@@ -30,6 +30,9 @@ use tokio::{
 use tokio_rustls::{rustls, TlsAcceptor, TlsConnector};
 use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
+#[path = "protocells/census.rs"]
+mod census;
+
 const MIB: usize = 1 << 20;
 const MAX_CONNECTIONS: u64 = 128;
 const ARM: &str = match option_env!("PROTOCELLS_ARM") {
@@ -111,15 +114,39 @@ struct Counts {
     finished: AtomicU64,
     replies: AtomicU64,
     errors: AtomicU64,
+    ready: AtomicU64,
+    refused: AtomicU64,
+    timers: AtomicU64,
+    charged: AtomicU64,
+    deadlines: AtomicU64,
+}
+impl Counts {
+    fn protocol_ready(&self) {
+        if cfg!(feature = "census") {
+            self.ready.fetch_add(1, Relaxed);
+        }
+    }
 }
 fn line(text: impl std::fmt::Display) {
     println!("{text}");
     std::io::stdout().flush().unwrap();
 }
-fn controls(counts: Arc<Counts>, monitor: Monitor, native: bool) {
+fn controls(
+    counts: Arc<Counts>,
+    monitor: Monitor,
+    native: bool,
+    tasks: impl Fn() -> usize + Send + 'static,
+) {
     std::thread::spawn(move || {
         for command in std::io::stdin().lines() {
-            assert_eq!(command.unwrap(), "stats");
+            match command.unwrap().as_str() {
+                "census" => {
+                    census::snapshot(&counts, tasks());
+                    continue;
+                }
+                "stats" => {}
+                _ => panic!("unknown controller command"),
+            }
             let (accepted, finished, errors) = if native {
                 let s = monitor.stats();
                 (
@@ -156,6 +183,7 @@ async fn hyper_reply(
 async fn reference(s: impl Socket, cell: Cell, counts: Arc<Counts>) -> Result<()> {
     if cell.ws {
         let mut ws = tokio_tungstenite::accept_async(s).await?;
+        counts.protocol_ready();
         while let Some(message) = ws.next().await {
             match message? {
                 Message::Binary(data) => {
@@ -173,6 +201,7 @@ async fn reference(s: impl Socket, cell: Cell, counts: Arc<Counts>) -> Result<()
         }
         return Err("missing WebSocket close".into());
     }
+    counts.protocol_ready();
     let service = service_fn(move |req| hyper_reply(req, cell, counts.clone()));
     if cell.h2 {
         hyper::server::conn::http2::Builder::new(TokioExecutor::new())
@@ -194,6 +223,7 @@ async fn ritsu_peer(
     exec: HyperExecutor,
 ) -> Result<()> {
     if cell.h2 {
+        counts.protocol_ready();
         hyper::server::conn::http2::Builder::new(exec)
             .initial_stream_window_size(65535)
             .initial_connection_window_size(MIB as u32)
@@ -204,6 +234,7 @@ async fn ritsu_peer(
             .await?;
     } else if cell.ws {
         let mut ws = ritsu_ws::accept(s, &Default::default(), Default::default()).await?;
+        counts.protocol_ready();
         while let Some(message) = ws.recv().await? {
             let ritsu_ws::Message::Binary(data) = message else {
                 return Err("expected binary message".into());
@@ -214,6 +245,7 @@ async fn ritsu_peer(
             counts.replies.fetch_add(1, Relaxed);
         }
     } else {
+        counts.protocol_ready();
         ServerConnection::new(s, Default::default())
             .run(&|mut x| {
                 let counts = counts.clone();
@@ -266,7 +298,8 @@ fn tokio_runtime(workers: usize) -> Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()?)
 }
-fn server(cell: Cell, certificate: &str, workers: usize) -> Result<()> {
+fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: bool) -> Result<()> {
+    assert!(!overload || (!cell.tls && !cell.h2 && !cell.ws));
     let config = if cell.tls {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
         let cert =
@@ -285,23 +318,42 @@ fn server(cell: Cell, certificate: &str, workers: usize) -> Result<()> {
     let port = listener.local_addr()?.port();
     let counts = Arc::<Counts>::default();
     let monitor = Monitor::new();
-    controls(counts.clone(), monitor.clone(), cell.native);
     let accept = || -> Result<_> {
-        let (s, _) = listener.accept()?;
-        let accepted = counts.accepted.fetch_add(1, Relaxed);
-        if accepted - counts.finished.load(Relaxed) >= MAX_CONNECTIONS {
-            return Err("benchmark connection limit exceeded".into());
+        loop {
+            let (s, _) = listener.accept()?;
+            if counts.accepted.load(Relaxed) - counts.finished.load(Relaxed) >= limit {
+                if !overload {
+                    return Err("benchmark connection limit exceeded".into());
+                }
+                drop(s);
+                counts.refused.fetch_add(1, Relaxed);
+                continue;
+            }
+            s.set_nonblocking(true)?;
+            s.set_nodelay(true)?;
+            counts.accepted.fetch_add(1, Relaxed);
+            return Ok((s, config.clone(), counts.clone()));
         }
-        s.set_nonblocking(true)?;
-        s.set_nodelay(true)?;
-        Ok((s, config.clone(), counts.clone()))
     };
     if ARM == "tokio" {
         assert!(!cell.native);
         let rt = tokio_runtime(workers)?;
+        let metrics = rt.metrics();
+        controls(counts.clone(), monitor, false, move || {
+            metrics.num_alive_tasks()
+        });
         line(port);
         loop {
             let (s, cfg, counts) = accept()?;
+            if overload {
+                rt.spawn(census::serve_overload(
+                    move || tokio::net::TcpStream::from_std(s),
+                    cell,
+                    counts,
+                    tokio::time::sleep,
+                ));
+                continue;
+            }
             rt.spawn(async move {
                 let result = async {
                     let s = tokio::net::TcpStream::from_std(s)?;
@@ -319,6 +371,10 @@ fn server(cell: Cell, certificate: &str, workers: usize) -> Result<()> {
     }
     let rt = ritsu::Runtime::new(workers, 16384)?;
     let sp = rt.spawner();
+    let meter = sp.clone();
+    controls(counts.clone(), monitor.clone(), cell.native, move || {
+        meter.outstanding_tasks()
+    });
     if cell.native {
         listener.set_nonblocking(true)?;
         let listener = ritsu::io::TcpListener::from_std(listener)?;
@@ -362,6 +418,17 @@ fn server(cell: Cell, certificate: &str, workers: usize) -> Result<()> {
     line(port);
     loop {
         let (s, cfg, counts) = accept()?;
+        if overload {
+            sp.spawn(census::serve_overload(
+                move || ritsu::io::TcpStream::from_std(s).map(Compat::new),
+                cell,
+                counts,
+                ritsu::time::sleep,
+            ))
+            .map_err(|_| "server admission rejected")?
+            .detach();
+            continue;
+        }
         let exec = exec.clone();
         sp.spawn(async move {
             let result = async {
@@ -391,14 +458,34 @@ fn finished(counts: &Counts, result: Result<()>) {
 trait Socket: TokioRead + TokioWrite + Unpin + Send + 'static {}
 impl<T: TokioRead + TokioWrite + Unpin + Send + 'static> Socket for T {}
 
-struct DrainH2(Box<dyn Socket>, bool);
+struct Settings {
+    header: [u8; 9],
+    read: usize,
+    seen: tokio::sync::oneshot::Sender<()>,
+}
+struct DrainH2(Box<dyn Socket>, bool, Option<Settings>);
 impl TokioRead for DrainH2 {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_read(cx, dst)
+        let offset = dst.filled().len();
+        ready!(Pin::new(&mut self.0).poll_read(cx, dst))?;
+        if let Some(settings) = &mut self.2 {
+            let data = &dst.filled()[offset..];
+            let n = data.len().min(9 - settings.read);
+            settings.header[settings.read..settings.read + n].copy_from_slice(&data[..n]);
+            settings.read += n;
+            if settings.read == 9 {
+                let settings = self.2.take().unwrap();
+                if settings.header[3..] != [4, 0, 0, 0, 0, 0] {
+                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+                }
+                let _ = settings.seen.send(());
+            }
+        }
+        Poll::Ready(Ok(()))
     }
 }
 impl TokioWrite for DrainH2 {
@@ -454,6 +541,14 @@ enum Peer {
 }
 impl Peer {
     async fn open(cell: Cell, port: u16, tls: Option<&TlsConnector>) -> Result<Self> {
+        Self::connect(cell, port, tls, false).await
+    }
+    async fn connect(
+        cell: Cell,
+        port: u16,
+        tls: Option<&TlsConnector>,
+        wait_h2: bool,
+    ) -> Result<Self> {
         let socket = tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
         socket.set_nodelay(true)?;
         let io: Box<dyn Socket> = if let Some(tls) = tls {
@@ -469,12 +564,29 @@ impl Peer {
             let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", io).await?;
             Ok(Self::Ws(Box::new(ws)))
         } else if cell.h2 {
+            let (settings, observed) = if wait_h2 {
+                let (seen, observed) = tokio::sync::oneshot::channel();
+                (
+                    Some(Settings {
+                        header: [0; 9],
+                        read: 0,
+                        seen,
+                    }),
+                    Some(observed),
+                )
+            } else {
+                (None, None)
+            };
             let (tx, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
                 .initial_stream_window_size(MIB as u32)
                 .initial_connection_window_size((8 * MIB) as u32)
-                .handshake(TokioIo::new(DrainH2(io, false)))
+                .handshake(TokioIo::new(DrainH2(io, false, settings)))
                 .await?;
-            Ok(Self::Http2(tx, tokio::spawn(conn)))
+            let job = tokio::spawn(conn);
+            if let Some(observed) = observed {
+                observed.await?;
+            }
+            Ok(Self::Http2(tx, job))
         } else {
             let (tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
             Ok(Self::Http1(tx, tokio::spawn(conn)))
@@ -559,8 +671,8 @@ struct Load {
     fresh: bool,
     smoke: bool,
 }
-async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<()> {
-    let tls = if cell.tls {
+fn connector(cell: Cell, certificate: &str) -> Result<Option<TlsConnector>> {
+    Ok(if cell.tls {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(std::fs::read(certificate)?.into())?;
         let mut cfg = ritsu_tls::client_config(roots)?;
@@ -569,7 +681,10 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
         Some(TlsConnector::from(Arc::new(cfg)))
     } else {
         None
-    };
+    })
+}
+async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<()> {
+    let tls = connector(cell, certificate)?;
     let mut peers = Vec::new();
     for lane in 0..load.lanes {
         let mut peer = Peer::open(cell, port, tls.as_ref()).await?;
@@ -673,9 +788,13 @@ async fn client(cell: Cell, port: u16, certificate: &str, load: Load) -> Result<
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [mode, name, up, down, cert, workers] if mode == "server" => {
-            server(Cell::parse(name, up, down)?, cert, workers.parse()?)
-        }
+        [mode, name, up, down, cert, workers] if mode == "server" => server(
+            Cell::parse(name, up, down)?,
+            cert,
+            workers.parse()?,
+            MAX_CONNECTIONS,
+            false,
+        ),
         [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke]
             if mode == "client" =>
         {
@@ -693,6 +812,17 @@ fn main() -> Result<()> {
                 cert,
                 load,
             ))
+        }
+        [mode, name, cert, workers, limit, kind] if mode == "census-server" => server(
+            Cell::parse(name, "64", "64")?,
+            cert,
+            workers.parse()?,
+            limit.parse()?,
+            kind == "overload",
+        ),
+        [mode, name, cert, port, n, kind] if mode == "census-client" => {
+            let cell = Cell::parse(name, "64", "64")?;
+            tokio_runtime(1)?.block_on(census::client(cell, cert, port.parse()?, n.parse()?, kind))
         }
         [mode] if mode == "arm" => {
             line(ARM);
