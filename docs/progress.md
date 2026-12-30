@@ -4050,3 +4050,14 @@ interruption below a real TLS session. The interruptions are scripted. Two in
 a row still count as no input, and input can still arrive just after the
 probe. Then a client learns of the end of the connection from its write, as
 before. The latency of the second poll was not measured.
+
+## 2026-12-31 — Busy-worker replay
+
+`python3 -B perf/busy_tail.py` reproduces the archived shortest-queue p99
+within 0.6% / 3.1% at 8 / 12 workers in a calibrated model. Charging the
+fetch winner for other batches is sufficient to recreate the spread, not
+proof of where a real request waited. Resetting after delivery still gave
+597 / 430 µs against 531 / 358 allowed. A 32-event cap missed at eight
+and ran dry at twelve. No runtime change or new timing. [Evidence and
+refutation tests](busy-tail.md): does other-batch time dominate same-depth
+waits on a request-linked trace?
