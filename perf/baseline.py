@@ -65,6 +65,10 @@ HOLD_ARMS = {ADAPTIVE: "8", f"{ADAPTIVE}-h16": "16", f"{ADAPTIVE}-h100": "100"}
 PROTOTYPES.update(dict.fromkeys(HOLD_ARMS, "proto-lazy,ritsu-core-proto/adaptive-lookout"))
 SHARDS = "proto-lazy-shards"
 YIELD = "proto-lazy-yield"
+FEW = "proto-lazy-few"
+FEW_SHARDS = "proto-lazy-few-shards"
+PROTOTYPES[FEW] = "proto-lazy,ritsu-core-proto/few-cpus"
+PROTOTYPES[FEW_SHARDS] = "proto-shards,ritsu-core-proto/few-cpus"
 PROTOTYPES[ADAPTIVE] = PROTOTYPES[SHARDS] = "proto-shards"
 PROTOTYPES[YIELD] = "proto-lazy,ritsu-core-proto/one-cpu-yield"
 REQUEST = b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
@@ -140,7 +144,7 @@ def program(kind, runtime, counters=False, trace=False):
         names = {"b": "PROTO_BATCH", "h": "PROTO_HAUL", "l": "PROTO_LEVEL", "s": "PROTO_SPREAD"}
         settings = [f"{names[part[0]]}={part[1:]}" if part[0] in names else f"PROTO_WATCH_US={part}"
                     for part in options.split(":") if part and part[0] not in "wc"]
-        if name.partition("+")[0] == SHARDS:
+        if name.partition("+")[0] in (SHARDS, FEW_SHARDS):
             settings.append("PROTO_OWN_EVENT_QUEUES=1")
         command = [built(name, counters, trace) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
@@ -681,7 +685,7 @@ def rescue_probe(scene, runtime, cpus, counters=False):
         raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
     if counters:
         looks, calls = looks / RESCUE_STARTS, calls / RESCUE_STARTS
-        adaptive = runtime.partition("@")[0] in (SHARDS, *HOLD_ARMS)
+        adaptive = runtime.partition("@")[0] in (SHARDS, FEW_SHARDS, *HOLD_ARMS)
         found, other = (calls, looks) if adaptive else (looks, calls)
         if not (0.98 <= found <= 1 and 0 <= other <= 0.02):
             raise defaults.Failure(f"{scene} {runtime}: patrol={looks:.1%}, call={calls:.1%}")
@@ -791,9 +795,8 @@ def measure(options):
         take = socket_sample
     hold_arms = tuple(name for name in options.runtimes if name.partition("@")[0] in HOLD_ARMS)
     help_arms = tuple(name for name in options.runtimes
-                      if name.partition("@")[0] in ("proto-lazy", SHARDS, YIELD, *HOLD_ARMS))
-    if group == "any" and (hold_arms or SHARDS in options.runtimes or any(
-            name.partition("@")[0] == YIELD for name in options.runtimes)):
+                      if name.partition("@")[0] in ("proto-lazy", SHARDS, YIELD, FEW, FEW_SHARDS, *HOLD_ARMS))
+    if group == "any" and any(name.partition("@")[0] != "proto-lazy" for name in help_arms):
         cases = cases + [(scene,) for scene in BLOCKED_HELP]
     if group == "any" and hold_arms:
         cases = cases + [(scene,) for scene in HOLD_CELLS]

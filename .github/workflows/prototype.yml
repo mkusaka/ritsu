@@ -164,6 +164,22 @@ jobs:
         run: |
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
+      - name: Check split waits and ordinary turn counts before quota measurements
+        if: matrix.group == 'quota' && matrix.host == 1 && contains(inputs.runtimes, 'proto-lazy-few')
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          for layout in '' ',own-event-queues'; do
+            for arm in lazy-role few-cpus; do
+              cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "counters,$arm$layout" --test turn_counts -- --nocapture
+            done
+            test=(cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features "counters,few-cpus$layout")
+            "${test[@]}" --lib scans_leave_private_bells
+            timeout 300 taskset -c "$cpu" "${test[@]}" --test turn_counts --test active_reader --test split_wait --test sockets --test lookout --test shutdown -- --test-threads 1
+          done
       - if: matrix.group == 'quota-trace'
         run: sudo apt-get update -q && sudo apt-get install -qy bpftrace
       - if: matrix.group == 'quota'

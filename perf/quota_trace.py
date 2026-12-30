@@ -190,12 +190,12 @@ def request_rows(path, ready, waiting, unknown, tids, lower, upper):
                         post_cpu = waiting.get(poller, empty).between(w, p)
                         role, queue, unnotified = w - r - pre_cpu, p - w - post_cpu, 0
                     rows[seq] = (latency, pre_cpu, role, post_cpu, queue, unnotified,
-                                 latency - (p - r), waker, poller)
+                                 latency - (p - r), waker, poller, r)
             polls, seen = [], []
     return rows, client, events[0]
 
 
-def analyze(path, expected):
+def analyze(path, expected, *, replay=None):
     ready, wakes, waits, yields, switches = defaultdict(list), defaultdict(list), Counter(), Counter(), []
     trace = [line.strip() for line in (path / 'kernel.txt').read_text().splitlines() if line.strip()]
     starts, ends = trace.count('start'), trace.count('end')
@@ -238,6 +238,8 @@ def analyze(path, expected):
     tail = [rows[seq] for seq in cohort if seq in rows]
     if len(rows) < .995 * expected or len(tail) < .99 * len(cohort):
         raise Failure(f'request joins {len(rows)}/{expected}, p99 band {len(tail)}/{len(cohort)}')
+    if replay is not None:
+        return replay(rows, computes)
     first, last = min(end - d for end, d in client.values()), max(end for end, _ in client.values())
     summary = {}
     for text, info in threads.items():
@@ -259,6 +261,8 @@ def analyze(path, expected):
              'no_matching_wake_other', 'outside_ready_to_poll')
     parts = {f'trace_p99_band_{name}_us': sum(row[i] for row in tail) / len(tail) / 1000 for i, name in enumerate(names)}
     stats = dict(parts, trace_joined=len(rows), trace_p99_band_joined=len(tail),
-                 trace_p99_band_no_wake=sum(row[7] is None for row in tail))
+                 trace_p99_band_no_wake=sum(row[7] is None for row in tail),
+                 trace_matched_wakes=sum(row[7] is not None for row in rows.values()),
+                 trace_local_polls=sum(row[7] == row[8] for row in rows.values()))
     (path / 'summary.json').write_text(json.dumps(dict(stats, threads=summary), indent=2) + '\n')
     return stats
