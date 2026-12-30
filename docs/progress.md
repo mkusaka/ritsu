@@ -4111,3 +4111,40 @@ their equality assertions are the same. These tests rely on the selected
 thread schedules and standard waker delivery; they are not liveness proofs.
 Can the Linux and Windows rehearsals preserve these outcomes as well as
 native ring, readiness and shutdown behavior?
+
+## Three-core protocol workload
+
+`python3 perf/protocells.py --smoke --candidate rehearsal/new-core-2`
+replays 80 protocol, payload and load combinations in debug builds, with
+four checked exchanges per arm in each combination. The two Ritsu arms
+compile the same protocol and adapter source with different runtime trees;
+the independent Tokio client checks status, identity, length and every
+byte, and the controller reconciles accepted and completed connections.
+The smoke is a loopback test, not a performance observation or proof.
+
+The [replacement recipe](task-core-swap-checks.md#protocol-cells) specifies
+both Linux dispatches and the comparison rules before measurement. Native
+HTTP/2 is report-only. The slow-reader overload and large idle/warmed RSS
+slope remain separate open cases. Next: rerun the selected candidate's
+correctness checks and get valid paired samples on both architectures.
+
+## Connection census and matched overload
+
+Rows 5 and 7 now have [paired Linux jobs](task-core-swap-checks.md#connection-census-and-overload)
+for the present core, a rebuilt candidate and Tokio. The connection census
+holds HTTP/1.1, HTTPS, WebSocket and compat HTTP/2 before and after a checked
+exchange, then samples each complete drain. Requested heap and RSS have
+separate columns and slopes. The overload check combines two stalled 8 MiB
+responses with eight healthy peers and explicit connection refusals, checks
+both deadline closes, and requires two healthy recovery windows. It uses one
+Hyper HTTP/1 fixture across the three runtimes, not the native HTTP admission
+or deadline implementation. Counts trust the runtime's task metrics, the
+fixture's timer/body ownership, the Rust allocator instrument and Linux `/proc`.
+
+The [handoff test](task-core-swap-checks.md#websocket-handoff-limit) observed
+five live WebSockets at a configured limit of two after all HTTP handlers
+returned. The proposed limit is an application-owned permit, moved with the
+socket; no production contract changed. This and the debug smoke are tests,
+not proofs or timing observations. Next: collect paired 1,000/5,000-connection
+and overload samples on both free Linux runner architectures, with the
+exact reviewed replacement, and review the native overload policy separately.
