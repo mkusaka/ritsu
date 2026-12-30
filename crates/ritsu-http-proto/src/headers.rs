@@ -157,13 +157,6 @@ impl Headers {
         self.keep(|_, name| keep(as_text(name)));
     }
 
-    /// Move the entries to keep over the others. The first argument is where
-    /// an entry began.
-    fn keep(&mut self, keep: impl FnMut(usize, &[u8]) -> bool) {
-        super::compact::compact(&mut self.text, self.end, keep);
-        self.end = self.text.len();
-    }
-
     /// First value of this name. Another program can use the last one, so read a
     /// field that decides about access with [get_only](Self::get_only).
     pub fn get(&self, name: &str) -> Option<&[u8]> {

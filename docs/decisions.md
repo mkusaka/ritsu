@@ -328,6 +328,8 @@ row itself only when new evidence confirms or refines it.
 | 0294 | 2026-12-30 | Count Waker calls with a persistent target predicate | rejected | Both a missing second call and a call to another target verified because the first fact remained true. | [Signature probe and controls](tcb.md#waker-identity-is-not-a-call-receipt) |
 | 0295 | 2026-12-30 | Borrow the TLS loan result and detach both completion wakers together | adopted | A warm small exchange drops from 58 locks to 54 and avoids six 88-byte moves without growing the connection; The 16 KiB reply clears the timing screen again, while the small one still costs 4% to 9% more CPU than before the loan, which is accepted. | [Reasons](tls-proof.md#small-exchange-decisions), [work counts](tls-proof.md#small-exchange-work-counts) |
 | 0296 | 2026-12-30 | Force TLS sender acquisition to inline or box the sender | rejected | Forced inlining retained stack copies on x64 and a separate box would add an allocation for an 80-byte sender. | [Reasons](tls-proof.md#small-exchange-decisions), [assembly](tls-proof.md#small-exchange-work-counts) |
+| 0297 | 2026-12-30 | Check the input buffer after the idle poll as well as before it | adopted | One length check makes the empty-buffer requirement explicit even on Pending without another poll or allocation. | [Idle decision and five controls](http-client-proof.md#one-poll-input-check) |
+| 0298 | 2026-12-30 | Verify the byte pass inside header retention without narrowing the callback API | adopted | Both closure forms failed on mutable capture, but the complete prefix and final length can be checked in the existing framing root. | [Adapter attempts and two controls](http-client-proof.md#from-retain-to-compact) |
 
 ## Sources that disagree
 

@@ -47,3 +47,12 @@ pub(super) fn advance(phase: Phase, event: Event) -> Phase {
 pub(super) fn clean(phase: Phase, sent: bool, unflushed: bool, done: bool, empty: bool) -> bool {
     matches!(phase, Phase::Fresh | Phase::Answered) && sent && !unflushed && done && empty
 }
+
+/// Only `now`'s unconstrained poll can supply this observation. A budgeted
+/// poll could also return None without ever attempting the read.
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    !out <==> empty && read == None::<Result<usize,E>>,
+))]
+pub(super) fn stale<E>(empty: bool, read: Option<Result<usize, E>>) -> bool {
+    !empty || read.is_some()
+}

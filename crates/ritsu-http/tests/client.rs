@@ -585,8 +585,16 @@ fn bytes_sent_between_requests_never_answer_the_next_one() {
             for _ in 0..spent {
                 checkpoint().await;
             }
-            let second = c.send(&Method::Get, "/2", &host(), b"").await;
-            assert!(matches!(second, Err(Error::InvalidState(_))), "{spent}");
+            if spent == DEFAULT_BUDGET {
+                // Negative control: an ordinary checkpoint really would defer here.
+                assert!(poll(std::pin::pin!(checkpoint())).await.is_none());
+            }
+            let headers = host();
+            let second = poll(std::pin::pin!(c.send(&Method::Get, "/2", &headers, b""))).await;
+            assert!(
+                matches!(second, Some(Err(Error::InvalidState(_)))),
+                "{spent}"
+            );
             assert!(!c.is_reusable());
 
             let scripts = [first(), vec![Step::Data(OK.into())]];
