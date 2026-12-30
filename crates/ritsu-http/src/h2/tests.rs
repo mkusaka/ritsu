@@ -151,6 +151,30 @@ fn cx() -> Context<'static> {
 }
 
 #[test]
+fn connection_limit_applies_at_admission_and_on_growth() {
+    use mail::{Budget, Server, BASE, MIB};
+    use std::sync::{atomic::Ordering::Relaxed, Arc};
+
+    let server = Arc::new(Server::default());
+    let budget = Budget::new(server.clone()).unwrap();
+    let _hold = budget.reserve(16 * MIB - BASE, false).unwrap();
+    assert!(budget.reserve(1, false).is_none());
+    assert_eq!(server.0.load(Relaxed), 16 * MIB);
+
+    // Only the HTTP/1 caller of the shared admission check has configurable buffers.
+    let mut limits = ritsu_http_proto::Limits::default();
+    let base = Budget::http1(server.clone(), limits)
+        .unwrap()
+        .used
+        .load(Relaxed);
+    limits.start_line += 16 * MIB - base;
+    assert!(Budget::http1(server.clone(), limits).is_some());
+    limits.start_line += 1;
+    assert!(Budget::http1(server.clone(), limits).is_none());
+    assert_eq!(server.0.load(Relaxed), 16 * MIB);
+}
+
+#[test]
 fn d5_short_io_and_stalled_writer() {
     for write in [0, 1] {
         let mut w = Wire::new(Socket {
