@@ -620,11 +620,30 @@ impl Future for Sleep {
         }
         self.cancel();
         let (home, current) = nearest().expect("timer driver");
-        let waker = context.waker().clone();
-        let alarm = home.alarm(current, self.due, waker);
-        self.alarm = Some((home, alarm));
+        self.alarm = Some(alarm(home, current, self.due, context.waker()));
         Poll::Pending
     }
+}
+
+/// Wake at `due`, whatever becomes of this runtime.
+///
+/// Nobody fires the timers of a closed driver. The close sets its mark before it takes and wakes
+/// all timers. So it takes this one, or the mark is seen here and the process queue gets it.
+pub(crate) fn alarm(
+    home: Owner,
+    current: Option<usize>,
+    due: Instant,
+    waker: &Waker,
+) -> (Owner, Alarm) {
+    let alarm = home.alarm(current, due, waker.clone());
+    #[cfg(not(ritsu_model))]
+    if home.is_closed() {
+        home.cancel(alarm);
+        let home = crate::executor::fallback().expect("timer driver");
+        let alarm = home.alarm(None, due, waker.clone());
+        return (home, alarm);
+    }
+    (home, alarm)
 }
 
 impl Sleep {

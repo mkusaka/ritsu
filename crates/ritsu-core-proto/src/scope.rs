@@ -141,10 +141,8 @@ impl Limit {
         let Some(time) = &self.time else { return };
         let left = time.due.saturating_duration_since(time.clock.now());
         if !left.is_zero() {
-            // The end of the runtime wakes all timers. In every other case the time still comes.
-            if !time.spawner.has_ended() {
-                self.set_alarm(time, left);
-            }
+            // The end of the runtime wakes all timers, but whoever waits for the time still does.
+            self.set_alarm(time, left, true);
             return;
         }
         self.stop(time);
@@ -167,11 +165,18 @@ impl Limit {
         }
     }
 
-    fn set_alarm(self: &Arc<Self>, time: &Time, after: Duration) {
+    /// The first alarm can ring and be followed by the next one before it is written here. Then it
+    /// is spent and must not replace that one.
+    fn set_alarm(self: &Arc<Self>, time: &Time, after: Duration, again: bool) {
         let bell = Waker::from(Arc::new(Bell(Arc::downgrade(self))));
         let alarm = time.clock.alarm(&time.spawner, after, bell);
-        let old = time.alarm.lock().unwrap().replace(alarm);
+        let mut place = time.alarm.lock().unwrap();
+        let old = match again || place.is_none() {
+            true => place.replace(alarm),
+            false => Some(alarm),
+        };
         // Not under the lock.
+        drop(place);
         drop(old);
     }
 
@@ -294,7 +299,7 @@ impl Scope {
         };
         let limit = Arc::new(limit);
         if let (Some(time), Some(after)) = (&limit.time, limits.time) {
-            limit.set_alarm(time, after);
+            limit.set_alarm(time, after, false);
         }
         Self { spawner, limit }
     }
@@ -888,6 +893,34 @@ mod tests {
             block_on(scope.block(|| ())),
             Err(BlockError::NoRoom(NoRoom::Late))
         ));
+    }
+
+    // The runtime can end while a scope is made. Its first alarm then rings and is followed by the
+    // next one before the constructor writes the first one down.
+    #[test]
+    #[cfg_attr(miri, ignore = "the thread of the process queue never ends")]
+    fn the_first_alarm_does_not_replace_the_one_that_followed_it() {
+        let runtime = Builder::new(1).build().unwrap();
+        let limits = Limits {
+            time: Some(Duration::from_millis(100)),
+            ..Limits::default()
+        };
+        let scope = Scope::new(runtime.spawner(), limits);
+        runtime.shutdown(Duration::from_secs(60)).unwrap();
+        // The late write. This one stands for a spent alarm, as it does not ring in time.
+        let limit = &scope.limit;
+        limit.set_alarm(
+            limit.time.as_ref().unwrap(),
+            Duration::from_secs(3600),
+            false,
+        );
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            block_on(scope.over());
+            let _ = done.send(());
+        });
+        let over = wait.recv_timeout(Duration::from_secs(10));
+        over.expect("the next alarm was taken back");
     }
 
     // The end can come after a spawn has asked and before the task is in the list of its worker.

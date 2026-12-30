@@ -76,9 +76,12 @@ and final driver close, not another nonblocking look. Detached wakers run
 outside it. Each wake schedules directly as an outside caller, not in a
 private worker batch. The last worker stops the lookout before driver
 retirement. Shutdown at its limit also stops it, without waiting for a
-stalled callback. A task dropping its runtime leaves final stop to the
-last worker. No callbacks are preempted and no thread replaces a blocked
-lookout. This is not a guarantee about when a queued task runs.
+stalled callback. It then closes the driver: a worker that is left can wait
+for a timer or a socket inside of its poll. The timer goes on in the queue
+of the process, and the socket reports the end of the runtime. A task
+dropping its runtime leaves final stop to the last worker. No callbacks are
+preempted and no thread replaces a blocked lookout. This is not a guarantee
+about when a queued task runs.
 
 ### Small-form screen (2026-12-30, before measurement)
 

@@ -1,7 +1,7 @@
 //! Time for tasks. With the feature `test-clock`, code that runs under a [`TestClock`] sees that
 //! one, as in `ritsu::time`. Everything else has the clock of the system and the timers of its
 //! runtime. The look at busy workers always goes by the real time.
-use crate::{runtime::Spawner, timers::Alarm};
+use crate::{driver::Driver, runtime::Spawner, sys::sync::Arc, timers::Alarm};
 use std::{
     task::Waker,
     time::{Duration, Instant},
@@ -76,13 +76,14 @@ impl Clock {
             }
             return Set::Test(timer);
         }
-        Set::Core(spawner.clone(), spawner.alarm(after, waker))
+        let (home, alarm) = spawner.alarm(after, &waker);
+        Set::Core(home, alarm)
     }
 }
 
 /// An alarm. Dropping it takes it back.
 pub(crate) enum Set {
-    Core(Spawner, Alarm),
+    Core(Arc<Driver>, Alarm),
     #[cfg(feature = "test-clock")]
     Test(#[allow(dead_code, reason = "it is there to be dropped")] crate::base::Timer),
 }
@@ -90,7 +91,7 @@ pub(crate) enum Set {
 impl Drop for Set {
     fn drop(&mut self) {
         match self {
-            Self::Core(spawner, alarm) => spawner.cancel_alarm(*alarm),
+            Self::Core(home, alarm) => home.cancel(*alarm),
             #[cfg(feature = "test-clock")]
             Self::Test(_) => {}
         }

@@ -617,8 +617,9 @@ scheduler, including a departure with the worker watcher disabled. A
 sample describes the observed relaxed turn words only. Inferring a stall
 requires timely observations and no full wrap between them. Nonblocking
 kernel looks can overlap another nonblocking look, not a worker park.
-`net` tests concurrent delivery. Last exit must stop collection before
-closing the driver. `shutdown` and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
+`net` tests concurrent delivery. Last exit, and a shutdown that leaves a
+worker behind, must stop collection before closing the driver. `shutdown`
+and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
 exercise exit and detached callback lifetime. A timely wake additionally
 requires scheduling, returning callbacks and available resources; none of
 those are verifier contracts.
