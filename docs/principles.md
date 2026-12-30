@@ -155,6 +155,7 @@ celld counts [two things for each of its V8 isolates](https://github.com/denolan
 only one turn runs there at a time, so the running ones alone could never ask for help (read). For Ritsu that means length of the queue for placement, and tasks alive only for limits.
 
 The same view for a small load: a worker that is awake without work is not free capacity but cost.
+Count driver returns separately from task polls: [two event batches per poll](research-light-load.md) on one backend do not imply two runnable tasks or predict another backend's wake cost.
 
 ## 7. Go on early, and hold back only what others can see
 
