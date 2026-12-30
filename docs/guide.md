@@ -5,7 +5,7 @@ Moving an existing service? See the [migration table](coming-from-tokio.md) for 
 This page shows how to write a program with Ritsu if you know Tokio. Ritsu is
 experimental and unpublished. Read [current limits](#current-limits) before
 choosing it. The API documentation, built with `cargo doc -p ritsu --open`,
-states the cancellation behavior of each operation.
+describes cancellation for individual operations.
 
 **The main difference: dropping the handle of a task cancels the task.** In Tokio the
 task runs on. In Ritsu, call `detach` for that. See
@@ -62,7 +62,7 @@ is next to your project. Add the protocol crates you need the same way.
 | Queue | `mpsc::channel(n)`. `recv` gives an `Option` | `channel::mpsc::bounded(n)`. `recv` gives a `Result` |
 | Queue with several receivers | None | `channel::bounded(n)` |
 | One value | `oneshot::channel()` | `oneshot::channel()` |
-| Every receiver gets all | `broadcast`, clones the value | `channel::broadcast`, gives an `Arc` |
+| Bounded history | `broadcast`, clones the value | `channel::broadcast`, gives an `Arc` and reports lag |
 | Latest value | `watch`, `changed` then `borrow` | `channel::watch`, `changed` returns an `Arc` of the value |
 | Lock across an await | `sync::Mutex`, `RwLock` | `sync::Mutex`, `RwLock` |
 | Limit concurrency | `Semaphore`, with `acquire_many` and `close` | `sync::Semaphore`, one permit per call, cannot be closed |
@@ -80,8 +80,8 @@ is next to your project. Add the protocol crates you need the same way.
 | Read lines | `BufReader::lines` | `io::BufReader::read_until`, with a limit |
 | Any stream | `AsyncRead`, polls | `io::AsyncRead`, async methods. [ritsu-compat](../crates/ritsu-compat/README.md) converts |
 | Files | `tokio::fs::read(p)` | `fs::FileSystem::shared().read(p)` |
-| Child process | `process::Command` | `process::Command`, with the `process` feature |
-| Ctrl-C | `signal::ctrl_c()` | `signal::ctrl_c()`, with the `signal` feature |
+| Child process on Unix | `process::Command` | `process::Command`, with the `process` feature |
+| Ctrl-C on Unix | `signal::ctrl_c()` | `signal::ctrl_c()`, with the `signal` feature |
 
 ## Run a future and spawn tasks
 
@@ -118,7 +118,8 @@ fn main() -> std::io::Result<()> {
   wait for room. The error returns your future. `spawn_wait` waits instead.
 - Awaiting a handle returns a `Result`. As in Tokio, a `JoinError` distinguishes a
   panic from cancellation. Unlike in Tokio, dropping the handle cancels the task.
-  Use `Spawner::shield` for a step that must finish even if its caller is gone.
+  `Spawner::shield` lets an admitted step continue if its caller leaves. It
+  does not protect a step still waiting for admission or prevent shutdown.
   Both `shield` and `spawn_wait` need a free slot for the child. See the
   [listener task budget](../crates/ritsu/src/runtime.rs#L294-L301).
 - Shutting down or dropping the runtime cancels outstanding tasks and joins the
@@ -177,8 +178,10 @@ if let Err(error) = result {
 }
 ```
 
-- `shutdown_timeout(limit)` cancels at once and waits for at most `limit`. Unlike
-  Tokio's, it returns the workers that were still blocked.
+- `shutdown_timeout(limit)` requests cancellation at once and reports workers
+  still blocked at the deadline. This is not a hard bound on return time:
+  joining a worker can still wait for thread-local destructors. See
+  [`Runtime::shutdown_timeout`](../crates/ritsu/src/runtime/shutdown.rs) for exceptions.
 - `shutdown_background()` does not wait. Use it to drop a runtime inside a task.
 - During a graceful shutdown, running tasks cannot spawn others. The submission
   fails and returns the future.
@@ -199,7 +202,7 @@ let total = LocalExecutor::new()
 assert_eq!(total, 500500);
 ```
 
-- The pool needs no setup and grows to 512 threads. When its queue is full, the
+- The pool needs no setup and defaults to a limit of 512 threads. When its queue is full, the
   call waits.
 - Unlike Tokio's `spawn_blocking`, nothing starts until you await or poll the
   future. Dropping it after admission does not stop the closure.
@@ -230,8 +233,9 @@ pool.shutdown();
 returns the closure in the error. The job runs to completion even if you drop the
 receiver.
 
-Long computations also need to yield. Channels, locks, sockets and file operations
-yield after 64 completions in one poll, so a surrounding timeout can fire. Code that
+Long computations also need to yield. Cooperative operations share a budget
+of 64 units per Ritsu poll. When it runs out, the next checkpoint yields so a
+surrounding timeout can fire. Code that
 only computes, or only uses `try_` calls, should call `coop::checkpoint().await` in
 its loop.
 
@@ -270,9 +274,10 @@ runtime.shutdown();
 - `spsc`, `priority`, `broadcast`, `watch`, `rendezvous` and `oneshot` are
   available as well.
 - A new sender can overtake each waiting one at most once. There is no `reserve`.
-- Dropping a pending `recv` loses nothing. Dropping a pending `send` drops its value.
+- Dropping a pending queue `recv` consumes nothing. Dropping a pending `send`
+  drops its unsent value. A rendezvous receiver may already have taken it.
 - `sync::Mutex`, `RwLock` and `Semaphore` serve waiters in FIFO order. The mutex
-  boxes its value, so large values are cheap to lock. `lock_owned`,
+  boxes its value. `lock_owned`,
   `read_owned` and `write_owned` return guards that can move into a spawned task.
 - Do not await a second `RwLock` read while holding a read guard. A writer queued in
   between deadlocks both.

@@ -1,0 +1,161 @@
+//! Public limits and edge cases shared by the two migration guides.
+use ritsu::{
+    blocking::Pool,
+    channel::{self, actor, broadcast, mpsc, oneshot, pipe, priority, spsc},
+    fs::FileSystem,
+    io::{BufReader, BufferPool},
+    supervisor::{ChildSpec, Restart},
+    time::{timeout, Interval, MissedTick, RateLimiter},
+    LocalExecutor, Runtime,
+};
+use std::{future::pending, io::ErrorKind, panic::catch_unwind, time::Duration};
+
+#[test]
+fn default_slots_are_per_worker() {
+    let rt = Runtime::builder().workers(2).build().unwrap();
+    let spawner = rt.spawner();
+    for worker in 0..2 {
+        for _ in 0..1024 {
+            spawner.spawn_on(worker, pending::<()>()).unwrap().detach();
+        }
+        assert!(spawner
+            .spawn_on(worker, pending::<()>())
+            .err()
+            .unwrap()
+            .is_full());
+    }
+    rt.shutdown();
+}
+
+#[test]
+fn supervisor_defaults_and_cooperative_budget() {
+    assert_eq!(ritsu::coop::DEFAULT_BUDGET, 64);
+    let spec = ChildSpec::new(Restart::OnFailure);
+    assert_eq!(spec.limit, None);
+    assert_eq!(spec.backoff.initial, Duration::from_millis(100));
+    assert_eq!(spec.backoff.factor, 2);
+    assert_eq!(spec.backoff.cap, Duration::from_secs(10));
+    assert_eq!(spec.healthy_after, Duration::from_secs(60));
+    assert_eq!(spec.grace, Some(Duration::from_secs(60)));
+    assert_eq!(spec.cleanup, Some(Duration::from_secs(5)));
+}
+
+#[test]
+fn private_services_reject_either_zero_dimension() {
+    for (threads, capacity) in [(0, 1), (1, 0)] {
+        assert_eq!(
+            Pool::new(threads, capacity).err().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            FileSystem::new(threads, capacity).err().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn channels_reject_reserved_capacities() {
+    for n in [0, usize::MAX] {
+        assert!(catch_unwind(|| channel::bounded::<()>(n)).is_err());
+        assert!(catch_unwind(|| mpsc::bounded::<()>(n)).is_err());
+        assert!(catch_unwind(|| spsc::bounded::<()>(n)).is_err());
+        assert!(catch_unwind(|| actor::bounded::<(), ()>(n)).is_err());
+    }
+    assert!(catch_unwind(|| priority::bounded::<()>(0)).is_err());
+    assert!(catch_unwind(|| broadcast::channel::<()>(0)).is_err());
+    assert!(catch_unwind(|| pipe::pipe(0)).is_err());
+}
+
+#[test]
+fn buffer_sizes_fail_before_allocation() {
+    for (count, size) in [(0, 1), (1, 0), (2, usize::MAX)] {
+        assert_eq!(
+            BufferPool::new(count, size).err().unwrap().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+    for (size, kind) in [(0, ErrorKind::InvalidInput), (usize::MAX, ErrorKind::Other)] {
+        let (source, _writer) = pipe::pipe(1);
+        assert_eq!(
+            BufReader::with_capacity(size, source).err().unwrap().kind(),
+            kind
+        );
+    }
+}
+
+#[test]
+fn tick_policy_and_zero_periods() {
+    assert_eq!(MissedTick::default(), MissedTick::Burst);
+    assert_eq!(
+        Interval::new(Duration::ZERO).err().unwrap().kind(),
+        ErrorKind::InvalidInput
+    );
+    assert!(catch_unwind(|| RateLimiter::new(1.try_into().unwrap(), Duration::ZERO)).is_err());
+}
+
+#[test]
+fn graceful_shutdown_panics_on_its_own_worker_and_closes_admission() {
+    let rt = Runtime::new(1, 2).unwrap();
+    let spawner = rt.spawner();
+    let task = spawner
+        .spawn(async move { rt.shutdown_graceful(Duration::ZERO, Duration::ZERO) })
+        .unwrap();
+    assert!(LocalExecutor::new().run_until(task).unwrap_err().is_panic());
+    assert!(spawner.spawn(async {}).err().unwrap().is_closed());
+}
+
+#[test]
+fn blocking_batches_reject_nonempty_destinations() {
+    let (tx, rx) = channel::bounded(1);
+    tx.try_send(2).unwrap();
+    assert!(catch_unwind(|| rx.recv_batch_blocking(&mut [1].into())).is_err());
+    assert_eq!(rx.try_recv(), Ok(2));
+    let (tx, mut rx) = mpsc::bounded(1);
+    tx.try_send(2).unwrap();
+    assert!(catch_unwind(std::panic::AssertUnwindSafe(
+        || rx.recv_batch_blocking(&mut [1].into())
+    ))
+    .is_err());
+    assert_eq!(rx.try_recv(), Ok(2));
+}
+
+#[test]
+fn completed_queue_permit_and_timeout_futures_reject_another_poll() {
+    fn check(future: impl std::future::Future) {
+        let mut f = std::pin::pin!(future);
+        let ex = LocalExecutor::new();
+        drop(ex.run_until(f.as_mut()));
+        assert!(catch_unwind(std::panic::AssertUnwindSafe(|| ex.run_until(f))).is_err());
+    }
+    let (tx, rx) = channel::bounded(1);
+    check(tx.send(1));
+    check(rx.recv());
+    let (mut tx, mut rx) = spsc::bounded(1);
+    check(tx.send(1));
+    check(rx.recv());
+    let slots = ritsu::sync::Semaphore::new(1);
+    check(slots.acquire());
+    assert_eq!(slots.available_permits(), 1);
+    check(timeout(Duration::ZERO, async {}));
+    check(timeout(Duration::ZERO, pending::<()>()));
+}
+
+#[test]
+fn oneshot_after_completion_is_closed_even_after_success() {
+    for sent in [false, true] {
+        let (tx, mut rx) = oneshot::channel();
+        if sent {
+            tx.send(42).unwrap();
+        } else {
+            drop(tx);
+        }
+        LocalExecutor::new().run_until(async {
+            assert_eq!(
+                (&mut rx).await,
+                if sent { Ok(42) } else { Err(oneshot::Closed) }
+            );
+            assert_eq!(rx.await, Err(oneshot::Closed));
+        });
+    }
+}

@@ -268,8 +268,9 @@ impl Runtime {
     /// Tasks accepted earlier run even if they have not started yet, and may
     /// still be stolen. The call moves on as soon as all of them are done.
     ///
-    /// A task that never ends uses the whole grace period. Its handle then
-    /// reports a cancellation. To ask tasks to end, cancel a
+    /// A task that never ends uses the whole grace period. A blocked poll
+    /// can keep its handle pending even after this call returns. A poll in
+    /// progress can still finish successfully. To ask tasks to end, cancel a
     /// [`CancellationToken`](crate::sync::CancellationToken) first.
     ///
     /// The second phase is [`Self::shutdown_timeout`]. The error and the state

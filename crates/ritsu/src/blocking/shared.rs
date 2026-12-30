@@ -272,6 +272,8 @@ fn independent_work_classes() {
     let general = pool(Class::General);
     let file = pool(Class::File);
     let resolver = pool(Class::Resolver);
+    assert_eq!((MAX_THREADS, QUEUE), (512, 1024));
+    assert_eq!(general.keep_alive, Duration::from_secs(10));
     assert!(!Arc::ptr_eq(general, file));
     assert!(!Arc::ptr_eq(general, resolver));
     assert!(!Arc::ptr_eq(file, resolver));
