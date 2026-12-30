@@ -89,9 +89,12 @@ def prototype_build(name):
     return ADAPTIVE + sep + commit if variant == SHARDS else name
 
 
-def built(name, counters=False):
+TRACE_BUILD = HOME / "target" / "quota-trace"
+
+
+def built(name, counters=False, trace=False):
     """Where the programs of a prototype are built."""
-    return HOME / "target" / (prototype_build(name) + "-counters" * counters)
+    return (TRACE_BUILD if trace else HOME / "target") / (prototype_build(name) + "-counters" * counters)
 
 
 def placed(runtime, cpus):
@@ -100,7 +103,7 @@ def placed(runtime, cpus):
     return (cpus[:options["c"]] if cpus and "c" in options else cpus), options.get("w", WORKERS)
 
 
-def build_prototypes(runtimes, counters=False):
+def build_prototypes(runtimes, counters=False, trace=False):
     for name in dict.fromkeys(prototype_build(name.partition("@")[0]) for name in runtimes):
         if not is_prototype(name):
             continue
@@ -116,16 +119,16 @@ def build_prototypes(runtimes, counters=False):
             archive = subprocess.run(["git", "archive", commit], cwd=ROOT.parent, check=True, stdout=subprocess.PIPE).stdout
             subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
             home = tree / "perf" / "baseline"
-        features = PROTOTYPES[variant] + (",proto-counters" if counters else "")
+        features = PROTOTYPES[variant] + (",proto-counters" if counters else "") + (",quota-trace" if trace else "")
         env = os.environ.copy()
         env.pop("RITSU_TRIAL_LOOKOUT_HOLD", None)
         if variant in HOLD_ARMS and not commit:
             env["RITSU_TRIAL_LOOKOUT_HOLD"] = HOLD_ARMS[variant]
         run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
-            "--target-dir", built(name, counters), cwd=home, env=env)
+            "--target-dir", built(name, counters, trace), cwd=home, env=env)
 
 
-def program(kind, runtime, counters=False):
+def program(kind, runtime, counters=False, trace=False):
     """The command that starts one runtime."""
     name, _, options = runtime.partition("@")
     if name == "go":
@@ -136,9 +139,9 @@ def program(kind, runtime, counters=False):
                     for part in options.split(":") if part and part[0] not in "wc"]
         if name.partition("+")[0] == SHARDS:
             settings.append("PROTO_OWN_EVENT_QUEUES=1")
-        command = [built(name, counters) / "release" / kind, "proto"]
+        command = [built(name, counters, trace) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
-    return [RELEASE / kind, name]
+    return [(TRACE_BUILD / "release" if trace else RELEASE) / kind, name]
 
 
 def allocations():
@@ -513,18 +516,20 @@ def on_this_machine(script):
     return script.replace("tracepoint:syscalls:sys_exit_epoll_wait, ", "") if ARM else script
 
 
-def load_client(cpus, address, conns, payload, load, window):
+def load_client(cpus, address, conns, payload, load, window, trace=None):
     """The client of a scenario. A rate after = means single arrivals at exact times."""
     if load in CAPACITY:
         from multicore.measure import LONG_WARM
         return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load, LONG_WARM, window, 2)
     if load.startswith("="):
         # It spins, so it gets one thread, on CPUs that share nothing with the server.
-        return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load[1:], WARM, window, 1)
+        command = [RELEASE / "multicore_client"] if trace is None else [
+            "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "release" / "multicore_client"]
+        return defaults.Child(cpus, *command, address, conns, payload, load[1:], WARM, window, 1)
     return defaults.Child(cpus, defaults.BIN / "defaults_client", f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus, quota=None):
+def socket_sample(case, runtime, cpus, quota=None, trace=None):
     from swap_checks import quota_command, quota_stats, rates, snapshot
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
@@ -532,15 +537,22 @@ def socket_sample(case, runtime, cpus, quota=None):
     children = []
     own, workers = placed(runtime, cpus[0])
     try:
-        command = program("server", runtime)
+        command = program("server", runtime, counters=trace is not None, trace=trace is not None)
+        if trace is not None:
+            command = ["env", f"QUOTA_TRACE_DIR={trace.path}", *command]
         if quota is not None:
             command = quota_command(command, quota)
         server = defaults.Child(own, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
-        client = load_client(cpus[1], address[0], conns, payload, load, window)
+        client = load_client(cpus[1], address[0], conns, payload, load, window, trace)
         children.append(client)
         client.expect("connected")
+        if trace is not None:
+            trace.start(server.process.pid, int(address[0].rpartition(":")[2]))
+            if is_prototype(runtime):
+                server.send("worker-counts")
+                trace.counts("before", server.expect("counted")[1])
         server.send("noise")
         client.send("go")
         client.expect("begin")
@@ -556,9 +568,19 @@ def socket_sample(case, runtime, cpus, quota=None):
         # Its threads end about now, so their own times cannot be read any more.
         ended = whole_time(client.process.pid)
         _, lines = client.expect("done")
+        if trace is not None:
+            trace.threads("after", server.process.pid)
+            if is_prototype(runtime):
+                server.send("worker-counts")
+                trace.counts("after", server.expect("counted")[1])
+            server.send("quit")
+            if server.process.wait(timeout=2):
+                raise defaults.Failure("server did not flush the quota trace")
     finally:
         for child in children:
             child.close()
+        if trace is not None:
+            trace.finish()
     row = {} if spent is None or ended is None else {"client_cpus": (ended - spent) / 1e6 / window}
     row.update(quota_load)
     row.update({key: value - quota_before[key] for key, value in quota_after.items()})
@@ -726,9 +748,14 @@ def hold_rows(scene, text, count, cpu, counters):
 
 
 def measure(options):
-    build()
-    build_prototypes(options.runtimes)
     group = options.group
+    trace_quota = group == "quota-trace"
+    if trace_quota:
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "server", "--bin", "multicore_client",
+            "--features", "quota-trace", "--target-dir", TRACE_BUILD, cwd=HOME)
+    else:
+        build()
+    build_prototypes(options.runtimes, counters=trace_quota, trace=trace_quota)
     if group == "micro":
         cases = MICRO + [(f"memory-{kind}", "memory", kind, WORKERS, RUNTIMES) for kind in ("trivial", "timer")]
         take = micro_sample
@@ -743,11 +770,12 @@ def measure(options):
         path = Path(os.environ["BASELINE_SERVER_CGROUP"])
         if WORKERS != 2 or (path / "cpu.max").read_text().split() != ["50000", "100000"]:
             raise SystemExit("quota requires two workers and a cgroup with cpu.max = 50000 100000")
-        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bin", "defaults_client", cwd=ROOT)
         cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu")]
 
         def take(case, runtime, cpus):
             return socket_sample(case, runtime, (cpus[0][:1], cpus[1]), path if case[0] == "quota-half-cpu" else None)
+    elif trace_quota:
+        cases = [("quota-one-cpu", 64, SMALL, "=20000", "busy")]
     elif group == "capacity":
         if options.runtimes != CAPACITY_ARMS or WORKERS != 2 or options.rounds != 5 or not LINUX:
             raise SystemExit("capacity needs Linux, two workers, five rounds and " + ",".join(CAPACITY_ARMS))
@@ -770,7 +798,7 @@ def measure(options):
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
     hold_cases = [case[0] for case in cases if case[0] in HOLD_CELLS]
-    if group in ("swap", "quota") and not cases:
+    if group in ("swap", "quota", "quota-trace") and not cases:
         raise SystemExit("no swap or quota scenario selected")
     cpus = processors()
     if group == "quota":
@@ -807,6 +835,11 @@ def measure(options):
                             row = rescue_probe(scene, runtime, cpus[0])
                         elif scene in DEPTH:
                             row = depth_sample(scene, runtime, cpus)
+                        elif trace_quota:
+                            from quota_trace import Trace, analyze
+                            trace = Trace(options.out / f"trace-{runtime}-{number}", cpus[0], cpus[1])
+                            row = socket_sample(case, runtime, (cpus[0][:1], cpus[1][:1]), trace=trace)
+                            row.update(analyze(trace.path, row["latency_samples"]))
                         else:
                             row = take(case, runtime, cpus)
                     except (defaults.Failure, subprocess.SubprocessError) as error:
@@ -1405,7 +1438,7 @@ def report(options):
 def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", *SOCKETS, "plan", "report", "tighten",
+    parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", "quota-trace", *SOCKETS, "plan", "report", "tighten",
                                           "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
@@ -1440,7 +1473,9 @@ def main():
                                                  server, options.workers, 0, True)
                         print(f"{runtime} {case}: {row}")
         return 0
-    if options.group in ("swap", "quota"):
+    if options.group == "quota-trace" and (options.workers != 2 or options.window != 2000):
+        parser.error("quota-trace uses two workers and a 2000 ms diagnostic window")
+    if options.group in ("swap", "quota", "quota-trace"):
         if not LINUX or os.getenv("GITHUB_ACTIONS") != "true":
             parser.error("swap and quota timings require Linux Actions; use swap --smoke for a local check")
         if any(name not in ("ritsu", "tokio") and name not in PROTOTYPES for name in options.runtimes):

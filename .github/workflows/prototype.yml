@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
       groups:
-        description: JSON list of groups (micro, echo, skew, any, swap, quota, capacity or overload). [] for checks alone
+        description: JSON list of groups (micro, echo, skew, any, swap, quota, quota-trace, capacity or overload). [] for checks alone
         default: '["micro", "echo", "skew"]'
       only:
         description: Regular expression for the scenarios
@@ -164,6 +164,8 @@ jobs:
         run: |
           mkdir -p results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } | tee results/environment.txt
+      - if: matrix.group == 'quota-trace'
+        run: sudo apt-get update -q && sudo apt-get install -qy bpftrace
       - if: matrix.group == 'quota'
         shell: bash
         run: |
