@@ -1,7 +1,14 @@
 use super::*;
 use ritsu_http_replay::{Event, Monitor, Stage};
 use ritsu_tls::{rustls, Acceptor};
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 const H1: &str = "http/1.1";
 const H2: &str = "h2";
@@ -249,6 +256,68 @@ fn client_deadline_drops_a_silent_or_partial_server_flight() {
     }
 }
 
+// Stop inside a real write after the peer has one byte, without relying on
+// socket buffer sizes. A retained operation also retains the witness.
+struct Stall<W> {
+    writer: W,
+    flights_left: Option<usize>,
+    witness: Arc<AtomicBool>,
+}
+
+impl<W: ritsu::io::AsyncWrite> ritsu::io::AsyncWrite for Stall<W> {
+    async fn write<'a>(&'a mut self, bytes: &'a [u8]) -> io::Result<usize> {
+        if self.flights_left == Some(0) {
+            self.writer.write(&bytes[..1]).await?;
+            self.witness.store(true, Ordering::Release);
+            return std::future::pending().await;
+        }
+        self.writer.write(bytes).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush().await?;
+        self.flights_left = self.flights_left.map(|n| n.saturating_sub(1));
+        Ok(())
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.writer.close_write().await
+    }
+}
+
+#[test]
+fn client_deadline_drops_a_suspended_hello_or_finished() {
+    let ca = tls::Authority::new();
+    for offer in [H1, H2] {
+        for flight in [0, 1] {
+            let (listener, addr) = bind();
+            let witness = Arc::new(AtomicBool::new(false));
+            within(async {
+                let client = async {
+                    let (read, writer) = TcpStream::connect(addr).await.unwrap().into_split();
+                    let write = Stall {
+                        writer,
+                        flights_left: Some(flight),
+                        witness: witness.clone(),
+                    };
+                    let connector = tls::connector(&ca, &[offer]);
+                    assert!(ritsu::time::timeout(
+                        Duration::from_millis(500),
+                        connector.connect(tls::name("localhost"), (read, write))
+                    )
+                    .await
+                    .is_err());
+                };
+                let server = async {
+                    let (io, _) = listener.accept().await.unwrap();
+                    assert!(tls::acceptor(&ca, &[offer]).accept(io).await.is_err());
+                };
+                join(client, server).await;
+            });
+            assert!(witness.load(Ordering::Acquire));
+            assert_eq!(Arc::strong_count(&witness), 1);
+        }
+    }
+}
+
 #[test]
 fn setup_deadline_reclaims_the_only_slot() {
     let rt = Runtime::new(2, 128).unwrap();
@@ -261,10 +330,20 @@ fn setup_deadline_reclaims_the_only_slot() {
         let acceptor = Acceptor::new(config.clone());
         let (listener, addr) = bind();
         let stop = CancellationToken::new();
-        let setup = move |io| {
+        let arm = Arc::new(AtomicBool::new(false));
+        let witness = Arc::new(AtomicBool::new(false));
+        let armed = arm.clone();
+        let held = witness.clone();
+        let setup = move |io: TcpStream| {
             let acceptor = acceptor.clone();
+            let (read, writer) = io.into_split();
+            let write = Stall {
+                writer,
+                flights_left: armed.swap(false, Ordering::AcqRel).then_some(0),
+                witness: held.clone(),
+            };
             async move {
-                let io = acceptor.accept(io).await?;
+                let io = acceptor.accept((read, write)).await?;
                 let protocol = Protocol::alpn(io.alpn_protocol())?;
                 Ok((io, protocol))
             }
@@ -292,7 +371,8 @@ fn setup_deadline_reclaims_the_only_slot() {
                 rustls::ClientConnection::new(Arc::new(client), tls::name("localhost")).unwrap();
             let mut hello = Vec::new();
             conn.write_tls(&mut hello).unwrap();
-            for (i, n) in [0, 4, hello.len()].into_iter().enumerate() {
+            for (i, n) in [0, 4, hello.len(), hello.len()].into_iter().enumerate() {
+                arm.store(i == 3, Ordering::Release);
                 let mut io = TcpStream::connect(addr).await.unwrap();
                 for byte in &hello[..n] {
                     io.write_all(std::slice::from_ref(byte)).await.unwrap();
@@ -322,6 +402,11 @@ fn setup_deadline_reclaims_the_only_slot() {
                     })
                 ));
                 assert_eq!(Arc::strong_count(&config), 2);
+                assert_eq!(Arc::strong_count(&witness), 2);
+                assert_eq!(witness.load(Ordering::Acquire), i == 3);
+                if i == 3 {
+                    assert_eq!(received, 1);
+                }
                 let io = TcpStream::connect(addr).await.unwrap();
                 let io = tls::connector(&ca, &[offer])
                     .connect(tls::name("localhost"), io)
@@ -331,7 +416,7 @@ fn setup_deadline_reclaims_the_only_slot() {
             }
             stop.cancel();
             let report = task.await.unwrap().unwrap();
-            assert_eq!((report.accepted, report.failed, report.aborted), (6, 3, 0));
+            assert_eq!((report.accepted, report.failed, report.aborted), (8, 4, 0));
         });
     }
 }
