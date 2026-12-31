@@ -625,10 +625,18 @@ spec fn cost(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>) -> bool {
     }
 }
 
+spec fn header_block(a: Streams, f: Frame) -> Seq<u8> {
+    match f.payload {
+        Payload::Headers(bytes) => bytes@,
+        Payload::Continuation(bytes) => a.block.bytes@ + bytes@,
+        _ => Seq::empty(),
+    }
+}
+
 spec fn fragment_cost(a: Streams, b: Streams, f: Frame) -> bool {
     match f.payload {
         Payload::Headers(bytes) => {
-            &&& b.block.count == 0 && b.block.bytes@ == bytes@
+            &&& b.block.count == 0 && b.block.bytes@ == if f.flags & 4 == 0 { bytes@ } else { Seq::<u8>::empty() }
             &&& (f.flags & 32 != 0 || (!present(a.live@,f.stream) && (f.stream <= a.high || a.cut.is_some()))) ==> paid(a,b,5)
         },
         Payload::Continuation(bytes) => b.block.count == a.block.count + 1 && b.block.bytes@ == a.block.bytes@ + bytes@,

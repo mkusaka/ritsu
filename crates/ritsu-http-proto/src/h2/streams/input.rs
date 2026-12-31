@@ -199,7 +199,16 @@ impl Streams {
         #[cfg(verus_only)]
         proof_decl! { let ghost ready = *self; }
         self.block.id = 0;
-        let fields = match decode(&mut self.decoder, &self.block.bytes, self.block.trailers) {
+        let block = if matches!(f.payload, Payload::Headers(_)) {
+            bytes
+        } else {
+            &self.block.bytes
+        };
+        #[cfg(verus_only)]
+        proof! {
+            assert(block@ == header_block(*old(self), *f));
+        }
+        let fields = match decode(&mut self.decoder, block, self.block.trailers) {
             Ok((decoded, length)) => {
                 *out = decoded;
                 Ok(length)
@@ -337,13 +346,16 @@ impl Streams {
         if bytes.len() > 65_536 - self.block.bytes.len() {
             return Err(Error::EnhanceYourCalm);
         }
-        // Avoid geometric growth beyond the per-block reserve.
-        self.block.bytes.reserve_exact(bytes.len());
-        self.block.bytes.extend_from_slice(bytes);
+        // A complete HEADERS borrows the codec's frame. Only fragments need storage.
+        if !matches!(f.payload, Payload::Headers(_)) || f.flags & 4 == 0 {
+            // Avoid geometric growth beyond the per-block reserve.
+            self.block.bytes.reserve_exact(bytes.len());
+            self.block.bytes.extend_from_slice(bytes);
+        }
         #[cfg(verus_only)]
         proof! {
             if f.payload is Headers {
-                assert(self.block.bytes@ =~= bytes@);
+                assert(self.block.bytes@ =~= if f.flags & 4 == 0 { bytes@ } else { Seq::<u8>::empty() });
                 if f.flags & 32 != 0 || (!present(old(self).live@,id) && (id <= old(self).high || old(self).cut.is_some())) {
                     assert(paid(*old(self), *self, 5));
                 }

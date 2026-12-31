@@ -100,6 +100,42 @@ fn server_states_and_late_frames() {
 }
 
 #[test]
+fn complete_headers_borrow_only_the_current_frame() {
+    let mut s = Streams::new(1);
+    let process = |s: &mut Streams, id, flags, payload, expected: &[u8]| {
+        let complete = matches!(payload, Payload::Headers(_));
+        s.process(event(id, flags, payload), true, &mut None, |_, block, _| {
+            assert_eq!(block, expected);
+            if complete {
+                assert_eq!(block.as_ptr(), expected.as_ptr());
+            }
+            Ok((None, None))
+        })
+        .unwrap()
+    };
+    let first = [1, 2, 3];
+    assert!(matches!(
+        process(&mut s, 1, 5, Payload::Headers(&first), &first),
+        Action::Open(..)
+    ));
+    assert_eq!(s.block.bytes.capacity(), 0);
+    assert_eq!(
+        process(&mut s, 3, 1, Payload::Headers(b"a"), b""),
+        Action::None
+    );
+    assert!(matches!(
+        process(&mut s, 3, 4, Payload::Continuation(b"b"), b"ab"),
+        Action::Open(..)
+    ));
+    let next = [4, 5];
+    assert!(matches!(
+        process(&mut s, 5, 5, Payload::Headers(&next), &next),
+        Action::Open(..)
+    ));
+    assert!(s.block.bytes.is_empty());
+}
+
+#[test]
 fn goaway_refusal_and_decode_order() {
     let mut s = Streams::new(1);
     s.open(1, true);

@@ -38,3 +38,14 @@ that magnitude on any host, and a benefit of that magnitude in the same
 cell on both architectures. Main and Hyper provide context, not substitutes
 for the matched control. Report CPU/request, throughput and p99 in both
 windowed and paced loads.
+
+## Cut 1: decode complete HEADERS in place
+
+An END_HEADERS on the opening HEADERS frame now assembles zero bytes instead
+of copying the full compressed fragment into the connection's block buffer.
+The decoder borrows exactly the codec's content slice. Fragmented heads still
+copy each piece and decode the same concatenation, with the same 16
+CONTINUATION and 65,536-byte limits. A complete block still performs the
+stream ID, priority, stale-stream and admission checks in the same order.
+The stream proof checks which bytes reach the decoder boundary; the HPACK
+proof, not the stream proof's decoder model, checks the decoder itself.
