@@ -118,9 +118,16 @@ the improvement, but no task or event is held back for it, and calls for a secon
 blocked one are unchanged. With enough CPUs the only addition is one test of a flag after a missed role.
 `tests/kernel_entry.rs` checks on one and on more CPUs when the call is made.
 
+**Seccomp.** `kernel_entry` was run on one CPU under filters for `getppid` alone. With an error result it passed.
+With kill and with trap the process ended with SIGSYS. Only a runtime with more workers than CPUs makes the call.
+A Docker profile that refuses it did not start a container here at all, because `runc` itself makes the call
+after it has set the filter.
+
 **Open.** The hosted quota cells have to confirm the ranking on ARM64 and x64. The condition is more workers
 than CPUs, but the evidence is for one CPU. Two workers on two CPUs and four workers on two CPUs are
-unmeasured: under a load average above 20 only 1–5 of 10 rounds qualified for each arm.
+unmeasured: under a load average above 20 only 1–5 of 10 rounds qualified for each arm. The hosted cell
+`quota-two-cpus` covers four workers on two CPUs, with its limit in [row 3](task-core-swap-checks.md) of the
+replacement checks.
 
 ## CPU sizing is separate
 

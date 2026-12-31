@@ -813,9 +813,12 @@ def measure(options):
         path = Path(os.environ["BASELINE_SERVER_CGROUP"])
         if WORKERS != 2 or (path / "cpu.max").read_text().split() != ["50000", "100000"]:
             raise SystemExit("quota requires two workers and a cgroup with cpu.max = 50000 100000")
-        cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu")]
+        cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu", "quota-two-cpus")]
 
         def take(case, runtime, cpus):
+            if case[0] == "quota-two-cpus":
+                # Four workers on both server CPUs, which are siblings of one core on x64.
+                return socket_sample(case, f"{runtime}{':' if '@' in runtime else '@'}w4", cpus)
             return socket_sample(case, runtime, (cpus[0][:1], cpus[1]), path if case[0] == "quota-half-cpu" else None)
     elif trace_quota:
         cases = [("quota-trace-one-cpu", 64, SMALL, "=20000", "busy")]

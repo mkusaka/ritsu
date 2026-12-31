@@ -429,6 +429,8 @@ def judge(e):
     quota = combine(e.cell(('quota', a, 2, scene), dict(p99_us=slower, p999_us=slower, cpu_us=slower, per_second=fewer),
                            lambda r: load_ok(r, spinning=True, quota=scene == 'quota-half-cpu'))
                     for a in ARCHES for scene in ('quota-one-cpu', 'quota-half-cpu'))
+    crowded = combine(e.cell(('quota', a, 2, 'quota-two-cpus'), dict(p99_us=slower), lambda r: load_ok(r, spinning=True))
+                      for a in ARCHES)
     idle = combine(e.cell(('swap', a, w, scene),
                           {'cpu_ms_per_second': ('<', 1.1, 1), 'activations_per_second': ('<', 1.1, 2)},
                           lambda r: has(r, 'voluntary_per_second', 'registered') and
@@ -485,7 +487,7 @@ def judge(e):
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
-        ('3 CPU shortage and comparative help', combine((quota, e.get_review('quota-help')))),
+        ('3 CPU shortage and comparative help', combine((quota, crowded, e.get_review('quota-help')))),
         ('4 cross-worker primitives', e.get_review('primitive-correctness')),
         ('5 idle-task heap and connection memory', combine((memory, heap, overload))),
         ('6 quiet idle', idle),

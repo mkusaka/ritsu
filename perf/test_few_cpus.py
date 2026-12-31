@@ -1,4 +1,4 @@
-"""Dry-run both quota cells and the help, light and two-CPU guards."""
+"""Dry-run the quota cells and the help, light and two-CPU guards."""
 from collections import Counter
 from contextlib import redirect_stdout
 from io import StringIO
@@ -42,11 +42,14 @@ class Trial(unittest.TestCase):
             self.assertEqual(smoke.call_count, len(ARMS))
             cells = Counter()
             for call in socket.call_args_list:
-                case, arm, cpus, quota = call.args
-                self.assertEqual(cpus, ([0], [2, 3]))
-                self.assertEqual(quota, path if case[0] == 'quota-half-cpu' else None)
+                case, arm, cpus, *quota = call.args
+                two = case[0] == 'quota-two-cpus'
+                self.assertEqual(cpus, ([0, 1] if two else [0], [2, 3]))
+                self.assertEqual(bench.placed(arm, cpus[0]), (cpus[0], 4 if two else 2))
+                self.assertEqual(quota, [] if two else [path if case[0] == 'quota-half-cpu' else None])
+                arm = arm.partition('@')[0]
                 cells[case[0], arm] += 1
-            self.assertEqual(cells, Counter({(c, a): 5 for c in ['quota-one-cpu', 'quota-half-cpu'] for a in ARMS}))
+            self.assertEqual(cells, Counter({(c, a): 5 for c in ['quota-one-cpu', 'quota-half-cpu', 'quota-two-cpus'] for a in ARMS}))
             opts.group = 'any'
             opts.only = 'tail-busy|tail-block|single-5000(-64)?|blocked-worker-(first|series)'
             opts.runtimes = tuple(a + '@c' + c for c in '12' for a in ARMS)
