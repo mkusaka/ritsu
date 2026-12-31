@@ -39,6 +39,7 @@ case "${1:-all}" in
     python3 scripts/audit-tests.py
     python3 scripts/test-decisions.py
     python3 scripts/decisions.py
+    python3 scripts/checkers/modules.py
     ;;
   shear)
     bash scripts/shear.sh
@@ -165,6 +166,23 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
     cargo +stable nextest run --manifest-path "$manifest" --locked
     ;;
+  atomic-cuts)
+    time -p python3 scripts/checkers/atomics.py
+    time -p python3 scripts/checkers/herd.py
+    ;;
+  genmc)
+    export GENMC="${GENMC:-$PWD/.tools/genmc/RelWithDebInfo/bin/genmc}"
+    rustfmt +stable --edition 2021 --config skip_children=true --check scripts/checkers/genmc.rs
+    "$GENMC" --version
+    rustc +stable -vV
+    for model in park seat oneshot sites; do
+      time -p python3 scripts/checkers/genmc.py "$model"
+    done
+    ;;
+  weak-loom)
+    time -p cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test native_sync
+    time -p cargo +stable test --locked -p ritsu-core-proto --test publication_loom
+    ;;
   comparison)
     cargo +stable fmt --manifest-path perf/Cargo.toml -- --check
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
@@ -180,6 +198,9 @@ case "${1:-all}" in
       bash scripts/ring-start.sh
     fi
     ;;
+  kani)
+    python3 scripts/kani_checks.py "${@:2}"
+    ;;
   affected)
     # Run this before each push. Check selection when a workflow or macOS trigger may change.
     python3 scripts/test-ci-select.py --changed "${2:-}"
@@ -187,10 +208,14 @@ case "${1:-all}" in
     python3 scripts/tcb.py
     python3 scripts/concurrent-types.py
     python3 scripts/proof-coverage.py --check
+    python3 scripts/test-test-cuts.py
+    python3 scripts/test-cuts.py "${2:-}"
+    python3 scripts/checkers/modules.py
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     bash scripts/packages.sh
+    echo 'Not run here, only in CI: atomic-cuts, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   stress-thread|stress-worker)
@@ -283,7 +308,7 @@ case "${1:-all}" in
     python3 scripts/run-proofs.py \
       scripts/ring-control.sh scripts/http1-control.sh scripts/websocket-control.sh \
       scripts/buffer-control.sh scripts/sync-control.sh scripts/http2-control.sh \
-      scripts/streams-control.sh scripts/channel-control.sh scripts/hpack-control.sh \
+      scripts/streams-control.sh scripts/channel-control.sh scripts/hpack-control.sh scripts/proof-kit-control.sh \
       scripts/h3-control.sh scripts/qpack-control.sh scripts/h3-fields-control.sh \
       scripts/timer-control.sh scripts/lookout-control.sh scripts/h2-output-control.sh scripts/h2-refunds-control.sh \
       scripts/blocking-control.sh scripts/history-control.sh \
@@ -303,12 +328,13 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof,gapclose-control}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)
     bash "$0" stable
     bash "$0" proofs
+    bash "$0" kani
     ;;
   extended)
     for suite in all models temporal comparison features; do bash scripts/check.sh "$suite"; done

@@ -4,7 +4,15 @@ mod steps;
 mod transport_steps;
 #[path = "../src/server_wait.rs"]
 mod wait;
+#[path = "../../verus-async/proofs/shared/poll.rs"]
+mod poll;
+#[path = "support/look.rs"]
+mod source;
+use poll::{Reason, Sample, Use};
+use source::{report, sample};
+use std::task::Poll;
 use steps::*;
+use transport_steps::{look, Look};
 use vstd::prelude::*;
 fn main() {}
 
@@ -29,6 +37,52 @@ fn deadline(c: &ServerConfig, waited: Duration, rate: Duration, begin: Duration,
     assert(next <= limit);
     assert(waited + elapsed >= c.body_total_timeout || waited + elapsed >= rate ==> next == 0);
     assert(elapsed < limit ==> waited + elapsed < c.body_total_timeout && waited + elapsed < rate);
+}
+
+spec fn arrived<E>(p: (Poll<Result<usize,E>>, bool)) -> bool {
+    match p.0 { Poll::Ready(Ok(n)) => n > 0, _ => false }
+}
+
+// The last look before the server closes an idle connection, with one element for each
+// turn that it gets. The first poll that was not interrupted decides. Without one the
+// server closes unanswered, which is the bound of the wait and no evidence of silence.
+fn last_look<E: Copy>(polls: &[(Poll<Result<usize,E>>, bool)]) -> (stay: bool)
+    ensures
+        stay ==> exists|i:int| 0 <= i < polls.len() && arrived(#[trigger] polls[i]),
+        !stay ==> (forall|i:int| 0 <= i < polls.len() ==> #[trigger] sample(polls[i]) is Pending)
+            || exists|i:int| 0 <= i < polls.len() && match #[trigger] sample(polls[i]) {
+                Sample::ConfirmedEmpty | Sample::Failed => true,
+                Sample::Input => !arrived(polls[i]),
+                _ => false,
+            },
+        // A request that has arrived is answered, after any number of interruptions.
+        forall|k:int| 0 <= k < polls.len() && (forall|i:int| 0 <= i < k ==> #[trigger] sample(polls[i]) is Pending)
+            && arrived(#[trigger] polls[k]) ==> stay,
+{
+    let mut i = 0;
+    while i < polls.len()
+        invariant
+            i <= polls.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] sample(polls[j]) is Pending,
+            forall|j:int| 0 <= j < i ==> !arrived(#[trigger] polls[j]),
+        decreases polls.len() - i,
+    {
+        let (poll, woken) = polls[i];
+        let ghost seen = sample(polls[i as int]);
+        let read = look(poll, woken);
+        assert(poll::checked((), seen, report(read)));
+        proof { poll::safety((), seen, report(read), Use::Idle); }
+        let last = match read {
+            Look::Done(result) => Some(result),
+            Look::Empty => {
+                assert(poll::permits(report(read), Use::End) && seen == Sample::<()>::ConfirmedEmpty);
+                None
+            },
+            Look::Unknown => { i += 1; continue; },
+        };
+        return matches!(wait::arrival(last), wait::Arrival::Scan);
+    }
+    false
 }
 
 // Each count is a reported positive prefix of the outstanding slices.

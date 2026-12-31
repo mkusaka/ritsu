@@ -73,7 +73,10 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
 /// The inner stream keeps its own requirements. If it needs a particular
 /// reactor or runtime, that must be running. Dropping a pending read or write
 /// transfers nothing, provided the inner stream follows the `futures_io` rule
-/// that a pending poll has transferred nothing.
+/// that a pending poll has transferred nothing. It must also follow the rule of
+/// [ritsu::io::AsyncRead](ritsu::io::AsyncRead#pending) for a poll that gives way.
+/// A Tokio stream behind `futures_io` does not, in a Tokio task without budget. Wrap
+/// that one in `FromTokio`.
 #[derive(Debug)]
 pub struct FromFutures<T>(T);
 

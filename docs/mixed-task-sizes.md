@@ -1,10 +1,29 @@
 # Short replies behind long polls
 
-**Keep FIFO by default. Only test one deferral for a task that was slow
-last time.** With eight workers and repeatable costs, short p99 fell from
+**Keep FIFO. The one-deferral trial is not adopted.** In the replay with
+eight workers and repeatable costs, short p99 fell from
 1,985 to 835 µs in a ready-burst model. Shuffle the costs and it rose from
 1,925 to 1,940. On one worker, a bad prediction put a 5 µs reply behind
 20 ms of work. No scheduling hint makes an arbitrary Rust poll interruptible.
+
+## ARM64 short-pass screen
+
+The [screen](https://github.com/mkusaka/ritsu/actions/runs/52837674462) ran
+five rounds on each of three hosts. The figures are p99 ratios to `proto-lazy`,
+shown in the same host order. The duplicate runs the same policy as the
+reference and must stay within 3%.
+
+| Workload | Short-pass | Identical duplicate |
+| --- | --- | --- |
+| Busy worker | 0.88, 0.86, 0.80 | 0.92, 0.86, 1.03 |
+| Blocked worker | 1.03, 1.45, 1.08 | 1.06, 1.35, 1.03 |
+| One long poll in 200 | 0.98, 0.98, 1.17 | — |
+
+The busy-worker duplicate failed the control check, so the predicted 10%
+improvement is unconfirmed. There was no consistent gain in one-long-in-200,
+and the blocked-worker ratios do not establish a safe change. There was no
+x64 run. Leave the implementation at `research/mixed-task-sizes` (`3edda6b0`)
+and reopen only if a workload with repeatable long polls misses its target.
 
 ## What gets the next small reply through?
 

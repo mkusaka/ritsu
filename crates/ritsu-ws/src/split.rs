@@ -1,13 +1,12 @@
 //! Independent receive and send handles over a divided stream.
 use crate::{
-    session::{receive, Chunk, Inbound, Input, Link, Outbound, Stop, Waited},
+    session::{attempt, receive, Chunk, Inbound, Input, Link, Outbound, Stop, Waited},
     CloseFrame, Error, Message, Payload, WebSocket,
 };
 use ritsu::{
     coop::unconstrained,
     io::{AsyncRead, AsyncWrite},
     sync::Event,
-    time::timeout_at,
 };
 use std::{
     fmt,
@@ -126,11 +125,11 @@ impl<W: AsyncWrite> Shared<W> {
                 Poll::Ready(result) => Poll::Ready(Some(result)),
                 Poll::Pending => changed.as_mut().poll(cx).map(|()| None),
             });
-            match timeout_at(end, either).await {
-                Ok(Some(result)) => return result,
-                Ok(None) => {}
-                Err(_) if probed => self.with(|out| out.halt(Stop::CloseTimeout)),
-                Err(_) => {
+            match attempt(end, || either).await {
+                Some(Some(result)) => return result,
+                Some(None) => {}
+                None if probed => self.with(|out| out.halt(Stop::CloseTimeout)),
+                None => {
                     // This may have started late. Give the peer another chance.
                     probed = true;
                     ritsu::coop::yield_now().await;
@@ -490,6 +489,6 @@ impl<R: AsyncRead, W: AsyncWrite> Link for Half<R, W> {
                 Poll::Pending => changed.as_mut().poll(cx).map(|()| Waited::Changed),
             }
         });
-        timeout_at(wake, both).await.unwrap_or(Waited::Expired)
+        attempt(wake, || both).await.unwrap_or(Waited::Expired)
     }
 }

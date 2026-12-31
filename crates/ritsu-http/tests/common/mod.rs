@@ -76,6 +76,8 @@ pub struct Script {
     pub write_size: usize,
     /// Take several buffers at once.
     pub vectored: bool,
+    /// Writes and flushes fail this often before the next one succeeds, if at all.
+    pub interrupts: Option<usize>,
 }
 impl Script {
     pub fn new(steps: impl IntoIterator<Item = Step>) -> (Self, Output) {
@@ -85,11 +87,24 @@ impl Script {
             output: output.clone(),
             write_size: usize::MAX,
             vectored: false,
+            interrupts: None,
         };
         (script, output)
     }
     pub fn text(text: &str) -> (Self, Output) {
         Self::new([Step::Data(text.into())])
+    }
+    /// An interruption says nothing about the output. The run after a success differs.
+    fn interrupt(&mut self) -> io::Result<()> {
+        match &mut self.interrupts {
+            Some(left @ 1..) => {
+                *left -= 1;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Some(left) => *left = [1, 0, 2][self.output.writes() % 3],
+            None => (),
+        }
+        Ok(())
     }
 }
 impl AsyncRead for Script {
@@ -142,6 +157,7 @@ impl AsyncRead for Script {
 }
 impl AsyncWrite for Script {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        self.interrupt()?;
         let count = src.len().min(self.write_size);
         if count == 0 {
             pending::<()>().await;
@@ -161,6 +177,9 @@ impl AsyncWrite for Script {
         }
         let first = parts.iter().find(|part| !part.is_empty());
         self.write(first.unwrap()).await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        self.interrupt()
     }
     fn is_write_vectored(&self) -> bool {
         self.vectored

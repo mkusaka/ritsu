@@ -91,12 +91,14 @@ macro_rules! check_drain {
             fn report_read($w:usize,$stop:bool)->(out:usize)
                 ensures out % 2 == 0,
                     $w < usize::MAX - 1 ==> out > $w,
-                    $stop || $w >= usize::MAX - 1 ==> out == usize::MAX - 1,
+                    $stop || $w >= usize::MAX - 2 ==> out == usize::MAX - 1,
+                    !$stop && $w < usize::MAX - 2 ==> out / 2 == $w / 2 + 1,
             $report
             fn drain_read($s:usize,$n:usize,$a:usize)->(out:Option<usize>)
                 ensures out.is_some() <==> ($s < usize::MAX - 1 && $s % 2 == 0
                     && 0 < $n < $a < 1073741824),
-                    out.is_some() ==> out.unwrap() == $s + 1 && out.unwrap() % 2 == 1,
+                    out.is_some() ==> out.unwrap() == $s + 1 && out.unwrap() % 2 == 1
+                        && out.unwrap() / 2 == $s / 2,
             $clear
         }
     };

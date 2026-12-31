@@ -1,6 +1,28 @@
 //! HTTP/1 transport cursors at suspension points.
+use std::task::Poll;
 #[cfg(verus_only)]
 use vstd::prelude::*;
+
+/// What one poll says about the peer. Only `Empty` is evidence that nothing came.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) enum Look<T> {
+    Done(T),
+    Empty,
+    /// The poll woke its own task: it was interrupted, or gave way, before it could tell.
+    Unknown,
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == match poll {
+    Poll::Ready(v) => Look::Done(v),
+    Poll::Pending => if woken { Look::Unknown } else { Look::Empty },
+}))]
+pub(crate) fn look<T>(poll: Poll<T>, woken: bool) -> Look<T> {
+    match poll {
+        Poll::Ready(output) => Look::Done(output),
+        Poll::Pending if woken => Look::Unknown,
+        Poll::Pending => Look::Empty,
+    }
+}
 
 #[cfg_attr(verus_only, verus_spec(out => requires start <= input.len(),
     ensures out@ == input@.skip(start as int),

@@ -385,6 +385,13 @@ pub use buffers::{BufferPool, OwnedBuffer};
 /// promise in some case must document it. Combinators that call read more than
 /// once, such as read_exact, keep earlier progress only in [Transfer] or
 /// [CopyState].
+///
+/// # Pending
+///
+/// A poll may be pending although input is there, for example to give way to other
+/// tasks. It must then wake its task before it returns, not later. Callers take a
+/// pending poll without a wake for a stream that has no input. An HTTP client that
+/// reuses a connection on that evidence could take old bytes for its next response.
 pub trait AsyncRead: Send {
     /// Wait for bytes, read some and return their number, which can be less than the
     /// buffer holds. Zero means the end, unless the buffer is empty.

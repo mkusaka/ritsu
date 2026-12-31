@@ -1,4 +1,5 @@
 //! Admission for a single HTTP/1.1 exchange. A head alone never certifies reuse.
+use super::Look;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -68,13 +69,13 @@ impl<T> Checked<T> {
 
 #[cfg_attr(verus_only, verus_spec(out => ensures
     out.connection == connection,
-    out.idle.is_some() == (phase == Phase::Answered && reusable && empty && read.is_none()),
+    out.idle.is_some() == (phase == Phase::Answered && reusable && empty && read is Empty),
 ))]
 pub(super) fn observe<E, T>(
     phase: Phase,
     reusable: bool,
     empty: bool,
-    read: Option<Result<usize, E>>,
+    read: Look<Result<usize, E>>,
     connection: T,
 ) -> Checked<T> {
     let idle = if matches!(phase, Phase::Answered) && reusable && !stale(empty, read) {
@@ -112,11 +113,10 @@ pub(super) fn failure<E>(read: (E, bool), write: Option<(E, bool)>, received: bo
     (error, !received && closed)
 }
 
-/// Only `now`'s unconstrained poll can supply this observation. A budgeted
-/// poll could also return None without ever attempting the read.
+/// Input, an end, an error and an unanswered look all forbid reuse.
 #[cfg_attr(verus_only, verus_spec(out => ensures
-    !out <==> empty && read == None::<Result<usize,E>>,
+    !out <==> empty && read is Empty,
 ))]
-pub(super) fn stale<E>(empty: bool, read: Option<Result<usize, E>>) -> bool {
-    !empty || read.is_some()
+pub(super) fn stale<E>(empty: bool, read: Look<Result<usize, E>>) -> bool {
+    !empty || !matches!(read, Look::Empty)
 }

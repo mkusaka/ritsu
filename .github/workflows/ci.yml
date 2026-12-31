@@ -53,6 +53,47 @@ jobs:
           if [[ $FULL == true ]]; then set -- --full; fi
           python3 scripts/ci-select.py "$@"
 
+  deductive:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
+    # The source build of Creusot was timed on the long runner only.
+    runs-on: ${{ matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        prover: [flux, prusti, aeneas, creusot]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore pinned Creusot and Why3 build
+        if: matrix.prover == 'creusot'
+        id: creusot
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tools/deductive/creusot/data
+            .tools/deductive/creusot/switch/_opam
+            .tools/deductive/creusot/v0.16.0
+            .tools/deductive/creusot/creusot-0.16.0/target/debug/cargo-creusot
+            .tools/deductive/creusot/creusot-0.16.0/target/debug/creusot-rustc
+          key: creusot-noble-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install.sh', 'scripts/bootstrap.sh') }}
+      - name: Install pinned prover and compiler
+        env:
+          CREUSOT_RESTORE: ${{ steps.creusot.outputs.cache-hit }}
+        run: time -p bash scripts/bootstrap.sh --deductive "${{ matrix.prover }}"
+      - name: Check production contracts and negative controls
+        env:
+          PROVER: ${{ matrix.prover }}
+        run: |
+          case "$PROVER" in
+            aeneas) time -p bash scripts/checkers/aeneas.sh ;;
+            creusot) time -p python3 scripts/checkers/creusot.py ;;
+            *) time -p python3 scripts/checkers/contracts.py "$PROVER" ;;
+          esac
+
   api:
     needs: first
     if: needs.first.outputs.api == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'

@@ -19,8 +19,8 @@
 //! | Take one | From the word of the part. If it has none, take some from the room under the lock |
 //! | The room has none either | Collect what all parts have, under the lock |
 //! | Still nothing | Refuse, but only if no unit came back while it looked. Otherwise look again |
-//! | Give one back | To the word. If that has too many, some go to the room |
-//! | Somebody waits | All words are stopped. Nobody takes from a stopped word, and whoever gives back to one takes the lock and serves the line |
+//! | Give one back | To the word if its checked credit wins. If full, stopped or raced, settle in the room |
+//! | Somebody waits | All words are stopped. Nobody takes from or caches a return in a stopped word |
 //!
 //! So the strict order holds here too, and a unit is refused only if at some moment of the call
 //! all were taken or given to somebody in the line. The number of units in a word changes
@@ -95,9 +95,12 @@ impl State {
 
 /// The units are in the lower bits. Then follow the sign that the word is stopped, and the count of
 /// the returns, which may overflow.
-const STOPPED: u64 = 1 << 31;
-const UNITS: u64 = STOPPED - 1;
-const RETURN: u64 = 1 << 32;
+type StockWord<'a> = &'a AtomicU64;
+#[path = "room/stock_word.rs"]
+mod stock_word;
+#[cfg(all(test, not(ritsu_model)))]
+use stock_word::STOPPED;
+use stock_word::{cache_credit, RESTART, UNITS};
 const MAX_BATCH: usize = 32;
 
 /// The free units of one part. Two of them on one cache line would slow each other down.
@@ -115,7 +118,7 @@ impl Part {
     fn change(&self, next: impl Fn(u64) -> Option<u64>) -> u64 {
         let mut word = self.0.load(Acquire);
         while let Some(new) = next(word) {
-            match self.0.compare_exchange_weak(word, new, AcqRel, Acquire) {
+            match self.0.compare_exchange(word, new, AcqRel, Acquire) {
                 Ok(_) => break,
                 Err(now) => word = now,
             }
@@ -124,14 +127,12 @@ impl Part {
     }
 
     fn take(&self) -> bool {
-        let has_one = |word: u64| word & STOPPED == 0 && word & UNITS > 0;
-        has_one(self.change(|word| has_one(word).then(|| word - 1)))
+        stock_word::debit(self.change(stock_word::debit)).is_some()
     }
 
     /// Take all units, and stop the word or not.
     fn clear(&self, stopped: bool) -> usize {
-        let mark = if stopped { STOPPED } else { 0 };
-        let before = self.change(|word| Some(word & !(UNITS | STOPPED) | mark));
+        let before = self.change(|word| Some(stock_word::clear(word, stopped)));
         (before & UNITS) as usize
     }
 }
@@ -243,11 +244,11 @@ impl Room {
     #[inline]
     pub fn give_back_at(&self, part: usize) -> Later {
         let stock = self.stock();
-        let before = stock.parts[part].0.fetch_add(RETURN + 1, AcqRel);
-        if before & STOPPED != 0 || before & UNITS >= 2 * stock.batch as u64 {
-            return self.settle(part);
+        if cache_credit(&mut &stock.parts[part].0, 1, Some(2 * stock.batch as u64)) {
+            Later::default()
+        } else {
+            self.settle(part)
         }
-        Later::default()
     }
 
     fn stock(&self) -> &Stock {
@@ -264,22 +265,23 @@ impl Room {
         if state.free == 0 {
             state.free = stock.collect_or_prove();
         }
-        let units = state.free.min(stock.batch);
-        if units == 0 {
+        let Some(credit) = line::refill_credit(&mut state.free, stock.batch) else {
             return false;
+        };
+        if credit != 0 && !cache_credit(&mut &stock.parts[part].0, credit, None) {
+            // Only the caller's unit moved; the proposed batch never entered the part.
+            state.free += credit as usize;
         }
-        state.free -= units;
-        stock.parts[part].0.fetch_add(units as u64 - 1, AcqRel);
         true
     }
 
-    /// The word is stopped or has too many.
+    /// The returned unit did not enter the part. Collect the part as well.
     #[cold]
     fn settle(&self, part: usize) -> Later {
         let state = self.state.lock().unwrap();
         let stopped = self.is_stopped(&state);
         let units = self.stock().parts[part].clear(stopped);
-        self.serve(state, units)
+        self.serve(state, units + 1)
     }
 
     fn is_stopped(&self, state: &State) -> bool {
@@ -320,7 +322,7 @@ impl Room {
         if let Some(stock) = self.stock.as_ref().filter(|_| stopped) {
             if !self.is_stopped(state) {
                 for part in &stock.parts {
-                    part.0.fetch_and(!STOPPED, AcqRel);
+                    part.0.fetch_and(RESTART, AcqRel);
                 }
             }
         }
@@ -650,6 +652,49 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
+    fn claiming_a_served_ticket_retires_the_unused_waker_after_unlocking() {
+        use std::{
+            cell::RefCell,
+            task::{RawWaker, RawWakerVTable},
+        };
+
+        thread_local! {
+            static PROBE: RefCell<Option<(Arc<Room>, bool)>> = const { RefCell::new(None) };
+        }
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &OPS)
+        }
+        fn retire(_: *const ()) {
+            PROBE.with_borrow_mut(|probe| {
+                if let Some((room, unlocked)) = probe {
+                    *unlocked = room.state.try_lock().is_ok();
+                }
+            });
+        }
+        static OPS: RawWakerVTable = RawWakerVTable::new(clone, |_| {}, |_| {}, retire);
+
+        let room = Arc::new(Room::new(1));
+        assert!(room.try_take(1));
+        let mut take = std::pin::pin!(room.take(1));
+        assert!(take
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        room.give_back(1).run();
+        // A raw waker can run code on every drop, not just when its last clone is gone.
+        PROBE.set(Some((room.clone(), false)));
+        // SAFETY: the vtable ignores the pointer and uses only thread-local state.
+        let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
+        assert_eq!(
+            take.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Ok(()))
+        );
+        let (_, unlocked) = PROBE.take().unwrap();
+        assert!(unlocked, "unused waker retired under the room lock");
+    }
+
+    #[test]
     fn a_refill_keeps_the_balance_for_extreme_batches() {
         for batch in [usize::MAX, 0] {
             let room = Room::with_batch((STOPPED + 1) as usize, 1, batch);
@@ -658,6 +703,34 @@ mod tests {
             room.give_back_at(0).run();
             assert_eq!(room.used(), 0);
         }
+    }
+
+    #[test]
+    fn a_return_at_the_low_field_limit_does_not_stop_the_part() {
+        let room = Room::with_batch((UNITS + 1) as usize, 1, 32);
+        // A cut after concurrent credits: all but one unit are cached, and
+        // the caller owns the last unit. Skip the billions of earlier turns.
+        room.state.lock().unwrap().free = 0;
+        room.stock().parts[0]
+            .0
+            .store(UNITS, std::sync::atomic::Ordering::Release);
+        room.give_back_at(0).run();
+        assert_eq!(room.used(), 0);
+        assert_eq!(room.stock().parts[0].look() & STOPPED, 0);
+    }
+
+    #[test]
+    fn a_delayed_refill_at_the_low_field_limit_keeps_every_credit() {
+        let room = Room::with_batch((UNITS + 2) as usize, 1, 32);
+        // The caller missed before other refills; it now holds the room lock
+        // at a cut with two unassigned units and a full packed word.
+        room.state.lock().unwrap().free = 2;
+        room.stock().parts[0]
+            .0
+            .store(UNITS, std::sync::atomic::Ordering::Release);
+        assert!(room.refill(0));
+        assert_eq!(room.used(), 1);
+        assert_eq!(room.stock().parts[0].look() & STOPPED, 0);
     }
 
     #[test]

@@ -67,6 +67,8 @@ mod rules;
 #[path = "../src/h2/streams/limits.rs"]
 mod limits;
 use rules::*;
+#[path = "../../verus-async/proofs/shared/work.rs"]
+mod work;
 fn main() {}
 
 verus! {
@@ -841,11 +843,13 @@ proof fn swapped(a: Streams, b: Streams, i: int)
 
 // A history records postconditions of the actual API, not a second transition
 // function. Tick, cancel and discard all return passive; stop, written,
-// settings_written and control_sent all return quiet. Queries do not mutate.
+// settings_written and control_sent all return quiet. Only control_sent
+// retires a slot; retain that part of each public postcondition too. Queries do not mutate.
 enum Call<'a> {
     Receive(Frame<'a>, Result<(Action<'a>,Option<Fields>),Error>),
     Passive(Result<Action<'a>,Error>),
     Quiet,
+    Sent,
     Consume(Key,u32,u32),
     Grant(Option<Key>,u32),
     Queue(Key,u32,bool),
@@ -856,7 +860,8 @@ spec fn post(a: Streams, b: Streams, call: Call) -> bool {
     match call {
         Call::Receive(f,r) => published(a,b,f,r),
         Call::Passive(r) => passive(a,b,r),
-        Call::Quiet => quiet(a,b),
+        Call::Quiet => quiet(a,b) && slots(b) == slots(a),
+        Call::Sent => quiet(a,b) && slots(b) + 1 == slots(a),
         Call::Consume(k,t,n) => consumed(a,b,k,t,n),
         Call::Grant(k,n) => granted(a,b,k,n),
         Call::Queue(k,n,ok) => queued(a,b,k,n,ok),
@@ -999,6 +1004,34 @@ proof fn edge(a: Streams,b: Streams,c: Call,id: u32,t: int)
 spec fn trace(states: Seq<Streams>, calls: Seq<Call>) -> bool {
     &&& states.len() == calls.len()+1
     &&& forall|i: int| 0 <= i < calls.len() ==> valid(states[i]) && post(states[i],states[i+1],#[trigger] calls[i])
+}
+
+// Count the returned actions, not calls to pay: a probe PING may pay Tiny
+// and a NO_ERROR reset need not pay Local. Both still owe a control slot.
+spec fn replies<'a>() -> work::Meter<Streams,Call<'a>> {
+    work::Meter {
+        per_find: 1, per_tick: 0, burst: 128,
+        left: |s:Streams| if s.controls <= 128 { (128 - s.controls) as nat } else { 0 },
+        event: |_:Streams,c:Call| if c is Sent { work::Event::Find } else { work::Event::Other },
+        work: |_:Streams,c:Call| match c {
+            Call::Receive(_,Ok((Action::Ack,_))) | Call::Receive(_,Ok((Action::Pong(_),_)))
+            | Call::Receive(_,Ok((Action::Reset(..),_))) | Call::Passive(Ok(Action::Reset(..))) => 1,
+            _ => 0,
+        },
+    }
+}
+
+proof fn reply_bound(states:Seq<Streams>, calls:Seq<Call>, n:nat)
+    requires trace(states,calls), n <= calls.len(),
+    ensures ({ let t = replies().total(states,calls,n); t.work <= t.finds + 128 }),
+{
+    let m = replies();
+    assert forall|i:int| 0 <= i < n implies m.step(states[i],#[trigger] calls[i],states[i+1]) by {
+        match calls[i] {
+            Call::Receive(_,_) => {}, Call::Passive(_) => {}, Call::Sent => {}, _ => {},
+        }
+    }
+    m.bound(states,calls,n);
 }
 
 proof fn interval(states: Seq<Streams>, calls: Seq<Call>, lo: int, hi: int, id: u32, t: int)

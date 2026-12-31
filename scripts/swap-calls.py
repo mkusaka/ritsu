@@ -68,6 +68,8 @@ def statements(lines, at):
 
 def swaps(path, text):
     """Yield (line of the call, name, changed text)."""
+    if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
+        return
     lines = text.splitlines(keepends=True)
     cut = next((n for n, line in enumerate(lines) if line.startswith("#[cfg(") and "test" in line and n + 1 < len(lines) and lines[n + 1].startswith("mod ")), len(lines))
     done, function = set(), "?"

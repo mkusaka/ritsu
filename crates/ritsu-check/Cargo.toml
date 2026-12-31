@@ -19,7 +19,5 @@ ritsu-loom = { path = "models/loom" }
 ritsu-shuttle = { path = "models/shuttle" }
 
 [package.metadata.cargo-shear]
-# The Shuttle adapter is named only by the check! macro and examples in misuse.md.
-ignored = ["ritsu-shuttle"]
 # The model builds are packages of their own.
 ignored-paths = ["models/**"]

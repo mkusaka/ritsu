@@ -21,7 +21,11 @@ fn stored_fuzz_inputs_hold_every_property() {
             let target = format!("{scheme}{}{}", e.origin.authority(), e.request.target);
             format!("{} {} {target}", e.connection, e.request.method.as_str())
         };
-        let log = raw(&fs::read(&path).unwrap());
+        let mut data = fs::read(&path).unwrap();
+        let log = raw(&data);
+        // Interrupted reads may cost a connection, but no property.
+        data[0] &= !64;
+        raw(&data);
         seen.insert(name, log.iter().map(summary).collect::<Vec<_>>().join(", "));
     }
     // The inputs still reach what they are for. Each request has the number of its connection.

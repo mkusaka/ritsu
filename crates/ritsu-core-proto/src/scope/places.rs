@@ -1,7 +1,27 @@
-//! The two places of a waiting spawn: the scope first, then the runtime.
+//! The scope's alarm slot and the two places of a waiting spawn.
 use std::task::Poll;
 #[cfg(verus_only)]
 use vstd::prelude::*;
+
+/// A late first alarm must not displace its successor. Return the loser for drop after unlock.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures if again || old(place).is_none() {
+        *final(place) == Some(alarm) && out == *old(place)
+    } else {
+        *final(place) == *old(place) && out == Some(alarm)
+    },
+    opens_invariants none
+    no_unwind
+))]
+pub(super) fn install_alarm<A>(place: &mut Option<A>, alarm: A, again: bool) -> Option<A> {
+    // Match directly: vstd's is_none contract has no invariant mask.
+    if let (false, Some(_)) = (again, &*place) {
+        return Some(alarm);
+    }
+    let mut other = Some(alarm);
+    std::mem::swap(place, &mut other);
+    other
+}
 
 /// Never offer a refused future to the runtime. A runtime refusal returns its input.
 #[inline]

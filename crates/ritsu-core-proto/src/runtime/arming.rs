@@ -3,6 +3,88 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_only, verus_verify)]
+pub(crate) const FAST_MS: u64 = 1;
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) const SLOW_MS: u64 = 10;
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Cadence {
+    pub(crate) left: u8,
+    pub(crate) confirming: bool,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Cadence {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.left == 0, out.confirming == startup))]
+    pub(crate) fn new(startup: bool) -> Self {
+        Self {
+            left: 0,
+            confirming: startup,
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ms => ensures
+        ms == if self.left > 0 || self.confirming { FAST_MS } else { SLOW_MS },
+        0 < ms <= SLOW_MS,
+    ))]
+    pub(crate) fn millis(&self) -> u64 {
+        if self.left > 0 || self.confirming {
+            FAST_MS
+        } else {
+            SLOW_MS
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ensures
+        final(self).left == if found { hold as int } else if old(self).left > 0 {
+            old(self).left - 1
+        } else { 0 },
+        final(self).confirming == (!found && retry && old(self).left == 0 && !old(self).confirming),
+    ))]
+    pub(crate) fn sampled(&mut self, found: bool, retry: bool, hold: u8) {
+        // A slow look can buy one fast confirmation; a fast look cannot.
+        self.confirming = !found && retry && self.left == 0 && !self.confirming;
+        self.left = if found {
+            hold
+        } else {
+            self.left.saturating_sub(1)
+        };
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ensures
+        final(self).left == if old(self).left > elapsed { old(self).left - elapsed } else { 0 },
+        final(self).confirming == (final(self).left == 0 && elapsed as int >= SLOW_MS - FAST_MS),
+    ))]
+    pub(crate) fn after_rest(&mut self, elapsed: u8) {
+        self.left = self.left.saturating_sub(elapsed);
+        // The idle gap pays for a short baseline even if the hold expired.
+        self.confirming = self.left == 0 && u64::from(elapsed) >= SLOW_MS - FAST_MS;
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Work {
+    None,
+    Retry,
+    Help,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+#[cfg_attr(verus_only, verus_spec(result => ensures
+    (result is Help) == (available && before == now),
+    (result is Retry) == (available && before != now),
+))]
+pub(crate) fn waiting_work(before: u32, now: u32, available: bool) -> Work {
+    if !available {
+        Work::None
+    } else if before == now {
+        Work::Help
+    } else {
+        Work::Retry
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
 pub(crate) struct State {
     pub(crate) sleepers: usize,
     pub(crate) quiet: bool,

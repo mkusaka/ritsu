@@ -668,24 +668,24 @@ fn shutdown_closes_idle_connections_and_finishes_active_ones() {
 }
 
 #[test]
-fn idle_probe_answers_an_arrived_request_after_one_interruption() {
+fn an_arrived_request_is_answered_after_any_interruptions() {
     let mut limits = config();
     limits.idle_timeout = Duration::ZERO;
-    for interrupted in [false, true] {
+    for interruptions in [0, 1, 2, 3, 100] {
         let (script, output) = Script::new(
             [
                 Step::Data(b"GET /first HTTP/1.1\r\nHost: a\r\n\r\n".to_vec()),
                 Step::Miss,
             ]
             .into_iter()
-            .chain(interrupted.then_some(Step::Interrupt))
+            .chain(std::iter::repeat_with(|| Step::Interrupt).take(interruptions))
             .chain([Step::Data(
                 b"GET /last HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n".to_vec(),
             )]),
         );
         within(ServerConnection::new(script, limits.clone()).run(&echo)).unwrap();
         assert_eq!(output.text(), ok("/first:") + &last("/last:"));
-        assert_eq!(output.reads(), 3 + usize::from(interrupted));
+        assert_eq!(output.reads(), 3 + interruptions);
     }
 }
 

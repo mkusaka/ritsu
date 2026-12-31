@@ -1,5 +1,9 @@
 // Shared with proofs/framing.rs. The Rust wrapper emits these items as
 // written. The Verus wrapper adds contracts to the same function bodies.
+#[cfg(kani)]
+#[path = "kani_chunk_digit.rs"]
+mod kani_chunk_digit;
+
 framing! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum LineStep {

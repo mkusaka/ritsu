@@ -60,6 +60,17 @@ echo 'Rejected a task queue that serves the newest wake first.'
 
 registration="$root/temporal/registration.rs"
 tla_args=(--extern "verus_temporal_logic=$tmp/libverus_temporal_logic.rlib" --import "verus_temporal_logic=$tmp/tla.vir")
+"$verus" "${tla_args[@]}" "$root/temporal/poll_progress.rs"
+# Even forbidding just two consecutive interruptions must break suspend.
+sed -e 's|path = "\.\./|path = "'"$PWD/$root/"'|g' -e '/&&& checked(w,sample,report)/a\
+            &&& !(match (s.last,sample) { (Event::Poll(_,Sample::Pending(Reason::Interrupted,_),_), Sample::Pending(Reason::Interrupted,_)) => true, _ => false })
+' "$root/temporal/poll_progress.rs" >"$tmp/limited.rs"
+if "$verus" "${tla_args[@]}" "$tmp/limited.rs" --verify-root --verify-function suspend >"$tmp/log" 2>&1 ||
+   ! grep -Fq 'assertion failed' "$tmp/log" || ! grep -Fq 'assert(next()(s,t))' "$tmp/log"; then
+    cat "$tmp/log" >&2
+    exit 1
+fi
+echo 'Rejected limiting the poll environment to one consecutive interruption.'
 # Keep closed receive cancellation distinct from payload consumption.
 sed '/closed_fifo.rs/!s|include!("|include!("'"$PWD/$root/temporal/"'|g' \
     "$root/temporal/permit.rs" >"$tmp/permit.rs"
@@ -377,6 +388,7 @@ echo 'Rejected a coalesced release counted as resumption.'
 "$verus" "${tla_args[@]}" "$root/temporal/cancellation.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/cursor.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/deadline.rs"
+"$verus" "${tla_args[@]}" "$root/temporal/lookout.rs"
 
 mkdir -p "$tmp/clock/src/io" "$tmp/clock/proofs"
 cp crates/ritsu/proofs/deadline.rs "$tmp/clock/proofs/"

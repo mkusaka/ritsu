@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "stream-place"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+ritsu = { path = "../../../crates/ritsu" }
+stateright = "=0.31.0"

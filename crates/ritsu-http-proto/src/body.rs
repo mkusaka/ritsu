@@ -1,4 +1,7 @@
 //! Incremental body decoding.
+#[cfg(kani)]
+#[path = "kani_chunk_magnitude.rs"]
+mod kani_chunk_magnitude;
 use super::{
     extensions::valid_extensions,
     framing::{

@@ -55,6 +55,9 @@ pub struct ServeConfig {
     /// cannot be dropped. Both durations together are a deadline that starts
     /// with the shutdown. The server then returns and reports such
     /// connections as [running](ServeReport::running).
+    ///
+    /// Also the time that HTTP/2 handlers have to return if the client leaves
+    /// after every response was sent.
     pub cleanup: Duration,
     /// Cancel this to end the grace period at once, at any time. The time for
     /// the [cleanup](Self::cleanup) then starts at once as well. It also

@@ -20,6 +20,11 @@ use duty::{Duty, Note, Sleeper};
 use loom::sync::Arc;
 use marks::{Me, RingAt};
 
+#[test]
+fn releasing_the_role_does_not_release_the_watcher() {
+    loom::model(marks::check_role_and_watcher);
+}
+
 struct Worker {
     duty: Arc<Duty>,
     /// The other thread. The second sleep lasts until it is done.

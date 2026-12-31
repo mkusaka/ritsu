@@ -147,6 +147,24 @@ fn close_without_delete_releases_the_number() {
     queue.add(&slot, 2).unwrap();
 }
 
+#[test]
+fn delete_releases_both_filters_while_the_descriptor_stays_open() {
+    use std::os::unix::net::UnixStream;
+    let queue = Queue::new().unwrap();
+    let (source, _peer) = UnixStream::pair().unwrap();
+    queue.add(&source, 1).unwrap();
+    assert_eq!(
+        queue.add(&source, 2).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    queue.delete(&source);
+    queue.add(&source, 2).unwrap();
+    let (mut raw, mut events) = (Queue::buffer(8), Vec::new());
+    queue.wait(&mut raw, &mut events, true, || None, None);
+    assert!(events.iter().any(|event| event.key == 2 && event.writable));
+    assert!(events.iter().all(|event| event.key != 1));
+}
+
 /// None for the bell.
 fn translate(event: &kqueue::Event) -> Option<Event> {
     let (readable, writable) = match event.filter() {

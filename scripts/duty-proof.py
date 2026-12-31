@@ -167,7 +167,9 @@ def check_delivery():
             "Asleep::new(self, current, own); self.driver.duty.sleep_at_end(place, &mut sleeper);",
             "self.shared.lookout.leave(); self.own.kept.take()",
             "self.lookout.stop(); self.exits.announce(self.driver.close());",
-            "match self.give(start.wrapping_add(offset) % count, task) { Ok(()) => return, Err(back) => task = back, } "
+            "let start = start % count; (start..count).chain(0..start)",
+            "for worker in distribution(start, count) { "
+            "match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } "
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
             "debug_assert!(!locked.queue.closed); locked.keep(group);",
@@ -185,12 +187,36 @@ def check_delivery():
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.driver.wake(call);",
         ],
         "runtime/lookout.rs": [
+            "if adaptive { elapsed.as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }",
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
+            "let mut first = true; let mut cadence = Cadence::new(true); let adaptive = lookout_watches(self.watch); "
+            "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
+            "let interval = Duration::from_millis(cadence.millis()); while !gate.stopped { "
+            "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
+            'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
+            "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "
+            "for (turn, worker) in now.iter_mut().zip(&self.workers) { "
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
-            "std::mem::swap(&mut before, &mut now); match action { Action::Stop => return, "
-            "Action::Rest => { while gate.resting { gate = bell.wait(gate).unwrap();",
+            '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
+            "let mut help = 0u64; let mut retry = false; match action { Action::Stop => return, Action::Rest => { "
+            '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
+            "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
+            'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
+            "cadence.after_rest(rested(adaptive, start.elapsed())); first = true; "
+            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; } "
+            "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
+            "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "
+            "let bit = 1 << w; let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0; "
+            "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
+            "Work::Retry => retry = true, Work::None => {} }",
+            "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
+            "self.offer(Pile::behind(worker, 1)); } self.driver.attend(None); gate = state.lock().unwrap();",
+            'std::mem::swap(&mut before, &mut now); #[cfg(feature = "counters")] { '
+            "if help != 0 { crate::metrics::Lookout::Find.record(); } "
+            "if retry { crate::metrics::Lookout::Retry.record(); } } "
+            "cadence.sampled(help != 0, retry, FAST_LOOKS); first = false;",
             "Action::Collect if !first && self.driver.duty.is_used() => { "
             "let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let wakers = self.driver.rescue(batch); drop(gate); task::deliver(wakers);",
@@ -205,8 +231,25 @@ def check_delivery():
             "sleep::find(&self.seats[ring.worker].in_queue, ring)",
             "fn waiter(&self) -> usize { self.role.load(SeqCst) }",
             "self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);",
-            "self.used.fetch_add(1, SeqCst); (Use(()), Attend(()))",
-            "fn remove(&self, _one: Use) { self.used.fetch_sub(1, SeqCst); }",
+            "mark_add(&mut &self.used); (Use(()), Attend(()))",
+            "fn remove(&self, _one: Use) { mark_sub(&mut &self.used); }",
+            "fn try_role(&self, me: &mut Me) -> bool { mark_claim(&mut &self.role, me.worker) }",
+            "fn end_role(&self, _me: &mut Me) { mark_clear(&mut &self.role); }",
+            "fn try_watch(&self, me: &mut Me) -> bool { mark_claim(&mut &self.watcher, me.worker) }",
+            "fn end_watch(&self, _me: &mut Me) { mark_clear(&mut &self.watcher); }",
+            "fn clear_asleep(&self, me: &mut Me) { mark_clear_bit(&mut &self.asleep, me.worker); }",
+            "fn stay_awake(&self, me: &mut Me) { mark_clear_bit(&mut &self.asleep, me.worker); }",
+            "fn set_deep(&self, me: &mut Me) { mark_set_bit(&mut &self.deep, me.worker); }",
+            "fn clear_deep(&self, me: &mut Me) { mark_clear_bit(&mut &self.deep, me.worker); }",
+            "fn count(&self, _me: &mut Me) { mark_add(&mut &self.limited); }",
+            "fn uncount(&self, _me: &mut Me) { mark_sub(&mut &self.limited); }",
+            "fn try_uncount(&self, seen: usize, _me: &mut Me) -> Result<usize, usize> { mark_try_sub(&mut &self.limited, seen) }",
+            "fn set_resting(&self, me: &mut Me) { mark_rest(&mut &self.resting, me.worker); }",
+            "fn clear_resting(&self, _me: &mut Me) { mark_clear(&mut &self.resting); }",
+            "fn take_resting(&self, _me: &mut Me) -> Option<usize> { mark_take_rest(&mut &self.resting) }",
+            "fn aim(&self, worker: usize) -> Aim { mark_set_bit(&mut &self.searching, worker); Aim { worker } }",
+            "fn stop_search(&self, worker: usize) { mark_clear_bit(&mut &self.searching, worker); }",
+            "fn clear_searching(&self, me: &mut Me) { mark_clear_bit(&mut &self.searching, me.worker); }",
         ],
         "duty.rs": ["match self.marks.wake(wake) { Some(ring) => Some(self.marks.find(ring)), None => None, }"],
         "timers.rs": ["fn first(&self) -> Option<Instant> { deadline::first(self.begin, &self.stores) }"],

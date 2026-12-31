@@ -73,6 +73,49 @@ pub struct Io<S: Watch> {
 
 type Owner = Shared<Driver>;
 
+#[cfg(all(test, unix, not(ritsu_model), not(miri)))]
+#[test]
+fn exposed_descriptor_survives_registration_migration() {
+    use std::{
+        io::{Read, Write},
+        os::fd::AsFd,
+        os::unix::net::UnixStream,
+    };
+
+    let first = runtime::Builder::new(1).build().unwrap();
+    let second = runtime::Builder::new(1).build().unwrap();
+    let (fd, mut peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    peer.set_nonblocking(true).unwrap();
+    let mut socket = Io::own(fd);
+    first.block_on(async { socket.watch_if_possible().unwrap() });
+    let mut exposed = UnixStream::from(socket.expose().as_fd().try_clone_to_owned().unwrap());
+    assert!(socket.shared.load(Relaxed));
+    drop(first);
+    second.block_on(async {
+        assert!(socket
+            .poll_io(
+                &mut Context::from_waker(Waker::noop()),
+                Side::Read,
+                None,
+                |_| Err(io::ErrorKind::WouldBlock.into()),
+            )
+            .is_pending());
+        let before = socket.place.get().unwrap();
+        let (driver, _) = runtime::nearest().unwrap();
+        assert!(before
+            .home
+            .moved()
+            .get(&before.key)
+            .is_some_and(|after| Shared::ptr_eq(&after.home, &driver)));
+    });
+    drop(socket);
+    exposed.write_all(b"a").unwrap();
+    let mut byte = [0];
+    peer.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, *b"a");
+}
+
 fn nearest() -> io::Result<(Owner, Option<usize>)> {
     #[cfg(not(ritsu_model))]
     if let Some(driver) = crate::executor::current() {

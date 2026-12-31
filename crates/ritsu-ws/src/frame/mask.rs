@@ -143,6 +143,27 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
 mod tests {
     use super::*;
 
+    proptest::proptest! {
+        // The verified in-place path does not use the trusted chunk iterator.
+        #[test]
+        fn fragmented_append_matches_one_mask(
+            key: [u8; 4], offset: usize, prefix: Vec<u8>,
+            pieces in proptest::collection::vec(proptest::collection::vec(proptest::num::u8::ANY, 0..=65), 1..=8),
+        ) {
+            let mut expected = prefix.clone();
+            expected.extend(pieces.iter().flatten());
+            apply_mask(key, offset, &mut expected[prefix.len()..]);
+
+            let mut out = prefix;
+            let mut phase = turned(key, offset);
+            for piece in pieces {
+                extend_masked(&mut out, phase, &piece);
+                phase = turned(phase, piece.len());
+            }
+            proptest::prop_assert_eq!(out, expected);
+        }
+    }
+
     #[test]
     fn append_matches_in_place() {
         let key = [0, 0x80, 0xff, 37];
