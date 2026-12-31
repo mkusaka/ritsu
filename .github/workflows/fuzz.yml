@@ -1,5 +1,9 @@
 name: Fuzzing
-# Twenty minutes for each target. A push runs them for one minute, see the suite fuzz.
+# Twenty minutes for each target every day. A push runs them for one minute, see the suite fuzz.
+# On Saturday also 45 minutes for each on a free runner. Its limit of 345 minutes keeps that
+# below six hours a week: 24 targets, four at a time, need 6 * 45 = 270 minutes and the build.
+# All runs continue with the inputs that the last one found. The daily one keeps their cache,
+# which GitHub drops after a week without use.
 on:
   workflow_dispatch:
     inputs:
@@ -8,6 +12,7 @@ on:
         default: '1200'
   schedule:
     - cron: '41 2 * * *'
+    - cron: '23 7 * * 6'
 concurrency:
   group: fuzz
 permissions:
@@ -15,8 +20,8 @@ permissions:
 jobs:
   # One job with a target on each processor
   fuzz:
-    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 90
+    runs-on: ${{ github.event.schedule != '23 7 * * 6' && vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ github.event.schedule == '23 7 * * 6' && 345 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +41,7 @@ jobs:
           restore-keys: fuzz-work-
       - run: bash scripts/check.sh fuzz
         env:
-          RITSU_FUZZ_SECONDS: ${{ inputs.seconds || '1200' }}
+          RITSU_FUZZ_SECONDS: ${{ inputs.seconds || github.event.schedule == '23 7 * * 6' && '2700' || '1200' }}
       - if: always()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

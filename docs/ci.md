@@ -388,6 +388,8 @@ whose files changed. The daily and manual long runs use [Fuzzing](../.github/wor
 not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
 so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
 The last two columns are the default time budgets per target, not measured times.
+The long run is the daily one. On Saturday each target gets another 45 minutes on a
+free runner, which its time limit keeps below six hours a week.
 
 | Parser or state machine | Target | What the target checks | Selected push | Long run |
 | --- | --- | --- | --- | --- |
@@ -413,6 +415,22 @@ The last two columns are the default time budgets per target, not measured times
 | WebSocket connection | `ws_opened` | The same echo after an opening handshake by `accept`, `connect` or over an HTTP connection, or with early bytes. Frames arrive with the handshake, polls are late or interrupted, waits are dropped and repeated, and the two halves work apart. A [stable test](../crates/ritsu-ws/tests/fuzz_opened.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |
 | WebSocket frame encoder | `ws_encode` | Rejection preserves output length; reference decoding checks message count | 60 s | 20 min |
+
+**What has no target of its own.** The adapters of `ritsu-compat` move bytes and
+interpret none; their tests cover short, late and vectored calls. HPACK is also
+compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
+HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
+is no HTTP/2 client. The accept loop in `serve.rs` sees connections, not their bytes.
+
+**What the stored inputs reach.** On 2026-12-31 the 22 targets ran only their inputs
+from `fuzz/corpus`, built with `-Cinstrument-coverage`. They reached every module that
+reads bytes of a peer. Lines covered: 97% in `body.rs`, 90% in `scan.rs` and 88% in
+`parse.rs` of the HTTP/1 parser, 79% in `h2/frame.rs`, 81% in `h2/streams/input.rs`,
+92% in the HTTP/2 driver, 96% in the HPACK decoder, 87% in `h3/streams.rs`, 71% in
+`wire.rs` and 59% in `stream.rs` of TLS, 93% in `frame/rules.rs` and 80% in
+`session.rs` of WebSocket. Most of the rest are refusals, which changed inputs reach,
+and formatting. This counts lines, not states, and says nothing about the larger
+corpus that the daily runs keep.
 
 ## Before a branch lands
 
@@ -478,7 +496,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | --- | --- |
 | Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable |
 | macOS readiness | The macOS suite |
-| [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one |
+| [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one. On Saturday also 45 minutes for each on a free runner |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
