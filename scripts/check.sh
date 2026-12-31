@@ -39,6 +39,7 @@ case "${1:-all}" in
     python3 scripts/audit-tests.py
     python3 scripts/test-decisions.py
     python3 scripts/decisions.py
+    python3 scripts/checkers/modules.py
     ;;
   shear)
     bash scripts/shear.sh
@@ -209,6 +210,7 @@ case "${1:-all}" in
     python3 scripts/proof-coverage.py --check
     python3 scripts/test-test-cuts.py
     python3 scripts/test-cuts.py "${2:-}"
+    python3 scripts/checkers/modules.py
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
