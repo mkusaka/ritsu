@@ -104,6 +104,11 @@ Keep the clock identity and initial time sample if they can change during
 poll, and preserve the final operation-first attempt. Counts do not decide
 CPU or tail latency.
 
+A buffered parser may skip intermediate decisions only when they cannot
+reject or complete earlier. The [short WebSocket header path](websocket-cost.md#cut-3-admit-an-already-buffered-short-data-header-once)
+checks this against the bytewise rule: valid header prefixes still wait for
+the whole key, while invalid lengths still fail before it arrives.
+
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.
 Count reports even without waiters. Another waiter's clear is not evidence

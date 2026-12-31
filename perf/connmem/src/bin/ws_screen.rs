@@ -7,7 +7,13 @@ use tokio_tungstenite::{
 };
 
 fn main() -> io::Result<()> {
-    let arm = std::env::args().nth(1).expect("ws_screen ritsu|tokio");
+    let mut args = std::env::args().skip(1);
+    let arm = args.next().expect("ws_screen ritsu|tokio [--once]");
+    let once = match args.next().as_deref() {
+        None => false,
+        Some("--once") => true,
+        Some(arg) => panic!("unknown argument {arg}"),
+    };
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     match arm.as_str() {
@@ -18,23 +24,28 @@ fn main() -> io::Result<()> {
                 let socket = incoming?;
                 socket.set_nodelay(true)?;
                 socket.set_nonblocking(true)?;
-                rt.spawn(async move {
-                    let stream = ritsu::io::TcpStream::from_std(socket).unwrap();
-                    let mut ws = ritsu_ws::WebSocket::new(
-                        stream,
-                        ritsu_ws::frame::Role::Server,
-                        Default::default(),
-                        Vec::new(),
-                    )
-                    .unwrap();
-                    while let Ok(Some(message)) = ws.recv().await {
-                        if ws.send(&message).await.is_err() {
-                            break;
+                let task = rt
+                    .spawn(async move {
+                        let stream = ritsu::io::TcpStream::from_std(socket).unwrap();
+                        let mut ws = ritsu_ws::WebSocket::new(
+                            stream,
+                            ritsu_ws::frame::Role::Server,
+                            Default::default(),
+                            Vec::new(),
+                        )
+                        .unwrap();
+                        while let Ok(Some(message)) = ws.recv().await {
+                            if ws.send(&message).await.is_err() {
+                                break;
+                            }
                         }
-                    }
-                })
-                .unwrap()
-                .detach();
+                    })
+                    .unwrap();
+                if once {
+                    rt.block_on(task).unwrap();
+                    break;
+                }
+                task.detach();
             }
         }
         "tokio" => {
@@ -47,7 +58,7 @@ fn main() -> io::Result<()> {
                 let socket = incoming?;
                 socket.set_nodelay(true)?;
                 socket.set_nonblocking(true)?;
-                rt.spawn(async move {
+                let task = rt.spawn(async move {
                     let stream = tokio::net::TcpStream::from_std(socket).unwrap();
                     let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
                     while let Some(Ok(message @ (Message::Binary(_) | Message::Text(_)))) =
@@ -58,6 +69,10 @@ fn main() -> io::Result<()> {
                         }
                     }
                 });
+                if once {
+                    rt.block_on(task).unwrap();
+                    break;
+                }
             }
         }
         _ => panic!("unknown arm {arm}"),

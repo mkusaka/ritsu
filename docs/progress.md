@@ -4106,3 +4106,26 @@ No throughput, CPU or p99 gain has been established. Next run the paired
 [free-runner screen](websocket-cost.md#deciding-screen-on-free-linux-runners)
 with a matched control on x64 and ARM64, keeping the interrupted-close repair
 on both arms if it is included.
+
+### Short-header and ready-send candidates
+
+2026-12-31 — `9e300aaa` batches only already-buffered valid short masked data
+headers; a Verus lemma establishes the same first decision and length charge
+as the bytewise scanner. `ed158ecb` reuses the acceptance check on a ready
+undivided send; the slow-path regression forces close during a flush for room
+and verifies that only previously accepted bytes and the close reply drain.
+No change to generic flush, input/output deadlines, buffer limits or the
+transport's cancellation premises.
+
+`python3 scripts/run-proofs.py --changed cc8e1b98` passed the 30 selected checks
+with the header cut. Stable 1.101.0 passed its frame, connection, liveness,
+property, stored-corpus, fuzz-session and size tests. The follow-up ready-send
+regression and WebSocket Clippy passed separately. The proof covers checked
+header decisions and existing cursor/queue transitions, not generated async
+polls. The stored corpus and proof contracts were not relaxed.
+
+The [dispatch](websocket-cost.md#deciding-screen-on-free-linux-runners) adds
+staged server-only late slopes for 4-byte single and train traffic, 1 KiB
+and 64 KiB. The local smoke checked replies, not speed. Next: quantify how
+much charge and flush overhead remains with these cuts, and confirm the
+2,509-byte idle limit and CPU/p99 screen on Linux before adopting them.

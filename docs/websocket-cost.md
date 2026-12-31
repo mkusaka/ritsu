@@ -275,15 +275,31 @@ replies that the application did not queue together is outside this cut.
 
 ## Deciding screen on free Linux runners
 
-The integrator dispatches once after publishing the candidate ref. For the
-isolated lane use the original control below. If the candidate includes the
-interrupted-poll repair or other work, use a control with those same changes
-but without the two cuts; do not attribute unrelated changes to this pair.
+The integrator dispatches once after publishing the candidate ref and making
+`websocket-cost.yml` dispatchable from the default branch. Use the original
+control for the isolated lane. If the candidate also includes the later
+interrupted-poll repair or other work, rebuild each compared stage with those
+same changes; do not attribute unrelated changes to the pair.
 
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
-  -f present="$(git rev-parse cc8e1b98)"
+  -f present="$(git rev-parse cc8e1b98)" \
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa)"
 ```
+
+`before` is optional. When present, the arm64 instruction job counts each
+listed commit in ancestry order (`stage-1`, `stage-2`) in addition to the
+original control, candidate and reference. The same one-connection server
+exits after each sample so it writes a complete profile. The untraced peer
+checks distinct replies and both opcodes on the default configuration, with
+128, 256 and 512 counted exchanges after one warm exchange. Callgrind gives
+exclusive function counts and strace separately gives syscall counts. The
+`ws-instructions-aarch64` artifact keeps raw counts and both slopes per
+function or syscall. Use `Ir/TOTAL` for the whole-server ratio, then rank by
+exclusive late slope and inspect any body whose slopes differ by more than
+5%. If either total differs by more than 5%, do not use that cell for the
+1.20× decision. Do not use syscall counts as kernel instructions or futex
+counts as all lock acquisitions.
 
 The job builds the same post-upgrade echo server with the unchanged lockfile on
 both revisions, plus Tokio/Tungstenite from the candidate build. The duplicate

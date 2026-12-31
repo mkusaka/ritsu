@@ -6,6 +6,9 @@ on:
         description: Full commit ID of the unchanged Ritsu control
         required: true
         type: string
+      before:
+        description: Optional space-separated full commit IDs before and between shape cuts; enables server-only counts
+        type: string
 permissions:
   contents: read
 defaults:
@@ -71,6 +74,64 @@ jobs:
         with:
           name: ws-screen-${{ matrix.arch }}-${{ matrix.host }}
           path: results
+  instructions:
+    if: inputs.before != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      PRESENT: ${{ inputs.present }}
+      BEFORE: ${{ inputs.before }}
+      RUSTFLAGS: -C force-unwind-tables=yes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind strace
+          rustup toolchain install "$SCREEN_RUST" --profile minimal
+      - name: Count the same verified traffic on each server revision
+        run: |
+          read -r -a stages <<< "$BEFORE"
+          (( ${#stages[@]} >= 1 && ${#stages[@]} <= 3 ))
+          mkdir -p counts
+          { rustc "+$SCREEN_RUST" -Vv; valgrind --version; strace -V; lscpu; } > counts/environment.txt
+          src=perf/connmem
+          build() {
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$1/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/count-target"
+            cp count-target/release/ws_screen "counts/$2"
+          }
+          n=0
+          previous=$PRESENT
+          bins=()
+          for rev in "$PRESENT" "${stages[@]}"; do
+            [[ "$rev" =~ ^[0-9a-f]{64}$ ]]
+            git merge-base --is-ancestor "$previous" "$rev"
+            arm=stage-$n
+            if (( n == 0 )); then arm=present; fi
+            printf '%s %s\n' "$arm" "$rev" >> counts/environment.txt
+            mkdir -p "control/$arm"
+            git archive "$rev" | tar -x -C "control/$arm"
+            cmp "$src/Cargo.lock" "control/$arm/$src/Cargo.lock"
+            cp "$src/src/bin/ws_screen.rs" "control/$arm/$src/src/bin/"
+            build "control/$arm" "$arm"
+            bins+=("counts/$arm")
+            previous=$rev
+            n=$((n + 1))
+          done
+          git merge-base --is-ancestor "$previous" HEAD
+          printf 'candidate and tokio %s\n' "$(git rev-parse HEAD)" >> counts/environment.txt
+          build . candidate
+          python3 -B perf/test_ws_counts.py
+          python3 -B perf/ws_counts.py counts/candidate "${bins[@]}" > counts/slopes.tsv
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ws-instructions-aarch64
+          path: |
+            counts/environment.txt
+            counts/slopes.tsv
   judge:
     needs: measure
     runs-on: ubuntu-24.04
