@@ -161,6 +161,13 @@ For gates that cannot be read from numbers, add a reviewed
 `revision`, `layout` (`shared` or `owned`), and a `gates` object whose entries
 contain `status` (`pass` or `miss`) and an `evidence` reference to the exact
 job, proof or reviewed ledger.
+`quota-help` needs a new measurement, not only a review. It asks how long a short task waits behind a 50 ms block while
+another task computes, on one CPU and with half a CPU of quota, for all arms. Three parts are missing: a probe with a
+timestamp taken outside the runtime under test (`probe rescue` exists for the prototype only), its run inside the quota group with
+`cpu.stat`, and a count that every task ran. It then reports p99 and maximum, tells a helper without a CPU from a task
+left waiting beside a free one, and blocks on lost progress. The 1 ms promise applies only while a CPU is free. Until
+then the key stays out.
+
 Omit unresolved gates. The keys are `shutdown-proof`, `public-endurance`,
 `runtime-audit`, `protocol-audit`, `security-replay`, `miri`, `protocol-replay`,
 `quota-help`, `primitive-correctness`, `overload-replay`, `local-replay`,

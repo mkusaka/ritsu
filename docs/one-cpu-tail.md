@@ -143,6 +143,41 @@ The candidate was at 0.13 and 0.16 of the present core there. The rule stays as 
 was 2.8 and 2.95 times the present core, 625 and 327 µs, and Tokio was at 1.5 and 3.1 times. That metric has no limit
 in this cell. The owned layout missed one CPU at 9.4–19.0× and four on two at 3.3–8.5×.
 
+The x64 group was [repeated](https://github.com/mkusaka/ritsu/actions/runs/52999051684) at `120f422d`. One CPU and half a
+CPU pass there. Four workers on two CPUs were at 0.15–0.44 for p99 and 0.63–3.25 for p99.9, again without a verdict:
+one of three hosts qualified. Both x64 runs together have two qualified hosts of six, always because of the spread of
+Tokio at 14–51 µs. The judge treats equal host numbers of two runs as duplicates, so they were renumbered in a copy.
+A further repeat is unlikely to qualify every host.
+
+### Why p99.9 is high with four workers on two CPUs
+
+**Cause.** A worker that has events to serve waits, runnable, behind the computing worker for one kernel slice. In a local
+trace 132 of 175 slow episodes had such a worker. The mean wait for the CPU was 2.25 ms, and an episode took 3.1 ms at
+the median. The other CPU was idle for 38% of that time at the median, but the kernel did not move the
+waiting thread there. `getppid` offers a switch, and with one CPU the kernel takes it. Here the waiting worker has often just run, and
+the computing one keeps its slice although it enters the kernel every 100 µs. The trace is from the
+container on ARM64. That x64 runners have the same cause is likely, not shown.
+
+**Designs.** Predictions were written down before each trial. Medians of 19–24 qualified rounds of 1.5 s on a loaded machine:
+
+| After a missed event role | p99.9, µs | Present in the same rounds, µs | One CPU |
+| --- | ---: | ---: | --- |
+| `getppid`, as in the candidate | 3,187–3,564 | 460–752 | p99 111–112 µs |
+| 1. `sched_yield`, runnable kept in hand | 612–838 | 460–752 | unchanged |
+| 2. `getppid`, then `sched_yield` after a second miss | 1,675 | 460 | unchanged |
+| 3. Ask the queue with `poll`, which takes no event, and `sched_yield` if events still wait at a second ask | 633 | 752 | unchanged |
+
+The third removes the excess. It has a price beside another process that computes on the same CPUs, because a yield gives
+up the rest of the slice. CPU time in ms per second, medians of six rounds:
+
+| Placement | Present | Candidate | Design 1 | Design 3 |
+| --- | ---: | ---: | ---: | ---: |
+| Two workers on one CPU | 526 | 540 | 474 | 473 |
+| Four workers on two CPUs | 555 | 623 | 250 | 272 |
+
+All requests were served, and p99 was not worse than with the candidate (2.5 against 5.2 ms on two CPUs). The loss falls on the
+computing task of the program. The prediction was a loss of at most 5%, so the design is not in the candidate.
+
 **Local ranking.** Two workers on two CPUs are unmeasured. Four workers on two CPUs missed 1.10× in the container in 24 rounds of 1 s:
 
 | Arm | Qualified rounds of 24 | p99, median | Against present | p99.9, median |
@@ -153,8 +188,8 @@ in this cell. The owned layout missed one CPU at 9.4–19.0× and four on two at
 | Candidate, shared | 17 | 201 µs | 1.68 | 3,383 µs |
 
 The candidate had 7 rounds at 105–124 µs and the others at 189–4,833 µs. The present
-core also had rounds up to 1,216 µs. The hosted hosts do not show this, so the shared and loaded machine is the
-likely reason, but it was not traced. Do not rank this cell in the container. Its limit is in
+core also had rounds up to 1,216 µs. The hosted hosts do not show this p99. The slices above
+fall into the p99 when the machine is loaded. Its limit is in
 [row 3](task-core-swap-checks.md) of the replacement checks.
 
 ## CPU sizing is separate
