@@ -235,8 +235,10 @@ trio while the prior executor's final wake could still hold the queue.
 Snapshots returned to baseline after quiescence and showed no extra socket.
 The fixture at `0773a8c0` keeps one executor across the samples and also
 checks exact teardown, without a sleep, retry or weaker equality test.
-The copy on main compares the rounds only: with the present core process-wide
-queues stay open after shutdown.
+The copy on main also runs a runtime before the one it measures. With the present
+core the first one leaves two event queues of the process on macOS: that of the
+shared reactor and that of the `ritsu-timers` thread, which its first timed wait
+creates. Later runtimes add none.
 Repeat the unfiltered suites and the separately named portable checks in
 `rehearsal/new-core-4`; do not hide old-core failures or treat them as
 migration requirements.
