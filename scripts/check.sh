@@ -165,6 +165,23 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path "$manifest" --locked --all-targets -- -D warnings
     cargo +stable nextest run --manifest-path "$manifest" --locked
     ;;
+  atomic-cuts)
+    time -p python3 scripts/checkers/atomics.py
+    time -p python3 scripts/checkers/herd.py
+    ;;
+  genmc)
+    export GENMC="${GENMC:-$PWD/.tools/genmc/RelWithDebInfo/bin/genmc}"
+    rustfmt +stable --edition 2021 --config skip_children=true --check scripts/checkers/genmc.rs
+    "$GENMC" --version
+    rustc +stable -vV
+    for model in park seat oneshot sites; do
+      time -p python3 scripts/checkers/genmc.py "$model"
+    done
+    ;;
+  weak-loom)
+    time -p cargo +stable test --locked --manifest-path crates/ritsu/loom/Cargo.toml --test native_sync
+    time -p cargo +stable test --locked -p ritsu-core-proto --test publication_loom
+    ;;
   comparison)
     cargo +stable fmt --manifest-path perf/Cargo.toml -- --check
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
@@ -180,6 +197,9 @@ case "${1:-all}" in
       bash scripts/ring-start.sh
     fi
     ;;
+  kani)
+    python3 scripts/kani_checks.py "${@:2}"
+    ;;
   affected)
     # Run this before each push. Check selection when a workflow or macOS trigger may change.
     python3 scripts/test-ci-select.py --changed "${2:-}"
@@ -193,6 +213,7 @@ case "${1:-all}" in
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     bash scripts/packages.sh
+    echo 'Not run here, only in CI: atomic-cuts, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   stress-thread|stress-worker)
@@ -311,6 +332,7 @@ case "${1:-all}" in
   all)
     bash "$0" stable
     bash "$0" proofs
+    bash "$0" kani
     ;;
   extended)
     for suite in all models temporal comparison features; do bash scripts/check.sh "$suite"; done

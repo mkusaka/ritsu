@@ -4138,3 +4138,77 @@ unread input can reset the peer instead of sending EOF. The test accepts
 that transport outcome only for the partial hello and still requires the
 setup deadline event, release of the only slot and a successful replacement
 connection. Neither test repair changes the runtime.
+
+## Independent checks at proof boundaries
+
+2026-12-31 — [Five checks, controls and ten fixes](checkers.md). Kani checked
+native cell replacement for two slots and rejected a shifted pointer. iRC11
+verified 26 obligations including the production token decisions; a relaxed
+take lost the required view. The history and the actual ring remain assumed.
+Shuttle exposed the one-poll idle read, which the probe above replaced. Loom
+reproduced fast retries on the adaptive experiment's parent, and proptest
+shrank a reversed WebSocket block order to 32 bytes. These tests do not establish service or kernel behavior.
+Repeat the cell experiment with `bash scripts/check.sh kani --harness
+replace_one_waker_slot` and the other commands on the linked page. Kani now
+runs in normal Checks; hosted cold and warm setup are reported separately.
+
+## Compiled weak-memory cuts
+
+2026-12-31 — [Atomic sites](atomic-accesses.md) and [reproduction](checkers.md#compiled-memory-checks).
+`python3 scripts/checkers/herd.py` with herd7 7.58 and stable 1.101.0:
+28 two-thread cuts, forbidden outcome absent on ARM64 LSE and x86-64.
+Recompiling without the ordering edges admitted it in all 28 ARM cuts
+and four x86 cuts. These are bounded checks of extracted operations;
+caller ordering, the handoff for relaxed hints and OS delivery remain
+premises. The one-shot Loom test rejected a lost callback. Native Miri
+samples are a separate manual job, not a proof. Can a compiled whole caller
+remove the handoff premise for the scheduler slot?
+
+## Stable Rust IR under GenMC
+
+2026-12-31 — [Reproduction and bounds](checkers.md#genmc-on-stable-rust-ir).
+`python3 scripts/checkers/genmc.py park` and the `seat` and `oneshot` variants
+checked 3, 2 and 4 complete executions respectively under each of RC11 and IMM.
+Relaxed take and return exposed stale bytes; relaxed mutex release exposed a
+race. These are two-thread cuts, not proofs of service, std or Rust aliasing.
+The external LLVM 23 port passed 77 unit tests. Can the upstream maintainers
+supply the missing parallel driver so both LLVM versions can run all of CTest?
+
+`python3 scripts/checkers/genmc.py sites` added 13 more two-thread cuts,
+each with two complete executions and a rejected control under each model.
+Eight assume a separate handoff. The [inventory](atomic-accesses.md) maps
+206 runtime operations and 154 test sites to checkers. The same `sites`
+command groups test operations into 17 additional typed visibility checks;
+each had two complete executions and a rejected handoff control under both
+models. This does not verify the surrounding test or every caller. In particular, the registered `spin-fmutex` counts change
+with newer Clang IR; use GenMC alongside independent checks, not alone.
+
+## Independent production contracts
+
+2026-12-31 — [Reproduction and trust boundaries](checkers.md#independent-rust-contracts).
+Flux checked 21 production functions and Prusti eight. Creusot and Why3
+checked the final HTTP/2 credit fields and preface scan bounds. Charon and
+Aeneas translated HTTP/2 `finish`; Rocq proved the two half-close equations
+without axioms. All 32 controls failed verification. The Verus stream root verified
+143 items. These proofs rely on the selected Rust bodies, compiler and library
+models, not an execution history. Do setup and controls fit the ten-minute
+budget on the full Checks runners?
+
+## Wider independent contracts
+
+2026-12-31 — The [inventory](checker-modules.md) lists 372 production source
+paths across the protocol and runtime crates. `python3 scripts/checkers/contracts.py flux`
+selects 58 production functions (37 new), and `python3 scripts/checkers/contracts.py prusti`
+selects 15 (seven new). `bash scripts/checkers/aeneas.sh` proves three
+transitions (two new) with no axioms reported. Each new function has its own
+rejected control. The [caller list](checkers.md#caller-bounds-and-trust)
+separates local arithmetic proofs from production invariants, delivery and
+allocation.
+
+The unpacked Linux Coq verifier now uses a private findlib config; the old
+script failed before translation on Ubuntu 24.04, and the repaired script
+proved the half-close and rejected its control there. Creusot's hosted
+cold setup and proofs took 4:27 total, so all four jobs now run in full
+Checks. Measure setup and control steps for the widened jobs there and
+compare Creusot's cold and cache-hit runs. Next proof question: extend
+WebSocket scalar admission through the incremental header and its caller.
