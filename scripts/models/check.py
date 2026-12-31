@@ -203,10 +203,11 @@ def check(name, args):
     depth = 12 if args.wide else 5
     positive = [('Init', 'Inductive', 0), ('Arbitrary', 'Inductive', 1)] if name in ('Upgrade', 'Pool') else [('Init', 'Safe', depth)]
     for initial, inv, length in positive + [('Defect', 'Safe', depth)]:
-        cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', f'--init={initial}',
+        # As with TLC, the end of a system is no error. Apalache would return 12 as for a violation.
+        cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', '--no-deadlock', f'--init={initial}',
                f'--inv={inv}', f'--length={length}', name + '.tla']
         defect = initial == 'Defect'
-        run(cmd, ' violated.' if defect else 'The outcome is: NoError', 12 if defect else 0)
+        run(cmd, ' violated.' if defect else 'Checker reports no error up to', 12 if defect else 0)
         print(f'Apalache {name} {initial} -> {inv} length {length}: ' + ('rejected' if defect else 'safe'), flush=True)
 
 
