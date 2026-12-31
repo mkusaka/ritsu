@@ -339,7 +339,7 @@ pub(crate) fn nearest() -> io::Result<(Arc<Driver>, Option<usize>)> {
     nearest_for(false)
 }
 
-#[cfg(not(ritsu_model))]
+#[cfg(all(unix, not(ritsu_model)))]
 pub(crate) fn has_driver() -> bool {
     current().is_some()
         || OUTSIDE
