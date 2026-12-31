@@ -8,8 +8,9 @@ selects Kani, the [atomic access review](atomic-accesses.md) with its compiled
 herd7 cuts, GenMC and two Loom targets by input hash, and runs all of them on a
 full run. A full run also has the [deductive jobs](#independent-rust-contracts)
 for Flux, Prusti, Aeneas and Creusot, which no push selects.
-`check.sh affected` runs the selected Verus roots (including weak roots when
-that verifier is installed); the additional hosted checkers remain CI jobs. The adaptive lookout comparison is manual:
+`check.sh affected` runs the selected Verus and Kani roots (including weak
+memory when that verifier is installed); the other checkers remain CI jobs.
+The adaptive lookout comparison is manual:
 it builds two historical revisions and needs the full Git history.
 [Weak memory](../.github/workflows/weak-memory.yml) stays manual for native Miri
 samples.
