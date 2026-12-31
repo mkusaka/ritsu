@@ -75,8 +75,8 @@ class Trial(unittest.TestCase):
             self.assertEqual(output.getvalue().count('(t 0.50-0.50)'), 2)
 
     def test_replay_retains_residuals_and_unmatched_waits(self):
-        rows = {1: (100, 50, 10, 20, 15, 0, 5, 1, 2, 40),
-                2: (100, 0, 0, 20, 0, 75, 5, None, 2, 45)}
+        rows = {1: (100, 50, 10, 20, 15, 0, 5, 1, 2, 0, 40),
+                2: (100, 0, 0, 20, 0, 75, 3, None, 2, 2, 45)}
         self.assertEqual(replay(rows, [(50, 0, 1, 'E')]), (1, [100, 100], [60, 100], [40, 100]))
 
 

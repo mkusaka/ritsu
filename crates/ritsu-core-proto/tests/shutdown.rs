@@ -23,7 +23,10 @@ const SHORT: Duration = Duration::from_millis(5);
 const EVER: Duration = Duration::MAX;
 
 fn runtime(workers: usize) -> Runtime {
-    Builder::new(workers).build().unwrap()
+    let builder = Builder::new(workers);
+    #[cfg(feature = "replacement-candidate")]
+    let builder = builder.replacement_candidate();
+    builder.build().unwrap()
 }
 
 /// Fails instead of hanging.

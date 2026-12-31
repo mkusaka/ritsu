@@ -14,27 +14,34 @@ use std::{
     sync::{mpsc, Arc},
     task::{Context, Wake, Waker},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const LIMIT: Duration = Duration::from_secs(5);
 
 fn builder(workers: usize) -> Builder {
     let builder = Builder::new(workers);
-    #[cfg(feature = "own-event-queues")]
+    #[cfg(feature = "replacement-candidate")]
+    let builder = builder.replacement_candidate();
+    #[cfg(all(feature = "own-event-queues", not(feature = "replacement-candidate")))]
     let builder = builder.own_event_queues();
     builder
 }
 
-struct Flag(mpsc::Sender<thread::Thread>);
+struct Flag(mpsc::Sender<(thread::Thread, Instant)>);
 impl Wake for Flag {
     fn wake(self: Arc<Self>) {
-        let _ = self.0.send(thread::current());
+        let _ = self.0.send((thread::current(), Instant::now()));
     }
 }
 
 // A lost wake fails at LIMIT. The caller can check who delivered the wake.
 fn foreign_block_on<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, thread::Thread) {
+    let (value, (thread, _)) = observed(future, ready);
+    (value, thread)
+}
+
+fn observed<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, (thread::Thread, Instant)) {
     let (send, woken) = mpsc::channel();
     let waker = Waker::from(Arc::new(Flag(send)));
     let mut cx = Context::from_waker(&waker);
@@ -70,6 +77,15 @@ fn served(workers: usize, test: fn() -> thread::Thread) {
     assert_eq!(result.unwrap().name(), Some("blocked-lookout"));
 }
 
+// Timestamp on the delivering thread. A peer's connect brackets when the kernel becomes ready.
+fn delivery(workers: usize, kind: &str, wake: Instant, earliest: Instant, latest: Instant) {
+    if std::env::var_os("RITSU_LOOKOUT_SCREEN").is_some() {
+        let lower = wake.saturating_duration_since(latest).as_nanos();
+        let upper = wake.saturating_duration_since(earliest).as_nanos();
+        println!("lookout-delivery {workers} {kind} {lower} {upper}");
+    }
+}
+
 macro_rules! cases {
     ($name:ident, $workers:expr) => {
         mod $name {
@@ -79,20 +95,28 @@ macro_rules! cases {
             fn the_lookout_delivers_a_blocked_workers_timer() {
                 served($workers, || {
                     let mut timer: Option<Sleep> = None;
+                    let mut due = None;
+                    let delay = Duration::from_millis(20);
                     let timer = std::future::poll_fn(|cx| {
                         if let Some(timer) = &mut timer {
                             return std::pin::Pin::new(timer).poll(cx);
                         }
                         loop {
-                            let mut next = sleep(Duration::from_millis(20));
+                            let earliest = Instant::now() + delay;
+                            let mut next = sleep(delay);
+                            let latest = Instant::now() + delay;
                             if std::pin::Pin::new(&mut next).poll(cx).is_pending() {
+                                due = Some((earliest, latest));
                                 timer = Some(next);
                                 return std::task::Poll::Pending;
                             }
                             // Preempted before enrollment. No wake was registered yet.
                         }
                     });
-                    foreign_block_on(timer, || {}).1
+                    let (_, (thread, wake)) = observed(timer, || {});
+                    let (earliest, latest) = due.unwrap();
+                    delivery($workers, "timer", wake, earliest, latest);
+                    thread
                 });
             }
 
@@ -105,13 +129,16 @@ macro_rules! cases {
                     let (send, wait) = mpsc::channel();
                     let peer = thread::spawn(move || {
                         wait.recv_timeout(LIMIT).unwrap();
-                        TcpStream::connect(address).unwrap()
+                        let earliest = Instant::now();
+                        let socket = TcpStream::connect(address).unwrap();
+                        (socket, earliest, Instant::now())
                     });
-                    let (socket, wait) =
-                        foreign_block_on(listener.accept(), || send.send(()).unwrap());
+                    let (socket, (thread, wake)) =
+                        observed(listener.accept(), || send.send(()).unwrap());
                     socket.unwrap();
-                    peer.join().unwrap();
-                    wait
+                    let (_socket, earliest, latest) = peer.join().unwrap();
+                    delivery($workers, "socket", wake, earliest, latest);
+                    thread
                 });
             }
         }

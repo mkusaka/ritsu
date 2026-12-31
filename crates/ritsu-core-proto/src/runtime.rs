@@ -1937,6 +1937,13 @@ impl Builder {
         self
     }
 
+    /// Select the replacement screen: owned event queues, the adaptive lookout, and
+    /// active event collection on Linux when workers outnumber available CPUs.
+    #[cfg(all(feature = "replacement-candidate", not(ritsu_model)))]
+    pub fn replacement_candidate(self) -> Self {
+        self.own_event_queues()
+    }
+
     /// The most tasks that move at once and the most events of one look at the kernel. For
     /// experiments.
     pub fn sizes(mut self, tasks: usize, events: usize) -> Self {

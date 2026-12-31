@@ -260,13 +260,16 @@ mod on_proto {
     use super::*;
     use ritsu_core_proto::{
         net::{TcpListener, TcpStream},
-        runtime::{Builder, Runtime, Spawner},
+        runtime::{Runtime, Spawner},
         source::sleep,
     };
 
     swap_arm!(
         workers,
-        Builder::new(workers).limit(workers * 1024).build().unwrap(),
+        baseline::prototype_builder(workers)
+            .limit(workers * 1024)
+            .build()
+            .unwrap(),
         |rt, job| rt.spawn(job).detach(),
         |rt: Runtime| rt.shutdown(swap::LIMIT).unwrap()
     );
@@ -550,13 +553,7 @@ mod on_proto {
         let every = std::env::var("PROTO_WATCH_US").ok();
         let every = every.map_or(1000, |text| text.parse().unwrap());
         let every = Some(Duration::from_micros(every));
-        let builder = Builder::new(WORKERS).watch(every);
-        #[cfg(feature = "proto-shards")]
-        let builder = if std::env::var_os("PROTO_OWN_EVENT_QUEUES").is_some() {
-            builder.own_event_queues()
-        } else {
-            builder
-        };
+        let builder = baseline::prototype_builder(WORKERS).watch(every);
         let runtime = builder.build().unwrap();
         match work {
             "gap" => gap(count, &runtime),

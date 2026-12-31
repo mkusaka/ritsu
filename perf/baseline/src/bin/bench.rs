@@ -418,7 +418,7 @@ mod on_proto {
     };
     use ritsu_core_proto::{
         local::{spawn_local, LocalTask},
-        runtime::{Builder, Spawner},
+        runtime::Spawner,
         source::sleep,
         task::Handle,
     };
@@ -439,7 +439,7 @@ mod on_proto {
     );
 
     pub fn run(place: &str, test: &'static str, workers: usize, window: Duration) -> f64 {
-        let runtime = Builder::new(workers).build().unwrap();
+        let runtime = baseline::prototype_builder(workers).build().unwrap();
         if place == "local" {
             let batch = super::batch(test);
             return calibrated(window, |count| {
@@ -475,7 +475,7 @@ mod on_proto {
     }
 
     pub fn memory(timer: bool) {
-        let runtime = Builder::new(2).build().unwrap();
+        let runtime = baseline::prototype_builder(2).build().unwrap();
         resident(|polled| {
             if timer {
                 runtime.spawn(sleeps(polled, || sleep(HOUR))).detach();

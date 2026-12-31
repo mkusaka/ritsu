@@ -335,7 +335,7 @@ mod on_proto {
     use ritsu::coop::yield_now;
     use ritsu_core_proto::{
         net::{TcpListener, TcpStream},
-        runtime::{Builder, Spawner, Spread},
+        runtime::{Spawner, Spread},
         source::sleep,
     };
 
@@ -379,13 +379,7 @@ mod on_proto {
             let text = std::env::var(name).ok();
             text.map_or(default, |text| text.parse().unwrap())
         };
-        let builder = Builder::new(workers);
-        #[cfg(feature = "proto-shards")]
-        let builder = if std::env::var_os("PROTO_OWN_EVENT_QUEUES").is_some() {
-            builder.own_event_queues()
-        } else {
-            builder
-        };
+        let builder = baseline::prototype_builder(workers);
         let runtime = builder
             .watch(every)
             .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
