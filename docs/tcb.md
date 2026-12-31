@@ -172,7 +172,7 @@ checks charging across actual read-ahead polls. Neither test proves fair service
 ### HTTP server waits and return
 
 The [HTTP/1 server proof](http-server-proof.md) loads production wait
-selection with six same-named configuration fields and `u128` nanoseconds
+selection with seven same-named configuration fields and `u128` nanoseconds
 for `Duration`. It trusts order, minimum and saturating subtraction on
 representable durations, the supplied rate allowance, installation of the
 selected timeout on the indicated operation and monotone elapsed samples.

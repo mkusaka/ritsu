@@ -431,7 +431,8 @@ fn the_watchdog_rests_only_while_all_owners_are_quiet() {
         let looks = parker.looks.load(Ordering::SeqCst);
         parker.unpark();
         wait_until(|| parker.looks.load(Ordering::SeqCst) > looks);
-        wait_until(|| watchdog.resting());
+        // The count rises before the rest ends. A wake of an owner that is awake adds no look.
+        wait_until(|| parker.token.parked() && watchdog.resting());
     }
     stop.send(()).unwrap();
     parker.unpark();

@@ -10,12 +10,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        model: [Core, Handoff, Http2, Pool, Upgrade]
+        model: [Core, Handoff, Http2, Pool, Upgrade, Recovery]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: bash scripts/bootstrap.sh --models
+      # Apalache needs Java 21. The default of the image is 17.
+      - run: echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - run: python3 scripts/models/check.py --wide "$MODEL"
         env:
           MODEL: ${{ matrix.model }}

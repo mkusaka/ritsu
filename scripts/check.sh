@@ -72,7 +72,9 @@ case "${1:-all}" in
       cargo +stable run --locked -p ritsu-compat --all-features --features ritsu-core-proto/diagnostics --example core_soak -- "spread=$spread" seconds=20
     done
     # --doc overrides doctest = false. The examples of these sources run in ritsu.
-    cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process --doc --locked
+    cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process,ritsu/diagnostics,ritsu-tls/http --doc --locked
+    # The same sources under the name of the replay package, which --workspace leaves out.
+    cargo +stable test --locked -p ritsu-http-replay --doc
     cargo +stable run --locked --example hello -p ritsu
     cargo +stable run --locked --example roundtrip -p ritsu
     cargo +stable run --locked --example counter -p ritsu
@@ -144,7 +146,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features test-clock --test test_clock --test timer_properties
     cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
-    cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age
+    cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age --test recovery
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement
