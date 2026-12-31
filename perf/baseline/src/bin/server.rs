@@ -23,6 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(target_os = "linux", feature = "quota-trace"))]
+#[path = "server/quota_trace.rs"]
+mod quota_trace;
+
 const SLICE: Duration = Duration::from_micros(100);
 const BLOCK: Duration = Duration::from_millis(50);
 
@@ -36,10 +40,14 @@ fn listening(address: SocketAddr) {
 }
 
 fn compute() {
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    quota_trace::compute(b'B');
     let start = Instant::now();
     while start.elapsed() < SLICE {
         std::hint::spin_loop();
     }
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    quota_trace::compute(b'E');
 }
 
 /// One request in this many is long. Zero for none.
@@ -87,10 +95,25 @@ fn commands(mut noise: impl FnMut()) {
                 }
                 println!("counted");
             }
+            #[cfg(all(
+                target_os = "linux",
+                feature = "quota-trace",
+                feature = "proto-counters"
+            ))]
+            "worker-counts" => {
+                for (worker, counts) in ritsu_core_proto::metrics::workers() {
+                    for (name, value) in counts {
+                        println!("worker-count {worker} {name} {value}");
+                    }
+                }
+                println!("counted");
+            }
             "quit" => break,
             other => panic!("unknown command {other}"),
         }
     }
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    quota_trace::flush();
     // Shutdown is not part of this comparison.
     std::process::exit(0);
 }
@@ -107,7 +130,17 @@ mod on_ritsu {
 
     async fn echo(mut socket: TcpStream, owner: usize, payload: usize) {
         let mut frame = vec![0; payload];
-        while socket.read_exact(&mut frame).await.is_ok() {
+        #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+        let mut trace = quota_trace::Socket::new(|| socket.peer_addr());
+        loop {
+            let read = socket.read_exact(&mut frame);
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            let read = trace.read(read);
+            if read.await.is_err() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            trace.complete(&frame);
             answer();
             frame[0] = owner as u8;
             if socket.write_all(&frame).await.is_err() {
@@ -171,7 +204,17 @@ mod on_tokio {
 
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
-        while socket.read_exact(&mut frame).await.is_ok() {
+        #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+        let mut trace = quota_trace::Socket::new(|| socket.peer_addr());
+        loop {
+            let read = socket.read_exact(&mut frame);
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            let read = trace.read(read);
+            if read.await.is_err() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            trace.complete(&frame);
             answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
@@ -280,7 +323,17 @@ mod on_proto {
 
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
-        while socket.read_exact(&mut frame).await.is_ok() {
+        #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+        let mut trace = quota_trace::Socket::new(|| socket.peer_addr());
+        loop {
+            let read = socket.read_exact(&mut frame);
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            let read = trace.read(read);
+            if read.await.is_err() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            trace.complete(&frame);
             answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
@@ -308,7 +361,14 @@ mod on_proto {
             let text = std::env::var(name).ok();
             text.map_or(default, |text| text.parse().unwrap())
         };
-        let runtime = Builder::new(workers)
+        let builder = Builder::new(workers);
+        #[cfg(feature = "proto-shards")]
+        let builder = if std::env::var_os("PROTO_OWN_EVENT_QUEUES").is_some() {
+            builder.own_event_queues()
+        } else {
+            builder
+        };
+        let runtime = builder
             .watch(every)
             .sizes(size("PROTO_HAUL", 32), size("PROTO_BATCH", 128))
             .level(size("PROTO_LEVEL", 1) == 1)

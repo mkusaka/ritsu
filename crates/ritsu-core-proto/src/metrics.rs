@@ -82,6 +82,8 @@ const NAMES: &[&str] = &[
     "lookout_finds",
     "lookout_retries",
     "lookout_rests",
+    #[cfg(feature = "few-cpus")]
+    "sweeps",
 ];
 const N: usize = NAMES.len();
 #[repr(align(128))]

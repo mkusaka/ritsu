@@ -96,6 +96,8 @@ A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct fa
 
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 
+**Count the wait as well as the operation.** [Server-only echo counts](echo-cost.md#forced-park-changes-the-instruction-bill) differed by at most 3.0% between adjacent sample slopes when the peer verified a park, but by up to 30.6% in unforced short trains. An instruction budget that spans a wait needs an explicit batching and parking condition. Run the actual CPU and tail screen separately.
+
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.
 Count reports even without waiters. Another waiter's clear is not evidence
@@ -126,6 +128,12 @@ on every report.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
+
+**A nonblocking wait can still consume someone else's wake.** Before letting another worker scan a kernel queue, separate transferable readiness from private park and retirement bells. A bounded drain also needs a way to observe the remainder without another arrival. The [Linux trial](few-cpus.md) uses level readiness of an inner epoll set; it assumes kernel progress and does not protect against a blocking poll.
+
+**Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
+
+**Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.
 
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 

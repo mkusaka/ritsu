@@ -34,7 +34,10 @@ where
 {
     let (done, result) = mpsc::channel();
     let thread = thread::spawn(move || {
-        let runtime: Runtime = Builder::new(2).build().unwrap();
+        let builder = Builder::new(2);
+        #[cfg(feature = "own-event-queues")]
+        let builder = builder.own_event_queues();
+        let runtime: Runtime = builder.build().unwrap();
         let task = runtime.spawn(async move { test().await });
         done.send(runtime.block_on(task).unwrap()).unwrap();
     });
@@ -43,6 +46,23 @@ where
         thread.join().unwrap();
     }
     result.expect("the test did not end")
+}
+
+#[cfg(feature = "own-event-queues")]
+#[test]
+fn a_removed_descriptor_can_register_in_a_different_shard() {
+    run(|| async {
+        let (socket, mut peer) = std_unix::UnixStream::pair().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let first = Io::new(socket);
+        let mut byte = [0];
+        drop(waits(first.read_with(|mut socket| socket.read(&mut byte))).await);
+        let next = Io::new(first.into_inner().unwrap());
+        let pending = waits(next.read_with(|mut socket| socket.read(&mut byte))).await;
+        peer.write_all(b"x").unwrap();
+        assert_eq!(pending.await.unwrap(), 1);
+        assert_eq!(byte, *b"x");
+    });
 }
 
 /// A path that is removed at the end.

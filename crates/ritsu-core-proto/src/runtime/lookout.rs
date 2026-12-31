@@ -4,7 +4,7 @@ use super::{
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
-use crate::sys::sync::Condvar;
+use crate::sys::sync::{atomic::AtomicU64, Condvar};
 
 // Only the baseline builder sets this at compile time; no runtime knob.
 const FAST_LOOKS: u8 = match option_env!("RITSU_TRIAL_LOOKOUT_HOLD") {
@@ -20,6 +20,8 @@ const FAST_LOOKS: u8 = match option_env!("RITSU_TRIAL_LOOKOUT_HOLD") {
 pub(super) struct Lookout {
     state: Mutex<State>,
     bell: Condvar,
+    // Mutated and sampled only with the state lock held.
+    parked_owners: AtomicU64,
 }
 
 impl Lookout {
@@ -27,6 +29,7 @@ impl Lookout {
         Self {
             state: Mutex::new(State::new()),
             bell: Condvar::new(),
+            parked_owners: AtomicU64::new(0),
         }
     }
 
@@ -47,6 +50,29 @@ impl Lookout {
         }
     }
 
+    pub(super) fn enter_owner(&self, worker: usize) {
+        let mut state = self.state.lock().unwrap();
+        self.parked_owners
+            .store(self.parked_owners.load(Relaxed) | (1 << worker), Relaxed);
+        state.enter();
+        drop(state);
+        #[cfg(feature = "counters")]
+        crate::metrics::add(67, 1);
+    }
+
+    pub(super) fn leave_owner(&self, worker: usize) {
+        #[cfg(feature = "counters")]
+        crate::metrics::add(67, 1);
+        let mut state = self.state.lock().unwrap();
+        self.parked_owners
+            .store(self.parked_owners.load(Relaxed) & !(1 << worker), Relaxed);
+        if state.leave() {
+            #[cfg(feature = "counters")]
+            crate::metrics::add(68, 1);
+            self.bell.notify_one();
+        }
+    }
+
     pub(super) fn stop(&self) {
         let mut state = self.state.lock().unwrap();
         state.stop();
@@ -55,15 +81,72 @@ impl Lookout {
 }
 
 impl Shared {
+    /// Only on split queues: a busy look cannot consume a park or alarm edge.
+    #[cfg(all(feature = "few-cpus", target_os = "linux"))]
+    pub(super) fn sweep(
+        &self,
+        own: &mut Own,
+        place: &mut Me,
+        again: &mut Option<Runnable<Header>>,
+    ) {
+        #[cfg(feature = "counters")]
+        crate::metrics::add(73, 1);
+        // As for rescue, stop acknowledges the last detach before closing drivers.
+        let gate = self.lookout.state.lock().unwrap();
+        if gate.stopped {
+            return;
+        }
+        for driver in self.event_drivers() {
+            if driver.duty.is_used() {
+                driver.look_owned(&mut own.scratch);
+                driver.collect(&mut own.scratch);
+            }
+        }
+        drop(gate);
+        let wakers = own.scratch.pending_wakers();
+        if wakers.is_empty() {
+            return;
+        }
+        self.measure();
+        self.driver.duty.found(place);
+        let worker = &self.workers[own.me];
+        // A foreign waker can block. Publish the self-wake before calling any.
+        let yielded = again.take_if(|t| !t.header().pinned).map(|task| {
+            let id = task.reference();
+            let mut locked = worker.lock();
+            locked.push(task).by_itself();
+            let left = locked.queue.movable();
+            drop(locked);
+            self.offer(Pile::behind(own.me, left));
+            id
+        });
+        // Deliver here, without scattering the first read to another worker.
+        task::deliver(wakers);
+        if let Some(id) = yielded {
+            let mut locked = worker.lock();
+            let queue = &mut locked.queue.movable;
+            // Let this batch precede the next compute turn, never bypass an older head.
+            if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) {
+                queue.rotate_left(1);
+            }
+        }
+    }
+
     pub(super) fn keep_watch(&self) {
         #[cfg(feature = "counters")]
         let _metrics = crate::metrics::register(usize::MAX);
-        let Lookout { state, bell } = &self.lookout;
+        let Lookout {
+            state,
+            bell,
+            parked_owners,
+        } = &self.lookout;
         let mut scratch = None;
         let mut before = vec![0; self.workers.len()];
         let mut now = before.clone();
         let mut first = true;
         let mut cadence = Cadence::new(true);
+        let owned = self.owns_events();
+        let hold = if owned { 100 } else { FAST_LOOKS };
         let adaptive = lookout_watches(self.watch);
         let mut gate = state.lock().unwrap();
         let mut start = Instant::now();
@@ -90,12 +173,13 @@ impl Shared {
             }
             let mut help = 0u64;
             let mut retry = false;
+            let mut found_io = false;
             match action {
                 Action::Stop => return,
                 Action::Rest => {
                     #[cfg(feature = "counters")]
                     crate::metrics::Lookout::Rest.record();
-                    cadence.sampled(false, false, FAST_LOOKS);
+                    cadence.sampled(false, false, hold);
                     while gate.resting {
                         gate = bell.wait(gate).unwrap();
                         #[cfg(feature = "counters")]
@@ -113,6 +197,43 @@ impl Shared {
                     std::mem::swap(&mut before, &mut now);
                     start = Instant::now();
                     continue;
+                }
+                Action::Wait | Action::Collect if owned => {
+                    let asleep = parked_owners.load(Relaxed);
+                    for (w, driver) in self.shards.iter().enumerate() {
+                        let bit = 1 << w;
+                        if asleep & bit != 0 {
+                            continue;
+                        }
+                        let used = driver.duty.is_used();
+                        let movable = self.workers[w].movable.load(Relaxed) != 0;
+                        if first || before[w] != now[w] {
+                            retry |= used || movable;
+                            continue;
+                        }
+                        if movable {
+                            help |= bit;
+                        }
+                        if used {
+                            let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
+                            driver.rescue(batch);
+                        }
+                    }
+                    // An owner enters the park gate before it can owe a queue ring.
+                    // Release it before publishing work or invoking foreign wakers.
+                    drop(gate);
+                    let mut offers = help;
+                    while offers != 0 {
+                        let worker = offers.trailing_zeros() as usize;
+                        offers &= offers - 1;
+                        self.offer(Pile::behind(worker, 1));
+                    }
+                    if let Some(batch) = &mut scratch {
+                        let wakers = batch.pending_wakers();
+                        found_io = !wakers.is_empty();
+                        task::deliver(wakers);
+                    }
+                    gate = state.lock().unwrap();
                 }
                 Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {
                     let asleep = self.driver.duty.sleepers();
@@ -147,16 +268,17 @@ impl Shared {
                 _ => {}
             }
             std::mem::swap(&mut before, &mut now);
+            let found = help != 0 || found_io;
             #[cfg(feature = "counters")]
             {
-                if help != 0 {
+                if found {
                     crate::metrics::Lookout::Find.record();
                 }
                 if retry {
                     crate::metrics::Lookout::Retry.record();
                 }
             }
-            cadence.sampled(help != 0, retry, FAST_LOOKS);
+            cadence.sampled(found, retry, hold);
             first = false;
         }
     }

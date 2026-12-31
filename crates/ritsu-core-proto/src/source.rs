@@ -73,12 +73,16 @@ pub struct Io<S: Watch> {
 
 type Owner = Shared<Driver>;
 
-fn nearest() -> io::Result<(Owner, Option<usize>)> {
+fn nearest(socket: bool) -> io::Result<(Owner, Option<usize>)> {
     #[cfg(not(ritsu_model))]
     if let Some(driver) = crate::executor::current() {
         return Ok((driver, Some(0)));
     }
-    let worker = runtime::nearest();
+    let worker = if socket {
+        runtime::nearest_for(true)
+    } else {
+        runtime::nearest()
+    };
     #[cfg(not(ritsu_model))]
     if worker.is_err() {
         return Ok((crate::executor::fallback()?, None));
@@ -105,12 +109,22 @@ pub(crate) use crate::readiness::is_short;
 /// What a source needs to be watched.
 pub trait Watch {
     #[doc(hidden)]
+    fn descriptor(&self) -> Option<i32> {
+        None
+    }
+
+    #[doc(hidden)]
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()>;
     #[doc(hidden)]
     fn forget(&self, queue: &Queue);
 }
 #[cfg(all(unix, not(ritsu_model)))]
 impl<S: std::os::fd::AsFd> Watch for S {
+    fn descriptor(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        Some(self.as_fd().as_raw_fd())
+    }
+
     fn watch(&self, queue: &Queue, key: u64) -> io::Result<()> {
         queue.add(self, key)
     }
@@ -262,7 +276,7 @@ impl<S: Watch> Io<S> {
     /// Watch the source now if this runs inside of a runtime.
     #[cfg(all(unix, not(ritsu_model)))]
     pub(crate) fn watch_if_possible(&self) -> io::Result<()> {
-        if crate::executor::current().is_some() || runtime::nearest().is_ok() {
+        if crate::executor::current().is_some() || runtime::has_driver() {
             self.place()?;
         }
         Ok(())
@@ -272,7 +286,7 @@ impl<S: Watch> Io<S> {
     /// the others use that place.
     #[cold]
     fn enter(&self, set: impl FnOnce(Place) -> bool) -> io::Result<()> {
-        let (home, _) = nearest()?;
+        let (home, _) = nearest(true)?;
         let readiness = Arc::<Readiness>::default();
         // A new stream can nearly always be written. If not, the first try says so.
         readiness
@@ -302,6 +316,7 @@ impl<S: Watch> Io<S> {
             if !first {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
+            home.reserve(key, || self.get_ref().descriptor())?;
             self.get_ref().watch(queue, key)
         });
         if let (Err(error), true) = (added, first) {
@@ -620,7 +635,7 @@ impl Future for Sleep {
             }
         }
         self.cancel();
-        let (home, current) = nearest().expect("timer driver");
+        let (home, current) = nearest(false).expect("timer driver");
         self.alarm = Some(alarm(home, current, self.due, context.waker()));
         Poll::Pending
     }

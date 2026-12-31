@@ -178,11 +178,11 @@ def assembly_map(code, stack):
     return stats, edges, boundaries
 
 
-def callgrind(lines, code):
+def callgrind(lines, code, *, lock_calls=None, ordered_access=None):
     """_Instruction_ records, not line-table totals; one Ir event only."""
     addresses = sorted(code)
     strings = {tag: {} for tag in ("ob", "fn")}
-    obj = function = "?"
+    obj = function = callee = "?"
     self_cost, callee_cost, atomics, fences = (Counter() for _ in range(4))
     address = summary = 0
     arc = False
@@ -208,8 +208,12 @@ def callgrind(lines, code):
                 obj = Path(name).name
             elif tag == "fn":
                 function = name
+            elif tag == "cfn":
+                callee = name
         elif line.startswith("calls="):
             arc = True
+            if lock_calls is not None and LOCKS.search(callee) and "unlock" not in callee:
+                lock_calls[CLONE.sub('', callee)] += int(line.split()[0].split('=')[1])
         elif line and line[0] in "0123456789+-*" and positions:
             pos, *fields = line.split()
             if pos != "*":
@@ -232,6 +236,8 @@ def callgrind(lines, code):
                 if inst is not None:
                     atomics[label] += cost * inst.rmw
                     fences[label] += cost * inst.fence
+                    if ordered_access is not None and inst.op.startswith(("ldar", "ldapr", "ldaxr", "ldaxp", "stlr")):
+                        ordered_access[label] += cost
     if not summary or abs(summary - self_cost.total()) > max(100, summary * .001):
         raise ValueError(f"incomplete Callgrind data: {self_cost.total()} self Ir, summary {summary}")
     if code and not any(isinstance(key, int) and value for key, value in self_cost.items()):
@@ -260,12 +266,12 @@ def toolchain():
     return os.environ.get("COST_TOOLCHAIN", "stable")
 
 
-def build(root, out, counted=False):
+def build(root, out, counted=False, *, feature=None):
     env = os.environ | {"CARGO_INCREMENTAL": "0", "RUSTFLAGS": "-C force-unwind-tables=yes",
                         "CARGO_PROFILE_RELEASE_DEBUG": "0"}
     # Non-PIE applies only to the executable, not to proc macros (shared libraries).
     run("cargo", "+" + toolchain(), "rustc", "--locked", "--release", "--manifest-path", root / MANIFEST,
-        "--target-dir", out, "--no-default-features", "--features", "cost-counts" if counted else "cost-map",
+        "--target-dir", out, "--no-default-features", "--features", feature or ("cost-counts" if counted else "cost-map"),
         "--bin", "cost-work", "--", "-C", "relocation-model=static", "-C", "link-arg=-no-pie",
         env=env, stdout=2)
     return out / "release/cost-work"
@@ -391,7 +397,7 @@ def comparison(old, new, top):
             print(*key, name, *(f"{x:+.2f}" for x in delta), sep="\t")
 
 
-def archived(ref, source):
+def archived(ref, source, *, legacy=True):
     # Archive, not checkout: this never changes refs, the index or another worktree.
     sha = run("git", "-C", ROOT, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}", stdout=subprocess.PIPE).stdout.strip()
     source.mkdir()
@@ -401,12 +407,18 @@ def archived(ref, source):
     extract.check_returncode()
     if p.wait():
         raise RuntimeError(f"cannot archive {sha}")
+    if not legacy:
+        return sha
     for path in HARNESS:
         target = source / path
         if not target.resolve().is_relative_to(source.resolve()):
             raise ValueError(f"harness path escapes the archive: {path}")
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / path, target)
+    # Archived comparisons use only legacy arms, including refs before owned queues.
+    manifest = source / MANIFEST
+    manifest.write_text("".join(line for line in manifest.read_text().splitlines(keepends=True)
+                                if not line.startswith("echo-cost =")))
     return sha
 
 

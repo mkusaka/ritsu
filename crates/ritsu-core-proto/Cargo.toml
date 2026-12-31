@@ -16,8 +16,14 @@ doctest = false
 wake-slot = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
+# Diagnostic arm: offer a runnable before yielding on a one-CPU event-role miss.
+one-cpu-yield = ["lazy-role"]
+# Linux: collect socket edges on active workers when workers exceed CPUs.
+few-cpus = ["lazy-role"]
 # Delegate sleeping workers' default patrols to one adaptive lookout.
 adaptive-lookout = []
+# Opt-in builder arm for per-worker event queues with the adaptive lookout.
+own-event-queues = ["adaptive-lookout"]
 # The tasks of a batch of events go to the shortest queues, or to a home for each task.
 spread-shortest = []
 spread-home = []

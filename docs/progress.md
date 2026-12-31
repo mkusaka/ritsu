@@ -4322,3 +4322,60 @@ unread input can reset the peer instead of sending EOF. The test accepts
 that transport outcome only for the partial hello and still requires the
 setup deadline event, release of the only slot and a successful replacement
 connection. Neither test repair changes the runtime.
+
+## 2026-12-31 — Per-worker queues with one adaptive lookout
+
+`python3 -B perf/busy_tail.py --shards` reproduces the shared control. The
+qualified two-worker ARM64 shard residual puts the 8/12-worker
+1,000-connection projection at 546.5/368.4 µs against 530/357; balanced queues
+without that residual give 492.3/331.9. The transfer uses one qualified
+5,000-connection host, not an 8/12-worker measurement. The owner kept the
+[join trial](shard-lookout.md) open for a feature-gated prototype and a free
+166/250-connection screen. No new timing or joined proof claim. Does a
+qualified same-depth calibration clear both paid-run ceilings?
+
+## One-CPU tail diagnosis
+
+2026-12-31 — [One-CPU workload, trace joins and trial limits](one-cpu-tail.md).
+The archived ARM64 quota screen measured 862 µs versus 193 µs p99 with two
+workers on one CPU, but its aggregate activation counts cannot locate the
+wait. `python3 -B perf/test_quota_trace.py` checks the additive trace split
+on a synthetic history, not a live kernel. `python3 -B perf/onecpu_replay.py`
+checks 3,600 counterfactual schedules under an explicit peer-runs-on-yield
+assumption. The optional OS-yield trial does not change event rights or the
+patrol. In the matched ARM64 follow-up, yield reduced p99 to 288 µs but
+raised p99.9 to 2,236 µs on the qualified host, failing both limits. The
+recovered raw Linux trace puts 777 of 862 µs in the lazy arm's p99 band
+into runnable time before the event wake. The failed workflow did not
+preserve its same-host calibration; the revised reducer handles the trace
+framing and saves both timings before joining. Can the active worker serve
+shared or sharded event queues without consuming a parked worker's bell?
+
+## 2026-12-31 — Server-only echo costs
+
+[Counts and dispatch](echo-cost.md). Linux ARM64 stable 1.101.0 counts on
+all five arms at 256, 512 and 1,024 exchanges included only the server. The
+parked echo slopes differed by at most 3.0%; short trains without a verified
+park were less stable. Three cuts remove the shared watcher-leave check,
+the empty Linux alarm mutex and the one-waker drain. Joined went from 3,265
+to 3,050 user instructions per forced reply in the first count series; those
+counts do not measure CPU or latency. The affected check passed 34/34, with
+204 watch, 131 readiness and 54 timer Verus checks verified. The runtime and
+kernel scheduling assumptions remain, as do the joined proof gaps. Do the
+paired free x64 and ARM64 screens pass both ordinary CPU and p99 and the
+blocked-worker help limits?
+
+## 2026-12-31 — Active event collection above CPU count
+
+[Design, replay, counts and screen](few-cpus.md). `few-cpus` is a Linux
+trial, not a replacement. With one CPU, `active_reader` exercised the real
+kernel for both layouts with the peer blocked. `split_wait` checks Loom
+schedules and six wrong variants. Its separate Verus model verifies two
+lemmas assuming kernel isolation and the token protocol; it does not verify
+Linux. At two CPUs both layouts kept 1,000 polls and locks per 1,000 ready
+turns and zero sweeps. Server-only counts also retained the same descriptor
+and registration costs. Whole-server instructions varied; shared parked
+slopes were unstable. `python3 -B perf/few_cpus.py` on the host 2 traces
+still gives 326 / 1,198 µs p99 for shared / owned with fixed residuals.
+Can the actual trial also reduce those residuals without regressing help,
+light CPU or the two-CPU tail?

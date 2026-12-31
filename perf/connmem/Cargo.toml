@@ -27,6 +27,7 @@ ritsu-compat = { path = "../../crates/ritsu-compat", features = ["tokio-io"], op
 default = ["census"]
 census = ["dep:rcgen", "dep:ritsu-tls", "dep:tokio-rustls"]
 cost-map = ["dep:ritsu-compat", "ritsu-core-proto/lazy-role", "tokio/sync"]
+echo-cost = ["cost-map", "ritsu-core-proto/own-event-queues"]
 cost-counts = ["cost-map", "ritsu-core-proto/counters"]
 
 [[bin]]

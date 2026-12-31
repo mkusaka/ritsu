@@ -1,11 +1,12 @@
 """Closed-loop sensitivity replay, not a benchmark. See docs/busy-tail.md.
 
-python3 -B perf/busy_tail.py [download of Actions run 52362616596]
+python3 -B perf/busy_tail.py [paid archive]
+python3 -B perf/busy_tail.py [paid archive] --shards [shard archive parent] [--depth free archive parent]
 """
+import argparse
 import csv
 import heapq
 import random
-import sys
 from collections import defaultdict, deque
 from pathlib import Path
 from statistics import fmean, median
@@ -169,12 +170,28 @@ def replay(workers, arm, seed, case='busy'):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('paid', nargs='?', type=Path)
+    parser.add_argument('--shards', nargs='?', type=Path, const=True)
+    parser.add_argument('--depth', type=Path, help='same-depth artifacts in x64/ and arm64/')
+    options = parser.parse_args()
+    if options.depth and options.shards is None:
+        parser.error('--depth requires --shards')
+    refs = {}
     for workers in (8, 12):
-        if len(sys.argv) > 1:
+        if options.paid:
             print('host present tokio shortest mean p90 CPU paired-mean-gap paired-spread-gap replies/batch min max groups pushed moves patrol-us/batch client')
-            reference, measured = archive(Path(sys.argv[1]), workers)
+            reference, measured = archive(options.paid, workers)
         else:
             reference, measured = {8: (515.1, 757.75), 12: (347.1, 552.95)}[workers]
+        refs[workers] = reference
+        if options.shards is not None:
+            rows = [replay(workers, 'start', seed) for seed in (1, 2, 3)]
+            p99 = median(row[2] for row in rows)
+            error = p99 / measured - 1
+            print(f'{workers} shared control: model {p99:.1f}, archived {measured:.1f} us ({error:+.1%})', flush=True)
+            assert abs(error) <= .10 and not any(row[9] for row in rows), 'do not use predictions'
+            continue
         print('p99 reference, shortest, parity ceiling:', reference, measured, round(1.03 * reference, 3))
         print('W case arm p50 p90 p99 p999 size missed full groups foreign dry | all / near p99: total client ready fetch publish other-batches other-wait poll')
         for case in ('busy', 'flat', 'short-role', 'client', 'fast', 'one', 'unequal', 'block', 'share'):
@@ -201,6 +218,10 @@ def main():
         for seed in (1, 2, 3):
             row = replay(workers, 'cap64', seed)
             print(workers, 'cap64 stress', seed, 'full', round(row[6], 3), 'dry', row[9])
+    if options.shards is not None:
+        from busy_tail_shards import screen
+
+        screen(refs, None if options.shards is True else options.shards, options.depth)
 
 
 if __name__ == '__main__':

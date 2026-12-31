@@ -35,6 +35,8 @@ receipt='final(log).calls == old(log).calls.push(waker)'
 reject "$invoke" 'let _dropped = waker;' "$receipt" 'postcondition not satisfied' "${only[@]}" '*call'
 send=${invoke/request(waker)/call(waker)}
 reject "$send" 'let _omitted = waker;' 'log.calls + pending.remaining()' 'invariant not satisfied' "${only[@]}" '*deliver'
+reject "${send/call(waker)/call(single)}" 'let _omitted = single;' 'final(log).calls == old(log).calls + old(batch)@' \
+    'postcondition not satisfied' "${only[@]}" '*deliver'
 reject "${invoke/request(waker)/call(next)}" 'let _lost = next;' 'log.calls + wakers@' 'invariant not satisfied' "${only[@]}" '*deferred'
 # Only the duplicate mutant needs Clone. No facts about its result are needed.
 echo 'verus! { pub assume_specification[<Waker as Clone>::clone](_w: &Waker) -> Waker; }' >> "$tmp/proofs/support/requests.rs"

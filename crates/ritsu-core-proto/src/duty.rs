@@ -157,6 +157,30 @@ impl Duty {
 }
 }
 
+impl Duty {
+    /// The dedicated queue is also this seat's bell; there is no event role to claim.
+    pub(crate) fn sleep_owned<S: Sleeper>(&self, me: &mut Me, sleeper: &mut S, ending: bool) {
+        debug_assert!(!self.watched);
+        self.enter(me);
+        if (ending || !sleeper.ends())
+            && !sleeper.has_work(me)
+            && (ending || !self.others_wait(me, sleeper))
+        {
+            sleeper.note(Note::Parks);
+            self.marks.make_bed(me, false);
+            let parked = self.marks.try_park(me);
+            if parked {
+                sleeper.wait(me, false, false);
+            }
+            self.marks.take_token(me);
+            sleeper.keep(parked);
+        }
+        // Only the shared worker patrol can set a resting watcher or a limit.
+        self.marks.clear_asleep(me);
+        self.deliver(me, sleeper);
+    }
+}
+
 #[cfg_attr(verus_only, verus_verify)]
 impl Duty {
     /// Also returns the place of each worker in the rules.

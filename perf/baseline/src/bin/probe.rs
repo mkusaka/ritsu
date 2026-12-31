@@ -550,7 +550,14 @@ mod on_proto {
         let every = std::env::var("PROTO_WATCH_US").ok();
         let every = every.map_or(1000, |text| text.parse().unwrap());
         let every = Some(Duration::from_micros(every));
-        let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
+        let builder = Builder::new(WORKERS).watch(every);
+        #[cfg(feature = "proto-shards")]
+        let builder = if std::env::var_os("PROTO_OWN_EVENT_QUEUES").is_some() {
+            builder.own_event_queues()
+        } else {
+            builder
+        };
+        let runtime = builder.build().unwrap();
         match work {
             "gap" => gap(count, &runtime),
             "rescue" | "rescue-first" | "rescue-series" => {
