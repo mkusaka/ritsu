@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Server-only work counts for the serial GET and the 32-request train."""
 import argparse
+from collections import Counter
+import csv
 import os
 from pathlib import Path
 import re
@@ -13,6 +15,7 @@ from http1_screen import announcement, fixture, read_reply
 DEPTHS = (1, 32)
 SAMPLES = (128, 256, 512)
 TARGET = 1.10
+ARMS = ('present', 'candidate', 'hyper')
 
 
 def exchange(command, runtime, depth, count):
@@ -48,19 +51,54 @@ def stable(pair):
     return early > 0 and late > 0 and abs(early - late) <= .05 * late
 
 
+def self_counts(text):
+    counts = Counter()
+    for cost, name in re.findall(r'^[ \t]*(\d[\d,]*)[ \t]+\S*?:(.+?)(?: \[[^\]]*\])?$', text, re.M):
+        counts[name] += int(cost.replace(',', ''))
+    if not counts:
+        raise ValueError('no exclusive function counts in Callgrind annotation')
+    return counts
+
+
+def syscall_counts(text):
+    counts = Counter()
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) in (5, 6) and fields[3].isdecimal() and fields[-1] != 'total':
+            counts[fields[-1]] += int(fields[3])
+    if not counts:
+        raise ValueError('no syscall counts in strace summary')
+    return counts
+
+
+def write_deltas(out, samples):
+    names = set().union(*(counts.keys() for arm in samples for counts in arm))
+    rows = []
+    for name in names:
+        present, candidate, hyper = (slopes([counts[name] for counts in arm]) for arm in samples)
+        delta = candidate[1] - hyper[1]
+        rows.append((name, *present, *candidate, *hyper, candidate[1] - present[1], delta))
+    with out.open('w') as stream:
+        writer = csv.writer(stream, delimiter='\t')
+        writer.writerow(('name', *(f'{arm}_{window}' for arm in ARMS for window in ('early', 'late')),
+                         'candidate_minus_present_late', 'candidate_minus_hyper_late'))
+        writer.writerows(sorted(rows, key=lambda row: (-abs(row[-1]), row[0])))
+
+
 def profile(binary, runtime, depth, count, stem):
     raw = stem.with_suffix('.callgrind')
     trace = stem.with_suffix('.syscalls')
     exchange(['valgrind', '-q', '--tool=callgrind', '--error-exitcode=97',
               f'--callgrind-out-file={raw}', binary], runtime, depth, count)
     exchange(['strace', '-fqc', '-o', trace, binary], runtime, depth, count)
-    with stem.with_suffix('.functions').open('w') as out:
-        subprocess.run(['callgrind_annotate', '--threshold=100', '--show-percs=no',
-                        '--tree=both', raw], check=True, stdout=out)
+    annotation = subprocess.check_output(['callgrind_annotate', '--threshold=100', '--show-percs=no',
+                                          '--tree=none', '--auto=no', raw], text=True)
+    stem.with_suffix('.functions').write_text(annotation)
     text = raw.read_text()
-    if not re.search(r'^events: Ir$', text, re.M):
-        raise ValueError(f'unexpected events in {raw}')
-    return int(re.search(r'^summary: (\d+)$', text, re.M)[1])
+    summary = re.search(r'^summary: (\d+)$', text, re.M)
+    if not summary or not re.search(r'^events: Ir$', text, re.M):
+        raise ValueError(f'missing instruction summary in {raw}')
+    return int(summary[1]), self_counts(annotation), syscall_counts(trace.read_text())
 
 
 def main():
@@ -77,17 +115,22 @@ def main():
         print('| Depth | Present Ir/reply early → late | Candidate | Hyper | Candidate / Hyper (late) | 1.10× target |')
         print('| ---: | ---: | ---: | ---: | ---: | --- |')
     for depth in DEPTHS:
-        work = []
-        for arm, binary, runtime in [('present', args.present, 'ritsu'),
-                                     ('candidate', args.candidate, 'ritsu'),
-                                     ('hyper', args.candidate, 'tokio')]:
+        work, functions, syscalls = [], [], []
+        for arm, binary, runtime in zip(ARMS, (args.present, args.candidate, args.candidate),
+                                        ('ritsu', 'ritsu', 'tokio'), strict=True):
             if args.smoke:
                 exchange([binary.resolve()], runtime, depth, 2 * depth)
                 print(f'verified {arm}, depth {depth}: warmup and two batches')
             else:
-                work.append(slopes([profile(binary.resolve(), runtime, depth, n,
-                                            args.out / f'{arm}-{depth}-{n}') for n in SAMPLES]))
+                results = [profile(binary.resolve(), runtime, depth, n,
+                                   args.out / f'{arm}-{depth}-{n}') for n in SAMPLES]
+                totals, self_samples, syscall_samples = zip(*results, strict=True)
+                work.append(slopes(totals))
+                functions.append(self_samples)
+                syscalls.append(syscall_samples)
         if not args.smoke:
+            write_deltas(args.out / f'depth-{depth}-functions.tsv', functions)
+            write_deltas(args.out / f'depth-{depth}-syscalls.tsv', syscalls)
             _, candidate, hyper = work
             if hyper[1] <= 0:
                 raise ValueError('nonpositive Hyper late slope')

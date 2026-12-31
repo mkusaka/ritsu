@@ -65,12 +65,16 @@ jobs:
             git archive "$rev" | tar -x -C "$tree"
             mkdir -p "$tree/$src/src/bin"
             cp "$src/src/bin/h1_screen.rs" "$tree/$src/src/bin/"
-            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target"
-            cp screen-target/release/h1_screen "control/$arm"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target/$arm"
+            cp "screen-target/$arm/release/h1_screen" "control/$arm"
           done
           cmp "$src/Cargo.lock" "control/present-src/$src/Cargo.lock"
           cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target"
           sha256sum control/{present,main} screen-target/release/h1_screen >> results/environment.txt
+          if cmp -s control/present screen-target/release/h1_screen; then
+            echo 'Present and candidate unexpectedly produced the same binary' >&2
+            exit 1
+          fi
       - name: Verify the fixture and rotate within each host
         env:
           HOST: ${{ matrix.host }}

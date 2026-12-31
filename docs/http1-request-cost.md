@@ -240,13 +240,21 @@ bytes are not visible until flush. No new retained output or handler storage.
 The paired screen runs the new closed-loop cells with the same two verified
 peers, all five arms, and the original duplicate/reproducibility checks. Once
 the timing window is over, the first ARM64 job profiles `present`, `candidate`
-and Hyper on a separate one-connection run. It saves Callgrind instruction
-and call-edge data, function annotations, and an independent syscall summary
-per sample. Use function deltas without adding a function to its callers;
-count native writes including `writev` and socket sends, not `poll_flush`
-invocations. Do not attribute inlined costs or count a poll as a wake. The
-summary marks both ratios independently and withholds a verdict on slope
-drift. It does not replace the paired adoption gate.
+and Hyper on a separate one-connection run. Each arm builds in its own
+Cargo target directory; the screen records executable hashes and rejects
+an identical candidate and matched control. The timing duplicate still uses
+the exact control binary.
+
+The profile saves raw Callgrind instruction and call-edge data, exclusive
+function annotations and an independent syscall summary per sample. The
+`depth-1-*` and `depth-32-*` TSVs subtract the samples per printed function
+name and per syscall, showing both slopes and the late candidate-minus-control
+and candidate-minus-Hyper differences. A missing row contributes zero;
+inspect the raw profiles when a symbol is renamed, merged or inlined. Count
+`writev` and socket sends, not `poll_flush` invocations; traced calls include
+errors and retries. Do not attribute inlined costs or count a poll as a wake.
+The instruction summary marks both ratios independently and withholds a
+verdict on slope drift. It does not replace the paired adoption gate.
 
 ### Where the train difference comes from
 
