@@ -55,7 +55,8 @@ jobs:
 
   deductive:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full)
-    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    # The source build of Creusot was timed on the long runner only.
+    runs-on: ${{ matrix.prover == 'creusot' && vars.LONG_RUNNER || vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read

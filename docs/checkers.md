@@ -135,7 +135,8 @@ matrix jobs in scheduled and manually triggered full
 [Checks](../.github/workflows/ci.yml), not prerequisites for `affected`.
 Each has a ten-minute budget including setup. The cold Creusot Deep checks
 [job](https://github.com/mkusaka/ritsu/actions/runs/52871471525) took 4:27
-(219 s setup, 42 s proof and controls), so it moved to full Checks. Its
+(219 s setup, 42 s proof and controls) on the eight-core `LONG_RUNNER`, so
+it moved to full Checks on that runner; the others use `SHORT_RUNNER`. Its
 cache keys the plugin, OCaml switch, Why3, Why3find and proof data to the
 installer pins and runner architecture. It does not cache proof results.
 Compare cold and warm setup and proof steps on the full Checks runner.
