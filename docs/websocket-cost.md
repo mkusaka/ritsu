@@ -357,6 +357,41 @@ it still pays the additional dispatch. Both builds call `decode` from
 not 126 fewer ticks or a CPU/p99 gain. Refute with the matched 4-byte binary
 slopes and check the text, split-header and large workloads for degradation.
 
+## Cut 8: commit a no-op native socket flush without polling it
+
+The original four-byte profile attributed 271 Ir to `WebSocket::flush`,
+254 to `Whole::step` and 148 to the outer `Limited<Whole::step>` poll.
+These old values are across the send, not the cost of only its final
+flush. For native sockets the transport's flush is immediate success
+without effects. The default-false `AsyncWrite::FLUSH_IS_NOOP` lets the
+transport declare this explicitly instead of assuming that an arbitrary
+`flush` can be dropped. TCP and Unix streams opt in; buffered and TLS
+writers do not. This small public capability needs API review before
+adoption. A forwarding `&mut` uses the underlying declaration.
+
+When an undivided send is at the final flush of a fully written chunk,
+has no outstanding turn, is not closing, and has no unfinished input,
+keep the same cooperative checkpoint and commit the successful flush in
+place. The implementation discharges the same output delivery and close
+accounting and retires the same stall wait. The writer never polls a new
+operation in that branch. Partial and interrupted writes, buffered flushes,
+closing, and charges to unfinished input continue through the
+old polling path. No batching, new socket calls, or state stored across a
+suspension are required.
+
+Prediction for ready TCP echoes before the paired run: 150–300 fewer Ir
+per message. This cuts one layer of WebSocket polling but should not change
+write or read syscall slopes. The original attribution does not justify an
+exact count. The new cancellation regression spends the last cooperative
+unit on the write and drops before delivery; resuming cannot repeat the
+bytes. The executable proof compares the synchronous commit with the
+normal timed and untimed successful flush cuts. Transport implementations
+must respect their declared capability; the proof does not verify OS
+behavior or the generated async state machine. An isolated Stable 1.101.0
+arm64 Linux-target `WebSocket<TcpStream>` instantiation emits the ready
+branch before the clock sample and nested timeout polls. This confirms the
+intended code shape, not server instruction counts.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -368,11 +403,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-5`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-6`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with

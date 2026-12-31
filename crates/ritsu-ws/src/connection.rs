@@ -263,6 +263,16 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         let mut probed = false;
         while self.link.load()? {
             ritsu::coop::checkpoint().await;
+            // Keep the checkpoint. Only bypass polling when no other wait needs service.
+            if S::FLUSH_IS_NOOP
+                && self.link.chunk.flush_pending()
+                && self.link.turn.is_none()
+                && !self.link.out.is_closing()
+                && !self.inbound.unfinished()
+            {
+                self.link.out.finish_noop_flush(&mut self.link.chunk);
+                continue;
+            }
             let now = Instant::now();
             let deadline = self.link.out.output_deadline();
             if deadline.is_some_and(|end| end <= now) {

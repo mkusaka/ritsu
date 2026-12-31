@@ -139,7 +139,13 @@ This is not unconditional termination if a future is never driven again.
 
 `write_wait` preserves the first absolute deadline across cancellation and
 interruption. First expiry allows the documented 10 ms chance, never a
-second one. Only completion clears the slot. `quiet` proves that a ping
+second one. Only completion clears the slot. `noop_flush` uses the successful
+`retry_write` transition to check that an undivided sender's immediate commit
+clears the stall wait when enabled and records the same delivery and close
+state without changing output bytes. The caller retains the checkpoint and
+falls back for closing, outstanding read-ahead turns and
+unfinished input; the declared no-op transport contract and caller wiring
+are trusted. `quiet` proves that a ping
 uses the later of the last receive and last ping, does not move the idle
 limit, and that charging continuous waits preserves the message deadline
 until expiration. For an unfinished message outside closing, the blocked

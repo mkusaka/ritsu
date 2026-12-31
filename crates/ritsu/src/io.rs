@@ -435,6 +435,11 @@ pub trait AsyncRead: Send {
 /// that call write more than once, such as write_all, can leave a written
 /// prefix. [Transfer] records its length.
 pub trait AsyncWrite: Send {
+    /// Whether [`flush`](Self::flush) is always immediately successful and has no effect.
+    /// A caller may omit it if this is true. Buffered writers and adapters that
+    /// do work in `flush` must leave this false.
+    const FLUSH_IS_NOOP: bool = false;
+
     /// Wait for room and write some bytes from the front. Returns their number, which
     /// can be less than given. Use [`Transfer`] or an own `write_all` for all.
     fn write<'a>(
@@ -540,6 +545,8 @@ macro_rules! byte_stream {
             }
         }
         impl AsyncWrite for $kind {
+            const FLUSH_IS_NOOP: bool = true;
+
             async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
                 Self::write(self, src).await
             }

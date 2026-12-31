@@ -3,6 +3,7 @@ use super::shutdown::{Outcome, Phase, Shutdown, Stop};
 use super::waits::*;
 use super::outgoing::Frames;
 use super::frame::{Event, Role};
+use super::chunk::Chunk;
 use vstd::prelude::*;
 
 verus! {
@@ -44,6 +45,27 @@ fn write_wait(start: Instant, limit: Duration, chance: Duration, mut polls: Vec<
             },
         }
     }
+}
+
+// An open undivided sender may omit a flush known to be immediately successful.
+// At that cut it must commit exactly what a successful timed (or untimed) flush commits.
+fn noop_flush(mut chunk: Chunk<Instant>, mut delivered: u64, mut closed: bool, timed: bool)
+    requires chunk.sent == chunk.bytes.len(), chunk.unflushed,
+{
+    let ghost before = chunk;
+    let ghost were_closed = closed;
+    let mut deadline = chunk.deadline;
+    let mut late = chunk.late;
+    if timed {
+        let again = retry_write(&mut deadline,&mut late,true,0,|| 0);
+        assert(!again);
+    }
+    let pending = chunk.flush_pending();
+    assert(pending);
+    chunk.commit_noop_flush(timed,&mut delivered,&mut closed);
+    assert(chunk.deadline == deadline && chunk.late == late);
+    assert(chunk.done() && chunk.bytes@ == before.bytes@);
+    assert(delivered == before.messages && closed == (were_closed || before.closes));
 }
 
 // Continuously waiting for one unfinished message. A ping or a cancelled

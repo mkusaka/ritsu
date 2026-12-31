@@ -42,6 +42,11 @@ impl<T> Chunk<T> {
         self.sent == self.bytes.len() && !self.unflushed
     }
 
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == (self.unflushed && self.sent == self.bytes.len())))]
+    pub(crate) fn flush_pending(&self) -> bool {
+        self.unflushed && self.sent == self.bytes.len()
+    }
+
     #[cfg_attr(verus_only, verus_spec(r => requires self.sent <= self.bytes.len(), ensures r@ == self.rest()))]
     pub(crate) fn remaining(&self) -> &[u8] {
         &self.bytes[self.sent..]
@@ -95,11 +100,33 @@ impl<T> Chunk<T> {
 
     #[cfg_attr(verus_only, verus_spec(requires old(self).sent == old(self).bytes.len(), ensures
         final(self).done(), final(self).bytes@ == old(self).bytes@,
+        *final(self) == (Self { unflushed: false, ..*old(self) }),
         *final(delivered) == old(self).messages, *final(closed) == (*old(closed) || old(self).closes),
     ))]
     pub(crate) fn flushed(&mut self, delivered: &mut u64, closed: &mut bool) {
         self.unflushed = false;
         *delivered = self.messages;
         *closed |= self.closes;
+    }
+
+    /// Exactly the commit of a successful flush, including retiring its stall wait.
+    #[cfg_attr(verus_only, verus_spec(requires old(self).sent == old(self).bytes.len(), ensures
+        *final(self) == (Self { unflushed: false,
+            deadline: if timed { None } else { old(self).deadline },
+            late: !timed && old(self).late, ..*old(self) }),
+        *final(delivered) == old(self).messages,
+        *final(closed) == (*old(closed) || old(self).closes),
+    ))]
+    pub(crate) fn commit_noop_flush(
+        &mut self,
+        timed: bool,
+        delivered: &mut u64,
+        closed: &mut bool,
+    ) {
+        if timed {
+            self.deadline = None;
+            self.late = false;
+        }
+        self.flushed(delivered, closed);
     }
 }

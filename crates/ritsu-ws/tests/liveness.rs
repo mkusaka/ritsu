@@ -3,7 +3,7 @@ mod common;
 use common::{pipe, run, End, ReadEnd, Shape, WriteEnd, WIDE};
 use ritsu::{
     future::{join, race},
-    io::{AsyncRead, Transfer},
+    io::{AsyncRead, AsyncWrite, Transfer},
     time::{sleep, timeout},
 };
 use ritsu_ws::{
@@ -278,6 +278,45 @@ fn send_checks_admission_again_after_a_flush_reads_close() {
             assert_eq!(&bytes[4 + BIG.len()..], b"\x88\x00");
         }
         assert_eq!(socket.accepted(), 1);
+    });
+}
+
+#[test]
+fn no_op_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
+    #[derive(Default)]
+    struct Unbuffered(Vec<u8>);
+    impl AsyncRead for Unbuffered {
+        async fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Unbuffered {
+        const FLUSH_IS_NOOP: bool = true;
+
+        async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+    let mut socket = WebSocket::new(
+        Unbuffered::default(),
+        Role::Server,
+        Config::default(),
+        vec![],
+    )
+    .unwrap();
+    run(async {
+        socket.queue("one").unwrap();
+        // Use the last unit to write; delivery still has a checkpoint and can be cancelled.
+        for _ in 1..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        assert!(common::poll_times(1, socket.flush()).await.is_none());
+        assert_eq!(socket.get_ref().0, b"\x81\x03one");
+        socket.flush().await.unwrap();
+        socket.send("two").await.unwrap();
+        assert_eq!(socket.accepted(), 2);
+        assert_eq!(socket.get_ref().0, b"\x81\x03one\x81\x03two");
     });
 }
 

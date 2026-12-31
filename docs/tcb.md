@@ -106,7 +106,11 @@ encoded payloads with that same oracle for arbitrary keys and bytes.
 The [session clients](websocket-proof.md#session-obligations) assume a
 serialized port slot, normal destructor execution (no leaked leases), and
 no stream effect on cancellation of a pending operation. Successful writes
-report exactly the consumed prefix. `Signals` counts calls after unlock:
+report exactly the consumed prefix. The undivided no-op flush commit also
+assumes a writer that sets `AsyncWrite::FLUSH_IS_NOOP` has a flush that is
+always immediate successful completion with no effects. Native sockets use
+the default no-op flush; buffered and TLS writers retain normal polling.
+`Signals` counts calls after unlock:
 `released` and `residue` broadcast on the corresponding events, and `pending`
 observes work at the new lock acquisition, not necessarily at unlock. Event
 registration, delivery, fair repoll and non-panicking callbacks are trusted.

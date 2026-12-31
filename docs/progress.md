@@ -4191,3 +4191,23 @@ connection 880, the receive future 944, and the send future 848. Next:
 check the actual reduction and whether the fallback regresses text or
 large-frame traffic on the matched Actions screen before using this path
 to judge the 1.20× target.
+
+### Ready native-socket flush
+
+2026-12-31 — Undivided sends can commit a completed chunk without polling a
+flush explicitly declared to be a no-op. The synchronous transition proves
+identical delivery, close accounting and stall-wait retirement. The old
+polling path remains for close, interrupted or partial writes, buffered
+flushes and unfinished input. A cancellation test spends the last budget
+unit on the write and resumes at the same flush checkpoint without replay.
+
+On Stable 1.101.0, 7/7 affected proof roots passed; the session root verified
+187 items and the port root 19, with zero errors. Native and x86_64
+Linux-target Clippy, 80 targeted WebSocket tests, six TLS WebSocket tests,
+and all 14 release wire-smoke combinations passed. The isolated arm64
+Linux-target probe emits a ready branch without the nested timer polls.
+In the matching macOS probe, echo, connection, receive and send layouts
+were unchanged (1,952, 880, 944 and 848 bytes). This probe has a different
+echo task shape from the earlier one. Neither is Linux idle-memory evidence.
+Next: measure the cut against the direct-binary stage, including closing
+and paced echoes, and review whether the public capability earns its keep.

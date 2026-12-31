@@ -503,6 +503,14 @@ impl Outbound {
         self.usable()
     }
 
+    pub(crate) fn finish_noop_flush(&mut self, chunk: &mut Chunk) {
+        chunk.commit_noop_flush(
+            self.send_timeout.is_some(),
+            &mut self.delivered,
+            &mut self.close_sent,
+        );
+    }
+
     /// Give up on output. The first reason stays.
     pub(crate) fn halt(&mut self, stop: Stop) {
         if self.shutdown.halt(stop) {
@@ -518,6 +526,11 @@ impl Outbound {
         let least = Instant::now().checked_add(LEAVE);
         self.shutdown
             .decide(outcome, least, self.closing.deadline());
+    }
+
+    #[inline]
+    pub(crate) fn is_closing(&self) -> bool {
+        self.frames.closing
     }
 
     /// The limit on output, once either side started to close.
@@ -653,7 +666,7 @@ impl Inbound {
         }
     }
 
-    fn unfinished(&self) -> bool {
+    pub(crate) fn unfinished(&self) -> bool {
         !self.decoder.is_idle()
     }
 
