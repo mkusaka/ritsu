@@ -21,16 +21,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
+      - shell: bash
+        run: |
+          # A filter that matches no test passes, so require one.
+          sample() {
+            cargo miri test --locked "$@" | tee sample.log
+            grep -q '^test result: ok\. [1-9]' sample.log
+          }
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component miri,rust-src --no-self-update
           cargo miri setup
           flags=-Zmiri-strict-provenance
           if [[ $BORROWS == tree ]]; then flags+=" -Zmiri-tree-borrows"; fi
-          MIRIFLAGS="$flags" cargo miri test --locked -p ritsu-core-proto --lib --features metric-times,test-clock metrics::observations
-          MIRIFLAGS="$flags" cargo miri test --locked -p ritsu --features internals --test io completion_wins_before_cancel
+          MIRIFLAGS="$flags" sample -p ritsu-core-proto --lib --features metric-times,test-clock metrics::observations
+          MIRIFLAGS="$flags" sample -p ritsu --features internals --test io completion_wins_before_cancel
           for seed in 1 19 71 103; do
             export MIRIFLAGS="$flags -Zmiri-seed=$seed"
-            cargo miri test --locked -p ritsu-core-proto --test publication_loom
-            cargo miri test --locked -p ritsu --test native_sync oneshot_callback
-            cargo miri test --locked -p ritsu --test native_sync capacity_one_contention
+            sample -p ritsu-core-proto --test publication_loom
+            sample -p ritsu --test native_sync oneshot_callback
+            sample -p ritsu --test native_sync capacity_one_contention
           done

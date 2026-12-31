@@ -211,6 +211,7 @@ case "${1:-all}" in
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     bash scripts/packages.sh
+    echo 'Not run here, only in CI: atomic-cuts, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   stress-thread|stress-worker)
