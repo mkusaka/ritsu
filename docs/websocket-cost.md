@@ -517,6 +517,22 @@ virtual-clock observer-panic test from cut 11 still writes the frame once
 and is now retained as `write_order` under the `test-clock` test feature.
 These checks are not a server instruction or Linux idle-memory pass.
 
+## Cut 15: apply masking to four-byte tail groups as a word
+
+For the short remainder of a masked append, each complete four-byte
+key period is now one word XOR. Pack and unpack in a fixed byte order,
+then handle the final zero to three bytes. This changes neither the
+existing wide/narrow loops nor the single append of the stack slice.
+The bit-vector proof establishes the four output lanes; the two loop
+invariants link them to the original mask phase and exact output prefix.
+No allocation, in-place masking, input admission or UTF-8 rule changes.
+
+In an isolated Stable 1.101.0 Linux-target probe the four-byte tail
+preparation, after dispatch and before appending, visits 41 → 12 static
+instructions on arm64 and 39 → 15 on x86_64. The one-byte case visits
+14 → 16 and 14 → 18. This is not a measured echo saving. Check the fixed
+four-byte train and also fragmented and short-tail traffic before adopting.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -528,11 +544,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb) $(git rev-parse 04086f22)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb) $(git rev-parse 04086f22) $(git rev-parse e1cac72f)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-12`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-13`) in addition to the
 original control, candidate and reference. Use the same registry cache but
 separate Cargo target directories for each revision in both jobs. A local
 control/candidate probe once reused the control's binary when both source

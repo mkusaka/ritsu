@@ -155,6 +155,37 @@ fn whole_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }
 }
 
+#[inline]
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r == bytes@[0] as u32 | ((bytes@[1] as u32) << 8)
+        | ((bytes@[2] as u32) << 16) | ((bytes@[3] as u32) << 24),
+))]
+fn pack(bytes: [u8; 4]) -> u32 {
+    let [a, b, c, d] = bytes;
+    a as u32 | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(r => ensures r@ == masked(bytes@, key, 0)))]
+fn xor_word(bytes: [u8; 4], key: [u8; 4]) -> [u8; 4] {
+    let a = pack(bytes);
+    let b = pack(key);
+    let z = a ^ b;
+    let out = [z as u8, (z >> 8) as u8, (z >> 16) as u8, (z >> 24) as u8];
+    #[cfg(verus_only)]
+    proof! {
+        let p = bytes@[0]; let q = bytes@[1]; let r = bytes@[2]; let s = bytes@[3];
+        let u = key@[0]; let v = key@[1]; let w = key@[2]; let x = key@[3];
+        assert((z as u8) == p ^ u && ((z >> 8) as u8) == q ^ v
+            && ((z >> 16) as u8) == r ^ w && ((z >> 24) as u8) == s ^ x) by(bit_vector)
+            requires z == a ^ b,
+                a == p as u32 | ((q as u32) << 8) | ((r as u32) << 16) | ((s as u32) << 24),
+                b == u as u32 | ((v as u32) << 8) | ((w as u32) << 16) | ((x as u32) << 24);
+        assert(out@ =~= masked(bytes@, key, 0));
+    }
+    out
+}
+
 #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(ensures final(out)@ == old(out)@ + masked(bytes@, key, 0)))]
 pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
@@ -180,13 +211,33 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
         let mut tail = [0u8; 16];
         let mut i = 0;
         #[cfg_attr(verus_only, verus_spec(
-            invariant i <= n, n < 16, rest.len() == n,
+            invariant i <= n, i % 4 == 0, n < 16, rest.len() == n,
                 forall|j: int| 0 <= j < i ==> #[trigger] tail@[j] == rest@[j] ^ key@[j % 4],
             decreases n - i,
         ))]
-        while i < n {
-            tail[i] = rest[i] ^ key[i % 4];
-            i += 1;
+        while i + 4 <= n {
+            let input = [rest[i], rest[i + 1], rest[i + 2], rest[i + 3]];
+            let [a, b, c, d] = xor_word(input, key);
+            tail[i] = a;
+            tail[i + 1] = b;
+            tail[i + 2] = c;
+            tail[i + 3] = d;
+            i += 4;
+        }
+        let remainder = n % 4;
+        let start_tail = n - remainder;
+        #[cfg(verus_only)]
+        proof! { assert(i == start_tail); }
+        let mut j = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant j <= remainder < 4, start_tail % 4 == 0,
+                start_tail + remainder == n, n < 16, rest.len() == n,
+                forall|k: int| 0 <= k < start_tail + j ==> #[trigger] tail@[k] == rest@[k] ^ key@[k % 4],
+            decreases remainder - j,
+        ))]
+        while j < remainder {
+            tail[start_tail + j] = rest[start_tail + j] ^ key[j];
+            j += 1;
         }
         #[cfg(verus_only)]
         proof! { assert(tail@.take(n as int) =~= masked(bytes@, key, 0).skip(start as int)); }

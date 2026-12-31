@@ -73,7 +73,8 @@ ws_mask_control blocks 'xor_wide(&mut bytes[i..i + 64], phase)' 'xor_wide(&mut b
 ws_mask_control xor_wide 'xor(d, key)' 'xor(d, [0; 4])'
 ws_mask_control whole_blocks 'append_blocks::<16>(out, key,' 'append_blocks::<16>(out, [0; 4],'
 ws_mask_control whole_blocks 'append_blocks::<64>(out, key,' 'append_blocks::<64>(out, [0; 4],'
-ws_mask_control extend_masked 'tail[i] = rest[i] ^ key[i % 4]' 'tail[i] = rest[i]'
+ws_mask_control xor_word 'let z = a ^ b;' 'let z = a | b;'
+ws_mask_control extend_masked 'tail[start_tail + j] = rest[start_tail + j] ^ key[j]' 'tail[start_tail + j] = rest[start_tail + j]'
 # The codec root also needs the ordinary message types and checked UTF-8 contracts.
 mkdir -p "$tmp/ws/proofs/support" "$tmp/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"

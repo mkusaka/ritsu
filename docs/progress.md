@@ -4308,3 +4308,23 @@ remain 1,984 B echo, 880 B connection, 912 B receive, 848 B send. Reusing
 the committing future in the receive pump added 16 B to the echo and
 receive layouts; that trial was dropped. Next: measure the host slopes,
 Linux idle allocation and p99 before attributing a server gain.
+
+### Packed word XOR for the short append tail
+
+2026-12-31 — Each complete four-byte key period in the short tail now
+uses a word XOR, followed by at most three byte XORs. The executable
+bit-vector lemma and loop invariants prove the same ordered bytes and
+phase; the existing wide/narrow append and allocation rules stay in
+place. The original differential mask test and stored fuzz inputs are
+unchanged. New negative-control anchors cover the word and scalar tail.
+
+The Stable 1.101.0 Linux-target probe visits 41 → 12 arm64 and 39 → 15
+x86_64 instructions for four-byte tail preparation before the common
+append. For one byte it visits 14 → 16 and 14 → 18, respectively. An
+explicit byte loop unrolled into quartets still emitted byte XORs. This
+is static code shape, not a measured improvement. The affected checks
+passed 7/7 proof roots; WebSocket 68, codec 148 and session 191 verified
+with zero errors. Native and x86_64 Linux-target Clippy, 82 targeted
+WebSocket tests, the virtual-clock write-order test, six TLS tests and
+14 release wire-smoke cases passed. Next: measure the four-byte train and
+check small offers in the paired p99 screen.

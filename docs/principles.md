@@ -158,8 +158,10 @@ on every report.
 **Inspect the emitted loop.** In the [WebSocket mask loop](websocket-cost.md#cut-9-reuse-the-wide-xor-lanes-for-in-place-text-masking),
 checking the last valid start exposed the range bound to the compiler;
 checking remaining length emitted an extra bounds check. The wider step
-still gives the same bytes and phase. Static instruction counts do not
-bound p99 for short offers.
+still gives the same bytes and phase. In the [short append tail](websocket-cost.md#cut-15-apply-masking-to-four-byte-tail-groups-as-a-word),
+explicitly packing four bytes emits a word XOR, where adjacent byte XORs
+stayed scalar. The one-byte path gains checks rather than losing work;
+static instruction counts do not bound p99 for short offers.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 
