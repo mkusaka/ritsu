@@ -14,7 +14,7 @@ import baseline
 from defaults import Failure
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
 from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, small_load_ok
-from replacement_power import resample
+from replacement_power import Recorded, resample
 from swap_checks import help_waits
 
 SHA = 'a' * 64
@@ -134,6 +134,13 @@ class Replacement(unittest.TestCase):
         self.assertEqual(verdict(broken=arms[1], both=True), OPEN)
         self.assertEqual([verdict(again=r) for r in (1.09, 1.11, .92, .9)], [PASS, OPEN, PASS, OPEN])
         self.assertEqual((verdict(mine=1.11), verdict(mine=1.11, broken=arms[1])), (MISS, MISS))
+
+    def test_the_power_script_takes_every_cell_of_the_judge(self):
+        evidence = Recorded([], SHA)
+        evidence.lines = []
+        with redirect_stdout(io.StringIO()):
+            judge_artifacts(evidence)
+        self.assertEqual(evidence.lines, [])
 
     def test_help_needs_its_own_limit_and_the_planted_loss(self):
         def text(wait_us, *, blocks=200, lost=0, throttled=0):
