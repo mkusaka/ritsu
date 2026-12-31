@@ -316,6 +316,56 @@ mod tests {
         }
     }
 
+    /// A lone task behind a blocked turn is not offered, so only a look finds it. The other worker
+    /// sleeps whenever its look is due, and is awake whenever the lookout would sample it.
+    #[cfg(all(feature = "adaptive-lookout", not(miri)))]
+    #[test]
+    fn a_worker_whose_naps_hide_from_the_lookout_still_helps() {
+        use std::{future::poll_fn, sync::mpsc, thread::sleep};
+        let here = || current().unwrap().home.worker;
+        let runtime = Builder::new(2).build().unwrap();
+        // The lookout that sees no sleeper at any sample.
+        runtime.spawner().shared().lookout.stop();
+        let (send, napper) = mpsc::channel();
+        let naps = runtime.spawn(async move {
+            crate::local::spawn_local(poll_fn(move |context| {
+                let _ = send.send((here(), context.waker().clone()));
+                Poll::<()>::Pending
+            }))
+            .detach();
+        });
+        block_on(naps).unwrap();
+        let limit = Duration::from_secs(10);
+        let (home, mut waker) = napper.recv_timeout(limit).unwrap();
+        let (moved, stuck) = loop {
+            let (found, wait) = mpsc::channel();
+            let (send, moved) = mpsc::channel();
+            let stuck = runtime.spawn(async move {
+                if here() == home {
+                    return found.send(false).unwrap();
+                }
+                let child = async move { send.send(()).unwrap() };
+                Spawner::current().unwrap().spawn(child).detach();
+                found.send(true).unwrap();
+                // Without help the test fails after this, and the runtime still ends.
+                sleep(Duration::from_millis(1500));
+            });
+            if wait.recv_timeout(limit).unwrap() {
+                break (moved, stuck);
+            }
+            block_on(stuck).unwrap();
+        };
+        // One look records the turn and the next one confirms it. The first can come from before.
+        let helped = (0..100).any(|_| {
+            sleep(2 * WATCH);
+            waker.wake_by_ref();
+            waker = napper.recv_timeout(limit).unwrap().1;
+            moved.try_recv().is_ok()
+        });
+        assert!(helped && !stuck.is_finished(), "100 naps and no look");
+        block_on(stuck).unwrap();
+    }
+
     #[test]
     fn the_adaptive_clock_counts_the_rest_it_had() {
         for (rest, counted) in [(0, 0), (8, 8), (255, 255), (10_000, 255)] {

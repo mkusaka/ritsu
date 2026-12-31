@@ -59,6 +59,7 @@ case "${1:-all}" in
     python3 scripts/test-swap-calls.py
     python3 scripts/mutation-gaps.py
     python3 scripts/tcb.py
+    python3 scripts/models/help_bound.py
     cargo +stable fmt --all -- --check
     cargo +stable clippy --workspace --all-targets --locked -- -D warnings
     bash scripts/packages.sh
@@ -216,6 +217,7 @@ case "${1:-all}" in
     python3 scripts/checkers/modules.py
     python3 scripts/test-atomics.py
     python3 scripts/checkers/atomics.py
+    python3 scripts/models/help_bound.py
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py

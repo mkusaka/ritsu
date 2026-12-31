@@ -566,6 +566,9 @@ def judge(e):
                                      arms=(f'{e.candidate}+{CONFIRMATION_BASE}', CONFIRMATION_FIXED, e.candidate),
                                      again=f'{e.candidate}@h32')
                                for a, case in itertools.product(ARCHES, ('single-5000', 'single-5000-64')))
+    # The container left a p99 loss of up to 39% open for the single call after a delivery. A miss takes it out.
+    single_p99 = combine(e.screen(('any', a, 2, 'single-5000-64'), dict(p99_us=slower), lambda r: small_load_ok(r, burst=False),
+                                  count=STAGE1_HOSTS) for a in ARCHES)
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
@@ -584,6 +587,7 @@ def judge(e):
         ('Earlier confirmation guardrails', combine((confirmation_help(e, 'blocked-worker-first'), confirmation_cpu,
                                                        e.get_review('confirmation-counts')))),
         ('Depth calibration before paid runs', depth),
+        ('Stage 1 p99 of single-5000-64, decision 0436', single_p99),
     ]
     return conditions, screens
 

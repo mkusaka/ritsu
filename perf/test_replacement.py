@@ -208,7 +208,7 @@ class Replacement(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
 
-            def artifact(arch, host, *, cpu=10, lag=8, isolated=True):
+            def artifact(arch, host, *, cpu=10, lag=8, isolated=True, p99=100):
                 out = root / f'{arch}-{host}'
                 out.mkdir(exist_ok=True)
                 (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
@@ -222,22 +222,31 @@ class Replacement(unittest.TestCase):
                         for rnd in range(10):
                             for arm in ARMS:
                                 row = dict(cpu_us=cpu if arm == ARMS[3] else 10, replies=50000, per_second=5000,
+                                           p99_us=p99 if arm == ARMS[2] and case == 'single-5000-64' else 100,
                                            max_us=900, client_lag_us=lag if arm == ARMS[3] else 8,
                                            near=.8 if case.startswith('burst') else .02)
                                 w.writerows((case, arm, rnd, k, v) for k, v in row.items())
 
-            def verdict(shared, owned):
+            def verdict(shared, owned, single=PASS):
                 output = io.StringIO()
                 with patch('sys.argv', ['replacement_judge.py', '--revision', SHA, folder]), redirect_stdout(output):
-                    self.assertEqual(main(), 2)  # Other screens are missing on both layouts.
+                    # Other screens are missing on both layouts.
+                    self.assertEqual(main(), 1 if single == MISS else 2)
                 rows = [line for line in output.getvalue().splitlines() if line.startswith('| ') and line[2].isdigit()]
                 self.assertEqual(len(rows), 18)
                 self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {shared} | {owned} |')
+                self.assertRegex(output.getvalue(), rf'\| Stage 1 p99 of single-5000-64, decision 0436 \| {single} \|')
 
             for arch in ('x86_64', 'aarch64'):
                 for host in range(1, 11):
                     artifact(arch, host)
             verdict(PASS, PASS)  # Values from DictReader are strings.
+            for p99, expected in ((109, PASS), (111, MISS)):
+                for host in range(1, 11):
+                    artifact('aarch64', host, p99=p99)
+                verdict(PASS, PASS, expected)
+            for host in range(1, 11):
+                artifact('aarch64', host)
             for host in range(1, 7):
                 artifact('aarch64', host, cpu=11)
             verdict(PASS, MISS)
@@ -246,7 +255,7 @@ class Replacement(unittest.TestCase):
             verdict(PASS, OPEN)
             for host in (1, 2):
                 artifact('aarch64', host, cpu=1, isolated=False)
-            verdict(OPEN, OPEN)
+            verdict(OPEN, OPEN, OPEN)
 
     def test_confirmation_uses_exact_controls_and_both_series_limits(self):
         with TemporaryDirectory() as folder:

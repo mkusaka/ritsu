@@ -154,7 +154,8 @@ ring. Instead `Asleep::new` enters a separate gate before `Duty::sleep` or
 `leave` but **before** any callback. This ends the interval, including on
 an unsuccessful park. Thus collecting at zero intervals cannot steal a
 park ring. Other workers can still make nonblocking looks. The worker
-watcher, role and token rules above do not change.
+watcher, role and token rules above do not change. With `adaptive-lookout` at the default
+interval there is no worker watcher, see [who helps](#who-helps-a-task-behind-a-blocked-turn).
 
 [The induction](../crates/ritsu-core-proto/proofs/lookout_park.rs) calls
 [the production transitions](../crates/ritsu-core-proto/src/runtime/arming.rs).
@@ -202,6 +203,61 @@ adapter calls, locking, sampling and actual notification remain
 turn and a movable hint, progress of the sleeper and the steal under its
 queue lock, and return of foreign callbacks are still premises. Neither a
 running callback nor an OS thread is proved to finish within 20 ms.
+
+### Who helps a task behind a blocked turn
+
+One movable task that waits alone behind a turn is [not offered](../crates/ritsu-core-proto/src/marks.rs), so only a
+look finds it. Checked in the code on 2027-01-01, for the shared event queue. "Watched" is the argument of `Duty::new`.
+
+| Situation | Default build, watched | `adaptive-lookout` with the default `watch`, as in the replacement candidate, not watched |
+| --- | --- | --- |
+| Another worker sleeps | A sleeper with a limit looks. [watch.rs](../crates/ritsu-core-proto/proofs/watch.rs) proves that there is one or that somebody is about to give one | **The proof says nothing here:** nobody is `Deep`, so its claim holds without content. The lookout calls the sleeper at its second sample of the turn. The sample rules are proved, the rest is a [premise](#rest-and-rescue-on-the-shared-event-queue) |
+| All others are awake | A busy worker looks once in 1 ms, from its clock read | The same. The lookout only collects events, and only if no turn has changed |
+| The others nap, and the lookout samples between the naps | The end of a nap is a look | **Until 2027-01-01 nobody, without a limit.** A nap moved the deadline of the look. Now its end is a look |
+| All others are blocked | Nobody | Nobody |
+
+No lost wake, noticed events, the calls for spare work, the token and the order of the steps are proved for both values of
+`watched`. With another `watch` interval the feature uses the watched form. With `watch(None)` nobody looks.
+Worker-owned event queues have no busy look and [no help](task-core-swap-checks.md) in the second row.
+
+### One task behind a blocked turn
+
+**The wait is at most two looks.** One look records the turn, the next one finds it unchanged and takes the task:
+
+`2 × (1 ms + c × T + S)`, where c is 1 while a socket or timer is in use and 32 otherwise, T is the longest turn and S the
+longest sleep of the helper. With turns of 100 µs and short naps that is about 2.2 ms, or 8.4 ms without a socket and a timer.
+
+- **The helper** is the nearest worker before the blocked one, in cyclic order, that is not blocked itself. It passes a sleeper and a
+  worker whose turn it has seen twice. So each further blocked worker between them adds one look.
+- **S has a limit of its own:** a sleep that covers two samples of the lookout ends the wait. They are 10 ms apart, or 1 ms after a
+  first sample of a waiting task.
+- **It ends** when the helper has the task in its queue. The tasks before it there run first.
+- **Premises:** the thread of the helper gets a CPU, its turns and the wakers it calls return, a changed turn word becomes
+  visible within a look, and the clock runs. A helper without a CPU adds that time.
+
+Evidence: [a search of every state](../scripts/models/help_bound.py) of the clock rules, in which turns, naps and samples are chosen by an
+adversary. The wait stays within the bound in 15 cells of small numbers. **The wrong rule, a nap that moves the deadline, gives a cycle without help.** The
+model repeats the rules, it does not read the Rust text. `a_worker_whose_naps_hide_from_the_lookout_still_helps` in
+[lookout.rs](../crates/ritsu-core-proto/src/runtime/lookout.rs) runs the production loop with a lookout that never sees a sleeper: 100 naps
+brought no help before the repair. This is not a Verus proof, because the looks are in the loop of the runtime and not in `duty.rs`, and
+the claim needs time and a fair scheduler.
+
+**Measured** on 2027-01-01 in a Linux ARM64 container with 4 CPUs on a loaded Mac: two workers, one blocked with a lone task, the other with a
+pinned task that another thread wakes. Six rounds of 100 waits with the arms in turn, medians of the rounds, p50 / p99 in ms. The p99
+contains the load of the host, so it is no verdict.
+
+| Turn / nap in µs | Socket or timer | Default build | Before | After |
+| --- | --- | ---: | ---: | ---: |
+| 200 / 5 | None | 0.7 / 7.9 | 5.6 / 37.3 | 2.4 / 16.2 |
+| 200 / 5 | Timer | 1.9 / 6.8 | 2.9 / 17.6 | 1.9 / 6.8 |
+| 100 / 10 | None | 0.5 / 3.3 | 6.2 / 34.1 | 1.8 / 5.1 |
+| 100 / 10 | Timer | 1.5 / 12.8 | 2.6 / 19.7 | 2.3 / 21.6 |
+| 300 / 5 | None | 0.6 / 3.8 | 8.0 / 61.2 | 2.2 / 22.5 |
+| 300 / 5 | Timer | 1.8 / 4.7 | 2.0 / 7.0 | 1.8 / 4.4 |
+| 10 / 10 | None | 0.5 / 7.7 | 3.6 / 25.1 | 1.8 / 18.3 |
+| 10 / 10 | Timer | 1.2 / 9.5 | 2.9 / 20.2 | 1.9 / 22.1 |
+| 990 / 10 | None | 1.0 / 12.4 | 7.5 / 63.4 | 3.2 / 26.1 |
+| 990 / 10 | Timer | 1.9 / 18.0 | 2.9 / 21.0 | 2.3 / 29.3 |
 
 ## Placement: a fresh position in a batch
 

@@ -1053,8 +1053,9 @@ whose client was at most 100 µs late at p99, and have a rule and a limit of 1.1
 | 6, deciding | the real change, otherwise equal sources | 100 of 260 | 1.09 (95% 0.90 to 1.39) of the geometric mean | within the limit, narrowly |
 
 In run 6 the two controls differed by 0.96 (0.79 to 1.09), p50 was 1.00 (0.99 to 1.02) and p99.9 1.16 (0.90 to 1.46). It was planned
-with 120 quiet rounds and stopped at its cap of 260. So the container only excludes a p99 loss above 39%, and this is the cell to look at first in
-the x64 screen. Runs 1 and 2 tried other forms and had no such comparison.
+with 120 quiet rounds and stopped at its cap of 260. **It was close, and a p99 loss of up to 39% is not excluded.**
+So stage 1 of the screens [judges the p99 of this cell](task-core-swap-checks.md#rule-of-the-free-runners) on both architectures. If it misses there, the single call is taken
+out again. Runs 1 and 2 tried other forms and had no such comparison.
 
 **The place of the call matters.** Dropped forms, for each reply of `burst-5000-64`; the count before is 0.30 calls:
 
