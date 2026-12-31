@@ -9,7 +9,10 @@ production step and a bad edit that must fail. Neither rule needs fairness.
 `Sample` from the caller's `Outcome`. Prove `checked(current,sample,report)`
 from the result **and** the post-state. Call `safety` before acting. Input
 is not empty. Both kinds of Pending mean **Unknown**: neither a wait nor a
-budget interruption permits reuse, idle or end. Show the current observer
+budget interruption permits reuse, idle or end. If the contract of a source says
+that Pending without a wake has looked and found nothing, its adapter may project
+that case to `ConfirmedEmpty`. It must name the contract as an assumption, as the
+[idle probe](tcb.md#http-idle-probe) does; `checked` cannot establish it. Show the current observer
 is stored or its wake already committed. `permits` is necessary, not
 sufficient: even confirmed TLS EOF does not make a connection reusable.
 

@@ -3,6 +3,7 @@ use super::shutdown::{Outcome, Phase, Shutdown, Stop};
 use super::waits::*;
 use super::outgoing::Frames;
 use super::frame::{Event, Role};
+use super::poll::{self, Outcome as Answer, Reason, Sample, Use};
 use vstd::prelude::*;
 
 verus! {
@@ -51,16 +52,29 @@ fn write_wait(start: Instant, limit: Duration, chance: Duration, mut polls: Vec<
 fn silence(mut polls: Vec<(std::task::Poll<usize>,bool)>, repeats: u32) {
     let mut left = repeats;
     let ghost mut interrupted: nat = 0;
+    let ghost mut quiet = false;
     while polls.len() != 0
         invariant left + interrupted == repeats,
         decreases polls.len(),
     {
         let (poll,woken) = polls.pop().unwrap();
-        match super::waits::settle(look(poll,woken),&mut left) {
+        let seen = look(poll,woken);
+        proof {
+            let sample = match poll {
+                std::task::Poll::Ready(_) => Sample::Input,
+                std::task::Poll::Pending => if woken { Sample::Pending(Reason::Interrupted,Some(())) }
+                    else { Sample::ConfirmedEmpty },
+            };
+            let report = match seen { Look::Done(_) => Answer::Input, Look::Quiet => Answer::Empty, Look::Unknown => Answer::Unknown };
+            assert(poll::checked((),sample,report));
+            poll::safety((),sample,report,Use::End);
+            quiet = poll::permits(report,Use::End);
+        }
+        match super::waits::settle(seen,&mut left) {
             std::task::Poll::Ready(Some(n)) => { assert(poll == std::task::Poll::Ready(n)); return; },
             std::task::Poll::Ready(None) => {
                 assert(poll == std::task::Poll::<usize>::Pending);
-                assert(!woken || interrupted == repeats);
+                assert(quiet || interrupted == repeats);
                 return;
             },
             std::task::Poll::Pending => {

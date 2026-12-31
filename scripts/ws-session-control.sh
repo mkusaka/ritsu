@@ -6,7 +6,8 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ws=crates/ritsu-ws
-mkdir -p "$tmp/ws/proofs" "$tmp/ws/src" "$tmp/verus-memory/proofs/support"
+mkdir -p "$tmp/ws/proofs" "$tmp/ws/src" "$tmp/verus-memory/proofs/support" "$tmp/verus-async/proofs/shared"
+cp crates/verus-async/proofs/shared/poll.rs "$tmp/verus-async/proofs/shared/"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
 cp "$ws/proofs/port.rs" "$ws/proofs/ws_session.rs" "$tmp/ws/proofs/"
 cp -R "$ws/proofs/support" "$tmp/ws/proofs/"

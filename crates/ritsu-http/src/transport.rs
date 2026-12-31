@@ -13,13 +13,14 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Wake, Waker},
     time::{Duration, Instant},
 };
 
 #[path = "transport_steps.rs"]
 mod steps;
-use steps::BUFFER;
+pub(crate) use steps::Look;
+use steps::{look, BUFFER};
 /// Memory that an idle connection keeps for each direction. Enough for most
 /// requests, so that they need no new memory.
 const IDLE: usize = 1024;
@@ -55,10 +56,10 @@ pub(crate) async fn attempt<F: Future>(
     for _ in 0..REPEATS {
         // Bound first, because the context may not live across the wait.
         let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
-        match poll {
-            Poll::Ready(output) => return Some(output),
-            Poll::Pending if !woken.0.swap(false, Ordering::AcqRel) => return None,
-            Poll::Pending => yield_now().await,
+        match look(poll, woken.0.swap(false, Ordering::AcqRel)) {
+            Look::Done(output) => return Some(output),
+            Look::Empty => return None,
+            Look::Unknown => yield_now().await,
         }
     }
     None
@@ -175,22 +176,25 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         append_some(&mut self.stream, &mut self.input, limit).await
     }
 
-    /// Look once for input without waiting. `None` means that the read waits, so
-    /// there is none. An interrupted read wakes its task and is pending without an
-    /// answer, also below TLS. It gets a second poll, and if that has no answer
-    /// either, the probe fails with `Interrupted`.
-    pub async fn probe(&mut self) -> Option<io::Result<usize>> {
+    /// Look once for input without waiting. A read that gave no answer gets a second
+    /// poll in the next turn, because one interruption should not cost a connection.
+    /// A task of Tokio that had no budget left has some again by then.
+    pub async fn probe(&mut self) -> Look<io::Result<usize>> {
         let mut fill = pin!(unconstrained(self.fill()));
         let woken = Arc::new(Woken::default());
         let waker = Waker::from(woken.clone());
+        let mut seen = Look::Unknown;
         for _ in 0..2 {
-            match fill.as_mut().poll(&mut Context::from_waker(&waker)) {
-                Poll::Ready(result) => return Some(result),
-                Poll::Pending if !woken.0.swap(false, Ordering::AcqRel) => return None,
-                Poll::Pending => {}
+            // A wake that came late, after the poll before, says nothing about this one.
+            woken.0.store(false, Ordering::Release);
+            let poll = fill.as_mut().poll(&mut Context::from_waker(&waker));
+            seen = look(poll, woken.0.load(Ordering::Acquire));
+            if !matches!(seen, Look::Unknown) {
+                break;
             }
+            yield_now().await;
         }
-        Some(Err(io::ErrorKind::Interrupted.into()))
+        seen
     }
 
     /// Send the pending output. The limit applies to each partial write.
