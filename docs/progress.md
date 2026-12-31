@@ -4129,3 +4129,22 @@ staged server-only late slopes for 4-byte single and train traffic, 1 KiB
 and 64 KiB. The local smoke checked replies, not speed. Next: quantify how
 much charge and flush overhead remains with these cuts, and confirm the
 2,509-byte idle limit and CPU/p99 screen on Linux before adopting them.
+
+### Direct data delivery
+
+2026-12-31 — `aa6c4f99` uses the verified decoder boundary to return a data
+message without dispatching it through output state. The regression leaves
+an incomplete UTF-8 scalar live while handling a ping, then completes it and
+delivers the next buffered message. The old message's wait charge does not
+reset on the ping. The codec, session, port and mask checks passed; Stable
+1.101.0 passed 73 targeted WebSocket tests, native Clippy and cross-Clippy
+for `x86_64-unknown-linux-gnu`. These are correctness checks, not performance
+results. `a7b3fcce` adds a count verdict for stable four-byte trains that
+actually amortize reads. The 1.20× instruction target and paired CPU/p99
+screen remain open.
+
+The isolated `counts websocket` allocation probe on macOS, comparing
+`27336747` and `aa6c4f99` on the same stable compiler and lockfile, found one
+payload allocation per echo and overlapping process-wide idle ranges
+(2,946.560–2,952.640 versus 2,948.160–2,954.560 bytes/connection). This is not a
+timing result or a pass of the Linux idle gate.
