@@ -215,6 +215,40 @@ fn repacking_retains_the_newest_entries_and_reuses_block_storage() {
 }
 
 #[test]
+fn storage_after_the_largest_blocks_fits_the_allowance_of_a_connection() {
+    let literal = |tag: u8, n: usize| {
+        let mut wire = vec![tag, 1, b'x', 127];
+        let mut rest = n - 127;
+        while rest >= 128 {
+            wire.push(rest as u8 | 128);
+            rest >>= 7;
+        }
+        wire.push(rest as u8);
+        wire.resize(wire.len() + n, b'v');
+        wire
+    };
+    let mut decoder = Decoder::default();
+    // Each field doubles a buffer that is just too small for it.
+    let head = [
+        literal(0, 8100),
+        literal(0, 8191).repeat(6),
+        literal(0, 8026),
+    ]
+    .concat();
+    decoder.packed(Head, &head).unwrap();
+    for n in (200..4000).chain(200..4000) {
+        decoder.packed(Head, &literal(0x40, n)).unwrap();
+    }
+    decoder.packed(Head, &head).unwrap();
+    let arenas = [&decoder.entries, &decoder.spare, &decoder.scratch];
+    let bytes: usize = arenas.iter().map(|a| a.text.capacity()).sum();
+    // The scratch did grow past the text it holds.
+    assert!(arenas[2].text.capacity() > 120 * 1024);
+    assert!(bytes < 160 * 1024, "{bytes}");
+    assert!(arenas.iter().all(|a| a.spans.capacity() <= 128));
+}
+
+#[test]
 fn table_updates_and_eviction() {
     for bad in [
         &[0x80][..],

@@ -251,3 +251,25 @@ passed, all seven documented differences matched, no skips, and the live
 6.3/2 check passed. These are not a clean 146/146 or a general proof of
 interoperability. Clippy with warnings denied and workspace formatting
 passed. Full suites, mutation runs, Miri, soaks and timing remain CI work.
+
+### Comparison with the code before both changes
+
+A later review ran both versions on the same inputs. This is a comparison on
+samples, not a proof of equality.
+
+- **Protocol.** 1.2 million random connections (42 million steps) gave the same
+  actions, fields, sensitivity marks, windows and errors. They mix table size
+  changes, evicted names, repeated indices, joined cookies, fragments, resets
+  with new streams in one read, and up to 100 streams.
+- **Driver.** The scripted peer of the fuzz target gave the same frames in the
+  same order and as many polls for 60,019 inputs. Field blocks were compared by
+  length only, because they hold the date.
+
+The comparison notices three planted scheduling faults that no test saw: a small
+batch that costs the next large body its turn, a refilled row that is not
+entered again, and a rotation after the receipts. A lost hint for a window that
+padding alone has used up escaped both. Tests in
+[pipeline.rs](../crates/ritsu-http/src/h2/pipeline.rs) and
+[acceptance.rs](../crates/ritsu-http/src/h2/acceptance.rs) now fail for all four.
+The bound of 160 KiB on retained decoder bytes also has a test, with blocks that
+double each buffer just before it is full.

@@ -1292,6 +1292,26 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
     assert_eq!(rt.block_on(x.read(&mut [0])), Ok(0));
 }
 
+// Nothing is left to consume, so only the arrival can make the grant due.
+#[test]
+fn a_window_spent_on_padding_opens_again_without_a_read() {
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let mut room = 65_535;
+    for _ in 0..3 * 256 {
+        d.wire.io.out.clear();
+        d.wire.io.frame(0, 8, 1, &[&[255][..], &[0; 255]].concat());
+        d.turn(&mut cx(), 0, &h).unwrap();
+        room -= 256;
+        for f in d.wire.io.frames().iter().filter(|f| (f.0, f.2) == (8, 1)) {
+            room += i64::from(u32::from_be_bytes(f.3.try_into().unwrap()));
+        }
+        assert!((32_000..=65_535).contains(&room), "{room}");
+    }
+}
+
 #[test]
 fn d14_consumption_alone_flushes_both_grants_or_stall_cancels() {
     for consume in [true, false] {
