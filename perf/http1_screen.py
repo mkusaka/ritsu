@@ -30,6 +30,10 @@ VALID_ROUNDS = 8  # of ROUNDS. A round with a peer over its limit counts for no 
 METRICS = {'requests_s': (.97, 1.03), 'cpu_ns_request': (.97, 1.03), 'p99_ns': (.95, 1.05)}
 
 
+class LateStart(Exception):
+    """The controller missed the start of the window. Nothing was measured."""
+
+
 def p99(values):
     return sorted(values)[math.ceil(len(values) * .99) - 1]
 
@@ -155,7 +159,7 @@ def sample(bins, arm, case, cpus, smoke, h2=False):
         wait_until(start - 5_000_000)
         before = time.clock_gettime_ns(clock)
         if time.monotonic_ns() > start:
-            raise ValueError('late CPU-window start')
+            raise LateStart
         rows = [list(map(int, p.communicate(timeout=WINDOW / 1e9 + 15)[0].split())) for p in peers]
         cpu = time.clock_gettime_ns(clock) - before
         if server.poll() is not None or any(p.returncode for p in peers):
@@ -184,7 +188,12 @@ def measure(args):
         arms = ARMS if turn < len(ARMS) else ARMS[::-1]
         offset = turn % len(ARMS)
         for arm in arms[offset:] + arms[:offset]:
-            row = sample(bins, arm, case, cpus, args.smoke, args.h2)
+            try:
+                row = sample(bins, arm, case, cpus, args.smoke, args.h2)
+            except LateStart:
+                # The judge drops the round. The host goes on.
+                print(f'late start, no sample: {case}/{turn}/{arm}', file=sys.stderr)
+                continue
             if row:
                 output.writerow((platform.machine(), args.host, case, turn, arm, *row))
                 sys.stdout.flush()

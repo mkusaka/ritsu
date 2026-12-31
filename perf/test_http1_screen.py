@@ -1,10 +1,12 @@
 import csv
 import io
 import itertools
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import http1_profile as profile
 import http1_screen as h1
@@ -147,6 +149,24 @@ totals: 17
                 if code != 2:
                     self.assertNotIn('invalid:', text)
                 self.assertIn('x86_64 post1k-paced p99_ns', text)
+
+    def test_late_start_costs_one_sample(self):
+        late = [('get1-window', 3, 'main')]
+        calls = iter(itertools.product(h1.CASES, range(h1.ROUNDS), h1.ARMS))
+
+        def sample(bins, arm, case, *_):
+            turn = next(calls)[1]
+            if (case, turn, arm) in late:
+                raise h1.LateStart
+            return (1, 2, 3, 4, 5, 6)
+
+        args = SimpleNamespace(smoke=False, h2=False, host=1, present=Path('p'), candidate=Path('c'), main=Path('m'))
+        with (patch.object(h1, 'sample', sample), patch.dict(h1.os.environ, GITHUB_ACTIONS='true'),
+              patch.object(h1.os, 'sched_getaffinity', lambda _: range(4), create=True),
+              redirect_stdout(io.StringIO()) as text, redirect_stderr(io.StringIO()) as errors):
+            h1.measure(args)
+        self.assertEqual(len(text.getvalue().splitlines()), 1 + len(h1.CASES) * h1.ROUNDS * len(h1.ARMS) - 1)
+        self.assertIn('get1-window/3/main', errors.getvalue())
 
     def test_peer_limits(self):
         row = {'peer_cpu_fraction': .4, 'launch_p99_ns': 10, 'requests_s': 2000}

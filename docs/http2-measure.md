@@ -442,6 +442,25 @@ In x64 reply1k-paced (CPU), ARM64 post16k-paced (p99) and ARM64 reply1k-window (
 the duplicate left its limits. In the invalid x64 get1-paced cell the candidate had a p99 of 1.078
 on one host, and 0.978 and 0.955 on the others.
 
+Both HTTP/1.1 runs of the same day ended the same way, with `ad7d22bd` as the candidate.
+[One](https://github.com/mkusaka/ritsu/actions/runs/52933264994) compares only the later cuts
+(control `78540b86`) and has 658 of 3,600 samples over a limit. [The other](https://github.com/mkusaka/ritsu/actions/runs/52933268859)
+compares all cuts (control `27336747`) and has 711 of 3,435. There one ARM64 host stopped at a late start of the
+controller. Twelve hosts were of six models: Neoverse N2 and V3, EPYC 7763 and 9V74, Xeon 6975P-C and
+8573C. The train and one-field window cells were invalid on every host that measured them. In valid window cells
+the candidate used less CPU, in the second run 0.92 to 0.97 of the control. These values are over a
+limit on a host without an invalid sample in the cell and with the duplicate in its limits. Only the p99 of x64
+get10-paced occurs in both runs, so look at that cell first in the next one. The others were on one host only:
+
+| Run | Cell and host | Value |
+| --- | --- | --- |
+| Later cuts | x64 get1-serial, host 1 | 0.955 requests/s |
+| Later cuts | x64 get10-paced, host 2 | 1.062 p99 |
+| Later cuts | x64 reply1k-paced, host 3 | 1.060 p99 |
+| Later cuts | ARM64 get1-paced, host 1 | 1.066 CPU/request |
+| Later cuts | ARM64 reply1k-paced, host 1 | 1.034 CPU/request |
+| All cuts | x64 get10-paced, host 2 | 1.094 p99 |
+
 Rules for later runs of both screens, fixed before any of them:
 
 1. The server has CPU 0 and one worker. CPU 1, on x64 the other thread of that core, stays idle.
@@ -453,7 +472,7 @@ Rules for later runs of both screens, fixed before any of them:
    launch time, so a slow server cannot invalidate its own sample.
 4. A round counts for no arm if a peer uses 80% of its CPU or more, launches over 500 µs late, or if
    the control or its duplicate misses the offered load by 3%. A candidate that misses it has failed.
-5. A cell needs 8 valid rounds of 10. The judge prints all ratios and every invalid cell. It ends
+5. A late start of the controller costs that sample, not the host. A cell needs 8 valid rounds of 10. The judge prints all ratios and every invalid cell. It ends
    with a miss if a valid cell has one, else without a verdict if any cell is invalid.
 6. The limits of the metrics and of the duplicate are as before.
 
