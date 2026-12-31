@@ -1,0 +1,170 @@
+# WebSocket echo cost
+
+Count executed instructions to locate work, not to decide whether to ship a
+cut. Protect byte-exact text and binary delivery, mask/UTF-8 checks, header and
+message limits, queue bounds, cancellation, fairness, and every deadline.
+Keep both protocol proof suites; do not trade idle, incomplete-message or
+close deadlines for a benchmark win.
+
+## Criteria before running
+
+Use the server-only `perf/echo-cost` Callgrind harness with the validating peer
+outside the tracer, default limits, and official stable Rust. Use a reused,
+post-upgrade loopback connection with TCP_NODELAY. Compare text and binary at
+4, 64, 4,096 and 65,536 payload bytes, in one or four masked input frames, with
+one unmasked reply. Use identical traffic and toolchain for each code cut.
+Rank exclusive emitted functions by the larger of two consecutive sample
+intervals; report both slopes and flag changes over 5% relative to the second.
+Inlining can move cost to the caller. For unstable per-function counts, report
+that rather than assigning a fixed cost. An empty GET/200 on a reused HTTP/1.1
+connection is a follow-up ranking only.
+
+Candidate hypotheses: eager timeout state construction can account for
+fixed cost even when the operation never waits; the short binary mask/append
+can avoid the full-block path when there is no full block. Compare these with
+no change. A missing saving rejects that hypothesis in that cell. Keep time
+spent suspended, actual timer registrations and framing checks distinct from
+the instructions used to prepare those paths.
+
+Adoption is separate: three free Actions hosts each on x64 and ARM64, at least
+six rotated rounds per host, same-host pairs, and a duplicate present-version
+arm as a drift control. Record verified messages/s, server CPU/message and
+end-to-end p99 under throughput and fixed comparable load. Do not adopt with
+more than 3% CPU/message or throughput regression or more than 5% p99
+regression on either architecture, and require a reproducible benefit over
+present in at least one metric. A drifting control, missing samples, incorrect
+replies or a client-limited throughput case gives no verdict. Tungstenite is a
+reference, not a substitute for the present-version control.
+
+## What the reference does differently
+
+Comparison: [Tungstenite 0.30.0](https://docs.rs/crate/tungstenite/0.30.0/source/src/protocol/)
+(`frame/mod.rs`, `frame/frame.rs`, `mod.rs`, `message.rs`) and
+[Tokio-Tungstenite 0.30.0](https://docs.rs/crate/tokio-tungstenite/0.30.0/source/src/lib.rs)
+(`Stream` and `Sink` implementations). Neither arm performs the upgrade or TLS
+in the measured window. Both require client masking, check opcodes and RSV,
+validate text and inspect continuation and control sequencing.
+
+| Work | Ritsu defaults and contract | Tungstenite defaults and path |
+| --- | --- | --- |
+| Frame admission | `rules::read_header` rejects invalid direction, non-minimal lengths, illegal control headers, and oversize announcements before taking payload. Limits are 16 MiB per frame and per message. | `FrameCodec::read_frame` checks the 16 MiB frame limit before reserving, then reserves the announced payload; it parses extended lengths without Ritsu's shortest-encoding check. `read_message_frame` checks RSV, control and fragment rules on the complete frame. The message limit is 64 MiB; unfragmented messages are checked after frame read, fragments before adding to the message. |
+| Read storage and validation | `Input::read` starts with a 16 KiB request; the socket's append operation can wait without a fresh allocation. `Decoder` grows owned `Vec`/`String` with actual bytes, fuses binary copy/unmask, and validates text as bytes arrive, retaining an incomplete UTF-8 character. | `FrameCodec::read_in` resizes/initializes its `BytesMut` before reading (128 KiB default buffer); `split_to`/`freeze` can share backing storage for a single frame. It masks in place once the frame is complete, then validates text; fragmented messages have an accumulator and incremental text validation across frames. |
+| Reply | `Outbound::queue` accepts atomically, encodes to a reusable buffer, and the chunk cursor commits partial writes and flush. Ordinary echo uses scalar writes, not writev. Bounded read-ahead lets a blocked send make receive progress; the normal `send` path checks the 64 KiB write high-water mark before admitting another message. | An owned `Bytes`/`Utf8Bytes` message can be sent back without first copying it to a new message. `FrameCodec::buffer_frame` still formats/copies payload into the output buffer and `write_out_buffer` records short writes. Default maximum write buffer size is unlimited; `Sink::send` flushes each reply in this comparison. |
+| Timers and fairness | Chunk progress, alternating send/read-ahead, idle/ping, unfinished message, close and client EOF all have separate rules. Cooperative checkpoints and an operation-first timeout keep a poll fair without treating a ready peer as silence. | The library drives protocol and close transitions and queues automatic control replies. No corresponding automatic idle/ping, partial-message, write-stall, or close deadlines in these default stream/sink paths. Tokio transport still has its own cooperative scheduling. |
+| Dropping a pending future | Input, accepted output, write cursor and time limits live on the connection. `accepted()` distinguishes an accepted `send` from one that never queued; on a cancel-safe stream, resuming cannot replay committed bytes. | `poll_next` and the codec keep buffered receive state, and the sink retains written/buffered output across `WouldBlock`. A dropped `SinkExt::send` may have handed ownership to `start_send` already; it has no equivalent acceptance counter or retained library deadline to reconnect that call to its retry. |
+
+The wait guards are real work even on a fast stream, but the initial profiles
+count many `Limit::timer` calls on ready operations, **not** one OS timer
+registration for each of them. `TcpStream` flush has no queued TCP data to
+push; the generic WebSocket path must still call flush for buffered and TLS
+transports. Do not delete the flush or readiness checkpoints to make TCP win.
+
+## Server-only attribution
+
+On Linux arm64, Rust 1.101.0 and Callgrind 3.24.0, the present core at
+`cc8e1b98` used **3,356 Ir/message** for a four-byte binary frame, versus
+**1,775** with Tokio/Tungstenite (+1,581). The 4/64-byte one-frame gap is
+mostly fixed WebSocket and deadline/flush work, not a per-byte mask loop.
+At 64 KiB, bulk mask, copies, and UTF-8 dominate; Tokio also pays for UTF-8
+and memory initialization. Four input frames raise codec work on both arms;
+that reduces the gap in several cells, despite increasing absolute cost.
+
+With a disjoint tally on the late four-byte binary slope: WebSocket and
+UTF-8/its iterator bodies account for 1,871 versus 736 Ir (+1,135), runtime
+I/O/operation wrappers for 212 versus 141 (+71), and named libc allocator and
+bulk-memory bodies for 190 versus 51 (+139). The remaining +236 is net across
+other emitted functions, including the timeout wrapper and clock, harness
+and runtime scheduling, not one residual operation. The largest additional
+small-frame bodies are `Decoder::decode` (510), `WebSocket::flush` poll (271),
+`Whole::step` poll (254) and `Limit::timer` (204). `Limited<Whole::step>::poll`
+adds 148; `Timer::drop` adds 56 and `Instant::now` 94. `Decoder::decode`
+includes header admission and frame transitions, not just unmasking. The
+standalone output encoder is 88, whereas Tungstenite's `Frame::format_into_buf`
+is 82. Neither comparison assigns glibc's complete `memcpy` body to one caller.
+
+The lane reuses `perf/echo-cost.py`, `perf/cost-map.py` and `cost-work` from
+`perf/echo-cost` at `41591ce1` for measurement only. Allow both echo message
+types, generate either one frame or four equal pieces, verify the complete
+wire reply, and count only the server (no peer or park detector). In every
+run warm one exchange and use 128/256/512 counted replies; write trains of
+up to 1,024 messages or 256 KiB payload, whichever is smaller. Compare
+`(Ir256−Ir128)/128` and `(Ir512−Ir256)/256`. The profile uses non-PIE release
+executables with unwind tables and the same default configurations and
+harness overlay for all three Ritsu revisions. Use the two slopes below for
+the noise check. On function ranks, `*` means its own slopes differ by more
+than 5%; it can appear in a cell with stable total. Ranks are exclusive emitted
+functions, not inclusive stacks (LLVM may inline one named function into another).
+
+| Bytes / type / input frames | Ritsu early → late | Tokio/Tungstenite early → late | Ritsu minus reference (late) |
+| --- | ---: | ---: | ---: |
+| 4/binary/1 | 3,369 → 3,356 | 1,851 → 1,775 | +1,581 |
+| 4/binary/4 | 5,021 → 5,013 | 3,991 → 4,003 | +1,010 |
+| 4/text/1 | 3,335 → 3,394 | 1,776 → 1,848 | +1,547 |
+| 4/text/4 | 5,007 → 5,082 | 4,338 → 4,345 | +738 |
+| 64/binary/1 | 3,348 → 3,346 | 1,794 → 1,774 | +1,572 |
+| 64/binary/4 | 5,723 → 5,680 | 5,225 → 4,410* | +1,271 |
+| 64/text/1 | 3,496 → 3,497 | 1,959 → 1,951 | +1,546 |
+| 64/text/4 | 6,125 → 6,116 | 5,045 → 5,336* | +779 |
+| 4096/binary/1 | 7,463 → 7,514 | 4,110 → 4,155 | +3,359 |
+| 4096/binary/4 | 9,639 → 10,757* | 7,268 → 7,528 | +3,229 |
+| 4096/text/1 | 10,108 → 10,021 | 6,236 → 6,243 | +3,778 |
+| 4096/text/4 | 12,872 → 12,573 | 9,590 → 9,963 | +2,609 |
+| 65536/binary/1 | 67,607 → 66,729 | 41,868 → 41,877 | +24,852 |
+| 65536/binary/4 | 68,940 → 69,489 | 53,416 → 53,403 | +16,087 |
+| 65536/text/1 | 107,237 → 108,973 | 74,717 → 74,594 | +34,379 |
+| 65536/text/4 | 108,317 → 111,228 | 86,518 → 86,523 | +24,706 |
+
+[Function rankings by cell](websocket-cost-ranks.md) list the top emitted
+bodies of the two codecs, I/O and allocator/bulk memory. The matrix uses
+ASCII text; invalid UTF-8 and splits inside non-ASCII characters are covered
+by the codec and session tests, not represented by these costs.
+
+## HTTP/1.1: where to look next
+
+The earlier **11,579 versus 9,666** Ir came from the combined server/peer
+`cost-map` operation with one outstanding GET. The follow-up here isolates the
+server and sends trains of 32 reused-connection GETs with `Host`, checking one
+200 and empty body per request. Rank from the same three samples as WebSocket;
+Ritsu's server-only slope is 8,034 → 8,041, Hyper/Tokio's 3,986 → 3,946.
+Those are different boundaries and pipeline depth, not an explanation of a
+one-for-one 1,913-Ir difference.
+
+| Rank | Ritsu self Ir/reply | Hyper/Tokio self Ir/reply |
+| ---: | --- | --- |
+| 1 | libc `memcpy` 492 | `Server::parse` 405 |
+| 2 | `cost_work::native` poll (includes inlined server code) 481 | `Server::encode` 304 |
+| 3 | `framing::head_line` 468 | libc `free` 288 |
+| 4 | `RequestParser::parse` 436 | `http1::Connection::poll` 216 |
+| 5 | `collect::commit_field` 295 | `httparse::parse_headers_iter_uninit` 213 |
+| 6 | libc `free` 282 | `Buffered::poll_flush` 191 |
+| 7 | `Limit::timer` 238 | libc `malloc` 165 |
+| 8 | `Instant::now` 233 | `httparse::Request::parse_with_config_and_uninit_headers` 147 |
+| 9 | `parse::request_line` 223 | `Dispatcher::poll_write` 135 |
+| 10 | `parse::valid_host` 214 | `Dispatch::recv_msg` 106 |
+
+Three follow-up lanes, in order: **(1)** head scanning and request/field
+validation (`head_line`, `RequestParser::parse`, `request_line`, `valid_host`),
+looking for repeat passes without bypassing validation; **(2)** stored fields
+and response ownership (`commit_field`, allocator and `memcpy`), tracing callers
+before deciding what to reuse; **(3)** small-reply transport and timeout setup
+(`Transport::send`, `write_once`, `Limited`, vectored write), comparing ready
+and genuinely blocked I/O before changing any deadline. Check these under
+unforced streaming and one outstanding request. No HTTP optimization is
+claimed from this ranking.
+
+## Cut 1: skip the whole-block append when there are no whole blocks
+
+| Four-byte binary message | Changed bodies, before → after (late Ir/message) | Total before (early → late) | Total after (early → late) |
+| --- | ---: | ---: | ---: |
+| One frame | `extend_masked` 101 → 83; `Vec::extend_trusted` 52 → 0 | 3,369 → 3,356 | 3,264 → 3,270 |
+| Four frames | `extend_masked` 269 → 203; `Vec::extend_trusted` 208 → 0 | 5,021 → 5,013 | 4,798 → 4,702 |
+
+The tail append already grows the vector when needed. Skip the empty iterator
+and the separate reserve in this case; for at least one whole block, keep the
+same reservation, fused iterator and verified tail. The split limits and XOR
+postcondition are unchanged, including empty, rotated-key and continuation
+inputs. No new trusted body, no different header/body check, and no change to
+write acceptance, cancellation, control or deadlines. At 64 bytes in one
+frame the changed wrapper costs 45 → 47 Ir and its iterator remains 88; the
+whole-server totals move in opposite directions across the two slopes. This
+is a short-block cut, not a steady gain for long frames.

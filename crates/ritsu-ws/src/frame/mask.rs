@@ -98,12 +98,23 @@ fn append_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     }));
 }
 
+#[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(ensures final(out)@ == old(out)@ + masked(bytes@, key, 0)))]
 pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
-    out.reserve(bytes.len());
     let n = bytes.len() % 16;
     let start = bytes.len() - n;
-    append_blocks(out, key, &bytes[..start]);
+    #[cfg(verus_only)]
+    proof! {
+        let all = masked(bytes@, key, 0);
+        assert(masked(bytes@.take(start as int), key, 0) =~= all.take(start as int));
+        if start == 0 {
+            assert(all.take(start as int) =~= Seq::<u8>::empty());
+        }
+    }
+    if start != 0 {
+        out.reserve(bytes.len());
+        append_blocks(out, key, &bytes[..start]);
+    }
     #[cfg(verus_only)]
     proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(start as int)); }
     if n != 0 {
