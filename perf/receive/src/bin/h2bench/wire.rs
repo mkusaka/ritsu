@@ -10,6 +10,9 @@ use std::{
 const FRAME: usize = 16384;
 const CREDIT: u32 = 8 << 20;
 
+/// Kind, flags, stream and payload.
+type Frame = (u8, u8, u32, Vec<u8>);
+
 pub(super) struct Wire {
     socket: BufReader<TcpStream>,
     out: Vec<u8>,
@@ -183,7 +186,7 @@ impl Wire {
     }
 
     /// Read one frame. Returns only what belongs to a reply.
-    fn receive(&mut self) -> Result<Option<(u8, u8, u32, Vec<u8>)>> {
+    fn receive(&mut self) -> Result<Option<Frame>> {
         let mut head = [0; 9];
         self.socket.read_exact(&mut head)?;
         let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;

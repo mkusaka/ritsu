@@ -86,7 +86,10 @@ fn main() -> io::Result<()> {
     let port = listener.local_addr()?.port();
     match runtime.as_str() {
         "ritsu" => {
-            let rt = ritsu::Runtime::builder().workers(workers).capacity(64).build()?;
+            let rt = ritsu::Runtime::builder()
+                .workers(workers)
+                .capacity(64)
+                .build()?;
             println!("listen,{},{}", std::process::id(), port);
             for incoming in listener.incoming() {
                 let task = rt.spawn(native(accept(incoming)?)).unwrap();
