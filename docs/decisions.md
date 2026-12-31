@@ -411,6 +411,7 @@ row itself only when new evidence confirms or refines it.
 | 0377 | 2026-12-31 | Limit a shortest-queue fetch to one 32-task haul | rejected | At eight workers the replay gave 672 µs p99 against 531 allowed and at twelve one seed ran dry 7,155 times. | [Busy workers](busy-tail.md) |
 | 0378 | 2026-12-31 | Send neighbours to the shortest peer before a predicted long poll | rejected | At eight workers a repeatable mix moved 25,738 tasks instead of 5,407 for a modeled short p99 of 1,970 instead of 1,985 µs, and the 8,000-task tail grew 3.5%. | [Replay](mixed-task-sizes.md#what-the-replay-shows) |
 | 0379 | 2026-12-31 | Skip the empty whole-block iterator in WebSocket masking | open | Without changing the verified XOR result, the short append bodies go from 153 to 83 instructions for one four-byte binary frame and from 477 to 203 for four one-byte fragments; keep the existing fused path for whole blocks and decide on the free CPU/p99 screen. | [Counts](websocket-cost.md#cut-1-skip-the-whole-block-append-when-there-are-no-whole-blocks) |
+| 0380 | 2026-12-31 | Construct the system absolute timeout's timer only on Pending | open | A ready four-byte WebSocket echo loses about 260 instructions in timer construction and drop without changing timer enrollment, operation-first expiry, relative start or virtual clock capture; the free screen must still decide CPU and p99. | [Counts](websocket-cost.md#cut-2-a-ready-absolute-timeout-does-not-need-a-timer) |
 
 ## Sources that disagree
 

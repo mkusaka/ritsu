@@ -168,3 +168,30 @@ write acceptance, cancellation, control or deadlines. At 64 bytes in one
 frame the changed wrapper costs 45 → 47 Ir and its iterator remains 88; the
 whole-server totals move in opposite directions across the two slopes. This
 is a short-block cut, not a steady gain for long frames.
+
+## Cut 2: a ready absolute timeout does not need a timer
+
+| Message | Total after mask cut (early → late) | Total with lazy timer (early → late) |
+| --- | ---: | ---: |
+| 4-byte binary, one frame | 3,264 → 3,270 | 2,982 → 3,034 |
+| 4-byte binary, four frames | 4,798 → 4,702 | 4,449 → 4,489 |
+| 4-byte text, one frame | 3,399 → 3,335 | 3,088 → 3,101 |
+| 64-byte text, four frames | 6,038 → 6,096 | 5,753 → 5,841 |
+
+For four-byte binary, one frame, `Limit::timer` is **204 → <1** and
+`Timer::drop` **56 → <1** (late Ir/message, rounded); the sum of `Limited`
+poll bodies is **212 → 202**. A ready system operation no longer constructs
+and destroys its timer state. When it is pending and the absolute deadline
+is finite, the timer still uses that deadline and the same registration path.
+A never-deadline needs no timer under the system clock. Relative first-poll
+start and test-clock capture still happen before polling the operation.
+The operation still wins a tie, withdrawal still drops an enrolled timer,
+and a spent cooperative budget gets its same extra turn on expiry. The
+`resolve` proof and the source check still enforce operation-first resolution.
+This cut does not remove the clock samples or deadlines in the WebSocket
+session, or change flush, fairness or partial-write accounting.
+
+The WebSocket interrupted-poll repair (`fa7d8d25`) changes the post-expiry
+session probe, not `Limited` or the mask append. Keep its bounded retry and
+close-timeout tests; skipping creation of an unpolled timer is not a license
+to skip a final readiness attempt.

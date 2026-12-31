@@ -254,6 +254,18 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
 }
 
 #[test]
+fn an_unlimited_operation_can_suspend_and_resume() {
+    let future = async {
+        ritsu::coop::yield_now().await;
+        7
+    };
+    assert_eq!(
+        LocalExecutor::new().run_until(time::timeout_at(None, future)),
+        Ok(7)
+    );
+}
+
+#[test]
 fn a_refused_candidate_and_absolute_timeout() -> std::io::Result<()> {
     let local = LocalExecutor::new();
     let first = io::TcpListener::bind(([127, 0, 0, 1], 0).into())?;
