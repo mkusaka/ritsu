@@ -8,7 +8,7 @@ extern crate ritsu_shuttle as ritsu;
 mod futures;
 
 use ritsu::{
-    coop::unconstrained,
+    coop::{unconstrained, yield_now},
     io::{append_some, AsyncRead},
 };
 use shuttle::{
@@ -74,10 +74,11 @@ fn probe(interrupts: usize, production: bool) {
                 let woken = std::sync::Arc::new(Woken::default());
                 let waker = Waker::from(woken.clone());
                 for _ in 0..2 {
+                    woken.0.store(false, SeqCst);
                     match read.as_mut().poll(&mut Context::from_waker(&waker)) {
                         Poll::Ready(result) => return Some(result),
-                        Poll::Pending if !woken.0.swap(false, SeqCst) => return None,
-                        Poll::Pending => {}
+                        Poll::Pending if !woken.0.load(SeqCst) => return None,
+                        Poll::Pending => yield_now().await,
                     }
                 }
                 Some(Err(io::ErrorKind::Interrupted.into()))

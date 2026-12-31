@@ -1,7 +1,16 @@
 """Check that the production exchange gate rejects premature reuse."""
 from wrong_rules import REFUSED, refuse
 
-OBSERVATION = "src/transport/observation.rs"
+OBSERVATION = "ritsu-http/src/transport/observation.rs"
+STEPS = "ritsu-http/src/client_steps.rs"
+TRANSPORT = "ritsu-http/src/transport_steps.rs"
+POLL = "verus-async/proofs/shared/poll.rs"
+
+
+def client(production, changes, *options):
+    refuse("crates", production, "ritsu-http/proofs/client.rs", changes, *options,
+           also=tuple(s for s in (OBSERVATION, STEPS, TRANSPORT, POLL) if s != production))
+
 
 WRONG = [
     ("stay fresh after starting a request", "=> Phase::Waiting,", "=> Phase::Fresh,"),
@@ -65,14 +74,11 @@ def pool_boundaries():
         ("idle", "insert", "reverse age order on return", "queue.push_back(item);", "queue.push_front(item);"),
         ("url", "host_end", "split inside IPv6", "raw[i - 1] == b']'", "false"),
         ("url", "explicit_port", "discard a decimal place", "n * 10 +", "n * 9 +"),
-        ("client", "failure", "ignore bytes received", "(error, !received && closed)", "(error, closed)"),
-        ("client", "failure", "ignore an earlier write failure", "Some(first) => first", "Some(first) => read"),
         ("pool", "retry_body", "retain unused retry credit", "let body = prepared.take();",
          "if !unanswered { return None; } let body = prepared.take();"),
     ]:
         refuse("crates/ritsu-http", f"src/{root}_steps.rs", f"proofs/{root}.rs",
-               [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine,
-               also=(OBSERVATION,) if root == "client" else ())
+               [(reason, old, new)], "--verify-only-module", "steps", "--verify-function", routine)
 
 
 def redirects():
@@ -151,10 +157,17 @@ if __name__ == "__main__":
                expected=("postcondition not satisfied",))
     pool_boundaries()
     redirects()
-    refuse("crates/ritsu-http", OBSERVATION, "proofs/client.rs", [
+    client(OBSERVATION, [
         ("report ready input as pending", "Some(output)", "None"),
         ("wait again on pending", "Poll::Pending => None,\n", "Poll::Pending => return Poll::Pending,\n"),
-    ], "--verify-only-module", "observation", "--verify-function", "once", also=("src/client_steps.rs",))
+    ], "--verify-only-module", "observation", "--verify-function", "once")
+    client(TRANSPORT, [
+        ("take an interruption for silence", "Poll::Pending if woken => Look::Unknown", "Poll::Pending if woken => Look::Empty"),
+        ("never find a connection idle", "Poll::Pending => Look::Empty", "Poll::Pending => Look::Unknown"),
+    ], "--verify-only-module", "transport_steps", "--verify-function", "look")
+    client(POLL, [
+        ("reuse on an unknown answer", "|| report == Outcome::Empty", "|| action == Use::Reuse || report == Outcome::Empty"),
+    ], "--verify-only-module", "poll", "--verify-function", "safety")
     for routine, changes in [
         ("observe", [
             ("ignore return gate", "&& reusable && !stale", "&& !stale"),
@@ -162,17 +175,19 @@ if __name__ == "__main__":
         ]),
         ("Checked::is_idle", [("lend an unprobed connection", "        self.idle.is_some()", "        true")]),
         ("ready", [("begin without idle permit", "Phase::Answered => idle.is_some()", "Phase::Answered => true")]),
+        ("failure", [("ignore bytes received", "(error, !received && closed)", "(error, closed)"),
+                     ("ignore an earlier write failure", "Some(first) => first", "Some(first) => read")]),
+        ("stale", [
+            ("ignore buffered input after the probe", "!empty || !matches!(read, Look::Empty)", "!matches!(read, Look::Empty)"),
+            ("admit data", "!matches!(read, Look::Empty)", "!matches!(read, Look::Empty | Look::Done(Ok(1..)))"),
+            ("admit EOF", "!matches!(read, Look::Empty)", "!matches!(read, Look::Empty | Look::Done(Ok(0)))"),
+            ("admit a read error", "!matches!(read, Look::Empty)", "!matches!(read, Look::Empty | Look::Done(Err(_)))"),
+            ("admit an interrupted look", "!matches!(read, Look::Empty)", "matches!(read, Look::Done(_))"),
+            ("reject a pending read", "!matches!(read, Look::Empty)", "true"),
+        ]),
     ]:
-        refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", changes,
-               "--verify-only-module", "steps", "--verify-function", routine, also=(OBSERVATION,))
-    refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", WRONG, also=(OBSERVATION,))
-    refuse("crates/ritsu-http", "src/client_steps.rs", "proofs/client.rs", [
-        ("ignore buffered input after the probe", "!empty || read.is_some()", "read.is_some()"),
-        ("admit data", "read.is_some()", "!matches!(read, None | Some(Ok(1..)))"),
-        ("admit EOF", "read.is_some()", "!matches!(read, None | Some(Ok(0)))"),
-        ("admit a read error", "read.is_some()", "matches!(read, Some(Ok(_)))"),
-        ("reject a pending read", "read.is_some()", "true"),
-    ], "--verify-only-module", "steps", "--verify-function", "stale", also=(OBSERVATION,))
+        client(STEPS, changes, "--verify-only-module", "steps", "--verify-function", routine)
+    client(STEPS, WRONG)
     refuse("crates/ritsu-http", "src/pool_steps.rs", "proofs/pool.rs", POOL)
     refuse("crates/ritsu-http", "src/idle_steps.rs", "proofs/idle.rs", IDLE)
     refuse("crates/ritsu-http", "src/url_steps.rs", "proofs/url.rs", URL)

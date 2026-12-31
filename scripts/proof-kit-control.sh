@@ -49,8 +49,6 @@ sed -e '/uninterp spec fn confirmed/a\
 pub(super) uninterp spec fn hits<S>(s:S) -> nat;
 ' -e '/!out ==> suspension/a\
         hits(*final(self)) == hits(*old(self)) + (if out { 0nat } else { 1nat }), hits(*final(self)) <= 1,
-' -e '/^    fn \(take\|deferred\|process\)(/i\
-    #[cfg_attr(verus_only, verus_spec(ensures hits(*final(self)) == hits(*old(self))))]
 ' "$tmp/broken" >"$tmp/$steps"
 "$verus" --triggers-mode silent "$tmp/$tls" --verify-only-module steps --verify-function more
 echo 'Weak environment accepted the double-interruption bug (one checkpoint interruption at most).'

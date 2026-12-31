@@ -8,7 +8,7 @@ use crate::{
         encode_request, response_framing, BodyDecoder, BodyLength, Framing, Headers, Limits,
         Method, ResponseHead, ResponseParser, Status,
     },
-    transport::Transport,
+    transport::{Look, Transport},
     upgrade::{Upgrade, Upgraded},
     Error,
 };

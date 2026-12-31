@@ -27,6 +27,10 @@ Use this process for architecture changes and performance work. For a small
 fix, reproduce the problem, add a regression test, make the change and run
 the relevant checks. Keep the evidence proportional to the decision.
 
+A commit that removes a test, changes an assertion or touches a model shared
+with a fuzz target says why in a `Tests:` line of its message.
+`scripts/test-cuts.py` asks for it in `check.sh affected`.
+
 1. **Define the goal.** Name the workload or user-visible problem, the
    current baseline and the guarantees that must survive the change.
 2. **Identify the principle.** Explain why the problem might occur. Check
