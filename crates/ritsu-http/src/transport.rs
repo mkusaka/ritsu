@@ -1,12 +1,19 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
-    coop::checkpoint,
+    coop::{checkpoint, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
     time::timeout,
 };
 use std::{
+    future::Future,
     io::{self, IoSlice},
+    pin::pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -18,6 +25,16 @@ use steps::BUFFER;
 const IDLE: usize = 1024;
 /// Largest body copied behind its head if the stream takes several buffers.
 const SMALL: usize = 512;
+
+/// Notes a wake during a poll of [`Transport::probe`].
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 /// One stream with its over-read input and its unsent output.
 pub(crate) struct Transport<S> {
@@ -128,6 +145,24 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     pub async fn fill(&mut self) -> io::Result<usize> {
         let limit = steps::refill(&mut self.start, &mut self.input);
         append_some(&mut self.stream, &mut self.input, limit).await
+    }
+
+    /// Look once for input without waiting. `None` means that the read waits, so
+    /// there is none. An interrupted read wakes its task and is pending without an
+    /// answer, also below TLS. It gets a second poll, and if that has no answer
+    /// either, the probe fails with `Interrupted`.
+    pub async fn probe(&mut self) -> Option<io::Result<usize>> {
+        let mut fill = pin!(unconstrained(self.fill()));
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(woken.clone());
+        for _ in 0..2 {
+            match fill.as_mut().poll(&mut Context::from_waker(&waker)) {
+                Poll::Ready(result) => return Some(result),
+                Poll::Pending if !woken.0.swap(false, Ordering::AcqRel) => return None,
+                Poll::Pending => {}
+            }
+        }
+        Some(Err(io::ErrorKind::Interrupted.into()))
     }
 
     /// Send the pending output. The limit applies to each partial write.

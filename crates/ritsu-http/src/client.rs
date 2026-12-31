@@ -14,7 +14,6 @@ use crate::{
 };
 use ritsu::io::{AsyncRead, AsyncWrite};
 use std::{
-    future::Future,
     io,
     time::{Duration, Instant},
 };
@@ -442,7 +441,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
                 idle: None,
             });
         }
-        let read = idle_read(self.io.fill());
+        let read = self.io.probe().await;
         let checked = steps::observe(
             self.phase,
             reusable,
@@ -457,38 +456,6 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         }
         Ok(checked)
     }
-}
-
-// An interrupted unconstrained read self-wakes and returns Pending. Unlike a
-// quiet socket that is not permission to reuse. No task waits on this probe.
-fn idle_read(read: impl Future<Output = io::Result<usize>>) -> Option<io::Result<usize>> {
-    use std::{
-        pin::pin,
-        sync::{
-            atomic::{AtomicBool, Ordering::Relaxed},
-            Arc,
-        },
-        task::{Context, Poll, Wake, Waker},
-    };
-    #[derive(Default)]
-    struct Signal(AtomicBool);
-    impl Wake for Signal {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Relaxed);
-        }
-    }
-    let signal = Arc::<Signal>::default();
-    let waker = Waker::from(signal.clone());
-    let mut read = pin!(ritsu::coop::unconstrained(read));
-    for _ in 0..3 {
-        if let Poll::Ready(result) = read.as_mut().poll(&mut Context::from_waker(&waker)) {
-            return Some(result);
-        }
-        if !signal.0.swap(false, Relaxed) {
-            return None;
-        }
-    }
-    Some(Err(io::ErrorKind::Interrupted.into()))
 }
 
 fn is_closed(error: &io::Error) -> bool {

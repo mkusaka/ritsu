@@ -7,7 +7,6 @@ End Discard 0 FALSE
 
 Checkout Probe 0 FALSE
 Interrupt Probe 0 FALSE
-Interrupt Probe 0 FALSE
 Borrow Upload 0 FALSE
 Finish Returned 1 TRUE
 
@@ -17,7 +16,6 @@ HalfClose EOF 0 FALSE
 Finish Spent 1 TRUE
 
 Checkout Probe 0 FALSE
-Interrupt Probe 0 FALSE
 Interrupt Probe 0 FALSE
 Interrupt Probe 0 FALSE
 Exhaust Discard 0 FALSE

@@ -108,6 +108,7 @@ struct Direction {
     broken: bool,
     flushes: usize,
     reads: usize,
+    interruptions: usize,
     waiters: Vec<Waker>,
 }
 
@@ -153,6 +154,10 @@ impl Tap {
     }
     pub fn is_closed(&self) -> bool {
         self.0.lock().unwrap().closed
+    }
+    /// Interrupt the next reads, even if nothing has arrived.
+    pub fn interrupt(&self, reads: usize) {
+        self.0.lock().unwrap().interruptions = reads;
     }
     /// End the stream after the buffered bytes.
     pub fn close(&self) {
@@ -276,6 +281,10 @@ impl PollRead for PipeReader {
             }
         }
         let mut incoming = self.incoming.lock().unwrap();
+        if incoming.interruptions > 0 {
+            incoming.interruptions -= 1;
+            return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+        }
         if incoming.bytes.is_empty() {
             if incoming.closed {
                 return Poll::Ready(Ok(0));

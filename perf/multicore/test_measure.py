@@ -8,6 +8,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import measure
 import second  # noqa: E402
 import spread  # noqa: E402
+from defaults import Failure
+from swap_checks import nearest, quota_stats, rates
+
+
+class Swap(unittest.TestCase):
+    def test_idle_sample_uses_matching_thread_sets(self):
+        first = ({"1": (100, 5, 4), "2": (50, 4, 3)}, 1024)
+        last = ({"1": (2_000_100, 8, 6), "2": (50, 5, 4)}, 1028)
+        self.assertEqual(rates(first, last, 2), dict(cpu_ms_per_second=1, activations_per_second=2,
+                                                    voluntary_per_second=1.5, rss_before_kib=1024,
+                                                    rss_after_kib=1028))
+        with self.assertRaises(Failure):
+            rates(first, ({"1": (200, 8, 5)}, 1024), 2)
+        self.assertEqual(nearest(list(reversed(range(1, 101))), .99), 99)
+
+    def test_quota_reads_only_the_servers_cgroup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            (path / "cgroup.procs").write_text("101\n")
+            (path / "cpu.stat").write_text("usage_usec 100000\nnr_periods 2\nnr_throttled 2\nthrottled_usec 10000\n")
+            self.assertEqual(quota_stats(path, 101), dict(nr_periods=2, nr_throttled=2, throttled_usec=10000))
+            with self.assertRaises(Failure):
+                quota_stats(path, 10)
 
 
 def machine(folder, sockets, each, threads):

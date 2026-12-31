@@ -485,7 +485,7 @@ def pack(suites, full=False):
     jobs, limit = [], FULL_MINUTES if full else MINUTES
     for cost, group, names in sorted(packs, key=lambda p: -p[0]):
         for job in jobs:
-            # Only counts needs GitHub's kernel. Never send other work to that queue.
+            # Keep counts on its own runner so tracing does not contend with other suites.
             if group != "counts" and "counts" not in job["suites"] and job["minutes"] + cost <= limit:
                 break
         else:

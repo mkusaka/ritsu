@@ -44,8 +44,8 @@ PATHS = {
         'Refuse Write Finish', 'Shutdown Finish',
     ]),
     'Pool': ('phase result uploaded', [
-        'Checkout Inject Stray', 'Checkout End', 'Checkout Interrupt Interrupt Borrow Finish',
-        'Checkout Borrow HalfClose Finish', 'Checkout Interrupt Interrupt Interrupt Exhaust',
+        'Checkout Inject Stray', 'Checkout End', 'Checkout Interrupt Borrow Finish',
+        'Checkout Borrow HalfClose Finish', 'Checkout Interrupt Interrupt Exhaust',
         'Inject Checkout Stray', 'Checkout Borrow Finish Reuse Checkout Borrow Finish',
         'Checkout Borrow Inject Finish Displace Checkout Stray',
     ]),

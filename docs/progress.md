@@ -4014,8 +4014,128 @@ not announced again is not established.
 
 The client now looks at the stop before each receive.
 `a_slow_backlog_does_not_hold_the_sleepy_client` failed before that change and
-passes with it. No defect of the library was found, but the composed wake path
-has no model or proof. Does the repair pass on the machine type of the failures?
+passes with it. The old client also failed the job with 4 workers in the
+[Checks](https://github.com/mkusaka/ritsu/actions/runs/52824057537) of
+`e20b0e64`. The repaired load ran four times at `d257384e` on the machine
+type of the failures (runs
+[1](https://github.com/mkusaka/ritsu/actions/runs/52824274308),
+[2](https://github.com/mkusaka/ritsu/actions/runs/52824286166),
+[3](https://github.com/mkusaka/ritsu/actions/runs/52824298501),
+[4](https://github.com/mkusaka/ritsu/actions/runs/52824309928)). All eight jobs
+passed. In four of them the client logged the slow mode with its 4096 byte
+buffer, 500 texts in 57 to 64 s. This confirms the mode there. The first
+incident itself has no client record, so its cause is inferred from the later
+ones. No defect of the library was found, but the composed wake path has no
+model or proof.
+
+## Interrupted HTTP/1 idle probes
+
+2026-12-31 — An interrupted read ends its poll and wakes the task. A probe
+that polls once took that for an empty socket: the server dropped a request
+that had arrived at the idle limit, and the client wrote to a connection that
+the server had closed. `Transport::probe` now polls with a waker of its own.
+Pending without a wake means that the read waits, so there is no input. After a
+wake it polls once more, and if that ends the same way the probe fails with
+`Interrupted`. The client then refuses the connection and the server closes it.
+So no number of interruptions counts as no input, also below TLS, where the
+session passes the wake on.
+
+A stream that wakes its own task for another reason is treated the same: at
+worst a usable connection is replaced. Each check allocates one waker. The cost
+was not measured. A first repair kept an allowance for one retry in the
+cooperative budget instead. It avoids the allocation but needs a third budget
+state and a public function.
+
+Run `cargo +stable test --locked -p ritsu-http --test server --test client`
+and `cargo +stable test --locked -p ritsu-tls --features http --test https`.
+A single poll fails four tests, one of them with interruptions below a real TLS
+session. Two polls without the wake fail three of them, at two interruptions.
+The tests go up to 1,000 interruptions in a row. All of them are scripted.
+Input can still arrive just after the probe. Then a client learns of the end of
+the connection from its write, as before.
+
+Idle connections of the client fuzz model now wait for a timer instead of
+waking themselves, since silence must not look like an interruption. The model
+still fails when the client reuses a silent connection with unread input: with
+that check removed on purpose, the stored inputs found a stray answer.
+
+## 2026-12-31 — Busy-worker replay
+
+`python3 -B perf/busy_tail.py` reproduces the archived shortest-queue p99
+within 0.6% / 3.1% at 8 / 12 workers in a calibrated model. Charging the
+fetch winner for other batches is sufficient to recreate the spread, not
+proof of where a real request waited. Resetting after delivery still gave
+597 / 430 µs against 531 / 358 allowed. A 32-event cap missed at eight
+and ran dry at twelve. No runtime change or new timing. [Evidence and
+refutation tests](busy-tail.md): does other-batch time dominate same-depth
+waits on a request-linked trace?
+
+## Extra checks before replacing the task core
+
+The [replacement checks](task-core-swap-checks.md) set limits, distinguish
+open coverage from evidence and order free runs before paid whole-core runs.
+The original six conditions are unchanged. Build `probe` and `server` with
+`cargo +stable build --locked --manifest-path perf/baseline/Cargo.toml
+--features proto --bin probe --bin server`, then run `python3 perf/baseline.py
+swap --smoke perf/baseline/target/debug`. At two and eight workers each
+of the three arms held 64 quiet sockets and far timers, returned 16 burst
+replies and retired the in-flight task in each of two successive runtimes.
+This verifies the fixtures, not timing or shutdown proofs. The Linux quota
+path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
+with the same binary directory passed for all three arms: the launched server
+joined the fixture's process list, the statistics parsed and the echo burst
+returned 16 replies. Fixture files do not validate kernel throttling. The next questions
+are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
+closes the public retry gap in a new rehearsal, and the matched protocol/CPU
+rows on the actual replacement.
+
+## Default readiness future sizes
+
+2026-12-31 — The [last green counts](https://github.com/mkusaka/ritsu/actions/runs/52815705707)
+at `239cda64` and the [failure](https://github.com/mkusaka/ritsu/actions/runs/52835035808)
+at `952b045c` differ by 16 bytes in each of five rows. This starts at
+`b8f36b97`, not at the later fixes for interrupted I/O or exhausted poll
+budgets. `Attempt::run` carried an `Option<usize>` report sample even with
+`retained-readiness` off, when a miss could never be reused. The sample
+increased each of three echo/read futures by 16 bytes, and the boxed HTTP
+handler by the same amount per request through its socket write future.
+The default now omits the sample and always performs the subscribed
+recheck. The opt-in generation checks and interrupt handling still run as
+before. The two projected subscription traces are unchanged.
+
+Build `counts` with `cargo +1.101.0 build --locked --release --manifest-path
+perf/baseline/Cargo.toml --bin counts`, then run `counts size` and
+`counts http` against that binary. On Linux x86_64 in a container, the
+five values in CSV order (1-field and 10-field HTTP bytes, echo,
+echo with timeout, and read with timeout and cancellation) were
+1,387 / 1,841 / 576 / 592 / 432 at `90291259` and
+1,403 / 1,857 / 592 / 608 / 448 at `b8f36b97`. Round 27 (`cc8e1b98`)
+matched `952b045c` in all five; the idle probe can still allocate its waker
+when it runs, which these warm requests do not exercise. These are counts,
+not timing observations. The last counts log also permits tightening
+outsider wake calls from 2.7 to 2.6 and the wake turn from 654.6 to 634.3
+instructions per operation. The next check is the complete counts job on
+the short x64 runner, including the kernel-dependent syscall counts.
+
+## Hosted macOS readiness failures
+
+2026-12-31 — [Run 52835035750](https://github.com/mkusaka/ritsu/actions/runs/52835035750)
+failed the eight-worker lookout test's 20 ms bound, not its lost-wake
+watchdog: each of its five attempts received the wake and completed. The
+old measurement includes scheduling of the receiving thread, so it cannot
+say when the lookout actually delivered the wake. The timer and socket
+tests now require a wake from the lookout while all runtime workers are
+still inside their polls. The timeout is a watchdog for a missing event,
+not a latency limit. `cargo +stable test --locked -p ritsu-core-proto --test
+lookout` exercises this on the local OS.
+
+[Run 52815705822](https://github.com/mkusaka/ritsu/actions/runs/52815705822)
+stopped earlier, in the compatibility TLS setup test: macOS returned a TCP
+reset while the client was still sending a partial hello. Closing with
+unread input can reset the peer instead of sending EOF. The test accepts
+that transport outcome only for the partial hello and still requires the
+setup deadline event, release of the only slot and a successful replacement
+connection. Neither test repair changes the runtime.
 
 ## Independent checks at proof boundaries
 
@@ -4052,7 +4172,7 @@ cycle strands work while some worker can run, and no wake is lost. HTTP/2 grew t
 19,283 states with every flood, too many streams and a peer that never reads.
 Apalache proved inductive invariants for Pool and Upgrade, so their safety has no
 bound on steps. Every action must fire; all but two are replayed on production code
-(46 paths, 304 post-states). TLC rejected one-line wrong variants of each model.
+(46 paths, 302 post-states). TLC rejected one-line wrong variants of each model.
 These are model checks and tests, not proofs of Rust. The models assume fair patrol,
 stealing and turns, and Core, Handoff and HTTP/2 have finite bounds. Can their
 invariants be made inductive as well?

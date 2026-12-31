@@ -64,7 +64,12 @@ def project(code, poll=False):
         loop = once(loop, "listener==expected,", """listener==expected,
             missed.is_some() ==> cursor>0 && expected==Some((cursor-1) as usize)
                 && (trace@[cursor-1].reports==0 || missed.unwrap()<word || word==usize::MAX),""")
-        code = once(code, "let mut missed = None;", "let mut missed = None::<usize>;")
+        feature = '#[cfg(feature = "retained-readiness")] '
+        code = once(code, feature + "let mut missed = None;", "let mut missed = None::<usize>;")
+        code = once(code, feature + "let seen =", "let seen =")
+        code = once(code, feature + "let reuse =", "let reuse =")
+        code = once(code, '#[cfg(not(feature = "retained-readiness"))] let reuse = false; ', "")
+        code = once(code, feature + "{ missed = Some(seen); }", "missed = Some(seen);")
         code = once(code, "self.source.generation(listener.is_some())", "word")
         code = once(code, "match op(self.fd, reuse)", """if reuse {
             assert(index>0 && previous==Some((index-1) as usize));
@@ -299,20 +304,19 @@ def check_generation(source):
     # decision to skip a call. observer-cuts.py guards publication before detach.
     code = re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", source))
     for fragment in [
-        '''fn generation(&self, enrolled: bool) -> usize {
-            #[cfg(feature = "retained-readiness")] {
-                if cfg!(feature = "inline-readiness") && enrolled {
-                    return self.reports.fetch_add(0, Ordering::AcqRel);
-                }
-                self.reports.load(Ordering::Acquire)
+        '''#[cfg(feature = "retained-readiness")]
+        fn generation(&self, enrolled: bool) -> usize {
+            if cfg!(feature = "inline-readiness") && enrolled {
+                return self.reports.fetch_add(0, Ordering::AcqRel);
             }
-            #[cfg(not(feature = "retained-readiness"))] { let _ = enrolled; usize::MAX }
+            self.reports.load(Ordering::Acquire)
         }''',
         '''move |fd, reuse| {
             if std::mem::replace(&mut subscribed, true) { home.settle(fd.as_fd(), interest)?; }
             if reuse { return Err(io::ErrorKind::WouldBlock.into()); } op(fd) }''',
-        'let seen = self.source.generation(listener.is_some()); '
-        'let reuse = unchanged(missed.take(), seen); match op(self.fd, reuse) {',
+        '#[cfg(feature = "retained-readiness")] let seen = self.source.generation(listener.is_some()); '
+        '#[cfg(feature = "retained-readiness")] let reuse = unchanged(missed.take(), seen); '
+        '#[cfg(not(feature = "retained-readiness"))] let reuse = false; match op(self.fd, reuse) {',
     ]:
         if code.count(re.sub(r"\s+", "", fragment)) != 1:
             raise ValueError("review report ordering at " + fragment.splitlines()[0])

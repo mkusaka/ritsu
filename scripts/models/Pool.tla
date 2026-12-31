@@ -33,16 +33,16 @@ Checkout == \E i,r \in Ids : state[i] = "Cached" /\ Take(i,r)
 Inject == \E i \in Ids : /\ stray[i] = 0 /\ state[i] \notin {"Discard","Spent"}
                          /\ stray' = [stray EXCEPT ![i] = IF state[i] \in {"Upload","EOF"} THEN 2 ELSE 1]
                          /\ UNCHANGED <<state,req,attempts,sent,answer,broken>>
-\* An interrupted look says nothing about the socket. The third one gives up.
-Interrupt == \E i \in Ids : /\ state[i] = "Probe" /\ attempts[i] < 3
+\* An interrupted look says nothing about the socket. The second one gives up.
+Interrupt == \E i \in Ids : /\ state[i] = "Probe" /\ attempts[i] < 2
                             /\ attempts' = [attempts EXCEPT ![i] = @ + 1]
                             /\ UNCHANGED <<state,req,stray,sent,answer,broken>>
 Change(i, s) == /\ Move(i,s) /\ attempts' = [attempts EXCEPT ![i] = 0]
                 /\ UNCHANGED <<req,stray,sent,answer,broken>>
-Looks(i) == state[i] = "Probe" /\ attempts[i] < 3
+Looks(i) == state[i] = "Probe" /\ attempts[i] < 2
 SeeStray(i) == Looks(i) /\ stray[i] # 0 /\ Change(i,"Discard")
 SeeEnd(i) == Looks(i) /\ stray[i] = 0 /\ Change(i,"Discard")
-GiveUp(i) == state[i] = "Probe" /\ attempts[i] = 3 /\ Change(i,"Discard")
+GiveUp(i) == state[i] = "Probe" /\ attempts[i] = 2 /\ Change(i,"Discard")
 Lend(i) == Looks(i) /\ stray[i] = 0 /\ Change(i,"Upload")
 Stray == \E i \in Ids : state[i] = "Probe" /\ SeeStray(i)
 End == \E i \in Ids : state[i] = "Probe" /\ SeeEnd(i)
@@ -73,7 +73,7 @@ Safe == /\ (req[1] # 0 => req[1] # req[2])
 \* This stronger property must fail: HTTP/1 has no origin tag for bytes after checkout.
 NoUnsolicited == \A i \in Ids : answer[i] # 3
 Domain == /\ state \in [Ids -> {"Cached","Probe","Upload","EOF","Discard","Returned","Spent"}]
-          /\ req \in [Ids -> 0..2] /\ attempts \in [Ids -> 0..3] /\ stray \in [Ids -> 0..2]
+          /\ req \in [Ids -> 0..2] /\ attempts \in [Ids -> 0..2] /\ stray \in [Ids -> 0..2]
           /\ sent \in [Ids -> BOOLEAN] /\ answer \in [Ids -> 0..3] /\ broken = FALSE
 Inductive == /\ Domain /\ Safe
              /\ \A i \in Ids : /\ (state[i] = "Cached" <=> req[i] = 0)

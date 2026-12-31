@@ -79,7 +79,7 @@ steps may fit inside a single production call.
   between streams.
 - [Pool](../scripts/models/Pool.tla): two sockets and two requests, reused without end.
   A complete unsolicited response can arrive at every point and any look can be
-  interrupted; the third interruption gives up. A response never reaches the other
+  interrupted; the second interruption gives up. A response never reaches the other
   request, and bytes that were there before the checkout was decided reach none.
   Bytes that come **after** the decision do: HTTP/1.1 has no tag to tell them from the
   answer. `NoUnsolicited` states the stronger claim, and the check requires it to
@@ -97,7 +97,7 @@ in `MUTANTS` of the runner. The states below come from complete searches.
 | Core, 3 publishers, 3 workers, shared queue | 168,780 | 26 | 9 / 104 | park over a set token; no look after the bit; claim without a token |
 | Handoff | 160 | 16 | 9 / 68 | forget the third waiter; keep the inner place |
 | HTTP/2 | 19,283 | 28 | 15 / 56 | read with a full queue; lose unread bytes on reset; no frame limit in a turn |
-| Pool | 878 | 11 | 8 / 36 | take an interruption for silence |
+| Pool | 718 | 11 | 8 / 34 | take an interruption for silence |
 | Upgrade | 50 | 11 | 5 / 40 | return the seat at the 101; drop bytes read with the 101 |
 
 Core in all eight variants, as publishers-workers, shared queue / own queues: 2-2
@@ -143,7 +143,7 @@ waits, live races or the memory model.
 | | FloodQueue | the 128 replies in `Wire::read_into` and `Wire::next` |
 | | Refill, Turn, Write, Block, Expire | `Rates::pay`; `Driver::step`; `Wire::write`; the socket; `Streams::tick_with` |
 | | Shutdown, Drain, Finish | `Driver::stop`; end of the streams; the exit test in `Driver::run` |
-| Pool | Checkout, Interrupt, Stray, End, Exhaust, Borrow | `Pool::take`; `check_idle` with `idle_read` |
+| Pool | Checkout, Interrupt, Stray, End, Exhaust, Borrow | `Pool::take`; `check_idle` with `Transport::probe` |
 | | Inject, HalfClose | the server |
 | | Finish, Reuse, Displace | `Checked::attempt` and the response; return to the pool |
 | Upgrade | Reply, Coalesced, Flush, Switch | `ClientConnection::upgrade`, `Upgraded::into_parts` |
