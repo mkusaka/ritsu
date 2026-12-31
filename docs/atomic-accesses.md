@@ -209,11 +209,11 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/uring_transition.rs | apply | `self.state.compare_exchange(before,next,SUCCESS,FAILURE)` | AcqRel/Acquire | 1 | Loom uring | CAS arbitrates dispatch and cancellation; retry uses observed phase. |
 | ritsu/worker_error_steps.rs | depart | `flag.store(true,Ordering::Release)` | Release | 1 | iRC11 worker_error; herd7 failure | Publish failure before finishing; observer acquires it. |
 | ritsu/worker_error_steps.rs | failed_worker | `flag.load(Ordering::Acquire)` | Acquire | 1 | iRC11 worker_error; herd7 failure | Publish failure before finishing; observer acquires it. |
-| ritsu-core-proto/closing.rs | raise | `self.0.fetch_max(to as u8, SeqCst)` | SeqCst | 1 | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
 | ritsu-core-proto/closing.rs | now | `self.0.load(SeqCst)` | SeqCst | 1 | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
 | ritsu-core-proto/closing.rs | seems_open | `self.0.load(Relaxed)` | Relaxed | 1 | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
 | ritsu-core-proto/closing.rs | drop | `self.1.store(bell.0.try_lock().is_ok(), Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/closing.rs | replacing_a_shutdown_waker_drops_it_after_unlocking_the_bell | `unlocked.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/closing_steps.rs | raise_phase | `word.fetch_max(to as u8, SeqCst)` | SeqCst | 1 | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
 | ritsu-core-proto/driver.rs | add_with_limit | `self.closed.load(SeqCst)` | SeqCst | 1 | herd7 driver | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs | is_closed | `self.closed.load(SeqCst)` | SeqCst | 1 | GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs | close | `self.closed.store(true, SeqCst)` | SeqCst | 1 | herd7 driver; GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
@@ -247,7 +247,6 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/marks.rs | has_use | `self.used.load(SeqCst)` | SeqCst | 1 | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/marks.rs | is_taken | `self.role.load(SeqCst)` | SeqCst | 1 | Loom call_loom; → GenMC | Exclusive event role; order claim and release against registration and scan. |
 | ritsu-core-proto/marks.rs | waiter | `self.role.load(SeqCst)` | SeqCst | 1 | Loom call_loom; → GenMC; herd7 alarm | Exclusive event role; order claim and release against registration and scan. |
-| ritsu-core-proto/marks.rs | is_parked | `token.load(SeqCst)` | SeqCst | 1 | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/metrics.rs | add | `slot.store(slot.load(Relaxed).wrapping_add(by), Relaxed)` | Relaxed | 1 | Miri metrics::observations; GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
 | ritsu-core-proto/metrics.rs | add | `slot.load(Relaxed)` | Relaxed | 1 | Miri metrics::observations; GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
 | ritsu-core-proto/metrics.rs | sum | `slot.load(Relaxed)` | Relaxed | 1 | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
@@ -330,6 +329,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime.rs | retire | `worker.turns.load(Relaxed)` | Relaxed | 1 | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime.rs | next_home | `turn.fetch_add(1, Relaxed)` | Relaxed | 1 | Loom runtime_loom | Rotation selects a starting worker only. |
 | ritsu-core-proto/runtime.rs | start | `slot.store(slot, Relaxed)` | Relaxed | 1 | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/seat.rs | parked | `token.load(SeqCst)` | SeqCst | 1 | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/sleep.rs | make_bed | `bed.store(in_queue, SeqCst)` | SeqCst | 1 | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
 | ritsu-core-proto/sleep.rs | find | `bed.load(SeqCst)` | SeqCst | 1 | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
 | ritsu-core-proto/source/attempt_tests.rs | wake | `self.0.store(true, Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |

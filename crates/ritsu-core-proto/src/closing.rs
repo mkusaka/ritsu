@@ -43,6 +43,7 @@ use std::{
 
 /// The [`Stage`] for everybody. It never goes back.
 pub struct Phase(AtomicU8);
+type PhaseWord<'a> = &'a AtomicU8;
 
 impl Default for Phase {
     fn default() -> Self {
@@ -53,7 +54,7 @@ impl Default for Phase {
 impl Phase {
     /// Go to this stage, or stay if a later one was reached.
     pub fn raise(&self, to: Stage) {
-        self.0.fetch_max(to as u8, SeqCst);
+        raise_phase(&mut &self.0, to);
     }
 
     /// The present stage.
@@ -116,15 +117,7 @@ impl<T: Clone> Roll<T> {
     /// The next ones to cancel, in the order of their places, behind `last`. After [`Self::end`]
     /// this reaches all.
     pub fn portion(&self, last: Option<u32>, most: usize) -> Vec<(u32, T)> {
-        let mut found = Vec::new();
-        let mut place = last.map_or(0, |last| last + 1);
-        while found.len() < most && place < self.live.places() {
-            if let Some(member) = self.live.get(place) {
-                found.push((place, member.clone()));
-            }
-            place += 1;
-        }
-        found
+        self.scan(last, most, T::clone)
     }
 }
 
@@ -245,7 +238,7 @@ impl<D: Rolls> Future for Done<'_, D> {
 impl<D> Drop for Done<'_, D> {
     fn drop(&mut self) {
         if let Some(number) = self.number {
-            let old = self.bell.0.lock().unwrap().wakers.remove(&number);
+            let old = self.bell.0.lock().unwrap().withdraw(number);
             discard(old);
         }
     }
@@ -312,7 +305,7 @@ impl Exits {
     /// The last thing that a worker does for the runtime. `last` runs before the last one counts.
     pub fn leave(&self, worker: usize, workers: usize, last: impl FnOnce()) {
         let mut leaving = self.leaving.lock().unwrap();
-        if leaving.workers.len() + 1 == workers {
+        if is_last(&leaving.workers, workers) {
             drop(leaving);
             last();
             leaving = self.leaving.lock().unwrap();

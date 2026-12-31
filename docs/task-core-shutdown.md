@@ -8,8 +8,8 @@ decision 0226 `Ok` could come while that future was still there. See (4).
 | Link | State |
 | --- | --- |
 | F1: a task leaves its roll only after it has retired | Proved that the value it needs comes after retirement. Reviewed: its place is that of the same task, and the runtime uses no other way off a roll |
-| W1: told only after the last pinned retirement | A count goes down only for a retired task. The rest is reviewed and tested |
-| Bell: registration cannot miss a ring | Register, take all and scan are proved. Lock scope and paying are reviewed and tested |
+| W1: told only after the last pinned retirement | Exact pinned slab count and exit toll proved. Native thread and slot mapping reviewed and tested |
+| Bell: registration cannot miss a ring | Register, withdraw, take all, scan and the final handoff are proved. Lock scope and paying are reviewed and tested |
 | E4: Ok means that no movable task is listed | The zero test is proved for the numbers read, not the exact nonzero sum. That workers have left, the locks and the wait are reviewed and tested |
 | E4 for a caller on its own worker, or in a destructor of a task that its thread destroys | Exception: Ok means that the other workers have left |
 | D visits every worker | Proved for each poll from its cursor. Reviewed and tested: the cursor starts at zero, and each look reads the roll of that worker |
@@ -77,17 +77,14 @@ before cancellation. The duty control checks this call order in the source;
 it is not a proof of atomic visibility or callback delivery. A worker can
 still finish a turn it chose before seeing E1.
 
-The proof supplies the roll field declarations and a slab adapter. It checks a
-single arbitrary step from a valid roll, not a bounded history. Initially
-`ending` and `refusing` are false. Ending implies refusing; once refusing,
-`left` equals the number of occupied slots. Each update preserves this
-invariant. The recount loop counts the occupied prefix for arbitrary holes.
-Assume `places` and `get` report the slot extent and occupancy, an insert
-adds precisely the supplied member, and removal removes only the named live
-member if present. The adapter uses append and pop as witnesses for count
-changes, not as implementations of free-list reuse. Insertions require both
-extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
-`Slab` implementation are not verified here.
+The proof supplies the roll field declarations and includes the production
+[slab](../crates/ritsu-core-proto/src/slab.rs), including free-list reuse.
+Ending implies refusal; once refusing, `left` equals the number of occupied
+slots. Each arbitrary update preserves this invariant. The recount handles
+holes, and a portion covers a strictly ordered prefix of the remaining live
+slots. Insertion requires room in the slab and a representable count. See
+[delivery and drainage](core-delivery.md) for the temporal proof from a
+sealed roll to zero under fair service and the scope of the adapter checks.
 
 1. **Proved at the roll.** `admit` returns its input unchanged without
    updating a refusing roll for Task, otherwise adds one member. Sweep may
@@ -126,13 +123,14 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    holds back is counted too long, never too short.
    **Open:** that the place beside the value is that of the same task. It is
    read from the header in `Header::unlist`, and the verifier sees neither
-   the header, the slab, nor drop glue. For a local task the future is in a
+   the native header nor drop glue. The proof does check the slab slot and
+   the allocation named by a receipt given this mapping. For a local task the future is in a
    table of its worker: `Job::poll` clears it when it is ready, otherwise
    `Number::drop` does.
    `runtime::retirement::listed_through_destruction` looks at the roll from
    the last destructor, on completion and cancellation, for both kinds.
 
-   **W1: reviewed.** `Current::unlist_pinned` alone lowers the count of
+   **W1: proved count, reviewed thread mapping.** `Current::unlist_pinned` alone lowers the count of
    pinned tasks and consumes a `Retired`. `may_tell` and the exit loop need
    the count to be zero. Nothing follows, because `start_pinned` runs on the
    same thread after that thread has read a phase that is not open, and one
@@ -158,10 +156,11 @@ extent and occupancy below `u32::MAX`. Slot identity, reuse and the actual
    predecessor, and preserves every other registration, for any number of
    closers. `detach` takes the whole map and keeps the last number, so none
    is given again. Verus treats callbacks as opaque values and trusts the
-   standard map contracts. `Done::drop` removes only its own number by
-   inspection. An old waker is discarded after unlocking.
+   standard map contracts. The shared `withdraw` used by `Done::drop` removes
+   only its own number. An old waker is discarded after unlocking.
 
-   **Lock scope, a lock argument and not a proof:** if
+   **Lock scope:** `last_change` checks both orders for the final removal,
+   assuming the native critical sections. The lock argument is that if
    the final change precedes D's roll read, D sees completion. Otherwise
    D still holds the bell lock until its waker is installed. F2 or the
    corresponding ring must take that lock to extract the map, so cannot
