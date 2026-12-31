@@ -190,4 +190,21 @@ pub proof fn same_network(a: Seq<u8>, b: Seq<u8>, i: int)
         assert(network(b, i) == ((network(b, i - 1) << 8) | b[i - 1] as u64));
     }
 }
+
+pub open spec fn masked(b: Seq<u8>, key: [u8; 4], offset: int) -> Seq<u8> {
+    Seq::new(b.len(), |i: int| b[i] ^ key@[(offset + i) % 4])
+}
+
+// Whole words before a cut leave the phase of the rest alone.
+pub proof fn cut(b: Seq<u8>, key: [u8; 4], at: int)
+    requires 0 <= at <= b.len(), at % 4 == 0,
+    ensures masked(b.take(at), key, 0) == masked(b, key, 0).take(at),
+        masked(b.skip(at), key, 0) == masked(b, key, 0).skip(at),
+        masked(b, key, 0) == masked(b.take(at), key, 0) + masked(b.skip(at), key, 0),
+{
+    let all = masked(b, key, 0);
+    assert(masked(b.take(at), key, 0) =~= all.take(at));
+    assert(masked(b.skip(at), key, 0) =~= all.skip(at));
+    assert(all =~= all.take(at) + all.skip(at));
+}
 }

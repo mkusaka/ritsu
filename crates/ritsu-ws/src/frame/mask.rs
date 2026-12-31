@@ -2,11 +2,7 @@
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-verus! {
-    pub open spec fn masked(b: Seq<u8>, key: [u8; 4], offset: int) -> Seq<u8> {
-        Seq::new(b.len(), |i: int| b[i] ^ key@[(offset + i) % 4])
-    }
-}
+pub(crate) use crate::wire_lemma::{cut, masked};
 
 /// The key as it applies from this position of the payload.
 #[cfg_attr(verus_only, verus_spec(r => ensures
@@ -108,7 +104,13 @@ fn xor_wide(chunk: &mut [u8], key: [u8; 4]) {
     xor(c, key);
     xor(d, key);
     #[cfg(verus_only)]
-    proof! { assert(chunk@ =~= masked(old(chunk)@, key, 0)); }
+    proof! {
+        let input = old(chunk)@;
+        cut(input, key, 16);
+        cut(input.skip(16), key, 16);
+        cut(input.skip(16).skip(16), key, 16);
+        assert(chunk@ =~= masked(input, key, 0));
+    }
 }
 
 // vstd lacks as_chunks, FlatMap and Vec::extend. Only the iterator is trusted.
@@ -193,18 +195,15 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     let start = bytes.len() - n;
     #[cfg(verus_only)]
     proof! {
-        let all = masked(bytes@, key, 0);
-        assert(masked(bytes@.take(start as int), key, 0) =~= all.take(start as int));
-        if start == 0 {
-            assert(all.take(start as int) =~= Seq::<u8>::empty());
-        }
+        cut(bytes@, key, start as int);
+        assert(start == 0 ==> old(out)@ =~= old(out)@ + masked(bytes@.take(start as int), key, 0));
     }
     if start != 0 {
         out.reserve(bytes.len());
         whole_blocks(out, key, &bytes[..start]);
     }
     #[cfg(verus_only)]
-    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(start as int)); }
+    proof! { assert(out@ == old(out)@ + masked(bytes@.take(start as int), key, 0)); }
     if n != 0 {
         // Stage the remainder so Vec checks capacity once, not once per byte.
         let rest = &bytes[start..];
@@ -240,11 +239,14 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
             j += 1;
         }
         #[cfg(verus_only)]
-        proof! { assert(tail@.take(n as int) =~= masked(bytes@, key, 0).skip(start as int)); }
+        proof! { assert(tail@.take(n as int) =~= masked(rest@, key, 0)); }
         out.extend_from_slice(&tail[..n]);
     }
     #[cfg(verus_only)]
-    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }
+    proof! {
+        assert(masked(bytes@.skip(start as int), key, 0).len() == n);
+        assert(out@ =~= old(out)@ + masked(bytes@, key, 0));
+    }
 }
 
 #[cfg(test)]
