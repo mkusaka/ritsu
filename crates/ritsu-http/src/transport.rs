@@ -3,7 +3,7 @@ use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
     coop::{checkpoint, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
-    time::timeout,
+    time::{timeout, timeout_at},
 };
 use std::{
     future::Future,
@@ -223,7 +223,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         if self.unflushed {
             let limit = self.pace.limit(limit);
             let start = ritsu::time::now();
-            let flushed = timeout(limit, self.flush_stream()).await;
+            let flushed = timeout_at(start.checked_add(limit), self.flush_stream()).await;
             let elapsed = ritsu::time::now().saturating_duration_since(start);
             wait::charge(&mut self.pace.blocked, elapsed);
             steps::after_flush(&mut self.broken, matches!(flushed, Ok(Ok(()))));
@@ -358,8 +358,9 @@ async fn write_once<S: AsyncWrite>(
         {
             let left = pace.limit(limit.saturating_sub(pace.blocked));
             let written = {
-                let _clock = Stopwatch::start(&mut pace.blocked);
-                timeout(left, stream.write_vectored(parts)).await
+                let clock = Stopwatch::start(&mut pace.blocked);
+                // Use the same start for the deadline and for the blocked-time charge.
+                timeout_at(clock.start.checked_add(left), stream.write_vectored(parts)).await
             };
             match written {
                 Err(_) => return Err(Error::Timeout("write")),

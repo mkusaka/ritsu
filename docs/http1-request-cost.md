@@ -289,3 +289,24 @@ Putting separate scalar/vectored async state in HTTP instead would carry more
 suspension state and duplicate the transport selection. No new socket,
 connection or async state fields; the same sender cursor proof applies to
 the reported prefix. The socket test checks both paths before a half close.
+
+### Start the write deadline at the blocked-time sample
+
+Pass `start.checked_add(limit)` to the existing absolute timeout for each
+write attempt and flush. `start` is already sampled immediately before that
+operation to charge response pacing. On the system clock a ready operation
+no longer takes a second start sample or constructs/drops a `Timer`;
+predict two of each removed per ready empty response (64 on a ready train).
+The same clock and duration arm the timer when an operation waits. The
+deadline begins slightly earlier, not later; checked-add overflow still means
+no representable deadline, and zero budget still polls the operation first.
+`Pace::limit` and its proof are unchanged, including progress credit and the
+budget for interrupted retries. This does not coalesce write and flush
+limits, suppress a real timer wake, or change transport cancellation state.
+A blocked write or flush must time out without dispatching the buffered
+successor. The separate flush-visibility check enters a handler that never
+completes; it sees the first response already on the wire.
+
+The clock implementation, timer enrollment and transport polls remain
+trusted boundaries of the HTTP proof. The tests exercise the composition;
+they are not an end-to-end liveness proof.
