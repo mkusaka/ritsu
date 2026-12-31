@@ -1,15 +1,19 @@
 name: Fuzzing
 # Twenty minutes for each target every day. A push runs them for one minute, see the suite fuzz.
 # On Saturday also 45 minutes for each on a free runner. Its limit of 345 minutes keeps that
-# below six hours a week: 24 targets, four at a time, need 6 * 45 = 270 minutes and the build.
-# All runs continue with the inputs that the last one found. The daily one keeps their cache,
-# which GitHub drops after a week without use.
+# below six hours a week: up to 24 targets, four at a time, need 6 * 45 = 270 minutes and the build.
+# Every run begins with the inputs that the last scheduled one left as an artifact. The two kinds
+# of runners do not share a cache, so the one saved here only serves the pushes.
 on:
   workflow_dispatch:
     inputs:
       seconds:
         description: Time for each target
         default: '1200'
+      free:
+        description: Run like on Saturday, on a free runner
+        type: boolean
+        default: false
   schedule:
     - cron: '41 2 * * *'
     - cron: '23 7 * * 6'
@@ -17,11 +21,12 @@ concurrency:
   group: fuzz
 permissions:
   contents: read
+  actions: read
 jobs:
   # One job with a target on each processor
   fuzz:
-    runs-on: ${{ github.event.schedule != '23 7 * * 6' && vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: ${{ github.event.schedule == '23 7 * * 6' && 345 || 90 }}
+    runs-on: ${{ github.event.schedule != '23 7 * * 6' && !inputs.free && vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.event.schedule == '23 7 * * 6' || inputs.free) && 345 || 90 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,11 +39,14 @@ jobs:
           key: cargo-fuzz-0.13.2-${{ runner.os }}
       - if: steps.tool.outputs.cache-hit != 'true'
         run: cargo +nightly install cargo-fuzz --version 0.13.2 --locked
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: fuzz/work
-          key: fuzz-work-${{ github.run_id }}
-          restore-keys: fuzz-work-
+      # Only scheduled runs, so that no branch can supply the inputs.
+      - run: |
+          runs=$(gh run list --workflow fuzz.yml --event schedule --status completed --limit 9 --json databaseId --jq '.[].databaseId')
+          for run in $runs; do
+            if gh run download "$run" --name fuzz-corpus --dir fuzz/work; then break; fi
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: bash scripts/check.sh fuzz
         env:
           RITSU_FUZZ_SECONDS: ${{ inputs.seconds || github.event.schedule == '23 7 * * 6' && '2700' || '1200' }}
@@ -47,6 +55,13 @@ jobs:
         with:
           path: fuzz/work
           key: fuzz-work-${{ github.run_id }}
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus
+          path: fuzz/work
+          if-no-files-found: ignore
+          retention-days: 30
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

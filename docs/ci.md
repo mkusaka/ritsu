@@ -389,7 +389,9 @@ not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
 so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
 The last two columns are the default time budgets per target, not measured times.
 The long run is the daily one. On Saturday each target gets another 45 minutes on a
-free runner, which its time limit keeps below six hours a week.
+free runner, which its time limit keeps below six hours a week. Each run leaves its
+inputs as the artifact `fuzz-corpus` for 30 days, and the next one starts with those
+of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its own.
 
 | Parser or state machine | Target | What the target checks | Selected push | Long run |
 | --- | --- | --- | --- | --- |
@@ -420,11 +422,13 @@ free runner, which its time limit keeps below six hours a week.
 interpret none; their tests cover short, late and vectored calls. HPACK is also
 compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
 HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
-is no HTTP/2 client. The accept loop in `serve.rs` sees connections, not their bytes.
+is no HTTP/2 client. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
+before any byte is read. `HttpsStream` in `ritsu-tls/src/http.rs` only forwards calls.
 
 **What the stored inputs reach.** On 2026-12-31 the 22 targets ran only their inputs
 from `fuzz/corpus`, built with `-Cinstrument-coverage`. They reached every module that
-reads bytes of a peer. Lines covered: 97% in `body.rs`, 90% in `scan.rs` and 88% in
+interprets bytes of a peer. `upgrade.rs`, which hands early bytes to the next protocol,
+is reached thinly with 17%. Lines covered: 97% in `body.rs`, 90% in `scan.rs` and 88% in
 `parse.rs` of the HTTP/1 parser, 79% in `h2/frame.rs`, 81% in `h2/streams/input.rs`,
 92% in the HTTP/2 driver, 96% in the HPACK decoder, 87% in `h3/streams.rs`, 71% in
 `wire.rs` and 59% in `stream.rs` of TLS, 93% in `frame/rules.rs` and 80% in
