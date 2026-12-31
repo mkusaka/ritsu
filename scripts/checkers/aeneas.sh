@@ -5,12 +5,15 @@ cd "$(dirname "$0")/../.."
 root=$PWD
 bin=$root/.tools/deductive/aeneas
 export PATH="$bin:$bin/usr/bin:$PATH" RUSTUP_HOME="$bin/rustup"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 if [[ $(uname) == Linux ]]; then
     export OCAMLPATH=$bin/usr/lib/ocaml
     export COQLIB=$OCAMLPATH/coq COQCORELIB=$OCAMLPATH/coq-core
+    # The private Coq packages do not install a system findlib configuration.
+    export OCAMLFIND_CONF=$work/ocamlfind.conf
+    printf 'path = "%s"\n' "$OCAMLPATH" > "$OCAMLFIND_CONF"
 fi
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 cd "$work"
 source_file=$root/crates/ritsu-http-proto/src/h2/streams/rules.rs
 translate() {
