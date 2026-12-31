@@ -60,6 +60,20 @@ native HTTP or the other transports have matched overload coverage. Retained
 requested heap, RSS, descriptors and fixture byte charges are separate; the
 last of these excludes kernel send buffers.
 
+In the later [overload screen](https://github.com/mkusaka/ritsu/actions/runs/52845601863),
+all three ARM64 present/H1 servers returned to 27,496 live Rust heap bytes
+and zero tasks, timers and charged bodies, while post-drain RSS rose about
+16 MiB. A threaded glibc allocation/free control reproduced the step without
+live growth; the fixed mmap threshold removed it in that control. This is
+allocator retention in this fixture, not proof that smaller or later leaks
+are absent. Keep RSS reported separately, use the retained-heap and resource
+checks in `83e72165`, and repeat overload before judging adoption. Do not
+change the production allocator. The later [protocol screen](https://github.com/mkusaka/ritsu/actions/runs/52845570354)
+still has a native HTTP/2 server-completion count mismatch despite checked
+client replies, and many shipped-protocol samples exceeded the client CPU
+or launch-lag limits. Neither is cleared by the RSS diagnosis. Trace terminal
+write and teardown before changing any reconciliation check.
+
 ## Run order and commands
 
 Integrator only, on Actions. Set `REF` to the published, unchanged candidate ref and `SHA` to its full hash, `BASE` to its reviewed fixed predecessor; verify actual checkout SHAs in every artifact. The commands below use `ARMS=ritsu,tokio,proto` for the selectable prototype screen. Re-run with the three correct public-candidate arms and port the named harnesses before claiming adoption; keep client source identical. Stop at the first blocking failure, not just at a red workflow exit. No paid runs if a cheaper prerequisite fails.
