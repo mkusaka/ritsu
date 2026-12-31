@@ -192,7 +192,7 @@ def request_rows(path, ready, waiting, unknown, tids, lower, upper):
             if seq in client and polls and at < len(arrivals):
                 end, latency, lag = client[seq]
                 start = end - latency
-                if lower <= start <= arrivals[at] <= ns <= end <= upper:
+                if lower <= start <= start + lag <= arrivals[at] <= ns <= end <= upper:
                     r = arrivals[at]
                     # If an in-flight poll saw readiness without suspending, its delay is zero.
                     p, poller = next(((p, worker) for p, worker in polls if p >= r), (r, tid))
@@ -215,7 +215,8 @@ def request_rows(path, ready, waiting, unknown, tids, lower, upper):
                         post_cpu = waiting.get(poller, empty).between(w, p)
                         role, queue, unnotified = w - r - pre_cpu, p - w - post_cpu, 0
                     rows[seq] = (latency, pre_cpu, role, post_cpu, queue, unnotified,
-                                 latency - (p - r) - lag, waker, poller, lag, r, w, p)
+                                 latency - (p - r) - lag, waker, poller, lag, r, w, p,
+                                 r - start - lag, ns - p, end - ns)
             polls, seen = [], []
     return rows, client, events[0]
 
@@ -303,6 +304,9 @@ def analyze(path, expected, *, cpus=None):
                  trace_p99_band_no_wake=sum(row[7] is None for row in tail))
     empty = Intervals([])
     stats['trace_p99_band_counted_launch_us'] = sum(row[9] for row in tail) / len(tail) / 1000
+    # These partition outside_ready_to_poll rather than adding to it.
+    for at, name in enumerate(('exchange_start_to_ready', 'poll_to_frame_read', 'frame_read_to_client'), 13):
+        stats[f'trace_p99_band_{name}_us'] = sum(row[at] for row in tail) / len(tail) / 1000
     stats['trace_p99_band_waker_compute_wall_us'] = sum(compute.get(row[7], empty).between(row[10], row[11])
                                                        for row in tail) / len(tail) / 1000
     stats['trace_p99_band_poller_compute_wall_us'] = sum(compute.get(row[8], empty).between(row[11], row[12])
@@ -312,6 +316,9 @@ def analyze(path, expected, *, cpus=None):
         at = bisect.bisect_right(times, end)
         return times[at - 1] if at and times[at - 1] >= start else None
 
+    stats['trace_p99_band_fresh_compute_after_wake'] = sum(
+        last_event(compute.get(row[8], empty).starts, row[11], row[12]) is not None
+        for row in tail if row[7] is not None)
     last_epoll = [(at, row[10], row[11]) for row in tail
                   if (at := last_event(epoll[row[7]], row[10], row[11])) is not None]
     stats['trace_p99_band_epoll_exit'] = len(last_epoll)

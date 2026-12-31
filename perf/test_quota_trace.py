@@ -1,4 +1,4 @@
-"""Synthetic checks for the one-CPU trace reducer. No timing or kernel required."""
+"""Synthetic checks for the request trace reducer. No timing or kernel required."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,14 +28,17 @@ class QuotaTrace(unittest.TestCase):
             for stage in ('before', 'after'):
                 (path / f'{stage}-threads.json').write_text(json.dumps(
                     {'1': {'name': 'events'}, '2': {'name': 'polls'}, '3': {'name': 'lookout'}}))
-            for tid, rows in ((1, [(42, 0, 'W')]), (2, [(52, 0, 'P'), (55, 33, 'R')])):
-                (path / f'server-{tid}.bin').write_bytes(b''.join(RECORD.pack(ns, seq, tid, 1000, ord(kind))
-                                                                  for ns, seq, kind in rows))
+            for tid, records in ((1, [(42, 0, 1000, 'W')]),
+                                 (2, [(51, 0, 0, 'B'), (52, 0, 0, 'E'), (52, 0, 1000, 'P'), (55, 33, 1000, 'R')])):
+                (path / f'server-{tid}.bin').write_bytes(b''.join(RECORD.pack(ns, seq, tid, port, ord(kind))
+                                                                  for ns, seq, port, kind in records))
             stats = analyze(path, 1)
             want = dict(end_to_end=60, cpu_before_wake=10, ready_to_wake_other=10,
-                        cpu_after_wake=8, wake_to_poll_other=2, no_matching_wake_other=0, outside_ready_to_poll=27)
+                        cpu_after_wake=8, wake_to_poll_other=2, no_matching_wake_other=0, outside_ready_to_poll=27,
+                        exchange_start_to_ready=9, poll_to_frame_read=3, frame_read_to_client=15)
             self.assertEqual(stats['trace_p99_band_counted_launch_us'], .003)
             self.assertEqual(stats['trace_p99_band_epoll_exit'], 1)
+            self.assertEqual(stats['trace_p99_band_fresh_compute_after_wake'], 1)
             self.assertEqual({k: round(stats[f'trace_p99_band_{k}_us'] * 1000) for k in want}, want)
             self.assertEqual(stats['trace_joined'], 1)
             threads = json.loads((path / 'summary.json').read_text())['threads']
@@ -49,6 +52,10 @@ class QuotaTrace(unittest.TestCase):
                 analyze(path, 1)
             with self.assertRaisesRegex(Failure, 'request joins 0/1'):
                 (path / 'kernel.txt').write_text(trace.replace('K 22 1000\n', ''))
+                analyze(path, 1)
+            (path / 'kernel.txt').write_text(trace)
+            (path / 'client-0.tsv').write_text('33\t70\t60\t13\n')
+            with self.assertRaisesRegex(Failure, 'request joins 0/1'):
                 analyze(path, 1)
 
     def test_runnable_wait_follows_a_migrated_tid(self):
