@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import baseline
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
-from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, main, paired, small_load_ok
+from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, judge as judge_artifacts, main, paired, small_load_ok
 
 SHA = 'a' * 64
 
@@ -25,7 +25,11 @@ class Replacement(unittest.TestCase):
         commands = [shlex.split(line) for line in output.getvalue().splitlines() if line.startswith('gh ')]
         self.assertTrue(all(c[:3] == ['gh', 'workflow', 'run'] and c[4:6] == ['--ref', 'candidate-ref'] for c in commands))
         self.assertEqual(commands[0][3], 'ci.yml')
-        both = [c for c in commands if c[3] == 'prototype.yml' and 'groups=["overload"]' not in c]
+        depth = [c for c in commands if 'runtimes=' + ','.join(baseline.DEPTH_ARMS) in c]
+        self.assertEqual(len(depth), 2)
+        self.assertTrue({'runner=ubuntu-24.04', 'workers=1', 'only=closed-(83|125)-64'}.issubset(depth[0]))
+        self.assertTrue({'runner=github-arm64', 'workers=2', 'only=closed-(166|250)-64'}.issubset(depth[1]))
+        both = [c for c in commands if c[3] == 'prototype.yml' and 'groups=["overload"]' not in c and c not in depth]
         self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in both))
         for kind in ('protocol_work=protocol', 'work=spread'):
             for layout in baseline.CANDIDATES.values():
@@ -126,6 +130,34 @@ class Replacement(unittest.TestCase):
             verdict(PASS, OPEN)
             artifact('aarch64', 1, cpu=1, isolated=False)
             verdict(OPEN, OPEN)
+
+    def test_one_worker_depth_pins_the_server_and_rejects_client_saturation(self):
+        v = dict(counts=1, fewest_of_a_connection=1, client_busiest=.89, busy_workers=.91)
+        with patch.object(baseline, 'LINUX', True), patch.object(baseline, 'WORKERS', 1), \
+                patch('multicore.measure.sample', return_value=v.copy()) as sample:
+            self.assertEqual(baseline.depth_sample('closed-83-64', ARMS[2], ([0, 1], [2, 3]))['counts'], 1)
+            cell, _, options = sample.call_args.args
+            self.assertEqual((cell['conns'], cell['workers'], options.place(1)), (83, 1, ([0], [2, 3])))
+            sample.return_value = v | {'client_busiest': .90}
+            self.assertEqual(baseline.depth_sample('closed-125-64', ARMS[2], ([0, 1], [2, 3]))['counts'], 0)
+
+    def test_depth_gate_checks_both_widths_and_each_layout_duplicate(self):
+        e = Evidence([], SHA, ARMS[3])
+        good = dict(counts=1, fewest_of_a_connection=1, client_busiest=.8, client_lag_us=0,
+                    max_us=100, p99_us=80, cpu_us=8, per_second=10000, isolated=True)
+        for arch, workers, scenes in (('x86_64', 1, baseline.DEPTH_ONE), ('aarch64', 2, baseline.DEPTH)):
+            for scene in scenes:
+                for host in (1, 2, 3):
+                    for rnd in range(5):
+                        for arm in baseline.DEPTH_ARMS:
+                            e.series(('depth', arch, workers, scene), host, rnd, arm).update(good, busy_workers=workers)
+        def status():
+            with redirect_stdout(io.StringIO()):
+                return dict(judge_artifacts(e)[1])['Depth calibration before paid runs']
+        self.assertEqual(status(), PASS)
+        for rnd in range(5):
+            e.series(('depth', 'x86_64', 1, 'closed-83-64'), 1, rnd, f'{ARMS[3]}@h32')['cpu_us'] = 7
+        self.assertEqual(status(), OPEN)
 
     def test_partial_native_test_log_cannot_pass_delivery(self):
         with TemporaryDirectory() as folder:

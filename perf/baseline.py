@@ -448,6 +448,8 @@ HOLD_CELLS = {"blocked-worker-active": "rescue-active", "blocked-worker-rest": "
               "lookout-rare": "rescue-rare"}
 RESCUE_STARTS = 500
 DEPTH = {"closed-166-64": 166, "closed-250-64": 250}
+DEPTH_ONE = {"closed-83-64": 83, "closed-125-64": 125}
+DEPTH_ARMS = ("ritsu", "tokio", *CANDIDATES, *(f"{arm}@h32" for arm in CANDIDATES))
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
@@ -658,13 +660,14 @@ def capacity_sample(case, runtime, cpus):
 def depth_sample(scene, runtime, cpus):
     from multicore.measure import sample
     own, workers = placed(runtime, cpus[0])
-    if workers != 2 or not LINUX or not own or len(cpus[1]) != 2:
-        raise defaults.Failure("queue depth screen needs two Linux CPUs per side")
-    cell = dict(workers=workers, conns=DEPTH[scene], load="closed", mode="plain", noisy=1,
+    depths = DEPTH_ONE if workers == 1 else DEPTH if workers == 2 else {}
+    if not LINUX or scene not in depths or not own or len(own) < workers or len(cpus[1]) != 2:
+        raise defaults.Failure("queue depth needs the selected Linux server width and two client CPUs")
+    cell = dict(workers=workers, conns=depths[scene], load="closed", mode="plain", noisy=1,
                 payload=SMALL, window=PACED_WINDOW)
-    row = sample(cell, runtime, argparse.Namespace(place=lambda _: (own, cpus[1])))
+    row = sample(cell, runtime, argparse.Namespace(place=lambda _: (own[:workers], cpus[1])))
     row["counts"] = int(row["counts"] and row["fewest_of_a_connection"] > 0
-                        and 0 < row["client_busiest"] < .90 and row["busy_workers"] >= 1.8)
+                        and 0 < row["client_busiest"] < .90 and row["busy_workers"] >= .9 * workers)
     return row
 
 
@@ -821,7 +824,13 @@ def measure(options):
         cases = cases + [(scene,) for scene in BLOCKED_HELP]
     if group == "any" and hold_arms:
         cases = cases + [(scene,) for scene in HOLD_CELLS]
-    if group == "any" and SHARDS in options.runtimes:
+    depths = DEPTH_ONE | DEPTH
+    new_depth = group == "any" and options.runtimes == DEPTH_ARMS
+    if new_depth:
+        if WORKERS not in (1, 2):
+            raise SystemExit("candidate depth requires one or two server workers")
+        cases = [(scene,) for scene in (DEPTH_ONE if WORKERS == 1 else DEPTH)]
+    elif group == "any" and SHARDS in options.runtimes:
         cases = cases + [(scene,) for scene in DEPTH]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
@@ -830,6 +839,8 @@ def measure(options):
         raise SystemExit("no swap or quota scenario selected")
     options.out.mkdir(parents=True, exist_ok=True)
     cpus = processors()
+    if new_depth and LINUX:
+        cpus = cpus[0][:WORKERS], cpus[1]
     if LINUX and all(cpus):
         server = cpus[0][:1] if group in ("quota", "quota-trace") else cpus[0]
         def physical(cpus):
@@ -856,7 +867,7 @@ def measure(options):
                 runtimes = hold_arms
             elif scene in BLOCKED_HELP:
                 runtimes = help_arms
-            elif scene in DEPTH:
+            elif scene in depths:
                 runtimes = options.runtimes
             else:
                 able = case[4] if group == "micro" else RUNTIMES
@@ -870,7 +881,7 @@ def measure(options):
                             row = hold_probe(scene, runtime, cpus[0], raw)
                         elif scene in BLOCKED_HELP:
                             row = rescue_probe(scene, runtime, cpus[0])
-                        elif scene in DEPTH:
+                        elif scene in depths:
                             row = depth_sample(scene, runtime, cpus)
                         elif trace_quota:
                             from quota_trace import Trace, analyze
@@ -893,7 +904,7 @@ def measure(options):
                         print(f"FAILED {case[0]} {runtime} round {number}: {error}", flush=True)
                         continue
                     for metric, value in row.items():
-                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" or scene in DEPTH else f"{value:.6g}"))
+                        writer.writerow((case[0], runtime, number, metric, value if group == "capacity" or scene in depths else f"{value:.6g}"))
                     file.flush()
             print(f"{scene}: done after {time.monotonic() - start:.0f} s", flush=True)
         if rescue_cases:

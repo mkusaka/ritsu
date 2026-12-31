@@ -29,9 +29,14 @@ queue (`proto-candidate`); `true` selects per-worker queues
 (`proto-candidate-owned`). Both use the repaired adaptive lookout (100 fast
 looks after a confirmed find) and Linux active event collection when workers
 outnumber available CPUs. The unchanged public `ritsu` and Tokio remain the
-controls. Keep the historical trials for attribution, not verdicts. The
-[prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU and
-series help; do not adopt owned queues or book the paid run on that evidence.
+controls. Shared is the main candidate. Owned is a separate alternative for
+8 or more workers, not the low-worker default. Small owned jobs are
+correctness checks and calibration, not a recommendation to use it there.
+The [prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU
+and series help. The [queue-only replay](own-busy.md) shows the series miss
+also affects shared adaptive; earlier confirmation is separate work, not
+a scheduler repair in this revision. Do not book the paid run on either
+historical result.
 
 On an immutable published opt-in ref, `python3 perf/replacement_dispatch.py
 "$REF" "$SHA"` prints the run order. Use `--stage correctness` first, inspect
@@ -43,7 +48,8 @@ public-path replays that still exercise the present runtime on this branch.
 Download each run into its own directory and pass them to
 `python3 perf/replacement_judge.py --revision "$SHA" artifacts/*`. The first
 six rows implement the owner conditions; the next twelve are the companion
-screens. Each row shows a verdict per layout. Do not mix passing rows from
+screens, followed by a pre-paid calibration row. Each row shows a verdict
+per layout. Do not mix passing rows from
 different layouts. Most free jobs rotate both layouts with both controls;
 protocol/census, arrival overload and paid spread run a separate matched set
 per layout to fit the job budget. The judge rejects smokes, old revisions,
@@ -51,6 +57,21 @@ wrong-layout evidence, mismatched controls, trace timings and invalid pairs.
 It exits 0 only if one layout passes every row, 1 if both layouts have a miss,
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.
+
+**Pre-paid depth calibration.** The earlier x64 client saturated with two
+server workers, so the free x64 repeat uses one server worker on one logical
+CPU and two client threads on the separate physical core. Use 83 and 125
+closed 64-byte connections for the 1,000/12 and 1,000/8 depths. ARM64 keeps
+two server workers and 166/250 connections with two separate client cores.
+For each layout use its unchanged `@h32` duplicate, both controls, eight
+rounds and three hosts; at least five matched rounds per host must have
+positive progress on every connection, <90% busiest-client use, at least
+0.90 server CPUs per worker and the existing steal/drift checks. Retain the
+3% duplicate and CPU/p99 limits and 2% rate limit. A saturated client or an
+unstable repeat gives no verdict. The one-worker check preserves connections
+per worker but cannot reproduce cross-worker handoffs or certify the
+8/12-worker projection. It is a prerequisite, not a substitute for paid
+whole-core measurements when the other blockers are closed.
 
 The prototype protocol and census jobs run exact same-revision fixed and
 prototype builds with common protocol code. Both Ritsu TLS arms use the socket's

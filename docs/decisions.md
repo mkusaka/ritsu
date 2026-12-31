@@ -435,6 +435,7 @@ row itself only when new evidence confirms or refines it.
 | 0401 | 2026-12-31 | Ring a parked peer at a long compute boundary above CPU count | rejected | Even eliminating all runnable wait with other costs fixed leaves at least 276/321 µs p99/p99.9 shared and 1,065/1,326 µs owned across three ARM64 traces. | [Handoff replay](one-cpu-handoff.md) |
 | 0402 | 2026-12-31 | Screen shared and worker-owned queues under one candidate feature | open | Owned queues missed x64 busy p99 by 1.87–2.24× against shared adaptive and series help by 2.04–2.09× against lazy, so keep both layouts under the same 100-look policy and Linux CPU-shortage path until the exact-revision screens decide. | [Screen readout](screen-reading.md), [candidate screens](task-core-swap-checks.md#opt-in-candidate) |
 | 0403 | 2026-12-31 | Fix the three joined misses by event-queue policy alone | rejected | Even free coverage of all sockets leaves the same child service, whose median exceeds twice lazy p99 in 47/48 pairs with either shared or owned queues. | [Replay and bound](own-busy.md) |
+| 0404 | 2026-12-31 | Keep shared as the main candidate and recalibrate depth without a saturated client | open | x64 previously qualified zero rounds at both depths with two workers, so try one worker at 83/125 connections on x64 and reserve the owned alternative for 8+ workers; the scaled-down screen cannot prove cross-worker parity. | [Readout](screen-reading.md), [pre-paid calibration](task-core-swap-checks.md#opt-in-candidate) |
 
 ## Sources that disagree
 

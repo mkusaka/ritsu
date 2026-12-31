@@ -3,7 +3,7 @@ import argparse
 import re
 import shlex
 
-from baseline import CANDIDATES, TAILS
+from baseline import CANDIDATES, DEPTH_ARMS, TAILS
 
 ARMS = ','.join(('ritsu', 'tokio', *CANDIDATES))
 SOAK_ARMS = '["candidate","candidate-owned"]'
@@ -48,13 +48,16 @@ def plan(ref, sha, stage):
             job('multicore', work='rehearse', candidate='true', candidate_layout=layout, commit=sha)
         job('core-soak', arms=SOAK_ARMS, seconds=60)
     elif stage == 'screens':
-        print('# Only after the smokes; finish and review x64 before starting ARM64. Stop at a blocking miss.')
+        print('# After the smokes; finish and review x64 before starting ARM64. Shared is the main candidate.')
+        print('# Owned is a separate 8+ worker alternative. Smaller runs probe correctness or calibrate depth.')
         for runner, overload_workers in zip(RUNNERS, (1, 2), strict=True):
             print(f'# {runner}: tail, 2-worker quiet/lifecycle, and actual CPU quota (check throttle counters).')
             screen(runner, '["swap","quota"]')
             screen(runner, '["swap"]', workers=8, only='idle-.*|lifecycle')
             screen(runner, '["micro"]', only='memory-.*|spawn-.*|ping-pong-.*|channel-.*')
             screen(runner, '["any"]', only=f'{TAIL}|{SMALL}|blocked-worker(-first|-series)?|closed-(64|5000)-64')
+            screen(runner, '["any"]', runtimes=','.join(DEPTH_ARMS), rounds=8, workers=overload_workers,
+                   only='closed-(83|125)-64' if overload_workers == 1 else 'closed-(166|250)-64')
             for arm in CANDIDATES:
                 screen(runner, '["overload"]', hosts='[1]', rounds=1, workers=overload_workers,
                        runtimes=f'ritsu,tokio,{arm}')
@@ -68,7 +71,7 @@ def plan(ref, sha, stage):
             screen(runner, '["quota-trace","busy-trace"]', rounds=1, window=2000)
         print('# Reserve separate artifact directories for the one-CPU and ARM tail follow-ups.')
     elif stage == 'paid':
-        print('# Cost: only after the free screens give a credible route, and with integrator approval.')
+        print('# Cost: only for the independently qualified layout, after free screens and depth calibration; require approval.')
         for layout in CANDIDATES.values():
             job('multicore', work='spread', machines='arm64', candidate='true', candidate_layout=layout, commit=sha)
             job('multicore', work='set', machines='both', candidate='true', candidate_layout=layout, commit=sha)

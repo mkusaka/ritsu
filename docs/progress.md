@@ -4484,3 +4484,11 @@ unchanged child service, even an ideal parent waiter misses series. This is
 an aggregate model and an order-statistic bound, not new timing, an SMT
 experiment or a proof of joined service. Neither depth qualifies. Can an
 earlier singleton offer avoid two ticks without paying for false wakes?
+
+The [next depth dispatch](task-core-swap-checks.md#opt-in-candidate) screens
+both layouts independently. Keep shared as the main candidate, and treat
+owned as an 8+ worker alternative. On x64 use one server worker and 83/125
+connections to preserve depth per worker and give the separate client room.
+ARM64 keeps two server workers at 166/250. The same duplicate, client,
+progress and drift checks decide whether there is a calibration; the new
+one-worker cell cannot establish the larger scheduling behavior.

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from statistics import median, quantiles
 
-from baseline import CANDIDATE, CANDIDATES, MICRO, TAILS
+from baseline import CANDIDATE, CANDIDATES, DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, TAILS
 from protocells import CELLS, SHIPPED
 
 PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
@@ -133,19 +133,23 @@ class Evidence:
                 return
             group = path.stem
             rounds = int(meta['rounds'])
+            arms = tuple(meta['runtimes'].split(','))
+            depth = group == 'any' and arms == DEPTH_ARMS
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
-                    or set(meta['runtimes'].split(',')) != set(ARMS)):
+                    or (not depth and set(arms) != set(ARMS))):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
             if group != 'micro' and int(meta['window']) != 10000:
                 return
             placement = json_file(path.with_name('placement.json'))
             isolated = placement.get('physical_disjoint') is True
+            if depth:
+                isolated &= len(placement.get('server', [])) == width and len(placement.get('client', [])) == 2
             for row in rows:
                 rnd, arm, metric = int(row['round']), row['runtime'], row['metric']
-                if not 0 <= rnd < rounds or arm not in ARMS:
+                if not 0 <= rnd < rounds or arm not in arms:
                     continue
-                data = self.series((group, arch, width, row['scenario']), host, rnd, arm)
+                data = self.series(('depth' if depth else group, arch, width, row['scenario']), host, rnd, arm)
                 if metric in data:
                     data['duplicate'] = True
                 data[metric] = row['value']
@@ -396,6 +400,12 @@ def judge(e):
     for a, (case, *_) in itertools.product(ARCHES, MICRO):
         if case.startswith(('spawn-', 'ping-pong-', 'channel-')):
             e.cell(('micro', a, 2, case), {'ns': slower}, lambda r: True)  # Report-only timings.
+    depth_metrics = best_cpu | best_p99 | {'per_second': ('>', .98, 0)}
+    depth = combine(e.cell(('depth', a, w, scene), depth_metrics,
+                           lambda row: busy(row) and row.get('isolated') and 0 < num(row['client_busiest']) < .9
+                           and has(row, 'busy_workers') and num(row['busy_workers']) >= w * .9,
+                           best=True, again=f'{e.candidate}@h32')
+                    for a, w, scenes in (('x86_64', 1, DEPTH_ONE), ('aarch64', 2, DEPTH)) for scene in scenes)
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
@@ -410,6 +420,7 @@ def judge(e):
         ('10 proof/test/security coverage', e.get_review('coverage')),
         ('11 public contract', e.get_review('public-contract')),
         ('12 public rollback', e.get_review('public-rollback')),
+        ('Depth calibration before paid runs', depth),
     ]
     return conditions, screens
 
@@ -422,6 +433,7 @@ def main():
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.revision) or any(not p.is_dir() for p in args.roots):
         parser.error('use a full checkout revision and existing artifact directories')
     print(f'# Opt-in screen at {args.revision}; not a public-core adoption verdict.')
+    print('# Shared is the main candidate. Own queues are an independent alternative for 8+ workers only.')
     results = []
     for candidate in CANDIDATES:
         print(f'\n# {candidate}')
