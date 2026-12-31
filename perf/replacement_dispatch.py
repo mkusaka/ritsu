@@ -1,4 +1,4 @@
-"""Print (never submit) the ordered GitHub Actions commands for the opt-in candidate."""
+"""Print (never submit) the ordered GitHub Actions commands for the opt-in candidate. Needs Python 3.10 or newer."""
 import argparse
 import re
 import shlex

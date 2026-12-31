@@ -187,6 +187,11 @@ class Replacement(unittest.TestCase):
                 self.assertGreaterEqual(passed, .95)
                 self.assertLessEqual(share(.05), .05)
                 equal *= passed
+            if scene.startswith('single'):
+                with self.subTest(scene, metric='p99_us'):
+                    share = lambda loss: resample(scene, rounds, {'p99_us': ('<', 1.1, 0)}, count=10, both=False, screens=300, loss=loss)[0]
+                    self.assertGreaterEqual(share(0), .95)
+                    self.assertLessEqual(share(.25), .05)
         self.assertGreaterEqual(equal, .9)
 
     def test_stale_and_smoke_artifacts_are_inventoried_but_not_judged(self):
@@ -208,7 +213,7 @@ class Replacement(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
 
-            def artifact(arch, host, *, cpu=10, lag=8, isolated=True, p99=100):
+            def artifact(arch, host, *, cpu=10, lag=8, isolated=True, p99=100, single='single-5000'):
                 out = root / f'{arch}-{host}'
                 out.mkdir(exist_ok=True)
                 (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
@@ -222,7 +227,7 @@ class Replacement(unittest.TestCase):
                         for rnd in range(10):
                             for arm in ARMS:
                                 row = dict(cpu_us=cpu if arm == ARMS[3] else 10, replies=50000, per_second=5000,
-                                           p99_us=p99 if arm == ARMS[2] and case == 'single-5000-64' else 100,
+                                           p99_us=p99 if arm == ARMS[2] and case == single else 100,
                                            max_us=900, client_lag_us=lag if arm == ARMS[3] else 8,
                                            near=.8 if case.startswith('burst') else .02)
                                 w.writerows((case, arm, rnd, k, v) for k, v in row.items())
@@ -235,16 +240,16 @@ class Replacement(unittest.TestCase):
                 rows = [line for line in output.getvalue().splitlines() if line.startswith('| ') and line[2].isdigit()]
                 self.assertEqual(len(rows), 18)
                 self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {shared} | {owned} |')
-                self.assertRegex(output.getvalue(), rf'\| Stage 1 p99 of single-5000-64, decision 0436 \| {single} \|')
+                self.assertRegex(output.getvalue(), rf'\| Stage 1 p99 of single arrivals, decision 0436 \| {single} \|')
 
             for arch in ('x86_64', 'aarch64'):
                 for host in range(1, 11):
                     artifact(arch, host)
             verdict(PASS, PASS)  # Values from DictReader are strings.
-            for p99, expected in ((109, PASS), (111, MISS)):
+            for single, p99 in itertools.product(('single-5000', 'single-5000-64'), (109, 111)):
                 for host in range(1, 11):
-                    artifact('aarch64', host, p99=p99)
-                verdict(PASS, PASS, expected)
+                    artifact('aarch64', host, p99=p99, single=single)
+                verdict(PASS, PASS, PASS if p99 < 110 else MISS)
             for host in range(1, 11):
                 artifact('aarch64', host)
             for host in range(1, 7):
