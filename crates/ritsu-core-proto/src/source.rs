@@ -481,10 +481,22 @@ impl<S: Watch> Io<S> {
         }
         let first = self.place()?;
         let mut moved = None;
+        let mut look = side == Side::Read;
         loop {
             let place = moved.as_deref().unwrap_or(first);
             let readiness = &place.readiness;
             let Some(seen) = readiness.may_try(side) else {
+                // The record is as old as the last events that were collected. A caller that
+                // judges by this poll needs the source itself, once before the wait. The wait
+                // is refused if an event came meanwhile.
+                if look && budget::looks() {
+                    match run(operation, self.get_ref()) {
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => look = false,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        result => return Poll::Ready(result),
+                    }
+                    continue;
+                }
                 #[cfg(not(ritsu_model))]
                 if away(&place.home) && !self.promoted.load(Relaxed) {
                     self.promote(place)?;

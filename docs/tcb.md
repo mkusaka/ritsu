@@ -220,12 +220,12 @@ borrow with the decision across pool checkout. The adapter inside `client` must
 use that borrow immediately in `transact`. Pinning, cancellation-safe reads and
 accurate buffer observations are outside Verus.
 
-The proof takes **a pending poll without a wake for a stream that has no input**.
-That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
+The proof takes **a pending poll in `coop::look` without a wake for a stream that has no input**.
+An ordinary poll says less: it may answer from a record of earlier events. That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
 
 | Stream | Why | Checked by |
 | --- | --- | --- |
-| Ritsu sockets | An interrupted read and a checkpoint wake in the poll | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
+| Ritsu sockets | An interrupted read and a checkpoint wake in the poll. The present core asks the system in every read, the core prototype in a look | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
 | TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
 | `FromTokio` | Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
 | TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
