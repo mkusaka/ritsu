@@ -330,6 +330,23 @@ architecture, installed LLVM version and build recipe. LLVM packages are
 still installed to match the executable. The jobs log builds and checks
 separately. Miri and upstream CTest are not part of these jobs.
 
+One shared arm64 Mac run on stable Rust 1.101.0 (seconds, excluding lock wait):
+
+| Check | Command wall time | Setup or build |
+| --- | ---: | --- |
+| Atomic inventory | 1.72 | No build |
+| herd7, both architectures | 2.55 | Includes optimized Rust slice compilation; restored only the executable and CAT files |
+| GenMC `park`, `seat`, `oneshot`, `sites` | 0.55, 0.56, 0.58, 9.97 | Includes per-cut Rust IR compilation; GenMC and LLVM were already installed |
+| Loom `native_sync` | 11.02 | Cargo build 10.88; tests 0.05 |
+| Loom `publication_loom` | 18.20 | Cargo build 18.14; tests 0.01 |
+
+The resumed cold herd7 bootstrap (after the initial archive downloads) took
+797 s. These samples justify separating the check budgets (5 minutes each for
+`atomic-cuts` and `genmc`, 8 for `weak-loom`) from the job caps (25, 35 and 10
+minutes respectively). Cold caps allow room for package downloads and native
+builds. GenMC's fresh build time and the Linux cache-hit and cache-miss times
+need a hosted proving run; the local samples are not runner benchmarks.
+
 ## What remains worth checking
 
 Use the [assumption ledger](proof-assumptions.md) for the exact declarations
