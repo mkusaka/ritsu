@@ -25,7 +25,7 @@ impl Streams {
 
     #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), codec(f),
-        forall|d: &mut hpack::Decoder, bytes: &[u8], t: bool| decode.requires((d,bytes,t)),
+        forall|d: &mut Decoder, bytes: &[u8], t: bool| decode.requires((d,bytes,t)),
         ensures step(*old(self), *final(self), f, r),
     ))]
     pub(super) fn process<'a>(
@@ -33,11 +33,7 @@ impl Streams {
         f: Frame<'a>,
         admit: bool,
         out: &mut Option<Fields>,
-        decode: impl FnOnce(
-            &mut hpack::Decoder,
-            &[u8],
-            bool,
-        ) -> Result<(Option<Fields>, Option<u64>), Error>,
+        decode: impl FnOnce(&mut Decoder, &[u8], bool) -> Result<(Option<Fields>, Option<u64>), Error>,
     ) -> Result<Action<'a>, Error> {
         let id = f.stream;
         let end = f.flags & 1 != 0;
@@ -177,7 +173,7 @@ impl Streams {
 
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         match f.payload { Payload::Headers(b) | Payload::Continuation(b) => b@ == bytes@, _ => false },
-        forall|d: &mut hpack::Decoder, data: &[u8], t: bool| decode.requires((d,data,t)),
+        forall|d: &mut Decoder, data: &[u8], t: bool| decode.requires((d,data,t)),
         ensures step(*old(self), *final(self), *f, r),
     ))]
     fn field_block(
@@ -186,11 +182,7 @@ impl Streams {
         bytes: &[u8],
         admit: bool,
         out: &mut Option<Fields>,
-        decode: impl FnOnce(
-            &mut hpack::Decoder,
-            &[u8],
-            bool,
-        ) -> Result<(Option<Fields>, Option<u64>), Error>,
+        decode: impl FnOnce(&mut Decoder, &[u8], bool) -> Result<(Option<Fields>, Option<u64>), Error>,
     ) -> Result<Action<'static>, Error> {
         self.append(f, bytes)?;
         if f.flags & 4 == 0 {
@@ -199,7 +191,16 @@ impl Streams {
         #[cfg(verus_only)]
         proof_decl! { let ghost ready = *self; }
         self.block.id = 0;
-        let fields = match decode(&mut self.decoder, &self.block.bytes, self.block.trailers) {
+        let block = if matches!(f.payload, Payload::Headers(_)) {
+            bytes
+        } else {
+            &self.block.bytes
+        };
+        #[cfg(verus_only)]
+        proof! {
+            assert(block@ == header_block(*old(self), *f));
+        }
+        let fields = match decode(&mut self.decoder, block, self.block.trailers) {
             Ok((decoded, length)) => {
                 *out = decoded;
                 Ok(length)
@@ -238,6 +239,13 @@ impl Streams {
             self.pay(Cost::Tiny)?;
         }
         let Some(i) = self.active(id)? else {
+            #[cfg(verus_only)]
+            proof! {
+                assert(*self == (Streams { rates: self.rates, ..*old(self) }));
+                assert(base(*old(self), *self));
+                assert(ledger(*old(self), *self, *f, Ok(Action::None)));
+                assert(cost(*old(self), *self, *f, Ok(Action::None)));
+            }
             return Ok(Action::None);
         };
         let result = match f.payload {
@@ -337,13 +345,16 @@ impl Streams {
         if bytes.len() > 65_536 - self.block.bytes.len() {
             return Err(Error::EnhanceYourCalm);
         }
-        // Avoid geometric growth beyond the per-block reserve.
-        self.block.bytes.reserve_exact(bytes.len());
-        self.block.bytes.extend_from_slice(bytes);
+        // A complete HEADERS borrows the codec's frame. Only fragments need storage.
+        if !matches!(f.payload, Payload::Headers(_)) || f.flags & 4 == 0 {
+            // Avoid geometric growth beyond the per-block reserve.
+            self.block.bytes.reserve_exact(bytes.len());
+            self.block.bytes.extend_from_slice(bytes);
+        }
         #[cfg(verus_only)]
         proof! {
             if f.payload is Headers {
-                assert(self.block.bytes@ =~= bytes@);
+                assert(self.block.bytes@ =~= if f.flags & 4 == 0 { bytes@ } else { Seq::<u8>::empty() });
                 if f.flags & 32 != 0 || (!present(old(self).live@,id) && (id <= old(self).high || old(self).cut.is_some())) {
                     assert(paid(*old(self), *self, 5));
                 }
@@ -456,7 +467,7 @@ impl Streams {
     }
 
     // An absent odd ID below the high-water mark is terminal, including gaps.
-    #[cfg_attr(verus_only, verus_spec(r => ensures
+    #[cfg_attr(verus_only, verus_spec(r => requires indexed(self.live@, self.order@), ensures
         r.is_ok() == (id % 2 == 1 && id <= self.high),
         r.is_ok() ==> r.unwrap().is_some() == present(self.live@,id),
         r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap() < self.live.len()
@@ -519,7 +530,9 @@ impl Streams {
         }
         if self.live.is_empty() {
             self.live.reserve_exact(MAX);
+            self.order.reserve_exact(MAX);
         }
+        self.order.push(self.live.len() as u8);
         self.live.push(Stream {
             id,
             ends: Ends {

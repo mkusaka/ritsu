@@ -1,4 +1,7 @@
 //! HTTP/2 server pilot and independent replay client. See docs/http2-measure.md.
+#[path = "h2bench/cost.rs"]
+mod cost;
+
 use bytes::Bytes;
 use http_body_util::BodyExt;
 use hyper::{
@@ -70,6 +73,9 @@ async fn check(mut body: Incoming, expected: usize) -> Result<()> {
 }
 fn sizes(path: &str) -> Option<(usize, usize)> {
     match path {
+        "/cost/get1" | "/cost/get30" | "/cost/burst100" => Some((0, 0)),
+        "/cost/reply1k" => Some((0, 1024)),
+        "/cost/post16k" => Some((16384, 0)),
         "/upload" => Some((MIB, 64)),
         "/download" => Some((0, GIB)),
         "/download1m" => Some((0, MIB)),
@@ -79,11 +85,18 @@ fn sizes(path: &str) -> Option<(usize, usize)> {
     }
 }
 async fn native_reply(mut x: RequestExchange) -> std::result::Result<(), ritsu_http::Error> {
+    let path = x.request().path();
     let (mut input, mut output) =
-        sizes(x.request().path()).ok_or(ritsu_http::Error::InvalidState("bad script"))?;
+        sizes(path).ok_or(ritsu_http::Error::InvalidState("bad script"))?;
+    let cost = path.starts_with("/cost/");
+    let upload = input != 0;
     x.limit_body(input as u64);
     while input > 0 {
-        let n = x.read_chunk().await?.len();
+        let chunk = x.read_chunk().await?;
+        if cost && chunk.as_slice() != &CHUNK[..chunk.len()] {
+            return Err(ritsu_http::Error::InvalidState("wrong upload"));
+        }
+        let n = chunk.len();
         if n == 0 {
             return Err(ritsu_http::Error::InvalidState("short body"));
         }
@@ -91,7 +104,16 @@ async fn native_reply(mut x: RequestExchange) -> std::result::Result<(), ritsu_h
             .checked_sub(n)
             .ok_or(ritsu_http::Error::InvalidState("long body"))?;
     }
-    x.read(&mut [0]).await?;
+    if cost {
+        if upload && x.read(&mut [0; 1]).await? != 0 {
+            return Err(ritsu_http::Error::InvalidState("long body"));
+        }
+        if output == 0 {
+            return x.respond(ritsu_http::Response::new(Status::OK)).await;
+        }
+    } else {
+        x.read(&mut [0]).await?;
+    }
     x.start(Status::OK, Headers::new(), Some(output as u64))
         .await?;
     while output > 0 {
@@ -106,7 +128,12 @@ type Reply = Pin<Box<dyn Future<Output = Result<Response<Payload>>> + Send>>;
 fn reply(req: Request<Incoming>) -> Reply {
     Box::pin(async move {
         let (input, output) = sizes(req.uri().path()).ok_or("bad script")?;
-        check(req.into_body(), input).await?;
+        let cost = req.uri().path().starts_with("/cost/");
+        if cost {
+            cost::check(req.into_body(), input).await?;
+        } else {
+            check(req.into_body(), input).await?;
+        }
         Ok(Response::new(Payload(output)))
     })
 }
@@ -140,7 +167,7 @@ fn signal(text: impl std::fmt::Display) {
     println!("{text}");
     std::io::stdout().flush().unwrap()
 }
-fn server(arm: &str, cert: &str, workers: usize, matched: bool) -> Result<()> {
+fn server(arm: &str, cert: &str, workers: usize, matched: bool, cost: bool) -> Result<()> {
     let tls = if cert != "-" {
         let own = rcgen::generate_simple_self_signed(["localhost".to_owned()])?;
         std::fs::write(cert, own.cert.der())?;
@@ -158,7 +185,12 @@ fn server(arm: &str, cert: &str, workers: usize, matched: bool) -> Result<()> {
         s.set_nodelay(true)?;
         Ok((s, tls.clone()))
     };
-    signal(listener.local_addr()?.port());
+    let port = listener.local_addr()?.port();
+    if cost {
+        signal(format_args!("listen,{},{port}", std::process::id()));
+    } else {
+        signal(port);
+    }
     match arm {
         "tokio" => {
             let rt = runtime(workers)?;
@@ -214,7 +246,12 @@ fn server(arm: &str, cert: &str, workers: usize, matched: bool) -> Result<()> {
                     rt.spawner(),
                     config,
                     stop,
-                    |s| async move { Ok((s, Protocol::H2)) },
+                    move |s| async move {
+                        if cost {
+                            s.set_nodelay(true)?;
+                        }
+                        Ok((s, Protocol::H2))
+                    },
                     native_reply,
                 ))?;
             }
@@ -454,6 +491,8 @@ fn recorded_schedules() {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     match args[1].as_str() {
+        "cost-server" => server(&args[2], "-", 1, true, true),
+        "cost-peer" => runtime(1)?.block_on(cost::peer(args[2].parse()?, &args[3], &args[4])),
         "client" => {
             runtime(2)?.block_on(client(args[2].parse()?, &args[3], Script::parse(&args[4])?))
         }
@@ -462,6 +501,7 @@ fn main() -> Result<()> {
             &args[2],
             args[3].parse()?,
             args.get(4).is_some_and(|v| v == "matched"),
+            false,
         ),
     }
 }

@@ -73,6 +73,23 @@ fn representations() {
     }
 }
 
+#[test]
+fn regular_static_names_do_not_repeat() {
+    for (i, &(name, _)) in tables::STATIC.iter().enumerate() {
+        if !name.starts_with(b":") {
+            assert!(!tables::STATIC[i + 1..]
+                .iter()
+                .any(|&(other, _)| other == name));
+        }
+    }
+    let mut length = field(b"content-length", b"0");
+    assert_eq!(encode(Head, &[length.clone()]).unwrap(), b"\x0f\x0d\x010");
+    length.sensitive = true;
+    assert_eq!(encode(Head, &[length]).unwrap(), b"\x1f\x0d\x010");
+    assert_eq!(encode(Head, &[field(b"date", b"")]).unwrap(), b"\xa1");
+    assert_eq!(encode(Head, &[field(b":status", b"404")]).unwrap(), b"\x8d");
+}
+
 fn corpus(section: usize, i: usize) -> Vec<u8> {
     std::fs::read(format!("../../fuzz/corpus/hpack/c{section}-{i}")).unwrap()
 }
@@ -175,6 +192,26 @@ fn appendix_b_every_code_at_every_bit_offset() {
             Err(Compression)
         );
     }
+}
+
+#[test]
+fn repacking_retains_the_newest_entries_and_reuses_block_storage() {
+    let mut decoder = Decoder::default();
+    let mut wire = vec![0x40, 1, b'x', 100];
+    wire.resize(104, 0);
+    decoder.packed(Head, &wire).unwrap();
+    let data = decoder.scratch.text.as_ptr();
+    for n in 1..=255 {
+        wire[4] = n;
+        decoder.packed(Head, &wire).unwrap();
+        assert_eq!(decoder.scratch.text.as_ptr(), data);
+        assert!(decoder.entries.text.len() <= 8192);
+    }
+    // 30 entries at 133 bytes each. Probe both ends after multiple repacks.
+    let fields = decoder.decode(Head, &[190, 219]).unwrap();
+    assert_eq!(fields[0].value[0], 255);
+    assert_eq!(fields[1].value[0], 226);
+    assert_eq!(decoder.decode(Head, &[220]).err(), Some(Compression));
 }
 
 #[test]

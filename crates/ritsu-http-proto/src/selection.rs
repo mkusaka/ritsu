@@ -17,7 +17,7 @@ use vstd::{
 /// Debug output hides the values of Authorization, Proxy-Authorization, Cookie,
 /// Set-Cookie, Sec-WebSocket-Protocol and names passed to
 /// [mark_sensitive](Self::mark_sensitive). It shows all others.
-#[derive(Clone, Default)]
+#[derive(Default)]
 #[cfg_attr(verus_only, verus_verify)]
 pub struct Headers {
     /// Entries in order, each with three lengths in front. A
