@@ -129,6 +129,8 @@ on every report.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 
+**A nonblocking wait can still consume someone else's wake.** Before letting another worker scan a kernel queue, separate transferable readiness from private park and retirement bells. A bounded drain also needs a way to observe the remainder without another arrival. The [Linux trial](few-cpus.md) uses level readiness of an inner epoll set; it assumes kernel progress and does not protect against a blocking poll.
+
 **Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
 
 **Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.

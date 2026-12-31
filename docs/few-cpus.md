@@ -36,3 +36,27 @@ These fixed residuals still miss the limit. This is neither a latency prediction
 ## Screen matrix
 
 Use `prototype.yml` on `ubuntu-24.04` and `github-arm64`, three hosts each, two workers, five complete rotating rounds of 10 s. The arms are `ritsu,tokio,proto-lazy,proto-lazy-shards,proto-lazy-few,proto-lazy-few-shards`. The last two add only `few-cpus` to the corresponding control build. Use `quota` for one and half a CPU; require nonzero throttling on the latter. In `any`, repeat all six arms with `@c1` and `@c2` for `tail-busy|tail-block|single-5000(-64)?|blocked-worker-(first|series)`. The blocked socket and light cells compare all six; the separate first/series movable-child probes apply only to prototypes. Keep the [help, launch and rate limits](shard-lookout.md), including 12 ms first and twice lazy series; flag any degradation for repeat, not adoption. Report each host's median of same-round ratios to present and to its layout control. Reference IQR above 10%, launch p99 over 100 µs, invalid placement, missing samples or wrong replies disqualify a cell. Use `quota-trace` separately (one 2 s round per host); check calibration and joins as for the [original trace](one-cpu-tail.md), then compare `trace_local_polls / trace_matched_wakes`, actual `sweeps`, readiness-to-wake and wake-to-poll residuals. No counters in the timing arms.
+
+## Enough CPUs: count the selected path
+
+Linux ARM64, official Rust 1.101.0, `02a72f5d`, two workers on CPUs 0 and 1. For `turn_counts` run `taskset -c 0,1 cargo +stable test --locked -p ritsu-core-proto --features counters,lazy-role --test turn_counts -- --nocapture`; repeat with `few-cpus` instead of `lazy-role`, then both with `,own-event-queues` appended. For each layout and build, 1,000 self-wakes cost **1,000 polls and 1,000 queue locks**. Calls, offers, moves, sleeps, lookout locks, fetches and role misses were all zero. Both trials recorded **zero sweeps**. At one CPU the empty-shard control path in the trial counted 16 sweeps (no active sources to fetch); the empty shared driver correctly skipped them.
+
+Run the [server-only harness](echo-cost.md) at the same revision with the switch off and on:
+
+```sh
+for flag in --few-cpus ''; do
+  taskset -c 0,1 python3 -B perf/echo-cost.py --ref 02a72f5d --core proto-lazy \
+    --core proto-lazy-shards --op echo --mode park --mode stream --sizes 512 1024 2048 $flag
+done
+```
+
+The complete series validated all 24 samples twice. Both builds used only `Asleep<false>`. Across every size and mode the shared layout made **1 epoll creation, 4 control calls, 1 eventfd and 1 timerfd**; shards made **2, 6, 2, 2**, respectively. Neither armed a timerfd or executed a split wait or sweep. In the parked shard runs `Duty::sleep_owned` counted **111,943 and 223,559** exclusive instructions at 1,024 and 2,048 replies in *both* builds (109 per incremental reply). An earlier incomplete series failed the park detector and is not used.
+
+| Echo | Control Ir/reply, early → late | Trial Ir/reply, early → late |
+| --- | ---: | ---: |
+| Shared, stream | 572.30 → 567.76 | 562.42 → 560.89 |
+| Shards, stream | 560.79 → 554.03 | 550.80 → 567.97 |
+| Shared, parked | 4,199.13 → 3,730.61 | 3,687.99 → 4,354.87 |
+| Shards, parked | 3,066.03 → 3,091.77 | 3,119.10 → 3,238.07 |
+
+The unchanged counts are **scheduler operations and kernel setup**, not a claim of identical whole-process instructions. Shared parked slopes drift beyond 5% in both builds; the patrol and `has_work` counts vary. The late parked shard total is 4.7% higher even with identical owned sleep cost. Inlining also differs (`enter_owner` has a separate symbol in the trial). Retain the two-CPU timing guard. No local CPU or latency inference.

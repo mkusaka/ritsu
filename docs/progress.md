@@ -4103,3 +4103,18 @@ counts do not measure CPU or latency. The affected check passed 34/34, with
 kernel scheduling assumptions remain, as do the joined proof gaps. Do the
 paired free x64 and ARM64 screens pass both ordinary CPU and p99 and the
 blocked-worker help limits?
+
+## 2026-12-31 — Active event collection above CPU count
+
+[Design, replay, counts and screen](few-cpus.md). `few-cpus` is a Linux
+trial, not a replacement. With one CPU, `active_reader` exercised the real
+kernel for both layouts with the peer blocked. `split_wait` checks Loom
+schedules and six wrong variants. Its separate Verus model verifies two
+lemmas assuming kernel isolation and the token protocol; it does not verify
+Linux. At two CPUs both layouts kept 1,000 polls and locks per 1,000 ready
+turns and zero sweeps. Server-only counts also retained the same descriptor
+and registration costs. Whole-server instructions varied; shared parked
+slopes were unstable. `python3 -B perf/few_cpus.py` on the host 2 traces
+still gives 326 / 1,198 µs p99 for shared / owned with fixed residuals.
+Can the actual trial also reduce those residuals without regressing help,
+light CPU or the two-CPU tail?
