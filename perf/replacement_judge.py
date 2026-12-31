@@ -1,0 +1,398 @@
+"""Judge exact-revision replacement evidence; missing or unqualified evidence stays open."""
+import argparse
+from collections import Counter, defaultdict
+import csv
+import itertools
+import json
+import math
+from pathlib import Path
+import re
+from statistics import median, quantiles
+
+from baseline import CANDIDATE, MICRO, TAILS
+from protocells import CELLS, SHIPPED
+
+PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
+ARCHES = ('x86_64', 'aarch64')
+ARMS = ('ritsu', 'tokio', CANDIDATE)
+SERVICE_ARMS = ('present', 'tokio', 'candidate')
+
+
+def combine(items):
+    values = list(items)
+    return MISS if MISS in values else PASS if values and all(v == PASS for v in values) else OPEN
+
+
+def csv_rows(path):
+    with path.open(newline='') as f:
+        yield from csv.DictReader(f)
+
+
+def json_file(path):
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def num(value):
+    try:
+        n = float(value)
+        return n if math.isfinite(n) and n >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def has(row, *keys):
+    return all(num(row.get(k)) is not None for k in keys)
+
+
+def quiet(values):
+    lo, middle, hi = quantiles(values, n=4, method='inclusive')
+    return hi - lo <= .1 * middle
+
+
+def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None):
+    """Keep common rounds, select a reference from controls only, then read our arm."""
+    summary = []
+    for rounds in hosts.values():
+        matches = [row for row in rounds.values()
+                   if all(a in row and valid(row[a]) and has(row[a], *metrics) for a in arms)]
+        if len(matches) < 5:
+            continue
+        if not hard and any(not quiet([r[a][m] for r in matches]) for a in arms[:2] for m in metrics):
+            continue
+        if again and any(
+            any(again not in r or not valid(r[again]) or not num(r[arms[2]].get(m)) or not has(r[again], m) for r in matches)
+            or abs(median(num(r[again][m]) / num(r[arms[2]][m]) for r in matches) - 1) > .03 for m in metrics
+        ):
+            continue
+        columns = {m: tuple(median(num(r[a][m]) for r in matches) for a in arms) for m in metrics}
+        summary.append((columns, matches))
+    medians = {m: tuple(median(c[m][a] for c, _ in summary) for a in range(3)) for m in metrics} if summary else {}
+    # An architecture needs at least three hosts and no supplied host that silently vanished.
+    enough = len(summary) >= 3 and len(summary) == len(hosts)
+    failed = False
+    for metric, (direction, fraction, floor) in metrics.items():
+        if best and not enough:
+            continue
+        for columns, matches in summary:
+            p, t, c = columns[metric]
+            if best:
+                p, t, _ = medians[metric]
+            ref = t if best == 'tokio' else (min(p, t) if direction == '<' else max(p, t)) if best else p
+            bound = max(floor, fraction * ref)
+            values = [num(r[arms[2]][metric]) for r in matches] if hard else [c]
+            failed |= any(v > bound if direction == '<' else v < bound for v in values)
+    return MISS if failed else PASS if enough else OPEN, medians, len(summary)
+
+
+class Evidence:
+    def __init__(self, roots, revision):
+        self.revision = revision
+        self.samples = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+        self.census = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
+        self.counts, self.wakes, self.soaks, self.arrival, self.review, self.notes = [], defaultdict(list), [], {}, {}, []
+        files = set()
+        for root in roots:
+            found = {p.resolve() for p in root.rglob('*') if p.is_file()}
+            if not found:
+                self.notes.append(f'{root.name}: no artifact files')
+            files.update(found)
+        for p in sorted(files):
+            try:
+                self.ingest(p)
+            except (KeyError, ValueError, OSError, TypeError) as e:
+                self.notes.append(f'{p.parent.name}/{p.name}: invalid artifact ({e})')
+
+    def environment(self, path):
+        env = path.with_name('environment.txt')
+        if not env.is_file():
+            return None, None
+        text = env.read_text()
+        arch = next((a for a in ARCHES if re.search(rf'(?m)^host: {a}-unknown-linux-gnu$', text)), None)
+        return text.splitlines()[0] if text and 'release: 1.101.0' in text else None, arch
+
+    def provenance(self, path, revision, detail):
+        self.notes.append(f'{path.parent.name}/{path.name}: {detail}; '
+                          f'{"exact revision" if revision == self.revision else "not this revision"}')
+        return revision == self.revision
+
+    def series(self, key, host, rnd, arm):
+        return self.samples[key][host][rnd].setdefault(arm, {})
+
+    def ingest(self, path):
+        name = path.name
+        if name in ('any.csv', 'micro.csv', 'swap.csv', 'quota.csv', 'busy-trace.csv', 'quota-trace.csv'):
+            sha, arch = self.environment(path)
+            meta = json_file(path.with_name('baseline-build.json'))
+            rows = list(csv_rows(path))
+            if not self.provenance(path, sha, f'{len(rows)} baseline rows, {arch or "unknown arch"}') or not arch or not meta:
+                return
+            group = path.stem
+            if group in ('busy-trace', 'quota-trace') or meta['group'] != group or int(meta['rounds']) < 5:
+                return  # Never use traced or smoke timing as uninstrumented evidence.
+            width, host = int(meta['workers']), int(meta['host'])
+            if group != 'micro' and int(meta['window']) != 10000:
+                return
+            placement = json_file(path.with_name('placement.json'))
+            isolated = placement.get('physical_disjoint') is True
+            for row in rows:
+                data = self.series((group, arch, width, row['scenario']), host, int(row['round']), row['runtime'])
+                metric = row['metric']
+                data[metric] = None if metric in data else row['value']
+                data['isolated'] = isolated
+        elif name in ('protocol-cells.csv', 'memory.jsonl', 'overload.jsonl'):
+            protocol = name.endswith('.csv')
+            meta = json_file(path.with_name('protocol-build.json' if protocol else 'census-build.json'))
+            if not meta:  # The older overload screen has a different raw format.
+                if name == 'overload.jsonl':
+                    rows = [json.loads(line) for line in path.read_text().splitlines()]
+                    sha, arch = self.environment(path)
+                    build = json_file(path.with_name('baseline-build.json'))
+                    if (self.provenance(path, sha, f'{len(rows)} arrival-rate rows') and arch and
+                            CANDIDATE in build.get('runtimes', '').split(',')):
+                        by_arm = {r['arm']: r for r in rows}
+                        if set(by_arm) == {'new', 'present', 'tokio'} and len(rows) == 3:
+                            self.arrival[arch] = arrival_screen(by_arm)
+                return
+            rows = list(csv_rows(path)) if protocol else [json.loads(line) for line in path.read_text().splitlines()]
+            if not self.provenance(path, meta.get('candidate'), f'{len(rows)} service rows, {meta.get("arch")}'):
+                return
+            if (meta.get('mode') != 'prototype' or meta.get('present') != self.revision or meta.get('smoke')
+                    or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5 or not meta.get('server_cpus')
+                    or meta.get('client_cpu') in meta['server_cpus'].split(',')):
+                return
+            for row in rows:
+                host, rnd, arm = int(meta['host']), int(row['round']), row['arm']
+                if int(row['host']) != host:
+                    raise ValueError('host metadata differs from row')
+                if protocol:
+                    key = ('protocol', meta['arch'], int(meta['workers']), (row['protocol'], row['cell'], row['load']))
+                    data = self.series(key, host, rnd, arm)
+                    if data:
+                        data['valid'] = '0'
+                    else:
+                        data.update(row)
+                else:
+                    key = (path.stem, meta['arch'], int(row['workers']), row['protocol'], int(row['n']))
+                    self.census[key][host][rnd][arm].append(row)
+        elif name == 'samples.csv' and path.with_name('machine.json').is_file():
+            meta = json_file(path.with_name('machine.json'))
+            rows = list(csv_rows(path))
+            if not rows or 'cell' not in rows[0] or meta.get('arm') != CANDIDATE:
+                return
+            arch = {'aarch64': 'arm64', 'x86_64': 'x64'}.get(meta.get('arch'))
+            if (not self.provenance(path, meta.get('commit'), f'{len(rows)} busy rows, {arch}') or not arch
+                    or meta.get('shared') is not False or meta.get('toolchain') != '1.101.0'):
+                return
+            for row in rows:
+                if row['round'].isdigit():
+                    data = self.series(('spread', arch, int(row['workers']), row['cell']), path.parent.name,
+                                       int(row['round']), row['runtime'])
+                    metric = row['metric']
+                    data[metric] = None if metric in data else row['value']
+        elif name in ('candidate-tests.txt', 'prototype-counts.csv', 'core-soak.txt'):
+            text = path.read_text()
+            sha, arch = self.environment(path)
+            if not self.provenance(path, sha, f'{len(text.splitlines())} lines, {arch or "unknown arch"}'):
+                return
+            if name == 'candidate-tests.txt' and arch and 'test result: ok.' in text:
+                for width, kind, lo, hi in re.findall(r'lookout-delivery (1|2|8) (timer|socket) (\d+) (\d+)', text):
+                    self.wakes[arch, width, kind].append((int(lo), int(hi)))
+            elif name == 'core-soak.txt':
+                if 'arm=candidate\n' in path.with_name('environment.txt').read_text():
+                    self.soaks.append((text, path.with_name('environment.txt').read_text()))
+            elif name == 'prototype-counts.csv':
+                self.counts += [num(row['value']) for row in csv_rows(path)
+                                if row['runtime'] == CANDIDATE and row['metric'] == 'sleeping_task/worker/trivial/bytes']
+        elif name == 'replacement-review.json':
+            review = json_file(path)
+            if self.provenance(path, review.get('revision'), 'reviewed evidence'):
+                for gate, item in review.get('gates', {}).items():
+                    if item.get('status') in (PASS, MISS) and item.get('evidence'):
+                        value = item['status'] if gate not in self.review else combine((self.review[gate], item['status']))
+                        self.review[gate] = value
+
+    def get_review(self, *names):
+        return combine(self.review.get(n, OPEN) for n in names)
+
+    def cell(self, key, metrics, valid, *, arms=ARMS, **kwargs):
+        status, medians, n = paired(self.samples.get(key, {}), arms, metrics, valid, **kwargs)
+        if medians:
+            values = ', '.join(f'{m} ' + '/'.join(f'{v:.4g}' for v in vals) for m, vals in medians.items())
+            print(f'# {key}: {status}, {n} qualified hosts; medians present/Tokio/candidate: {values}')
+        return status
+
+    def census_cell(self, key, phases, valid):
+        hosts = self.census.get(key, {})
+        complete, failed = 0, False
+        for rounds in hosts.values():
+            n = 0
+            for arms in rounds.values():
+                candidate = arms.get('candidate', [])
+                failed |= any('failure' in r or num(r.get('errors')) not in (None, 0) for r in candidate)
+                if all(Counter(r.get('phase') for r in arms.get(arm, [])) == phases for arm in SERVICE_ARMS):
+                    failed |= not valid(candidate)
+                    n += 1
+            complete += n >= 5
+        return MISS if failed else PASS if len(hosts) >= 3 and complete == len(hosts) else OPEN
+
+
+def load_ok(row, *, spinning=False, tail=False, quota=False, paced=True):
+    if not row.get('isolated') or not has(row, 'replies', 'max_us') or not num(row['replies']):
+        return False
+    if not spinning and (not has(row, 'client_cpus') or num(row['client_cpus']) > .9):
+        return False
+    if paced and (not has(row, 'client_lag_us') or num(row['client_lag_us']) > 100):
+        return False
+    if tail and (not has(row, 'latency_samples') or num(row['latency_samples']) < 100000):
+        return False
+    return not quota or (has(row, 'nr_throttled', 'nr_periods', 'throttled_usec') and num(row['nr_throttled']) > 0)
+
+
+def arrival_screen(by_arm):
+    if any(len(arm.get('trials', [])) != 3 or {trial.get('factor') for trial in arm['trials']} != {1.2, 2, 10}
+           or any(trial.get('void') is not False for trial in arm['trials']) or arm.get('storm', {}).get('void') is not False
+           for arm in by_arm.values()):
+        return OPEN
+    row = by_arm['new']
+    return PASS if (row.get('returned') is True and row.get('storm_complete') is True and all(
+        has(t, 'recovered_s') and num(t['recovered_s']) <= 20 and num(t['high']['outcomes'].get('busy'))
+        for t in row['trials'])) else MISS
+
+
+def drains(rows, memory):
+    ends = [r for r in rows if r['phase'] == ('drained' if memory else 'cycle-end')]
+    if len(ends) != 2 or any(not has(r, 'rss_bytes', 'sockets', 'descriptors') or
+                             any(r.get(k) != 0 for k in ('errors', 'tasks', 'timers', 'charged')) or
+                             r.get('accepted') != r.get('closed') for r in ends):
+        return False
+    first, last = ends
+    empty = next(r for r in rows if r['phase'] == 'empty')
+    if first['descriptors'] != last['descriptors'] or any(r['sockets'] != empty.get('sockets') for r in ends):
+        return False
+    if memory:
+        return all(has(r, 'sockets', 'tasks') and r['sockets'] == empty['sockets'] + r['n']
+                   and r['tasks'] >= r['n'] for r in rows if r['phase'] in ('idle', 'warm'))
+    peaks = (r for r in rows if r['phase'] == 'peak')
+    recovery = [num(r.get('recovery_seconds')) for r in rows if r['phase'] == 'recovery']
+    return (last['rss_bytes'] <= first['rss_bytes'] + 2**20 and len(recovery) == 2 and
+            all(r is not None and r <= 20 for r in recovery) and
+            all(r.get('timers') == 2 and r.get('charged') == 16 * 2**20 and r.get('tasks') == 10 for r in peaks) and
+            all(r.get('deadlines') == 2 * r['cycle'] and r.get('refused') == (r['n'] - 10) * r['cycle'] for r in ends))
+
+
+def judge(e):
+    slower = ('<', 1.10, 0)
+    fewer = ('>', .90, 0)
+    best_p99 = {'p99_us': ('<', 1.03, 0)}
+    best_cpu = {'cpu_us': ('<', 1.03, 0)}
+    best_rate = {'per_second': ('>', .97, 0)}
+    busy = lambda row: row.get('counts') == '1' and has(row, 'client_busiest') and num(row['client_busiest']) <= .9
+    cases = [('spread', 'arm64', w, 'closed, 1,000') for w in (8, 12)]
+    conditions = [
+        ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{CANDIDATE}@h32') for k in cases)),
+        ('2 CPU/reply, bursts and single arrivals', combine(e.cell(
+            ('any', a, 2, case), best_cpu, lambda row: load_ok(row, spinning=case.startswith('single')), best=True)
+            for a in ARCHES for case in ('even-paced', 'busy-worker', 'single-5000', 'single-5000-64'))),
+        ('3 busy throughput, including one accept task', combine(e.cell(k, best_rate, busy, best=b, again=f'{CANDIDATE}@h32')
+                                                                 for k in cases for b in (True, 'tokio'))),
+    ]
+    wakes = [e.wakes.get(k, []) for k in itertools.product(ARCHES, ('1', '2', '8'), ('socket', 'timer'))]
+    wake_status = combine(MISS if any(lo > 20_000_000 for lo, _ in rows) else
+                          PASS if rows and all(0 <= lo <= hi <= 20_000_000 for lo, hi in rows) else OPEN for rows in wakes)
+    soak = combine(MISS if re.search(r'(?m)^(LEFT |MEMORY |HANG:|SHUTDOWN:)', text) else
+                   PASS if 'ended without a finding' in text and
+                   max(map(int, re.findall(r'(?m)^(\d+)s seed=', text)), default=0) >= 9000 else OPEN
+                   for text, env in e.soaks if 'seconds=9000\n' in env)
+    conditions += [('4 socket and timer help within 20 ms', wake_status),
+                   ('5 shutdown proof and long soak', combine((soak, e.get_review('shutdown-proof', 'public-endurance')))),
+                   ('6 security, limits, tests and Miri', e.get_review('runtime-audit', 'protocol-audit', 'security-replay', 'miri'))]
+
+    def checked_protocol(row):
+        return (row.get('valid') == '1' and row.get('errors') == '0' and not row.get('failure') and
+                has(row, 'requests', 'client_cpu', 'lag99_ns') and num(row['requests']) > 0 and
+                num(row['client_cpu']) <= .9 and num(row['lag99_ns']) <= 100000)
+
+    def protocol(arch, kind, cell, load):
+        # Hosts may have one or two physical server cores. Do not combine different widths.
+        metrics = dict(cpu_ns_per_request=slower, p99_ns=slower, rps=fewer, upload_Bps=fewer, download_Bps=fewer)
+        if cell == 'fresh':
+            metrics |= dict(accepted_per_s=fewer, replied_connections_per_s=fewer)
+        keys = [('protocol', arch, w, (kind, cell, load)) for w in (1, 2)]
+        statuses = []
+        for k in keys:
+            if k in e.samples:
+                failed = any(num(r.get('candidate', {}).get('errors')) not in (None, 0)
+                             for host in e.samples[k].values() for r in host.values())
+                statuses.append(MISS if failed else e.cell(k, metrics, checked_protocol, arms=SERVICE_ARMS))
+        return combine(statuses)
+
+    protocols = combine(protocol(*k) for k in itertools.product(ARCHES, SHIPPED, CELLS, ('closed', 'paced')))
+    tail = combine(e.cell(('any', a, 2, case[0]), {'p999_us': slower},
+                          lambda r: load_ok(r, spinning=True, tail=True)) for a in ARCHES for case in TAILS)
+    bursts = combine(e.cell(('swap', a, 2, 'burst-after-rest'), {'burst_last_p99_us': slower},
+                            lambda r: r.get('isolated') and has(r, 'burst_send_p99_us', 'burst_first_p99_us', 'burst_max_us',
+                                                               'replies', 'client_cpu_share') and num(r['replies']) == 800
+                            and num(r['burst_send_p99_us']) < 1000 and num(r['client_cpu_share']) <= .9) for a in ARCHES)
+    quota = combine(e.cell(('quota', a, 2, scene), dict(p99_us=slower, p999_us=slower, cpu_us=slower, per_second=fewer),
+                           lambda r: load_ok(r, spinning=True, quota=scene == 'quota-half-cpu'))
+                    for a in ARCHES for scene in ('quota-one-cpu', 'quota-half-cpu'))
+    idle = combine(e.cell(('swap', a, w, scene),
+                          {'cpu_ms_per_second': ('<', 1.1, 1), 'activations_per_second': ('<', 1.1, 2)},
+                          lambda r: has(r, 'voluntary_per_second', 'registered') and
+                          num(r['registered']) == (0 if scene == 'idle-empty' else 64), hard=True)
+                   for a, w, scene in itertools.product(ARCHES, (2, 8), ('idle-empty', 'idle-sockets-and-timers')))
+    memory = combine(e.census_cell(('memory', a, w, kind, n), Counter(empty=1, idle=2, warm=2, drained=2),
+                                   lambda rows: drains(rows, memory=True)) for a, w, kind, n in
+                     itertools.product(ARCHES, (2, 8), ('h1', 'h1-tls', 'ws', 'h2'), (0, 1000, 5000)))
+    heap = combine(MISS if n > 256 else PASS for n in e.counts if n is not None)
+    overload = combine(e.census_cell(('overload', a, 2, 'h1', n),
+                                     Counter(empty=1, peak=2, drained=2, recovery=2, **{'await-deadlines': 2,
+                                             'recovered-window': 4, 'cycle-end': 2}), lambda rows: drains(rows, memory=False))
+                       for a, n in itertools.product(ARCHES, (12, 20, 100)))
+    lifecycle = combine(e.cell(('swap', a, w, 'lifecycle'), {}, lambda r: has(r, 'cycles', 'start_p99_us', 'start_max_us',
+                                                                              'shutdown_p99_us', 'shutdown_max_us')
+                              and num(r['cycles']) == 100) for a, w in itertools.product(ARCHES, (2, 8)))
+    for a, (case, *_) in itertools.product(ARCHES, MICRO):
+        if case.startswith(('spawn-', 'ping-pong-', 'channel-')):
+            e.cell(('micro', a, 2, case), {'ns': slower}, lambda r: True)  # Report-only timings.
+    screens = [
+        ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
+        ('2 sustained and after-rest tail', combine((tail, bursts))),
+        ('3 CPU shortage and comparative help', combine((quota, e.get_review('quota-help')))),
+        ('4 cross-worker primitives', e.get_review('primitive-correctness')),
+        ('5 idle-task heap and connection memory', combine((memory, heap, overload))),
+        ('6 quiet idle', idle),
+        ('7 overload and recovery', combine((overload, *(e.arrival.get(a, OPEN) for a in ARCHES),
+                                               e.get_review('overload-replay')))),
+        ('8 lifecycle and local work', combine((lifecycle, e.get_review('local-replay')))),
+        ('9 native platforms', e.get_review('platforms')),
+        ('10 proof/test/security coverage', e.get_review('coverage')),
+        ('11 public contract', e.get_review('public-contract')),
+        ('12 public rollback', e.get_review('public-rollback')),
+    ]
+    return conditions, screens
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--revision', required=True)
+    parser.add_argument('roots', type=Path, nargs='+', help='downloaded artifact directories (keep run directories separate)')
+    args = parser.parse_args()
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.revision) or any(not p.is_dir() for p in args.roots):
+        parser.error('use a full checkout revision and existing artifact directories')
+    e = Evidence(args.roots, args.revision)
+    for note in e.notes:
+        print(f'# {note}')
+    if not e.notes:
+        print('# No evidence files found.')
+    print(f'# Opt-in screen at {args.revision}; not a public-core adoption verdict.')
+    conditions, screens = judge(e)
+    for title, rows in (('Condition (task-core.md)', conditions), ('Screen (task-core-swap-checks.md)', screens)):
+        print(f'\n| {title} | Result |\n| --- | --- |')
+        for name, value in rows:
+            print(f'| {name} | {value} |')
+    return int(any(value == MISS for _, value in conditions + screens))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -31,6 +31,46 @@ public `ritsu` runtime is still the present core. Keep the shared, adaptive,
 owned and CPU-shortage controls for attribution; historical measurements do not
 qualify this combination.
 
+On an immutable published opt-in ref, `python3 perf/replacement_dispatch.py
+"$REF" "$SHA"` prints the run order. Use `--stage correctness` first, inspect
+actual checkout SHAs and results, then `smoke` and `screens`. It never submits a
+run. `diagnostics` is for a qualified miss; do not run `paid` after a cheap
+blocking failure. `endurance` includes the candidate core soak and labels the
+public-path replays that still exercise the present runtime on this branch.
+
+Download each run into its own directory and pass them to
+`python3 perf/replacement_judge.py --revision "$SHA" artifacts/*`. The first
+six rows implement the owner conditions; the next twelve are the companion
+screens. A qualified miss rejects the opt-in candidate; a pass on this branch
+is not approval of a public replacement. The judge records provenance and
+rejects smokes, old revisions, mismatched control builds, traces as timing
+samples, and insufficient or invalid pairs. `no verdict` is blocking for any
+required row. The process exit code is nonzero for a miss and does not encode
+readiness to replace the core. Keep the raw artifacts and runner logs.
+
+The prototype protocol and census jobs run exact same-revision fixed and
+prototype builds with common protocol code. Both Ritsu TLS arms use the socket's
+owned halves; the prototype uses its own Hyper spawn adapter and Linux I/O.
+The native HTTP/2 smoke is a regression of the unshipped stack, not a candidate
+measurement. The draft public compatibility contracts, comparative help under
+quota, and the unmatched primitive timings listed above still require reviews
+or their named follow-up workloads. Do not substitute the request trace for
+comparative help under throttling. Keep the one-CPU and ARM tail follow-up
+artifacts separate until their checkout and workload are qualified.
+
+For gates that cannot be read from numbers, add a reviewed
+`replacement-review.json` beside the downloaded artifacts. Use the full
+`revision` and a `gates` object whose entries contain `status` (`pass` or
+`miss`) and an `evidence` reference to the exact job, proof or reviewed ledger.
+Omit unresolved gates. The keys are `shutdown-proof`, `public-endurance`,
+`runtime-audit`, `protocol-audit`, `security-replay`, `miri`, `protocol-replay`,
+`quota-help`, `primitive-correctness`, `overload-replay`, `local-replay`,
+`platforms`, `coverage`, `public-contract` and `public-rollback`. This records
+manual dispositions, not overrides of raw timing or resource checks. For
+example, a green opt-in soak does not close `shutdown-proof` or
+`public-endurance`. The playbook below is still required on the eventual public
+replacement.
+
 ## Run order and commands
 
 Integrator only, on Actions. Set `REF` to the published, unchanged candidate ref and `SHA` to its full hash, `BASE` to its reviewed fixed predecessor; verify actual checkout SHAs in every artifact. The commands below use `ARMS=ritsu,tokio,proto` for the selectable prototype screen. Re-run with the three correct public-candidate arms and port the named harnesses before claiming adoption; keep client source identical. Stop at the first blocking failure, not just at a red workflow exit. No paid runs if a cheaper prerequisite fails.
