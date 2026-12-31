@@ -572,6 +572,7 @@ dependencies = [
  "base64",
  "getrandom 0.4.4",
  "ritsu",
+ "ritsu-http",
  "ritsu-http-proto",
  "sha1",
 ]
