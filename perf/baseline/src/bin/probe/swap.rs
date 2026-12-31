@@ -2,7 +2,12 @@ use std::{
     future::{pending, poll_fn, Future},
     io::Read,
     net::{TcpListener, TcpStream},
-    sync::mpsc::{channel, Sender},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        mpsc::{channel, Sender},
+        Arc,
+    },
     task::Poll,
     time::{Duration, Instant},
 };
@@ -54,7 +59,98 @@ impl Drop for Finished {
     }
 }
 
+const TURN: Duration = Duration::from_micros(100);
+const BLOCK: Duration = Duration::from_millis(50);
+
+/// What a wait is made of besides the clock: the throttled time of the cgroup, in µs, and the
+/// finished turns of the computing task.
+struct Marks {
+    stat: Option<PathBuf>,
+    turns: AtomicU64,
+    stop: AtomicBool,
+}
+
+impl Marks {
+    fn read(&self) -> (u64, u64) {
+        let throttled = self.stat.as_ref().map_or(0, |path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            let mut lines = text.lines();
+            let value = lines.find_map(|line| line.strip_prefix("throttled_usec "));
+            value.unwrap().parse().unwrap()
+        });
+        (throttled, self.turns.load(Relaxed))
+    }
+}
+
 pub type Job = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// How long a short task waits that a turn spawns before it blocks its thread, while another task
+/// computes. Prints a line for each: the wait in ns, the throttled µs and the computing turns in
+/// it. The last line has the short tasks that never ran, all turns, and the ns and the throttled µs
+/// of the whole sample.
+pub fn help(
+    count: usize,
+    start: impl Fn(Job),
+    spawn: fn(Job),
+    pause: fn(Duration) -> Job,
+    turn: fn() -> Job,
+) {
+    let marks = Arc::new(Marks {
+        stat: std::env::var_os("HELP_CPU_STAT").map(PathBuf::from),
+        turns: AtomicU64::new(0),
+        stop: AtomicBool::new(false),
+    });
+    let (begun, before) = (Instant::now(), marks.read().0);
+    // As in a server, a timer is always armed. A worker without any reads its clock less often.
+    start(pause(FAR));
+    let (stopped, computed) = channel();
+    let seen = marks.clone();
+    start(Box::pin(async move {
+        while !seen.stop.load(Relaxed) {
+            let start = Instant::now();
+            while start.elapsed() < TURN {
+                std::hint::spin_loop();
+            }
+            seen.turns.fetch_add(1, Relaxed);
+            turn().await;
+        }
+        stopped.send(()).unwrap();
+    }));
+    let ((ran, waits), (last, blocked)) = (channel(), channel());
+    let seen = marks.clone();
+    start(Box::pin(async move {
+        for round in 0..count as u64 {
+            pause(Duration::from_millis(round % 7)).await;
+            let (ran, seen) = (ran.clone(), seen.clone());
+            let (throttled, turns) = seen.read();
+            let ready = Instant::now();
+            spawn(Box::pin(async move {
+                let wait = ready.elapsed();
+                let now = seen.read();
+                ran.send((wait, now.0 - throttled, now.1 - turns)).unwrap();
+            }));
+            std::thread::sleep(BLOCK);
+        }
+        last.send(()).unwrap();
+    }));
+    // Ten times the blocks, for a throttled and slow machine. After it, what did not run is lost.
+    let _ = blocked.recv_timeout(10 * BLOCK * count as u32);
+    let seen: Vec<_> = (0..count)
+        .map_while(|_| waits.recv_timeout(LIMIT).ok())
+        .collect();
+    let (time, (throttled, turns)) = (begun.elapsed(), marks.read());
+    for (wait, throttled, turns) in &seen {
+        println!("{} {throttled} {turns}", wait.as_nanos());
+    }
+    let (lost, throttled) = (count - seen.len(), throttled - before);
+    println!("{lost} {turns} {} {throttled}", time.as_nanos());
+    if lost > 0 {
+        // A runtime that lost a task may not shut down either.
+        std::process::exit(0);
+    }
+    marks.stop.store(true, Relaxed);
+    computed.recv_timeout(LIMIT).unwrap();
+}
 
 pub fn lifecycle<R>(
     count: usize,
