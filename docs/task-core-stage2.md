@@ -221,8 +221,23 @@ on macOS: aggregate default capacity, a remote wake at full capacity,
 release during waker replacement, and withdrawal from a selected group
 admission. The fixed-only tests stayed intact. On both cores the supervision
 example needed an explicit unsupported result on non-Unix systems instead
-of importing Unix-only APIs. Windows cross-Clippy passed after that repair;
-native results are still pending.
+of importing Unix-only APIs. Windows cross-Clippy passed after that repair.
+The [native rehearsal](https://github.com/mkusaka/ritsu/actions/runs/52843564602)
+at `cd8a5dda` then passed portable TCP, UDP, timer and admission cases on
+Windows and all 71 doctests; 37 old-core assertions still failed. Linux x64
+and ARM64 each passed strict ring/direct mode, both public blocked-worker
+regressions and both scripted peer replays. Their full suites still had 42
+and 40 failures, respectively. This is bounded rehearsal evidence, not a
+pass of the final candidate or a service-latency result.
+
+The extra x64 descriptor census failure counted an epoll/eventfd/timerfd
+trio while the prior executor's final wake could still hold the queue.
+Snapshots returned to baseline after quiescence and showed no extra socket.
+The fixture at `0773a8c0` keeps one executor across the samples and also
+checks exact teardown, without a sleep, retry or weaker equality test.
+Repeat the unfiltered suites and the separately named portable checks in
+`rehearsal/new-core-4`; do not hide old-core failures or treat them as
+migration requirements.
 
 ### Second trial (historical)
 
