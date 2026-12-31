@@ -5,7 +5,10 @@ The existing private-window trial cuts a small held connection by about 24 KiB,
 but saves only about 6 KiB after 16 KiB uploads and adds a first-use allocation.
 It passes the steady allocation screen here, not the Linux CPU or p99 gate.
 The integrator can dispatch the [existing paired screen](tls-idle.md#warm-work-and-linux-comparison)
-unchanged. Do not use the cold count as a peer admission bound.
+unchanged before considering promotion to default. Do not use the cold count
+as a peer admission bound. The [post-bulk screen](#post-bulk-idle-reclamation)
+finds no trim rule that meets both the memory and busy-path requirements in the
+current adapter.
 
 ## Screen fixed before counting
 
@@ -122,7 +125,7 @@ between hyper and Ritsu.
 Reject returning an empty receive window on every park: the next request
 would need new storage, or the bounded pool would have to keep loans across
 suspensions with suffix ownership and exhaustion rules. Reject asking rustls to
-trim on every park as well: large requests would regrow the same buffer.
+trim on every park as well: a probe adds a session call even to busy reads.
 Keep the existing trial opt-in because a peer can force promotion and the
 post-promotion memory still exceeds the ordinary held count, while the
 first-use cost and actual socket p99 and CPU costs have not been cleared. No
@@ -140,7 +143,7 @@ limits, proof assumptions or runtime defaults changed in this lane.
   `prepare_read` can shrink an empty large vector, but only at the next
   `read_tls` call. Ritsu normally calls that after receiving ciphertext, not
   on every park; there is no public trim operation. Forcing trim before every
-  wait can reintroduce growth on recurring large records.
+  wait adds a session call even during active, fragmented reads.
 - The HTTP input vector holds plaintext (or just its capacity when drained).
   `Transport::relax` already releases empty HTTP buffers above 1 KiB. TLS does
   not allocate a second persistent plaintext scratch buffer per connection:
@@ -154,3 +157,156 @@ limits, proof assumptions or runtime defaults changed in this lane.
   allocation each time a hot connection needs a loan. The existing
   [private-window experiment](tls-idle.md) does not share buffers, change the
   maximum allocation that a peer can force, or demote repeatedly.
+
+## Post-bulk idle reclamation
+
+**Do not add a demotion rule to `ritsu_tls_idle`.** Even returning both
+adapter record buffers in the promoted trial saves at most **18,529 bytes**
+in this upload workload. The rustls deframer can account for another
+28,672 bytes, but the adapter has neither a supported trim operation nor a
+pre-expiry idle notification. A synthetic read can move the existing shrink
+forward; doing it at each park adds work, and a separate deadline adds timer
+work even to busy connections that wait for another fragment.
+
+### Screen and size bound
+
+Use the same promoted opt-in as the control, not the unflagged build or the
+cold connection. Require at least 20 KiB (20,480 requested bytes) less **with
+the connection still open and no more input**. In bulk / idle / bulk, allow
+at most one extra allocation or reallocation per idle period relative to the
+control, exact bytes and unchanged EOF, and no extra per-record or per-wait
+work on busy connections. Keep private record storage, plaintext clearing
+and all limits. This section counts retained capacity and operations, not
+RSS or time.
+
+| Reclamation at the measured post-bulk park | Bytes saved | Current bytes left | Proto bytes left |
+| --- | ---: | ---: | ---: |
+| Promoted opt-in, unchanged | 0 | 59,299 | 57,923 |
+| Reset private input from 18,432 to 256 | 18,176 | 41,123 | 39,747 |
+| Free all adapter input and 97 bytes of output (upper bound) | 18,529 | 40,770 | 39,394 |
+| Shrink empty rustls deframer from 32,768 to 4,096 (prediction) | 28,672 | 30,627 | 29,251 |
+| Shrink the deframer and reset private input (prediction) | 46,848 | 12,451 | 11,075 |
+
+These are deltas applied to the earlier census, not new HTTPS candidate
+measurements. Even the adapter upper bound misses 20 KiB by 1,951 bytes
+(and 20,000 bytes by 1,471). It also ignores the two buffers' next-use
+allocations. The large adapter offer can go away only once the receiver has
+no unread suffix and no read is borrowing its slice; returning to 256 bytes
+can split the first ready receive and costs one promotion when the offer
+fills. A suspended send owns its output; only an empty idle send buffer may
+be released. Neither the HTTP vector (already relaxed) nor the drained
+rustls plaintext queue has another large block in this census. Persistent
+frame and session bookkeeping are not empty record storage. The bound applies
+to reclamation of the current adapter's idle buffers for this workload, not
+to a replacement ingestion design or workloads with large retained output.
+
+### What rustls exposes
+
+In rustls 0.23.49, [`read_tls`][read-tls] calls `prepare_read` on its private
+[deframer][deframer] before calling `Read::read`. When empty, that can shrink
+its existing allocation to 4,096 bytes. `process_new_packets` and draining
+`reader()` do not shrink it; `set_buffer_limit` governs the two **outgoing**
+queues. An empty adapter slice or `wants_read()` does not tell the caller
+whether there is a partial record inside rustls. The unbuffered rustls API
+uses caller-owned buffers from handshake onward; it is not a conversion of
+this established buffered connection. A switch would change the adapter's
+handshake, read, write and cancellation paths, not just idle handling.
+
+A synthetic `Read` that returns `Err(WouldBlock)` without touching the
+socket runs the same preparation. With a drained deframer, the next real
+read would have run the shrink anyway. This can **move** the 32,768 → 4,096
+reallocation earlier without adding a whole growth cycle to bulk / idle /
+bulk. It is not a supported trim contract: on partial input preparation
+can grow capacity, and no call should substitute `Ok(0)` for `WouldBlock`
+because that sets rustls's transport EOF flag. Ritsu's normal ingest path
+expects a nonempty offer and maps read errors to a record-path failure; a
+synthetic probe would have to be separate from it under the session lock.
+
+A direct rustls allocation probe on stable 1.101.0 confirmed this for TLS
+1.2 and 1.3: feed and drain a 16 KiB record, run one synthetic read (or none
+for the control), then feed and drain a second record. The deframer held
+32,768 → 4,096 → 32,768 bytes with the probe versus 32,768 throughout the
+control's three snapshots. Both arms counted ten allocation calls including
+seven reallocations through the second drain. Probing after just one byte
+of the second record grew the buffer from 4,096 to 8,192 bytes instead.
+The probe checked exact plaintext and authenticated EOF; it did not run
+inside Ritsu's HTTP waits or measure whole-connection savings.
+
+### Hysteresis and why the trigger matters
+
+- **On `Pending` or every HTTP boundary:** no extra clock, but at least one
+  extra session lock and `read_tls` call per qualifying wait. `Pending`
+  also occurs in a busy fragmented transfer, while sending TLS output,
+  after an interruption, or on a cooperative yield. A wait is not an idle
+  period. Moving the shrink does not remove the extra call.
+- **After two small reads/records:** a counter needs an observation and
+  update/reset on the busy path. The two-small threshold avoids reacting to
+  one short read but never fires if the peer stops right after bulk. If the
+  next real read begins with an empty deframer, rustls already shrinks on it.
+- **One quiet deadline after parking:** gets the desired trigger with at
+  most one trim attempt per wait that reaches the threshold, not a release
+  on every park. With no suitable existing notification, even the
+  Pending-only version needs a deadline and one registration/removal pair
+  for each busy wait that arms the timer and finishes before it fires. A
+  worker sweep would likewise need tracking and visiting live connections.
+  The existing HTTP/1 idle timer closes the connection, so trimming on that
+  expiry saves no live memory. Reusing
+  its slot for an earlier first deadline could avoid a second timer on busy
+  HTTP/1 waits, but needs a transport idle hook and an original-deadline
+  handoff (including ready input, shutdown and the final idle probe); it is
+  not a TLS-local rule or an unchanged busy path.
+
+### Comparable implementations
+
+- **Hyper 1.13.1** lowers the *next reserve target* after [two small reads][hyper]
+  and grows it on a full read. The poll path calls `BytesMut::reserve` as
+  needed; this strategy does not directly shrink retained HTTP capacity.
+  The census uses [tokio-rustls 0.26.6][tokio-rustls] below Hyper, whose
+  direct `read_tls` adapter reaches preparation even on a socket poll that
+  returns `Pending`/`WouldBlock`, without a second ciphertext input vector.
+- **Deno v2.6.8** [uses][deno] `rustls-tokio-stream` 0.8.0. Its
+  [read loop][deno-loop] calls `read_tls` with a [direct `try_read`
+  adapter][deno-adapter] before registering read readiness on `WouldBlock`.
+  Empty deframer storage can shrink during that ordinary read attempt;
+  there is no post-bulk idle timer in that loop. Ritsu's direct-read trial
+  saw up to 82% more socket reads without a CPU benefit (decision 0126).
+  The generic `AsyncRead` transports cannot all use this synchronous bridge,
+  and Ritsu does not call transport code under its session lock.
+- **Chromium 142.0.7444.175** uses a [17 KiB per-direction BIO
+  capacity][chromium-socket]. Its [BIO adapter][chromium-bio] releases the
+  read buffer on `ReadIfReady` Pending or when consumed, and the write
+  buffer when the write ring drains. It creates storage on the next read
+  or write that needs it. Its pinned [BoringSSL][boring-buffer] also clears
+  the empty internal allocation after a read attempt and when [pending
+  application data is drained][boring-lib]. That relies on readiness and
+  buffer ownership contracts at both layers and accepts allocation at reuse;
+  it is not idle hysteresis with a warm private window.
+
+### What would reopen the decision
+
+An upstream buffered-rustls operation should shrink only a fully unused
+receive deframer under exclusive connection access. It should report
+whether it released storage, neither allocate/grow on a partial record nor
+poll I/O, and leave EOF, alerts, unread bytes and clearing unchanged. The
+existing next-read growth can then remain the control. This solves the
+storage ownership problem, not the idle signal: pair it with an existing
+owner-level notification that precedes close, or explicitly budget the
+extra timer/dispatch work. Do not change the adapter or proof boundaries
+on the strength of a private `prepare_read` side effect. If reopened, count
+warm reads, allocations and resumed bulk on both cores, then check idle
+versus arrival/shutdown, pending partial records, authenticated EOF and
+cancellation in both async and poll paths, and extend the transport proof
+for the new ownership/transition rule. No measurement here changes the
+admission bound or warrants changing the opt-in's default.
+
+[read-tls]: https://docs.rs/crate/rustls/0.23.49/source/src/conn.rs
+[deframer]: https://docs.rs/crate/rustls/0.23.49/source/src/msgs/deframer/buffers.rs
+[hyper]: https://docs.rs/crate/hyper/1.13.1/source/src/proto/h1/io.rs
+[tokio-rustls]: https://docs.rs/crate/tokio-rustls/0.26.6/source/src/common/mod.rs
+[deno]: https://github.com/denoland/deno/blob/7ab62a769be154c0926fe8be640d48674eb79614/ext/net/ops_tls.rs
+[deno-loop]: https://docs.rs/crate/rustls-tokio-stream/0.8.0/source/src/connection_stream.rs
+[deno-adapter]: https://docs.rs/crate/rustls-tokio-stream/0.8.0/source/src/adapter.rs
+[chromium-socket]: https://chromium.googlesource.com/chromium/src/+/302067f14a4ea3f42001580e6101fa25ed343445/net/socket/ssl_client_socket_impl.cc#84
+[chromium-bio]: https://chromium.googlesource.com/chromium/src/+/302067f14a4ea3f42001580e6101fa25ed343445/net/socket/socket_bio_adapter.cc
+[boring-buffer]: https://boringssl.googlesource.com/boringssl/+/91f3df0a20f6d3dd3e2f749b4a2730b68c3d585e/ssl/ssl_buffer.cc
+[boring-lib]: https://boringssl.googlesource.com/boringssl/+/91f3df0a20f6d3dd3e2f749b4a2730b68c3d585e/ssl/ssl_lib.cc#921
