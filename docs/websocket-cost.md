@@ -535,14 +535,26 @@ four-byte train and also fragmented and short-tail traffic before adopting.
 
 ## Deciding screen on free Linux runners
 
-The integrator dispatches once after publishing the candidate ref and making
-`websocket-cost.yml` dispatchable from the default branch. Use the original
-control for the isolated lane. If the candidate also includes the later
-interrupted-poll repair or other work, rebuild each compared stage with those
-same changes; do not attribute unrelated changes to the pair.
+Both arms must hold the same repair of interrupted polls and the same
+`perf/connmem/Cargo.lock`. The control of the merged candidate is therefore the
+exact main commit that it merged. A separate merge of main into the old control
+would have the same tree, but the workflow refuses it, because it is not an
+ancestor of the candidate. This pair decides:
 
 ```sh
-gh workflow run websocket-cost.yml --ref "$REF" \
+gh workflow run websocket-cost.yml --ref perf/websocket-shape \
+  -f present="$(git rev-parse 4056221c)" -f before="$(git rev-parse 25a92492)"
+```
+
+`25a92492` is the merge itself. The commits after it change no production code,
+so `stage-1` and the candidate should count the same.
+
+To attribute instructions to single cuts, run the stages from before the merge
+on a ref at `2ee07358`. They cannot join the run above, since main has changed the
+lockfile. Their paired screen compares code without the repair and decides nothing:
+
+```sh
+gh workflow run websocket-cost.yml --ref "$CUTS" \
   -f present="$(git rev-parse cc8e1b98)" \
   -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb) $(git rev-parse 04086f22) $(git rev-parse e1cac72f)"
 ```

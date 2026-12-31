@@ -4746,3 +4746,28 @@ with zero errors. Native and x86_64 Linux-target Clippy, 82 targeted
 WebSocket tests, the virtual-clock write-order test, six TLS tests and
 14 release wire-smoke cases passed. Next: measure the four-byte train and
 check small offers in the paired p99 screen.
+
+### Review and merge of the cuts
+
+2026-12-31 — The merge with main keeps the repeated look after a limit inside
+the write wait that commits its own result. Breaking one guarantee at a time
+in the merged tree fails a test or a proof for the write order, admission after a
+flush, key reservation, wait charge, header limits, role and mask bit,
+unfinished messages and every mask loop. Three gaps are closed: the start of a
+relative limit was only tested with the virtual clock, which always starts first;
+a short binary frame after a close was only covered by the proof; and Kani did not
+reach the 64-byte blocks of the trusted append. One new test counted flush
+attempts exactly and failed under load when the 1 ms retry came due early.
+
+Of the conditions of the no-op flush only "the whole chunk is written" protects
+data. An open read-ahead turn, a close and unfinished input only select the old
+path, and no test fails without them. `Upgraded` does not pass the capability on,
+so a WebSocket accepted through ritsu-http still polls its flush. The screen
+uses a plain `TcpStream` and says nothing about that case.
+
+The affected checks passed 9/9, including Kani with its planted defects. Stable
+1.101.0 compiles the echo task of `counts websocket` for x86_64 Linux to 1,984 bytes
+on main and 1,968 here; the connection stays at 864. That is a layout, not the
+allocator total that the 2,509-byte limit applies to, so the `counts` suite still
+has to pass on Linux. No speed was measured. Next: the
+[paired screen](websocket-cost.md#deciding-screen-on-free-linux-runners).

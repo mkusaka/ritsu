@@ -120,6 +120,8 @@ phase and tail handling.
 `append_matches_in_place` checks lengths 0–300, four phases and four prefix
 and capacity pairs against verified in-place masking. `ws_frames` compares
 encoded payloads with that same oracle for arbitrary keys and bytes.
+The Kani harnesses `websocket_mask_blocks` and `websocket_mask_wide_blocks` check
+two blocks of each width for every payload, key and one-byte prefix.
 
 ### WebSocket transport
 
