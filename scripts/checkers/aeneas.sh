@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prove the same two monotone END_STREAM bits as streams/rules.rs, not delivery.
+# Check production protocol decisions, not event delivery or I/O.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -15,26 +15,40 @@ if [[ $(uname) == Linux ]]; then
     printf 'path = "%s"\n' "$OCAMLPATH" > "$OCAMLFIND_CONF"
 fi
 cd "$work"
-source_file=$root/crates/ritsu-http-proto/src/h2/streams/rules.rs
+rules=$root/crates/ritsu-http-proto/src/h2/streams/rules.rs
+ports=$root/crates/ritsu-ws/src/port_steps.rs
+tls=$root/crates/ritsu-tls/src/stream/steps.rs
 translate() {
-    printf '#[path = "%s"] mod rules;\n' "$1" > state.rs
+    printf '#[path = "%s"] mod rules;\n#[path = "%s"] mod ports;\n#[path = "%s"] mod tls;\n' \
+        "${1:-$rules}" "${2:-$ports}" "${3:-$tls}" > state.rs
     charon rustc --preset aeneas --sysroot default --start-from crate::rules::finish \
+        --start-from crate::ports::has_residue --start-from crate::tls::handshake_exit \
         -- --crate-type lib --edition=2021 -A dead_code state.rs
     aeneas -no-progress-bar -backend coq state.llbc
     # The library and its inner module share a name. Qualify the notation import.
     python3 "$root/scripts/mutate.py" State.v State.v $'\nImport Primitives.' $'\nImport Primitives.Primitives.'
     coqc State.v
 }
-cp "$root/scripts/checkers/Finish.v" .
+reject() {
+    if coqc "$1.v" >failure 2>&1 || ! grep -F 'Unable to unify' failure; then
+        cat failure >&2
+        exit 1
+    fi
+    echo "Aeneas: rejected $2"
+}
+cp "$root/scripts/checkers/"{Finish,Transitions}.v .
 cp "$bin/backends/coq/Primitives.v" .
 coqc Primitives.v
-translate "$source_file"
-coqc Finish.v | tee assumptions
-grep -F 'Closed under the global context' assumptions
-python3 "$root/scripts/mutate.py" "$source_file" bad.rs 'was.remote || remote' 'was.remote && remote'
+translate
+{ coqc Finish.v; coqc Transitions.v; } | tee assumptions
+[[ $(grep -Fc 'Closed under the global context' assumptions) == 3 ]]
+python3 "$root/scripts/mutate.py" "$rules" bad.rs 'was.remote || remote' 'was.remote && remote'
 translate bad.rs
-if coqc Finish.v >failure 2>&1 || ! grep -F 'Unable to unify' failure; then
-    cat failure >&2
-    exit 1
-fi
-echo 'Aeneas: rejected lost remote END_STREAM'
+reject Finish 'lost remote END_STREAM'
+python3 "$root/scripts/mutate.py" "$ports" bad.rs 'pending || !finished' 'pending && !finished'
+translate '' bad.rs
+reject Transitions 'missing queued WebSocket residue'
+python3 "$root/scripts/mutate.py" "$tls" bad.rs 'finished && tickets && !failed' 'finished && tickets'
+translate '' '' bad.rs
+reject Transitions 'TLS tickets after handshake failure'
+echo 'Aeneas: 3 production functions proved; 3 planted defects rejected'
