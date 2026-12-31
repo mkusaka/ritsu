@@ -58,8 +58,7 @@ def count_summary(totals, receives, arms):
     candidate, tokio = [totals[TARGET_CASE, arm] for arm in ('candidate', 'tokio')]
     if not (stable(candidate) and stable(tokio)):
         outcome = 'no verdict (unstable instruction slope)'
-    elif not all(0 < receives[TARGET_CASE, arm] <= .25
-                 and receives[TARGET_CASE, arm] < receives['binary-4-single', arm]
+    elif not all(read_amortized(receives[TARGET_CASE, arm], receives['binary-4-single', arm])
                  for arm in ('candidate', 'tokio')):
         outcome = 'no verdict (train did not demonstrate read amortization)'
     else:
@@ -69,7 +68,16 @@ def count_summary(totals, receives, arms):
     yield 'Late receive syscalls/message (one outstanding → train; not kernel instructions):'
     for arm in arms:
         single, train = [receives[case, arm] for case in ('binary-4-single', TARGET_CASE)]
-        yield f'- {arm}: {single:.3f} → {train:.3f}'
+        yield (f'- {arm}: {slopes(*single)[1]:.3f} → {slopes(*train)[1]:.3f}'
+               f' ({train[-1]} counted receives in the {SIZES[-1]}-message train sample)')
+
+
+def read_amortized(train, single):
+    if min(train) <= 0 or min(single) <= 0:
+        return False
+    # All three trains can fit in one receive each, yielding a valid zero slope.
+    late = slopes(*train)[1]
+    return train[-1] / SIZES[-1] <= .25 and 0 <= late <= .25 and late < slopes(*single)[1]
 
 
 def workload(command, case, n):
@@ -174,7 +182,7 @@ def measure(candidate, present, stages):
                     if kind == 'Ir':
                         totals[case, arm] = slopes(a['TOTAL'], b['TOTAL'], c['TOTAL'])
                     else:
-                        receives[case, arm] = slopes(*(sum(s[call] for call in RECEIVE) for s in samples))[1]
+                        receives[case, arm] = tuple(sum(s[call] for call in RECEIVE) for s in samples)
                     print(f'verified {case}/{arm}/{kind}: {SIZES}', file=sys.stderr, flush=True)
                     sys.stdout.flush()
     with open(os.environ.get('GITHUB_STEP_SUMMARY', os.devnull), 'a') as report:

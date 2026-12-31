@@ -1,6 +1,6 @@
 import unittest
 
-from ws_counts import CASES, TARGET_CASE, count_summary, instructions, syscalls
+from ws_counts import CASES, SIZES, TARGET_CASE, count_summary, instructions, syscalls
 
 
 class Counts(unittest.TestCase):
@@ -31,7 +31,8 @@ totals: 24
     def test_target_uses_stable_unrounded_late_slopes(self):
         arms = ('candidate', 'tokio')
         totals = {(case, arm): (100, 100) for case in CASES for arm in arms}
-        receives = {(case, arm): .25 if case == TARGET_CASE else 1 for case in CASES for arm in arms}
+        receives = {(case, arm): tuple(n // 4 for n in SIZES) if case == TARGET_CASE else SIZES
+                    for case in CASES for arm in arms}
 
         def target(early, late, outcome):
             totals[TARGET_CASE, 'candidate'] = (early, late)
@@ -42,8 +43,11 @@ totals: 24
         target(120, 120.01, 'not met')
         target(120, 111, 'no verdict (unstable instruction slope)')
         target(-120, 120, 'no verdict (unstable instruction slope)')
-        receives[TARGET_CASE, 'tokio'] = .26
-        target(120, 120, 'no verdict (train did not demonstrate read amortization)')
+        receives[TARGET_CASE, 'tokio'] = (1, 1, 1)
+        target(120, 120, 'met')
+        for invalid in ((0, 0, 0), (1, 2, 1), (33, 66, 132), (40, 80, 140)):
+            receives[TARGET_CASE, 'tokio'] = invalid
+            target(120, 120, 'no verdict (train did not demonstrate read amortization)')
 
 
 if __name__ == '__main__':

@@ -352,10 +352,12 @@ function or syscall. Use `Ir/TOTAL` for the whole-server ratio, then rank by
 exclusive late slope and inspect any body whose slopes differ by more than
 5%. The Actions summary shows the same-arm early-to-late totals and the
 unrounded 1.20× verdict for the four-byte binary train. It refuses a verdict
-if either arm's total drifts by more than 5%, or if either arm has more than
-0.25 receiving syscalls per train message or fails to improve on the
-one-outstanding case. This confirms read amortization, not the boundaries
-of any particular TCP read. Do not use syscall counts as kernel instructions
+if either arm's total drifts by more than 5%, or if the late slope or raw
+512-message count exceeds 0.25 receiving syscalls per train message. The
+train must improve on one outstanding echo and have positive raw receive
+counts; a zero late slope is valid when the message train already fits in a
+fixed number of reads. This confirms read amortization, not the boundaries of
+any particular TCP read. Do not use syscall counts as kernel instructions
 or futex counts as all lock acquisitions.
 
 The job builds the same post-upgrade echo server with the unchanged lockfile on

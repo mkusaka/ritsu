@@ -4148,3 +4148,25 @@ The isolated `counts websocket` allocation probe on macOS, comparing
 payload allocation per echo and overlapping process-wide idle ranges
 (2,946.560–2,952.640 versus 2,948.160–2,954.560 bytes/connection). This is not a
 timing result or a pass of the Linux idle gate.
+
+### Wide fused mask copy
+
+2026-12-31 — `53abc069` uses four proved 16-byte XOR lanes per 64-byte
+iterator step, keeping the original narrow blocks and partial tail. The
+caller proves that both iterator widths append the same ordered bytes at
+the same phase under the existing iterator and allocation assumptions.
+A single indexed 64-byte XOR scalarized; the explicit lanes emitted
+vector XOR for both Linux targets. In an isolated stable release assembly
+probe the back-edge loop changed from 24 to 12 instructions per 64 bytes
+on arm64 and 22 to 16 on x86_64. This is static code shape, not measured
+instructions or CPU time for a server exchange.
+
+The affected checks passed 6/6 proofs; Stable 1.101.0 passed 74 targeted
+WebSocket tests and the six TLS WebSocket tests, plus native and x86_64
+Linux-target Clippy. The count workflow can isolate this cut after the
+previous stages. Next: measure the large binary gain and the 4-byte train
+separately. The latter does not enter the wide loop, and no evidence yet
+establishes the 1.20× target or the paired Linux adoption gates. A train
+that already fits in a fixed number of reads has a zero receive slope. The
+judge now accepts that case only with positive raw receives and the same
+0.25-per-message cap applied to both the raw largest sample and its slope.
