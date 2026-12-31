@@ -467,7 +467,7 @@ impl Streams {
     }
 
     // An absent odd ID below the high-water mark is terminal, including gaps.
-    #[cfg_attr(verus_only, verus_spec(r => ensures
+    #[cfg_attr(verus_only, verus_spec(r => requires indexed(self.live@, self.order@), ensures
         r.is_ok() == (id % 2 == 1 && id <= self.high),
         r.is_ok() ==> r.unwrap().is_some() == present(self.live@,id),
         r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap() < self.live.len()
@@ -530,7 +530,9 @@ impl Streams {
         }
         if self.live.is_empty() {
             self.live.reserve_exact(MAX);
+            self.order.reserve_exact(MAX);
         }
+        self.order.push(self.live.len() as u8);
         self.live.push(Stream {
             id,
             ends: Ends {

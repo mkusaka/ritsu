@@ -84,3 +84,57 @@ A grant hint never confers credit. Only the existing debit and grant rules
 can spend it. The 32-operation and byte budgets, control alternation, peer
 abuse limits and covering flush must survive. Do not assume the driver has
 only 100 rows: a protocol ID can retire before its driver's join or flush.
+
+### Index and selection rules
+
+A tree map looked attractive, but the available Verus `get` contract could
+not discharge the existing `no_unwind` obligation. Instead, append one byte
+per admission in increasing wire-ID order. Each byte addresses the dense
+protocol table. Binary search takes at most seven probes for 100 live IDs;
+the connection epoch still has to match. On swap removal, update the old
+tail's slot and erase the removed ID's byte. This moves at most 99 index
+bytes, not 99 stream records. The [stream proof](http2-proof.md) checks
+coverage, bounds, strict ID order, lookup, swap repair and the original
+credit and stale-key contracts. This is not a proof of driver scheduling.
+
+Only DATA (including padding) and release can make a stream grant newly
+due. Preserve the DATA stall indication across a write stall, mark nonzero
+consumption for recheck and clear the hint on examination. A connection
+grant still runs first, after control arbitration. A missed hint cannot be
+inferred from a zero count: the padding, coalescing and stall tests matter.
+Only `grant_coalesced` can transfer credit. SETTINGS and WINDOW_UPDATE affect
+send capacity; the next collect indexes commands anew. Within a write turn
+send windows only shrink, so a zero-credit payload can wait until then.
+
+The existing collect pass builds a 128-bit ready mask, with a tree set for
+higher driver indices. Seeking a candidate is constant inside the mask,
+logarithmic outside it. A cursor starts at row zero and visits the next
+candidate, wrapping exactly once. A failed bulk gather leaves the cursor
+at the predecessor; a pair cannot skip a smaller ready frame. Re-index a
+returned partial command after write. Apply one physical rotation before
+receipts, so reset, removal and admission see the old cyclic order. The
+indices do not survive the turn. The sparse-lap test compares against the
+full rotation order through 301 rows. No persistent driver queue or new
+notification contract is needed.
+
+These are lookup and candidate bounds, **not** a logarithmic bound on a
+whole driver turn. Collection, expiry, receipt and route lookups still
+visit rows; failed candidates can require more than one probe. The index
+shifts on removal and the one final rotation are bounded moves, not free.
+On the tested 64-bit build `Streams` is 336 bytes after A and 360 after B
+(376 previously); a protocol row stays 112. A connection with no admitted
+streams has no directory allocation; the first admission reserves 100
+bytes. The mask is turn-local. A retained driver row adds a grant flag,
+not a per-stream allocation.
+
+### First B replay and one follow-up
+
+The first B build wrote a membership bit on every row during collection,
+even when clearing an already empty bit. Late counts in the table's order
+were 34,798 / 57,217 / 38,790 / 50,302 / 28,089 / 32,392. The last two
+were 1.212× and 1.408× the matched reference. `Ready::set` alone accounted
+for 351 and 804 instructions in those two cases. During collection the set
+starts empty and a retired row is not entered, so a position cannot have
+been set before it is visited. Try inserting only candidates in that pass;
+expect fewer instructions in `set`, not necessarily in the whole server.
+During writes continue to clear old bits as well as set new ones.

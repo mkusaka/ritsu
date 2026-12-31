@@ -417,6 +417,8 @@ row itself only when new evidence confirms or refines it.
 | 0383 | 2026-12-31 | Validate stored HTTP/2 values in the packed header writer | open | One text pass replaces two for ordinary values, while pseudo-fields and joined Cookies retain their explicit check. | [Request cost](http2-request-cost.md#cut-4-validate-stored-http2-field-values-once) |
 | 0384 | 2026-12-31 | Start the HPACK search for length and Date at their static indices | open | Two probes replace 61 for the generated fields, without bypassing representation or never-index checks. | [Request cost](http2-request-cost.md#cut-5-start-the-generated-length-and-date-search-at-their-static-entries) |
 | 0385 | 2026-12-31 | Decode HPACK to reusable packed spans and publish the URI with the fields | open | One message buffer replaces two owned byte vectors per occurrence and a mailbox clone, while 8-byte spans let the decoder retain at most 128 independent dynamic entries. | [Shape](http2-shape.md#a-packed-decode) |
+| 0386 | 2026-12-31 | Use a tree map for HTTP/2 protocol slot lookup | rejected | The available lookup contract could not prove the existing no-unwind guarantee, so prefer a bounded 100-byte directory. | [Shape](http2-shape.md#b-ready-rows) |
+| 0387 | 2026-12-31 | Index protocol slots and schedule HTTP/2 grant and output candidates by cursor | open | At 100 live streams binary search needs at most seven probes, and a ready mask avoids rotating full rows for each failed grant probe. | [Shape](http2-shape.md#b-ready-rows) |
 
 ## Sources that disagree
 

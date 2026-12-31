@@ -57,6 +57,29 @@ fn layout() {
 }
 
 #[test]
+fn sparse_ids_survive_swap_removal_and_slot_reuse() {
+    let mut s = Streams::new(91);
+    let keys: Vec<_> = (0..100).map(|n| s.open(1 + 200_000 * n, false)).collect();
+    for n in 0..100 {
+        let key = keys[(n * 37) % 100];
+        assert!(s.queue(key, 1));
+        assert_eq!(s.writable(key), 1);
+        assert!(matches!(s.cancel(key), Ok(Action::Reset(..))));
+        s.control_sent();
+        assert_eq!(s.writable(key), 0);
+        assert!(!s.queue(key, 1));
+        if n % 2 == 0 {
+            let replacement = s.open(20_000_001 + n as u32 * 2, false);
+            assert!(s.queue(replacement, 2));
+            assert_eq!(s.writable(replacement), 2);
+            assert_eq!(s.grant(Some(key)), 0);
+        }
+        // Local reset credit refills with the simulated clock.
+        assert_eq!(s.tick((n + 1) as u64 * 20), Ok(Action::None));
+    }
+}
+
+#[test]
 fn server_states_and_late_frames() {
     for id in [1, 2, 3] {
         for p in [
