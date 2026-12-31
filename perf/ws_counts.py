@@ -26,6 +26,50 @@ CASES = {
     'text-65536': (65536, 1, 4),
 }
 SIZES = (128, 256, 512)
+TARGET_CASE = 'binary-4-train'
+RECEIVE = ('read', 'readv', 'recv', 'recvfrom', 'recvmsg', 'recvmmsg')
+
+
+def slopes(a, b, c):
+    return (b - a) / (SIZES[1] - SIZES[0]), (c - b) / (SIZES[2] - SIZES[1])
+
+
+def stable(pair):
+    early, late = pair
+    return early > 0 and late > 0 and abs(early - late) <= .05 * late
+
+
+def count_summary(totals, receives, arms):
+    def cell(pair):
+        early, late = pair
+        return f'{early:,.1f} → {late:,.1f}' + ('' if stable(pair) else ' *')
+
+    columns = ['Case', *arms, 'Candidate / Tokio (late)']
+    yield '### Server-only instructions per message (early → late)'
+    yield ''
+    yield '| ' + ' | '.join(columns) + ' |'
+    yield '| ' + ' | '.join(['---'] * len(columns)) + ' |'
+    for case in CASES:
+        candidate, tokio = [totals[case, arm] for arm in ('candidate', 'tokio')]
+        ratio = f'{candidate[1] / tokio[1]:.3f}×' if stable(candidate) and stable(tokio) else 'No verdict'
+        yield '| ' + ' | '.join([case, *(cell(totals[case, arm]) for arm in arms), ratio]) + ' |'
+    yield ''
+    yield 'An asterisk marks a nonpositive slope or more than 5% early/late drift.'
+    candidate, tokio = [totals[TARGET_CASE, arm] for arm in ('candidate', 'tokio')]
+    if not (stable(candidate) and stable(tokio)):
+        outcome = 'no verdict (unstable instruction slope)'
+    elif not all(0 < receives[TARGET_CASE, arm] <= .25
+                 and receives[TARGET_CASE, arm] < receives['binary-4-single', arm]
+                 for arm in ('candidate', 'tokio')):
+        outcome = 'no verdict (train did not demonstrate read amortization)'
+    else:
+        outcome = 'met' if 5 * candidate[1] <= 6 * tokio[1] else 'not met'
+    yield f'**1.20× target ({TARGET_CASE}): {outcome}.**'
+    yield ''
+    yield 'Late receive syscalls/message (one outstanding → train; not kernel instructions):'
+    for arm in arms:
+        single, train = [receives[case, arm] for case in ('binary-4-single', TARGET_CASE)]
+        yield f'- {arm}: {single:.3f} → {train:.3f}'
 
 
 def workload(command, case, n):
@@ -106,6 +150,7 @@ def measure(candidate, present, stages):
     arms = {'present': (present, 'ritsu')}
     arms.update((f'stage-{i}', (binary, 'ritsu')) for i, binary in enumerate(stages, 1))
     arms.update(candidate=(candidate, 'ritsu'), tokio=(candidate, 'tokio'))
+    totals, receives = {}, {}
     with tempfile.TemporaryDirectory(prefix='ws-counts-') as scratch:
         raw = Path(scratch) / 'profile'
         for case in CASES:
@@ -125,10 +170,16 @@ def measure(candidate, present, stages):
                     a, b, c = samples
                     for name in sorted(a.keys() | b.keys() | c.keys()):
                         out.writerow((case, arm, kind, name, a[name], b[name], c[name],
-                                      (b[name] - a[name]) / (SIZES[1] - SIZES[0]),
-                                      (c[name] - b[name]) / (SIZES[2] - SIZES[1])))
+                                      *slopes(a[name], b[name], c[name])))
+                    if kind == 'Ir':
+                        totals[case, arm] = slopes(a['TOTAL'], b['TOTAL'], c['TOTAL'])
+                    else:
+                        receives[case, arm] = slopes(*(sum(s[call] for call in RECEIVE) for s in samples))[1]
                     print(f'verified {case}/{arm}/{kind}: {SIZES}', file=sys.stderr, flush=True)
                     sys.stdout.flush()
+    with open(os.environ.get('GITHUB_STEP_SUMMARY', os.devnull), 'a') as report:
+        for line in count_summary(totals, receives, arms):
+            print(line, file=report)
 
 
 def main():

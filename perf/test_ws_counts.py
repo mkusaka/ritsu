@@ -1,6 +1,6 @@
 import unittest
 
-from ws_counts import instructions, syscalls
+from ws_counts import CASES, TARGET_CASE, count_summary, instructions, syscalls
 
 
 class Counts(unittest.TestCase):
@@ -27,6 +27,23 @@ totals: 24
         self.assertEqual(syscalls(trace.splitlines()), {'read': 12, 'write': 8, 'TOTAL': 20})
         with self.assertRaisesRegex(ValueError, 'incomplete'):
             syscalls(trace.replace('total 20', 'total 30').splitlines())
+
+    def test_target_uses_stable_unrounded_late_slopes(self):
+        arms = ('candidate', 'tokio')
+        totals = {(case, arm): (100, 100) for case in CASES for arm in arms}
+        receives = {(case, arm): .25 if case == TARGET_CASE else 1 for case in CASES for arm in arms}
+
+        def target(early, late, outcome):
+            totals[TARGET_CASE, 'candidate'] = (early, late)
+            self.assertIn(f'**1.20× target ({TARGET_CASE}): {outcome}.**',
+                          list(count_summary(totals, receives, arms)))
+
+        target(120, 120, 'met')
+        target(120, 120.01, 'not met')
+        target(120, 111, 'no verdict (unstable instruction slope)')
+        target(-120, 120, 'no verdict (unstable instruction slope)')
+        receives[TARGET_CASE, 'tokio'] = .26
+        target(120, 120, 'no verdict (train did not demonstrate read amortization)')
 
 
 if __name__ == '__main__':
