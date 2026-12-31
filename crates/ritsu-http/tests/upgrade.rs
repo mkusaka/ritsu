@@ -241,6 +241,7 @@ fn both_sides_switch_over_tcp_and_shutdown_waits_for_the_handler() {
     let stop = CancellationToken::new();
     let mut server = runtime.join_set();
     let config = ServeConfig::default();
+    let monitor = config.monitor.clone();
     let serving = serve(listener, runtime.spawner(), config, stop.clone(), echo);
     server.spawn(serving).ok().unwrap();
     within(async {
@@ -249,6 +250,8 @@ fn both_sides_switch_over_tcp_and_shutdown_waits_for_the_handler() {
         let Upgrade::Accepted(_, mut stream) = c.upgrade("/chat", &offer()).await.unwrap() else {
             panic!("refused");
         };
+        // Switch and Drop of scripts/models/Upgrade.tla: the 101 returns no place.
+        assert_eq!(monitor.stats().connections, 1);
         stop.cancel();
         for text in [&b"ping"[..], b"pong"] {
             Transfer::new(text).write_all(&mut stream).await.unwrap();
@@ -263,5 +266,6 @@ fn both_sides_switch_over_tcp_and_shutdown_waits_for_the_handler() {
         let (_, report) = server.join_next().await.unwrap();
         let report = report.unwrap().unwrap();
         assert_eq!((report.failed, report.aborted), (0, 0));
+        assert_eq!(monitor.stats().connections, 0);
     });
 }

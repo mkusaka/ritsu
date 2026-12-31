@@ -37,6 +37,17 @@ impl Location {
     }
 }
 
+proof fn restart_and_look(w: u64)
+    ensures (w & stock_word::RESTART) >> 32 == w >> 32,
+        (w & stock_word::RESTART) & stock_word::UNITS == w & stock_word::UNITS,
+        (w & stock_word::RESTART) & stock_word::STOPPED == 0,
+        w | 0 == w,
+{
+    assert((w & !0x8000_0000u64) >> 32 == w >> 32
+        && (w & !0x8000_0000u64) & 0x7fff_ffff == w & 0x7fff_ffff
+        && (w & !0x8000_0000u64) & 0x8000_0000 == 0 && w | 0 == w) by(bit_vector);
+}
+
 // Any failed cache credit must be returned to the room. In particular the
 // two callers may observe the same spare capacity but cannot both use it.
 fn credit_or_keep(word: &mut Location, credit: u64, limit: Option<u64>) -> (uncached: u64)

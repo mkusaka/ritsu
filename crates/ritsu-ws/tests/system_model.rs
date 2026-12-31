@@ -2,11 +2,13 @@
 mod common;
 use ritsu::io::{AsyncRead, AsyncWrite};
 use ritsu_http::{proto::Headers, ClientConnection, ConnectionConfig, Upgrade};
-use ritsu_ws::{frame::Role, Config, Error, WebSocket};
-use std::{future::pending, io, time::Duration};
+use ritsu_ws::{frame::Role, Config, Error, Message, WebSocket};
+use std::{future::pending, io, sync::Arc, time::Duration};
 
 struct Wire {
     early: bool,
+    messages: &'static [u8],
+    _seat: Arc<()>,
     reply: bool,
     flushed: bool,
     peer: bool,
@@ -15,9 +17,15 @@ struct Wire {
 
 impl AsyncRead for Wire {
     async fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        let head: Vec<u8>;
         let bytes: &[u8] = if self.reply {
             self.reply = false;
-            b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+            head = [
+                b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+                self.messages,
+            ]
+            .concat();
+            &head
         } else if self.peer {
             self.peer = false;
             b"\x88\x02\x03\xe8"
@@ -51,8 +59,15 @@ fn system_model_upgrade() {
         .split("\n\n")
     {
         common::run(async {
+            let seat = Arc::new(());
             let wire = Wire {
-                early: path.starts_with("Reply"),
+                early: !path.starts_with("Flush"),
+                messages: if path.starts_with("Coalesced") {
+                    b"\x81\x011\x81\x012"
+                } else {
+                    b""
+                },
+                _seat: seat.clone(),
                 reply: true,
                 flushed: false,
                 peer: false,
@@ -71,14 +86,26 @@ fn system_model_upgrade() {
             if path.contains("Timeout") {
                 cfg.close_timeout = Duration::ZERO;
             }
-            let mut ws = WebSocket::new(wire, Role::Client, cfg, rest).unwrap();
+            let mut ws = Some(WebSocket::new(wire, Role::Client, cfg, rest).unwrap());
             for line in path.lines() {
                 let fields: Vec<_> = line.split_whitespace().collect();
-                let [op, phase, flushed, _, _, frames] = fields[..] else {
+                let [op, phase, flushed, _, _, frames, _, consumed, connections] = fields[..]
+                else {
                     panic!("{line}")
                 };
+                if op == "Drop" {
+                    drop(ws.take());
+                    assert_eq!((phase, connections), ("Gone", "0"));
+                    assert_eq!(Arc::strong_count(&seat), 1);
+                    break;
+                }
+                let ws = ws.as_mut().unwrap();
                 match op {
-                    "Reply" | "Flush" => (),
+                    "Reply" | "Coalesced" | "Flush" => (),
+                    "ReadEarly" => assert_eq!(
+                        ws.recv().await.unwrap(),
+                        Some(Message::Text(consumed.into()))
+                    ),
                     "Switch" => assert_eq!(ws.get_ref().flushed, flushed == "TRUE"),
                     "Local" => ws.start_close(None),
                     "Peer" => ws.get_mut().peer = true,

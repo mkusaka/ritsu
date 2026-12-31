@@ -31,6 +31,11 @@ class Swap(unittest.TestCase):
         source = "use super::Io;\nuse crate::task::discard;\n"
         self.assertEqual(list(swaps(Path("polling.rs"), source)), [])
 
+    def test_test_only_files_are_not_mutated(self):
+        for path in ["driver_tests.rs", "io/removal_tests.rs", "ready/tests.rs"]:
+            self.assertEqual(list(swaps(Path(path), SOURCE)), [])
+        self.assertTrue(list(swaps(Path("io/test_clock.rs"), SOURCE)))
+
     def test_neighbors(self):
         found = [(line, name.split()[-3]) for line, name, _ in swaps(Path("room.rs"), SOURCE)]
         self.assertEqual(found, [(8, "before"), (8, "after"), (10, "after")])

@@ -144,6 +144,11 @@ fn controls(
                     census::snapshot(&counts, tasks());
                     continue;
                 }
+                #[cfg(feature = "census")]
+                "plant-census-leak" => {
+                    std::hint::black_box(Box::leak(Box::new([0x5a_u8; 16 * 1024])));
+                    continue;
+                }
                 "stats" => {}
                 _ => panic!("unknown controller command"),
             }
@@ -653,7 +658,7 @@ impl Peer {
         Ok(())
     }
 }
-fn barrier(label: &str) -> Result<()> {
+fn barrier(label: impl std::fmt::Display) -> Result<()> {
     line(label);
     let mut command = String::new();
     std::io::stdin().read_line(&mut command)?;
@@ -820,9 +825,16 @@ fn main() -> Result<()> {
             limit.parse()?,
             kind == "overload",
         ),
-        [mode, name, cert, port, n, kind] if mode == "census-client" => {
+        [mode, name, cert, port, n, kind, cycles] if mode == "census-client" => {
             let cell = Cell::parse(name, "64", "64")?;
-            tokio_runtime(1)?.block_on(census::client(cell, cert, port.parse()?, n.parse()?, kind))
+            tokio_runtime(1)?.block_on(census::client(
+                cell,
+                cert,
+                port.parse()?,
+                n.parse()?,
+                kind,
+                cycles.parse()?,
+            ))
         }
         [mode] if mode == "arm" => {
             line(ARM);

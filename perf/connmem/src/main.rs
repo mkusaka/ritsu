@@ -11,7 +11,7 @@ use std::{
     net::{TcpListener, TcpStream},
     pin::Pin,
     sync::{
-        atomic::{AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         Arc, Mutex,
     },
     task::{Poll, Waker},
@@ -26,6 +26,7 @@ const N: usize = 16 * (16384 + 1);
 struct Signal {
     parked: Mutex<Option<Waker>>,
     received: AtomicUsize,
+    established: AtomicBool,
 }
 impl Signal {
     fn sync(&self) {
@@ -40,10 +41,14 @@ impl Signal {
         drop(take());
     }
 }
-async fn watch(job: impl Future<Output = ()>, signal: Arc<Signal>) {
+async fn watch(job: impl Future<Output = ()>, signal: Arc<Signal>, kind: &str) {
     let mut job = std::pin::pin!(job);
     poll_fn(move |cx| {
-        owner("protocol");
+        owner(if kind == "https" && !signal.established.load(SeqCst) {
+            "tls-setup"
+        } else {
+            "protocol"
+        });
         assert!(job.as_mut().poll(cx).is_pending(), "unexpected close");
         owner("task");
         *signal.parked.lock().unwrap() = Some(cx.waker().clone());
@@ -57,11 +62,12 @@ fn boxed(f: impl Future<Output = ()> + Send + 'static) -> Job {
     owner("task");
     job
 }
-fn native<S: AsyncRead + AsyncWrite + PollRead + PollWrite + 'static>(
+fn native<S: AsyncRead + AsyncWrite + PollRead + PollWrite + 'static, T: ritsu_tls::Transport>(
     s: S,
     kind: &str,
     config: Arc<rustls::ServerConfig>,
     signal: Arc<Signal>,
+    split: fn(S) -> T,
 ) -> Job {
     match kind {
         "timer" => boxed(async move {
@@ -75,6 +81,28 @@ fn native<S: AsyncRead + AsyncWrite + PollRead + PollWrite + 'static>(
         "h1" => boxed(async move {
             ServerConnection::new(s, Default::default())
                 .run(&|mut x| async move { x.respond(Response::new(Status::OK)).await })
+                .await
+                .unwrap();
+        }),
+        "https" => boxed(async move {
+            let io = ritsu_tls::Acceptor::new(config)
+                .accept(split(s))
+                .await
+                .unwrap();
+            owner("protocol");
+            signal.established.store(true, SeqCst);
+            ServerConnection::new(io, Default::default())
+                .run(&|mut x| async move {
+                    let mut body = [0; 1024];
+                    loop {
+                        let n = x.read(&mut body).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        assert!(body[..n].iter().all(|&b| b == 42));
+                    }
+                    x.respond(Response::new(Status::OK)).await
+                })
                 .await
                 .unwrap();
         }),
@@ -129,6 +157,30 @@ fn reference(
                 .await
                 .unwrap();
         }),
+        "https" => boxed(async move {
+            use http_body_util::BodyExt;
+            let io = tokio_rustls::TlsAcceptor::from(config)
+                .accept(s)
+                .await
+                .unwrap();
+            owner("protocol");
+            signal.established.store(true, SeqCst);
+            let service = hyper::service::service_fn(
+                |req: hyper::Request<hyper::body::Incoming>| async move {
+                    let mut body = req.into_body();
+                    while let Some(frame) = body.frame().await {
+                        assert!(frame?.into_data().unwrap().iter().all(|&b| b == 42));
+                    }
+                    Ok::<_, hyper::Error>(hyper::Response::new(
+                        http_body_util::Empty::<bytes::Bytes>::new(),
+                    ))
+                },
+            );
+            hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(io), service)
+                .await
+                .unwrap();
+        }),
         "h2" => boxed(async move {
             hyper::server::conn::http2::Builder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(s), service)
@@ -157,10 +209,24 @@ fn reference(
         _ => unreachable!(),
     }
 }
+fn request(io: &mut (impl Read + Write), len: usize) {
+    let head = format!("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {len}\r\n\r\n");
+    io.write_all(head.as_bytes()).unwrap();
+    io.write_all(&[42; 16384][..len]).unwrap();
+    io.flush().unwrap();
+    let mut reply = vec![];
+    while !reply.ends_with(b"\r\n\r\n") {
+        let mut b = [0];
+        io.read_exact(&mut b).unwrap();
+        reply.push(b[0]);
+    }
+    assert!(reply.starts_with(b"HTTP/1.1 200"));
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().collect();
     let core = args[1].as_str();
-    let kind = ["tcp", "timer", "h1", "h2", "ws", "tls"]
+    let kind = ["tcp", "timer", "h1", "h2", "ws", "tls", "https"]
         .into_iter()
         .find(|k| *k == args[2])
         .expect("unknown protocol");
@@ -171,7 +237,13 @@ fn main() {
         .self_signed(&keys)
         .unwrap();
     let key = PrivatePkcs8KeyDer::from(keys.serialize_der());
-    let config = Arc::new(ritsu_tls::server_config(vec![cert.der().clone()], key.into()).unwrap());
+    let mut config = ritsu_tls::server_config(vec![cert.der().clone()], key.into()).unwrap();
+    if kind == "https" {
+        // Match the replacement hold: no tickets or shared session cache.
+        config.send_tls13_tickets = 0;
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    }
+    let config = Arc::new(config);
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.der().clone()).unwrap();
     let mut client = ritsu_tls::client_config(roots).unwrap();
@@ -191,30 +263,46 @@ fn main() {
         let mut peer = TcpStream::connect(listen.local_addr().unwrap()).unwrap();
         let s = listen.accept().unwrap().0;
         s.set_nonblocking(true).unwrap();
+        if kind == "https" {
+            peer.set_nodelay(true).unwrap();
+            s.set_nodelay(true).unwrap();
+        }
         let signal = Arc::<Signal>::default();
         let notify = signal.clone();
         let cfg = config.clone();
         owner("task");
         count::start();
         macro_rules! connection {
-            ($socket:ty,$make:ident) => {{
+            ($socket:ty, $make:ident $(, $split:expr)?) => {{
                 let setup = async move {
                     owner("registration");
                     let socket = <$socket>::from_std(s).unwrap();
-                    let f = $make(socket, kind, cfg, notify);
-                    owner("protocol");
+                    let f = $make(socket, kind, cfg, notify $(, $split)?);
+                    owner(if kind == "https" {
+                        "tls-setup"
+                    } else {
+                        "protocol"
+                    });
                     f.await
                 };
-                watch(setup, signal.clone())
+                watch(setup, signal.clone(), kind)
             }};
         }
         match core {
             "current" => rt
-                .spawn(connection!(ritsu::io::TcpStream, native))
+                .spawn(connection!(
+                    ritsu::io::TcpStream,
+                    native,
+                    ritsu::io::TcpStream::into_split
+                ))
                 .unwrap()
                 .detach(),
             "proto" => proto
-                .spawn(connection!(ritsu_core_proto::net::TcpStream, native))
+                .spawn(connection!(
+                    ritsu_core_proto::net::TcpStream,
+                    native,
+                    ritsu_core_proto::net::TcpStream::into_split
+                ))
                 .detach(),
             "tokio" => drop(tokio.spawn(connection!(tokio::net::TcpStream, reference))),
             _ => unreachable!(),
@@ -250,15 +338,28 @@ fn main() {
                     }
                 }
             }
-            "tls" => {
+            "tls" | "https" => {
                 let c =
                     rustls::ClientConnection::new(client.clone(), "localhost".try_into().unwrap())
                         .unwrap();
                 let mut io = rustls::StreamOwned::new(c, &mut peer);
-                io.write_all(&[42]).unwrap();
-                io.flush().unwrap();
-                while signal.received.load(SeqCst) != 1 {
-                    std::thread::yield_now();
+                if kind == "https" {
+                    while io.conn.is_handshaking() {
+                        io.conn.complete_io(io.sock).unwrap();
+                    }
+                    while !signal.established.load(SeqCst) {
+                        std::thread::yield_now();
+                    }
+                    signal.sync();
+                    print!("idle: ");
+                    count::snapshot();
+                    request(&mut io, 1);
+                } else {
+                    io.write_all(&[42]).unwrap();
+                    io.flush().unwrap();
+                    while signal.received.load(SeqCst) != 1 {
+                        std::thread::yield_now();
+                    }
                 }
                 tls = Some(io);
             }
@@ -276,16 +377,26 @@ fn main() {
                     warm = Some(count::calls());
                 }
                 for payload in [&[42][..], &[42; 16384][..]] {
-                    io.write_all(payload).unwrap();
-                    io.flush().unwrap();
-                    sent += payload.len();
-                    while signal.received.load(SeqCst) < sent {
-                        std::thread::yield_now();
+                    if kind == "https" {
+                        request(&mut io, payload.len());
+                    } else {
+                        io.write_all(payload).unwrap();
+                        io.flush().unwrap();
+                        sent += payload.len();
+                        while signal.received.load(SeqCst) < sent {
+                            std::thread::yield_now();
+                        }
                     }
                 }
             }
-            assert_eq!(signal.received.load(SeqCst), N + 1);
+            if kind == "tls" {
+                assert_eq!(signal.received.load(SeqCst), N + 1);
+            }
             signal.sync();
+            if kind == "https" {
+                print!("bulk: ");
+                count::snapshot();
+            }
         }
         count::end(before, warm);
         peers.push(peer);

@@ -14,7 +14,10 @@ python3 scripts/test-proof-coverage.py
 ```
 
 Reviewed gaps are listed in [proof-gaps.txt](proof-gaps.txt); the
-[risk review](proof-gap-review.md) records why each remaining row stays.
+[risk review](proof-gap-review.md) records why each remaining row stays and
+which [running checks](proof-gap-review.md#running-checks-for-the-first-class)
+exercise the unresolved native boundaries. Field separation has its own
+[packed-word inventory](packed-words.md).
 A closed gap also fails the check, so that its line cannot hide a later
 regression.
 
@@ -112,8 +115,8 @@ on the observed counts, not the exact nonzero total. The proof of
 [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) requires the output
 to replace the future before creating `Retired`. Matching that token to the
 slot removed is reviewed, not proved. [Obligations and limits](task-core-shutdown.md)
-distinguish these from slab refinement, drop glue, worker exit and wake
-delivery. [Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
+distinguish the [checked slab, exit decision and final bell handoff](core-delivery.md)
+from native drop glue, worker histories and callback service. [Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
 
 ### Receiving several values
 

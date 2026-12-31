@@ -82,8 +82,8 @@ tracing job must not delay the start of stress and duplex tests.
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
 - Two repository variables name the machines: `SHORT_RUNNER` for the
-  decisions, quick checks, Checks `counts` and standalone `uring`
-  (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
+  decisions, quick checks, Checks `counts`, compiled-memory checks and standalone
+  `uring` (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
   fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
   The fallback is `ubuntu-24.04`.
   If jobs stay queued, delete both, cancel the run and start it again.
@@ -399,8 +399,8 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 | HTTP/1 response pipeline | `http_response` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
 | HTTP/1 body framing | `http_body` | Split reads agree and decoded bytes fit within the input | 60 s | 20 min |
 | HTTP/1 heads and chunks | `http_reference` | Compare with httparse, the parser of hyper. What is accepted has the same end, start line, fields and body there, and an unfinished message is not complete there. A [stable test](../crates/ritsu-http-proto/tests/fuzz_reference.rs) runs it on stored and changed inputs | 60 s | 20 min |
-| HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
-| HTTP client and pool | `http_client` | Response head and body agree with expected values; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
+| HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes, and any number of interrupted reads; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
+| HTTP client and pool | `http_client` | Response head and body agree with expected values, also if reads are interrupted any number of times; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
 | HTTP client upload | `http_upload` | A streamed request body while a hostile server answers early, late or badly. Response, body and end agree with the parser; an answered request arrives whole, a refused one never looks complete with another body, and bytes after the answer prevent reuse. A [stable test](../crates/ritsu-http/tests/fuzz_upload.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
 | HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
@@ -505,7 +505,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
-If the last daily run of one of them failed, the quick job of every push shows
+If the last daily run of one of them failed or was cancelled, the quick job of every push shows
 an error with a link until a later run passes. Endurance runs and measurements
 start only by hand.
 
@@ -520,6 +520,14 @@ strace. A suite fails there if it opens a tracked file that is not among its
 inputs. After a change of the rules start it with
 `gh workflow run ci.yml -f audit=true`. The first audit on 2026-12-27 found one
 missing file in 15 suites.
+
+### Kani scheduling
+
+The short Kani checks run in normal full Checks and in affected proof
+selection, keyed on the harness, tool and production inputs. Reserve a weekly
+job for Kani checks that take minutes. Record bounds and check unwinding;
+verify that a known wrong implementation fails the intended assertion. See
+[the checks and their bounds](checkers.md).
 
 ## Changing a suite
 

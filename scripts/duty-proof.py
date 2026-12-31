@@ -167,7 +167,9 @@ def check_delivery():
             "Asleep::new(self, current, own); self.driver.duty.sleep_at_end(place, &mut sleeper);",
             "self.shared.lookout.leave(); self.own.kept.take()",
             "self.lookout.stop(); self.exits.announce(self.driver.close());",
-            "match self.give(start.wrapping_add(offset) % count, task) { Ok(()) => return, Err(back) => task = back, } "
+            "let start = start % count; (start..count).chain(0..start)",
+            "for worker in distribution(start, count) { "
+            "match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } "
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
             "debug_assert!(!locked.queue.closed); locked.keep(group);",
@@ -185,6 +187,7 @@ def check_delivery():
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.driver.wake(call);",
         ],
         "runtime/lookout.rs": [
+            "if adaptive { elapsed.as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }",
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
@@ -201,8 +204,7 @@ def check_delivery():
             '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
             "cadence.sampled(false, false, FAST_LOOKS); while gate.resting { gate = bell.wait(gate).unwrap();",
             'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
-            "let rested = if adaptive { start.elapsed().as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }; "
-            "cadence.after_rest(rested); first = true; "
+            "cadence.after_rest(rested(adaptive, start.elapsed())); first = true; "
             "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; } "
             "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
             "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "
@@ -221,12 +223,14 @@ def check_delivery():
         ],
         "marks.rs": [
             "token::arm(&mut &self.asleep, me.worker);", "token::sees(&self.asleep, me.worker)",
-            "token::take(&mut &self.seats[me.worker].token)",
+            "seats: (0..workers).map(|_| Seat::new()).collect(),",
+            "token::take(&mut &Seat::at(&self.seats, me.worker).token)",
+            "Seat::parked(&self.seats, worker)",
             "sleep::tell(&mut &self.asleep, queued)", "self.set_token(wake.worker)",
-            "sleep::set_token(&mut &self.seats[worker].token, worker)",
-            "sleep::make_bed(&mut &self.seats[me.worker].in_queue, in_queue);",
-            "token::try_park(&mut &self.seats[me.worker].token)",
-            "sleep::find(&self.seats[ring.worker].in_queue, ring)",
+            "sleep::set_token(&mut &Seat::at(&self.seats, worker).token, worker)",
+            "sleep::make_bed(&mut &Seat::at(&self.seats, me.worker).in_queue, in_queue);",
+            "token::try_park(&mut &Seat::at(&self.seats, me.worker).token)",
+            "sleep::find(&Seat::at(&self.seats, ring.worker).in_queue, ring)",
             "fn waiter(&self) -> usize { self.role.load(SeqCst) }",
             "self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);",
             "mark_add(&mut &self.used); (Use(()), Attend(()))",

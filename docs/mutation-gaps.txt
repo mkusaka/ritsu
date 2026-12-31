@@ -1,4 +1,7 @@
 # Mutations that no test notices, with a verdict and a reason. Checked by scripts/mutation-gaps.py, see its head for the form.
+# Night 52893090689: production swaps equivalent under their contracts.
+same  crates/ritsu-core-proto/src/source.rs  swap with the statement after in enter  .wake(|_| unreachable!("nobody knows it yet"));  This only moves initialization of the local bool first. The new readiness is not published yet, so the write edge has no waiter and cannot observe the bool.
+accepted  crates/ritsu/src/io/readiness.rs  swap with the statement after in end_polls  self.readers.polls.notify_guarded();  Final removal has already removed the descriptor from its reactor. The batches detach independent manual-poll waiters and isolate panics. A blocking callback can delay the other direction in either order; teardown promises neither read nor write precedence.
 same  crates/ritsu-http-proto/src/packed.rs  replace % with + in bytes  (n / 256 % 256) as u8,  After division by 256 the u32 quotient has at most 24 bits. Adding 256 cannot overflow and casting to u8 keeps exactly the remainder
 same  crates/ritsu-http-proto/src/packed.rs  replace % with + in bytes  (n / 65536 % 256) as u8,  After division by 65536 the u32 quotient has at most 16 bits. Adding 256 cannot overflow and casting to u8 keeps exactly the remainder
 same  crates/ritsu-http-proto/src/packed.rs  replace < with <= in head_size  let end = if input.len() < budget {  When the branches differ both bounds are equal

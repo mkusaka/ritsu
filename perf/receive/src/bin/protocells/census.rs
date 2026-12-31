@@ -13,14 +13,25 @@ const LIMIT: usize = 10;
 const SLOW: usize = 2;
 const WINDOW_REPLIES: u64 = 10;
 
-pub(super) fn snapshot(c: &Counts, tasks: usize) {
+fn heap_bytes() -> i128 {
     #[cfg(feature = "census")]
-    let heap = {
+    {
         let s = HEAP.stats();
         s.bytes_allocated as i128 - s.bytes_deallocated as i128
-    };
+    }
     #[cfg(not(feature = "census"))]
-    let heap = -1;
+    {
+        -1
+    }
+}
+
+fn census_barrier(phase: &str) -> Result<()> {
+    let heap = heap_bytes();
+    barrier(format_args!("{phase},{heap}"))
+}
+
+pub(super) fn snapshot(c: &Counts, tasks: usize) {
+    let heap = heap_bytes();
     let counts = [
         &c.accepted,
         &c.finished,
@@ -225,8 +236,8 @@ async fn open_slow(port: u16) -> Result<BufReader<tokio::net::TcpStream>> {
     Ok(reader)
 }
 
-async fn overload(cell: Cell, port: u16, offered: usize) -> Result<()> {
-    for _ in 0..2 {
+async fn overload(cell: Cell, port: u16, offered: usize, cycles: usize) -> Result<()> {
+    for _ in 0..cycles {
         let mut slow = Vec::new();
         for _ in 0..SLOW {
             slow.push(open_slow(port).await?);
@@ -246,10 +257,10 @@ async fn overload(cell: Cell, port: u16, offered: usize) -> Result<()> {
             .try_collect::<()>()
             .await?;
         warm(cell, &mut healthy).await?;
-        barrier("peak")?;
+        census_barrier("peak")?;
         close(healthy).await?;
         // Do not drain the slow sockets until the controller confirms server teardown.
-        barrier("await-deadlines")?;
+        census_barrier("await-deadlines")?;
         for mut socket in slow {
             let mut offset = 0;
             let mut data = [0; 8192];
@@ -267,7 +278,7 @@ async fn overload(cell: Cell, port: u16, offered: usize) -> Result<()> {
                 return Err("slow reply was not blocked and truncated".into());
             }
         }
-        barrier("drained")?;
+        census_barrier("drained")?;
         for _ in 0..2 {
             let start = tokio::time::Instant::now();
             for i in 0..WINDOW_REPLIES {
@@ -281,29 +292,36 @@ async fn overload(cell: Cell, port: u16, offered: usize) -> Result<()> {
                 return Err("recovery window missed a healthy reply".into());
             }
             tokio::time::sleep_until(end).await;
-            barrier("recovered-window")?;
+            census_barrier("recovered-window")?;
         }
-        barrier("cycle-end")?;
+        census_barrier("cycle-end")?;
     }
     Ok(())
 }
 
-pub(super) async fn client(cell: Cell, cert: &str, port: u16, n: usize, kind: &str) -> Result<()> {
+pub(super) async fn client(
+    cell: Cell,
+    cert: &str,
+    port: u16,
+    n: usize,
+    kind: &str,
+    cycles: usize,
+) -> Result<()> {
     let tls = connector(cell, cert)?;
     let mut preflight = peers(cell, port, tls.as_ref(), 8).await?;
     warm(cell, &mut preflight).await?;
     close(preflight).await?;
-    barrier("empty")?;
+    census_barrier("empty")?;
     match kind {
-        "overload" => overload(cell, port, n).await,
+        "overload" => overload(cell, port, n, cycles).await,
         "memory" => {
-            for _ in 0..2 {
+            for _ in 0..cycles {
                 let mut cohort = peers(cell, port, tls.as_ref(), n).await?;
-                barrier("idle")?;
+                census_barrier("idle")?;
                 warm(cell, &mut cohort).await?;
-                barrier("warm")?;
+                census_barrier("warm")?;
                 close(cohort).await?;
-                barrier("drained")?;
+                census_barrier("drained")?;
             }
             Ok(())
         }

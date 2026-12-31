@@ -430,8 +430,11 @@ impl PollWrite for Shared {
         cx: &mut Context<'_>,
         parts: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let all: Vec<u8> = parts.iter().flat_map(|p| p.iter().copied()).collect();
-        self.poll_write(state, cx, &all)
+        // Copying two whole pages for each short write made a small input take seconds.
+        let most = self.lock().write;
+        let bytes = parts.iter().flat_map(|p| p.iter().copied());
+        let bytes: Vec<u8> = bytes.take(most).collect();
+        self.poll_write(state, cx, &bytes)
     }
     fn poll_flush(&mut self, _: &mut PollState, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let w = &mut *self.lock();

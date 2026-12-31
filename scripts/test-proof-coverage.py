@@ -4,8 +4,10 @@ import runpy
 import tempfile
 import unittest
 
+from rust_source import blank
+
 module = runpy.run_path(str(pathlib.Path(__file__).with_name("proof-coverage.py")))
-Coverage, blank, compare, table = (module[n] for n in ("Coverage", "blank", "compare", "table"))
+Coverage, compare, table = (module[n] for n in ("Coverage", "compare", "table"))
 
 STEPS = "macro_rules! %s { ($emit:ident) => { $emit! { fn %s(n:&mut u64) { *n += 1; } } }; }\n"
 FILES = {
@@ -13,6 +15,8 @@ FILES = {
         mod driver;
         #[cfg(all(test, target_os = "linux"))]
         mod fixture;
+        #[cfg(all(kani, feature = "extra"))]
+        mod bounded_probe;
         #[cfg(feature = "extra")]
         mod extra;
         #[cfg(not(test))]
@@ -33,6 +37,7 @@ FILES = {
         """,
     "crates/ritsu/src/plain.rs": 'include!("unproved_steps.rs"); unproved_steps!(items);',
     "crates/ritsu/src/fixture.rs": 'include!("dead_steps.rs"); dead_steps!(items);',
+    "crates/ritsu/src/bounded_probe.rs": 'fn probe(a: &AtomicU64) { a.store(1, Ordering::Release); }',
     "crates/ritsu/src/extra.rs": 'include!("extra_steps.rs"); extra_steps!(items);',
     "crates/ritsu/src/live_steps.rs": STEPS % ("live_steps", "advance"),
     "crates/ritsu/src/unproved_steps.rs": STEPS % ("unproved_steps", "guess"),
@@ -40,6 +45,9 @@ FILES = {
     "crates/ritsu/src/extra_steps.rs": STEPS % ("extra_steps", "optional"),
     # The include alone is not a check. unproved_steps is never expanded.
     "crates/ritsu/proofs/direct.rs": """
+        #[cfg(kani)]
+        #[path = "../src/bounded_probe.rs"]
+        mod bounded_probe;
         include!("../src/live_steps.rs"); live_steps!(checked);
         include!("../src/dead_steps.rs"); dead_steps!(checked);
         include!("../src/extra_steps.rs"); extra_steps!(checked);

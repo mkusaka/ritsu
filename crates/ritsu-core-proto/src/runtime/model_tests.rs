@@ -23,53 +23,83 @@ fn system_model_core() {
         .trim()
         .split("\n\n")
     {
-        let (marks, mut me) = Marks::new(2);
+        let (marks, mut me) = Marks::new(3);
         let mut gate = State::new();
         let mut first = true;
         let mut queue = Queue::new(());
-        let mut publishing = None;
-        let driver = Driver::new(2, Duty::new(2, true).0).unwrap();
+        let mut publishing = Vec::new();
+        let mut tickets = Vec::new();
+        let mut claims = Vec::new();
+        let mut completed = Vec::new();
+        let mut next = 0;
+        let driver = Driver::new(3, Duty::new(3, true).0).unwrap();
         let timer = Arc::<Count>::default();
         let phase = Phase::default();
         for line in path.lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [op, a, b, job, event, stage, interval, quiet] = fields[..] else {
+            let [op, a, token, parked, bells, pending, inserted, tells, wakes, served, event, stage, interval, quiet] =
+                fields[..]
+            else {
                 panic!("{line}")
             };
-            let i = usize::from(op.ends_with('B'));
+            let count = |s: &str| s.parse::<usize>().unwrap();
             match op {
-                "ParkA" | "ParkB" => {
-                    marks.set_asleep(&mut me[i]);
+                "Arm" => {
                     gate.enter();
-                    assert!(marks.try_park(&mut me[i]));
+                    marks.set_asleep(&mut me[0]);
                 }
-                "WakeA" | "WakeB" => {
-                    assert!(marks.take_token(&mut me[i]));
-                    marks.stay_awake(&mut me[i]);
+                "Check" => assert_eq!(queue.len(), 0),
+                "Found" => assert_ne!(queue.len(), 0),
+                "Refused" => {
+                    assert!(!marks.try_park(&mut me[0]));
+                    assert!(marks.take_token(&mut me[0]));
+                }
+                "ParkA" => assert!(marks.try_park(&mut me[0])),
+                "ParkB" => {
+                    let helper = &mut me[count(parked)];
+                    marks.set_asleep(helper);
+                    gate.enter();
+                    assert!(marks.try_park(helper));
+                }
+                "WakeA" | "Spurious" => {
+                    assert_eq!(marks.take_token(&mut me[0]), op == "WakeA");
+                }
+                "LeaveA" => {
+                    marks.stay_awake(&mut me[0]);
                     first |= gate.leave();
                 }
-                "Publish" => publishing = Some(42),
-                "Queue" => {
-                    let ticket = queue.enqueue(0, publishing.take().unwrap(), false, false);
-                    if let Ok(wake) = marks.tell(ticket) {
-                        assert!(marks.wake(wake).is_some());
+                "WakeB" => {
+                    assert!(marks.take_token(&mut me[1]));
+                    marks.stay_awake(&mut me[1]);
+                    first |= gate.leave();
+                }
+                "Publish" => {
+                    next += 1;
+                    publishing.push(next);
+                }
+                "Queue" => tickets.push(queue.enqueue(0, publishing.pop().unwrap(), false, false)),
+                "Tell" => {
+                    if let Ok(wake) = marks.tell(tickets.pop().unwrap()) {
+                        claims.push(wake);
                     }
                 }
+                "SetToken" => assert_eq!(marks.wake(claims.pop().unwrap()).is_some(), a == "Park"),
                 "Patrol" => {
                     let wake = marks.hit(marks.aim(1), &mut None).ok().unwrap();
                     assert!(marks.wake(wake).is_some());
                 }
-                "Poll" => assert_eq!(queue.pop(), Some(42)),
+                "Poll" => completed.push(queue.pop().unwrap()),
                 "Steal" => {
                     let mut thief = Queue::new(());
                     thief.haul(1, queue.take_half(1)).by_itself();
-                    assert_eq!(thief.pop(), Some(42));
+                    completed.push(thief.pop().unwrap());
                 }
                 "Ready" => {
                     driver.alarm(Some(0), Instant::now(), timer.clone().into());
                 }
+                "WorkerIO" => driver.deliver(&mut Scratch::new(4)),
                 "Look" => {
-                    let action = gate.look(&[0, 0], &[0, 0]);
+                    let action = gate.look(&[0; 3], &[0; 3]);
                     if action == Action::Collect && !first && driver.duty.is_used() {
                         crate::task::deliver(driver.rescue(&mut Scratch::new(4)));
                     }
@@ -81,14 +111,29 @@ fn system_model_core() {
                     gate.stop();
                     assert_eq!(gate.look(&[0, 0], &[0, 0]), Action::Stop);
                     driver.close().run();
-                    publishing = None;
+                    publishing.clear();
+                    tickets.clear();
+                    claims.clear();
+                    while queue.pop().is_some() {}
                 }
                 "StopA" | "StopB" | "ResumeA" | "ResumeB" => (),
                 _ => panic!("{line}"),
             }
-            for (worker, state) in [a, b].into_iter().enumerate() {
-                assert_eq!(marks.is_parked(worker), state == "Park", "{line}");
-            }
+            assert_eq!(
+                marks.is_parked(0),
+                a == "Park" && token == "FALSE",
+                "{line}"
+            );
+            assert_eq!(
+                (1..3).filter(|&i| marks.is_parked(i)).count(),
+                count(parked)
+            );
+            assert_eq!(
+                gate.sleepers,
+                count(parked)
+                    + count(bells)
+                    + usize::from(matches!(a, "Arm" | "Check" | "Park" | "Back"))
+            );
             assert_eq!(gate.quiet, quiet == "TRUE", "{line}");
             assert_eq!(
                 if gate.resting {
@@ -100,8 +145,11 @@ fn system_model_core() {
                 },
                 interval
             );
-            assert_eq!(queue.len(), usize::from(job == "Queue"));
-            assert_eq!(publishing.is_some(), job == "Publish");
+            assert_eq!(queue.len(), count(inserted) - count(served));
+            assert_eq!(completed.len(), count(served));
+            assert_eq!(publishing.len(), count(pending));
+            assert_eq!(tickets.len(), count(tells));
+            assert_eq!(claims.len(), count(wakes));
             assert_eq!(
                 timer.calls(),
                 usize::from(matches!(event, "Sent" | "Closed")),
@@ -130,14 +178,25 @@ fn system_model_handoff() {
         let mut first = Box::pin(scope.reserve());
         assert!(poll(&mut first, &Arc::new(Release(Some(held))).into()).is_pending());
         let mut first = Some(first);
+        let inner_scope = Scope::new(
+            pool.clone(),
+            Limits {
+                tasks: Some(2),
+                ..Limits::default()
+            },
+        );
         let mut next = None;
+        let mut last = None;
+        let last_notice = Arc::<Count>::default();
         let reentrant = path.contains("ReturnB Refunded");
         let mut grant = None;
         let successor = Arc::<Count>::default();
         let replacement = Arc::<FailOnce>::default();
+        let normal = Arc::<Count>::default();
+        let delivered = path.contains("Delivered");
         for line in path.lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [op, head, tail, seat, calls] = fields[..] else {
+            let [op, head, tail, seat, calls, third, inner] = fields[..] else {
                 panic!("{line}")
             };
             match op {
@@ -149,17 +208,40 @@ fn system_model_handoff() {
                     });
                 }
                 "Join" => {
-                    let mut retry = Box::pin(pool.retry_seat());
+                    let mut retry = Box::pin(inner_scope.reserve());
                     assert!(poll(&mut retry, &successor.clone().into()).is_pending());
                     next = Some(retry);
                 }
+                "Nest" => {
+                    let mut reserve = Box::pin(inner_scope.reserve());
+                    assert!(poll(&mut reserve, &last_notice.clone().into()).is_pending());
+                    last = Some(reserve);
+                }
+                "ReturnC" | "CancelC" => drop(last.take().unwrap()),
                 "ReturnB" if reentrant => continue,
+                "PanicB" | "PanicC" => {
+                    let held = if op == "PanicB" {
+                        next.take()
+                    } else {
+                        last.take()
+                    };
+                    let unwound =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                            let _held = held.unwrap();
+                            panic!("holder");
+                        }));
+                    assert!(unwound.is_err());
+                }
                 "CancelB" | "ReturnB" => drop(next.take().unwrap()),
                 "CancelA" => drop(first.take().unwrap()),
                 // These four transitions run inside the single outer reserve poll.
                 "Replace" | "ObserverDrop" | "Panic" => continue,
-                "Recheck" | "PollA" => {
-                    let waker = replacement.clone().into();
+                "Recheck" | "PollA" | "Delivered" => {
+                    let waker = if delivered {
+                        normal.clone().into()
+                    } else {
+                        replacement.clone().into()
+                    };
                     if let Poll::Ready(result) = poll(first.as_mut().unwrap(), &waker) {
                         grant = Some(result.unwrap());
                     }
@@ -168,14 +250,24 @@ fn system_model_handoff() {
                 _ => panic!("{line}"),
             }
             assert_eq!(
-                replacement.0.load(SeqCst),
+                replacement.0.load(SeqCst) + normal.calls(),
                 calls.parse::<usize>().unwrap(),
                 "{line}"
             );
             assert_eq!(
                 successor.calls(),
-                usize::from(matches!(tail, "Notified" | "Done"))
+                usize::from(matches!(tail, "Notified" | "Done" | "Unwound"))
             );
+            assert_eq!(
+                last_notice.calls(),
+                usize::from(matches!(third, "Notified" | "Done" | "Unwound"))
+            );
+            if !reentrant {
+                assert_eq!(
+                    usize::from(next.is_some()) + usize::from(last.is_some()),
+                    inner.parse::<usize>().unwrap()
+                );
+            }
             assert_eq!(grant.is_some(), head == "Claimed", "{line}");
             assert_eq!(pool.try_seat().is_some(), seat == "Free", "{line}");
         }

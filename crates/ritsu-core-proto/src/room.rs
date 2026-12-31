@@ -98,7 +98,9 @@ impl State {
 type StockWord<'a> = &'a AtomicU64;
 #[path = "room/stock_word.rs"]
 mod stock_word;
-use stock_word::{cache_credit, STOPPED, UNITS};
+#[cfg(all(test, not(ritsu_model)))]
+use stock_word::STOPPED;
+use stock_word::{cache_credit, RESTART, UNITS};
 const MAX_BATCH: usize = 32;
 
 /// The free units of one part. Two of them on one cache line would slow each other down.
@@ -125,14 +127,12 @@ impl Part {
     }
 
     fn take(&self) -> bool {
-        let has_one = |word: u64| word & STOPPED == 0 && word & UNITS > 0;
-        has_one(self.change(|word| has_one(word).then(|| word - 1)))
+        stock_word::debit(self.change(stock_word::debit)).is_some()
     }
 
     /// Take all units, and stop the word or not.
     fn clear(&self, stopped: bool) -> usize {
-        let mark = if stopped { STOPPED } else { 0 };
-        let before = self.change(|word| Some(word & !(UNITS | STOPPED) | mark));
+        let before = self.change(|word| Some(stock_word::clear(word, stopped)));
         (before & UNITS) as usize
     }
 }
@@ -322,7 +322,7 @@ impl Room {
         if let Some(stock) = self.stock.as_ref().filter(|_| stopped) {
             if !self.is_stopped(state) {
                 for part in &stock.parts {
-                    part.0.fetch_and(!STOPPED, AcqRel);
+                    part.0.fetch_and(RESTART, AcqRel);
                 }
             }
         }
@@ -649,6 +649,49 @@ mod tests {
         assert!(Pin::new(&mut close).poll(&mut b).is_ready());
         room.give_back_at(1).run();
         assert_eq!(room.used(), 0);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn claiming_a_served_ticket_retires_the_unused_waker_after_unlocking() {
+        use std::{
+            cell::RefCell,
+            task::{RawWaker, RawWakerVTable},
+        };
+
+        thread_local! {
+            static PROBE: RefCell<Option<(Arc<Room>, bool)>> = const { RefCell::new(None) };
+        }
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &OPS)
+        }
+        fn retire(_: *const ()) {
+            PROBE.with_borrow_mut(|probe| {
+                if let Some((room, unlocked)) = probe {
+                    *unlocked = room.state.try_lock().is_ok();
+                }
+            });
+        }
+        static OPS: RawWakerVTable = RawWakerVTable::new(clone, |_| {}, |_| {}, retire);
+
+        let room = Arc::new(Room::new(1));
+        assert!(room.try_take(1));
+        let mut take = std::pin::pin!(room.take(1));
+        assert!(take
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        room.give_back(1).run();
+        // A raw waker can run code on every drop, not just when its last clone is gone.
+        PROBE.set(Some((room.clone(), false)));
+        // SAFETY: the vtable ignores the pointer and uses only thread-local state.
+        let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
+        assert_eq!(
+            take.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Ok(()))
+        );
+        let (_, unlocked) = PROBE.take().unwrap();
+        assert!(unlocked, "unused waker retired under the room lock");
     }
 
     #[test]

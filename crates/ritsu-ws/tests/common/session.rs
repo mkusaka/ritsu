@@ -155,6 +155,8 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
     };
     let (mut stream, output) = Script::new(case.pieces.iter().cloned().map(Step::Data));
     stream.write_size = case.write_size;
+    // More in a row than a task may repeat in one turn.
+    stream.interrupts = (data.len() % 2 == 0).then_some(100);
     let (received, result, status) = within(async {
         let mut socket =
             WebSocket::new(stream, case.role, case.config.clone(), Vec::new()).unwrap();

@@ -12,8 +12,9 @@ if [[ ${1:-} == --models ]]; then
         fi
         echo "$2  $1" | shasum -a 256 --check
     }
-    fetch_model tla2tools.jar 660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8 \
-        https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+    # The last fixed release. The files of v1.8.0 are replaced in place.
+    fetch_model tla2tools.jar 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88 \
+        https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
     fetch_model apalache.tgz a756e96af249bf33cd7629667a49472cb26ac8227c48583da139b414834d59df \
         https://github.com/apalache-mc/apalache/releases/download/v0.63.0/apalache-0.63.0.tgz
     fetch_model p.zip b2a212e3b1af1bf2fdc9b80899da2901d6625d1a2e478d478e30028872a4bdc1 \
@@ -23,6 +24,15 @@ if [[ ${1:-} == --models ]]; then
     # Stateright and its dependencies are pinned by the separate Cargo.lock.
     cargo +stable fetch --locked --manifest-path ../../scripts/models/stream/Cargo.toml
     exit 0
+fi
+if [[ ${1:-} == --deductive ]]; then
+    exec bash scripts/checkers/install.sh "${2:?expected a prover name}"
+fi
+if [[ ${1:-} == --herd ]]; then
+    exec bash scripts/checkers/install-herd.sh
+fi
+if [[ ${1:-} == --kani ]]; then
+    exec bash scripts/checkers/install-kani.sh
 fi
 if [[ $(uname -s) == Darwin && ${1:-} == --nextest ]]; then
     archive=.tools/nextest-macos.tgz

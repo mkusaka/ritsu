@@ -63,7 +63,11 @@ With the watcher every schedule it tries ends. Without the watcher the first see
 in the queues of two blocked workers and one worker asleep. A runtime without a watcher exists only for
 tests, so no work is lost, but the second offer can wait for the next look of the watcher. A call when
 a searcher finds work and other offers remain would close that gap for the price of a wake.
-Neither side was measured.
+The opt-in trial at `2b4d9fb1` does that before the searcher polls. In a
+single-thread replay of paired offers it added half a wake and one queue lock
+per reply; when the offer was stale it also added a futile search. No native
+latency or CPU result is available. Keep the watcher and the default; compare
+the slower of the two child starts, not just the first offer.
 
 ## Repeat
 

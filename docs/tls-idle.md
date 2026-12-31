@@ -5,6 +5,8 @@ and a shorter server future meet the 12,000-byte census screen on both cores.
 They do **not** cap memory at 12,000 after a large transfer. The extra setup
 allocation and first promotion also need review before any adoption. This is
 an experiment (`--cfg ritsu_tls_idle`), not a new feature or public API.
+The [post-bulk screen](https-memory.md#post-bulk-idle-reclamation) found no
+additional demotion rule that meets the 20 KiB and busy-work requirements.
 
 ## Screen fixed before counting
 

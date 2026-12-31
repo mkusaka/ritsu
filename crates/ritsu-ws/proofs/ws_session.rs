@@ -25,8 +25,11 @@ type Duration = u128;
 #[path = "../src/shutdown.rs"]
 mod shutdown;
 use shutdown::Outcome;
+use std::task::Poll;
 #[path = "../src/waits.rs"]
 mod waits;
+#[path = "../../verus-async/proofs/shared/poll.rs"]
+mod poll;
 #[path = "support/ws_wait.rs"]
 mod service;
 #[path = "support/ws_header.rs"]

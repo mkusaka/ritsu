@@ -45,8 +45,9 @@ jobs:
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
     # Keep the audit on GitHub's kernel; counts uses strace and Valgrind only.
-    runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.needs == 'compiled-memory' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    # About three times the longest hosted run, with a cold build of the tool.
+    timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 10 || matrix.suites == 'genmc' && 15 || matrix.suites == 'weak-loom' && 10 || matrix.suites == 'kani' && 30 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,14 +70,56 @@ jobs:
             git checkout -q --detach FETCH_HEAD
             echo "::notice::Testing $(git rev-parse --short=12 HEAD) instead of ${GITHUB_SHA::12}"
           fi
-      # Bootstrap already installs stable. Counts uses only the pinned compiler.
-      - if: ${{ !contains(matrix.needs, 'nextest') && !contains(matrix.needs, 'verus') && !contains(matrix.needs, 'ohm') && !contains(matrix.needs, 'go') }}
+      - if: contains(matrix.needs, 'kani')
+        id: kani
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tools/kani/*.tgz
+            .tools/kani/rustup
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install-kani.sh') }}
+      - name: Provision pinned Kani
+        if: contains(matrix.needs, 'kani')
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.kani.outputs.cache-hit }}
+        run: |
+          log="$RUNNER_TEMP/kani-setup.log"
+          { time -p bash scripts/bootstrap.sh --kani; } 2>&1 | tee "$log"
+          printf 'Kani setup (cache hit: %s): %s seconds\n' "${CACHE_HIT:-false}" "$(awk '/^real / {print $2}' "$log")" >> "$GITHUB_STEP_SUMMARY"
+      # Bootstrap already installs stable. Counts and Kani only use their pinned compilers.
+      - if: ${{ !contains(matrix.needs, 'nextest') && !contains(matrix.needs, 'verus') && !contains(matrix.needs, 'ohm') && !contains(matrix.needs, 'go') && !contains(matrix.needs, 'kani') }}
         run: rustup toolchain install stable --profile minimal --no-self-update
       - if: contains(matrix.needs, 'nextest') || contains(matrix.needs, 'verus') || contains(matrix.needs, 'ohm')
         env:
           WITH_VERUS: ${{ contains(matrix.needs, 'verus') && '1' || '0' }}
           WITH_OHM: ${{ contains(matrix.needs, 'ohm') && '1' || '0' }}
         run: bash scripts/bootstrap.sh
+      - name: Restore pinned herd7 and architecture models
+        if: matrix.suites == 'atomic-cuts'
+        id: herd
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tools/weak/herdtools7-7.58/_build/default/herd/herd.exe
+            .tools/weak/herdtools7-7.58/herd/libdir
+          key: herd7-noble-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install-herd.sh') }}
+      - name: Build checksum-pinned herd7
+        if: matrix.suites == 'atomic-cuts' && steps.herd.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocaml libgmp-dev pkg-config
+          time -p bash scripts/bootstrap.sh --herd
+      - if: matrix.suites == 'atomic-cuts'
+        run: |
+          dpkg -s libgmp10 >/dev/null || { sudo apt-get update && sudo apt-get install -y libgmp10; }
+          rustup target add --toolchain stable aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
+      - if: matrix.suites == 'genmc'
+        uses: ./.github/actions/genmc
+        with:
+          llvm: '23'
+      - if: matrix.suites == 'genmc'
+        run: rustup component add --toolchain stable rust-src rustfmt
       - if: contains(matrix.needs, 'miri')
         run: rustup toolchain install nightly --profile minimal --component miri,rust-src && cargo +nightly miri setup
       - if: contains(matrix.needs, 'weak')
@@ -118,7 +161,7 @@ jobs:
           cache: false
       - if: contains(matrix.needs, 'go')
         run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
-      - if: contains(matrix.needs, 'go') || inputs.audit
+      - if: contains(matrix.needs, 'go') || inputs.audit && matrix.needs != 'compiled-memory'
         run: |
           tools=(strace)
           if [[ ${{ contains(matrix.needs, 'go') }} == true ]]; then tools+=(valgrind); fi
@@ -154,6 +197,7 @@ jobs:
           key: fuzz-work-${{ github.run_id }}
           restore-keys: fuzz-work-
       - id: run
+        timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 5 || matrix.suites == 'genmc' && 5 || matrix.suites == 'weak-loom' && 8 || 120 }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           AUDIT: ${{ inputs.audit }}

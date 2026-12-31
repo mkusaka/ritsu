@@ -29,4 +29,4 @@ ritsu = { version = "0.1.0", path = "../ritsu" }
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)"] }

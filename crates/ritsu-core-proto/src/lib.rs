@@ -32,8 +32,6 @@ pub mod local;
 #[cfg(not(ritsu_model))]
 pub use executor::LocalExecutor;
 mod marks;
-#[cfg(all(test, not(ritsu_model)))]
-mod marks_tests;
 #[cfg(feature = "counters")]
 pub mod metrics;
 #[cfg(all(unix, not(ritsu_model)))]

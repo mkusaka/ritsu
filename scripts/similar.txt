@@ -62,6 +62,10 @@ ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 # Constructors that list the empty value of each field. The types share nothing else.
 ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 
+# One rule for a poll without an answer, in two private modules with their own proofs. Sharing
+# it would add a public function of ritsu, or change `timeout` against decision 0370.
+ritsu-http/transport_steps.rs:look ~ ritsu-ws/waits.rs:look
+
 # Header lookup and origin checks both prove ASCII case-insensitive equality.
 # Sharing the private comparison across crates would add a public function.
 ritsu-http-proto/packed.rs:matches_name ~ ritsu-http/origin_steps.rs:matches

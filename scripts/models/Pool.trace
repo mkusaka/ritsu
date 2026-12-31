@@ -1,19 +1,41 @@
-Checkout Probe None 0 FALSE FALSE
-Stray Discard Data 0 FALSE FALSE
+Checkout Probe 0 FALSE
+Inject Probe 0 FALSE
+Stray Discard 0 FALSE
 
-Checkout Probe None 0 FALSE FALSE
-End Discard EOF 0 FALSE FALSE
+Checkout Probe 0 FALSE
+End Discard 0 FALSE
 
-Checkout Probe None 0 FALSE FALSE
-Interrupt Probe Unknown 1 FALSE FALSE
-Borrow Upload Unknown 1 FALSE FALSE
-Finish Returned Unknown 1 FALSE TRUE
+Checkout Probe 0 FALSE
+Interrupt Probe 0 FALSE
+Borrow Upload 0 FALSE
+Finish Returned 1 TRUE
 
-Checkout Probe None 0 FALSE FALSE
-Interrupt Probe Unknown 1 FALSE FALSE
-Again Discard Unknown 2 FALSE FALSE
+Checkout Probe 0 FALSE
+Borrow Upload 0 FALSE
+HalfClose EOF 0 FALSE
+Finish Spent 1 TRUE
 
-Checkout Probe None 0 FALSE FALSE
-Borrow Upload Unknown 0 FALSE FALSE
-HalfClose Upload Unknown 0 TRUE FALSE
-Finish Returned Unknown 0 TRUE TRUE
+Checkout Probe 0 FALSE
+Interrupt Probe 0 FALSE
+Interrupt Probe 0 FALSE
+Exhaust Discard 0 FALSE
+
+Inject Cached 0 FALSE
+Checkout Probe 0 FALSE
+Stray Discard 0 FALSE
+
+Checkout Probe 0 FALSE
+Borrow Upload 0 FALSE
+Finish Returned 1 TRUE
+Reuse Cached 0 FALSE
+Checkout Probe 0 FALSE
+Borrow Upload 0 FALSE
+Finish Returned 1 TRUE
+
+Checkout Probe 0 FALSE
+Borrow Upload 0 FALSE
+Inject Upload 0 FALSE
+Finish Returned 3 TRUE
+Displace Cached 0 FALSE
+Checkout Probe 0 FALSE
+Stray Discard 0 FALSE

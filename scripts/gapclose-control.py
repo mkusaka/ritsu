@@ -11,10 +11,87 @@ def check(path, *cuts):
     print(f"Checked {len(cuts)} adapter cuts in {path}")
 
 
+def adapters(core, tls):
+    check(core + "src/closing.rs",
+          "raise_phase(&mut &self.0, to);", "decode(self.0.load(SeqCst))",
+          "let mut waiting = this.bell.0.lock().unwrap(); if !advance(this.rolls, &mut this.passed) { let old = waiting.register(&mut this.number, waker); drop(waiting); discard(old); return Poll::Pending; } Poll::Ready(())",
+          "let old = self.bell.0.lock().unwrap().withdraw(number); discard(old);",
+          "if toll.0 { self.wake(); }", "let wakers = self.0.lock().unwrap().detach(); wakers.into_values().for_each(call);",
+          "self.leaving.lock().unwrap().destroying.push(own); let _registration = Registration(self); drop(task);",
+          "self.scan(last, most, T::clone)",
+          "if is_last(&leaving.workers, workers) { drop(leaving); last(); leaving = self.leaving.lock().unwrap(); } leaving.workers.push(worker);",
+          "let left = workers.iter().filter(|one| !leaving.workers.contains(one)); let left: Vec<_> = left.copied().collect(); (left.is_empty(), left)")
+    check(core + "src/driver.rs",
+          "self.closed.store(true, SeqCst); let sources: Vec<_>",
+          "self.timers.take_all(&mut wakers); for source in sources",
+          "source.set(&event, &mut wakers); } wakers.into_iter().collect()")
+    check(core + "src/runtime.rs",
+          "let (slot,count) = closing::pin_member(&mut self.pinned_live.borrow_mut(), self.pinned_count.get(), task.reference(),); self.pinned_count.set(count); task.header().slot.store(slot, Relaxed);",
+          "let (reference,count) = closing::unpin_member(&mut self.pinned_live.borrow_mut(), self.pinned_count.get(), place,); self.pinned_count.set(count); reference",
+          "let toll = closing::retirement_toll(&mut locked.queue.roll, done); drop(locked); self.forgotten(forgotten); toll.into_iter().for_each(|toll| self.bell.ring(toll));",
+          "let start = start % count; (start..count).chain(0..start)",
+          "for worker in distribution(start, count) { match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } }",
+          "self.exits.destroy(task);",
+          "self.exits.leave(me, self.workers.len(), || { #[cfg(not(ritsu_model))] self.lookout.stop(); self.exits.announce(self.driver.close()); });",
+          "self.worker.movable.store(self.queue.movable(), Relaxed); self.worker.queued.store(self.queue.len(), Relaxed);",
+          "if !self.threads.is_empty() { self.spawner.shared().close(); self.finish(None); }",
+          "let reference = task.reference(); let worker = &shared.workers[home.worker]; let mut locked = worker.lock(); let slot = match locked.queue.roll.admit(reference, kind)",
+          "task.header().slot.store(slot, Relaxed); shared.probe.gained(); #[cfg(feature = \"metric-times\")] task.header().stamp.publish(); let queued = locked.push(task);",
+          "self.unlist(retired); later", "let left = Left(place, retired);",
+          "(roll.end(), roll.portion(None, PORTION))", "portion.into_iter().for_each(|(_, task)| task.abort()); if !more { break; } portion = worker.lock().queue.roll.portion(Some(last), PORTION);",
+          "live.into_iter().for_each(Reference::abort);", "let (next, done) = locked.queue.retire_one(current.pop_pinned(), current.pinned_count.get());",
+          "Some(task) => { budget::reset(); drop(task); } None if done => break,",
+          "let is_inside = self.own_worker().is_some() || self.spawner.shared().exits.destroys_here(); let workers = self.finish(deadline); let shared = self.spawner.shared(); if workers.is_empty() { if is_inside { return Ok(()); } closing::wait(shared, &shared.bell, deadline); } closing::account(shared, &workers).map_err(|tasks| Stuck::new(workers, tasks, shared))",
+          "let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own); let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);",
+          "if !stuck.is_empty() { shared.lookout.stop(); shared.exits.announce(shared.driver.close()); }",
+          "Ok((homes[next].shared.driver.clone(), None))",
+          "let next = self.shared().turn.fetch_add(1, Relaxed) % self.0.len(); &self.0[next]",
+          "own.stuck &= !(1 << peer);", "own.stuck |= 1 << peer;")
+    check(core + "src/marks.rs",
+          "self.offered.0.fetch_or(1 << pile.worker, SeqCst);",
+          "self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);")
+    check(core + "src/source.rs", "self.shared.store(true, Relaxed); self.get_ref()")
+    check(core + "src/task/word.rs",
+          "Change::Set(bits) => self.bits.fetch_or(bits, SeqCst)",
+          "Change::Clear(bits) => self.bits.fetch_and(!bits, SeqCst)",
+          "Change::Add(bits) => self.bits.fetch_add(bits, SeqCst)",
+          "let new = state::word_after(state::word_change(op), old); self.bits.compare_exchange_weak(old, new, SeqCst, SeqCst)")
+    check(core + "src/task.rs", "match self.cells.wait(side, same, clone)",
+          "fn wake(self: Arc<Self>) { if self.cells.wake() { H::schedule(Runnable(Some(self))); } }",
+          "if self.cells.wake() { H::schedule(Runnable(Some(self.clone()))); }",
+          "if self.cells.abort() { H::schedule(Runnable(Some(self))); }",
+          "let (mut running, cancel) = self.cells.begin(); if cancel { self.finish(running, Err(self.header.aborted())); return None; }",
+          "let kept = running.pause(); return kept.then(|| Runnable(Some(self)));",
+          "if let Some(task) = self.0.take() { task.cancel(); }",
+          "let (running, _) = self.cells.begin(); self.finish(running, Err(self.header.aborted()));",
+          "let store = |retired| later = self.header.finished(retired); let (waker, stage) = running.end(Stage::Output(result), store);",
+          "self.with(|stage| *stage = Stage::Empty);", "catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
+          "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
+    check(core + "src/term.rs",
+          "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
+          "let state = self.state.lock().unwrap(); let behind = last.map_or(Unbounded, Excluded); let members = state.members.range((behind, Unbounded)).take(most);")
+    check(core + "src/timers.rs", "self.slot.store(value, SeqCst);", "let first = store.read_first();")
+    check(core + "src/sys/alarm.rs",
+          "let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; arm::update(&mut current, due, time::now(), set);")
+    check(core + "src/metrics.rs",
+          "block.2[at].store(sample_word::complete(pair, ns), Relaxed);",
+          "let [previous, publisher, runnable, poll] = sample_word::fields(pair);")
+    check("ritsu/src/runtime.rs", "self.0[id / WORD].fetch_or(1 << (id % WORD), Ordering::SeqCst);",
+          "let bit = 1 << (id % WORD); self.0[id / WORD].fetch_and(!bit, Ordering::SeqCst) & bit != 0")
+    check(tls + "src/stream.rs",
+          "self.push(cx, Side::Read); if let Poll::Ready(result) = fill(cx) { return Poll::Ready(result); } if self.sender")
+    check(tls + "src/stream/poll.rs", "self.0.shared.session.lock().unwrap().take(dst)",
+          "if let Some(error) = deferred { self.deferred = Some(error); }")
+    check(tls + "src/stream/wakers.rs",
+          "let sides = fanout::detach(&mut self.sides.lock().unwrap()); fanout::deliver(sides, None, &mut Callback);",
+          "self.woken.store(true, Ordering::Release); self.wake_all();")
+
+
 def main():
     post = ("postcondition not satisfied",)
     core = "ritsu-core-proto/"
     tls = "ritsu-tls/"
+    adapters(core, tls)
     check(tls + "src/stream/loan.rs",
           "let (old, notify) = turn::leave_turn(next, waiting, self.side); drop(home); drop(old); wake(notify);",
           "turn::return_loan(stream, &mut self.stream, next, waiting, holder, self.side); drop(home); drop(prior); drop(old); wake(notify);",
@@ -25,6 +102,10 @@ def main():
           "while !consume_wake(&mut woken) { woken = self.bell.wait(woken).unwrap(); }",
           "let first = offer_wake(&mut self.woken.lock().unwrap()); if first { self.bell.notify_one(); }")
     check(core + "src/room.rs",
+          "self.0.fetch_or(0, AcqRel)",
+          "stock_word::debit(self.change(stock_word::debit)).is_some()",
+          "self.change(|word| Some(stock_word::clear(word, stopped)))",
+          "if let Some(stock) = self.stock.as_ref().filter(|_| stopped) { if !self.is_stopped(state) { for part in &stock.parts { part.0.fetch_and(RESTART, AcqRel); } } }",
           "while let Some(new) = next(word) { match self.0.compare_exchange(word, new, AcqRel, Acquire) { Ok(_) => break, Err(now) => word = now, } }",
           "let found = self.collect(); if found > 0 { return found; }",
           "if now.iter().all(|word| word & UNITS == 0) { if before.as_ref() == Some(&now) { return 0; } before = Some(now); }",
@@ -67,6 +148,21 @@ def main():
         ("reuse a stale capacity observation", "word.compare_exchange(seen, next, AcqRel, Acquire)",
          "word.compare_exchange(next, next, AcqRel, Acquire)"),
     ], "--verify-only-module", "stock_word", also=("verus-async/proofs/shared/work.rs",), expected=post)
+    # Moving a field can fail the local bit-vector assertion's supplied premises
+    # before the verifier reaches the exported postcondition.
+    field_failure = (*post, "requires not satisfied", "assertion failed")
+    refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+        ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word.wrapping_sub(2))"),
+        ("drop the return stamp on clear", "let new = (word & !0xffff_ffffu64) | mark;", "let new = mark;"),
+        ("clear the stamp on restart", "const RESTART: u64 = !STOPPED;", "const RESTART: u64 = UNITS;"),
+    ], also=("verus-async/proofs/shared/work.rs",), expected=field_failure)
+    refuse("crates", core + "src/metrics/word.rs", core + "proofs/packed_words.rs", [
+        ("overlap the publisher and previous worker", "((publisher & 127) << 7) | (us << 14);",
+         "((publisher & 127) << 6) | (us << 14);"),
+        ("overlap the two durations", "let pair = (1u64 << 63) | route | (us << 38);",
+         "let pair = (1u64 << 63) | route | (us << 37);"),
+        ("read poll time from the runnable field", "(pair >> 38) & MAX_US,\n    ]", "(pair >> 14) & MAX_US,\n    ]"),
+    ], expected=field_failure)
 
 
 if __name__ == "__main__":

@@ -349,15 +349,23 @@ impl Current {
     }
 
     fn list_pinned(&self, task: &Runnable<Header>) {
-        let slot = self.pinned_live.borrow_mut().insert(task.reference());
-        self.pinned_count.set(self.pinned_count.get() + 1);
+        let (slot, count) = closing::pin_member(
+            &mut self.pinned_live.borrow_mut(),
+            self.pinned_count.get(),
+            task.reference(),
+        );
+        self.pinned_count.set(count);
         task.header().slot.store(slot, Relaxed);
     }
 
     /// The only way down for the count that W1 needs.
     fn unlist_pinned(&self, Left(place, _retired): Left) -> Option<Reference<Header>> {
-        let reference = self.pinned_live.borrow_mut().remove(place);
-        self.pinned_count.set(self.pinned_count.get() - 1);
+        let (reference, count) = closing::unpin_member(
+            &mut self.pinned_live.borrow_mut(),
+            self.pinned_count.get(),
+            place,
+        );
+        self.pinned_count.set(count);
         reference
     }
 
@@ -644,6 +652,25 @@ impl Sleeper for Asleep<'_> {
     }
 }
 
+fn distribution(start: usize, count: usize) -> impl Iterator<Item = usize> {
+    // Reduce before scanning so cursor wrap cannot repeat one worker and miss another.
+    let start = start % count;
+    (start..count).chain(0..start)
+}
+
+#[test]
+fn distribution_visits_each_worker_at_cursor_wrap() {
+    for count in 1..=MOST_WORKERS {
+        for start in (usize::MAX - count)..=usize::MAX {
+            let scan: Vec<_> = distribution(start, count).collect();
+            let mut sorted = scan.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..count).collect::<Vec<_>>(), "scan {scan:?}");
+            assert_eq!(scan[0], start % count);
+        }
+    }
+}
+
 impl Shared {
     fn schedule(&self, task: Runnable<Header>) {
         #[cfg(feature = "metric-times")]
@@ -688,8 +715,8 @@ impl Shared {
     fn distribute(&self, mut task: Runnable<Header>) {
         let count = self.workers.len();
         let start = self.turn.fetch_add(1, Relaxed);
-        for offset in 0..count {
-            match self.give(start.wrapping_add(offset) % count, task) {
+        for worker in distribution(start, count) {
+            match self.give(worker, task) {
                 Ok(()) => return,
                 Err(back) => task = back,
             }
@@ -1172,7 +1199,7 @@ impl Shared {
                 .queue
                 .retire_one(current.pop_pinned(), current.pinned_count.get());
             // W1, if somebody cancels the tasks while another thread still waits for them.
-            let toll = done.then(|| locked.queue.roll.tell_pinned_gone());
+            let toll = closing::retirement_toll(&mut locked.queue.roll, done);
             drop(locked);
             self.forgotten(forgotten);
             toll.into_iter().for_each(|toll| self.bell.ring(toll));
@@ -2051,11 +2078,7 @@ impl Runtime {
             closing::wait(shared, &shared.bell, deadline);
         }
         // The wait can end without an answer, so this decides.
-        let tasks = closing::remaining(shared);
-        if workers.is_empty() && tasks == 0 {
-            return Ok(());
-        }
-        Err(Stuck::new(workers, tasks, shared))
+        closing::account(shared, &workers).map_err(|tasks| Stuck::new(workers, tasks, shared))
     }
 
     /// Wait for all workers except the current thread. Returns those that are left at the deadline.

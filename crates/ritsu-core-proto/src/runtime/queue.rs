@@ -84,7 +84,8 @@ impl<T, R> Queue<T, R> {
     }
 
     #[cfg_attr(verus_only, verus_spec(out => ensures
-        final(self).frame(old(self)), final(self).bag().add(one(out)) =~= old(self).bag(),
+        final(self).frame(old(self)), final(self).closed == old(self).closed,
+        final(self).bag().add(one(out)) =~= old(self).bag(),
         out.is_none() == (old(self).size() == 0),
         final(self).size() + (if out is Some { 1int } else { 0int }) == old(self).size()))]
     #[allow(

@@ -2,6 +2,9 @@
 //! output batch at a time. No stream table, clocks, HPACK or transport.
 use super::frame_bytes::{advance, gather, magic, pending, size};
 use super::settings::{self, Changes, Peer};
+#[cfg(kani)]
+#[path = "kani_frame.rs"]
+mod kani_frame;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

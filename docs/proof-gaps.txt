@@ -9,12 +9,9 @@ direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/closing.rs destroy
-direct  crates/ritsu-core-proto/src/closing.rs leave
-direct  crates/ritsu-core-proto/src/closing.rs raise
 direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
-direct  crates/ritsu-core-proto/src/metrics.rs turns
 direct  crates/ritsu-core-proto/src/probe.rs gained
 direct  crates/ritsu-core-proto/src/room.rs change
 direct  crates/ritsu-core-proto/src/room.rs go_on
@@ -23,10 +20,8 @@ direct  crates/ritsu-core-proto/src/room.rs settle
 direct  crates/ritsu-core-proto/src/room.rs try_take
 direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
-direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
-direct  crates/ritsu-core-proto/src/runtime.rs retire
 direct  crates/ritsu-core-proto/src/source.rs expose
 direct  crates/ritsu-core-proto/src/sys/kqueue.rs delete
 direct  crates/ritsu-core-proto/src/task.rs join
@@ -56,6 +51,7 @@ direct  crates/ritsu-stress/src/probe.rs wake
 direct  crates/ritsu-tls/src/stream.rs poll_input
 direct  crates/ritsu-tls/src/stream/poll.rs take
 direct  crates/ritsu-tls/src/stream/wakers.rs wake
+direct  crates/ritsu-ws/src/session.rs wake
 direct  crates/ritsu/src/io/parker.rs begin
 direct  crates/ritsu/src/io/plain.rs choose
 direct  crates/ritsu/src/io/readiness.rs generation

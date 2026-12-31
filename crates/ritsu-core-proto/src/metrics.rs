@@ -319,6 +319,9 @@ impl Stamp {
     }
 }
 #[cfg(feature = "metric-times")]
+#[path = "metrics/word.rs"]
+mod sample_word;
+#[cfg(feature = "metric-times")]
 mod timing {
     use super::*;
     thread_local! {
@@ -372,16 +375,12 @@ mod timing {
                 let start = now();
                 let delay = start.saturating_sub(ready);
                 add(47 + bucket(delay), 1);
-                let route = PREVIOUS.get() | (self.publisher.load(Relaxed) << 7);
-                (start, route | (micros(delay) << 14))
+                let route = sample_word::route(PREVIOUS.get(), self.publisher.load(Relaxed), delay);
+                (start, route)
             })
         }
     }
     // A slot is one atomic word so that even an overwrite cannot tear a pair.
-    const MASK: u64 = (1 << 24) - 1;
-    fn micros(ns: u64) -> u64 {
-        (ns / 1000).min(MASK)
-    }
     pub(crate) fn end_turn(started: Option<(u64, u64)>) {
         if let Some((start, pair)) = started {
             let ns = now().saturating_sub(start);
@@ -390,7 +389,7 @@ mod timing {
             LOCAL.with(|local| {
                 let block = local.get().unwrap();
                 let at = NEXT.get();
-                block.2[at].store(1 << 63 | pair | (micros(ns) << 38), Relaxed);
+                block.2[at].store(sample_word::complete(pair, ns), Relaxed);
                 NEXT.set((at + 1) % block.2.len());
             });
         }
@@ -405,13 +404,8 @@ mod timing {
             for slot in &block.2 {
                 let pair = slot.load(Relaxed);
                 if pair != 0 {
-                    rows.push([
-                        pair & 127,
-                        (pair >> 7) & 127,
-                        block.1 as u64 + 1,
-                        (pair >> 14) & MASK,
-                        (pair >> 38) & MASK,
-                    ]);
+                    let [previous, publisher, runnable, poll] = sample_word::fields(pair);
+                    rows.push([previous, publisher, block.1 as u64 + 1, runnable, poll]);
                 }
             }
         }
@@ -433,6 +427,14 @@ mod timing {
             assert!(turns().contains(&[3, 2, 1, 16, 65]));
         });
     }
+    #[test]
+    fn full_sample_fields_do_not_carry() {
+        let route = sample_word::route(u64::MAX, 64, u64::MAX);
+        let row = sample_word::complete(route, u64::MAX);
+        assert_eq!(row >> 62, 2);
+        assert_eq!(sample_word::fields(row), [127, 64, 0xff_ffff, 0xff_ffff]);
+    }
+
     #[test]
     fn boundaries() {
         for (i, limit) in [1000, 4000, 16000, 64000, 256000, 1024000, 4096000]

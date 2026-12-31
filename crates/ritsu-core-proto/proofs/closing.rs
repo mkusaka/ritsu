@@ -4,15 +4,39 @@
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 use vstd::std_specs::btree::*;
+#[path = "slab.rs"]
+mod storage;
+use storage::Slab;
 
 verus! {
-struct Waker { id: u64 }
-struct Waiting {
-    next: u64,
-    wakers: BTreeMap<u64, Waker>,
+// One SeqCst RMW in the phase order, including concurrent lower raises.
+struct PhaseCell { value: u8 }
+type PhaseWord<'a> = PhaseCell;
+enum Order { SeqCst }
+use Order::SeqCst;
+impl PhaseCell {
+    fn fetch_max(&mut self, to:u8, _:Order)
+        ensures final(self).value == if old(self).value < to { to } else { old(self).value },
+    { if self.value < to { self.value = to; } }
+}
+
+pub(crate) struct Waker { id: u64 }
+pub(crate) struct Waiting {
+    pub(crate) next: u64,
+    pub(crate) wakers: BTreeMap<u64, Waker>,
 }
 impl Waiting {
-    spec fn valid(&self) -> bool {
+    pub(crate) closed spec fn registered(&self) -> bool {
+        exists|n:u64| self.wakers@.contains_key(n)
+    }
+    pub(crate) fn pay(&mut self) -> (out:Ghost<Map<u64,Waker>>)
+        requires old(self).valid(),
+        ensures final(self).valid(), !final(self).registered(), out@ == old(self).wakers@,
+    {
+        let batch = self.detach();
+        Ghost(batch@)
+    }
+    pub(crate) closed spec fn valid(&self) -> bool {
         btree_map_wf(&self.wakers) &&
             forall|k: u64| #[trigger] self.wakers@.contains_key(k) ==> 0 < k <= self.next
     }
@@ -20,7 +44,7 @@ impl Waiting {
 
 // One poll reads each index at most once. The vector describes the answers
 // in that poll, not a snapshot across locks or a promise about later polls.
-trait Rolls {
+pub(crate) trait Rolls {
     spec fn reads(&self) -> Vec<bool>;
     // The same for the numbers that E4 reads.
     spec fn sizes(&self) -> Vec<usize>;
@@ -50,72 +74,74 @@ fn listed<D: Rolls>(rolls: &D, at: usize) -> (left: usize)
 pub enum Kind { Task, Sweep }
 pub struct Toll(pub bool);
 pub struct Roll<T> {
-    pub live: Members<T>,
+    // Verus needs public fields in the shared contracts; Slab stays crate-private.
+    #[allow(private_interfaces)]
+    pub live: Slab<T>,
     pub left: usize,
     pub refusing: bool,
     pub ending: bool,
     pub pinned_gone: bool,
 }
 
-pub open spec fn occupied<T>(s: Seq<Option<T>>) -> int
-    decreases s.len(),
+pub(crate) closed spec fn occupied<T>(s: &Slab<T>, n:nat) -> nat
+    decreases n,
 {
-    if s.len() == 0 { 0 } else {
-        occupied(s.drop_last()) + if s.last().is_some() { 1int } else { 0int }
+    if n == 0 { 0 } else {
+        occupied(s,(n-1) as nat) + if s.at((n-1) as u32).is_some() { 1nat } else { 0nat }
     }
 }
 
-proof fn nonnegative<T>(s: Seq<Option<T>>)
-    ensures occupied(s) >= 0,
-    decreases s.len(),
+// Count through both slab lengths. A grown suffix was empty in the old slab.
+proof fn edit<T>(a:&Slab<T>, b:&Slab<T>, i:u32, n:nat)
+    requires n <= u32::MAX, forall|j:u32| j != i ==> b.at(j) == a.at(j),
+    ensures occupied(b,n) + (if i < n && a.at(i).is_some() {1int} else {0int})
+        == occupied(a,n) + (if i < n && b.at(i).is_some() {1int} else {0int}),
+        n >= a.size() ==> occupied(a,n) == occupied(a,a.size()),
+    decreases n,
 {
-    if s.len() > 0 { nonnegative(s.drop_last()); }
+    if n > 0 {
+        edit(a,b,i,(n-1) as nat);
+        let j = (n-1) as u32;
+        if j >= a.size() { a.outside(j); }
+        if j != i { assert(b.at(j) == a.at(j)); }
+    }
 }
 
-// Arbitrary holes for recount. Updates model cardinality, not physical
-// slot selection. Only the postconditions of these adapters reach the roll.
-pub struct Members<T>(pub Vec<Option<T>>);
-impl<T> Members<T> {
-    fn places(&self) -> (n: u32)
-        requires self.0@.len() <= u32::MAX,
-        ensures n == self.0@.len(),
-    { self.0.len() as u32 }
+proof fn positive<T>(s:&Slab<T>, i:u32, n:nat)
+    requires i < n <= u32::MAX, s.at(i).is_some(),
+    ensures occupied(s,n) > 0,
+    decreases n,
+{
+    if i+1 < n { positive(s,i,(n-1) as nat); }
+}
 
-    fn get(&self, i: u32) -> (out: Option<&T>)
-        requires i < self.0@.len(),
-        ensures out.is_some() == self.0@[i as int].is_some(),
-    { self.0[i as usize].as_ref() }
-
-    fn insert(&mut self, member: T) -> (slot: u32)
-        requires old(self).0@.len() < u32::MAX,
-        ensures final(self).0@.len() <= u32::MAX, final(self).0@.contains(Some(member)),
-            occupied(final(self).0@) == occupied(old(self).0@) + 1,
-    {
-        let slot = self.0.len() as u32;
-        self.0.push(Some(member));
-        assert(self.0@.drop_last() =~= old(self).0@);
-        assert(self.0@[slot as int] == Some(member));
-        slot
-    }
-
-    fn remove(&mut self, place: u32) -> (out: Option<T>)
-        ensures final(self).0@.len() <= old(self).0@.len(),
-            occupied(final(self).0@) + (if out.is_some() { 1int } else { 0int }) == occupied(old(self).0@),
-            out.is_some() ==> occupied(old(self).0@) > 0,
-    {
-        if (place as usize) < self.0.len() {
-            let out = self.0.pop().unwrap();
-            assert(self.0@ =~= old(self).0@.drop_last());
-            proof { nonnegative(self.0@); }
-            out
-        } else { None }
-    }
+// The temporal relation identifies a removal by its changed slot, not by
+// assuming that the count fell.
+pub(crate) proof fn removed<T>(a:&Roll<T>, b:&Roll<T>, i:u32)
+    requires a.valid(), b.valid(), a.live.size() == b.live.size(),
+        a.live.at(i).is_some(), b.live.at(i).is_none(),
+        forall|j:u32| j != i ==> b.live.at(j) == a.live.at(j),
+    ensures a.size() == b.size()+1,
+{
+    if i >= a.live.size() { a.live.outside(i); }
+    edit(&a.live,&b.live,i,a.live.size());
 }
 
 impl<T> Roll<T> {
-    pub open spec fn size(&self) -> int { occupied(self.live.0@) }
+    pub closed spec fn size(&self) -> int { occupied(&self.live,self.live.size()) as int }
+    pub(crate) proof fn same_count(&self, other:&Self)
+        requires self.live == other.live,
+        ensures self.size() == other.size(),
+    {}
+    pub proof fn listed(&self, i:u32)
+        requires self.valid(), self.live.at(i).is_some(),
+        ensures self.size() > 0,
+    {
+        if i >= self.live.size() { self.live.outside(i); }
+        positive(&self.live,i,self.live.size());
+    }
     pub open spec fn valid(&self) -> bool {
-        self.live.0@.len() <= u32::MAX && (!self.ending || self.refusing)
+        self.live.valid() && self.live.size() <= u32::MAX && (!self.ending || self.refusing)
             && (!self.refusing || self.left == self.size())
     }
     pub open spec fn complete(&self) -> bool {
@@ -135,6 +161,39 @@ impl<T> Roll<T> {
 include!("../src/closing_steps.rs");
 
 verus! {
+// Both orders at the bell lock. In the early order an already complete
+// scan cannot register. In the late order every still-registered number
+// is transferred by the last toll, including any earlier concurrent waiters.
+fn last_change<T:Clone>(r:&mut Roll<T>, slot:u32, waiting:&mut Waiting, waker:Waker,
+    first:bool, cancel:bool)
+    requires old(r).valid(), old(r).ending, old(r).pinned_gone, old(r).size() == 1,
+        old(r).live.at(slot).is_some(), old(waiting).valid(), old(waiting).next < u64::MAX,
+    ensures final(r).complete(), final(r).left == 0,
+        forall|n:u64| !final(waiting).wakers@.contains_key(n),
+{
+    let mut id = None;
+    if !first {
+        let ready = r.is_done();
+        assert(!ready);
+        let _ = waiting.register(&mut id,waker);
+        if cancel {
+            let previous = waiting.withdraw(id.unwrap());
+            assert(previous == Some(waker));
+        }
+    }
+    let (_, toll) = r.leave(slot);
+    assert(toll.0);
+    let batch = waiting.detach();
+    assert forall|n:u64| old(waiting).wakers@.contains_key(n) implies
+        batch@.contains_key(n) && #[trigger] batch@[n] == old(waiting).wakers@[n] by {};
+    if first { let ready = r.is_done(); assert(ready); }
+    else {
+        let key = id.unwrap();
+        assert(batch@.contains_key(key) == !cancel);
+        if !cancel { assert(batch@[key] == waker); }
+    }
+}
+
 // A worker observing E1 or any later fetch-max cannot resume or park for work.
 fn after_stop(word: u8, may_tell: bool)
     requires word >= Stage::Stopping as u8,
