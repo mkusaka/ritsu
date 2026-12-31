@@ -610,10 +610,54 @@ queue, had 352 µs, and the present core 289 µs.
 | Plain read or write of a TCP stream, stated by the caller | epoll(7) allows it for streams and forbids it for datagrams and terminals. Tokio excludes pipes since #8593. A Unix stream stops at a passed descriptor (known from the kernel source, not tested) |
 | Edge-triggered epoll or kqueue | Tokio issue 5866 |
 | 0 < count < 1 GiB | The kernel caps longer calls, Tokio #8931 |
+| For a read, count < 1 KiB | [Bulk uploads](#short-reads-of-a-bulk-upload) on new connections waited a round of the queue for each window |
 | No end of the stream reported so far | Data and end can come in one edge. The simulation fails without this condition |
 | No urgent data reported so far | tcp(7): a read stops at the mark |
 
 Everything else reads until the kernel would block.
+
+### Short reads of a bulk upload
+
+The x64 screens of 74337928 had the p99 of the closed 1 MiB upload over WebSocket and TLS at 1.4 to
+1.8 times the present core, with the same or a higher rate and no more CPU. All 30 paired rounds
+on six hosts agree. Tokio was higher still.
+
+- **Where.** The slow messages are the first four or five of each connection. Its receive window is
+  still about 89 KiB then. The client refills it while the server decrypts, and the server took the
+  short read at the end of the window as the end of the data. So the task went to the back of
+  the queue behind 15 others, up to 12 times for one message. The present core reads again. Later
+  messages need two turns in both cores.
+- **Message 1** is the warm-up and is not in the p99. Messages 2 and 3 took up to 11 and 8 turns.
+- **Why n matters.** A sample has 200 messages on 16 connections, so its p99 is the third slowest.
+
+Trials in a Linux container on ARM64, 200 messages, seven rounds, one server CPU. The latency is
+counted in MiB that the server took from all connections meanwhile, because the machine was
+shared. This ranks variants and is not a timing.
+
+| A short read ends the turn | p99 in MiB, shared / own queues | Turns of message 1 |
+| --- | ---: | ---: |
+| Present core | 18.6 to 19.1 | 2.3 to 2.5 |
+| Always, as before | 30.6 to 32.4 / 29.8 | 8.1 to 9.6 |
+| Never | 20.2 / 19.1 | 2.2 |
+| Below 4 KiB | 27.0 / 25.7 | 2.9 to 3.0 |
+| Below 1 KiB, chosen | 19.7 / 19.4 | 2.6 |
+
+Also ranking only: on the same machine when it was quiet, the p99 in time was 1.70 and 1.90 times the present core before
+and 0.97 and 0.96 after, for WebSocket without TLS 1.47 and 1.34 before and 0.95 and 0.96 after.
+The final build has the counts of the last row.
+
+About one window in 18 still ends with a read below 1 KiB and so with the turn (inferred from the read
+of 18 KiB). From the code, not tested here: the budget of 64 units ends a turn whose peer never
+stops, as in the present core. Receives for each request, 16
+connections, under strace, in present / before / after:
+
+| Request and reply | 64 bytes | 16 KiB |
+| --- | ---: | ---: |
+| WebSocket over TLS | 2.7 / 1.0 / 1.0 | 3.0 / 1.0 / 2.0 |
+| HTTP/1.1 | 2.8 / 1.0 / 1.0 | 5.0 / 3.0 / 3.0 |
+| HTTP/2 | 1.0 / 1.0 / 1.0 | 4.0 / 3.0 / 3.0 |
+
+So the cell to watch in the next screen is WebSocket over TLS with 16 KiB.
 
 ### Timers
 
@@ -745,7 +789,8 @@ two workers with `lazy-role`, 15 rounds in turn. **It passes, so each worker has
 
 | Source | After a short transfer | Waits without an event |
 | --- | --- | --- |
-| TCP, plain read and write | Not ready, which saves a call | None |
+| TCP, plain read below 1 KiB, plain write | Not ready, which saves a call | None |
+| TCP, longer read | Still ready, see [above](#short-reads-of-a-bulk-upload) | None |
 | Unix stream | Still ready. A read stops at a passed descriptor although more is there | Connecting while the queue of the listener is full, on Linux. Tries every 10 ms |
 | UDP | Still ready. Each datagram is shorter than the buffer | None |
 | Unix datagram | Still ready | Sending while the queue of the receiver is full. Tries every 10 ms, as the present core does |
