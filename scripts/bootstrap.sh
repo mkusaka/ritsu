@@ -3,6 +3,9 @@
 # On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == --deductive ]]; then
+    exec bash scripts/checkers/install.sh "${2:?expected a prover name}"
+fi
 if [[ ${1:-} == --herd ]]; then
     exec bash scripts/checkers/install-herd.sh
 fi

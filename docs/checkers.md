@@ -6,9 +6,12 @@ interrupted-read and fragmented-mask tests run in the `stable` suite and the
 visibility proof in `weak-even`. [Checks](../.github/workflows/ci.yml) also
 selects Kani, the [atomic access review](atomic-accesses.md) with its compiled
 herd7 cuts, GenMC and two Loom targets by input hash, and runs all of them on a
-full run. `check.sh affected` runs Kani, and the weak verifier where it is
-installed, but not the compiled memory cuts. The adaptive lookout comparison is
-manual: it builds two historical revisions and needs the full Git history.
+full run. A full run also has the [deductive jobs](#independent-rust-contracts)
+for Flux, Prusti and Aeneas, which no push selects, and
+[Deep checks](../.github/workflows/deep-checks.yml) runs Creusot on Sundays.
+`check.sh affected` runs Kani, and the weak verifier where it is installed, but
+none of the other tools named here. The adaptive lookout comparison is manual:
+it builds two historical revisions and needs the full Git history.
 [Weak memory](../.github/workflows/weak-memory.yml) stays manual for native Miri
 samples.
 
@@ -116,6 +119,85 @@ and the seed command above with the filter `fragmented_append_matches_one_mask`.
 Require an equality failure, not a build error. The other controls are in
 the linked scripts or the test itself.
 
+## Independent Rust contracts
+
+From the checkout root, run `bash scripts/bootstrap.sh --deductive TOOL`
+for each tool below, then its command. Flux, Prusti and Aeneas are matrix
+jobs in [Checks](../.github/workflows/ci.yml), not prerequisites for `affected`.
+Each has a ten-minute budget including setup. Creusot needs source builds
+of the compiler plugin, OCaml, Why3 and Why3find rather than one binary
+archive. Budget an hour in Sunday [Deep checks](../.github/workflows/deep-checks.yml)
+(`area=creusot` for manual runs). These are placement estimates. Compare
+setup and proof steps on the same hosted runner; no hosted timing yet.
+The [installer](../scripts/checkers/install.sh) checks release SHA-256s and
+uses a separate rustup home per tool. Use Ubuntu 24.04 x86-64 with rustup,
+Python 3.11+, Java and the normal bootstrap prerequisites, or an arm64 Mac
+with Java and Rocq 9.3.0. Linux uses the unpacked Coq 8.18 packages.
+
+These are **deductive proofs**, not bounded search or sampled tests. None
+proves a whole crate. [Contracts](../scripts/checkers/contracts.py) selects
+unique free items from production source, including the functions inside
+I/O emitters, then adds attributes only in a temporary crate. No workspace
+dependencies, feature switches or changes to Verus input. Each row names
+one control; rerun the same command to check every defect separately.
+Compiler failure is not a negative proof. Trust the projection, the pinned
+compilers, library specifications and backends. No proof of termination,
+allocator success, kernel behavior or correct choice of call arguments.
+
+* **Flux** — `python3 scripts/checkers/contracts.py flux`, nightly
+  2026-11-23. Strict overflow checking, 21 functions checked, 148
+  constraints solved, 21 defects rejected. All functions in the cursor,
+  copy and window emitters, plus ring consumed prefix, tag and index;
+  HTTP/1 body window, field colon and packed word; HPACK field charge;
+  HTTP/2 size, fragment, take, magic, gather, advance and pending. Examples:
+  four readable bytes imply a 32-bit packed word; the preface loop cannot
+  overrun either slice and returns the remaining length; HPACK success
+  includes the 32-byte overhead and stays within the list limit. The
+  three-byte frame length requires at least three bytes. Returned `Some`
+  bounds need not imply acceptance of every valid input. `gather` bounds
+  the selected count, not the new vector length or contents. Verus proves
+  the actual appended sequence under its library contracts. Without
+  preconditions Flux also flagged two subtractions in the stream rules.
+* **Prusti** — `python3 scripts/checkers/contracts.py prusti`, nightly
+  2026-08-15. Viper checks eight items with overflow checking. For any
+  connection and live stream it checks key matching, the decreasing cut,
+  odd and increasing peer IDs, release replay accounting, credit charge,
+  release and grant, and frame cursor advancement. Check the final borrowed
+  fields on success and refusal, including padding credit. Assume total
+  credit at most 2³¹−1, release within held credit, held within received,
+  and cursor within length where specified. All eight controls failed,
+  including crediting the full wire length instead of only the padding.
+  Without the contracts the complete stream rules module produced five
+  possible overflows; these were missing caller premises, not five bugs.
+* **Creusot** — `python3 scripts/checkers/creusot.py`, 0.16.0 on nightly
+  2026-10-26. [Two contracts](../scripts/checkers/creusot.py), translated
+  to Coma and discharged with Why3 `05bf4ddf`, Why3find `89dd8721` and
+  Z3 5.3.2. The HTTP/2 `Credit` structure has the same initial bound as
+  in Prusti. Check acceptance, all three final fields and unchanged state
+  on refusal. In the preface comparison loop a two-bound invariant proves
+  consumption within both inputs and exact remaining length even on a
+  mismatch. Crediting body bytes twice failed `vc_charge` (8/9); retaining
+  the mismatching byte failed `vc_magic` (12/13). Verus additionally
+  states the credit sum and proves byte equality before the mismatch.
+  This does not cover HPACK eviction or the chunk decoder. On Mac use
+  OCaml 5.5.2, Autoconf, pkg-config and GMP. The isolated headless switch
+  avoids GUI dependencies; the GMP linker and OCaml stub paths are needed
+  for the native and bytecode builds respectively. The release pins Why3
+  and Why3find by Git object; opam still resolves their build dependencies.
+* **Aeneas** — `bash scripts/checkers/aeneas.sh`, bundled Charon, nightly
+  2026-11-25. Charon reads the entire production `rules.rs` as a module and
+  starts at `finish`. Aeneas generates Coq from MIR each time. Only the
+  notation import is qualified to distinguish library from inner module.
+  [The theorem](../scripts/checkers/Finish.v) equates the result with both
+  pointwise ORs for arbitrary old ends and events. Four cases on old ends,
+  no assumptions reported by the kernel. Replacing remote OR with AND
+  broke unification after the translation still compiled. Verus states the
+  same equations and their closed-state consequence in five attribute lines;
+  the independent statement and proof take five lines. The Verus stream root
+  verified 143 items including callers. Coq checks a successful return, not
+  just the flags conditional on success, but does not connect the event to
+  a particular stream. Neither found a production discrepancy.
+
 ## Coverage and maintenance inventory
 
 Snapshot 2026-12-31. Links identify upstream release, tag, registry or source
@@ -138,10 +220,10 @@ Kani, is **not** a proof beyond the stated domain.
 | [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | Existing verus-tla is neither. Consider a cyclic starvation witness before a protocol rewrite, not a parallel production spec. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | No current use. Prefer existing sequential histories until a global cycle matters. |
-| [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | Not tried on Ritsu here. A second arithmetic proof would cover arithmetic, not native calls. |
-| [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | No use. Possible length invariants, but no new oracle for the iterator. |
-| [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | Not tried on Ritsu here. A lock model must state the release and poisoning premises. |
-| [Aeneas f06cd91e15](https://github.com/AeneasVerif/aeneas/tree/f06cd91e15) (Dec) | Translates supported safe Rust to functional definitions; universal only after backend proofs | Translation subset, external semantics and termination | No use. Wrong target for unsafe cells and native atomics. |
+| [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | [Credit updates and HTTP/2 preface scan](#independent-rust-contracts); no native calls. |
+| [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | [21 production length and index checks](#independent-rust-contracts); does not prove iterator order. |
+| [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | Eight [stream and frame contracts](#independent-rust-contracts), not a lock model. |
+| [Aeneas f06cd91e15](https://github.com/AeneasVerif/aeneas/tree/f06cd91e15) (Dec) | Translates supported safe Rust to functional definitions; universal only after backend proofs | Translation subset, external semantics and termination | [Coq proof of both HTTP/2 half-closes](#independent-rust-contracts); no unsafe cells or native atomics. |
 | [Bolero 0.13.7](https://crates.io/crates/bolero/0.13.7) ([Nov](https://github.com/camshaft/bolero)) | Generated or coverage-guided samples; native execution | Backend, corpus, bytes and budget | Not tried on Ritsu here. The 18 existing libFuzzer targets identify properties an independent driver could check. |
 | [proptest 1.12.0](https://crates.io/crates/proptest/1.12.0) + [state machine 0.9.0](https://crates.io/crates/proptest-state-machine/0.9.0) (Oct) | Sampled, shrunk values or sequential action traces, native | Cases, sizes, generator, reference relation | proptest already used; not the extension. Use existing `Spec` and fragmented mask property before adding it. |
 | [cargo-mutants 27.1.0](https://github.com/sourcefrog/cargo-mutants/releases/tag/v27.1.0) (Dec) | Test sensitivity, not correctness; test binary memory model | Operators, files, timeout and tests | Five areas in sevenths plus separate callback swaps. No guarantee against omitted faults or equivalent edits. |

@@ -4180,3 +4180,14 @@ command groups test operations into 17 additional typed visibility checks;
 each had two complete executions and a rejected handoff control under both
 models. This does not verify the surrounding test or every caller. In particular, the registered `spin-fmutex` counts change
 with newer Clang IR; use GenMC alongside independent checks, not alone.
+
+## Independent production contracts
+
+2026-12-31 — [Reproduction and trust boundaries](checkers.md#independent-rust-contracts).
+Flux checked 21 production functions and Prusti eight. Creusot and Why3
+checked the final HTTP/2 credit fields and preface scan bounds. Charon and
+Aeneas translated HTTP/2 `finish`; Rocq proved the two half-close equations
+without axioms. All 32 controls failed verification. The Verus stream root verified
+143 items. These proofs rely on the selected Rust bodies, compiler and library
+models, not an execution history. Do setup and controls fit the ten-minute
+budget on the full Checks runners?
