@@ -9,8 +9,6 @@ direct  crates/ritsu-check/src/sim.rs stop
 direct  crates/ritsu-check/src/subject.rs drop
 direct  crates/ritsu-check/src/subject.rs payload
 direct  crates/ritsu-core-proto/src/closing.rs destroy
-direct  crates/ritsu-core-proto/src/closing.rs leave
-direct  crates/ritsu-core-proto/src/closing.rs raise
 direct  crates/ritsu-core-proto/src/driver.rs close
 direct  crates/ritsu-core-proto/src/metrics.rs add
 direct  crates/ritsu-core-proto/src/metrics.rs publish
@@ -24,6 +22,7 @@ direct  crates/ritsu-core-proto/src/runtime.rs distribute
 direct  crates/ritsu-core-proto/src/runtime.rs drop
 direct  crates/ritsu-core-proto/src/runtime.rs list_pinned
 direct  crates/ritsu-core-proto/src/runtime.rs nearest_for
+direct  crates/ritsu-core-proto/src/runtime.rs nearest
 direct  crates/ritsu-core-proto/src/runtime.rs next_home
 direct  crates/ritsu-core-proto/src/runtime.rs registration
 direct  crates/ritsu-core-proto/src/runtime.rs retire

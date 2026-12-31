@@ -115,8 +115,8 @@ on the observed counts, not the exact nonzero total. The proof of
 [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) requires the output
 to replace the future before creating `Retired`. Matching that token to the
 slot removed is reviewed, not proved. [Obligations and limits](task-core-shutdown.md)
-distinguish these from slab refinement, drop glue, worker exit and wake
-delivery. [Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
+distinguish the [checked slab, exit decision and final bell handoff](core-delivery.md)
+from native drop glue, worker histories and callback service. [Negative controls](../scripts/closing-proof.py) run with `library-proofs`.
 
 ### Receiving several values
 
