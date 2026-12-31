@@ -273,6 +273,26 @@ return an error, or hold the final close frame there. Treating those bytes
 as delivered would be wrong. A socket-specific public capability or batching
 replies that the application did not queue together is outside this cut.
 
+## Cut 5: deliver decoded data without control dispatch
+
+`Inbound::step` formerly checked whether the decoder was between messages
+and passed a data event through `Outbound` and `Frames::apply` before handing
+it to the caller. Every completed data event already leaves the decoder at
+a message boundary. The executable contracts on `finish`, `payload`,
+`advance`, `decode` and `buffered` now establish that fact. `Frames::apply`
+also proves that a data event does not change outbound or peer-close state.
+Reset the completed message's wait charge and return the data directly;
+dispatch only controls to output. Bytes are still consumed before delivery. A ping inside a split
+UTF-8 scalar leaves the old charge intact and schedules a pong; finishing
+the scalar and delivering its message resets the charge without consuming
+the next message in the already buffered input. The synchronous change adds
+no fields, waits, payload allocation, or new trust.
+
+Prediction: 20–60 fewer Ir per data delivery; no gain if the compiler already
+removed the duplicate state inspection and pass-through. Refute with matched
+late slopes and inspect the receive caller too, since these calls may inline.
+The existing timeout, cancellation, close and slow-peer paths are unchanged.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -284,11 +304,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1`, `stage-2`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-3`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with
@@ -297,9 +317,13 @@ exclusive function counts and strace separately gives syscall counts. The
 `ws-instructions-aarch64` artifact keeps raw counts and both slopes per
 function or syscall. Use `Ir/TOTAL` for the whole-server ratio, then rank by
 exclusive late slope and inspect any body whose slopes differ by more than
-5%. If either total differs by more than 5%, do not use that cell for the
-1.20× decision. Do not use syscall counts as kernel instructions or futex
-counts as all lock acquisitions.
+5%. The Actions summary shows the same-arm early-to-late totals and the
+unrounded 1.20× verdict for the four-byte binary train. It refuses a verdict
+if either arm's total drifts by more than 5%, or if either arm has more than
+0.25 receiving syscalls per train message or fails to improve on the
+one-outstanding case. This confirms read amortization, not the boundaries
+of any particular TCP read. Do not use syscall counts as kernel instructions
+or futex counts as all lock acquisitions.
 
 The job builds the same post-upgrade echo server with the unchanged lockfile on
 both revisions, plus Tokio/Tungstenite from the candidate build. The duplicate

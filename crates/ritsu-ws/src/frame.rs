@@ -284,6 +284,7 @@ impl Decoder {
                 &&& event.is_none() ==> n == old(input).len()
                 &&& event.is_some() ==> n > 0 && event.unwrap().bounded(old(self).bounds().max_message)
                 &&& event.is_some() ==> stream::run(old(self).state(),old(input)@.take(n-1)).out.len() == 0
+                &&& event.is_some() && event.unwrap() is Message ==> final(self).idle()
                 &&& event.is_some() && event.unwrap() is Close ==> final(self).stopped()
             })
     ))]
@@ -313,6 +314,7 @@ impl Decoder {
                     == stream::observe(final(self).state(),r.unwrap())
                 &&& r.unwrap().is_none() ==> end == old(input).len()
                 &&& r.unwrap().is_some() ==> end > *old(start) && r.unwrap().unwrap().bounded(old(self).bounds().max_message)
+                &&& r.unwrap().is_some() && r.unwrap().unwrap() is Message ==> final(self).idle()
             })
     ))]
     pub(crate) fn buffered(
@@ -415,6 +417,7 @@ impl Decoder {
                 &&& event.is_none() ==> n == old(input).len()
                 &&& event.is_some() ==> n > 0 && event.unwrap().bounded(old(self).limits.max_message)
                 &&& event.is_some() ==> stream::run(old(self).state(),old(input)@.take(n-1)).out.len() == 0
+                &&& event.is_some() && event.unwrap() is Message ==> final(self).idle()
                 &&& event.is_some() && event.unwrap() is Close ==> final(self).closed
             })
     ))]
@@ -517,6 +520,7 @@ impl Decoder {
             },
             r.is_ok() ==> final(self).wf() && final(input)@.skip(*final(used) as int) == old(input)@.skip(*final(used) as int),
             r.is_ok() && r.unwrap().is_none() ==> !final(self).closed,
+            r.is_ok() && r.unwrap().is_some() && r.unwrap().unwrap() is Message ==> final(self).idle(),
             r.is_ok() && r.unwrap().is_some() ==> final(self).frame.is_none() &&
                 r.unwrap().unwrap().bounded(old(self).limits.max_message) && (r.unwrap().unwrap() is Close ==> final(self).closed)
     ))]
@@ -583,6 +587,8 @@ impl Decoder {
                 Ok(e) => stream::observe(final(self).state(),e), Err(e) => stream::bad(e),
             },
             r.is_ok() ==> final(self).wf() && final(self).frame.is_none() && final(self).closed == (opcode == Opcode::Close),
+            final(self).filled == old(self).filled,
+            r.is_ok() && r.unwrap().is_some() && r.unwrap().unwrap() is Message ==> final(self).partial.is_none(),
             r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().bounded(old(self).limits.max_message) &&
                 ((r.unwrap().unwrap() is Close) == (opcode == Opcode::Close)),
             r.is_ok() && opcode == Opcode::Close ==> r.unwrap().is_some(),

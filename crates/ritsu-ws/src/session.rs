@@ -273,6 +273,29 @@ fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
 }
 
 #[test]
+fn buffered_data_resets_its_wait_but_interleaved_control_does_not() {
+    let config = Config::default();
+    let mut out = Outbound::new(Role::Server, &config);
+    // One byte of a fragmented UTF-8 scalar, masked with a zero key.
+    let mut inbound = Inbound::new(Role::Server, &config, b"\x01\x81\0\0\0\0\xe2".to_vec());
+    assert!(matches!(inbound.step(&mut out), Step::Again));
+    let waited = Duration::from_secs(1);
+    inbound.waited = waited;
+    // Ping, final continuation, then a separate empty binary message in one read.
+    inbound.input.bytes = b"\x89\x80\0\0\0\0\x80\x82\0\0\0\0\x82\xac\x82\x80\0\0\0\0".to_vec();
+    inbound.input.start = 0;
+    assert!(matches!(inbound.step(&mut out), Step::Again));
+    assert!(out.pending());
+    assert_eq!(inbound.waited, waited);
+    assert!(matches!(inbound.step(&mut out), Step::Message(Message::Text(text)) if text == "€"));
+    assert_eq!(inbound.waited, Duration::ZERO);
+    assert!(
+        matches!(inbound.step(&mut out), Step::Message(Message::Binary(bytes)) if bytes.is_empty())
+    );
+    assert!(matches!(inbound.step(&mut out), Step::NeedInput));
+}
+
+#[test]
 fn interruption_does_not_renew_a_stalled_write_or_flush() {
     struct Interrupted;
     impl AsyncWrite for Interrupted {
@@ -521,8 +544,8 @@ impl Outbound {
         self.closing.start(self.close_timeout, Instant::now);
     }
 
-    fn apply(&mut self, event: Event) -> Option<Message> {
-        let (message, started) = self.frames.apply(
+    fn apply_control(&mut self, event: Event) {
+        let (_, started) = self.frames.apply(
             event,
             self.stopped(),
             &mut self.shutdown.peer_closed,
@@ -531,7 +554,6 @@ impl Outbound {
         if started {
             self.arm_close();
         }
-        message
     }
 }
 
@@ -703,15 +725,19 @@ impl Inbound {
             return Step::NeedInput;
         }
         match self.decoder.buffered(bytes, start) {
+            Ok(Some(Event::Message(message))) => {
+                // Delivery proves the decoder is between messages, even with unread input.
+                self.waited = Duration::ZERO;
+                Step::Message(message)
+            }
             Ok(event) => {
-                // The next one may begin in the same input.
                 if self.decoder.is_idle() {
                     self.waited = Duration::ZERO;
                 }
-                match event.and_then(|event| out.apply(event)) {
-                    Some(message) => Step::Message(message),
-                    None => Step::Again,
+                if let Some(event) = event {
+                    out.apply_control(event);
                 }
+                Step::Again
             }
             Err(error) => {
                 if out.frames.reject(&mut out.shutdown, error) {
