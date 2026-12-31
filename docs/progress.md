@@ -4562,6 +4562,17 @@ have no result yet. Proofs, bounded models, tests and timings are kept apart on 
 Next: do the smoke jobs and then the screens of exactly this candidate meet the
 [replacement conditions](task-core.md#conditions-for-replacing-the-present-core)?
 
+## 2026-12-31 — How long a hostile client can hold a connection
+
+The time after an overload is no longer a list of cases: a [model](system-models.md) picks
+every event, order and time, and requires each of 266 combinations to occur. The
+[bound B](overload.md#how-long-a-connection-keeps-its-seat) is exact there (160,051 states),
+[proved](http-server-proof.md#longest-hold) for all limits on the production decisions
+and met to the tick by 12 replayed paths on the server in virtual time. The proof
+trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
+
+Next: which greatest age does HTTP/2 need before its driver becomes public?
+
 ## Native HTTP/2 request cost
 
 The [server-only count](http2-request-cost.md#baseline-server-only-instruction-slopes)

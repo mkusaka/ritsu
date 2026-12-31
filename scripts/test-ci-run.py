@@ -124,6 +124,30 @@ class Run(unittest.TestCase):
         self.assertIn('root.rs #1` | 1.250 | 1 | 2 | 4 |', report.read_text())
         self.assertEqual(report.read_text(), (self.root / 'summary').read_text())
 
+    def test_a_record_that_arrives_in_pieces(self):
+        # The second piece looks like a record of its own.
+        pieces = ['123 start weak-io-control', 's --crate-type=lib root.rs\n123 end 1.2', '50 1\n']
+        for lost in (0, 1):
+            events, report = self.root / f'events{lost}', self.root / f'peaks{lost}'
+            events.touch()
+            steps = iter(pieces[:len(pieces) - lost])
+            stop = mock.Mock()
+            def wait(_):
+                piece = next(steps, None)
+                if piece:
+                    with events.open('a') as stream:
+                        stream.write(piece)
+                return piece is None
+            stop.wait.side_effect = wait
+            with mock.patch.dict(self.run['monitor'].__globals__, {'resident': lambda: lambda pid: 512}), \
+                    mock.patch('os.sysconf', return_value=4096):
+                if lost:
+                    with self.assertRaisesRegex(ValueError, 'unfinished verifier record'):
+                        self.run['monitor'](events, stop, report)
+                else:
+                    self.run['monitor'](events, stop, report)
+                    self.assertIn('`weak-io-controls --crate-type=lib root.rs #1` | 1.250 | 1 |', report.read_text())
+
     def test_complete_run(self):
         code, text, record, summary = self.job("--full", "features", "comparison", known=["features"])
         self.assertEqual(code, 1)

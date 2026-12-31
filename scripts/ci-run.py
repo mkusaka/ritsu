@@ -134,7 +134,7 @@ def resident():
 
 def monitor(events, stop, report):
     """Follow verifier processes even when the suite buffers its output."""
-    peak, active, counts = 0, {}, {}
+    peak, active, counts, rest = 0, {}, {}, ''
     pages = 1048576 // os.sysconf('SC_PAGE_SIZE')
     with events.open() as stream, report.open('w') as log:
         def emit(line):
@@ -148,6 +148,11 @@ def monitor(events, stop, report):
             total = resident()
             peak = max(peak, total(os.getpid()) // pages)
             for line in stream:
+                # Linux shows an append page by page, so a read can end inside of a line.
+                line, rest = rest + line, ''
+                if not line.endswith('\n'):
+                    rest = line
+                    continue
                 pid, action, info = line.strip().split(' ', 2)
                 if action == 'start':
                     counts[info] = counts.get(info, 0) + 1
@@ -159,6 +164,8 @@ def monitor(events, stop, report):
             for pid, (name, high) in active.items():
                 active[pid] = name, max(high, total(pid) // pages)
             if done:
+                if rest:
+                    raise ValueError(f'unfinished verifier record: {rest!r}')
                 emit(f'\nJob peak summed RSS: {peak} MiB (100 ms samples; shared pages count per process).\n')
                 return
 

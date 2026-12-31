@@ -39,3 +39,7 @@ ritsu = { version = "0.1.0", path = "../ritsu", features = ["signal"] }
 [[test]]
 name = "age"
 required-features = ["test-clock"]
+
+[[test]]
+name = "recovery"
+required-features = ["test-clock"]
