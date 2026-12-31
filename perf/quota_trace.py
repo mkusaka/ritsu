@@ -118,7 +118,7 @@ class Intervals:
         return self.before(end) - self.before(start)
 
 
-def schedule(switches, wakes, tids):
+def schedule(switches, wakes, tids, sleeps=None):
     """Validate each CPU's timeline, then pair each thread's slices across migrations."""
     slices, idle, running, waiting, unknown = (defaultdict(list) for _ in range(5))
     for cpu, points in switches.items():
@@ -157,6 +157,8 @@ def schedule(switches, wakes, tids):
                     unknown[tid].append((departed, start))
                     continue
                 runnable = wakes[tid][at]
+                if sleeps is not None:
+                    sleeps.append((tid, departed, runnable, start))
             waiting[tid].append((runnable, start))
     return tuple({key: Intervals(spans) for key, spans in states.items()}
                  for states in (running, waiting, unknown, idle))
@@ -224,6 +226,7 @@ def request_rows(path, ready, waiting, unknown, tids, lower, upper):
 def analyze(path, expected, *, cpus=None, replay=None):
     ready, wakes, switches, epoll, futex = (defaultdict(list) for _ in range(5))
     waits, yields = Counter(), Counter()
+    returns = []
     trace = [line.strip() for line in (path / 'kernel.txt').read_text().splitlines() if line.strip()]
     starts, ends = trace.count('start'), trace.count('end')
     if starts != 1 or ends != 1 or trace.index('start') >= trace.index('end'):
@@ -241,6 +244,8 @@ def analyze(path, expected, *, cpus=None, replay=None):
         elif kind == 'A':
             wakes[key].append(ns)
         elif kind == 'I':
+            if replay is not None:
+                returns.append((ns, key, rest[0]))
             waits[(key, 'events' if rest[0] > 0 else 'timeout' if rest[0] == 0 else 'error')] += 1
             if rest[0] > 0:
                 epoll[key].append(ns)
@@ -265,7 +270,10 @@ def analyze(path, expected, *, cpus=None, replay=None):
     if threads.keys() != after.keys():
         raise Failure('server thread population changed during trace')
     tids = set(map(int, threads))
-    running, waiting, unknown, idle = schedule(switches, wakes, tids)
+    if replay is not None and len(switches) != 1:
+        raise Failure('the handoff replay requires one server CPU')
+    sleeps = [] if replay is not None else None
+    running, waiting, unknown, idle = schedule(switches, wakes, tids, sleeps)
     rows, client, computes = request_rows(path, ready, waiting, unknown, tids, lower, upper)
     if len(client) != expected or not client:
         raise Failure(f'client clock log contains {len(client)} of {expected} latency samples')
@@ -274,10 +282,11 @@ def analyze(path, expected, *, cpus=None, replay=None):
     tail = [rows[seq] for seq in cohort if seq in rows]
     if len(rows) < .995 * expected or len(tail) < .99 * len(cohort):
         raise Failure(f'request joins {len(rows)}/{expected}, p99 band {len(tail)}/{len(cohort)}')
-    if replay is not None:
-        return replay(rows, computes)
     first = min(end - d for end, d, _ in client.values())
     last = max(end for end, _, _ in client.values())
+    if replay is not None:
+        return replay(rows, computes, switches=next(iter(switches.values())), sleeps=sleeps,
+                      threads=threads, returns=sorted(returns), first=first, last=last)
     summary, compute = {}, {}
     for text, info in threads.items():
         tid = int(text)

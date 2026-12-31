@@ -4436,3 +4436,16 @@ rejected 44 wrong rules. Kernel isolation, clock and delivery assumptions
 remain; neither those checks nor the old comparison artifacts pass a
 replacement condition. The next question is whether the exact combined arm
 meets the hosted tail, CPU and help screens before spending on whole cores.
+
+## 2026-12-31 — One-CPU wake versus dispatch
+
+[Handoff traces and bound](one-cpu-handoff.md). In recovered ARM64 host 3
+traces the shared waiter and Tokio's waiter both slept about 10 µs at
+median. Their subsequent waits to run were 678 and 87 µs; present Ritsu's
+was 63 µs. The old captures have no paired calibration. Run
+`python3 -B perf/onecpu_handoff.py` with the raw trace directories;
+`python3 -B perf/test_onecpu_handoff.py` checks synthetic schedules, not
+Linux preemption. On all three captures even zero runnable wait with
+other costs fixed missed both limits in both layouts. No runtime change.
+Can a different schedule reduce the queue and service residuals themselves
+while keeping movable work available for rescue?

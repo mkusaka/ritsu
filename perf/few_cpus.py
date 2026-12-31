@@ -6,7 +6,7 @@ from pathlib import Path
 from quota_trace import analyze, percentile
 
 
-def replay(rows, computes):
+def replay(rows, computes, **_schedule):
     ends = sorted(ns for ns, _, _, kind in computes if kind == 'E')
     if not ends:
         raise ValueError('no recorded compute boundaries')
