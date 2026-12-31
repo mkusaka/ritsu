@@ -157,6 +157,33 @@ pub(crate) fn spend() {
     }
 }
 
+thread_local! {
+    static LOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a poll whose pending result has to say what a stream holds at this moment.
+///
+/// A socket may answer an ordinary read from its record of earlier events. In here a read asks
+/// the system each time, which can cost one more call. The budget still applies, see
+/// [`unconstrained`].
+pub fn look<T>(poll: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LOOK.set(self.0);
+        }
+    }
+    let _guard = Reset(LOOK.replace(true));
+    poll()
+}
+
+/// Whether a poll runs in [`look`].
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
+#[inline]
+pub(crate) fn looks() -> bool {
+    LOOK.get()
+}
+
 /// Let other tasks run once, even if budget remains.
 pub async fn yield_now() {
     let mut first = true;
