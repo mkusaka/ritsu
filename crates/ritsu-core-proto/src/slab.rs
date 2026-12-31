@@ -25,17 +25,21 @@ impl<T> Default for Slab<T> {
 #[cfg(verus_only)]
 verus! {
 impl<T> Slab<T> {
-    pub(crate) closed spec fn valid(&self) -> bool {
+    pub closed spec fn valid(&self) -> bool {
         self.entries@.len() <= u32::MAX && (exists|p: Seq<u32>| linked(self.entries@, self.free, p))
     }
-    pub(crate) closed spec fn at(&self, i: u32) -> Option<T> {
+    pub closed spec fn at(&self, i: u32) -> Option<T> {
         if i < self.entries@.len() {
             match self.entries@[i as int] { Entry::Full(v) => Some(v), _ => None }
         } else { None }
     }
-    pub(crate) closed spec fn size(&self) -> nat { self.entries@.len() }
+    pub closed spec fn size(&self) -> nat { self.entries@.len() }
+    pub(crate) proof fn outside(&self, i: u32)
+        requires i >= self.size(),
+        ensures self.at(i).is_none(),
+    {}
     pub(crate) closed spec fn head(&self) -> Option<u32> { self.free }
-    pub(crate) closed spec fn capacity_left(&self) -> bool {
+    pub closed spec fn capacity_left(&self) -> bool {
         self.free.is_some() || self.entries@.len() < u32::MAX
     }
 }
@@ -64,6 +68,7 @@ impl<T> Slab<T> {
     #[cfg_attr(verus_only, verus_spec(slot =>
         requires old(self).valid(), old(self).capacity_left(),
         ensures final(self).valid(), old(self).at(slot).is_none(), final(self).at(slot) == Some(value),
+            old(self).size() <= final(self).size() <= u32::MAX, slot < final(self).size(),
             forall|i: u32| i != slot ==> final(self).at(i) == old(self).at(i),
     ))]
     pub(crate) fn insert(&mut self, value: T) -> u32 {

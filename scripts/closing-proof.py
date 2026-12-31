@@ -12,6 +12,8 @@ WRONG = [
     ("park before cancellation", "self.stops_polling() ||", "matches!(self, Self::Ending) ||"),
     ("stop polling during grace", "Self::Stopping | Self::Ending", "Self::Refusing | Self::Stopping | Self::Ending"),
     ("accept a task after refusal", "if self.ending || kind == Kind::Task {", "if self.ending {"),
+    ("remove a different roll member", "self.live.remove(place)", "self.live.remove(0)"),
+    ("return another member's slot", "Ok(slot)", "Ok(0)"),
     ("forget a sweep during grace", "self.left += 1;", "self.left += 0;"),
     ("skip a live member in the recount", "count += 1;", "count += 0;"),
     ("pass a nonempty roll", "&& self.left == 0", "&& self.left <= 1"),
@@ -34,4 +36,5 @@ WRONG = [
 
 
 if __name__ == "__main__":
-    refuse("crates/ritsu-core-proto", "src/closing_steps.rs", "proofs/closing.rs", WRONG)
+    refuse("crates/ritsu-core-proto", "src/closing_steps.rs", "proofs/closing.rs", WRONG,
+           also=("proofs/slab.rs", "src/slab.rs"))

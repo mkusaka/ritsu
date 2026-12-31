@@ -48,13 +48,14 @@ impl<T: Clone> Roll<T> {
     /// List it and return its place, or give it back.
     #[inline]
     #[cfg_attr(verus_only, verus_spec(out =>
-        requires old(self).valid(), old(self).size() < u32::MAX, old(self).live.0@.len() < u32::MAX,
+        requires old(self).valid(), old(self).size() < u32::MAX, old(self).live.capacity_left(),
         ensures final(self).valid(), final(self).same_flags(old(self)),
             out.is_err() == (old(self).ending || (old(self).refusing && kind == Kind::Task)),
             match out {
                 Err(back) => back == member && *final(self) == *old(self),
-                Ok(_) => final(self).size() == old(self).size() + 1
-                    && final(self).live.0@.contains(Some(member)),
+                Ok(i) => final(self).size() == old(self).size() + 1
+                    && old(self).live.at(i).is_none() && final(self).live.at(i) == Some(member)
+                    && forall|j:u32| j != i ==> final(self).live.at(j) == old(self).live.at(j),
             },
     ))]
     pub fn admit(&mut self, member: T, kind: Kind) -> Result<u32, T> {
@@ -64,7 +65,10 @@ impl<T: Clone> Roll<T> {
             }
             self.left += 1;
         }
-        Ok(self.live.insert(member))
+        let slot = self.live.insert(member);
+        #[cfg(verus_only)]
+        proof! { edit(&old(self).live, &self.live, slot, self.live.size()); }
+        Ok(slot)
     }
 
     /// Take it off the list. Drop it after the lock.
@@ -74,9 +78,16 @@ impl<T: Clone> Roll<T> {
         ensures final(self).valid(), final(self).same_flags(old(self)),
             final(self).size() + (if out.0.is_some() { 1int } else { 0int }) == old(self).size(),
             out.1.0 == (out.0.is_some() && final(self).complete()),
+            out.0 == old(self).live.at(place), final(self).live.at(place).is_none(),
+            forall|j:u32| j != place ==> final(self).live.at(j) == old(self).live.at(j),
     ))]
     pub fn leave(&mut self, place: u32) -> (Option<T>, Toll) {
         let member = self.live.remove(place);
+        #[cfg(verus_only)]
+        proof! {
+            edit(&old(self).live, &self.live, place, self.live.size());
+            if place >= self.live.size() { old(self).live.outside(place); }
+        }
         if self.refusing && member.is_some() {
             self.left -= 1;
             return (member, self.toll());
@@ -122,28 +133,20 @@ impl<T: Clone> Roll<T> {
         self.toll()
     }
 
-    #[cfg_attr(verus_only, verus_spec(out => requires self.live.0@.len() <= u32::MAX, ensures out == self.size()))]
+    #[cfg_attr(verus_only, verus_spec(out => requires self.live.valid(), self.live.size() <= u32::MAX, ensures out == self.size()))]
     fn count(&self) -> usize {
         let (mut count, mut place) = (0, 0);
         #[cfg_attr(verus_only, verus_spec(
-            invariant count <= place <= self.live.0@.len() <= u32::MAX,
-                count == occupied(self.live.0@.take(place as int)),
-            decreases self.live.0@.len() - place,
+            invariant self.live.valid(), count <= place <= self.live.size() <= u32::MAX,
+                count == occupied(&self.live, place as nat),
+            decreases self.live.size() - place,
         ))]
         while place < self.live.places() {
-            #[cfg(verus_only)]
-            proof! {
-                let prefix = self.live.0@.take(place as int + 1);
-                assert(prefix.drop_last() =~= self.live.0@.take(place as int));
-                assert(prefix.last() == self.live.0@[place as int]);
-            }
             if self.live.get(place).is_some() {
                 count += 1;
             }
             place += 1;
         }
-        #[cfg(verus_only)]
-        proof! { assert(self.live.0@.take(place as int) =~= self.live.0@); }
         count
     }
 

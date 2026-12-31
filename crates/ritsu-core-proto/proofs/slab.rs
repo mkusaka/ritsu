@@ -2,7 +2,8 @@
 use vstd::prelude::*;
 #[path = "../src/slab.rs"]
 mod slab;
-use slab::{Entry, Slab};
+use slab::Entry;
+pub(crate) use slab::Slab;
 fn main() {}
 
 verus! {
