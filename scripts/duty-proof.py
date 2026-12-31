@@ -211,7 +211,8 @@ def check_delivery():
             "let mut first = true; let mut cadence = Cadence::new(true); let owned = self.owns_events(); "
             "let hold = if owned { 100 } else { FAST_LOOKS }; let adaptive = lookout_watches(self.watch); "
             "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
-            "let interval = Duration::from_millis(cadence.millis()); while !gate.stopped { "
+            "let interval = Duration::from_micros(cadence.micros()); if interval < Duration::from_millis(1) { start = Instant::now(); } "
+            "while !gate.stopped { "
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
             'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
             "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "

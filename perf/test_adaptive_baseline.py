@@ -29,6 +29,9 @@ class RescueProbe(unittest.TestCase):
             result = baseline.rescue_probe(scene, baseline.ADAPTIVE, None, counters=True)
             self.assertIn("-counters", str(run.call_args.args[0]))
             self.assertEqual(result, {"patrol_fraction": 0.02, "call_fraction": 0.98})
+            control = baseline.ADAPTIVE + "+fcaaafa0@w2"
+            self.assertEqual(baseline.rescue_probe(scene, control, None, counters=True), result)
+            self.assertFalse(baseline.is_adaptive("proto-lazy+fcaaafa0@w2"))
             with self.assertRaises(baseline.defaults.Failure):
                 baseline.rescue_probe(scene, "proto-lazy", None, counters=True)
         with patch.object(baseline, "run", return_value="100,200,300,490,10"):

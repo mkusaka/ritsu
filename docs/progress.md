@@ -4492,3 +4492,18 @@ connections to preserve depth per worker and give the separate client room.
 ARM64 keeps two server workers at 166/250. The same duplicate, client,
 progress and drift checks decide whether there is a calibration; the new
 one-worker cell cannot establish the larger scheduling behavior.
+
+## Funded confirmation in the adaptive lookout
+
+2026-12-31 — [Earlier confirmation](lookout-confirmation.md) predicts
+1.05–1.34 ms series p99 across six host medians by advancing two existing
+held looks. No new timing. The 10 ms no-find clock, idle disarm, offer and
+all-awake rescue rules stay unchanged. `bash scripts/check.sh affected
+fcaaafa0` passed 31 checks including Verus budget, gate and temporal clients
+(27, 28 and 29 verified); `bash scripts/lookout-control.sh` rejected 18
+wrong rules. `cargo +stable test --locked -p ritsu-core-proto --features
+lazy-role,adaptive-lookout,counters --test lookout --test counters --test
+lookout_park` passed 31 tests including Loom and Shuttle. Settled idle saw
+zero looks or wakes. Visible hints, clock progress, wake delivery, CPU and
+a spare remain assumptions. Next: on each architecture check actual child
+starts, light CPU and counts, and false offers near the shorter interval.

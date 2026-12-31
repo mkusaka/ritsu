@@ -18,9 +18,16 @@ through idle and held intervals. `9/11` is the startup credit. No observation
 sequence, frequency of retries, or worker behavior is assumed in the budget.
 Each poll of the condition variable is not a look.
 
-The stronger loop invariant puts `9 × (remaining hold + short-tick credit)` on
-the left. A slow look earns 9 units after paying for itself; a fast look
-spends 9. A confirmed look deposits at most `9H`. Only confirmed looks set
+The [earlier confirmation trial](lookout-confirmation.md) checks the same
+inequality in µs (multiply both sides by 1,000). The stronger invariant puts
+`9 × (remaining hold + short-tick credit) + 2 × saved` on the left in ms.
+A slow look earns 9 units after paying for itself; a 1 ms look spends 9.
+A 750 or 150 µs held look also spends one saved unit worth 2, covering
+its extra 0.5 or 1.7. Four can be banked (not accumulated) from an unused
+slow surplus, an unspent held tick at renewal, or rest that expires a held
+tick or lasts ≥9 ms. In the latter case 18 covers both 9 for the rearm and
+8 for the bank. Saved units cannot create a look or renew the hold.
+A confirmed look deposits at most `9H` from the find. Only confirmed looks set
 or renew the hold; absent a find, a positive hold decreases at each look.
 A rest ages the remainder down, and a cold rearm can buy a short baseline
 only after at least 9 ms of elapsed rest. Timed waits and the elapsed time

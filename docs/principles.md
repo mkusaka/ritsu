@@ -167,6 +167,8 @@ Check that yesterday's signal predicts the next decision. In a [ready-burst repl
 
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
+Count the observations needed before a call, not just the tick length. A wake can resume an overdue patrol or start a whole new interval. A fresh turn may then need a second interval even when work is already visible ([confirmation trial](lookout-confirmation.md)).
+
 For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just
 move allocations to the next request. Separate shared table growth from

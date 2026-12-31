@@ -128,6 +128,38 @@ macro_rules! schedules {
             }
 
             #[test]
+            fn progress_or_departure_during_a_short_confirmation() {
+                ($run)(|| {
+                    let mut state = State::new();
+                    state.enter();
+                    let gate = Arc::new(Mutex::new((state, 1)));
+                    let mut clock = Cadence::new(false);
+                    clock.after_rest(50);
+                    clock.sampled(true, false, 8);
+                    assert_eq!(clock.micros(), 750);
+                    assert_eq!(waiting_work(0, 1, true), Work::Retry);
+                    clock.sampled(false, true, 8);
+                    assert_eq!(clock.micros(), 150);
+                    let other = gate.clone();
+                    let worker = thread::spawn(move || {
+                        let mut g = other.lock().unwrap();
+                        g.1 += 1;
+                        drop(g);
+                        assert!(!other.lock().unwrap().0.leave());
+                    });
+                    let mut g = gate.lock().unwrap();
+                    let now = [g.1, 0];
+                    assert_eq!(g.0.look(&[1, 0], &now), Action::Wait);
+                    let work = waiting_work(1, now[0], g.0.sleepers != 0);
+                    assert_eq!(work == Work::Help, now[0] == 1);
+                    clock.sampled(work == Work::Help, work == Work::Retry, 8);
+                    assert_eq!(clock.left, if now[0] == 1 { 8 } else { 6 });
+                    drop(g);
+                    worker.join().unwrap();
+                });
+            }
+
+            #[test]
             fn last_look_and_two_departures() {
                 for hold in HOLDS {
                     ($run)(move || race(Fault::None, hold));
