@@ -442,3 +442,89 @@ fn interrupted_output_does_not_restart_the_write_timeout() {
         );
     }
 }
+
+/// Poll once, then stay away for this long before going on.
+async fn late<T>(call: impl std::future::Future<Output = T>, away: Duration) -> T {
+    let mut call = std::pin::pin!(call);
+    let waits = std::future::poll_fn(|cx| std::task::Poll::Ready(call.as_mut().poll(cx)));
+    assert!(waits.await.is_pending());
+    ritsu::time::sleep(away).await;
+    call.await
+}
+
+#[test]
+fn an_interrupted_read_after_the_limit_does_not_lose_a_response() {
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = Duration::from_millis(10);
+    for count in [0, 1, 2, 64, 1000] {
+        let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(count);
+        let steps = [Step::Pause(Duration::from_millis(2))]
+            .into_iter()
+            .chain(interrupts)
+            .chain([Step::Data(OK.into())]);
+        within(async {
+            let mut c = ClientConnection::new(Script::new(steps).0, config.clone());
+            let host = host();
+            let send = c.send(&Method::Get, "/", &host, Body::empty());
+            let head = late(send, Duration::from_millis(30)).await;
+            assert!(
+                matches!(head, Ok(ref h) if h.status == Status::OK),
+                "{count}: {head:?}"
+            );
+        });
+    }
+}
+
+#[test]
+fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
+    use ritsu::io::AsyncWrite;
+    use std::{io, time::Instant};
+
+    /// Takes output from some moment on, but interrupts the first calls after it.
+    struct Opens {
+        at: Instant,
+        interrupts: usize,
+        reply: Script,
+        written: bool,
+    }
+    impl AsyncRead for Opens {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            if !self.written {
+                std::future::pending::<()>().await;
+            }
+            self.reply.read(dst).await
+        }
+    }
+    impl AsyncWrite for Opens {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            ritsu::time::Timer::at(self.at).await;
+            if self.interrupts > 0 {
+                self.interrupts -= 1;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.written = true;
+            Ok(src.len())
+        }
+    }
+
+    let mut config = ConnectionConfig::default();
+    config.write_timeout = Duration::from_millis(10);
+    for interrupts in [0, 1, 2, 3, 50] {
+        within(async {
+            let stream = Opens {
+                at: Instant::now() + Duration::from_millis(15),
+                interrupts,
+                reply: Script::text(OK).0,
+                written: false,
+            };
+            let mut c = ClientConnection::new(stream, config.clone());
+            let host = host();
+            let send = c.send(&Method::Get, "/", &host, Body::empty());
+            let head = late(send, Duration::from_millis(30)).await;
+            assert!(
+                matches!(head, Ok(ref h) if h.status == Status::OK),
+                "{interrupts}: {head:?}"
+            );
+        });
+    }
+}

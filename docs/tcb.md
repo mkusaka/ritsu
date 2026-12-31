@@ -210,19 +210,27 @@ capture. The loop cannot revoke a retained exchange or an upgraded stream.
 
 ### HTTP idle probe
 
-The [idle decision](http-client-proof.md#one-poll-input-check) trusts `now` to poll
-`fill` once under `unconstrained` and deliver that poll to `once`. The
-mapping from `Poll` to the ready callback result is checked. We trust
-`poll_fn` to return it and `check_idle` to supply that same stream to
-`observe` after its last response. Rust ownership and field privacy keep
-the borrow with the decision across pool checkout. The adapter inside
-`client` must use that borrow immediately in `transact`. The runtime
-installs `with_budget(None, ...)`, so `append_some` cannot defer at its Ritsu
-checkpoint. A budgeted poll would lose this distinction: `Option` carries no
-reason for Pending. Pinning, budget scope and restoration, cancellation-safe
-reads, accurate buffer observations and a stream that does not defer readable
-input for its own reasons are outside Verus. An arbitrary `AsyncRead` can
-violate that last assumption. No probe predicts what arrives after it.
+The [idle decision](http-client-proof.md#one-poll-input-check) trusts `probe` to
+poll one `fill` at most twice, a turn apart, with a waker of its own, to pass each `Poll` and the
+wakes during it to `look`, and to stop at the first answer. The mapping from
+there to the permit is checked. `check_idle` must supply that same stream to
+`observe` after its last response. Rust ownership and field privacy keep the
+borrow with the decision across pool checkout. The adapter inside `client` must
+use that borrow immediately in `transact`. Pinning, cancellation-safe reads and
+accurate buffer observations are outside Verus.
+
+The proof takes **a pending poll without a wake for a stream that has no input**.
+That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
+
+| Stream | Why | Checked by |
+| --- | --- | --- |
+| Ritsu sockets | An interrupted read and a checkpoint wake in the poll | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
+| TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
+| `FromTokio` | Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
+| TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
+| `FromFutures`, streams of the user | Nothing. The two cases look the same from outside | The documented rule only |
+
+No probe predicts what arrives after it.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
 pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_does_not_hide_stray_bytes`
 varies body reads. `an_unconstrained_probe_ignores_and_preserves_the_budget`

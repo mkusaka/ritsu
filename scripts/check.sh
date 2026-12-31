@@ -207,6 +207,8 @@ case "${1:-all}" in
     python3 scripts/tcb.py
     python3 scripts/concurrent-types.py
     python3 scripts/proof-coverage.py --check
+    python3 scripts/test-test-cuts.py
+    python3 scripts/test-cuts.py "${2:-}"
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py

@@ -94,7 +94,8 @@ connection open without requests, so bound the lifetime of a connection too.
 - `flush` and `close_write` on `FromFutures` and `FromTokio` reach the inner
   writer. Flush explicitly when it buffers data.
 - `tokio-io` uses Tokio's traits without a runtime. Tokio's own sockets still
-  need a Tokio reactor. The hyper crate itself depends on Tokio's `sync` feature.
+  need a Tokio reactor. In a Tokio task without budget `FromTokio` wakes the task
+  itself, so that Ritsu does not take the pause for a silent peer. The hyper crate itself depends on Tokio's `sync` feature.
 
 ## HTTPS client with HTTP/2
 
