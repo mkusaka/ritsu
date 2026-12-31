@@ -54,6 +54,10 @@ name = "tokio_io"
 required-features = ["tokio-io"]
 
 [[test]]
+name = "fuzz_budget"
+required-features = ["tokio-io"]
+
+[[test]]
 name = "hyper"
 required-features = ["hyper"]
 

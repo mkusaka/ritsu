@@ -402,6 +402,7 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 | HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes, and any number of interrupted reads; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | HTTP client and pool | `http_client` | Response head and body agree with expected values, also if reads are interrupted any number of times; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
 | HTTP client upload | `http_upload` | A streamed request body while a hostile server answers early, late or badly. Response, body and end agree with the parser; an answered request arrives whole, a refused one never looks complete with another body, and bytes after the answer prevent reuse. A [stable test](../crates/ritsu-http/tests/fuzz_upload.rs) runs it on stored and changed inputs | 60 s | 20 min |
+| Tokio streams below the HTTP client | `compat_budget` | An HTTP/1.1 client and its server over `FromTokio` in one Tokio task that runs out of budget at chosen moments. Bodies arrive whole, a cut one is an error, the end follows the last byte, an idle connection is reused, and one with an old answer or an end is refused without a byte written. A [stable test](../crates/ritsu-compat/tests/fuzz_budget.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
 | HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
 | HTTP/2 codec and stream state | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
@@ -418,14 +419,14 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 | WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |
 | WebSocket frame encoder | `ws_encode` | Rejection preserves output length; reference decoding checks message count | 60 s | 20 min |
 
-**What has no target of its own.** The adapters of `ritsu-compat` move bytes and
-interpret none; their tests cover short, late and vectored calls. HPACK is also
+**What has no target of its own.** The other adapters of `ritsu-compat` move bytes
+and interpret none; their tests cover short, late and vectored calls. HPACK is also
 compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
 HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
 is no HTTP/2 client. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
 before any byte is read. `HttpsStream` in `ritsu-tls/src/http.rs` only forwards calls.
 
-**What the stored inputs reach.** On 2026-12-31 the 22 targets ran only their inputs
+**What the stored inputs reach.** On 2026-12-31 the 22 targets before `compat_budget` ran only their inputs
 from `fuzz/corpus`, built with `-Cinstrument-coverage`. They reached every module that
 interprets bytes of a peer. `upgrade.rs`, which hands early bytes to the next protocol,
 is reached thinly with 17%. Lines covered: 97% in `body.rs`, 90% in `scan.rs` and 88% in
