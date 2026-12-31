@@ -4789,8 +4789,12 @@ The [constant that declared a flush a no-op](websocket-cost.md#cut-8-poll-the-fl
 is gone. An undivided send now polls the ordinary flush once before it builds the timed
 wait. Local arm64 counts keep the four-byte train at 1.14 times the instructions of
 Tungstenite. The proof covers the commit and the unchanged state of a pending flush, not
-the poll. Next: repeat the
-[paired screen](websocket-cost.md#deciding-screen-on-free-linux-runners).
+the poll.
+
+The next screen failed in the 64 KiB case on one x64 host of three, by a rule that used one build of
+each commit. The [new rules](websocket-cost.md#deciding-screen-on-free-linux-runners) use two builds
+and the median over 25 or 10 hosts, as the HTTP screens do. No run has used them. Next: does a screen
+of the control against itself pass, and then the candidate?
 
 ## Moving-core wake and shutdown
 

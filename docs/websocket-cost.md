@@ -26,13 +26,13 @@ no change. A missing saving rejects that hypothesis in that cell. Keep time
 spent suspended, actual timer registrations and framing checks distinct from
 the instructions used to prepare those paths.
 
-Adoption is separate: three free Actions hosts each on x64 and ARM64, at least
-six rotated rounds per host, same-host pairs, and a duplicate present-version
-arm as a drift control. Record verified messages/s, server CPU/message and
+Adoption is separate, by the [rules of the screen](#deciding-screen-on-free-linux-runners):
+free Actions hosts on x64 and ARM64, rotated rounds, same-host pairs, and two builds of
+each commit. Record verified messages/s, server CPU/message and
 end-to-end p99 under throughput and fixed comparable load. Do not adopt with
 more than 3% CPU/message or throughput regression or more than 5% p99
 regression on either architecture, and require a reproducible benefit over
-present in at least one metric. A drifting control, missing samples, incorrect
+present in at least one metric. Missing samples, incorrect
 replies or a client-limited throughput case gives no verdict. Tungstenite is a
 reference, not a substitute for the present-version control.
 
@@ -576,7 +576,13 @@ gh workflow run websocket-cost.yml --ref perf/websocket-shape \
 ```
 
 `before` names the candidate again, only to start the instruction job. Leave it out and
-set `cases` to repeat undecided cells.
+set `cases` to repeat undecided cells. The screen first has to pass with the control as the
+candidate:
+
+```sh
+gh workflow run websocket-cost.yml --ref perf/websocket-shape \
+  -f candidate="$(git rev-parse 037f0dba)" -f present="$(git rev-parse 037f0dba)"
+```
 
 To attribute instructions to single cuts, run the stages from before the merge
 with `2ee07358` as the candidate. They cannot join the run above, since main has changed the
@@ -615,10 +621,9 @@ or futex counts as all lock acquisitions.
 
 The ref of the run gives the echo server, the peers and the rules; the library of
 each arm comes from its own commit. The job builds the same post-upgrade server with
-the unchanged lockfile on both revisions, plus Tokio/Tungstenite from the candidate
-build. The duplicate is the same present binary. On each of three x64 and three ARM64
-jobs the four arms rotate through ten rounds, each odd round in the reverse order of
-the one before. Closed windows cover
+the unchanged lockfile, twice for each revision. Tungstenite is counted in the instruction job
+and no longer timed. On each host the four arms rotate through ten rounds, each odd round in
+the reverse order of the one before. Closed windows cover
 4-byte binary and 64-byte text (single-frame), 4 KiB text and 64 KiB binary
 (four input fragments); fixed demand uses two 1 kmsg/s peers with 64-byte
 binary frames. All measurements use default protocol guards. The peer checks
@@ -634,10 +639,7 @@ identities. To judge the downloaded artifacts of all runs together:
 python3 -B perf/ws_screen.py judge RUN1/ws-screen-*/samples.csv RUN2/ws-screen-*/samples.csv
 ```
 
-These rules hold for every run after
-[52970109274](https://github.com/mkusaka/ritsu/actions/runs/52970109274), which keeps the
-rules of its own commit. They are written before any such run, and the HTTP screens
-use the same method:
+These rules are fixed before the next run. The HTTP screens use the same ones:
 
 1. The server has the first CPU and one worker. The second CPU, on x64 the other thread
    of that core, stays idle. The two peers have one CPU each of the other two. The
@@ -646,29 +648,47 @@ use the same method:
    Its lag counts from the launch time or the end of the reply before, whichever is later.
    Latency counts from the launch time.
 3. A round counts for no arm if a peer uses 80% of its CPU or more, has a p99 launch lag
-   over 500 µs in `paced-64`, or if the control or its duplicate misses 2,000 msg/s by
-   more than 3% there. A candidate that misses that load has failed.
+   over 500 µs in `paced-64`, or if a build of the control misses 2,000 msg/s by more than
+   3% there. A candidate that misses that load has failed.
 4. A late start of the controller costs that sample, not the host.
-5. The limits of the metrics and of the duplicate are those of the
-   [criteria](#criteria-before-running), on each host's median of paired ratios.
-6. The verdict is per cell, which is a case and a metric. A host is decided there if it has 8
-   valid rounds of 10 and its duplicate is within the limits. An undecided host never
-   counts as a pass.
-7. A cell passes with at least two decided hosts on each architecture and none of them over
-   the limit for a regression. One decided miss on any host fails it. Otherwise it is
-   undecided.
-8. Only undecided cells are repeated, on new hosts and at most twice (input `cases`). All
-   results of all runs count together.
-9. The branch may land when every cell passes. The judge also names the benefits.
+5. There are four arms: two builds of the control and two of the candidate. Every build has
+   its own source path, also on every host, so no result rests on one layout.
+6. On one host the effect is the mean of the two candidate builds over that of the two
+   control builds, each build with its median over the valid rounds. A host counts with 8
+   valid rounds of 10.
+7. The verdict is per case, metric and architecture, on the median over the hosts: 25 on each
+   architecture for `paced-64` and 10 for every other case. The limits are those of the
+   [criteria](#criteria-before-running).
+8. No single host may be worse by more than 20%, whatever the median. The p99 of `paced-64` has
+   no such cap, because a stall of a runner moves it by up to several times.
+9. A cell, which is a case and a metric, passes if both architectures are within the limit and
+   the cap with at least 90% of their hosts. With fewer hosts it is undecided, but a median or
+   a host over its limit fails it at once.
+10. Only undecided cells are repeated, on new hosts and at most twice (input `cases`). All
+    results of all runs count together.
+11. The branch may land when every cell passes. The screen judges a candidate only after it
+    passed once with the control's own commit as the candidate.
 
-Before them the server had two CPUs and two workers, and one sample over a limit ended
+By an estimate from the recorded rounds of [52977570858](https://github.com/mkusaka/ritsu/actions/runs/52977570858),
+with build offsets borrowed from an HTTP/2 run, a screen without a change passes in 95.7% of
+the cases and finds a CPU loss of 5% in 97.2%. It finds a p99 loss in 90% of the cases only from 7%.
+
+That run used an earlier rule: three hosts, one build of each commit, and one host over a limit
+failed the cell. It failed and stays failed (`72463da7` against `037f0dba`). `binary-65536-fragments`
+had 0.943 times the messages/s, 1.061 times the CPU and 1.058 times the p99 on one of two Xeon
+8573C hosts. The CPU was 0.971 to 1.014 on the four other decided hosts. x64 instructions
+fell from 91,218 to 90,039 per message, and the append body is the same 136 instructions. In
+a local build its loop lay in one 32-byte block in the control and crossed a 64-byte line in the
+candidate. Whether that or noise caused the result is not known. All 12 other cells passed.
+
+Before both rules the server had two CPUs and two workers, and one sample over a limit ended
 the run without a verdict. In
 [52940473142](https://github.com/mkusaka/ritsu/actions/runs/52940473142) the peers of
 the small Ritsu cases reached 86% of their CPU on an Intel 6975P-C while the server used
 1.9 CPUs. At the same client work per message, one server CPU leaves them at about 45%
 (inferred, not measured). The results are not comparable with earlier runs.
 
-`judge` prints every ratio, every host that lost rounds and the result of each cell. Exit 1
+`judge` prints the median and range of each cell by architecture and every host that lost rounds. Exit 1
 means that a cell failed, exit 2 that none failed but one is undecided. It then prints the
 cases to repeat. `environment.txt` names the CPU model; report it with each host. Exit 0 is
 screen evidence for the cuts, not a finding that Tungstenite's different

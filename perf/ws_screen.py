@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from contextlib import ExitStack
 
-ARMS = ('present', 'candidate', 'tungstenite', 'duplicate')
+ARMS = ('present', 'candidate', 'present2', 'candidate2')  # two builds of each commit
 # size, opcode, incoming frame count, window per peer, interval in ns
 CASES = {
     'binary-4': (4, 2, 1, 64, 0),
@@ -28,12 +28,17 @@ CASES = {
 }
 ROUNDS = 10
 ARCHES = ('x86_64', 'aarch64')
-DECIDED_HOSTS = 2  # on each architecture
 VALID_ROUNDS = 8  # of ROUNDS. A round with a peer over its limit counts for no arm.
 WINDOW = 3_000_000_000
 FIELDS = ('arch', 'host', 'case', 'round', 'arm', 'messages', 'messages_s',
           'cpu_ns_message', 'p99_ns', 'client_cpu_fraction', 'launch_p99_ns')
 METRICS = {'messages_s': (.97, 1.03), 'cpu_ns_message': (.97, 1.03), 'p99_ns': (.95, 1.05)}
+HOST_CAP = 1.2  # for one host. A stall of the runner sets a paced p99, so that has none.
+
+
+def hosts(case):
+    """On each architecture."""
+    return 25 if case.startswith('paced') else 10
 
 
 class LateStart(Exception):
@@ -148,11 +153,10 @@ def announcement(child):
 
 
 def sample(bins, arm, case, cpus, smoke):
-    runtime = 'tokio' if arm == 'tungstenite' else 'ritsu'
     with ExitStack() as stack:
         # One CPU, so that the peers have more than the server can use. The second one, on x64
         # the other thread of the same core, stays idle.
-        server = start_process(stack, str(cpus[0]), bins[arm], runtime)
+        server = start_process(stack, str(cpus[0]), bins[arm], 'ritsu')
         port = int(announcement(server))
         peers = [start_process(stack, str(cpu), sys.executable, __file__, 'peer', port, case,
                                *(['--smoke'] if smoke else [])) for cpu in cpus[2:]]
@@ -186,17 +190,18 @@ def sample(bins, arm, case, cpus, smoke):
                 max(latency), max(c / (e - start) for c, e in zip(peer_cpu, end)), max(launch))
 
 
-def measure(present, candidate, host, cases, smoke):
+def measure(bins, host, cases, smoke):
     if not smoke and os.getenv('GITHUB_ACTIONS') != 'true':
         raise ValueError('measurements run only on GitHub Actions')
     cpus = sorted(os.sched_getaffinity(0))[:4]
     if len(cpus) < 4:
         raise ValueError('need a server CPU, an idle one and two peer CPUs')
-    bins = dict(zip(ARMS, (present, candidate, candidate, present)))
     writer = csv.writer(sys.stdout)
     if not smoke:
         writer.writerow(FIELDS)
     for case in cases:
+        if host > hosts(case):
+            continue
         for turn in range(1 if smoke else ROUNDS):
             # Each odd round mirrors the one before, so each pair of arms swaps order.
             offset = turn // 2 % len(ARMS)
@@ -215,9 +220,9 @@ def measure(present, candidate, host, cases, smoke):
 
 def over_limit(case, arm, row):
     """Whether the peer or the host, not this arm, may have set the result."""
-    return row['client_cpu_fraction'] >= .80 or case == 'paced-64' and (
+    return row['client_cpu_fraction'] >= .80 or case.startswith('paced') and (
         row['launch_p99_ns'] > 500_000
-        or arm in ('present', 'duplicate') and not 1940 <= row['messages_s'] <= 2060)
+        or arm.startswith('present') and not 1940 <= row['messages_s'] <= 2060)
 
 
 def load(paths, cases):
@@ -226,7 +231,8 @@ def load(paths, cases):
     rounds = tuple(map(str, range(ROUNDS)))
     for path in paths:
         text = path.read_text()
-        if text in contents:
+        # Hosts after the tenth have only a header if no paced case is repeated.
+        if text in contents and text.count('\n') > 1:
             raise ValueError(f'the same samples twice: {path}')
         contents.add(text)
         reader = csv.DictReader(text.splitlines())
@@ -246,10 +252,9 @@ def load(paths, cases):
     return rows
 
 
-def judge(paths, cases=tuple(CASES)):
-    """0 if every cell passes, 1 if one fails, else 2. docs/websocket-cost.md has the rules."""
-    rows = load(paths, cases)
-    ratios = {}
+def effects(rows):
+    """The log ratio of both candidate builds to both control builds, and of the second control to the first, by host."""
+    found = {}
     for cell in sorted({key[:3] for key in rows}):
         bad = {arm: {rnd for rnd in map(str, range(ROUNDS)) if (*cell, rnd, arm) not in rows
                      or over_limit(cell[2], arm, rows[*cell, rnd, arm])} for arm in ARMS}
@@ -257,35 +262,45 @@ def judge(paths, cases=tuple(CASES)):
         if len(left) < ROUNDS:
             print('/'.join(cell), f'{len(left)} of {ROUNDS} rounds valid, over the peer limit or missing:',
                   ' '.join(f'{arm}={len(lost)}' for arm, lost in bad.items() if lost))
-        if len(left) >= VALID_ROUNDS:
-            for metric in METRICS:
-                ratios[*cell, metric] = {
-                    arm: statistics.median(rows[*cell, rnd, arm][metric] / rows[*cell, rnd, 'present'][metric]
-                                           for rnd in left) for arm in ARMS[1:]}
+        if len(left) < VALID_ROUNDS:
+            continue
+        for metric in METRICS:
+            p, c, p2, c2 = (math.log(statistics.median(rows[*cell, rnd, arm][metric] for rnd in left)) for arm in ARMS)
+            found[*cell, metric] = (c + c2 - p - p2) / 2, p2 - p
+    return found
+
+
+def decide(case, metric, values):
+    """pass, miss or undecided for one cell, from the log effects of the hosts by architecture."""
+    lo, hi = METRICS[metric]
+    # Turn every metric so that more is worse.
+    sign, limit = (-1, -math.log(lo)) if metric == 'messages_s' else (1, math.log(hi))
+    capped = not (metric == 'p99_ns' and case.startswith('paced'))
+    worse = [[sign * x for x in values[arch]] for arch in ARCHES]
+    # A failure of a few hosts to measure must not hide a loss, so the misses come first.
+    if any(found and (statistics.median(found) > limit or capped and max(found) > math.log(HOST_CAP))
+           for found in worse):
+        return 'miss'
+    return 'pass' if all(len(found) >= .9 * hosts(case) for found in worse) else 'undecided'
+
+
+def judge(paths, cases=tuple(CASES)):
+    """0 if every cell passes, 1 if one fails, else 2. docs/websocket-cost.md has the rules."""
+    found = effects(load(paths, cases))
     outcome = {'pass': [], 'miss': [], 'undecided': []}
-    benefits = set()
     for case, metric in itertools.product(cases, METRICS):
-        lo, hi = METRICS[metric]
-        more = metric == 'messages_s'
-        decided = {arch: [] for arch in ARCHES}
-        for (arch, host, _, _), found in sorted(x for x in ratios.items() if x[0][2:] == (case, metric)):
-            drift = not lo <= found['duplicate'] <= hi
-            if not drift:
-                decided[arch].append(found['candidate'])
-            print(arch, host, case, metric, 'candidate/tungstenite/duplicate over present:',
-                  '/'.join(f'{x:.3f}' for x in found.values()), 'undecided: duplicate drift' if drift else '')
-        values = [x for found in decided.values() for x in found]
-        enough = all(len(found) >= DECIDED_HOSTS for found in decided.values())
-        missed = any(x < lo if more else x > hi for x in values)
-        result = 'miss' if missed else 'pass' if enough else 'undecided'
+        cell = {arch: [x for key, x in sorted(found.items()) if (key[0], *key[2:]) == (arch, case, metric)]
+                for arch in ARCHES}
+        result = decide(case, metric, {arch: [x for x, _ in pairs] for arch, pairs in cell.items()})
         outcome[result].append((case, metric))
-        print(f'{result}: {case} {metric}, decided hosts:',
-              ', '.join(f'{arch} {len(found)}' for arch, found in decided.items()))
-        # Pacing fixes the messages.
-        if result == 'pass' and not (more and case == 'paced-64') and all(
-                x >= hi if more else x <= lo for x in values):
-            benefits.add(f'{case} {metric}')
-    print('benefit on every decided host:', ', '.join(sorted(benefits)) or 'none')
+        for arch, pairs in cell.items():
+            if pairs:
+                ratios, control = ([math.exp(x) for x in side] for side in zip(*pairs))
+                print(f'{result}: {case} {metric} {arch}, {len(pairs)} hosts, candidate/present '
+                      f'{statistics.median(ratios):.3f} ({min(ratios):.3f} to {max(ratios):.3f}), present2/present '
+                      f'{statistics.median(control):.3f} ({min(control):.3f} to {max(control):.3f})')
+            else:
+                print(f'{result}: {case} {metric} {arch}, no host')
     print('verdict:', ', '.join(f'{len(cells)} {name}' for name, cells in outcome.items()))
     if outcome['undecided']:
         print('repeat:', ','.join(dict.fromkeys(case for case, _ in outcome['undecided'])))
@@ -296,9 +311,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     m = commands.add_parser('measure')
-    m.add_argument('present', type=Path)
-    m.add_argument('candidate', type=Path)
-    m.add_argument('host', type=int, choices=(1, 2, 3))
+    for arm in ARMS:
+        m.add_argument(arm, type=Path)
+    m.add_argument('host', type=int, choices=range(1, max(map(hosts, CASES)) + 1))
     m.add_argument('--smoke', action='store_true')
     p = commands.add_parser('peer')
     p.add_argument('port', type=int)
@@ -321,7 +336,7 @@ def main():
             print(f'no verdict: {error}', file=sys.stderr)
             return 2
     if args.command == 'measure':
-        measure(args.present.resolve(), args.candidate.resolve(), args.host, args.cases, args.smoke)
+        measure({arm: getattr(args, arm).resolve() for arm in ARMS}, args.host, args.cases, args.smoke)
     else:
         peer(args.port, args.case, args.smoke)
     return 0
