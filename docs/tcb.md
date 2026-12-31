@@ -83,7 +83,13 @@ logic or generated code. Inspect safety comments on every change.
   word and strong CAS semantics, with no weak-memory theorem for stock
   publication. The adapter supplies the matching role owner, the foreign
   parker's mutex and condvar, real scan observations, and unique returned
-  units. A finite prefix work bound is not a wait bound.
+  units. A finite prefix work bound is not a wait bound. The
+  [packed-word proofs](packed-words.md) check field separation, not native
+  publication, full-generation reuse or a simultaneous view of multiple slots.
+  The stock scan additionally needs fewer than 2^32 returns to one part between
+  its observations; the readiness snapshot similarly relies on fewer than 2^27
+  reports. The [running checks](proof-gap-review.md#running-checks-for-the-first-class)
+  do not discharge those assumptions.
 - TLS `fanout::Dispatch` counts direct calls per delivery, excluding reentrant
   calls. The adapter must clone the right task, serialize the pair under the
   same mutex, unlock before handing each detached pair to `deliver` once,

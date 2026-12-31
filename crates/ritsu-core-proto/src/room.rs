@@ -98,7 +98,9 @@ impl State {
 type StockWord<'a> = &'a AtomicU64;
 #[path = "room/stock_word.rs"]
 mod stock_word;
-use stock_word::{cache_credit, STOPPED, UNITS};
+#[cfg(all(test, not(ritsu_model)))]
+use stock_word::STOPPED;
+use stock_word::{cache_credit, RESTART, UNITS};
 const MAX_BATCH: usize = 32;
 
 /// The free units of one part. Two of them on one cache line would slow each other down.
@@ -125,14 +127,12 @@ impl Part {
     }
 
     fn take(&self) -> bool {
-        let has_one = |word: u64| word & STOPPED == 0 && word & UNITS > 0;
-        has_one(self.change(|word| has_one(word).then(|| word - 1)))
+        stock_word::debit(self.change(stock_word::debit)).is_some()
     }
 
     /// Take all units, and stop the word or not.
     fn clear(&self, stopped: bool) -> usize {
-        let mark = if stopped { STOPPED } else { 0 };
-        let before = self.change(|word| Some(word & !(UNITS | STOPPED) | mark));
+        let before = self.change(|word| Some(stock_word::clear(word, stopped)));
         (before & UNITS) as usize
     }
 }
@@ -322,7 +322,7 @@ impl Room {
         if let Some(stock) = self.stock.as_ref().filter(|_| stopped) {
             if !self.is_stopped(state) {
                 for part in &stock.parts {
-                    part.0.fetch_and(!STOPPED, AcqRel);
+                    part.0.fetch_and(RESTART, AcqRel);
                 }
             }
         }

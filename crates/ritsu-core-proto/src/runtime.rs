@@ -644,6 +644,25 @@ impl Sleeper for Asleep<'_> {
     }
 }
 
+fn distribution(start: usize, count: usize) -> impl Iterator<Item = usize> {
+    // Reduce before scanning so cursor wrap cannot repeat one worker and miss another.
+    let start = start % count;
+    (start..count).chain(0..start)
+}
+
+#[test]
+fn distribution_visits_each_worker_at_cursor_wrap() {
+    for count in 1..=MOST_WORKERS {
+        for start in (usize::MAX - count)..=usize::MAX {
+            let scan: Vec<_> = distribution(start, count).collect();
+            let mut sorted = scan.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, (0..count).collect::<Vec<_>>(), "scan {scan:?}");
+            assert_eq!(scan[0], start % count);
+        }
+    }
+}
+
 impl Shared {
     fn schedule(&self, task: Runnable<Header>) {
         #[cfg(feature = "metric-times")]
@@ -688,8 +707,8 @@ impl Shared {
     fn distribute(&self, mut task: Runnable<Header>) {
         let count = self.workers.len();
         let start = self.turn.fetch_add(1, Relaxed);
-        for offset in 0..count {
-            match self.give(start.wrapping_add(offset) % count, task) {
+        for worker in distribution(start, count) {
+            match self.give(worker, task) {
                 Ok(()) => return,
                 Err(back) => task = back,
             }

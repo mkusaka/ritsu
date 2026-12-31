@@ -24,6 +24,11 @@ use marks::{Empty, Me, Pile, RingAt};
 use shuttle::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+#[test]
+fn releasing_the_role_does_not_release_the_watcher() {
+    shuttle::check_dfs(marks::check_role_and_watcher, None);
+}
+
 /// A worker whose peer has a queue. Another thread makes the work in it spare.
 struct Looker {
     duty: Arc<Duty>,
