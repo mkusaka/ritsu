@@ -1421,8 +1421,10 @@ fn a_connection_that_ends_in_order_did_not_fail() {
     let end = |mut d: Driver<Socket>, advance: u64| {
         d.wire.io.ended = advance == 0;
         let clock = Clock::default();
+        let mut config = ServeConfig::default();
         let h = Arc::new(hang);
-        let config = ServeConfig::default();
+        // A handler that is busy after its reply keeps this long.
+        config.cleanup = Duration::from_millis(20);
         let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
         if advance != 0 {
             assert!(run.as_mut().poll(&mut cx()).is_pending());
@@ -1431,7 +1433,9 @@ fn a_connection_that_ends_in_order_did_not_fail() {
             clock.advance(1);
         }
         let run = ritsu::time::timeout(Duration::from_secs(5), run);
-        rt.block_on(run).unwrap().0
+        let (result, live) = rt.block_on(run).unwrap();
+        assert_eq!(live, 0);
+        result
     };
     let gone = Err(Error::Cancel);
     let (_rt, mut d) = setup();

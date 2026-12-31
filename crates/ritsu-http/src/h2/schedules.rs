@@ -295,17 +295,34 @@ fn driver_poll_counts() {
     assert_eq!(burst.2, 0);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum After {
+    Return,
+    Abort,
+    Busy,
+    Read,
+}
+
 #[test]
 fn peer_close_after_terminal_write_preserves_only_flushed_reply() {
     let rt = Runtime::new(1, 16).unwrap();
     let spawn = rt.spawner();
     let task = rt
         .spawn(async move {
-            for (flush, abort_after_reply) in [(false, false), (true, false), (true, true)] {
+            for (flush, after) in [
+                (false, After::Return),
+                (true, After::Return),
+                (true, After::Abort),
+                (true, After::Busy),
+                (true, After::Read),
+            ] {
                 let counted = Arc::new(AtomicUsize::new(0));
                 let replies = counted.clone();
-                let config = ServeConfig::default();
+                // Only a busy handler may use up the limit. The others would hang the test.
+                let mut config = ServeConfig::default();
                 let abort = config.abort.clone();
+                config.cleanup =
+                    Duration::from_millis(if after == After::Busy { 20 } else { 60_000 });
                 let handler = Arc::new(move |mut x: Endpoint| {
                     let replies = replies.clone();
                     let abort = abort.clone();
@@ -316,16 +333,22 @@ fn peer_close_after_terminal_write_preserves_only_flushed_reply() {
                         )
                         .await?;
                         replies.fetch_add(1, Relaxed);
-                        if abort_after_reply {
-                            abort.cancel();
-                            std::future::pending::<()>().await;
+                        match after {
+                            After::Return => (),
+                            After::Abort => {
+                                abort.cancel();
+                                std::future::pending().await
+                            }
+                            After::Busy => std::future::pending().await,
+                            // The rest of the upload can never arrive.
+                            After::Read => assert_eq!(x.read(&mut [0]).await, Err(())),
                         }
                         Ok(())
                     }
                 });
                 let mut io = Socket::default();
                 io.frame(4, 0, 0, &[]);
-                io.frame(1, 5, 1, GET);
+                io.frame(1, if after == After::Read { 4 } else { 5 }, 1, GET);
                 let mut d =
                     Driver::new(&mut io, spawn.clone(), Arc::new(Server::default()), 1).unwrap();
                 d.turn(&mut cx(), 0, &handler).unwrap();
@@ -347,10 +370,11 @@ fn peer_close_after_terminal_write_preserves_only_flushed_reply() {
                 let result = d
                     .run(Clock::default(), CancellationToken::new(), config, handler)
                     .await;
-                assert_eq!(result, (if flush { Ok(()) } else { Err(Error::Cancel) }, 0));
+                let expected = if flush { Ok(()) } else { Err(Error::Cancel) };
+                assert_eq!(result, (expected, 0), "{after:?}");
                 let replies = counted.load(Relaxed);
                 eprintln!(
-                    "terminal DATA written, flushed={flush}, peer EOF, handler replies={replies}, abort={abort_after_reply}"
+                    "terminal DATA written, flushed={flush}, peer EOF, handler replies={replies}, then {after:?}"
                 );
                 assert_eq!(replies, usize::from(flush), "published terminal receipt");
             }
