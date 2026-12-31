@@ -4598,3 +4598,13 @@ cold setup and proofs took 4:27 total, so all four jobs now run in full
 Checks. Measure setup and control steps for the widened jobs there and
 compare Creusot's cold and cache-hit runs. Next proof question: extend
 WebSocket scalar admission through the incremental header and its caller.
+
+## Pending-stream rules on the replacement branch
+
+2026-12-31 — Merged main at `43553ee2` without changing the candidate core.
+The [HTTP idle probe](tcb.md#http-idle-probe) now reuses only a connection whose
+read actually looked and found no input. The read contract requires an in-poll
+wake when giving way, including at the Tokio adapter; HTTP and WebSocket bound
+retries after an expired limit. These rules still rely on the stream keeping
+its poll contract, not on a wake proving that bytes are ready. The replacement
+screens remain open; neither the merge nor a local proof run establishes p99.
