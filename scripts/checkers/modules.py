@@ -96,7 +96,7 @@ if __name__ == '__main__':
     if args.update:
         DOC.write_text(table)
     elif DOC.read_text() != table:
-        raise SystemExit(f'Stale inventory: {DOC.relative_to(ROOT)}')
+        raise SystemExit(f'Stale {DOC.relative_to(ROOT)}: run python3 scripts/checkers/modules.py --update')
     else:
         print('\n'.join(line for line in table.splitlines() if line.startswith('| ritsu')))
         print(f'{DOC.relative_to(ROOT)} matches the five production source trees')

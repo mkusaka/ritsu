@@ -723,6 +723,30 @@ impl RegisteredTickets {
 }
 
 #[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[test]
+    fn ticket_queue_is_empty_before_booking_and_after_selection() {
+        let mut queue = Tickets::default();
+        assert!(queue.is_empty());
+        let ticket = queue.insert(None);
+        assert!(!queue.is_empty());
+        assert_eq!(queue.select().unwrap().0, ticket);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn guarded_event_counts_all_subscriptions_even_before_poll() {
+        let event = Event::new();
+        let (first, second, third) = (event.listen(), event.listen(), event.listen());
+        assert_eq!(event.notify_guarded(), 3);
+        assert_eq!(event.notify_guarded(), 0);
+        drop((first, second, third));
+    }
+}
+
+#[cfg(test)]
 mod lease_tests {
     use super::*;
 

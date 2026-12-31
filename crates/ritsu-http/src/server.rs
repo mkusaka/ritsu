@@ -302,7 +302,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                     // About to close. Answer a request that has already arrived.
                     wait::Arrival::Probe => {
                         let last = attempt(Duration::ZERO, || self.io.fill()).await;
-                        if !matches!(last, Some(Ok(1..))) {
+                        if !matches!(wait::arrival(last), wait::Arrival::Scan) {
                             return Ok(None);
                         }
                     }

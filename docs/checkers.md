@@ -136,24 +136,20 @@ From the checkout root, run `bash scripts/bootstrap.sh --deductive TOOL`
 for each tool below, then its command. Flux, Prusti, Aeneas and Creusot are
 matrix jobs in scheduled and manually triggered full
 [Checks](../.github/workflows/ci.yml), not prerequisites for `affected`.
-Each has a ten-minute budget including setup. The cold Creusot Deep checks
-[job](https://github.com/mkusaka/ritsu/actions/runs/52871471525) took 4:27
-(219 s setup, 42 s proof and controls) on the eight-core `LONG_RUNNER`, so
-it moved to full Checks on that runner; the others use `SHORT_RUNNER`. Its
+Each has a ten-minute budget including setup. Creusot runs on the eight-core
+`LONG_RUNNER`, the others on `SHORT_RUNNER`. The Creusot
 cache keys the plugin, OCaml switch, Why3, Why3find and proof data to the
 installer pins and runner architecture. It does not cache proof results.
-Compare cold and warm setup and proof steps on the full Checks runner.
 
-| Tool | Prior hosted setup | Prior hosted proof and controls | Total |
+| Tool | Hosted setup | Proof and controls | Job |
 | --- | ---: | ---: | ---: |
-| Flux | 12 s | 11 s | 30 s |
-| Prusti | 23 s | 96 s | 126 s |
-| Aeneas | 18 s | failed at Coq startup | 26 s |
-| Creusot | 219 s | 42 s | 267 s |
+| Flux | 11 s | 86 s | 105 s |
+| Prusti | 12 s | 110 s | 130 s |
+| Aeneas | 15 s | 4 s | 26 s |
+| Creusot, cold | 256 s | 40 s | 317 s |
 
-The first three rows are from [Checks run 52871467161](https://github.com/mkusaka/ritsu/actions/runs/52871467161),
-before widening. The Aeneas failure was a missing Linux findlib config,
-not a failed theorem. None of these is a timing of the widened jobs.
+From [Checks run 52912991575](https://github.com/mkusaka/ritsu/actions/runs/52912991575).
+A run that restores Creusot from the cache has not been timed yet.
 
 The [installer](../scripts/checkers/install.sh) checks release SHA-256s and
 uses a separate rustup home per tool. Use Ubuntu 24.04 x86-64 with rustup,
@@ -293,7 +289,7 @@ Kani, is **not** a proof beyond the stated domain.
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
 | [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir) in Checks; upstream CTest stays manual. No unbounded retry or service claim. |
 | [herd7 7.58](https://github.com/herd/herdtools7/releases/tag/7.58) (pinned) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | [Release cuts](#compiled-memory-checks) on ARM64 and x86-64, including negative controls. |
-| [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Five finite systems](system-models.md), fair cycles in TLC and separate bounded safety in Apalache. Rust tests replay selected TLC paths. |
+| [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Five finite systems](system-models.md), fair cycles in TLC and separate safety in Apalache, inductive for two of them. Rust tests replay selected TLC paths. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | [Scope observer](../scripts/models/Delivery.p) versus successor return, corresponding to two orders in the handoff replay. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | [Stream place](../scripts/models/stream/src/main.rs): execute the actual buffer and competing receive at the send cut. |
 | [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | [Credit updates and HTTP/2 preface scan](#independent-rust-contracts); no native calls. |
@@ -550,11 +546,20 @@ One shared arm64 Mac run on stable Rust 1.101.0 (seconds, excluding lock wait):
 | Loom `publication_loom` | 18.20 | Cargo build 18.14; tests 0.01 |
 
 The resumed cold herd7 bootstrap (after the initial archive downloads) took
-797 s. These samples justify separating the check budgets (5 minutes each for
-`atomic-cuts` and `genmc`, 8 for `weak-loom`) from the job caps (25, 35 and 10
-minutes respectively). Cold caps allow room for package downloads and native
-builds. GenMC's fresh build time and the Linux cache-hit and cache-miss times
-need a hosted proving run; the local samples are not runner benchmarks.
+797 s. The local samples are not runner benchmarks.
+
+Hosted jobs, from [a cold run](https://github.com/mkusaka/ritsu/actions/runs/52880995450)
+and [a run with the tool caches](https://github.com/mkusaka/ritsu/actions/runs/52912991575):
+
+| Suite | Cold job | Cached job | Checks alone | Job limit |
+| --- | ---: | ---: | ---: | ---: |
+| `atomic-cuts` | 181 s | 20 s | 5 to 7 s | 10 min |
+| `genmc` | 243 s | 38 s | 9 to 10 s | 15 min |
+| `weak-loom` | 38 s | 50 s | 28 to 40 s | 10 min |
+| `kani` | 439 s | 445 s | 416 to 427 s | 30 min |
+
+An earlier Kani job took 628 s on the same runner type. The step limits stay at five
+minutes for the two compiled cuts and eight for Loom.
 
 ## What remains worth checking
 

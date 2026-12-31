@@ -58,6 +58,10 @@ impl Wake for Alarm {
 
 /// As `timeout_at`, but a pending poll after the limit counts only if it did not
 /// wake the task. See [`again`].
+///
+/// `attempt` in the transport of ritsu-http is the same rule for its own futures, and
+/// `timeout` of ritsu gives one more turn only (decision 0370). A change of the rule
+/// belongs in all three.
 pub(crate) async fn attempt<F: Future>(
     end: Option<Instant>,
     make: impl FnOnce() -> F,

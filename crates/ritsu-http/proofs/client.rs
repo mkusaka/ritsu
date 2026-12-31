@@ -6,7 +6,10 @@ mod observation;
 mod transport_steps;
 #[path = "../../verus-async/proofs/shared/poll.rs"]
 mod poll;
-use poll::{Outcome, Reason, Sample, Use};
+#[path = "support/look.rs"]
+mod source;
+use poll::{Reason, Sample, Use};
+use source::{report, sample};
 use std::task::Poll;
 use steps::*;
 use transport_steps::{look, Look};
@@ -52,23 +55,6 @@ fn prefix(events: &[Event], sent: bool, unflushed: bool, done: bool, empty: bool
     }
     assert(events@.take(i as int) =~= events@);
     clean(phase, sent, unflushed, done, empty)
-}
-
-// The source: a pending poll that did not wake the probe has looked and found
-// nothing. This is the rule of AsyncRead. A wake during the poll is already committed.
-spec fn sample<E>(p: (Poll<Result<usize,E>>, bool)) -> Sample<()> {
-    match p.0 {
-        Poll::Ready(Ok(_)) => Sample::Input,
-        Poll::Ready(Err(_)) => Sample::Failed,
-        Poll::Pending => if p.1 { Sample::Pending(Reason::Interrupted, Some(())) } else { Sample::ConfirmedEmpty },
-    }
-}
-spec fn report<E>(read: Look<Result<usize,E>>) -> Outcome {
-    match read {
-        Look::Done(Ok(_)) => Outcome::Input,
-        Look::Empty => Outcome::Empty,
-        _ => Outcome::Unknown,
-    }
 }
 
 // A used connection must pass both the return gate and the probe. The environment

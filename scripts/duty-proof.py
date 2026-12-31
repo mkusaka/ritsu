@@ -205,6 +205,7 @@ def check_delivery():
             "locked.push(task).by_itself(); let left = locked.queue.movable(); drop(locked); "
             "self.offer(Pile::behind(own.me, left)); id }); task::deliver(wakers);",
             "if queue.len() > 1 && queue.front().is_some_and(|t| id.is(t)) { queue.rotate_left(1); }",
+            "if adaptive { elapsed.as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }",
             "let mut state = self.state.lock().unwrap(); if state.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
@@ -224,8 +225,7 @@ def check_delivery():
             '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
             "cadence.sampled(false, false, hold); while gate.resting { gate = bell.wait(gate).unwrap();",
             'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
-            "let rested = if adaptive { start.elapsed().as_millis().min(u8::MAX.into()) as u8 } else { u8::MAX }; "
-            "cadence.after_rest(rested); first = true; "
+            "cadence.after_rest(rested(adaptive, start.elapsed())); first = true; "
             "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; }",
             "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
             "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "

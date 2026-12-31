@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from gatecensus import ARMS, os_counts, summary
+from gatecensus import ARMS, LiveGrowth, check_live, check_rss, os_counts, summary
 
 
 class Census(unittest.TestCase):
@@ -17,6 +17,22 @@ class Census(unittest.TestCase):
             (proc / 'fd/0').symlink_to('pipe:[871]')
             (proc / 'fd/1').symlink_to('socket:[872]')
             self.assertEqual(os_counts(proc), dict(rss_bytes=1 << 20, descriptors=2, sockets=1))
+
+    def test_overload_warmup_retention_and_single_rss_spike_pass(self):
+        low, retained = 5_140_480, 21_929_984
+        check_rss([low, retained, retained, retained, retained, retained])
+        check_rss([low, retained, retained, retained, retained, retained + (2 << 20)])
+
+    def test_sustained_rss_growth_fails_without_live_growth(self):
+        with self.assertRaisesRegex(RuntimeError, 'RSS stayed more than 1 MiB'):
+            check_rss([0, 0, 300_000, 800_000, 1_200_000, 1_600_000])
+
+    def test_live_growth_catches_a_small_leak_in_either_process(self):
+        first = dict(heap_bytes=27_496, client_heap_bytes=50_000)
+        check_live(first, first)
+        for key in first:
+            with self.subTest(key=key), self.assertRaisesRegex(LiveGrowth, key):
+                check_live(first, {**first, key: first[key] + 16_384})
 
     def test_memory_slopes_pair_each_round_and_cycle(self):
         with tempfile.TemporaryDirectory() as tmp:

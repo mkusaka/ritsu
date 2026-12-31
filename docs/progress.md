@@ -2990,7 +2990,7 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
   projection and the script rejected seven controls. These cover the retry
   protocol, not the decision to reuse the result.
 
-Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
+Next: can a generation check [replace the subscription retry](http2-cpu.md#original-proposals-before-the-short-read-trial)
 without adding more work than one receive costs?
 
 ## 2026-12-30 — HTTP/2 stream rate bounds
@@ -4087,9 +4087,9 @@ path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
 with the same binary directory passed for all three arms: the launched server
 joined the fixture's process list, the statistics parsed and the echo burst
 returned 16 replies. Fixture files do not validate kernel throttling. The next questions
-are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
-closes the public retry gap in a new rehearsal, and the matched protocol/CPU
-rows on the actual replacement.
+were whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
+closed the public retry gap and whether the replacement passes the matched
+protocol/CPU rows. The third rehearsal answers only part of the first question.
 
 ## Portable admission checks before the core switch
 
@@ -4193,18 +4193,6 @@ Run `bash scripts/check.sh affected` for the budget and verus-tla roots;
 The virtual replay still puts hold 100 at about 2 ms for 9–30 ms gaps;
 this is not a host result. Does the corrected clock pass the unchanged
 native acceptance gates on both Linux architectures?
-
-## Independent checks at proof boundaries
-
-2026-12-31 — [Five checks, controls and ten fixes](checkers.md). Kani checked
-native cell replacement for two slots and rejected a shifted pointer. iRC11
-verified 26 obligations including the production token decisions; a relaxed
-take lost the required view. The history and the actual ring remain assumed.
-Shuttle exposed the one-poll idle read, which the probe above replaced. Loom
-reproduced fast retries on the adaptive experiment's parent, and proptest
-shrank a reversed WebSocket block order to 32 bytes. These tests do not establish service or kernel behavior.
-Run `bash scripts/checkers/task-cell.sh` with Kani and the commands on the
-linked page. Will the weekly hosted run justify more native cell harnesses?
 
 ## Fair cycles and production replays
 
@@ -4525,6 +4513,70 @@ faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
 checks are tests, not proofs. Next: connect the native header and callback
 histories to the checked cuts rather than assuming that mapping.
 
+## Overload allocator retention
+
+[Three ARM64 reference arms](https://github.com/mkusaka/ritsu/actions/runs/52845601863)
+returned to 27,496 live Rust-requested bytes at both complete drains, but
+RSS rose by about 16 MiB on the second drain. In an ARM64 Linux container,
+two threads each allocating and freeing 8 MiB with glibc 2.41 moved from
+`mmap` in cycle one to allocator arenas in cycle two; free arena space
+increased by 16,515,072 bytes with no live response buffers. Fixing the
+`mmap` threshold at 128 KiB for that diagnostic kept both chunks mmapped
+on every cycle. This is an allocator observation, not a runtime proof or
+a reason to change allocator settings in the measured job. The matching
+present/H1 release fixture also held 27,496 live server bytes and 38,063
+live client bytes at all six full drains. On defaults the server gained
+16,756,736 anonymous resident bytes on the second drain and only another
+8,192 bytes through drain six. With the fixed threshold applied to just the
+server, the step disappeared without changing either live-byte count.
+
+The overload gate now retains six full-cycle snapshots, including the client
+heap and RSS. It keeps the 1 MiB RSS budget over multiple fully warmed drains
+and separately rejects more than 8 KiB of new live heap. Run
+`python3 perf/test_gatecensus.py -v` for the rule tests; the overload job also
+requires rejection of an actual 16 KiB retained allocation in a separate
+control process. Next: check the paired Linux artifacts, including the control
+and all six drains, before drawing a replacement conclusion.
+
+## Held HTTPS memory by allocation site
+
+2026-12-31 — The [loopback allocation census](https-memory.md) separates the
+HTTPS connection task, rustls state and deframer, adapter record buffers and
+HTTP buffers on both cores and Tokio. Current Ritsu parked at 36,209 requested
+bytes before HTTP and 65,249 after alternating small and 16 KiB uploads; Proto
+at 34,865 and 63,905. The short private window trial still takes 345 calls
+(90 reallocations) on the last 15 request pairs on both cores; after promotion
+only about 6 KiB of its initial 24 KiB saving remains. Keep it opt-in and keep
+the current bounds. These are heap observations and source attribution, not
+CPU or p99 results or new proofs. Next: the paired Linux screen and a separate
+check of the first-use and real socket costs before any default change.
+
+## 2026-12-31 — Third public core rehearsal
+
+Keep the present core. On macOS, the all-feature public rehearsal with the
+repaired FIFO passed 1,565 tests, failed 44, timed out in two and skipped
+three. The 46 non-passes were classified as 24 fixed-core internals, 17
+contract differences, one adapter defect, two resource-fixture baselines and
+two harness cutoffs. TLS, WebSocket and demo suites passed, as did the public
+failed-waker progress regression. The assigned-seat behavior remains a
+[public decision](task-core-stage2.md#owner-decision-capacity-handoff).
+
+At `5fc67d48` the waiting adapter stores the submitted future once. The
+original wrapper needed 2,168 bytes against the unchanged 1,184-byte limit for
+a 1,024-byte future; `wrappers_store_their_futures_once` passes with the repair.
+Warm the lazy event queue and rescue batch before comparing exact resource
+counts (`cf9661bf`); the HTTP heap and descriptor equalities pass unchanged.
+The two scripted peers passed unchanged in isolation after the concurrent
+run hit the harness deadline. This is not a liveness or performance bound.
+
+Reproduce on the rehearsal with `cargo +1.101.0 nextest run --locked
+--all-features --no-fail-fast -p ritsu -p ritsu-http -p ritsu-tls -p ritsu-ws
+-p ritsu-compat -p ritsu-demo`, keeping per-test results. Run the two scripted
+peer instances separately on Linux. Cross-Clippy is compile evidence only;
+native Linux x64 and ARM64, strict io_uring, Windows, and proof links from
+worker exit through final wake and source reuse remain open. None of these
+observations is a verdict on the [replacement checks](task-core-swap-checks.md).
+
 ## Independent checks at proof boundaries
 
 2026-12-31 — [Five checks, controls and ten fixes](checkers.md). Kani checked
@@ -4608,3 +4660,33 @@ wake when giving way, including at the Tokio adapter; HTTP and WebSocket bound
 retries after an expired limit. These rules still rely on the stream keeping
 its poll contract, not on a wake proving that bytes are ready. The replacement
 screens remain open; neither the merge nor a local proof run establishes p99.
+
+## Wider system models
+
+2026-12-31 — [System models](system-models.md) now split insertion, claim, token and
+each step of a worker's sleep. With three publishers and three workers TLC explored
+all 168,780 states with a shared event queue and 165,036 with own queues. No fair
+cycle strands work while some worker can run, and no wake is lost. HTTP/2 grew to
+19,283 states with every flood, too many streams and a peer that never reads.
+Apalache proved inductive invariants for Pool and Upgrade, so their safety has no
+bound on steps. Every action must fire; all but two are replayed on production code
+(46 paths, 302 post-states). TLC rejected one-line wrong variants of each model.
+These are model checks and tests, not proofs of Rust. The models assume fair patrol,
+stealing and turns, and Core, Handoff and HTTP/2 have finite bounds. Can their
+invariants be made inductive as well?
+
+## Post-bulk HTTPS idle reclamation
+
+2026-12-31 — Keep the existing opt-in unchanged. The [post-bulk
+screen](https-memory.md#post-bulk-idle-reclamation) bounds the two adapter
+buffers at 18,529 reclaimable bytes in the promoted upload census, short of
+20 KiB. Rustls 0.23.49 can return another 28,672 bytes when its deframer is
+empty, but only as a side effect of preparing a read. Pending is not an idle
+notification, a small-record counter cannot run in silence, and adding a
+quiet timer costs work on busy waits. A direct TLS 1.2/1.3 probe moved the
+shrink without adding allocations through a second bulk record, but grew
+4,096 → 8,192 bytes when called after one byte of that record. This checks
+the pinned dependency, not a new end-to-end trim or its timing. Stream
+contracts and proofs are unchanged. Reopen if a non-reading, non-growing
+upstream trim can be paired with a pre-close idle notification without
+adding work to active waits.

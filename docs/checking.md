@@ -97,8 +97,10 @@ its siblings. The positive roots still run without the mutation filters.
 
 The [stable suite](../scripts/check.sh) checks the inventory and mutation
 accounting. The [deep workflow](../.github/workflows/deep-checks.yml)
-runs partitioned mutations and swaps neighbouring calls. Unexplained
-survivors fail the [gap check](../scripts/mutation-gaps.py); accepted ones
+runs partitioned mutations and swaps neighbouring calls. The swap tool skips
+`tests.rs` and `*_tests.rs`: changing the test schedule does not test the
+production callback order. Unexplained survivors fail the
+[gap check](../scripts/mutation-gaps.py); accepted ones
 need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 [original costs](record/checking.md#mutations-on-a-push).
 

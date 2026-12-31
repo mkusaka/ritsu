@@ -46,8 +46,8 @@ jobs:
     name: ${{ matrix.suites }}
     # Keep the audit on GitHub's kernel; counts uses strace and Valgrind only.
     runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.needs == 'compiled-memory' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    # Cold builds and package downloads need longer than the checks themselves.
-    timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 25 || matrix.suites == 'genmc' && 35 || matrix.suites == 'weak-loom' && 10 || 120 }}
+    # About three times the longest hosted run, with a cold build of the tool.
+    timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 10 || matrix.suites == 'genmc' && 15 || matrix.suites == 'weak-loom' && 10 || matrix.suites == 'kani' && 30 || 120 }}
     strategy:
       fail-fast: false
       matrix:

@@ -23,6 +23,16 @@ const FAST_LOOKS: u8 = match option_env!("RITSU_TRIAL_LOOKOUT_HOLD") {
     },
 };
 
+/// How much rest the clock counts, in milliseconds.
+fn rested(adaptive: bool, elapsed: Duration) -> u8 {
+    if adaptive {
+        elapsed.as_millis().min(u8::MAX.into()) as u8
+    } else {
+        // Two full waits would exhaust the rescue allowance of the fixed clock.
+        u8::MAX
+    }
+}
+
 pub(super) struct Lookout {
     state: Mutex<State>,
     bell: Condvar,
@@ -196,13 +206,7 @@ impl Shared {
                         crate::metrics::Lookout::Wake.record();
                     }
                     // Age the remaining hold on departure; no timer runs in rest.
-                    let rested = if adaptive {
-                        start.elapsed().as_millis().min(u8::MAX.into()) as u8
-                    } else {
-                        // Two full waits would exhaust the rescue allowance of the fixed clock.
-                        u8::MAX
-                    };
-                    cadence.after_rest(rested);
+                    cadence.after_rest(rested(adaptive, start.elapsed()));
                     first = true;
                     std::mem::swap(&mut before, &mut now);
                     start = Instant::now();
@@ -290,6 +294,32 @@ impl Shared {
             }
             cadence.sampled(found, retry, hold);
             first = false;
+        }
+    }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+
+    /// A stall right after a rest needs a baseline and one more look within 20 ms.
+    #[test]
+    fn the_fixed_clock_looks_early_after_every_rest() {
+        let mut clock = Cadence::new(true);
+        for rest in [0, 1, 8, 9, 255, 10_000] {
+            // As in keep_watch, which never finds work on the fixed clock.
+            for expected in [1, 10, 10] {
+                assert_eq!(clock.millis(), expected, "before a rest of {rest} ms");
+                clock.sampled(false, false, FAST_LOOKS);
+            }
+            clock.after_rest(rested(false, Duration::from_millis(rest)));
+        }
+    }
+
+    #[test]
+    fn the_adaptive_clock_counts_the_rest_it_had() {
+        for (rest, counted) in [(0, 0), (8, 8), (255, 255), (10_000, 255)] {
+            assert_eq!(rested(true, Duration::from_millis(rest)), counted);
         }
     }
 }

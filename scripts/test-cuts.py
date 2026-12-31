@@ -1,4 +1,4 @@
-"""Ask for a reason when a commit removes a test, changes an assertion or touches a fuzz model.
+"""Ask for a reason when a commit removes tests or assertions or touches a fuzz model.
 
 Checks each commit since origin/main, or since the given base, so that a test which is new
 in the range cannot be weakened unseen. State the reason in the message of the commit:
@@ -6,6 +6,9 @@ in the range cannot be weakened unseen. State the reason in the message of the c
     Tests: the idle connection waits for a timer, since a self-wake now means interrupted
 
 A later commit can add it for an earlier one with "Tests 4c4b9cca: reason".
+
+It counts the assertions of each file, so it does not see an expected value that became
+weaker, nor a changed helper or input of a test. Those remain for the reviewer.
 """
 from collections import Counter
 from pathlib import Path
@@ -14,27 +17,30 @@ import subprocess
 import sys
 
 TEST = re.compile(r'(?m)^\s*#\[test\]\s+(?:#\[[^\n]*\]\s+)*fn (\w+)')
-# A statement up to its semicolon. An assertion that ends a closure reaches into the next one.
+# A statement up to its semicolon. The text only tells whether an assertion has moved.
 ASSERT = re.compile(r'\b(?:prop_|debug_)?assert(?:_eq|_ne)?!\s*\([^;]*;')
 SHARED = re.compile(r'#\[path = "\.\./\.\./([^"]+/tests/[^"]+)"\]')
 
 
 def cuts(files, models):
     """What the change of (path, old text, new text) takes from the tests."""
-    tests, asserts, touched = Counter(), Counter(), []
+    tests, asserts, touched = Counter(), {}, []
     for path, old, new in files:
         tests.update(TEST.findall(old))
         tests.subtract(TEST.findall(new))
         if '/tests/' in path or path.startswith('fuzz/') or '#[test]' in old:
-            for sign, text in ((1, old), (-1, new)):
-                for found in ASSERT.findall(text):
-                    asserts[re.sub(r'\s|,(?=\s*\))', '', found)] += sign
+            asserts[path] = [Counter(re.sub(r'\s|,(?=\s*\))', '', found) for found in ASSERT.findall(text))
+                             for text in (old, new)]
         code = [[line.strip() for line in text.splitlines()
                  if line.strip() and not line.strip().startswith('//')] for text in (old, new)]
         if old and (path in models or path.startswith('fuzz/fuzz_targets/')) and code[0] != code[1]:
             touched.append(path)
+    added = sum((new - old for old, new in asserts.values()), Counter())
+    # Without those that another file has gained.
+    lost = {path: old.total() - new.total() - ((old - new) & (added - (new - old))).total()
+            for path, (old, new) in asserts.items()}
     return ([f'test {name}' for name, count in tests.items() if count > 0]
-            + [f'assertion {text[:90]}' for text, count in asserts.items() if count > 0]
+            + [f'{count} fewer assertions in {path}' for path, count in lost.items() if count > 0]
             + [f'fuzz model {path}' for path in touched])
 
 

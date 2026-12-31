@@ -27,9 +27,10 @@ Use this process for architecture changes and performance work. For a small
 fix, reproduce the problem, add a regression test, make the change and run
 the relevant checks. Keep the evidence proportional to the decision.
 
-A commit that removes a test, changes an assertion or touches a model shared
-with a fuzz target says why in a `Tests:` line of its message.
-`scripts/test-cuts.py` asks for it in `check.sh affected`.
+A commit that removes tests or assertions, weakens what one expects, or touches
+a model shared with a fuzz target says why in a `Tests:` line of its message.
+`scripts/test-cuts.py` asks for it in `check.sh affected`. It counts assertions,
+so it does not see a weaker expected value.
 
 1. **Define the goal.** Name the workload or user-visible problem, the
    current baseline and the guarantees that must survive the change.
@@ -44,18 +45,28 @@ with a fuzz target says why in a `Tests:` line of its message.
    thresholds, validity checks and reasons to call a result inconclusive.
    Write prediction limits separately from adoption limits. Missing a predicted
    saving rejects the prediction, not a smaller harmless improvement.
+   Put the workload that could refute the design in the screen, not just
+   favorable cells. If a replay's calibration error is as large as its
+   predicted miss, leave the design open and improve the calibration.
    Use several hosts even for the first screen. Pair arms within each host
    before combining hosts: [one host misled us twice](docs/http2-cpu.md).
 6. **Prototype and verify.** Compare like workloads on official stable Rust.
    Record revisions, hosts, samples and uncertainty. Evaluate correctness,
-   complexity and proof obligations. Separate measured effects from inferred
-   causes, tests from proofs, and verified code from trusted assumptions.
-7. **Decide.** Record what was adopted, rejected or left open in the
+   complexity and proof obligations. Label results as modeled, observed on
+   a replica or measured on the implementation being judged. Separate
+   measured effects from inferred causes, tests from proofs, and verified
+   code from trusted assumptions.
+7. **Decide.** Ask another contributor to try to refute the design before
+   adoption. Record what was adopted, rejected or left open in the
    [decision log](docs/decisions.md), including failed trials. Link the
    evidence and state what would change the decision.
 8. **Return the lesson to the project.** Add reusable findings and their
    limits to [principles](docs/principles.md). Keep workload-specific
    results in the experiment report.
+
+An investigation ends with its finding on the page that owns the topic, even
+when no code or decision changes. Use the existing page where one fits, record
+what the evidence rules out and what remains open, and link rather than repeat.
 
 For a worked example, follow the [task core goals](docs/task-core.md) to the
 [per-worker queue experiment](docs/task-core-shards.md). Keep next steps

@@ -123,6 +123,8 @@ pub fn exercise(data: &[u8]) -> Vec<u16> {
         let (mut stream, output) = Script::new(steps);
         if split {
             stream.write_size = 1 + usize::from(delivery.cuts.last().copied().unwrap_or(0));
+            // More in a row than a task may repeat in one turn.
+            stream.interrupts = Some(100);
             stream.vectored = data.first().is_some_and(|first| first & 0x40 != 0);
         }
         let mut config = ServerConfig::default();

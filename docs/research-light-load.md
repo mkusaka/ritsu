@@ -256,3 +256,34 @@ lookout wakes in a settled idle second with a socket. All-blocked socket
 and timer tests at 1, 2 and 8 workers require a result within 20 ms in
 at least one of five attempts, not a bound on every attempt or a proof
 of progress. A blocked callback on the lookout can still delay help.
+
+## Preliminary ARM64 adaptive screen
+
+Before the budget repair, the adaptive lookout saved 14–24% CPU per reply
+against `proto-lazy` under light load (two host medians). First-stall p99 was
+11.2 ms. Series p99 was 2.4 and 2.5 ms, or 2.2× and 2.3× the control,
+above the 2× screen limit on both hosts. These are preliminary measurements,
+not a verdict or evidence about the repaired cadence. Repeat the same
+first-stall and series cells on the repaired revision before judging it;
+a CPU saving cannot excuse the series miss.
+[Run 52834281913](https://github.com/mkusaka/ritsu/actions/runs/52834281913),
+[run 52845587334](https://github.com/mkusaka/ritsu/actions/runs/52845587334).
+
+## Count the first burst after rest
+
+In a post-rest diagnostic at `21660213`, the 1 ms prototype arm recorded one
+lookout signal and three lookout returns per burst. Raising the patrol to
+4 ms reduced activations from 812 to 759 over 100 single-peer exchanges, but
+increased them from 972 to 1,145 over 100 eight-peer bursts. The lookout work
+remained. Keep the default: these are separate work counts, not timing or a
+causal decomposition of the historical process-wide activation rate.
+
+## Check the sleep bit before locking
+
+Keep the default. An opt-in trial at `650e209f` skips the queue lock when an
+already-notified worker returns from a wait. Before parking again it still
+checks both the sleep bit and the queue. In a 100-delivery replay the number
+of queue checks fell from 200 to 100, with no syscall or periodic wake
+removed. This is a work count, not CPU parity. A stale offer can survive
+longer and cause a futile search. Reopen only if a paired screen shows a
+worthwhile saving without hurting p99 or blocked-worker help.

@@ -213,7 +213,8 @@ capture. The loop cannot revoke a retained exchange or an upgraded stream.
 The [idle decision](http-client-proof.md#one-poll-input-check) trusts `probe` to
 poll one `fill` at most twice, a turn apart, with a waker of its own, to pass each `Poll` and the
 wakes during it to `look`, and to stop at the first answer. The mapping from
-there to the permit is checked. `check_idle` must supply that same stream to
+there to the permit is checked. The [last look of the server](http-server-proof.md#wait-and-shutdown-boundaries)
+trusts `attempt` in the same way, with up to 256 turns. `check_idle` must supply that same stream to
 `observe` after its last response. Rust ownership and field privacy keep the
 borrow with the decision across pool checkout. The adapter inside `client` must
 use that borrow immediately in `transact`. Pinning, cancellation-safe reads and

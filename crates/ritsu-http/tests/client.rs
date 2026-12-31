@@ -517,60 +517,85 @@ fn only_unanswered_idempotent_requests_on_reused_connections_repeat() {
 
 #[test]
 fn system_model_pool() {
+    // The path decides what the first socket delivers. Each checkout is one request.
+    const TARGETS: [&str; 3] = ["/1", "/2", "/3"];
+    let unsolicited = || OK.replace("ok", "no").into_bytes();
     for path in include_str!("../../../scripts/models/Pool.trace")
         .trim()
         .split("\n\n")
     {
         let mut first = vec![Step::Data(OK.into())];
         let half_closed = path.contains("HalfClose");
+        let mut asked = 0;
+        let mut answers = Vec::new();
+        let mut discarded = false;
         for line in path.lines() {
             let fields: Vec<_> = line.split_whitespace().collect();
-            let [op, phase, _, _, _, sent] = fields[..] else {
+            let [op, phase, result, uploaded] = fields[..] else {
                 panic!("{line}")
             };
             match op {
-                "Checkout" | "End" => (),
-                "Interrupt" | "Again" => first.push(Step::Interrupt),
-                "Stray" => first.push(Step::Data(OK.replace("ok", "no").into())),
-                "Borrow" if !half_closed => first.push(Step::After("/2", OK.into())),
-                "Borrow" => (),
-                "HalfClose" => first.push(Step::After("/2", b"HTTP/1.1 200 OK\r\n\r\nok".to_vec())),
-                "Finish" => assert_eq!(sent, "TRUE"),
+                "Checkout" => asked += 1,
+                "Interrupt" => first.push(Step::Interrupt),
+                "Inject" if phase == "Upload" => {
+                    first.push(Step::After(TARGETS[asked], unsolicited()));
+                }
+                "Inject" => first.push(Step::Data(unsolicited())),
+                // The answer that the unsolicited one displaced.
+                "Displace" => first.push(Step::Data(OK.into())),
+                "HalfClose" => first.push(Step::After(
+                    TARGETS[asked],
+                    b"HTTP/1.1 200 OK\r\n\r\nok".to_vec(),
+                )),
+                "Finish" => {
+                    assert_eq!(uploaded, "TRUE");
+                    if result != "3" && !half_closed {
+                        first.push(Step::After(TARGETS[asked], OK.into()));
+                    }
+                    answers.push(if result == "3" { b"no" } else { b"ok" });
+                }
+                "Stray" | "End" | "Exhaust" => {
+                    assert_eq!(phase, "Discard");
+                    discarded = true;
+                    answers.push(b"ok");
+                }
+                "Borrow" | "Reuse" => (),
                 _ => panic!("{line}"),
             }
-            if !matches!(phase, "Returned" | "Discard") {
-                continue;
-            }
-            let (client, scripts) = Scripts::client(
-                [first, vec![Step::Data(OK.into())]],
-                ClientConfig::default(),
-            );
-            within(async {
-                fetch(&client, Method::Get, "http://a/1").await.unwrap();
-                assert_eq!(client.idle_connections(), 1);
-                if half_closed {
-                    // The response ends at EOF before the request body is ready.
-                    let (tx, rx) = ritsu::channel::bounded(1);
-                    let body = Body::stream(None, ritsu::stream::from_receiver(rx));
-                    let mut c = client
-                        .request(Method::Post, "http://a/2", Headers::new(), body)
-                        .await
-                        .unwrap();
-                    assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
-                    tx.send(Ok(b"late".to_vec())).await.unwrap();
-                    drop(tx);
-                    c.finish_request().await.unwrap();
-                    assert!(scripts.opened()[0].1.ends_with("4\r\nlate\r\n0\r\n\r\n"));
-                } else {
-                    assert_eq!(
-                        fetch(&client, Method::Post, "http://a/2").await.unwrap(),
-                        b"ok"
-                    );
-                }
-            });
-            assert_eq!(scripts.opened().len(), 1 + usize::from(phase == "Discard"));
-            break;
         }
+        let (client, scripts) = Scripts::client(
+            [first, vec![Step::Data(OK.into())]],
+            ClientConfig::default(),
+        );
+        within(async {
+            fetch(&client, Method::Get, "http://a/1").await.unwrap();
+            assert_eq!(client.idle_connections(), 1);
+            if half_closed {
+                // The response ends at EOF before the request body is ready.
+                let (tx, rx) = ritsu::channel::bounded(1);
+                let body = Body::stream(None, ritsu::stream::from_receiver(rx));
+                let mut c = client
+                    .request(Method::Post, "http://a/2", Headers::new(), body)
+                    .await
+                    .unwrap();
+                assert_eq!(c.read_to_end(2).await.unwrap(), b"ok");
+                tx.send(Ok(b"late".to_vec())).await.unwrap();
+                drop(tx);
+                c.finish_request().await.unwrap();
+                assert!(scripts.opened()[0].1.ends_with("4\r\nlate\r\n0\r\n\r\n"));
+                return;
+            }
+            for (target, answer) in TARGETS[1..].iter().zip(&answers) {
+                let url = format!("http://a{target}");
+                assert_eq!(
+                    fetch(&client, Method::Post, &url).await.unwrap(),
+                    *answer,
+                    "{path}"
+                );
+            }
+        });
+        assert_eq!(answers.len(), asked);
+        assert_eq!(scripts.opened().len(), 1 + usize::from(discarded), "{path}");
     }
 }
 

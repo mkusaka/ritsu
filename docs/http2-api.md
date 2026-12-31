@@ -19,6 +19,14 @@ HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
 response loses its stream, a stuck transport the connection. Deadlines are
 checked at least once per second.
 
+**The deadlines of a frame and of an idle connection are checked before input
+is read.** If the worker was blocked past one, input that has arrived meanwhile
+is not read, and the connection ends. After `idle_timeout` GOAWAY names the
+last stream that was admitted, so a client can safely repeat a later request
+(RFC 9113, section 6.8). HTTP/1.1 has no such message and therefore looks once
+more. One more look here needs a state that keeps a peer from extending the
+limit with PING frames.
+
 These values are **fixed**. No field changes them:
 
 | Limit | Value | At the limit |
@@ -464,8 +472,12 @@ setup, before parsing. It is not shared across separate calls/listeners.
   not individual streams. The driver aborts children on teardown. It cannot
   interrupt blocking user code or join arbitrary tasks started by a handler.
   As on H1, a client that leaves between requests did not fail, nor did an
-  idle connection that times out: it ends with GOAWAY(NO_ERROR). Unlike H1,
-  leaving also cancels a handler that is still busy after its response.
+  idle connection that times out: it ends with GOAWAY(NO_ERROR). If every
+  response was flushed, handlers that are still busy may finish within
+  `ServeConfig::cleanup`, and then they are cancelled. H1 sets no such limit.
+  The socket is closed first, but the seat and the charges stay until then, so
+  short connections can hold them that long if handlers work on after replying.
+  With any response unfinished, leaving cancels all handlers at once.
   `failed` counts a client that leaves a request unanswered or a frame or
   field block unfinished, a missed deadline and a protocol error. These still
   share one coarse error; do not read it as a count of malformed requests.
