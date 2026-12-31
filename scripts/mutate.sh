@@ -66,7 +66,8 @@ trap 'kill $watcher' EXIT
 
 # All tests need up to 180 seconds. A limit close to that would hide survivors as hangs.
 code=0
-limited cargo mutants --no-shuffle --shard "$3" -f "$1.rs" -f "$1/**/*.rs" \
+# Only Kani compiles its harnesses, so no test can notice a change there.
+limited cargo mutants --no-shuffle --shard "$3" -f "$1.rs" -f "$1/**/*.rs" -e 'kani_*.rs' \
     --test-package "$2" --timeout 400 || code=$?
 # 2 and 3 are survivors and hangs, which the list decides about.
 case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac
