@@ -474,8 +474,13 @@ gh workflow run websocket-cost.yml --ref "$REF" \
 
 `before` is optional. When present, the arm64 instruction job counts each
 listed commit in ancestry order (`stage-1` through `stage-9`) in addition to the
-original control, candidate and reference. The same one-connection server
-exits after each sample so it writes a complete profile. The untraced peer
+original control, candidate and reference. Use the same registry cache but
+separate Cargo target directories for each revision in both jobs. A local
+control/candidate probe once reused the control's binary when both source
+archives shared a target directory; distinct directories revealed the change.
+Archive each binary's SHA-256 with its revision, retaining only the binary
+after each instruction-arm build to bound temporary disk use. The same
+one-connection server exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with
 128, 256 and 512 counted exchanges after one warm exchange. Callgrind gives
 exclusive function counts and strace separately gives syscall counts. The

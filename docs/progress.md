@@ -4260,3 +4260,10 @@ roots and the source and consumer checks. Native and x86_64 Linux-target
 Clippy, 82 targeted WebSocket tests, six TLS tests, and 14 release wire-smoke
 cases passed. Next: use the staged counts to identify the remaining write
 and receive dispatch cost, and check Linux idle memory and paired p99.
+
+The counterexample probe also exposed a harness issue: sharing a Cargo
+target directory across source archives reused the earlier build. The two
+Linux measurement jobs now isolate build outputs by revision, retain each
+binary hash with its source ID, and discard intermediate instruction-arm
+outputs. `actionlint` and a three-arm shell self-check verified copy,
+checksums and cleanup; the hosted workflow still needs a run.

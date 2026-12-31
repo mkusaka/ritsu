@@ -58,9 +58,10 @@ jobs:
           mkdir -p "control/src/$src/src/bin"
           cmp "$src/Cargo.lock" "control/src/$src/Cargo.lock"
           cp "$src/src/bin/ws_screen.rs" "control/src/$src/src/bin/"
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "control/src/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target"
-          cp screen-target/release/ws_screen control/present
+          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "control/src/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/control/target"
+          cp control/target/release/ws_screen control/present
           cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target"
+          sha256sum control/present screen-target/release/ws_screen >> results/environment.txt
       - name: Verify replies and rotate all four arms
         env:
           HOST: ${{ matrix.host }}
@@ -99,8 +100,13 @@ jobs:
           { rustc "+$SCREEN_RUST" -Vv; valgrind --version; strace -V; lscpu; } > counts/environment.txt
           src=perf/connmem
           build() {
-            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$1/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/count-target"
-            cp count-target/release/ws_screen "counts/$2"
+            # A shared target can reuse path-dependent artifacts across archives.
+            local target="$PWD/count-target/$2"
+            test ! -e "$target"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$1/$src/Cargo.toml" --bin ws_screen --target-dir "$target"
+            cp "$target/release/ws_screen" "counts/$2"
+            sha256sum "counts/$2" >> counts/environment.txt
+            rm -rf -- "$target"
           }
           n=0
           previous=$PRESENT
