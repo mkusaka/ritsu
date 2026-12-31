@@ -352,8 +352,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.head_only = head.method == Method::Head;
         self.keep_alive = head.wants_keep_alive();
         self.expect = head.version == Version::Http11
-            && head.headers.contains("expect")
-            && !self.body.is_done();
+            && !self.body.is_done()
+            && head.headers.contains("expect");
         self.sending = Sending::NotStarted;
         self.failure = None;
     }

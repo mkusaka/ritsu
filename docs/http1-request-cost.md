@@ -118,3 +118,30 @@ exercises an already-ready fixed upload followed by a pipelined request.
 Timer setup cuts about 140–151 exclusive instructions in every late cell.
 It does not establish a whole-server reduction of thousands in the noisy
 cells, or remove any timer enrollment for a peer that can actually block.
+
+## Cut 2: skip header passes that cannot change the decision
+
+Visit ordinary packed fields just once for framing, up to the first length
+or transfer-coding field; an unframed head finishes that pass at the end.
+Verus checks that the returned suffix has exactly both original lists of
+comma components, in order. Keep both existing folds on that suffix so
+numeric errors, CL+TE, version and coding decisions retain their precedence.
+The protocol corpus checks mixed-case matching and length-error precedence
+at every split. The server now checks body completion before looking for
+`Expect`; a bodiless request did not have an active expectation before the
+change either, while the body-bearing continuation/rejection tests still
+exercise the full path.
+
+| Case | Cut 1 Ir, early → late | Cut 2 Ir, early → late | `Items::next`, before → after, late |
+| --- | ---: | ---: | ---: |
+| GET 1 | 9,882 → 8,541* | 8,873 → 9,465* | 66 → 24 |
+| GET 10 | 17,044 → 17,280 | 16,704 → 16,781 | 408 → 24 |
+| GET 30 | 34,654 → 35,635 | 34,125 → 33,875 | 1,168 → 24 |
+| POST 1 KiB | 14,175 → 13,755 | 13,298 → 13,493 | 366 → 328 |
+| Reply 1 KiB | 10,203 → 8,418* | 9,043 → 9,392 | 66 → 24 |
+
+Some of the removed iterator work now appears in the caller. At 30 fields
+`Headers::contains` also falls from 508 to 14, and the two totals both fall.
+The short cells move in opposite directions between slopes; their whole-server
+change is unresolved. The request parser's line scanner, packed representation,
+and allocation behavior are unchanged.

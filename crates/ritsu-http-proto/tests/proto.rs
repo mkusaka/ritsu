@@ -188,6 +188,12 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
             ConflictingContentLength,
         ),
         (post("Content-Length: +1\r\n\r\n"), InvalidContentLength),
+        (
+            post(
+                "Example: ok\r\nTRANSFER-ENCODING:\r\nExample: value\r\ncOnTeNt-LeNgTh: +1\r\n\r\n",
+            ),
+            InvalidContentLength,
+        ),
         (post("Content-Length: -1\r\n\r\n"), InvalidContentLength),
         (post("Content-Length: 0x1\r\n\r\n"), InvalidContentLength),
         (post("Content-Length: 1 1\r\n\r\n"), InvalidContentLength),

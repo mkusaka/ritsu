@@ -314,6 +314,8 @@ fn continue_is_sent_only_when_the_body_is_wanted() {
     assert_eq!(run(old, config(), echo).0, last("/a:hi"));
     let other = Script::text(&head.replace("100-continue", "magic"));
     assert!(run(other, config(), echo).0.starts_with("HTTP/1.1 417 "));
+    let empty = Script::text(&head.replace("100-continue", "magic").replace(": 2", ": 0"));
+    assert_eq!(run(empty, config(), echo).0, ok("/a:"));
 }
 
 #[test]
