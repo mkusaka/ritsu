@@ -73,6 +73,23 @@ fn representations() {
     }
 }
 
+#[test]
+fn regular_static_names_do_not_repeat() {
+    for (i, &(name, _)) in tables::STATIC.iter().enumerate() {
+        if !name.starts_with(b":") {
+            assert!(!tables::STATIC[i + 1..]
+                .iter()
+                .any(|&(other, _)| other == name));
+        }
+    }
+    let mut length = field(b"content-length", b"0");
+    assert_eq!(encode(Head, &[length.clone()]).unwrap(), b"\x0f\x0d\x010");
+    length.sensitive = true;
+    assert_eq!(encode(Head, &[length]).unwrap(), b"\x1f\x0d\x010");
+    assert_eq!(encode(Head, &[field(b"date", b"")]).unwrap(), b"\xa1");
+    assert_eq!(encode(Head, &[field(b":status", b"404")]).unwrap(), b"\x8d");
+}
+
 fn corpus(section: usize, i: usize) -> Vec<u8> {
     std::fs::read(format!("../../fuzz/corpus/hpack/c{section}-{i}")).unwrap()
 }

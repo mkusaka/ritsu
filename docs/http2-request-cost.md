@@ -61,3 +61,14 @@ to zero for an empty whole response, one to zero for a streaming head).
 Nonempty lists still use the very same checked HTTP/1 path, and HPACK still
 encodes all actual response fields, including the managed status, length and
 Date. No mailbox, charge, finish or flush transition changes.
+
+## Cut 3: stop at the only static entry for an ordinary field
+
+RFC 7541 Appendix A repeats some pseudo-field names but no ordinary name.
+After the first ordinary name match, the encoder emits the same indexed
+field or literal with the same static name index. A nonempty `content-length`
+therefore examines 28 entries instead of 61; `date` examines 33 instead of
+61. Pseudo-fields keep searching for the exact value, as before. The
+round-trip proof must still establish the original bound and representation
+postconditions, including the never-index marker; a table test checks the
+uniqueness assumption and representative wire encodings.
