@@ -21,6 +21,7 @@ bash scripts/bootstrap.sh --models
 python3 scripts/models/check.py
 cargo +stable test --locked -p ritsu-core-proto -p ritsu-http -p ritsu-ws --lib --test client --test system_model system_model
 bash scripts/models/delivery.sh 20
+cargo +stable test --locked -p ritsu-http --features test-clock --test recovery
 cargo +stable run --locked --manifest-path scripts/models/stream/Cargo.toml --target-dir .tools/models/target
 ```
 
@@ -89,6 +90,17 @@ steps may fit inside a single production call.
   two messages that arrive together with the 101, close from both sides, timeout, and
   loss of the task at any point. The connection counts until its task is gone.
   `1f08d75b` let an early answer bypass the flush.
+- [Recovery](../scripts/models/Recovery.tla): one HTTP/1 connection with an integer clock,
+  from the backlog to the return of its seat, and the other seats as a number. The peer
+  picks the next event and its time freely, also at the limit and after an interrupted
+  poll, with a full and a free table. The runner derives these cases from the search and
+  requires all 266. `Safe` contains the [bound B](overload.md#how-long-a-connection-keeps-its-seat)
+  on the time that a seat is held. `Slack` claims one tick less and must fail, as must
+  the bound without a response rate, a last byte, a body limit, an age or an end of an
+  upgrade, and for HTTP/2. The limits are one to three ticks; the general case is
+  [proved](http-server-proof.md#longest-hold). Assume that time goes on, that a task runs
+  when its limit ends, that handlers end and that the other connections leave.
+  The defect lets an interrupted write start its limit again (decision 0244).
 
 Wrong variants change one line each and TLC must reject all of them; they are listed
 in `MUTANTS` of the runner. The states below come from complete searches.
@@ -100,6 +112,7 @@ in `MUTANTS` of the runner. The states below come from complete searches.
 | HTTP/2 | 19,283 | 28 | 15 / 56 | read with a full queue; lose unread bytes on reset; no frame limit in a turn |
 | Pool | 718 | 11 | 8 / 34 | take an interruption for silence |
 | Upgrade | 50 | 11 | 5 / 40 | return the seat at the 101; drop bytes read with the 101 |
+| Recovery | 160,051 | 22 | 13 / 175 | restart the write limit at each byte; no limit in a phase; return the seat twice; keep the charge of a lost peer |
 
 With own event queues the same three lines are rejected, and two more that leave
 no bad state but a fair cycle: help only when every worker is stopped, and look at
@@ -114,14 +127,16 @@ first version left open, within these bounds and assumptions.
 Pool and Upgrade have inductive invariants: Apalache shows that `Init` implies
 `Inductive` and that one step from **any** state in `Inductive` stays there. Their
 safety therefore has no bound on the number of steps, only on sockets, requests and
-messages. The other three are checked symbolically to a depth and by TLC completely.
+messages. Core, Handoff and HTTP/2 are checked symbolically to a depth and by TLC completely,
+Recovery by TLC alone.
 
 ## What each action stands for
 
 Every action must fire, or the check fails. The Rust replays are
 [Core and Handoff](../crates/ritsu-core-proto/src/runtime/model_tests.rs),
 [HTTP/2](../crates/ritsu-http/src/h2/acceptance.rs), [Pool](../crates/ritsu-http/tests/client.rs)
-and [Upgrade](../crates/ritsu-ws/tests/system_model.rs). They drive components, not OS
+[Upgrade](../crates/ritsu-ws/tests/system_model.rs) and
+[Recovery](../crates/ritsu-http/tests/recovery.rs), which also compares every time. They drive components, not OS
 waits, live races or the memory model.
 
 | Model | Action | Production |
@@ -154,11 +169,20 @@ waits, live races or the memory model.
 | Upgrade | Reply, Coalesced, Flush, Switch | `ClientConnection::upgrade`, `Upgraded::into_parts` |
 | | ReadEarly, Local, Peer, Send, Complete, Timeout | `WebSocket::recv`, `start_close`, `flush` |
 | | Drop | drop of the `Seat` in `serve`; [checked over TCP](../crates/ritsu-http/tests/upgrade.rs) |
+| Recovery | Admit, Leave, Ready | `accept_loop`; drop of its `Seat`; `prepare` |
+| | First, Blank, Parsed, Upload, Malformed | `Core::next_head` and `prepare` |
+| | Answer, Respond, Upgrade | the handler with `Exchange::start`, `respond` or `upgrade` |
+| | Piece, Drained, Trickle | `Transport::read_body`, `Core::drain`, `discard_input` |
+| | Take, Flushed, Closed | `write_once` with `Pace`, `resume`, `close_write` |
+| | Tick, Expire, Interrupt | the limits from `server_wait::limit`; a poll without an answer |
+| | HalfClose, Disconnect | the client |
 
 Two actions have no trace replay. Consume is covered by
 `half_window_grants_never_precede_consumption_or_follow_stream_end` and Drain by
 `d13_one_goaway_before_settings_ack_and_finish_admitted_requests`. The runner prints
-this list on every run. The own-queue variant has no replay, because its code is not
+this list on every run. Upgrade in Recovery is in the
+model of that name, and seats and setup are checked over TCP in `serve.rs`, not in the
+replay. The own-queue variant has no replay, because its code is not
 on this branch.
 
 [Stateright](../scripts/models/stream/src/main.rs) explores a separate

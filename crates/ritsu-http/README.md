@@ -121,6 +121,10 @@ download, a long poll or a stream of events continues to its end, and an upgrade
 connection has no greatest age. There is no limit for the number of requests,
 because the age already ends a connection that is never idle.
 
+Together these limits bound how long a hostile client can hold its place: 84 minutes
+with the defaults and small responses, more with larger ones. See the
+[formula and what removes the bound](https://github.com/mkusaka/ritsu/blob/main/docs/overload.md#how-long-a-connection-keeps-its-seat).
+
 Defaults of other servers, from their documentation on 2026-12-30:
 
 | Limit | Ritsu | [nginx](https://nginx.org/en/docs/http/ngx_http_core_module.html) | [Go net/http](https://pkg.go.dev/net/http#Server) | [hyper 1.13](https://docs.rs/hyper/1.13.1/hyper/server/conn/http1/struct.Builder.html) |

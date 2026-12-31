@@ -229,6 +229,23 @@ it is answered. The server closes on a confirmed empty stream, EOF or an error.
 the adapter stops at this poll and at this count is not proved. The proof uses
 the [rule for a pending read](tcb.md#http-idle-probe) as the client does.
 
+### Longest hold
+
+[hold.rs](../crates/ritsu-http/proofs/support/hold.rs) runs the production decisions
+over any sequence of events and proves that a connection ends within the
+[bound B](overload.md#how-long-a-connection-keeps-its-seat) after its setup, for all
+limits, body and response sizes. Each step keeps `hold`, the longest time still to
+come, plus the time that passed at or below its old value. A limit that passes also
+leaves fewer waits. Every timeout comes from one `match` over `Wait` in production,
+and the proof matches the same enum without a wildcard, so a new kind of wait does not
+compile without its share of B.
+
+Trusted: `Load` and `World` in that file, which are a monotone allowance of the rate
+(production computes it with `f64`), a limited time of the handler, a clock whose
+steps never pass a limit without a turn of the task, and an adapter that charges every
+wait to the right budget. The [replay](system-models.md) tests the adapter: its times
+match the model to the tick, and it fails if a byte clears the blocked time.
+
 The remaining proof boundary includes the concrete request-line, Host,
 Expect and Upgrade adapters, response serialization around the verified
 [wire operations](http-framing.md), allocation and standard collections,
@@ -245,5 +262,5 @@ Recheck the server decisions, scanner composition and negative controls:
 ```sh
 python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/http_server.rs crates/ritsu-http-proto/proofs/framing.rs scripts/http-server-proof.py
 cargo +stable test --locked -p ritsu-http --test server --test server_cuts --test close --test upgrade --test duplex
-cargo +stable test --locked -p ritsu-http --features test-clock --test age
+cargo +stable test --locked -p ritsu-http --features test-clock --test age --test recovery
 ```

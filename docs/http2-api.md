@@ -40,6 +40,9 @@ These values are **fixed**. No field changes them:
 
 `body_total_timeout`, `header_timeout`, `max_connection_age`,
 `max_drain_bytes` and the parser `limits` have no effect on HTTP/2.
+**Open, and a condition before this driver becomes public:** without a greatest age a
+client that opens one stream after the other keeps its
+[seat for ever](overload.md#how-long-a-connection-keeps-its-seat).
 Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
 stream by default. Relax both for such handlers.
