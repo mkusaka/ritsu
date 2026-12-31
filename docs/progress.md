@@ -4520,3 +4520,16 @@ faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
 `closing_check`, `shutdown`, `shutdown_compat` and library `retirement`
 checks are tests, not proofs. Next: connect the native header and callback
 histories to the checked cuts rather than assuming that mapping.
+
+## Overload verdict despite allocator steps
+
+2026-12-31 — The x64 overload run stopped on Tokio as well, because freed 8 MiB
+bodies stay in glibc's arenas and a new step can come at any drain. The gate now
+subtracts the free pages that `mallinfo2` reports and keeps its 1 MiB budget for
+the rest, from the first drain on. In 18 samples of the release fixture in an ARM64
+container the rest rose by at most 153 KiB, the old rule would have stopped 7, and
+planted leaks of 16 KiB and of 8 MiB outside the Rust allocator were rejected. The
+free pages peaked at 32.4 MiB on Tokio, 24.7 on the candidate and 16.5 on the present
+core. [Cause, limits and reasons](task-core-swap-checks.md#allocator-pages-in-the-overload-check).
+These are tests and observations on one machine. Next: the paired run on x64 and
+ARM64 with allocator readings.
