@@ -126,7 +126,7 @@ rest, quota and the protocol cells. The free x64 hosts differ up to twofold in C
 2. **Controls.** For condition 2 and depth, present and Tokio are two comparisons and both have to
    hold. The better control of each host is not used: which one is better is partly noise, so that
    reference is too good. The other cells keep present as their gate and report Tokio.
-3. **Limits** are unchanged: 1.03 for CPU and p99 and 0.98 for the rate in condition 2 and depth, and
+3. **Limits** are unchanged: 1.03 for CPU in condition 2, 1.03 for CPU and p99 and 0.98 for the rate in depth, and
    present ±10% elsewhere.
 4. **Size.** Ten rounds. 10 hosts for stage 1 (condition 2 and depth), 15 for stage 2, 25 for `tail-busy`.
    A host counts with 8 valid rounds, and 90% of the hosts have to count. Less gives no verdict. A spread of a
@@ -136,6 +136,9 @@ rest, quota and the protocol cells. The free x64 hosts differ up to twofold in C
 6. **Builds.** One build for each arm and host. The checkout path has the number of the host, so
    the median over the hosts covers the layout too.
 7. **Order.** Stage 1 first. Stage 2 only after stage 1 has passed.
+8. **p99 of `single-5000-64`,** added on 2027-01-01, also before any run. Stage 1 judges it on both architectures from the
+   samples of condition 2: at most 1.10 of present, Tokio reported. The container could not exclude a loss for the
+   [single call after a delivery](task-core-prototype.md#the-look-before-a-sleep), decision 0436. A miss takes that change out, whatever its cause is.
 
 What it can see, from [recorded x64 rounds](../perf/replacement-rounds.csv) of `74337928` that are drawn again without the level of
 each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one build, build offsets from the HTTP screens):
@@ -143,6 +146,7 @@ each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one bu
 | Cells | Equal arms pass | Loss found in 90% |
 | --- | ---: | --- |
 | Condition 2, four cells | 99.8% or more each | CPU 4.0% |
+| p99 of `single-5000-64` | 98.8% | p99 17% |
 | Depth, two cells | 97% and 99.9% | CPU 3.4%, p99 3.6%, rate 2.4% |
 | Protocols, paced and uploads | 97% or more each | CPU 12%, p99 13 to 19% |
 | `tail-busy`, 25 hosts | 99% | p99.9 21% |
