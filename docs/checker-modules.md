@@ -1,0 +1,112 @@
+# Production module inventory
+
+One entry per production Rust source path (including feature-gated and
+shared emitters; inline modules are grouped under their source file).
+Test-only files are excluded. Model backends that the crate can build
+under `ritsu_model` are included, not counted as proofs.
+
+V = Verus source link from [proof coverage](proof-coverage.md); K = Kani
+bounded harness; F = Flux; P = Prusti; A = Aeneas/Rocq; C = Creusot/Why3.
+A link means at least one body or shared expansion, not proof of every
+function in the file, contract strength, or proof of all its callers.
+A dash in the second column of the detailed tables means no cheap
+additional contract identified; async, synchronization and OS seams
+typically need adapters or a different checker. See the [trust list](checkers.md#caller-bounds-and-trust).
+
+Regenerate with `python3 scripts/checkers/modules.py --update`.
+
+| Crate | Paths | Verus | Kani | Flux | Prusti | Aeneas | Creusot |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ritsu-http-proto | 53 | 44 | 0 | 7 | 4 | 1 | 2 |
+| ritsu-ws | 19 | 11 | 0 | 1 | 1 | 1 | 0 |
+| ritsu-tls | 18 | 8 | 0 | 0 | 0 | 1 | 0 |
+| ritsu | 222 | 118 | 0 | 9 | 0 | 0 | 0 |
+| ritsu-core-proto | 60 | 24 | 1 | 0 | 0 | 0 | 0 |
+
+## ritsu-http-proto
+
+| Linked now | Cheap next claim | Source paths under `src/` |
+| --- | --- | --- |
+| V | P/C: admission and accounting | `body.rs`, `declared.rs`, `h2/hpack/decode.rs`, `h2/hpack/encode.rs`, `h2/settings.rs`, `h2/streams/limits.rs`, `h3/frame.rs`, `h3/qpack/table.rs`, `outgoing.rs` |
+| V | — | `collect.rs`, `compact.rs`, `extensions.rs`, `h2/frame.rs`, `h2/streams/input.rs`, `h3/fields/check.rs`, `h3/fields/join.rs`, `h3/fields/length.rs`, `h3/fields/mod.rs`, `h3/mod.rs` |
+| V | — | `h3/qpack/decode.rs`, `h3/qpack/encode.rs`, `h3/qpack/mod.rs`, `h3/qpack/stream.rs`, `h3/qpack/types.rs`, `h3/settings.rs`, `incoming.rs`, `message.rs`, `parse.rs` |
+| — | — | `date.rs`, `encode.rs`, `h2/hpack/mod.rs`, `h2/hpack/tables.rs`, `h2/mod.rs`, `h2/streams/fields.rs`, `h2/streams/mod.rs`, `lib.rs` |
+| V, F | F: lengths and indices | `field_line.rs`, `packed.rs`, `plain.rs` |
+| V, F, P | F: lengths and indices | `framing.rs`, `h2/hpack/bounds.rs` |
+| V, F, P, C | F: lengths and indices | `h2/frame_bytes.rs` |
+| V | F: lengths and indices | `h2/hpack/bits.rs`, `h3/qpack/line.rs`, `h3/qpack/number.rs`, `h3/varint.rs`, `headers.rs`, `scan.rs` |
+| — | P/C: admission and accounting | `h2/hpack/huffman.rs` |
+| V | A: transitions | `h2/streams/machine.rs`, `h3/streams.rs`, `selection.rs` |
+| V, F, P, A, C | P/C: admission and accounting | `h2/streams/rules.rs` |
+
+## ritsu-ws
+
+| Linked now | Cheap next claim | Source paths under `src/` |
+| --- | --- | --- |
+| V | F: lengths and indices | `chunk.rs`, `frame/mask.rs`, `utf8.rs` |
+| — | — | `connection.rs`, `error.rs`, `handshake.rs`, `head.rs`, `http.rs`, `lib.rs`, `session.rs`, `split.rs` |
+| V | P/C: admission and accounting | `frame.rs`, `outgoing.rs` |
+| V, F | F: lengths and indices | `frame/rules.rs` |
+| V | — | `message.rs`, `public_error.rs` |
+| V, P, A | A: transitions | `port_steps.rs` |
+| V | A: transitions | `shutdown.rs`, `waits.rs` |
+
+## ritsu-tls
+
+| Linked now | Cheap next claim | Source paths under `src/` |
+| --- | --- | --- |
+| — | — | `config.rs`, `handshake.rs`, `http.rs`, `lib.rs`, `stream/loan.rs`, `stream/poll.rs`, `stream/wakers.rs`, `stream.rs`, `transport.rs`, `wire.rs` |
+| V | — | `stream/fanout.rs`, `stream/output.rs` |
+| V | P/C: results and loan accounting | `stream/fault.rs`, `stream/send_slot.rs`, `stream/transfer_slot.rs` |
+| V | A: transitions | `stream/session_steps.rs` |
+| V, A | A: transitions | `stream/steps.rs` |
+| V | F: buffer bounds | `stream/window.rs` |
+
+## ritsu
+
+| Linked now | Cheap next claim | Source paths under `src/` |
+| --- | --- | --- |
+| V | — | `active_count.rs`, `blocking/drain_poll.rs`, `blocking/elastic_steps.rs`, `blocking/locked.rs`, `blocking_steps.rs`, `buffer_steps.rs`, `channel/actor_steps.rs`, `channel/drop_retry.rs`, `channel/fair/reservation.rs`, `channel/fanout/update.rs` |
+| V | — | `channel/fanout_steps.rs`, `channel/group_drop.rs`, `channel/many/batch.rs`, `channel/oneshot_steps.rs`, `channel/pipe_steps.rs`, `channel/priority_steps.rs`, `channel/rendezvous_steps.rs`, `channel/retry_charge.rs`, `channel/retry_role.rs`, `channel/suspension.rs` |
+| V | — | `channel/wait_input.rs`, `channel/wake_pair.rs`, `channel/withdrawal.rs`, `channel_steps.rs`, `close_channel.rs`, `diagnostic_steps.rs`, `dispatch_steps.rs`, `drain_steps.rs`, `file_access.rs`, `files_policy.rs` |
+| V | — | `flight_pair.rs`, `fs_extent.rs`, `fs_steps.rs`, `future/gate_steps.rs`, `future/registry_steps.rs`, `future/shared_steps.rs`, `future_steps.rs`, `hint_steps.rs`, `io/buffer_pool_steps.rs`, `io/clock_owner.rs` |
+| V | — | `io/close_steps.rs`, `io/connect_steps.rs`, `io/connection_steps.rs`, `io/delimiter_steps.rs`, `io/edge_steps.rs`, `io/occupancy_access.rs`, `io/race_steps.rs`, `io/readiness_steps.rs`, `io/token_access.rs`, `mailbox_retry.rs` |
+| V | — | `mailbox_steps.rs`, `notify_steps.rs`, `occupancy_steps.rs`, `output_steps.rs`, `permit_steps.rs`, `position_steps.rs`, `primitives/empty_event.rs`, `primitives/failure_steps.rs`, `primitives/finish_steps.rs`, `primitives/grant_steps.rs` |
+| V | — | `primitives/inline_event_steps.rs`, `primitives/lease_steps.rs`, `primitives/listener_steps.rs`, `primitives/mutex_steps.rs`, `primitives/park_atomic.rs`, `primitives/park_steps.rs`, `primitives/reset_steps.rs`, `primitives/subscription_steps.rs`, `primitives/version_steps.rs`, `primitives/visit_steps.rs` |
+| V | — | `primitives/wait_steps.rs`, `report_steps.rs`, `retire_fifo.rs`, `retry_cut.rs`, `root_probe.rs`, `runtime/children.rs`, `runtime/cleanup_steps.rs`, `runtime/return_handshake.rs`, `runtime/return_steps.rs`, `runtime/vacancy_map.rs` |
+| V | — | `runtime/vacancy_ticket.rs`, `scan_steps.rs`, `sleeper_steps.rs`, `stall_steps.rs`, `stdio_steps.rs`, `supervisor/restarts.rs`, `sync/completion_steps.rs`, `sync/grant_request.rs`, `sync/group_steps.rs`, `sync/guard_steps.rs` |
+| V | — | `sync/init_steps.rs`, `sync/lock_steps.rs`, `sync/phaser_steps.rs`, `sync/share_steps.rs`, `sync/token_steps.rs`, `turn.rs`, `uring/recovery_steps.rs`, `uring_transition.rs`, `worker_error_steps.rs` |
+| V | F: lengths and indices | `batch_steps.rs`, `io/alignment_steps.rs`, `io/transfer_steps.rs` |
+| — | — | `blocking/shared.rs`, `blocking.rs`, `channel/actor.rs`, `channel/fair.rs`, `channel/fanout.rs`, `channel/many.rs`, `channel/oneshot.rs`, `channel/pipe.rs`, `channel/priority.rs`, `channel/rendezvous.rs` |
+| — | — | `channel.rs`, `channel_hint.rs`, `coop.rs`, `diagnostics.rs`, `executor.rs`, `executor_output.rs`, `files.rs`, `fs.rs`, `future/pair.rs`, `future/set.rs` |
+| — | — | `future/shared.rs`, `future.rs`, `internal.rs`, `io/append.rs`, `io/borrowed.rs`, `io/buffered.rs`, `io/buffers.rs`, `io/connect.rs`, `io/datagram.rs`, `io/deadlines.rs` |
+| — | — | `io/edge.rs`, `io/fallback.rs`, `io/kqueue.rs`, `io/linux.rs`, `io/net.rs`, `io/parker.rs`, `io/plain.rs`, `io/polling.rs`, `io/readiness.rs`, `io/socket_builder.rs` |
+| — | — | `io/socket_ops.rs`, `io/split.rs`, `io/test_clock.rs`, `io/thread_only.rs`, `io/time.rs`, `io/transfer.rs`, `io/unix_datagram.rs`, `io/worker.rs`, `io.rs`, `lib.rs` |
+| — | — | `mailbox.rs`, `primitives/park.rs`, `primitives/registration.rs`, `primitives/reset.rs`, `primitives/signals.rs`, `primitives/versioned.rs`, `primitives.rs`, `process/orphan.rs`, `process.rs`, `runtime/builder.rs` |
+| — | — | `runtime/context.rs`, `runtime/join_error.rs`, `runtime/join_set.rs`, `runtime/ready.rs`, `runtime/reply.rs`, `runtime/returns.rs`, `runtime/shield.rs`, `runtime/shutdown.rs`, `runtime/spawn_error.rs`, `runtime/vacancy.rs` |
+| — | — | `runtime.rs`, `signal.rs`, `sim/completion.rs`, `sim.rs`, `stdio.rs`, `stream.rs`, `supervisor/spawned.rs`, `supervisor.rs`, `sync/groups.rs`, `sync/initialization.rs` |
+| — | — | `sync/locks.rs`, `sync/phaser.rs`, `sync.rs`, `sys/loom.rs`, `sys/native.rs`, `sys/shuttle.rs`, `sys/still_clock.rs`, `sys.rs`, `task_local.rs`, `time/limit.rs` |
+| — | — | `time/rate.rs`, `time/retry.rs`, `time.rs`, `timed/condvar.rs`, `timed.rs`, `uring/budget.rs`, `uring/operations.rs`, `uring/owner.rs`, `uring/refill.rs`, `uring/wake.rs` |
+| — | — | `uring.rs`, `uring_state.rs` |
+| V | A: transitions | `exit_steps.rs`, `freeze_steps.rs`, `reaper_steps.rs`, `retry_steps.rs`, `submission_steps.rs`, `writer_steps.rs` |
+| — | F: lengths and indices | `fs/cursor.rs` |
+| V, F | F: lengths and indices | `io/copy_steps.rs`, `io/cursor.rs`, `io/window_steps.rs`, `ring_budget_steps.rs`, `ring_steps.rs` |
+| V | P/C: credit and time arithmetic | `io/deadline_steps.rs`, `primitives/credit_steps.rs` |
+| F | P/C: credit and time arithmetic | `io/interval.rs` |
+| V, F | P/C: credit and time arithmetic | `io/interval_steps.rs`, `io/timer_steps.rs`, `time/rate_steps.rs` |
+
+## ritsu-core-proto
+
+| Linked now | Cheap next claim | Source paths under `src/` |
+| --- | --- | --- |
+| — | — | `base.rs`, `closing.rs`, `driver.rs`, `executor.rs`, `group.rs`, `io.rs`, `lib.rs`, `local.rs`, `marks.rs`, `net.rs` |
+| — | — | `park.rs`, `probe.rs`, `room.rs`, `runtime/inspect.rs`, `runtime/lookout.rs`, `runtime.rs`, `scope.rs`, `source/polling.rs`, `source.rs`, `split.rs` |
+| — | — | `supervise.rs`, `sys/alarm.rs`, `sys/epoll.rs`, `sys/kqueue.rs`, `sys/model.rs`, `sys/plain.rs`, `sys.rs`, `task/word.rs`, `task.rs`, `term.rs` |
+| — | — | `time.rs`, `timers.rs`, `udp.rs`, `unix.rs` |
+| V | — | `closing_steps.rs`, `group/ordered.rs`, `place.rs`, `publication.rs`, `room/line.rs`, `runtime/arming.rs`, `scope/places.rs`, `slab.rs`, `sleep.rs`, `source/key.rs` |
+| V | — | `sys/alarm/arm.rs`, `task/requests.rs`, `task/rights.rs`, `term/steps.rs`, `time/range.rs`, `timers/detach.rs`, `timers/queue.rs`, `waiters.rs` |
+| V | A: transitions | `duty.rs`, `token.rs` |
+| — | F: indices and packed words | `metrics.rs` |
+| V | F: indices and packed words | `readiness.rs`, `state.rs` |
+| V | P/C: deadline and quota arithmetic | `runtime/queue.rs`, `timers/deadline.rs` |
+| K | — | `task/cell.rs` |

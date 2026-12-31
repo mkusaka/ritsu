@@ -62,22 +62,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        prover: [flux, prusti, aeneas]
+        prover: [flux, prusti, aeneas, creusot]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore pinned Creusot and Why3 build
+        if: matrix.prover == 'creusot'
+        id: creusot
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tools/deductive/creusot/data
+            .tools/deductive/creusot/switch/_opam
+            .tools/deductive/creusot/v0.16.0
+            .tools/deductive/creusot/creusot-0.16.0/target/debug/cargo-creusot
+            .tools/deductive/creusot/creusot-0.16.0/target/debug/creusot-rustc
+          key: creusot-noble-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install.sh', 'scripts/bootstrap.sh') }}
       - name: Install pinned prover and compiler
-        run: bash scripts/bootstrap.sh --deductive "${{ matrix.prover }}"
+        env:
+          CREUSOT_RESTORE: ${{ steps.creusot.outputs.cache-hit }}
+        run: time -p bash scripts/bootstrap.sh --deductive "${{ matrix.prover }}"
       - name: Check production contracts and negative controls
         env:
           PROVER: ${{ matrix.prover }}
         run: |
-          if [[ $PROVER == aeneas ]]; then
-            bash scripts/checkers/aeneas.sh
-          else
-            python3 scripts/checkers/contracts.py "$PROVER"
-          fi
+          case "$PROVER" in
+            aeneas) time -p bash scripts/checkers/aeneas.sh ;;
+            creusot) time -p python3 scripts/checkers/creusot.py ;;
+            *) time -p python3 scripts/checkers/contracts.py "$PROVER" ;;
+          esac
 
   api:
     needs: first

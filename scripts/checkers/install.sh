@@ -31,6 +31,11 @@ case "$1" in
         # compiler, prelude and Why3 configuration out of user directories.
         fetch https://codeload.github.com/creusot-rs/creusot/tar.gz/refs/tags/v0.16.0 \
             5b21f3c619ca5722700692d1a266768913f0e9a6089cd9224870079358fa2e4f
+        export RUSTUP_TOOLCHAIN=nightly-2026-10-26
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools --no-self-update
+        if [[ ${CREUSOT_RESTORE:-false} == true ]]; then
+            exit 0
+        fi
         opam_url=https://github.com/ocaml/opam/releases/download/2.5.2
         z3_url=https://github.com/Z3Prover/z3/releases/download/z3-5.3.2
         export OPAMROOT=$PWD/opamroot CAML_LD_LIBRARY_PATH=$PWD/switch/_opam/lib/stublibs
@@ -56,8 +61,6 @@ case "$1" in
             ./opam switch create -y "$PWD/switch" "$compiler" --no-depexts --jobs=4
         fi
         ./opam install -y --switch="$PWD/switch" "$PWD/headless" --no-depexts --jobs=4
-        export RUSTUP_TOOLCHAIN=nightly-2026-10-26
-        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,llvm-tools --no-self-update
         cd creusot-0.16.0
         unset CARGO_TARGET_DIR
         cargo build --locked -p cargo-creusot -p creusot-rustc
