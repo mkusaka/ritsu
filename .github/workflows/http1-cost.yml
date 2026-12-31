@@ -15,6 +15,10 @@ on:
         description: Full commit ID of the current main reference
         required: true
         type: string
+      cases:
+        description: Only these cells, separated by commas, to repeat undecided ones
+        default: ''
+        type: string
 permissions:
   contents: read
 defaults:
@@ -87,11 +91,12 @@ jobs:
       - name: Verify the fixture and rotate within each host
         env:
           HOST: ${{ matrix.host }}
+          CASES: ${{ inputs.cases }}
         run: |
           python3 -B perf/test_http1_screen.py
           args=(control/present control/candidate control/main "$HOST")
-          python3 -B perf/http1_screen.py measure "${args[@]}" --smoke
-          python3 -B perf/http1_screen.py measure "${args[@]}" > results/samples.csv
+          python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" --smoke
+          python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" > results/samples.csv
       - name: Count server work outside the timing window
         if: matrix.arch == 'aarch64' && matrix.host == 1
         run: |
@@ -117,4 +122,6 @@ jobs:
         with:
           pattern: h1-screen-*
           path: results
-      - run: python3 -B perf/http1_screen.py judge results/h1-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - env:
+          CASES: ${{ inputs.cases }}
+        run: python3 -B perf/http1_screen.py judge --cases "$CASES" results/h1-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"

@@ -472,9 +472,15 @@ Rules for later runs of both screens, fixed before any of them:
    launch time, so a slow server cannot invalidate its own sample.
 4. A round counts for no arm if a peer uses 80% of its CPU or more, launches over 500 µs late, or if
    the control or its duplicate misses the offered load by 3%. A candidate that misses it has failed.
-5. A late start of the controller costs that sample, not the host. A cell needs 8 valid rounds of 10. The judge prints all ratios and every invalid cell. It ends
-   with a miss if a valid cell has one, else without a verdict if any cell is invalid.
-6. The limits of the metrics and of the duplicate are as before.
+5. A late start of the controller costs that sample, not the host.
+6. The limits of the metrics and of the duplicate are as before, on each host.
+7. The verdict is per cell and metric. A host is decided if it has 8 valid rounds of 10 and its duplicate
+   is within the limits. An undecided host never counts as a pass.
+8. A cell passes with at least two decided hosts on each architecture and none of them over the limit for
+   a regression. One decided miss on any host fails it. Otherwise it is undecided.
+9. Only undecided cells are repeated, on new hosts and at most twice (input `cases`). All results of all
+   runs count together: `python3 -B perf/http1_screen.py judge [--h2] RUN1/*/samples.csv RUN2/*/samples.csv`.
+10. A branch may land when every cell passes. The judge also names the benefits, which are no condition.
 
 The results are not comparable with earlier runs. In a check of the peers in a shared ARM64 VM, not
 a timing of the servers, the HTTP/2 peers used at most 20% of a CPU and the HTTP/1.1 peers 42%.

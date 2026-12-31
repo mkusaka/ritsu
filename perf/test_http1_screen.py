@@ -97,58 +97,80 @@ totals: 17
         with self.assertRaisesRegex(ValueError, 'do not reconcile'):
             exclusive(text.replace('totals: 17', 'totals: 18').splitlines())
 
-    def decide(self, fault=None, cases=h1.CASES):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'samples.csv'
-            with path.open('w') as stream:
-                writer = csv.writer(stream)
-                writer.writerow(h1.FIELDS)
-                for arch, host, case, turn, arm in itertools.product(
-                    ('x86_64', 'aarch64'), ('1', '2', '3'), cases, range(h1.ROUNDS), h1.ARMS
-                ):
-                    cpu = 90 if arm == 'candidate' and case == 'get1-window' else 100
-                    requests, peer_cpu = 2000, .4
-                    if (arch, host, case) == ('aarch64', '3', 'reply1k-paced'):
-                        if fault == 'missing' and arm == 'main':
-                            continue
-                        if fault == 'duplicate' and arm == 'duplicate' or fault == 'regression' and arm == 'candidate':
-                            cpu = 104
-                        if fault == 'overload' and arm == 'candidate':
-                            requests = 1900
-                        if fault == 'host' and arm == 'present':
-                            requests = 1900
-                    if (arch, case) == ('x86_64', 'get30-window') and arm == 'hyper' and isinstance(fault, int):
-                        peer_cpu = .8 if turn < fault else .4
-                    if fault == 'peer' and arm == 'hyper':
+    def samples(self, path, fault=None, cases=h1.CASES, seed=0):
+        with path.open('w') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(h1.FIELDS)
+            for arch, host, case, turn, arm in itertools.product(
+                h1.ARCHES, ('1', '2', '3'), cases, range(h1.ROUNDS), h1.ARMS
+            ):
+                cpu = 90 if arm == 'candidate' and case == 'get1-window' else 100
+                requests, peer_cpu = 2000, .4
+                hosts = {'1': ('3',), '2': ('2', '3')}.get(str(fault)[-1], ())
+                if (arch, case) == ('aarch64', 'reply1k-paced') and host in hosts:
+                    kind = fault[:-1]
+                    if kind == 'missing' and arm == 'main':
+                        continue
+                    if kind == 'drift' and arm == 'duplicate' or kind == 'regression' and arm == 'candidate':
+                        cpu = 104
+                    if kind == 'drifted-miss' and arm in ('candidate', 'duplicate'):
+                        cpu = 104
+                    if (kind, arm) in {('overload', 'candidate'), ('slow-host', 'present')}:
+                        requests = 1900
+                    if kind == 'two-rounds' and arm == 'hyper' and turn < 2 or kind == 'peer' and arm == 'hyper' and turn < 3:
                         peer_cpu = .8
-                    writer.writerow((arch, host, case, turn, arm, 6000, requests, cpu, 200, peer_cpu, 10))
-            with redirect_stdout(io.StringIO()) as text:
-                return h1.judge([path], cases), text.getvalue()
+                writer.writerow((arch, host, case, turn, arm, 6000 + seed, requests, cpu, 200, peer_cpu, 10))
 
-    def test_paired_verdict(self):
-        self.assertEqual(self.decide()[0], 0)
-        self.assertEqual(self.decide(cases=h1.H2_CASES)[0], 0)
-        cell = 'aarch64/3/reply1k-paced'
-        for fault, code, lines in [
-            ('regression', 1, ['miss: aarch64 reply1k-paced cpu_ns_request']),
-            # The peer offered the load, so a candidate that did not serve it has missed.
-            ('overload', 1, ['miss: aarch64 reply1k-paced requests_s']),
-            ('host', 2, [f'invalid: {cell}']),
-            ('missing', 2, [f'{cell} 0 of 10 rounds valid', 'main=10', f'invalid: {cell}']),
-            ('duplicate', 2, [f'invalid: {cell} cpu_ns_request: duplicate drift 1.040']),
-            (2, 0, ['x86_64/1/get30-window 8 of 10 rounds valid', 'hyper=2']),
-            (3, 2, [f'invalid: x86_64/{host}/get30-window' for host in (1, 2, 3)]),
-            ('peer', 2, [f'invalid: {arch}/{host}/{case}' for arch in ('x86_64', 'aarch64')
-                         for host in (1, 2, 3) for case in h1.CASES]),
+    def decide(self, *faults, cases=h1.CASES):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / f'{i}.csv' for i in range(len(faults))]
+            for i, (path, fault) in enumerate(zip(paths, faults, strict=True)):
+                self.samples(path, fault, cases, i)
+            with redirect_stdout(io.StringIO()) as text:
+                return h1.judge(paths, cases), text.getvalue()
+
+    def test_verdict_per_cell(self):
+        for cases in (h1.CASES, h1.H2_CASES, ('get1-window',)):
+            code, text = self.decide(None, cases=cases)
+            self.assertEqual(code, 0)
+            self.assertIn('benefit on every decided host: get1-window cpu_ns_request', text)
+            self.assertIn(f'verdict: {3 * len(cases)} pass, 0 miss, 0 undecided', text)
+        host = 'aarch64/1.3/reply1k-paced'
+        cell = 'reply1k-paced cpu_ns_request, decided hosts: x86_64 3, aarch64'
+        for faults, code, lines in [
+            # One undecided host of three does not matter, two do.
+            (['drift1'], 0, ['undecided: duplicate drift', f'pass: {cell} 2']),
+            (['drift2'], 2, [f'undecided: {cell} 1', 'verdict: 35 pass, 0 miss, 1 undecided', 'repeat: reply1k-paced\n']),
+            (['drifted-miss1'], 0, [f'pass: {cell} 2']),
+            (['drifted-miss2'], 2, [f'undecided: {cell} 1']),
+            (['two-rounds2'], 0, [f'{host} 8 of 10 rounds valid', 'hyper=2', f'pass: {cell} 3']),
+            (['peer1'], 0, [f'{host} 7 of 10 rounds valid', f'pass: {cell} 2']),
+            (['peer2'], 2, ['3 undecided']),
+            (['missing2'], 2, [f'{host} 0 of 10 rounds valid', 'main=10', '3 undecided']),
+            (['slow-host2'], 2, ['3 undecided']),
+            # One decided miss is enough, also in a candidate that did not serve the load.
+            (['regression1'], 1, [f'miss: {cell} 3']),
+            (['overload1'], 1, ['miss: reply1k-paced requests_s']),
         ]:
-            with self.subTest(fault=fault):
-                got, text = self.decide(fault)
+            with self.subTest(faults=faults):
+                got, text = self.decide(*faults)
                 self.assertEqual(got, code, text)
                 for line in lines:
                     self.assertIn(line, text)
-                if code != 2:
-                    self.assertNotIn('invalid:', text)
-                self.assertIn('x86_64 post1k-paced p99_ns', text)
+
+    def test_repeats_count_together(self):
+        self.assertEqual(self.decide('drift2', None)[0], 0)
+        self.assertEqual(self.decide('regression1', None)[0], 1)
+        self.assertEqual(self.decide('drift2', 'regression1')[0], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            first, repeat = Path(tmp) / 'first.csv', Path(tmp) / 'repeat.csv'
+            self.samples(first, 'drift2')
+            self.samples(repeat, cases=('reply1k-paced',))
+            with redirect_stdout(io.StringIO()) as text:
+                self.assertEqual(h1.judge([first, repeat]), 0)
+            self.assertIn('pass: reply1k-paced cpu_ns_request, decided hosts: x86_64 6, aarch64 4', text.getvalue())
+            with self.assertRaisesRegex(ValueError, 'same samples twice'):
+                h1.judge([first, first])
 
     def test_late_start_costs_one_sample(self):
         late = [('get1-window', 3, 'main')]
@@ -160,7 +182,7 @@ totals: 17
                 raise h1.LateStart
             return (1, 2, 3, 4, 5, 6)
 
-        args = SimpleNamespace(smoke=False, h2=False, host=1, present=Path('p'), candidate=Path('c'), main=Path('m'))
+        args = SimpleNamespace(smoke=False, h2=False, host=1, cases=h1.CASES, present=Path('p'), candidate=Path('c'), main=Path('m'))
         with (patch.object(h1, 'sample', sample), patch.dict(h1.os.environ, GITHUB_ACTIONS='true'),
               patch.object(h1.os, 'sched_getaffinity', lambda _: range(4), create=True),
               redirect_stdout(io.StringIO()) as text, redirect_stderr(io.StringIO()) as errors):
