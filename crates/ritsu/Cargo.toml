@@ -54,7 +54,7 @@ async-io = "2"
 # Verus sets verus_only while it verifies. Contracts are attached under it.
 # The models of ritsu-check set ritsu_model, see src/sys.rs.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [dev-dependencies]
 # Tests and examples reach the internal parts without a flag.

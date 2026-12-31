@@ -11,7 +11,7 @@ keywords = ["websocket", "async", "ritsu"]
 description = "WebSocket (RFC 6455) for Ritsu byte streams"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)"] }
 
 [features]
 # WebSocket over connections of ritsu-http.

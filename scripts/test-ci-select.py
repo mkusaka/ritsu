@@ -103,7 +103,7 @@ class Table(unittest.TestCase):
             self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
         self.check(WHOLE | {"fuzz", "miri-io"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
@@ -116,11 +116,21 @@ class Table(unittest.TestCase):
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
             self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
-        for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
-            self.check(WHOLE | {"windows", "miri-proto"}, edit=[path])
-        self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
+        core = WHOLE | {"windows", "miri-proto"}
+        self.check(core | {"kani"}, edit=["crates/ritsu-core-proto/src/task.rs"])
+        self.check(core, edit=["crates/ritsu-core-proto/tests/threads.rs"])
+        self.check(RITSU | VERIFIED | {"miri-memory", "kani"}, edit=["crates/verus-memory/src/storage.rs"])
         self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
+
+    def test_kani_selects_transitive_inputs_and_is_in_full(self):
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        covered = source.inputs('kani')
+        for path in ('crates/ritsu-http-proto/src/h2/hpack/bits.rs', 'crates/ritsu-ws/src/frame/mask.rs',
+                     'crates/ritsu-core-proto/src/task/cell.rs', 'scripts/kani_checks.py'):
+            self.assertIn(path, covered)
+        self.assertNotIn('crates/ritsu-ws/src/session.rs', covered)
+        self.assertEqual([j['needs'] for j in select['pack'](SUITES, True) if j['suites'] == 'kani'], ['kani'])
 
     def test_proofs(self):
         self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
@@ -185,7 +195,8 @@ class Table(unittest.TestCase):
         for path in (".github/workflows/ci.yml", "scripts/ci-select.py", "scripts/ci-run.py", "scripts/bootstrap.sh",
                      "scripts/cached-verus.py", "scripts/proof_inputs.py", "Cargo.lock", "Cargo.toml", "perf/Cargo.lock",
                      ".github/workflows/suites.yml", "deny.toml", ".gitignore"):
-            self.check(ALL - WATCHING, edit=[path])
+            extra = {"kani"} if path in ("scripts/bootstrap.sh", "scripts/proof_inputs.py") else set()
+            self.check((ALL - WATCHING) | extra, edit=[path])
         self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
         # What a manifest changes for others is in Cargo.lock.
         self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
@@ -453,7 +464,7 @@ class Coverage(unittest.TestCase):
                       "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
-        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
+        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.

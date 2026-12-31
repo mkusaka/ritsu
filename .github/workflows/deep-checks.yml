@@ -31,7 +31,8 @@ jobs:
       seed: ${{ steps.day.outputs.seed }}
     steps:
       - id: day
-        run: echo "seed=$(($(date +%s) / 86400))000000" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "seed=$(($(date +%s) / 86400))000000" >> "$GITHUB_OUTPUT"
   seeds:
     needs: first
     strategy:
