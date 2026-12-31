@@ -57,14 +57,11 @@ pub(super) fn decode(
     for f in list {
         let name = std::str::from_utf8(&f.name).map_err(|_| Protocol)?;
         let value = f.value;
-        if name.bytes().any(|b| b.is_ascii_uppercase())
-            || trim(&value) != value
-            || !value.iter().copied().all(framing::is_text)
-        {
+        if name.bytes().any(|b| b.is_ascii_uppercase()) || trim(&value) != value {
             return Err(Protocol);
         }
         if name.starts_with(':') {
-            if regular {
+            if regular || !value.iter().copied().all(framing::is_text) {
                 return Err(Protocol);
             }
             let slot = match name {
@@ -105,6 +102,9 @@ pub(super) fn decode(
                 }
             }
             "cookie" => {
+                if !value.iter().copied().all(framing::is_text) {
+                    return Err(Protocol);
+                }
                 if let Some(crumbs) = &mut cookie {
                     crumbs.extend_from_slice(b"; ");
                     crumbs.extend_from_slice(&value);
@@ -115,6 +115,7 @@ pub(super) fn decode(
             }
             _ => (),
         }
+        // The packed writer checks token syntax and text before publishing.
         headers.append(name, value).map_err(|_| Protocol)?;
         if f.sensitive {
             headers.mark_sensitive(name);

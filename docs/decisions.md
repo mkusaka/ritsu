@@ -414,6 +414,7 @@ row itself only when new evidence confirms or refines it.
 | 0380 | 2026-12-31 | Borrow a complete HTTP/2 field block from its frame | open | An unsplit block needs zero assembly copies instead of one; fragmented blocks keep the same storage bound and the same decode order. | [Request cost](http2-request-cost.md#cut-1-decode-complete-headers-in-place) |
 | 0381 | 2026-12-31 | Skip throwaway HTTP/1 serialization for empty HTTP/2 output fields | open | Two throwaway serializations become zero for an empty whole response; nonempty lists retain the checked path. | [Request cost](http2-request-cost.md#cut-2-omit-http1-wire-bytes-for-an-empty-field-list) |
 | 0382 | 2026-12-31 | Stop the HPACK static scan at an ordinary name match | open | Each ordinary name appears once, so nonempty length and Date fields together skip 61 of 122 table probes while repeated pseudo-fields still search for exact values. | [Request cost](http2-request-cost.md#cut-3-stop-at-the-only-static-entry-for-an-ordinary-field) |
+| 0383 | 2026-12-31 | Validate stored HTTP/2 values in the packed header writer | open | One text pass replaces two for ordinary values, while pseudo-fields and joined Cookies retain their explicit check. | [Request cost](http2-request-cost.md#cut-4-validate-stored-http2-field-values-once) |
 
 ## Sources that disagree
 

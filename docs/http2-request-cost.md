@@ -72,3 +72,14 @@ therefore examines 28 entries instead of 61; `date` examines 33 instead of
 round-trip proof must still establish the original bound and representation
 postconditions, including the never-index marker; a table test checks the
 uniqueness assumption and representative wire encodings.
+
+## Cut 4: validate stored HTTP/2 field values once
+
+`fields::decode` and the packed header writer used the same text rule, so
+ordinary values were scanned twice. Pseudo-fields and Cookie crumbs still
+use the explicit HTTP/2 check because they bypass normal field insertion.
+Other values pass through the unchanged checked insert (including trailers).
+Uppercase names, leading and trailing whitespace, managed field restrictions,
+content-length checking, sensitivity and refusal/HPACK order are unchanged.
+The field test checks acceptance or stream rejection for every body octet
+inside an ordinary value and a Cookie crumb.
