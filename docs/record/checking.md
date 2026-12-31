@@ -582,6 +582,10 @@ mutations noticed, 100%". It now compares the results with the list of planned m
 also after the limit of time, and fails with `NO VERDICT`. A cancelled daily run also
 no longer leaves the pass of the day before in place on the summary of a push.
 
+A test that always fails notices everything. cargo-mutants tests only the mutated package without
+a mutation, so such a test in another package would have gone unseen. [mutate.sh](../../scripts/mutate.sh)
+runs the tests of all packages first, and their failure is `NO VERDICT` too.
+
 **A hang can hide a survivor.** All tests take up to 150 seconds, and the limit was 180. On a
 slow runner eight mutations that no test notices ran into it and counted as noticed. The
 limit is 400 seconds now, and a hang counts only if the log shows a test that did not end.

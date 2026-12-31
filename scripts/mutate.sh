@@ -33,6 +33,20 @@ if ! limited bash -c '
     exit 1
 fi
 
+# cargo-mutants tests only the mutated package without a mutation. A test of another one that always
+# fails would then notice everything. So all of them run first as they will later, in a copy
+# without .git. If they fail, there are no results and scripts/mutation-gaps.py says so.
+packages=()
+for name in ${2//,/ }; do packages+=("--package=$name"); done
+copy=$(mktemp -d)
+git archive HEAD | tar -x -C "$copy"
+if ! (cd "$copy" && limited cargo test --no-run --verbose "${packages[@]}" &&
+    limited timeout 400 cargo test --verbose "${packages[@]}"); then
+    echo "The tests fail without a mutation, so no mutation was tested" >&2
+    exit 1
+fi
+rm -rf "$copy"
+
 # cargo-mutants opens a log for each mutation when it begins, and reports only the end.
 announce() {
     local seen=" " file
