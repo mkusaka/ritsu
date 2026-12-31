@@ -124,10 +124,19 @@ A Docker profile that refuses it did not start a container here at all, because 
 after it has set the filter.
 
 **Open.** The hosted quota cells have to confirm the ranking on ARM64 and x64. The condition is more workers
-than CPUs, but the evidence is for one CPU. Two workers on two CPUs and four workers on two CPUs are
-unmeasured: under a load average above 20 only 1–5 of 10 rounds qualified for each arm. The hosted cell
-`quota-two-cpus` covers four workers on two CPUs, with its limit in [row 3](task-core-swap-checks.md) of the
-replacement checks.
+than CPUs, but the evidence is for one CPU. Two workers on two CPUs are
+unmeasured. **Four workers on two CPUs missed 1.10× in the ranking test** in 24 rounds of 1 s:
+
+| Arm | Qualified rounds of 24 | p99, median | Against present | p99.9, median |
+| --- | ---: | ---: | ---: | ---: |
+| Present | 15 | 120 µs | 1.00 | 686 µs |
+| Tokio | 17 | 223 µs | 1.86 | 743 µs |
+| Shared adaptive control | 18 | 920 µs | 7.69 | 3,990 µs |
+| Candidate, shared | 17 | 201 µs | 1.68 | 3,383 µs |
+
+The candidate had 7 rounds at 105–124 µs and the others at 189–4,833 µs. The cause is not known, and the present
+core also had rounds up to 1,216 µs. The hosted cell `quota-two-cpus` decides, with its limit in
+[row 3](task-core-swap-checks.md) of the replacement checks.
 
 ## CPU sizing is separate
 
