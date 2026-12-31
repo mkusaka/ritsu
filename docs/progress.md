@@ -4209,5 +4209,22 @@ Linux-target probe emits a ready branch without the nested timer polls.
 In the matching macOS probe, echo, connection, receive and send layouts
 were unchanged (1,952, 880, 944 and 848 bytes). This probe has a different
 echo task shape from the earlier one. Neither is Linux idle-memory evidence.
-Next: measure the cut against the direct-binary stage, including closing
-and paced echoes, and review whether the public capability earns its keep.
+Next: measure the cut against the direct-binary stage, including paced
+echoes, and review whether the public capability earns its keep.
+
+### Wide in-place text mask
+
+2026-12-31 — In-place masking now uses the existing proved four-lane XOR
+when 64 bytes remain and retains the narrow and scalar tails. The checked
+loop invariant preserves phase and the exact untouched suffix. The phase
+oracle spans two wide blocks at every alignment and all four phases.
+An isolated Stable 1.101.0 Linux-target probe changes the wide loop from
+24 to 17 static instructions per 64 bytes on arm64 and 24 to 21 on x86_64.
+A remaining-length condition emitted extra slice checks; expressing the
+last valid start removed them in the bulk loop. This is code shape, not a
+server count or timing. The affected checks passed 7/7 roots; WebSocket 64,
+codec 144 and session 187 verified with zero errors. Native and x86_64
+Linux-target Clippy, 80 targeted WebSocket tests, six TLS tests, and 14 release
+wire-smoke combinations passed. The existing proof contracts and fuzz
+corpus are unchanged. Next: check large-text gains and short-text p99 on
+the matched Linux screen; the four-byte binary target is still unmeasured.

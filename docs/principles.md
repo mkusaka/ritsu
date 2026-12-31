@@ -104,6 +104,11 @@ Keep the clock identity and initial time sample if they can change during
 poll, and preserve the final operation-first attempt. Counts do not decide
 CPU or tail latency.
 
+A [declared no-op flush](websocket-cost.md#cut-8-commit-a-no-op-native-socket-flush-without-polling-it)
+can avoid both a poll and its wait machinery. Keep the cooperative checkpoint
+and commit delivery at the same cut. This does not apply to a buffered flush
+or a turn that might need to service another deadline.
+
 A buffered parser may skip intermediate decisions only when they cannot
 reject or complete earlier. The [short WebSocket header path](websocket-cost.md#cut-3-admit-an-already-buffered-short-data-header-once)
 checks this against the bytewise rule: valid header prefixes still wait for
@@ -137,6 +142,12 @@ on every report.
 - celld (Durable Objects by Deno, in Rust, now merged into workerd) commits log entries [in groups without waiting for a group](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/celld/node_log.rs#L160): block for the first,
   take what has already arrived, commit once. A burst of eight had paid for eight chains of `fsync`, about 4 ms each. Merging at the sender was tried there and gained nothing, because no queue forms on that side.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
+
+**Inspect the emitted loop.** In the [WebSocket mask loop](websocket-cost.md#cut-9-reuse-the-wide-xor-lanes-for-in-place-text-masking),
+checking the last valid start exposed the range bound to the compiler;
+checking remaining length emitted an extra bounds check. The wider step
+still gives the same bytes and phase. Static instruction counts do not
+bound p99 for short offers.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 

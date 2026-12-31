@@ -46,6 +46,7 @@ pub fn apply_mask(key: [u8; 4], offset: usize, bytes: &mut [u8]) {
 }
 
 #[inline]
+#[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(ensures final(bytes)@ == masked(old(bytes)@, phase, 0)))]
 fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
     let mut i = 0;
@@ -55,20 +56,30 @@ fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
             bytes@.skip(i as int) == old(bytes)@.skip(i as int),
         decreases bytes.len() - i,
     ))]
-    // Hoist the last valid start so the slice needs no second bounds check.
+    // Hoist each last valid start so the slices need no second bounds check.
     while bytes.len() >= 16 && i <= bytes.len() - 16 {
+        let width = if bytes.len() >= 64 && i <= bytes.len() - 64 {
+            64
+        } else {
+            16
+        };
         #[cfg(verus_only)]
         proof_decl! { let ghost start = i as int; let ghost original = old(bytes)@; }
         #[cfg(verus_only)]
         proof! {
-            assert(bytes@.skip(start + 16) =~= bytes@.skip(start).skip(16));
-            assert(original.skip(start + 16) =~= original.skip(start).skip(16));
-            assert(bytes@.subrange(start, start + 16) =~= original.subrange(start, start + 16));
-            assert(masked(original.subrange(start, start + 16), phase, 0) =~=
-                masked(original, phase, 0).subrange(start, start + 16));
+            let end = start + width as int;
+            assert(bytes@.skip(end) =~= bytes@.skip(start).skip(width as int));
+            assert(original.skip(end) =~= original.skip(start).skip(width as int));
+            assert(bytes@.subrange(start, end) =~= original.subrange(start, end));
+            assert(masked(original.subrange(start, end), phase, 0) =~=
+                masked(original, phase, 0).subrange(start, end));
         }
-        xor(&mut bytes[i..i + 16], phase);
-        i += 16;
+        if width == 64 {
+            xor_wide(&mut bytes[i..i + 64], phase);
+        } else {
+            xor(&mut bytes[i..i + 16], phase);
+        }
+        i += width;
         #[cfg(verus_only)]
         proof! {
             assert(bytes@.take(i as int) =~= masked(original, phase, 0).take(i as int));
@@ -79,9 +90,7 @@ fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
     proof! { assert(masked(bytes@.skip(i as int), phase, 0) =~= masked(old(bytes)@, phase, 0).skip(i as int)); }
     xor(&mut bytes[i..], phase);
     #[cfg(verus_only)]
-    proof! {
-        assert(bytes@ =~= masked(old(bytes)@, phase, 0));
-    }
+    proof! { assert(bytes@ =~= masked(old(bytes)@, phase, 0)); }
 }
 
 #[inline]

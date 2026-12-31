@@ -69,6 +69,7 @@ ws_mask_control() {
 ws_mask_control turned 'offset % 4' 'offset % 3'
 ws_mask_control xor 'bytes[i] ^= key[i % 4]' 'bytes[i] ^= key[i % 3]'
 ws_mask_control blocks 'xor(&mut bytes[i..], phase)' 'xor(&mut bytes[i..], [0; 4])'
+ws_mask_control blocks 'xor_wide(&mut bytes[i..i + 64], phase)' 'xor_wide(&mut bytes[i..i + 64], [0; 4])'
 ws_mask_control xor_wide 'xor(d, key)' 'xor(d, [0; 4])'
 ws_mask_control whole_blocks 'append_blocks::<16>(out, key,' 'append_blocks::<16>(out, [0; 4],'
 ws_mask_control whole_blocks 'append_blocks::<64>(out, key,' 'append_blocks::<64>(out, [0; 4],'

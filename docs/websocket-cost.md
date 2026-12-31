@@ -392,6 +392,26 @@ arm64 Linux-target `WebSocket<TcpStream>` instantiation emits the ready
 branch before the clock sample and nested timeout polls. This confirms the
 intended code shape, not server instruction counts.
 
+## Cut 9: reuse the wide XOR lanes for in-place text masking
+
+The original 64 KiB text profile charged about 24,892 Ir to in-place masking
+on Ritsu. Reuse the proved four-lane XOR when the current slice has 64 bytes;
+keep 16-byte blocks and the byte tail for shorter offers. Like the previous
+in-place path, the loop changes only the offered bytes at the same mask
+phase. It does not move UTF-8 validation, copy or allocate, or inspect a new
+read. The loop proof covers either width at each step. The alignment and
+phase oracle now includes every length through two wide blocks and a tail.
+
+In an isolated Stable 1.101.0 Linux-target assembly probe wrapping
+`apply_mask`, the middle of a large buffer visits 17 rather than 24 loop
+instructions per 64 bytes on arm64, and 21 rather than 24 on x86_64. Using a
+remaining-length check instead of a last-start comparison emitted extra
+bounds checks and did not reduce the x86_64 body. The chosen shape predicts
+roughly 7,168 fewer loop instructions on arm64 for 64 KiB, before setup,
+short offers and any change in compiler inlining; it does not predict a
+four-byte binary benefit. Measure text (including short offers) and the
+paired p99 screen before adoption.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -403,11 +423,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-6`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-7`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with

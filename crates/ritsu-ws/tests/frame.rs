@@ -329,9 +329,9 @@ fn encoder_refuses_invalid_sequences_without_output() {
 #[test]
 fn mask_phase_is_independent_of_storage_alignment() {
     for start in 0..16 {
-        for len in 0..=33 {
+        for len in 0..=145 {
             for offset in [0, 1, 2, usize::MAX] {
-                let plain = std::array::from_fn::<_, 50, _>(|i| i as u8);
+                let plain = std::array::from_fn::<_, 161, _>(|i| i as u8);
                 let mut bytes = plain;
                 let mut expected = plain;
                 for (i, byte) in expected[start..start + len].iter_mut().enumerate() {
