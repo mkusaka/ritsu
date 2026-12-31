@@ -552,7 +552,7 @@ macro_rules! byte_stream {
             }
         }
         impl AsyncWrite for $kind {
-            const FLUSH_IS_NOOP: bool = true;
+            const FLUSH_IS_NOOP: bool = false;
 
             async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
                 Self::write(self, src).await
