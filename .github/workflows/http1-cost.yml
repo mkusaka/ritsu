@@ -84,6 +84,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y valgrind strace
+          { valgrind --version; strace --version; } >> results/environment.txt
           python3 -B perf/http1_profile.py control/present screen-target/release/h1_screen results/profile \
             | tee -a "$GITHUB_STEP_SUMMARY" results/instructions.md
       - if: always()

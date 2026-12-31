@@ -4127,3 +4127,28 @@ allocator, the transport poll contracts and the wall clock. Next use the
 [paired free screen](http1-request-cost.md#what-stays-and-what-decides) to
 choose whether to land the cuts; keep all slow-peer deadlines and stop if the
 duplicate drifts.
+
+## HTTP/1.1 serial and train shape
+
+2026-12-31 — [The follow-up](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler)
+separates the one-request and 32-request shapes. The measured Hyper builder
+has pipeline flush deferral off. Do not adopt that option: a completed reply
+must be flushed before a later handler or input wait. The candidate instead
+uses a scalar socket write for one slice, clocks the write/flush deadlines
+from their existing pacing samples, only signals exchange return after
+collection has armed the wait, and pins the handler itself inside the panic
+boundary. The number of ready writes and flushes is not cut. No parser,
+corpus, reuse gate or output-retention policy changed.
+
+`python3 -B scripts/run-proofs.py crates/ritsu-http/proofs/http_server.rs
+crates/ritsu-http-proto/proofs/framing.rs` passes (57 and 291 verified,
+respectively). The shared handoff steps cover both settlement orders; the
+proof trusts the mutex and sticky notification contract. Existing output
+cursor and framing checks still trust the I/O and clock boundaries. Stable
+`ritsu-http` peer replay (`server_cuts`, `fuzz_server`), `ritsu-http-proto`
+`corpus`, and the flush-before-handler and partial-write tests passed. These
+are separate from the proof. The new paired screen retains the old control
+cells, adds explicit serial and train cells, and records separate ARM64
+Callgrind and syscall samples. No post-cut ratio, throughput or p99 has been
+measured. Next: run the screen and test the per-function predictions against
+a stable same-fixture control, not historical totals.

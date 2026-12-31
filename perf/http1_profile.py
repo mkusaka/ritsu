@@ -73,8 +73,9 @@ def main():
     if not args.smoke and os.getenv('GITHUB_ACTIONS') != 'true':
         parser.error('profiling runs only on GitHub Actions')
     args.out.mkdir(parents=True, exist_ok=True)
-    print('| Depth | Present Ir/reply early → late | Candidate | Hyper | Candidate / Hyper (late) | 1.10× target |')
-    print('| ---: | ---: | ---: | ---: | ---: | --- |')
+    if not args.smoke:
+        print('| Depth | Present Ir/reply early → late | Candidate | Hyper | Candidate / Hyper (late) | 1.10× target |')
+        print('| ---: | ---: | ---: | ---: | ---: | --- |')
     for depth in DEPTHS:
         work = []
         for arm, binary, runtime in [('present', args.present, 'ritsu'),
