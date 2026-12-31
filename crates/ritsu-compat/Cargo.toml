@@ -42,7 +42,7 @@ ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features =
 ritsu-tls = { version = "0.1.0", path = "../ritsu-tls", features = ["platform-verifier"] }
 ritsu-ws = { version = "0.1.0", path = "../ritsu-ws" }
 # "rt" to ask whether a runtime exists, and for the tests of FromTokio in a Tokio task.
-tokio = { version = "1", default-features = false, features = ["io-util", "rt"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "rt", "rt-multi-thread"] }
 tower-service = "0.3"
 
 [[test]]

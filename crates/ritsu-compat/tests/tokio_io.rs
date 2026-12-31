@@ -13,7 +13,17 @@ use ritsu_http::{
     ClientConnection, ConnectionConfig,
 };
 use ritsu_tls::{Acceptor, Connector, Unsplit};
-use std::{future::pending, sync::Arc, time::Duration};
+use std::{
+    future::{pending, Future},
+    io::IoSlice,
+    pin::pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::{Context, Wake, Waker},
+    time::Duration,
+};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[test]
@@ -197,4 +207,72 @@ fn an_idle_connection_is_reused_unless_input_may_be_waiting() {
         let seen = LocalExecutor::new().run_until(reuse_plain_and_tls(surplus, false));
         assert_eq!(seen, [!surplus; 2], "on Ritsu, surplus {surplus}");
     }
+}
+
+/// Whether one poll ends the future, and whether it wakes its task before it returns.
+fn look(future: impl Future) -> (bool, bool) {
+    struct Woken(AtomicBool);
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let woken = Arc::new(Woken(AtomicBool::new(false)));
+    let waker = Waker::from(woken.clone());
+    let ready = pin!(future)
+        .poll(&mut Context::from_waker(&waker))
+        .is_ready();
+    (ready, woken.0.load(Ordering::Relaxed))
+}
+
+/// Every call through the adapter, in one poll of a Tokio task.
+async fn spend_and_look() {
+    let (near, mut far) = tokio::io::duplex(8);
+    let mut near = FromTokio::new(near);
+    let mut sink = FromTokio::new(tokio::io::sink());
+    let mut byte = [0];
+    assert_eq!(look(near.read(&mut byte)), (false, false), "nothing came");
+    far.write_all(b"x").await.unwrap();
+    while tokio::task::coop::has_budget_remaining() {
+        tokio::task::coop::consume_budget().await;
+    }
+    assert_eq!(look(near.read(&mut byte)), (false, true), "read");
+    assert_eq!(look(sink.write(b"x")), (false, true), "write");
+    let parts = [IoSlice::new(b"x")];
+    assert_eq!(look(sink.write_vectored(&parts)), (false, true), "parts");
+    assert_eq!(look(sink.flush()), (false, true), "flush");
+    assert_eq!(look(sink.close_write()), (false, true), "close");
+}
+
+#[test]
+fn a_call_without_tokio_budget_wakes_within_its_poll() {
+    use tokio::runtime::Builder;
+    let single = Builder::new_current_thread().build().unwrap();
+    single.block_on(spend_and_look());
+    tokio::task::LocalSet::new().block_on(&single, async {
+        tokio::task::spawn_local(spend_and_look()).await.unwrap();
+    });
+    let several = Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    several.block_on(async {
+        tokio::spawn(async {
+            spend_and_look().await;
+            // Blocking code has no budget to spend, so a read finds what is there.
+            let (near, mut far) = tokio::io::duplex(8);
+            let mut near = FromTokio::new(near);
+            tokio::task::block_in_place(|| {
+                let mut byte = [0];
+                assert_eq!(look(near.read(&mut byte)), (false, false));
+                assert_eq!(look(far.write_all(b"x")), (true, false));
+                assert!(look(near.read(&mut byte)).0);
+            });
+        })
+        .await
+        .unwrap();
+    });
+    // Outside of Tokio there is no budget either.
+    let mut near = FromTokio::new(tokio::io::duplex(8).0);
+    assert!(look(near.read(&mut [0])).0, "the other end is gone");
 }
