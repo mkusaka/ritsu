@@ -1,38 +1,76 @@
-Replace Replacing Absent Held 0
-ObserverDrop Delivering Absent A 0
-Panic Refunded Absent Free 1
-Recheck Claimed Absent A 1
-Release Done Absent Free 1
+Replace Replacing Absent Held 0 Absent 0
+ObserverDrop Delivering Absent A 0 Absent 0
+Panic Refunded Absent Free 1 Absent 0
+Recheck Claimed Absent A 1 Absent 0
+Release Done Absent Free 1 Absent 0
 
-Join Waiting Waiting Held 0
-Replace Replacing Waiting Held 0
-ObserverDrop Delivering Waiting A 0
-Panic Refunded Notified B 1
-Recheck Rearmed Notified B 1
-ReturnB Notified Done A 2
-PollA Claimed Done A 2
-Release Done Done Free 2
+Join Waiting Waiting Held 0 Absent 1
+Replace Replacing Waiting Held 0 Absent 1
+ObserverDrop Delivering Waiting A 0 Absent 1
+Panic Refunded Notified B 1 Absent 1
+Recheck Rearmed Notified B 1 Absent 1
+ReturnB Notified Done A 2 Absent 0
+PollA Claimed Done A 2 Absent 0
+Release Done Done Free 2 Absent 0
 
-Join Waiting Waiting Held 0
-Replace Replacing Waiting Held 0
-ObserverDrop Delivering Waiting A 0
-Panic Refunded Notified B 1
-ReturnB Refunded Done Free 1
-Recheck Claimed Done A 1
-Release Done Done Free 1
+Join Waiting Waiting Held 0 Absent 1
+Replace Replacing Waiting Held 0 Absent 1
+ObserverDrop Delivering Waiting A 0 Absent 1
+Panic Refunded Notified B 1 Absent 1
+ReturnB Refunded Done Free 1 Absent 0
+Recheck Claimed Done A 1 Absent 0
+Release Done Done Free 1 Absent 0
 
-Join Waiting Waiting Held 0
-Replace Replacing Waiting Held 0
-ObserverDrop Delivering Waiting A 0
-Panic Refunded Notified B 1
-Recheck Rearmed Notified B 1
-CancelA Cancelled Notified B 1
-ReturnB Cancelled Done Free 1
+Join Waiting Waiting Held 0 Absent 1
+Replace Replacing Waiting Held 0 Absent 1
+ObserverDrop Delivering Waiting A 0 Absent 1
+Panic Refunded Notified B 1 Absent 1
+Recheck Rearmed Notified B 1 Absent 1
+CancelA Cancelled Notified B 1 Absent 1
+ReturnB Cancelled Done Free 1 Absent 0
 
-Join Waiting Waiting Held 0
-CancelB Waiting Cancelled Held 0
-Replace Replacing Cancelled Held 0
-ObserverDrop Delivering Cancelled A 0
-Panic Refunded Cancelled Free 1
-Recheck Claimed Cancelled A 1
-Release Done Cancelled Free 1
+Join Waiting Waiting Held 0 Absent 1
+CancelB Waiting Cancelled Held 0 Absent 0
+Replace Replacing Cancelled Held 0 Absent 0
+ObserverDrop Delivering Cancelled A 0 Absent 0
+Panic Refunded Cancelled Free 1 Absent 0
+Recheck Claimed Cancelled A 1 Absent 0
+Release Done Cancelled Free 1 Absent 0
+
+Join Waiting Waiting Held 0 Absent 1
+Nest Waiting Waiting Held 0 Waiting 2
+Replace Replacing Waiting Held 0 Waiting 2
+ObserverDrop Delivering Waiting A 0 Waiting 2
+Panic Refunded Notified B 1 Waiting 2
+Recheck Rearmed Notified B 1 Waiting 2
+ReturnB Rearmed Done C 1 Notified 1
+ReturnC Notified Done A 2 Done 0
+PollA Claimed Done A 2 Done 0
+Release Done Done Free 2 Done 0
+
+Join Waiting Waiting Held 0 Absent 1
+Nest Waiting Waiting Held 0 Waiting 2
+CancelC Waiting Waiting Held 0 Cancelled 1
+Replace Replacing Waiting Held 0 Cancelled 1
+ObserverDrop Delivering Waiting A 0 Cancelled 1
+Panic Refunded Notified B 1 Cancelled 1
+Recheck Rearmed Notified B 1 Cancelled 1
+ReturnB Notified Done A 2 Cancelled 0
+PollA Claimed Done A 2 Cancelled 0
+Release Done Done Free 2 Cancelled 0
+
+Replace Replacing Absent Held 0 Absent 0
+ObserverDrop Delivering Absent A 0 Absent 0
+Delivered Claimed Absent A 1 Absent 0
+Release Done Absent Free 1 Absent 0
+
+Join Waiting Waiting Held 0 Absent 1
+Nest Waiting Waiting Held 0 Waiting 2
+Replace Replacing Waiting Held 0 Waiting 2
+ObserverDrop Delivering Waiting A 0 Waiting 2
+Panic Refunded Notified B 1 Waiting 2
+Recheck Rearmed Notified B 1 Waiting 2
+PanicB Rearmed Unwound C 1 Notified 1
+PanicC Notified Unwound A 2 Unwound 0
+PollA Claimed Unwound A 2 Unwound 0
+Release Done Unwound Free 2 Unwound 0

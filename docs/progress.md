@@ -4473,3 +4473,17 @@ cold setup and proofs took 4:27 total, so all four jobs now run in full
 Checks. Measure setup and control steps for the widened jobs there and
 compare Creusot's cold and cache-hit runs. Next proof question: extend
 WebSocket scalar admission through the incremental header and its caller.
+
+## Wider system models
+
+2026-12-31 — [System models](system-models.md) now split insertion, claim, token and
+each step of a worker's sleep. With three publishers and three workers TLC explored
+all 168,780 states with a shared event queue and 165,036 with own queues. No fair
+cycle strands work while some worker can run, and no wake is lost. HTTP/2 grew to
+19,283 states with every flood, too many streams and a peer that never reads.
+Apalache proved inductive invariants for Pool and Upgrade, so their safety has no
+bound on steps. Every action must fire; all but two are replayed on production code
+(46 paths, 302 post-states). TLC rejected one-line wrong variants of each model.
+These are model checks and tests, not proofs of Rust. The models assume fair patrol,
+stealing and turns, and Core, Handoff and HTTP/2 have finite bounds. Can their
+invariants be made inductive as well?

@@ -3,6 +3,13 @@ Reset Reset Open 2 2 0 0 0 0
 LateData Reset Open 1 2 0 1 0 0
 Grant Reset Open 2 2 0 0 0 0
 
+Open Live Open 2 2 0 0 0 0
+Data Live Open 1 1 1 0 0 0
+Reset Reset Open 1 2 0 1 0 0
+Turn Reset Open 1 2 0 1 0 0
+LateData Reset Open 0 2 0 2 0 0
+Grant Reset Open 2 2 0 0 0 0
+
 Ping New Open 2 2 0 0 1 0
 Settings New Open 2 2 0 0 2 0
 Write New Open 2 2 0 0 1 0
@@ -14,16 +21,50 @@ Write New Open 2 2 0 0 1 0
 Write New Open 2 2 0 0 0 0
 
 Ping New Open 2 2 0 0 1 0
-Ping New Open 2 2 0 0 2 0
-Write New Open 2 2 0 0 1 0
 Write New Open 2 2 0 0 0 0
-FloodPing New Drain 2 2 0 0 0 1
+FloodPing Reset Closed 2 2 0 0 0 0
+
+Pong New Open 2 2 0 0 0 0
+FloodPing Reset Closed 2 2 0 0 0 0
 
 Settings New Open 2 2 0 0 1 0
-Settings New Open 2 2 0 0 2 0
-Write New Open 2 2 0 0 1 0
 Write New Open 2 2 0 0 0 0
-FloodSettings New Drain 2 2 0 0 0 1
+FloodSettings Reset Closed 2 2 0 0 0 0
 
-Refuse New Drain 2 2 0 0 0 1
+Open Live Open 2 2 0 0 0 0
+Reset Reset Open 2 2 0 0 0 0
+FloodReset Reset Closed 2 2 0 0 0 0
+
+Open Live Open 2 2 0 0 0 0
+Empty Live Open 2 2 0 0 0 0
+FloodEmpty Reset Closed 2 2 0 0 0 0
+
+Block New Open 2 2 0 0 0 0
+Ping New Open 2 2 0 0 1 0
+Settings New Open 2 2 0 0 2 0
+Expire Reset Closed 2 2 0 0 0 0
+
+Block New Open 2 2 0 0 0 0
+Ping New Open 2 2 0 0 1 0
+Settings New Open 2 2 0 0 2 0
+FloodQueue Reset Closed 2 2 0 0 0 0
+
+Ack New Open 2 2 0 0 0 0
+Refill New Open 2 2 0 0 0 0
+Settings New Open 2 2 0 0 1 0
+Write New Open 2 2 0 0 0 0
+
+Ack New Open 2 2 0 0 0 0
+Open Live Open 2 2 0 0 0 0
+Second Live Open 2 2 0 0 0 0
+Turn Live Open 2 2 0 0 0 0
+Overflow Live Open 2 2 0 0 1 0
+Write Live Open 2 2 0 0 0 0
+FloodRefused Reset Closed 2 2 0 0 0 0
+
+Refuse New Drain 2 2 0 0 1 1
+Write New Drain 2 2 0 0 0 1
+Finish New Closed 2 2 0 0 0 1
+
+Shutdown New Drain 2 2 0 0 0 1
 Finish New Closed 2 2 0 0 0 1

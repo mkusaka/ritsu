@@ -1,4 +1,4 @@
-"""TLC reachability and fair cycles, Apalache BMC, and TLC-to-Rust fixtures."""
+"""TLC fair cycles and action coverage, Apalache induction/BMC, Rust fixtures."""
 import argparse
 import os
 from pathlib import Path
@@ -11,37 +11,90 @@ TOOLS = HERE.parents[1] / '.tools/models'
 # Pick paths, never expected outcomes. TLC checks every edge against Next and
 # exports the post-state columns consumed by the production replay tests.
 PATHS = {
-    'Core': ('a b job event phase interval quiet', [
-        'ParkA ParkB Look Look Publish Queue WakeA Poll Shutdown Deadline',
-        'StopA ParkB Publish Queue Patrol WakeB Steal ResumeA Shutdown Deadline',
-        'StopA StopB Ready Look Look ResumeB Shutdown Deadline',
-        'StopA StopB Publish Ready Shutdown Deadline',
+    'Core': ('a token parked bells pending inserted tells wakes served event phase interval quiet', [
+        'Arm Check ParkA ParkB ParkB Look Look Publish Queue Tell SetToken WakeA LeaveA Poll Shutdown Deadline',
+        'StopA ParkB Publish Queue Tell Patrol WakeB Steal ResumeA Shutdown Deadline',
+        'StopA StopB StopB Ready Look Look ResumeB Shutdown Deadline',
+        'StopA StopB StopB Publish Ready Shutdown Deadline',
+        'Arm Check ParkA Publish Publish Publish Queue Queue Tell Spurious SetToken LeaveA Queue Tell Tell Poll Poll Poll',
+        'Arm Publish Queue Tell Found LeaveA Steal SetToken Ready WorkerIO',
+        'Arm Check ParkA Publish Queue Steal Tell SetToken WakeA LeaveA',
+        'Arm Check Publish Queue Tell SetToken Refused LeaveA Poll',
+        'Arm Check Publish Queue ParkA Spurious Tell LeaveA SetToken Poll Arm Check Refused LeaveA',
     ]),
-    'Handoff': ('head tail seat calls', [
+    'Handoff': ('head tail seat calls third inner', [
         'Replace ObserverDrop Panic Recheck Release',
         'Join Replace ObserverDrop Panic Recheck ReturnB PollA Release',
         'Join Replace ObserverDrop Panic ReturnB Recheck Release',
         'Join Replace ObserverDrop Panic Recheck CancelA ReturnB',
         'Join CancelB Replace ObserverDrop Panic Recheck Release',
+        'Join Nest Replace ObserverDrop Panic Recheck ReturnB ReturnC PollA Release',
+        'Join Nest CancelC Replace ObserverDrop Panic Recheck ReturnB PollA Release',
+        'Replace ObserverDrop Delivered Release',
+        'Join Nest Replace ObserverDrop Panic Recheck PanicB PanicC PollA Release',
     ]),
     'Http2': ('stream phase conn credit buffered refund replies away', [
-        'Open Reset LateData Grant',
-        'Ping Settings Write Write',
-        'Settings Ping Write Write',
-        'Ping Ping Write Write FloodPing',
-        'Settings Settings Write Write FloodSettings',
-        'Refuse Finish',
+        'Open Reset LateData Grant', 'Open Data Reset Turn LateData Grant',
+        'Ping Settings Write Write', 'Settings Ping Write Write',
+        'Ping Write FloodPing', 'Pong FloodPing', 'Settings Write FloodSettings',
+        'Open Reset FloodReset', 'Open Empty FloodEmpty',
+        'Block Ping Settings Expire', 'Block Ping Settings FloodQueue',
+        'Ack Refill Settings Write',
+        'Ack Open Second Turn Overflow Write FloodRefused',
+        'Refuse Write Finish', 'Shutdown Finish',
     ]),
-    'Pool': ('phase seen attempts eof sent', [
-        'Checkout Stray', 'Checkout End', 'Checkout Interrupt Borrow Finish',
-        'Checkout Interrupt Again', 'Checkout Borrow HalfClose Finish',
+    'Pool': ('phase result uploaded', [
+        'Checkout Inject Stray', 'Checkout End', 'Checkout Interrupt Borrow Finish',
+        'Checkout Borrow HalfClose Finish', 'Checkout Interrupt Interrupt Exhaust',
+        'Inject Checkout Stray', 'Checkout Borrow Finish Reuse Checkout Borrow Finish',
+        'Checkout Borrow Inject Finish Displace Checkout Stray',
     ]),
-    'Upgrade': ('phase flushed accepted peer frames', [
-        'Reply Flush Switch Local Send Peer Complete',
-        'Flush Reply Switch Peer Send Complete',
-        'Reply Flush Switch Local Timeout',
+    'Upgrade': ('phase flushed accepted peer frames early consumed connections', [
+        'Reply Flush Switch Local Send Peer Complete Drop',
+        'Flush Reply Switch Peer Send Complete Drop',
+        'Reply Flush Switch Local Timeout Drop',
+        'Coalesced Flush Switch ReadEarly ReadEarly Peer Send Complete Drop',
+        'Coalesced Flush Switch Local ReadEarly ReadEarly Send Peer Complete Drop',
     ]),
 }
+
+# One wrong line each, besides the historical Defect. TLC must find a bad state.
+MUTANTS = {
+    'Core': [
+        ('park over a set token', '~token /\\ a\' = "Park"\n         /\\ UNCHANGED <<bit,token,',
+         'a\' = "Park" /\\ token\' = FALSE\n         /\\ UNCHANGED <<bit,'),
+        ('no look after the bit', 'a = "Arm" /\\ ~Work', 'a = "Arm"'),
+        ('claim without a token', "wakes' = IF bit THEN wakes + 1 ELSE wakes", "wakes' = wakes"),
+    ],
+    'Handoff': [
+        ('forget the third waiter', 'ELSE IF c = "Waiting" THEN "C" ELSE', 'ELSE'),
+        ('keep the inner place', 'third\' = "Cancelled" /\\ inner\' = inner - 1', 'third\' = "Cancelled" /\\ inner\' = inner'),
+    ],
+    'Http2': [
+        ('read with a full queue', 'Up /\\ replies < Limit /\\ work', 'Up /\\ work'),
+        ('lose unread bytes on reset', "refund' = refund + buffered", "refund' = refund"),
+        ('no frame limit in a turn', 'work < Batch /\\ ', ''),
+    ],
+    'Pool': [
+        ('take an interruption for silence', 'Lend(i) == Looks(i) /\\ stray[i] = 0',
+         'Lend(i) == Looks(i) /\\ (stray[i] = 0 \\/ attempts[i] > 0)'),
+    ],
+    'Upgrade': [
+        ('return the seat at the 101', '/\\ (flushed \\/ broken) /\\ phase\' = "WS"\n          /\\ UNCHANGED <<http,ws,bytes,seat>>',
+         '/\\ (flushed \\/ broken) /\\ phase\' = "WS"\n          /\\ connections\' = 0 /\\ UNCHANGED <<http,ws,bytes,broken>>'),
+        ('drop bytes read with the 101', '~peer /\\ consumed = early', '~peer'),
+    ],
+}
+
+
+# Wrong lines of the lookout with one event queue per worker. They strand work or an
+# event without a bad state, so TLC must find a fair cycle.
+OWN_MUTANTS = [
+    ('help only when every worker is stopped', 'IF Own THEN a = "Stop" ELSE ~bit', 'IF Own THEN Stalled ELSE ~bit'),
+    ('look at events only when every worker is stopped', 'event\' = IF (IF Own THEN a = "Stop" ELSE Stalled)', 'event\' = IF Stalled'),
+]
+
+WORKERS = os.environ.get('TLC_WORKERS', '1')
 
 
 def run(cmd, marker, expected=0):
@@ -54,8 +107,23 @@ def run(cmd, marker, expected=0):
 def tlc(name, config, *extra, marker='No error has been found', code=0):
     Path(name + '.cfg').write_text(config + '\nCHECK_DEADLOCK FALSE\n')
     log = run(['java', '-Xmx768m', '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
-               'tlc2.TLC', '-workers', '1', '-cleanup', *extra, name], marker, code)
+               'tlc2.TLC', '-workers', WORKERS, '-cleanup', *extra, name], marker, code)
     print('TLC', name, marker, next(line for line in log.splitlines() if 'states generated,' in line), flush=True)
+    return log
+
+
+def coverage(name, source, log):
+    # Require flat, named alternatives. TLC reports distinct:generated; a second
+    # action can reach a known state without ever discovering a new one.
+    body = re.search(r'^Next == (.*(?:\n +.*)*)', source, re.M)[1]
+    actions = {op.strip() for op in body.split(r'\/')}
+    counts = {op: int(n.replace(',', '')) for op, n in re.findall(
+        r'^<(\w+) line .*?>: [\d,]+:([\d,]+)$', log, re.M) if op != 'Init'}
+    if counts.keys() != actions or not all(counts.values()):
+        raise SystemExit(f'{name} coverage mismatch: expected {actions}, got {counts}')
+    print(name, 'generated:', ' '.join(f'{k}={v}' for k, v in counts.items()), flush=True)
+    replay = set(' '.join(PATHS[name][1]).split())
+    print(name, 'without replay:', sorted(actions - replay), flush=True)
 
 
 def export(name, update):
@@ -63,11 +131,17 @@ def export(name, update):
     steps = {(i, j): action for i, path in enumerate(paths) for j, action in enumerate(path.split(), 1)}
     choices = ' \\/\n            '.join(
         f'(scenario = {i} /\\ pc = {j-1} /\\ {action})' for (i, j), action in steps.items())
+    # Fix socket and request identities only in the single-client replay.
+    projection = r"""VARIABLES phase, result, uploaded
+One == req[1] # 2 /\ req[2] = 0 /\ stray[2] = 0
+View == phase = state[1] /\ result = answer[1] /\ uploaded = sent[1]
+Follow == phase' = state'[1] /\ result' = answer'[1] /\ uploaded' = sent'[1] /\ One'""" if name == 'Pool' else 'View == TRUE\nFollow == TRUE'
     Path('Replay.tla').write_text(f'''------------------- MODULE Replay -------------------
 EXTENDS {name}
 VARIABLES scenario, pc
-Begin == Init /\\ scenario \\in 0..{len(paths)-1} /\\ pc = 0
-Walk == /\\ Next /\\ pc' = pc + 1 /\\ UNCHANGED scenario
+{projection}
+Begin == Init /\\ View /\\ scenario \\in 0..{len(paths)-1} /\\ pc = 0
+Walk == /\\ Next /\\ Follow /\\ pc' = pc + 1 /\\ UNCHANGED scenario
         /\\ ({choices})
 =====================================================
 ''')
@@ -93,27 +167,56 @@ Walk == /\\ Next /\\ pc' = pc + 1 /\\ UNCHANGED scenario
 
 
 def check(name, args):
-    Path(name + '.tla').write_bytes((HERE / (name + '.tla')).read_bytes())
-    tlc(name, 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress')
+    source = (HERE / (name + '.tla')).read_text()
+    if args.cut:
+        pubs, workers, mode = args.cut.split('-')
+        source = source.replace('Publishers == 3', f'Publishers == {pubs}').replace(
+            'Workers == 3', f'Workers == {workers}').replace('Own == FALSE', f'Own == {mode.upper()}')
+        print('Core publishers/workers/own:', args.cut, flush=True)
+    Path(name + '.tla').write_text(source)
+    log = tlc(name, 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress', '-coverage', '999')
+    coverage(name, source, log)
     tlc(name, 'INIT Defect\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
     tlc(name, 'SPECIFICATION Spec\nCONSTANT Init <- Defect\nPROPERTY Progress',
         marker='Temporal property Progress was violated', code=13)
+    own = OWN_MUTANTS if args.cut and args.cut.endswith('true') else []
+    for what, old, new in MUTANTS[name] + own:
+        if source.count(old) != 1:
+            raise SystemExit(f'{name} mutant does not apply: {what}')
+        Path(name + '.tla').write_text(source.replace(old, new))
+        if (what, old, new) in own:
+            tlc(name, 'SPECIFICATION Spec\nPROPERTY Progress',
+                marker='Temporal property Progress was violated', code=13)
+        else:
+            tlc(name, 'INIT Init\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
+        print(name, 'rejected:', what, flush=True)
+    if args.cut:
+        return
+    Path(name + '.tla').write_text(source)
+    if name == 'Pool':
+        tlc(name, 'INIT Init\nNEXT Next\nINVARIANT NoUnsolicited',
+            marker='Invariant NoUnsolicited is violated', code=12)
     export(name, args.export)
     depth = 12 if args.wide else 5
-    for initial in ('Init', 'Defect'):
+    positive = [('Init', 'Inductive', 0), ('Arbitrary', 'Inductive', 1)] if name in ('Upgrade', 'Pool') else [('Init', 'Safe', depth)]
+    for initial, inv, length in positive + [('Defect', 'Safe', depth)]:
         cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', f'--init={initial}',
-               '--inv=Safe', f'--length={depth}', name + '.tla']
-        marker = 'The outcome is: NoError' if initial == 'Init' else ' violated.'
-        run(cmd, marker, 0 if initial == 'Init' else 12)
-        print(f'Apalache {name} depth {depth}: {initial} ' + ('safe' if initial == 'Init' else 'rejected'), flush=True)
+               f'--inv={inv}', f'--length={length}', name + '.tla']
+        defect = initial == 'Defect'
+        run(cmd, ' violated.' if defect else 'The outcome is: NoError', 12 if defect else 0)
+        print(f'Apalache {name} {initial} -> {inv} length {length}: ' + ('rejected' if defect else 'safe'), flush=True)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--export', action='store_true', help='rewrite checked-in replay fixtures')
     parser.add_argument('--wide', action='store_true', help='increase symbolic depth in CI')
+    parser.add_argument('--cut', choices=[f'{p}-{w}-{m}' for p in (2, 3) for w in (2, 3) for m in ('true', 'false')],
+                        help='TLC only: publishers-workers-own queues')
     parser.add_argument('models', nargs='*')
     args = parser.parse_args()
+    if args.cut and (args.models != ['Core'] or args.export or args.wide):
+        parser.error('--cut requires Core alone')
     os.environ.setdefault('JVM_ARGS', '-Xmx1536m')
     for name in args.models or PATHS:
         if name not in PATHS:
