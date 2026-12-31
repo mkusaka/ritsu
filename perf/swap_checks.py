@@ -4,7 +4,9 @@ import math
 import os
 from pathlib import Path
 import selectors
+import resource
 import socket
+import subprocess
 import time
 
 import defaults
@@ -165,6 +167,43 @@ def burst(command, cpus, workers, smoke, quota=None):
         if original is not None:
             os.sched_setaffinity(0, original)
         child.close()
+
+
+def help_waits(text, blocks):
+    """The waits of the short tasks of `probe help`, what they are made of, and the work done beside them."""
+    *rounds, (lost, turns, time_ns, throttled) = [tuple(map(int, line.split())) for line in text.splitlines()]
+    if len(rounds) + lost != blocks:
+        raise defaults.Failure(f'{len(rounds)} short tasks ran and {lost} did not, of {blocks}')
+    if lost or not turns:
+        return dict(lost=lost or blocks)  # A computing task without a turn is lost progress as well.
+    wait = [ns / 1000 for ns, _, _ in rounds]
+    held = [max(0, w - out) for w, (_, out, _) in zip(wait, rounds, strict=True)]
+    free = [max(0, h - 100 * n) for h, (_, _, n) in zip(held, rounds, strict=True)]
+    return dict(blocks=blocks, lost=0, p50_us=nearest(wait, .5), p99_us=nearest(wait, .99), max_us=max(wait),
+                held_p50_us=nearest(held, .5), held_p99_us=nearest(held, .99), free_p99_us=nearest(free, .99),
+                free_max_us=max(free), throttled_us=throttled, turns=turns, per_second=turns * 1e9 / time_ns)
+
+
+def help_sample(probe, plant, cpus, workers, blocks, raw, quota=None, work='help'):
+    """One sample, and for a prototype a short one without its mutual looks, whose loss it has to find."""
+    def once(command, blocks, raw):
+        command = [*command, work, blocks, workers]
+        if quota is not None:
+            command = quota_command(['env', f'HELP_CPU_STAT={quota / "cpu.stat"}', *command], quota)
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        text = subprocess.run(['taskset', '-c', ','.join(map(str, cpus)), *map(str, command)], check=True, text=True,
+                              stdout=subprocess.PIPE, timeout=blocks + 60).stdout
+        now = resource.getrusage(resource.RUSAGE_CHILDREN)
+        raw.write_text(text)
+        return help_waits(text, blocks), sum(now[:2]) - sum(used[:2])
+
+    row, used = once(probe, blocks, raw)
+    if not row['lost']:
+        row['cpu_us'] = used * 1e6 / row['turns']
+    if plant:
+        planted, _ = once(plant, 40, raw.with_suffix('.plant'))
+        row['plant_held_us'] = planted.get('held_p50_us', 1e9)
+    return row
 
 
 def sample(case, cpus, probe, server, workers, window, smoke):

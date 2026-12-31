@@ -52,7 +52,7 @@ def resample(scene, hosts, metrics, *, count, both, screens=1000, loss=0, seed=1
 
 
 class Recorded(Evidence):
-    def screen(self, key, metrics, valid, *, count=STAGE2_HOSTS, arms=None, both=False, again=None):
+    def screen(self, key, metrics, valid, *, count=STAGE2_HOSTS, arms=None, both=False, again=None, repeat=None):
         arms = arms or self.arms
         hosts = [[{a: {m: num(row[a][m]) for m in metrics} for a in arms} for row in rounds.values()
                   if all(a in row and valid(row[a]) and all(num(row[a].get(m)) for m in metrics) for a in arms)]

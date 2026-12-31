@@ -355,7 +355,7 @@ jobs:
     if: inputs.protocol_candidate != ''
     # Only the untimed plumbing check can use a configured ARM runner.
     runs-on: ${{ inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
-    timeout-minutes: 90
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       max-parallel: 3

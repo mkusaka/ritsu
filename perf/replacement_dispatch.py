@@ -4,7 +4,7 @@ import re
 import shlex
 
 from baseline import (
-    CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_CELLS, DEPTH_ARMS, SCREEN_ROUNDS, STAGE1_HOSTS,
+    CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_CELLS, DEPTH_ARMS, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS,
     STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 
@@ -67,7 +67,7 @@ def plan(ref, sha, stage):
             paired(runner, '["any"]', TAIL_BUSY_HOSTS, only='tail-busy')
             paired(runner, '["any"]', STAGE2_HOSTS, only=TAIL)
             paired(runner, '["swap"]', STAGE2_HOSTS, only='burst-after-rest')
-            paired(runner, '["quota"]', STAGE2_HOSTS)
+            paired(runner, '["quota"]', STAGE2_HOSTS, runtimes=f'{ARMS},{REPEAT}')
             paired(runner, '[]', STAGE2_HOSTS, **protocol('protocol'))
             print(f'# {runner}: bounds of every repetition, resources and reports, on three hosts.')
             for width in (2, 8):
