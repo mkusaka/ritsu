@@ -295,6 +295,96 @@ fn driver_poll_counts() {
     assert_eq!(burst.2, 0);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum After {
+    Return,
+    Abort,
+    Busy,
+    Read,
+}
+
+#[test]
+fn peer_close_after_terminal_write_preserves_only_flushed_reply() {
+    let rt = Runtime::new(1, 16).unwrap();
+    let spawn = rt.spawner();
+    let task = rt
+        .spawn(async move {
+            for (flush, after) in [
+                (false, After::Return),
+                (true, After::Return),
+                (true, After::Abort),
+                (true, After::Busy),
+                (true, After::Read),
+            ] {
+                let counted = Arc::new(AtomicUsize::new(0));
+                let replies = counted.clone();
+                // Only a busy handler may use up the limit. The others would hang the test.
+                let mut config = ServeConfig::default();
+                let abort = config.abort.clone();
+                config.cleanup =
+                    Duration::from_millis(if after == After::Busy { 20 } else { 60_000 });
+                let handler = Arc::new(move |mut x: Endpoint| {
+                    let replies = replies.clone();
+                    let abort = abort.clone();
+                    async move {
+                        x.respond(
+                            Response::new(Status::OK).body(b"reply".to_vec()),
+                            Headers::new(),
+                        )
+                        .await?;
+                        replies.fetch_add(1, Relaxed);
+                        match after {
+                            After::Return => (),
+                            After::Abort => {
+                                abort.cancel();
+                                std::future::pending().await
+                            }
+                            After::Busy => std::future::pending().await,
+                            // The rest of the upload can never arrive.
+                            After::Read => assert_eq!(x.read(&mut [0]).await, Err(())),
+                        }
+                        Ok(())
+                    }
+                });
+                let mut io = Socket::default();
+                io.frame(4, 0, 0, &[]);
+                io.frame(1, if after == After::Read { 4 } else { 5 }, 1, GET);
+                let mut d =
+                    Driver::new(&mut io, spawn.clone(), Arc::new(Server::default()), 1).unwrap();
+                d.turn(&mut cx(), 0, &handler).unwrap();
+                d.wire.io.flush = flush;
+                let terminal_data = (0, 1, 1, &b"reply"[..]);
+                for _ in 0..32 {
+                    yield_now().await;
+                    d.turn(&mut cx(), 0, &handler).unwrap();
+                    if d.wire.io.frames().last() == Some(&terminal_data) {
+                        break;
+                    }
+                }
+                assert_eq!(d.wire.io.frames().last(), Some(&terminal_data));
+                assert_eq!(d.wire.io.flushed_bytes == d.wire.io.out.len(), flush);
+                assert_eq!(counted.load(Relaxed), 0);
+
+                // One worker: let EOF reach the driver before the notified handler can repoll.
+                d.wire.io.ended = true;
+                let result = d
+                    .run(Clock::default(), CancellationToken::new(), config, handler)
+                    .await;
+                let expected = if flush { Ok(()) } else { Err(Error::Cancel) };
+                assert_eq!(result, (expected, 0), "{after:?}");
+                let replies = counted.load(Relaxed);
+                eprintln!(
+                    "terminal DATA written, flushed={flush}, peer EOF, handler replies={replies}, then {after:?}"
+                );
+                assert_eq!(replies, usize::from(flush), "published terminal receipt");
+            }
+        })
+        .unwrap();
+    rt.block_on(ritsu::time::timeout(Duration::from_secs(5), task))
+        .unwrap()
+        .unwrap();
+}
+
 #[test]
 fn seeded_driver_schedules() {
     let rt = Runtime::new(1, 64).unwrap();
