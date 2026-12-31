@@ -75,6 +75,40 @@ fn examples_from_the_rfc() {
 }
 
 #[test]
+fn short_masked_headers_leave_the_next_frame_and_keep_both_limits() {
+    let payload = [42; 125];
+    let mut bytes = encode(
+        Role::Client,
+        &[(true, Opcode::Binary, &payload), (true, Opcode::Text, b"")],
+    );
+    assert_eq!(
+        check_all_splits(Role::Server, &bytes),
+        (
+            vec![
+                Event::Message(Message::Binary(payload.into())),
+                Event::Message(Message::Text(String::new())),
+            ],
+            None,
+            true,
+        )
+    );
+    for (max_frame, max_message, error) in
+        [(124, 125, E::FrameTooBig), (125, 124, E::MessageTooBig)]
+    {
+        let mut limits = limits();
+        limits.max_frame = max_frame;
+        limits.max_message = max_message;
+        // Reject as soon as the length is known, whether or not the key is here.
+        for end in [2, bytes.len()] {
+            assert_eq!(
+                Decoder::new(Role::Server, limits).decode(&mut bytes[..end]),
+                Err(error)
+            );
+        }
+    }
+}
+
+#[test]
 fn control_frames_interleave_with_fragments_at_every_split() {
     for (from, to) in [(Role::Client, Role::Server), (Role::Server, Role::Client)] {
         let text = "a\u{20ac}\u{1f600}".as_bytes();

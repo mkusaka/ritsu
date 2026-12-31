@@ -642,6 +642,47 @@ pub(super) fn read_header(
 ) -> Result<(usize, Option<Frame>), ProtocolError> {
     #[cfg(verus_only)]
     proof! { reveal(ready); reveal(spec::scan); assert(input@.take(0) =~= Seq::<u8>::empty()); }
+    if *filled == 0 && !open && matches!(role, Role::Server) && input.len() >= 6 {
+        let second = input[1];
+        let length = (second & 0x7f) as usize;
+        if matches!(input[0], 0x81 | 0x82)
+            && second & 0x80 != 0
+            && length < 126
+            && length <= limits.0
+            && length <= limits.1
+        {
+            let frame = Frame {
+                fin: true,
+                opcode: if input[0] == 0x81 {
+                    Opcode::Text
+                } else {
+                    Opcode::Binary
+                },
+                key: Some([input[2], input[3], input[4], input[5]]),
+                length,
+                received: 0,
+            };
+            #[cfg(verus_only)]
+            proof! {
+                spec::short_data(input@, *size, limits);
+                assert(old(h)@.take(0) =~= Seq::<u8>::empty());
+                assert(at(input@) == 2);
+                assert(frame.key.unwrap()@ =~= key_bytes(input@, role));
+            }
+            // Keep the header for the same resumable decoder state as the byte path.
+            h[0] = input[0];
+            h[1] = second;
+            h[2] = input[2];
+            h[3] = input[3];
+            h[4] = input[4];
+            h[5] = input[5];
+            *filled = 6;
+            *size = length;
+            #[cfg(verus_only)]
+            proof! { assert(h@.take(6) =~= input@.take(6)); }
+            return Ok((6, Some(frame)));
+        }
+    }
     let mut n = 0;
     #[cfg_attr(verus_only, verus_spec(
         invariant n <= input.len(), *filled == *old(filled) + n, *filled < 14,

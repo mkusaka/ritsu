@@ -224,6 +224,33 @@ late-slope changes to either cut or predict a speedup. In particular the
 four-frame 4 KiB binary early slope rises 830 Ir/reply even though the late
 slope falls 59. Treat that cell as unresolved.
 
+## Cut 3: admit an already-buffered short data header once
+
+`rules::read_header` originally classifies the prefix after every new byte.
+For a complete, masked, final 7-bit text or binary header at an idle frame
+boundary, the first byte fixes the opcode and FIN, and the second fixes the
+length and mask direction. None of the four key bytes can change admission.
+Admit the header in one step only if it passes both size limits; otherwise
+use the original byte path, which can reject at the first or second byte
+without waiting for the key. Copy exactly the header, charge its full
+announced length, and keep the same resumable frame. The payload, mask,
+UTF-8, input cursor, deadlines, checkpoints and close path are unchanged.
+No fields or heap allocations are added. The executable proof uses
+`short_data` to show the same prefix decision and count; it still verifies
+partition independence on the production decoder.
+
+Prediction before a count: 100–250 Ir saved on a complete four-byte final
+masked frame (baseline `Decoder::decode` was 510 Ir total). For extended
+lengths, continuations, controls, unmasked frames and split headers there is
+no predicted saving; the additional guard may cost instructions. Refute the
+prediction with matched late slopes, not with only the count of an inlined
+symbol. Compare one outstanding echo with trains of small messages and
+1 KiB and 64 KiB payloads. For trains, verify that receiving syscalls per
+message fall relative to one outstanding echo; a peer write is not proof of
+a single server read. The 1.20× target at the old reference of 1,775 Ir is
+2,130 Ir (904 fewer than 3,034). Recompute from the matched Tokio arm. The
+instruction target and the CPU/p99 adoption screen are independent.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref. For the
