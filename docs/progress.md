@@ -4170,3 +4170,24 @@ establishes the 1.20× target or the paired Linux adoption gates. A train
 that already fits in a fixed number of reads has a zero receive slope. The
 judge now accepts that case only with positive raw receives and the same
 0.25-per-message cap applied to both the raw largest sample and its slope.
+
+### Complete short binary frames
+
+2026-12-31 — `f905eebe` delivers an already-buffered short masked binary frame
+without installing resumable state. The codec checks the same admission,
+charge, first delivery and unread suffix against the byte fold. The streaming
+route still handles invalid and incomplete offers and latches both kinds of
+failure. The original corpus and streaming contracts stay in place.
+
+The stable arm64 Linux-target assembly path for an eligible frame visits
+198 → 72 static decoder instructions, excluding the common mask/append call.
+The stack adjustment is 304 → 112 bytes on that route. The streaming route
+keeps its own stack frame and still has a dispatch cost. This is not a server
+count or a speed measurement. The codec and session proofs passed, as did
+6/6 affected roots, 75 targeted WebSocket tests, six TLS WebSocket tests,
+and native and x86_64 Linux-target Clippy. The fixed macOS type probe gave
+identical sizes before and after: the echo future is 2,016 bytes, the
+connection 880, the receive future 944, and the send future 848. Next:
+check the actual reduction and whether the fallback regresses text or
+large-frame traffic on the matched Actions screen before using this path
+to judge the 1.20× target.
