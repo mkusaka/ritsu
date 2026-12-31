@@ -1,4 +1,7 @@
 //! Stateless wire codec. Stream placement and FIN are checked separately.
+#[cfg(kani)]
+#[path = "kani_frame_limit.rs"]
+mod kani_frame_limit;
 use super::{settings, varint, Error};
 #[cfg(verus_only)]
 use crate::*;

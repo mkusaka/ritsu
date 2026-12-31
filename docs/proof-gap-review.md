@@ -103,12 +103,11 @@ callback moved across a lock requires review rather than silent loss of coverage
 | `no-proof  crates/ritsu-tls/src/stream/loan.rs` | **stable** `duplex::a_waiting_read_does_not_hold_an_unsplit_stream` and `a_blocked_write_cannot_starve_probes_of_an_unsplit_stream` execute actual loan return and cancelled turns on both halves; **library-proofs** rejects wrong side, lost return, and a missed read in the shared turn steps. Implicit Drop/transport unwinding remains a native-test boundary. |
 
 The existing checks exercise the production code with bounded inputs or
-substituted synchronization. They do not borrow coverage from pending lanes:
-`proof/weak-memory-tools` (GenMC and iRC11) is the follow-on for actual
-stock, phase and mark visibility; `proof/system-models-wide` is the follow-on
-for composing the queue, retirement, and observer cuts; `proof/kani-wide`
-is the follow-on for bounded native ownership and compiler-generated cleanup
-where supported. For unwind and native calls use the named stable/Miri/platform
+substituted synchronization. They do not claim the coverage of the
+[other checkers](checkers.md): GenMC and herd7 check two-thread cuts of the
+stock and the event role, not all stock, phase and mark visibility, and Kani
+checks bounded native ownership. Composing the queue, retirement and observer
+cuts is still open in `proof/system-models-wide`. For unwind and native calls use the named stable/Miri/platform
 checks above; a Kani normal-return harness is not an unwind check.
 
 ## 2. Diagnostics, tools and experimental/model coverage

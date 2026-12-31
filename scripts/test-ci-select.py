@@ -51,6 +51,7 @@ def selected(edit=(), add=(), remove=(), texts=None):
 VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls",
             "storage-controls", "weak-even", "weak-odd"}
 WEAK = {"weak-even", "weak-odd"}
+COMPILED = {"atomic-cuts", "genmc", "weak-loom"}
 DEMO = {"demo-2", "demo-4"}
 # The files of a suite with watches decide. An unknown file does not start it.
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
@@ -103,32 +104,51 @@ class Table(unittest.TestCase):
             self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
         self.check(WHOLE | {"fuzz", "miri-io"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        # A control script reads this file. Both suites share the command that names it.
-        self.check(tls | {"models", "library-proofs", "runtime-proofs"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        # Control scripts read this file, among them the real lock-to-wake wrapper.
+        self.check(tls | {"models", "library-proofs", "runtime-proofs", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
-        self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
         # Cargo does not compile the tests of a package for those that depend on it.
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
             self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
-        core = WHOLE | {"windows", "miri-proto"}
-        self.check(core | {"library-proofs", "runtime-proofs"}, edit=["crates/ritsu-core-proto/src/task.rs"])
-        self.check(core, edit=["crates/ritsu-core-proto/tests/threads.rs"])
-        self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
-        self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
-        self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
+        proto = WHOLE | {"windows", "miri-proto"}
+        self.check(proto | COMPILED | {"kani", "library-proofs", "runtime-proofs"}, edit=["crates/ritsu-core-proto/src/task.rs"])
+        self.check(proto | {"weak-loom"}, edit=["crates/ritsu-core-proto/tests/threads.rs"])
+        self.check(RITSU | VERIFIED | {"miri-memory", "genmc", "weak-loom", "kani"}, edit=["crates/verus-memory/src/storage.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, add=["crates/ritsu/src/new.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, remove=["crates/ritsu/src/coop.rs"])
+
+    def test_compiled_memory_inputs(self):
+        for path in ("docs/atomic-accesses.md", "scripts/checkers/atomics.py", "scripts/checkers/herd.py"):
+            self.check({"atomic-cuts", "genmc"}, edit=[path])
+        self.check({"atomic-cuts"}, edit=["scripts/checkers/install-herd.sh"])
+        for path in ("scripts/checkers/genmc.rs", "scripts/checkers/genmc_sites.py", ".github/actions/genmc/action.yml"):
+            self.check({"genmc"}, edit=[path])
+        self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/native_sync.rs"])
+        self.check(ALL - WATCHING, edit=["crates/ritsu/loom/Cargo.lock"])
+        self.check(NONE, edit=[".github/workflows/genmc.yml", ".github/workflows/weak-memory.yml"])
+
+    def test_kani_selects_transitive_inputs_and_is_in_full(self):
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        covered = source.inputs('kani')
+        for path in ('crates/ritsu-http-proto/src/h2/hpack/bits.rs', 'crates/ritsu-ws/src/frame/mask.rs',
+                     'crates/ritsu-core-proto/src/task/cell.rs', 'scripts/kani_checks.py'):
+            self.assertIn(path, covered)
+        self.assertNotIn('crates/ritsu-ws/src/session.rs', covered)
+        self.assertEqual([j['needs'] for j in select['pack'](SUITES, True) if j['suites'] == 'kani'], ['kani'])
 
     def test_proofs(self):
         self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
-        self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
+        self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/drain.rs"])
 
     def test_queue_choice_fixture(self):
         self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
@@ -170,7 +190,7 @@ class Table(unittest.TestCase):
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
-        self.check(WEAK | {"models"}, edit=["scripts/memory.sh"])
+        self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
         self.check(DEMO, edit=["scripts/demo.sh"])
         self.check({"deny"}, edit=["scripts/deny.sh"])
@@ -187,10 +207,11 @@ class Table(unittest.TestCase):
         for path in (".github/workflows/ci.yml", "scripts/ci-select.py", "scripts/ci-run.py", "scripts/bootstrap.sh",
                      "scripts/cached-verus.py", "scripts/proof_inputs.py", "Cargo.lock", "Cargo.toml", "perf/Cargo.lock",
                      ".github/workflows/suites.yml", "deny.toml", ".gitignore"):
-            self.check(ALL - WATCHING, edit=[path])
+            extra = {"kani"} if path in ("scripts/bootstrap.sh", "scripts/proof_inputs.py") else set()
+            self.check((ALL - WATCHING) | extra, edit=[path])
         self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
         # What a manifest changes for others is in Cargo.lock.
-        self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
+        self.check(RITSU | {"deny", "ohm", "weak-loom"}, edit=["crates/ritsu/Cargo.toml"])
         self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm", "miri-io"}, edit=["crates/ritsu-http/Cargo.toml"])
         self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
         self.check(ALL - WATCHING, add=["something.unknown"])
@@ -347,6 +368,10 @@ class Jobs(unittest.TestCase):
             for job in jobs:
                 for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
                     members = {s for s in linux if select["SUITES"][s]["group"] == group}
+                    if group == "compiled-memory":
+                        self.assertIn(job["suites"], COMPILED)
+                        self.assertEqual(job["needs"], group)
+                        continue
                     if group == "miri":
                         members -= {"miri-proto"}
                         if "miri-proto" in job["suites"].split():
@@ -484,7 +509,7 @@ class Coverage(unittest.TestCase):
                       "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
-        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
+        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.

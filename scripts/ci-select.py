@@ -25,6 +25,7 @@ import tomllib
 import urllib.parse
 import urllib.request
 
+from kani_checks import CASES as KANI_ROOTS, DRIVERS as KANI_INPUTS
 from proof_inputs import reached
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +41,8 @@ GROUPS = {
     "quick": (4, ""),
     # One group, because these suites share the stored answers of the verifier.
     "proofs": (3, "verus weak"),
+    "kani": (1, "kani"),
+    "compiled-memory": (1, ""),
     "miri": (4, "miri"),
     "cargo": (1, "nextest"),
     # Apart from stable, which is the longest job of most pushes.
@@ -64,6 +67,8 @@ ALONE_IN_FULL = ("demo",)
 # rarely finds anything. Its listed files decide, and the daily complete run covers the rest. minutes are
 # the work without the setup of a job. fresh are the minutes if no answer of the verifier is reused.
 # Linux estimates based on Checks 52577215511. See docs/ci.md for parallel suites.
+ATOMIC_SOURCES = ("crates/ritsu/src", "crates/ritsu-core-proto/src")
+ATOMIC_REVIEW = "docs/atomic-accesses.md"
 SUITES = {
     "selection": {"group": "quick", "always": True},
     "coverage": {"group": "quick", "always": True},
@@ -75,6 +80,7 @@ SUITES = {
     "stable": {"group": "cargo", "builds": [WORKSPACE], "scripts": ["scripts/consumer.rs", "perf/queue_choice.csv"], "minutes": 4.5},
     "features": {"group": "variants", "builds": [WORKSPACE, "perf"], "minutes": 0.8},
     "comparison": {"group": "variants", "builds": ["perf"], "minutes": 0.6},
+    "kani": {"group": "kani", "watches": sorted(KANI_ROOTS), "scripts": sorted(KANI_INPUTS), "minutes": 1},
     "runtime-proofs": {"group": "proofs", "proves": True, "minutes": 1.5, "fresh": 2.6},
     "library-proofs": {"group": "proofs", "proves": True, "minutes": 3, "fresh": 2.9},
     "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.8},
@@ -106,11 +112,16 @@ SUITES = {
     "worker-tcp": {"group": "worker-tcp", "watches": ["perf/src/bin/worker_tcp.rs", "crates/ritsu/src/io/parked.rs"], "minutes": 3.5},
     # A development compiler. New dependencies break it, not new code.
     "ohm": {"group": "ohm", "manifests": True, "minutes": 2.5},
+    "atomic-cuts": {"group": "compiled-memory", "sources": ATOMIC_SOURCES,
+                    "scripts": [ATOMIC_REVIEW, "scripts/checkers/install-herd.sh"], "minutes": 0.5},
+    "genmc": {"group": "compiled-memory", "sources": (*ATOMIC_SOURCES, "crates/verus-async/src", "crates/verus-memory/src"),
+              "scripts": [ATOMIC_REVIEW, "scripts/checkers/genmc.rs", ".github/actions/genmc/action.yml"], "minutes": 0.5},
+    "weak-loom": {"group": "compiled-memory", "builds": ["crates/ritsu-core-proto", "crates/ritsu/loom"], "minutes": 1},
     "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "scripts": ["perf/queue_choice.csv"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.
-AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "variants", "uring")]
+AUDITED = [name for name, rule in SUITES.items() if rule["group"] in ("proofs", "miri", "cargo", "variants", "uring", "kani")]
 # Leave room for dispatch and tool setup in the six and ten minute budgets.
 MINUTES, FULL_MINUTES = 4.5, 7
 # Workflows with a daily run whose failure every summary repeats.
@@ -202,11 +213,12 @@ class Tree:
         prefixes = tuple(f.rstrip("/") + "/" for f in folders)
         return {p for p in self.files if p.startswith(prefixes)}
 
-    def reach(self, paths):
+    def reach(self, paths, *, include_missing=False):
         """Files that these sources include, from anywhere."""
         # Windows has to compute the same key, so compare paths with slashes.
         prefix = f"{self.root.as_posix()}/"
-        found = (p.as_posix() for p in reached([self.root / path for path in paths if path.endswith(".rs")], self.scanned))
+        roots = [self.root / path for path in paths if path.endswith(".rs")]
+        found = (p.as_posix() for p in reached(roots, self.scanned, include_missing=include_missing))
         return {p[len(prefix):] for p in found if p.startswith(prefix)} & self.files.keys()
 
     def package(self, folder, itself=True):
@@ -297,22 +309,27 @@ class Tree:
         used = [self.called(suite) for suite in SUITES] + [self.scripts(self.named(p)) for p in workflows]
         # A manifest matters to the suites that build its package. What it changes for others is in Cargo.lock.
         found |= {p for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)}
-        return (found | (workflows - WORKFLOWS) | {CHECK, *BY_HAND}).union(*used) - ALWAYS
+        return (found | (workflows - WORKFLOWS) | {CHECK, *BY_HAND} | (self.files.keys() & KANI_ROOTS.keys())).union(*used) - ALWAYS
 
     def inputs(self, suite):
         """The files that can change the result of a suite."""
         if suite not in self.chosen:
             rule, scripts = SUITES[suite], self.called(suite)
             if watches := rule.get("watches"):
+                if suite == "kani":
+                    scripts |= self.reach(self.files.keys() & KANI_ROOTS.keys(), include_missing=True)
                 self.chosen[suite] = scripts | {p for p in self.files if p.startswith(tuple(watches)) and not is_record(p)}
                 return self.chosen[suite]
-            found = (self.files.keys() - self.assigned) | scripts
+            found = (self.files.keys() - self.assigned) | scripts | {
+                p for p in self.under(*rule.get("sources", ())) if p.endswith(".rs")}
             members = [p[:-len("/Cargo.toml")] for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)]
             for folder in rule.get("builds", []):
                 found |= self.built(members if folder == WORKSPACE else [folder], rule.get("without", ()))
             if suite == "similar":
                 found |= {p for p in self.files if re.fullmatch(r"crates/[^/]+/src/.*\.rs", p)}
             if suite == "stable":
+                # test-run-proofs.py audits the Kani harness/control inventory.
+                found |= self.reach(self.files.keys() & KANI_ROOTS.keys(), include_missing=True)
                 # Package lists and licence comparisons also depend on non-code files.
                 found |= {p for p in self.files if re.fullmatch(r"(?:crates/[^/]+/)?(?:LICENSE-(?:MIT|APACHE)|README\.md)", p)}
             if rule.get("manifests"):
@@ -321,7 +338,9 @@ class Tree:
                 found |= self.under(*(f"crates/{crate}/{part}" for crate in CORE for part in ("src", *PROOFS)))
                 roots = {p for p in self.files if re.match(r"crates/[^/]+/(?:proofs|temporal|irc11)/", p)}
                 found |= roots | self.reach(roots)
-            words = set().union(*(self.named(p) for p in scripts))
+            # The shared runner imports the Kani registry even for Verus jobs,
+            # but only Kani opens its production sources.
+            words = set().union(*(self.named(p) for p in scripts - {"scripts/kani_checks.py"}))
             # Scripts open production files and recorded measurements by name. They mention pages only in messages.
             found |= {p for p in self.files if ("/src/" in p and rule.get("proves") or p.startswith(("perf/", "docs/")) and not p.endswith(".md"))
                       and p.split("/")[-1] in words}
@@ -461,7 +480,9 @@ def pack(suites, full=False):
     for suite in suites:
         # Fresh mutations do not share answers. Give them the whole worker pool.
         # miri-proto runs four interpreters. Beside the other Miri suites it ran out of time.
-        if suite == 'miri-proto' or full and suite == 'io-controls':
+        if suite == 'kani':
+            dedicated.append({'suites': suite, 'needs': 'kani', 'minutes': SUITES[suite]['minutes']})
+        elif suite == 'miri-proto' or full and suite == 'io-controls':
             rule = SUITES[suite]
             dedicated.append({'suites': suite, 'needs': 'miri' if suite == 'miri-proto' else 'verus', 'minutes': rule.get('fresh', rule['minutes'])})
         else:
@@ -473,6 +494,9 @@ def pack(suites, full=False):
 
     packs = []
     for group, names in groups.items():
+        if group == "compiled-memory":
+            dedicated.extend({"suites": name, "needs": group, "minutes": minutes(name)} for name in names)
+            continue
         if full and group in ALONE_IN_FULL:
             packs.extend((minutes(name), group, [name]) for name in names)
             continue

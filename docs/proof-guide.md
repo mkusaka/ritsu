@@ -24,13 +24,13 @@ forever inside one poll can satisfy a progress example without a bound.
 even if a test or another verifier already covers it. Different assumptions
 can expose each other's mistakes. Decline a tool only with evidence that it
 does not run, is abandoned or cannot say anything about the code in question.
-Overlap alone no longer rules out Creusot, Flux or Prusti; their proposed
-checks are not yet in the suite. See [Kani scheduling](ci.md#kani-scheduling)
-for where bounded checks run.
+Overlap alone rules out none of them. [The checker page](checkers.md) lists
+what Kani, GenMC, herd7, Creusot, Flux, Prusti and Aeneas check here, and
+[Kani scheduling](ci.md#kani-scheduling) where bounded checks run.
 
-**Porting policy adopted; first trial open:** A tool that does not support our
-compiler may be forked and ported. The first trial is GenMC on LLVM 23, which
-its available release does not list. Keep the fork separate from Ritsu because
+**Porting policy adopted:** A tool that does not support our compiler may be
+forked and ported. The first port is [GenMC on LLVM 23](checkers.md#genmc-on-stable-rust-ir),
+which its release does not list. Keep a fork separate from Ritsu because
 of its license, verify it on native compiler output, and offer the changes
 upstream after the owner agrees. Do not count an unvalidated port as coverage.
 

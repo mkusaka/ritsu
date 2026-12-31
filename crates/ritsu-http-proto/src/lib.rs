@@ -28,6 +28,8 @@ pub mod h2;
 #[cfg(feature = "unstable-h3")]
 pub mod h3;
 mod headers;
+#[cfg(all(kani, feature = "unstable-h3"))]
+mod kani_http;
 mod message;
 mod outgoing;
 mod packed;

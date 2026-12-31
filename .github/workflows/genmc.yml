@@ -1,0 +1,26 @@
+name: GenMC upstream diagnostics
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream:
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: [22, 23]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/genmc
+        with:
+          llvm: ${{ matrix.llvm }}
+          upstream: 'true'
+      - name: Run all registered tests
+        working-directory: .tools/genmc
+        env:
+          GenMC: ${{ github.workspace }}/.tools/genmc/RelWithDebInfo/bin/genmc
+        run: ctest --test-dir RelWithDebInfo --output-on-failure
