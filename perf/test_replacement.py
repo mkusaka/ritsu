@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import csv
 import io
+import itertools
 import json
 from pathlib import Path
 import shlex
@@ -11,13 +12,14 @@ from unittest.mock import patch
 
 import baseline
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
-from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, small_load_ok
+from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, small_load_ok
+from replacement_power import resample
 
 SHA = 'a' * 64
 
 
 class Replacement(unittest.TestCase):
-    def test_dispatch_preserves_order_and_covers_both_layouts(self):
+    def test_dispatch_preserves_order_and_keeps_own_queues_to_the_paid_cells(self):
         output = io.StringIO()
         with redirect_stdout(output):
             for stage in STAGES:
@@ -31,13 +33,25 @@ class Replacement(unittest.TestCase):
         self.assertTrue({'runner=github-arm64', 'workers=2', 'only=closed-(166|250)-64'}.issubset(depth[1]))
         confirm = [c for c in commands if 'runtimes=' + ','.join(baseline.CONFIRMATION_ARMS) in c]
         self.assertEqual(len(confirm), 2)
+        self.assertTrue(all('rounds=10' in c and 'hosts=[1,2,3,4,5,6,7,8,9,10]' in c for c in depth))
         self.assertTrue(all('rounds=8' in c and c.index('groups=["any"]') > 0 for c in confirm))
-        both = [c for c in commands if c[3] == 'prototype.yml' and 'groups=["overload"]' not in c
-                and c not in depth + confirm]
-        self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in both))
-        for kind in ('protocol_work=protocol', 'work=spread'):
-            for layout in baseline.CANDIDATES.values():
-                self.assertTrue(any(kind in c and f'candidate_layout={layout}' in c for c in commands))
+        free = [c for c in commands if c[3] == 'prototype.yml' and c not in depth + confirm]
+        self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in free))
+        owned = [c for c in commands if 'owned' in ' '.join(c)]
+        self.assertTrue(owned and all(c[3] == 'multicore.yml' and 'candidate_layout=owned' in c for c in owned))
+        self.assertEqual({w for c in owned for w in c if w.startswith('work=')}, {'work=rehearse', 'work=spread', 'work=set'})
+        stages = {}
+        for stage in ('stage1', 'stage2'):
+            with redirect_stdout(io.StringIO()) as text:
+                plan('candidate-ref', SHA, stage)
+            stages[stage] = [shlex.split(line) for line in text.getvalue().splitlines() if line.startswith('gh ')]
+        def sizes(stage, field):
+            found = [next(w for w in c if w.startswith('hosts=')) for c in stages[stage] if field in c and 'rounds=10' in c]
+            return [len(json.loads(w.removeprefix('hosts='))) for w in found]
+        self.assertEqual([len(stages['stage1']), sizes('stage1', 'groups=["any"]')], [4, [10] * 4])
+        self.assertEqual(sizes('stage2', 'only=tail-busy'), [25] * 2)
+        for field in ('only=burst-after-rest', 'groups=["quota"]', 'protocol_work=protocol'):
+            self.assertEqual(sizes('stage2', field), [15] * 2)
         smoke = next(i for i, c in enumerate(commands) if 'protocol_work=smoke' in c)
         protocol = next(i for i, c in enumerate(commands) if 'protocol_work=protocol' in c)
         paid = next(i for i, c in enumerate(commands) if 'work=spread' in c)
@@ -79,30 +93,52 @@ class Replacement(unittest.TestCase):
         hosts[1][1][ARMS[1]] = {'p99_us': 50}
         self.assertEqual(judge()[0], OPEN)  # Reference IQR, not a vote for the candidate.
 
-    def test_the_better_control_of_the_same_host_is_the_reference(self):
+    def test_free_hosts_are_judged_by_the_median_against_each_control(self):
         limits = dict(cpu_us=('<', 1.03, 0), per_second=('>', .98, 0))
-        arms = ARMS[:3]
-        def verdict(*candidates, best='host'):
-            hosts = {}
-            for host, (speed, better, cpu, rate) in enumerate(candidates):
-                controls = [speed * (1 if n == better else 1.2) for n in (0, 1)]
-                hosts[host] = {}
-                for n in range(5):  # The whole host drifts by up to 4%. A pair of one round does not.
-                    drift = 1 + n / 100
-                    cost = (*controls, speed * cpu)
-                    done = (*(1000 / c for c in controls), 1000 / speed * rate)
-                    hosts[host][n] = {a: dict(cpu_us=c * drift, per_second=d / drift)
-                                      for a, c, d in zip(arms, cost, done, strict=True)}
-            return paired(hosts, arms, limits, lambda _: True, best=best)[0]
-        equal = [(speed, better, 1.02, .985) for speed, better in ((10, 0), (14, 1), (20, 0))]
-        self.assertEqual(verdict(*equal), PASS)  # The hosts differ twofold, the runtimes do not.
-        self.assertEqual(verdict(*equal, best=True), MISS)
-        for cpu, rate in ((1.04, 1), (1, .97)):
-            for host in range(3):
-                bad = list(equal)
-                bad[host] = (*bad[host][:2], cpu, rate)
-                self.assertEqual(verdict(*bad), MISS)
-        self.assertEqual(verdict(*equal[:2]), OPEN)
+        arms = (*ARMS[:3], 'again')
+
+        def verdict(hosts, *, count=10, again=1, both=True, rounds=10):
+            data = {}
+            for host, (speed, tokio, cpu, rate) in enumerate(hosts):  # Costs as ratios to present.
+                data[host] = {n: {a: dict(cpu_us=speed * c * (1 + n / 100), per_second=1000 / speed * r)
+                                  for a, c, r in zip(arms, (1, tokio, cpu, cpu * again), (1, 1, rate, rate), strict=True)}
+                              for n in range(rounds)}
+            return screened(data, arms[:3], limits, lambda _: True, count=count, both=both, again='again')[0]
+
+        equal = [(10 * (1 + n % 3), 1, 1.02, .985) for n in range(10)]
+        self.assertEqual(verdict(equal), PASS)  # The hosts differ threefold, the runtimes do not.
+        self.assertEqual(verdict([*equal[:9], (10, 1, 1.5, .5)]), PASS)  # Reported, not decided by one host.
+        self.assertEqual(verdict([(10, 1, 1.04, 1)] * 6 + equal[:4]), MISS)
+        self.assertEqual(verdict([(10, 1, 1, .97)] * 6 + equal[:4]), MISS)
+        slow_tokio = [(10, .98, 1.02, 1)] * 10  # 1.04 of Tokio alone.
+        self.assertEqual((verdict(slow_tokio), verdict(slow_tokio, both=False)), (MISS, PASS))
+        # Each control is a comparison of its own, so noise that makes either one cheap on half of the hosts is no loss.
+        self.assertEqual(verdict([(10, 1.05, 1.02, 1), (10, .98, 1.0, 1)] * 5), PASS)
+        self.assertEqual((verdict(equal[:9]), verdict(equal[:8])), (PASS, OPEN))
+        self.assertEqual((verdict(equal, rounds=8), verdict(equal, rounds=7)), (PASS, OPEN))
+        self.assertEqual(verdict(equal, count=15), OPEN)
+        self.assertEqual(verdict(equal, again=1.04), OPEN)
+
+    def test_recorded_rounds_pass_when_equal_and_fail_with_a_planted_loss(self):
+        cells = {}
+        with (Path(__file__).parent / 'replacement-rounds.csv').open(newline='') as f:
+            for row in csv.DictReader(f):
+                values = {m: float(row[m]) for m in ('cpu_us', 'p99_us', 'per_second')}
+                cells.setdefault(row['scenario'], {}).setdefault(row['host'], {}).setdefault(row['round'], {})[row['arm']] = values
+        self.assertEqual(len(cells), 6)
+        equal = 1
+        for scene, hosts in cells.items():
+            rounds = [[{a: r[a] for a in ARMS[:3]} for r in host.values()] for host in hosts.values()]
+            metrics = {'cpu_us': ('<', 1.03, 0)}
+            if scene.startswith('closed'):
+                metrics |= {'p99_us': ('<', 1.03, 0), 'per_second': ('>', .98, 0)}
+            share = lambda loss: resample(scene, rounds, metrics, count=10, both=True, screens=300, loss=loss)[0]
+            with self.subTest(scene):
+                passed = share(0)
+                self.assertGreaterEqual(passed, .95)
+                self.assertLessEqual(share(.05), .05)
+                equal *= passed
+        self.assertGreaterEqual(equal, .9)
 
     def test_stale_and_smoke_artifacts_are_inventoried_but_not_judged(self):
         with TemporaryDirectory() as folder:
@@ -127,14 +163,14 @@ class Replacement(unittest.TestCase):
                 out = root / f'{arch}-{host}'
                 out.mkdir(exist_ok=True)
                 (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
-                meta = dict(group='any', host=str(host), workers='2', rounds='5', window='10000', runtimes=','.join(ARMS))
+                meta = dict(group='any', host=str(host), workers='2', rounds='10', window='10000', runtimes=','.join(ARMS))
                 (out / 'baseline-build.json').write_text(json.dumps(meta))
                 (out / 'placement.json').write_text(json.dumps(dict(physical_disjoint=isolated)))
                 with (out / 'any.csv').open('w', newline='') as f:
                     w = csv.writer(f)
                     w.writerow(('scenario', 'runtime', 'round', 'metric', 'value'))
                     for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'):
-                        for rnd in range(5):
+                        for rnd in range(10):
                             for arm in ARMS:
                                 row = dict(cpu_us=cpu if arm == ARMS[3] else 10, replies=50000, per_second=5000,
                                            max_us=900, client_lag_us=lag if arm == ARMS[3] else 8,
@@ -150,21 +186,24 @@ class Replacement(unittest.TestCase):
                 self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {shared} | {owned} |')
 
             for arch in ('x86_64', 'aarch64'):
-                for host in (1, 2, 3):
+                for host in range(1, 11):
                     artifact(arch, host)
-            verdict(PASS, PASS)  # Values from DictReader are strings, including the IQR inputs.
-            artifact('aarch64', 1, cpu=11)
+            verdict(PASS, PASS)  # Values from DictReader are strings.
+            for host in range(1, 7):
+                artifact('aarch64', host, cpu=11)
             verdict(PASS, MISS)
-            artifact('aarch64', 1, cpu=11, lag=101)
+            for host in (1, 2):
+                artifact('aarch64', host, cpu=11, lag=101)
             verdict(PASS, OPEN)
-            artifact('aarch64', 1, cpu=1, isolated=False)
+            for host in (1, 2):
+                artifact('aarch64', host, cpu=1, isolated=False)
             verdict(OPEN, OPEN)
 
     def test_confirmation_uses_exact_controls_and_both_series_limits(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             scene = 'blocked-worker-series'
-            def artifact(arch, host, *, owned=1500, fixed=800, isolated=True, attributed=True, exact=True):
+            def artifact(arch, host, *, ours=1500, fixed=800, isolated=True, attributed=True, exact=True):
                 out = root / f'{arch}-{host}'
                 out.mkdir(exist_ok=True)
                 (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
@@ -180,23 +219,23 @@ class Replacement(unittest.TestCase):
                     for rnd in range(3):
                         for arm in baseline.CONFIRMATION_ARMS:
                             patrol = arm == baseline.CONFIRMATION_FIXED
-                            p99 = fixed if patrol else owned if arm == ARMS[3] else 1200
+                            p99 = fixed if patrol else ours if arm == ARMS[2] else 1200
                             row = dict(p50_us=100, p99_us=p99, p999_us=2600)
-                            if rnd == 0 and (attributed or arm != ARMS[3]):
+                            if rnd == 0 and (attributed or arm != ARMS[2]):
                                 row.update(patrol_fraction=int(patrol), call_fraction=int(not patrol))
                             w.writerows((scene, arm, rnd, k, v) for k, v in row.items())
-            def status(arm=ARMS[3]):
+            def status(arm=ARMS[2]):
                 with redirect_stdout(io.StringIO()):
                     return confirmation_help(Evidence([root], SHA, arm), scene)
             for arch in ('x86_64', 'aarch64'):
                 for host in (1, 2, 3):
                     artifact(arch, host)
             self.assertEqual(status(), PASS)
-            artifact('aarch64', 1, owned=1501)
-            self.assertEqual((status(ARMS[2]), status()), (PASS, MISS))
+            artifact('aarch64', 1, ours=1501)
+            self.assertEqual((status(ARMS[3]), status()), (OPEN, MISS))
             artifact('aarch64', 1, fixed=700)
             self.assertEqual(status(), MISS)  # Within 1.5 ms, but over twice fixed.
-            artifact('aarch64', 1, owned=1501, isolated=False)
+            artifact('aarch64', 1, ours=1501, isolated=False)
             self.assertEqual(status(), OPEN)
             artifact('aarch64', 1, attributed=False)
             self.assertEqual(status(), OPEN)
@@ -213,22 +252,22 @@ class Replacement(unittest.TestCase):
             sample.return_value = v | {'client_busiest': .90}
             self.assertEqual(baseline.depth_sample('closed-125-64', ARMS[2], ([0, 1], [2, 3]))['counts'], 0)
 
-    def test_depth_gate_checks_both_widths_and_each_layout_duplicate(self):
-        e = Evidence([], SHA, ARMS[3])
+    def test_depth_gate_checks_both_widths_and_the_duplicate(self):
+        e = Evidence([], SHA)
         good = dict(counts=1, fewest_of_a_connection=1, client_busiest=.8, client_lag_us=0,
                     max_us=100, p99_us=80, cpu_us=8, per_second=10000, isolated=True)
         for arch, workers, scenes in (('x86_64', 1, baseline.DEPTH_ONE), ('aarch64', 2, baseline.DEPTH)):
             for scene in scenes:
-                for host in (1, 2, 3):
-                    for rnd in range(5):
+                for host in range(10):
+                    for rnd in range(10):
                         for arm in baseline.DEPTH_ARMS:
                             e.series(('depth', arch, workers, scene), host, rnd, arm).update(good, busy_workers=workers)
         def status():
             with redirect_stdout(io.StringIO()):
                 return dict(judge_artifacts(e)[1])['Depth calibration before paid runs']
         self.assertEqual(status(), PASS)
-        for rnd in range(5):
-            e.series(('depth', 'x86_64', 1, 'closed-83-64'), 1, rnd, f'{ARMS[3]}@h32')['cpu_us'] = 7
+        for host, rnd in itertools.product(range(6), range(10)):
+            e.series(('depth', 'x86_64', 1, 'closed-83-64'), host, rnd, f'{ARMS[2]}@h32')['cpu_us'] = 7
         self.assertEqual(status(), OPEN)
 
     def test_partial_native_test_log_cannot_pass_delivery(self):

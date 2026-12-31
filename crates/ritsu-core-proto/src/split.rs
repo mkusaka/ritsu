@@ -125,6 +125,12 @@ fn asked(sizes: impl Iterator<Item = usize>) -> usize {
     sizes.take(limit).sum()
 }
 
+/// A short read ends the turn of a task only below this size. After a longer one the peer is
+/// often still sending. Whoever waited then for the next edge gave its place in the queue away once
+/// for each window of a bulk body, and the first messages of a connection, whose window is still
+/// small, took several rounds more. One more call costs little beside that many bytes.
+const SMALL_READ: usize = 1024;
+
 /// The caller has the only way to read.
 pub(crate) fn poll_read<S: Stream>(
     stream: &S,
@@ -136,7 +142,7 @@ pub(crate) fn poll_read<S: Stream>(
         return Poll::Ready(Ok(0));
     }
     let asked = asked(parts.iter().map(|part| part.len()));
-    let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked);
+    let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked.min(SMALL_READ));
     let read = |handle: &S::Handle| S::read(handle, parts);
     let io = stream.io();
     io.poll_alone(context, Side::Read, is_drained, read)
@@ -181,7 +187,8 @@ fn read_append<'a, S: Stream>(
         }
         // The space that the read got can be smaller than the limit.
         let asked = Cell::new(0);
-        let is_drained = |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked.get());
+        let is_drained =
+            |count: &usize| S::TRUSTS_SHORT && is_short(*count, asked.get().min(SMALL_READ));
         let read = |handle: &S::Handle| {
             append_from(buffer, limit, |space| {
                 asked.set(space.len());

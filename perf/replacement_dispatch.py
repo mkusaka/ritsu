@@ -3,14 +3,20 @@ import argparse
 import re
 import shlex
 
-from baseline import CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_CELLS, DEPTH_ARMS, TAILS
+from baseline import (
+    CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_CELLS, DEPTH_ARMS, SCREEN_ROUNDS, STAGE1_HOSTS,
+    STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
+)
 
-ARMS = ','.join(('ritsu', 'tokio', *CANDIDATES))
-SOAK_ARMS = '["candidate","candidate-owned"]'
+ARMS = ','.join(('ritsu', 'tokio', CANDIDATE))  # Own queues are an arm of the paid cells only.
+SOAK_ARMS = '["candidate"]'
 RUNNERS = ('ubuntu-24.04', 'github-arm64')  # Unconditionally free hosted runners.
-STAGES = ('correctness', 'smoke', 'screens', 'diagnostics', 'paid', 'endurance')
-TAIL = '|'.join(case[0] for case in TAILS)
-SMALL = 'even-paced|busy-worker|busy-worker-paced|(single|burst)-5000(-64)?'
+STAGES = ('correctness', 'smoke', 'stage1', 'stage2', 'diagnostics', 'paid', 'endurance')
+TAIL = '|'.join(case[0] for case in TAILS if case[0] != 'tail-busy')
+
+
+def hosts(count):
+    return str(list(range(1, count + 1))).replace(' ', '')
 
 
 def plan(ref, sha, stage):
@@ -22,10 +28,11 @@ def plan(ref, sha, stage):
         inputs = dict(checks='false', runtimes=ARMS, runner=runner, groups=groups, rounds=5, window=10000)
         job('prototype', **(inputs | kwargs))
 
-    def protocol(runner, work, **kwargs):
-        for layout in CANDIDATES.values():
-            screen(runner, '[]', protocol_candidate=sha, protocol_prototype='true', protocol_work=work,
-                   candidate_layout=layout, **kwargs)
+    def paired(runner, groups, count, **kwargs):
+        screen(runner, groups, hosts=hosts(count), rounds=SCREEN_ROUNDS, **kwargs)
+
+    def protocol(work, **kwargs):
+        return dict(protocol_candidate=sha, protocol_prototype='true', protocol_work=work, candidate_layout='shared', **kwargs)
 
     if stage == 'correctness':
         print('# First: verify the workflow checkout SHA, API, admission/shutdown, and the rollback prerequisite.')
@@ -43,27 +50,34 @@ def plan(ref, sha, stage):
         print('# Only after correctness. Plumbing only; do not use these runs for verdicts.')
         for runner in RUNNERS:
             screen(runner, '["swap","quota"]', hosts='[1]', rounds=1, window=1000)
-            protocol(runner, 'smoke', hosts='[1]', rounds=1)
-        for layout in CANDIDATES.values():
-            job('multicore', work='rehearse', candidate='true', candidate_layout=layout, commit=sha)
+            screen(runner, '[]', **protocol('smoke', hosts='[1]', rounds=1))
+        job('multicore', work='rehearse', candidate='true', candidate_layout='shared', commit=sha)
         job('core-soak', arms=SOAK_ARMS, seconds=60)
-    elif stage == 'screens':
-        print('# After the smokes; finish and review x64 before starting ARM64. Shared is the main candidate.')
-        print('# Owned is a separate 8+ worker alternative. Smaller runs probe correctness or calibrate depth.')
-        for runner, overload_workers in zip(RUNNERS, (1, 2), strict=True):
-            print(f'# {runner}: tail, 2-worker quiet/lifecycle, and actual CPU quota (check throttle counters).')
-            screen(runner, '["swap","quota"]')
-            screen(runner, '["swap"]', workers=8, only='idle-.*|lifecycle')
+    elif stage == 'stage1':
+        print('# After the smokes. Small load and depth, shared queues only. At most six free jobs at a time.')
+        print('# Before reading ARM64: python3 perf/replacement_power.py on its own rounds.')
+        for runner, workers in zip(RUNNERS, (1, 2), strict=True):
+            paired(runner, '["any"]', STAGE1_HOSTS, only='(single|burst)-5000(-64)?')
+            paired(runner, '["any"]', STAGE1_HOSTS, runtimes=','.join(DEPTH_ARMS), workers=workers,
+                   only='closed-(83|125)-64' if workers == 1 else 'closed-(166|250)-64')
+    elif stage == 'stage2':
+        print('# Only after stage 1 has passed on both architectures.')
+        for runner, workers in zip(RUNNERS, (1, 2), strict=True):
+            print(f'# {runner}: tail, CPU quota (check throttle counters) and protocols.')
+            paired(runner, '["any"]', TAIL_BUSY_HOSTS, only='tail-busy')
+            paired(runner, '["any"]', STAGE2_HOSTS, only=TAIL)
+            paired(runner, '["swap"]', STAGE2_HOSTS, only='burst-after-rest')
+            paired(runner, '["quota"]', STAGE2_HOSTS)
+            paired(runner, '[]', STAGE2_HOSTS, **protocol('protocol'))
+            print(f'# {runner}: bounds of every repetition, resources and reports, on three hosts.')
+            for width in (2, 8):
+                screen(runner, '["swap"]', workers=width, only='idle-.*|lifecycle')
             screen(runner, '["micro"]', only='memory-.*|spawn-.*|ping-pong-.*|channel-.*')
-            screen(runner, '["any"]', only=f'{TAIL}|{SMALL}|blocked-worker(-first|-series)?|closed-(64|5000)-64')
+            screen(runner, '["any"]', only='even-paced|busy-worker(-paced)?|blocked-worker(-first|-series)?|closed-(64|5000)-64')
             screen(runner, '["any"]', runtimes=','.join(CONFIRMATION_ARMS), rounds=8, only=CONFIRMATION_CELLS)
-            screen(runner, '["any"]', runtimes=','.join(DEPTH_ARMS), rounds=8, workers=overload_workers,
-                   only='closed-(83|125)-64' if overload_workers == 1 else 'closed-(166|250)-64')
-            for arm in CANDIDATES:
-                screen(runner, '["overload"]', hosts='[1]', rounds=1, workers=overload_workers,
-                       runtimes=f'ritsu,tokio,{arm}')
-            for work in ('protocol', 'memory', 'overload'):
-                protocol(runner, work)
+            screen(runner, '["overload"]', hosts='[1]', rounds=1, workers=workers)
+            for work in ('memory', 'overload'):
+                screen(runner, '[]', **protocol(work))
         print('# Also replay native H2 smoke, protocol regressions, duplex write deadline, WS handoff and local executor tests.')
     elif stage == 'diagnostics':
         print('# Follow a confirmed miss; traced windows do not pass the timing gates.')
@@ -72,7 +86,9 @@ def plan(ref, sha, stage):
             screen(runner, '["quota-trace","busy-trace"]', rounds=1, window=2000)
         print('# Reserve separate artifact directories for the one-CPU and ARM tail follow-ups.')
     elif stage == 'paid':
-        print('# Cost: only for the independently qualified layout, after free screens and depth calibration; require approval.')
+        print('# Cost: after the free screens; require approval. Own queues take part here. Only if they win at 8 and 12')
+        print('# workers do they get smokes and free screens of their own.')
+        job('multicore', work='rehearse', candidate='true', candidate_layout='owned', commit=sha)
         for layout in CANDIDATES.values():
             job('multicore', work='spread', machines='arm64', candidate='true', candidate_layout=layout, commit=sha)
             job('multicore', work='set', machines='both', candidate='true', candidate_layout=layout, commit=sha)

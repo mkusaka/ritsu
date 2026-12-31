@@ -78,7 +78,7 @@ def os_counts(proc):
 
 
 def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant=None):
-    server_cpu, client_cpu, _ = cpus
+    server_cpu, client_cpu, *_ = cpus
     cycles = OVERLOAD_CYCLES if kind == 'overload' else MEMORY_CYCLES
     with tempfile.TemporaryDirectory() as tmp:
         cert = Path(tmp) / 'cert.der'

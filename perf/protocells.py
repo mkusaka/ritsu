@@ -96,17 +96,21 @@ def build(candidate, base, target, binaries, smoke, census=False, prototype=Fals
 
 
 def placement(smoke):
+    """CPUs of the server, the CPU of the client, the workers, and a second CPU for a client."""
     if smoke:
-        return None, None, 1
-    physical = {}
+        return None, None, 1, None
+    physical, siblings_of = {}, {}
     for cpu in sorted(os.sched_getaffinity(0)):
         siblings = Path(f'/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list').read_text().strip()
         physical.setdefault(siblings, cpu)
+        siblings_of.setdefault(siblings, []).append(cpu)
     cores = list(physical.values())
     if len(cores) < 2:
         raise ValueError('need separate physical cores for the server and client')
     server = cores[1:3]
-    return ','.join(map(str, server)), str(cores[0]), len(server)
+    # A free core, or the other thread of the client's core.
+    spare = (cores[3:] + next(iter(siblings_of.values()))[1:])[:1]
+    return ','.join(map(str, server)), str(cores[0]), len(server), str(spare[0]) if spare else None
 
 
 def stats(server):
@@ -133,7 +137,11 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
     lanes = 2 if smoke else 16
     requests = 4 if smoke else offered * seconds
     rate = (100 if smoke else offered) if load == 'paced' else 0
-    server_cpu, client_cpu, workers = cpus
+    server_cpu, client_cpu, workers, second = cpus
+    # Without pauses one CPU of the client is the limit, except where it mostly sends.
+    threads = 2 if load == 'closed' and cell != 'upload' else 1
+    if threads == 2 and not smoke:
+        client_cpu += ',' + second
     server_binary = built[arm]
     client_binary = server_binary if smoke else built['tokio']
     # Compare native H2 against the exact same Hyper/Tokio workload, not a fourth core.
@@ -143,7 +151,7 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
         with process(server_binary, server_cpu, 'server', server_protocol, str(up), str(down), cert, str(workers)) as server:
             port = str(int(server.stdout.readline()))
             args = ('client', server_protocol, str(up), str(down), cert, port, str(lanes), str(requests),
-                    str(rate), str(fresh).lower(), str(smoke).lower())
+                    str(rate), str(fresh).lower(), str(smoke).lower(), str(threads))
             with process(client_binary, client_cpu, *args) as client:
                 def barrier(label):
                     if client.stdout.readline().strip() != label:
@@ -171,7 +179,8 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
                     raise ValueError('invalid latency summary')
                 seconds = ns / 1e9
                 cpu, _, _, _ = delta(after[0], before[0])
-                client_usage = delta(after[1], before[1])[0] / seconds
+                used, _, _, busiest = delta(after[1], before[1])
+                client_usage = max(used / threads, busiest) / seconds
                 row.update(elapsed_ns=ns, cpu_ns_per_request=cpu * 1e9 / count, p99_ns=p99, p999_ns=tail,
                            lag99_ns=lag, client_cpu=client_usage, rps=count / seconds,
                            upload_Bps=count * up / seconds, download_Bps=count * down / seconds,
@@ -190,10 +199,12 @@ def measure(args):
         raise ValueError('--prototype uses this exact commit; the public replacement must be a different commit')
     protocols = SHIPPED if args.prototype else PROTOCOLS
     cpus = placement(args.smoke)
+    if not args.smoke and not cpus[3]:
+        raise ValueError('the closed cells need a second CPU for the client')
     target = args.target_dir.resolve()
     target.mkdir(parents=True, exist_ok=True)
     metadata = dict(present=base, candidate=candidate[1], toolchain=os.environ.get('BASELINE_RUST', 'stable'),
-                    server_cpus=cpus[0], client_cpu=cpus[1], workers=cpus[2], host=args.host, seconds=args.seconds,
+                    server_cpus=cpus[0], client_cpu=cpus[1], second_client_cpu=cpus[3], workers=cpus[2], host=args.host, seconds=args.seconds,
                     rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
                     layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public')
     print(json.dumps(metadata), flush=True)
@@ -313,8 +324,8 @@ def main():
     if args.summarize:
         summarize(args.summarize)
         return
-    if not args.candidate or not 1 <= args.rounds <= 5 or (not args.smoke and not sys.platform.startswith('linux')):
-        parser.error('provide --candidate and 1–5 rounds; timing requires Linux')
+    if not args.candidate or not 1 <= args.rounds <= 10 or (not args.smoke and not sys.platform.startswith('linux')):
+        parser.error('provide --candidate and 1–10 rounds; timing requires Linux')
     signal.signal(signal.SIGALRM, timeout)
     measure(args)
 

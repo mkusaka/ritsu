@@ -2,7 +2,7 @@
 
 Keep the present core until the [six conditions](task-core.md#conditions-for-replacing-the-present-core) and the blocking rows below pass on the exact replacement. None of the rehearsals is that candidate. The replacement is authorized once all agreed conditions pass; decisions on changed contracts or defaults must still be settled as part of those conditions. Passing a smoke, a name inventory or a proof of a model does not pass an adoption row. The six conditions and their rules are unchanged.
 
-**Comparison rules, set before running:** Use stable 1.101.0, the same workload and client, equal worker and resource limits, separate client/server CPUs, fresh processes and rotating order within each round. Screen on free Linux x64 and ARM64 runners; judge performance on at least three hosts per judged architecture, five complete rounds per host. Pair within host, report host medians and median of those medians against **both** controls. Below, “present +10%” means at most 1.10 times the same-host present median on every valid host (for throughput, at least 0.90 times); compare to Tokio in the same rounds but do not make Tokio's absolute result an extra gate here. Hard resource/correctness bounds apply to every valid repetition. For a timing verdict keep all raw results; fewer than five common valid rounds on any host, client CPU above 90% of one assigned CPU for a non-spinning client, client p99 launch lag over 100 µs where paced, or reference interquartile spread over 10% makes the cell inconclusive. The spinning paced client needs a dedicated physical core; its near-100% CPU is intentional, not proof of a bottleneck. Use the stricter validity rules of an existing experiment when applicable; record missing fields rather than treating them as zero. A missing or inconclusive blocking result keeps that row open. No timing verdict from a smoke, this Mac, a loopback client bottleneck or a different scheduler revision.
+**Comparison rules, set before running:** Use stable 1.101.0, the same workload and client, equal worker and resource limits, separate client/server CPUs, fresh processes and rotating order within each round. Screen on free Linux x64 and ARM64 runners. For the paired timing cells of the opt-in candidate the [rule of the free runners](#rule-of-the-free-runners) replaces the hosts, rounds, spread and per-host limits below. Elsewhere judge performance on at least three hosts per judged architecture, five complete rounds per host. Pair within host, report host medians and median of those medians against **both** controls. Below, “present +10%” means at most 1.10 times the same-host present median on every valid host (for throughput, at least 0.90 times); compare to Tokio in the same rounds but do not make Tokio's absolute result an extra gate here. Hard resource/correctness bounds apply to every valid repetition. For a timing verdict keep all raw results; fewer than five common valid rounds on any host, client CPU above 90% of one assigned CPU for a non-spinning client, client p99 launch lag over 100 µs where paced, or reference interquartile spread over 10% makes the cell inconclusive. The spinning paced client needs a dedicated physical core; its near-100% CPU is intentional, not proof of a bottleneck. Use the stricter validity rules of an existing experiment when applicable; record missing fields rather than treating them as zero. A missing or inconclusive blocking result keeps that row open. No timing verdict from a smoke, this Mac, a loopback client bottleneck or a different scheduler revision.
 
 Before the switch use `ritsu` (present), `tokio` and the prototype configuration on the candidate, with identical protocol code for the two Ritsu arms. After wiring the replacement into public `ritsu`, rebuild the controls from its actual predecessor and use `fixed, tokio, ritsu` (see [rollback](#rollback)). A prototype-only run can reject an idea; it cannot pass the public replacement. Non-performance rows instead compare the candidate to the fixed revision and the documented public contract; Tokio is not an oracle for Ritsu behavior.
 
@@ -96,7 +96,7 @@ Do not book the paid run on either historical result.
 
 On an immutable published opt-in ref, `python3 perf/replacement_dispatch.py
 "$REF" "$SHA"` prints the run order. Use `--stage correctness` first, inspect
-actual checkout SHAs and results, then `smoke` and `screens`. It never submits a
+actual checkout SHAs and results, then `smoke`, `stage1` and `stage2`. It never submits a
 run. `diagnostics` is for a qualified miss; do not run `paid` after a cheap
 blocking failure. `endurance` includes the candidate core soak and labels the
 public-path replays that still exercise the present runtime on this branch.
@@ -106,27 +106,57 @@ Download each run into its own directory and pass them to
 six rows implement the owner conditions; the next twelve are the companion
 screens, followed by earlier-confirmation and pre-paid calibration rows. Each row shows a verdict
 per layout. Do not mix passing rows from
-different layouts. Most free jobs rotate both layouts with both controls;
-protocol/census, arrival overload and paid spread run a separate matched set
-per layout to fit the job budget. The judge rejects smokes, old revisions,
+different layouts. Free jobs rotate the
+shared layout with both controls; paid spread runs a separate matched set per layout. The judge rejects smokes, old revisions,
 wrong-layout evidence, mismatched controls, trace timings and invalid pairs.
 For the overload census it applies the [rules of the harness](#connection-census-and-overload)
 to the raw rows of all six cycles, needs the rejection of both planted leaks, and prints
 the free allocator pages of each arm without judging them.
-It exits 0 only if one layout passes every row, 1 if both layouts have a miss,
+It exits 0 only if one layout passes every row, 1 if the shared layout has a miss,
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.
 
-**Reference on free runners,** set on 2027-01-01 before any run of the second
-candidate. Condition 2 and the depth calibration compare each round with the
-better control of the same host. For each value the better control is the one
-with the better median over the rounds of that host, chosen without our arm.
-The judged number is the median over the rounds of candidate divided by that
-control. The limits stay at 1.03 for CPU and p99 and 0.98 for the rate. The
-free x64 hosts differ up to twofold in CPU per reply, so one reference for all
-hosts compared machines. The verdict on `74337928` stays a miss under the rule
-that it was run with. The paid runs of conditions 1 and 3 keep the reference
-in [the conditions](task-core.md#conditions-for-replacing-the-present-core).
+### Rule of the free runners
+
+Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after
+rest, quota and the protocol cells. The free x64 hosts differ up to twofold in CPU per reply.
+
+1. **Ratio.** On each host take the median over the rounds for each arm, then candidate divided by
+   the control. The median of these ratios over the hosts decides.
+2. **Controls.** For condition 2 and depth, present and Tokio are two comparisons and both have to
+   hold. The better control of each host is not used: which one is better is partly noise, so that
+   reference is too good. The other cells keep present as their gate and report Tokio.
+3. **Limits** are unchanged: 1.03 for CPU and p99 and 0.98 for the rate in condition 2 and depth, and
+   present ±10% elsewhere.
+4. **Size.** Ten rounds. 10 hosts for stage 1 (condition 2 and depth), 15 for stage 2, 25 for `tail-busy`.
+   A host counts with 8 valid rounds, and 90% of the hosts have to count. Less gives no verdict. A spread of a
+   reference no longer excludes a host.
+5. **One host** over a limit is reported and is no miss. With "any host over the limit is a miss" an
+   unchanged core passed the four cells of condition 2 in 13% of simulated screens with 3 hosts and in almost none with 10.
+6. **Builds.** One build for each arm and host. The checkout path has the number of the host, so
+   the median over the hosts covers the layout too.
+7. **Order.** Stage 1 first. Stage 2 only after stage 1 has passed.
+
+What it can see, from [recorded x64 rounds](../perf/replacement-rounds.csv) of `74337928` that are drawn again without the level of
+each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one build, build offsets from the HTTP screens):
+
+| Cells | Equal arms pass | Loss found in 90% |
+| --- | ---: | --- |
+| Condition 2, four cells | 99.8% or more each | CPU 4.0% |
+| Depth, two cells | 97% and 99.9% | CPU 3.4%, p99 3.6%, rate 2.4% |
+| Protocols, paced and uploads | 97% or more each | CPU 12%, p99 13 to 19% |
+| `tail-busy`, 25 hosts | 99% | p99.9 21% |
+
+Only three hosts were recorded, for some bulk cells one. ARM64 has no such rounds yet, so run
+`python3 perf/replacement_power.py --revision "$SHA" artifacts/*` on its own rounds before reading
+its verdict. The verdict on `74337928` stays a miss under the rule that it was run with. The paid runs of
+conditions 1 and 3 keep the reference in [the conditions](task-core.md#conditions-for-replacing-the-present-core).
+Idle, memory, overload and the earlier-confirmation rows keep three hosts and their own rules.
+
+**Own queues** take part in the paid cells at 8 and 12 workers only. Free smokes and screens run
+with shared queues. Only if own queues win there do they get free screens of their own.
+
+### Depth, reviews and small loads
 
 **Help while the CPU is short,** set on 2027-01-01 before any run of this probe. The cells `help-one-cpu` and
 `help-half-cpu` of the quota group have the placement of `quota-one-cpu` and `quota-half-cpu`, without a client.
@@ -163,11 +193,11 @@ server workers, so the free x64 repeat uses one server worker on one logical
 CPU and two client threads on the separate physical core. Use 83 and 125
 closed 64-byte connections for the 1,000/12 and 1,000/8 depths. ARM64 keeps
 two server workers and 166/250 connections with two separate client cores.
-For each layout use its unchanged `@h32` duplicate, both controls, eight
-rounds and three hosts; at least five matched rounds per host must have
+Use the unchanged `@h32` duplicate, both controls and the
+[rule of the free runners](#rule-of-the-free-runners); a matched round must have
 positive progress on every connection, <90% busiest-client use, at least
 0.90 server CPUs per worker and the existing steal/drift checks. Retain the
-3% duplicate and CPU/p99 limits and 2% rate limit. A saturated client or an
+3% duplicate (now over the hosts) and CPU/p99 limits and 2% rate limit. A saturated client or an
 unstable repeat gives no verdict. The one-worker check preserves connections
 per worker but cannot reproduce cross-worker handoffs or certify the
 8/12-worker projection. It is a prerequisite, not a substitute for paid
@@ -296,10 +326,13 @@ reply invalidates the run, not just that request. The report keeps per-host
 medians and displays comparisons against both controls; inspect the raw rows
 and the validity rules before deciding anything.
 
-Estimate per host: 20 minutes paced, up to about 18 minutes closed/teardown and
-up to about 14 minutes for toolchain, builds and setup, about 52 minutes total
-(55-minute job timeout; estimate, not measured). The server occupies up to two
+Five rounds took 19 minutes per host on x64, so ten need about 35 (90-minute job
+timeout). The server occupies up to two
 physical cores, the client another, with the same placement for all three arms.
+In the first x64 screen the client used more than 90% of its CPU in the 24 closed
+cells other than uploads, so these had no valid round. The client has two threads and a second CPU
+there: a free core, or the other thread of its own core. Its use is the higher
+of its busiest thread and the mean of both CPUs, and still has to stay at 90% or less.
 A host with fewer than two physical cores is refused. Free runners are a
 screen, not a guarantee of exclusive physical cores or a valid load.
 
@@ -316,7 +349,7 @@ for runner in ubuntu-24.04 ubuntu-24.04-arm; do
 done
 ```
 
-For an untimed debug replay use `python3 perf/gatecensus.py memory --candidate "$SHA" --smoke --out results/memory` and the same command with `overload` and `results/overload`. These exercise the same server/client barriers and case accounting, but with 0 and 8 held connections and without OS sampling. The Actions jobs run stable 1.101.0, use fresh processes per arm and round, and keep the same separate physical server and client CPU sets. The 8-worker memory case is deliberately oversubscribed on a free runner: it tests memory and cleanup, not 8-core throughput. Memory jobs split the worker counts to leave time for building. Estimate per host/worker count: 180 samples, roughly 16 minutes in settle/drain sleeps, with a budget of 22 minutes for startup/handshakes/replies and 14 minutes for setup/build. Overload: 45 samples, roughly 32 minutes in timeout/recovery/drain windows, plus about 1.5 minutes for the two leak controls and the same setup budget. Each job has a 55-minute ceiling; these are budgets, not observed runtimes. A sample with six drains takes about 42 seconds, so expect about 32 minutes for the 45 samples.
+For an untimed debug replay use `python3 perf/gatecensus.py memory --candidate "$SHA" --smoke --out results/memory` and the same command with `overload` and `results/overload`. These exercise the same server/client barriers and case accounting, but with 0 and 8 held connections and without OS sampling. The Actions jobs run stable 1.101.0, use fresh processes per arm and round, and keep the same separate physical server and client CPU sets. The 8-worker memory case is deliberately oversubscribed on a free runner: it tests memory and cleanup, not 8-core throughput. Memory jobs split the worker counts to leave time for building. Estimate per host/worker count: 180 samples, roughly 16 minutes in settle/drain sleeps, with a budget of 22 minutes for startup/handshakes/replies and 14 minutes for setup/build. Overload: 45 samples, roughly 32 minutes in timeout/recovery/drain windows, plus about 1.5 minutes for the two leak controls and the same setup budget. Each job has a 90-minute ceiling; these are budgets, not observed runtimes. A sample with six drains takes about 42 seconds, so expect about 32 minutes for the 45 samples.
 
 - **Memory:** HTTP/1.1, HTTPS, WebSocket and cleartext HTTP/2 via compat. An eight-connection preflight exercises the protocol before the warmed empty sample. The idle cohort sends no application request before the first hold (TLS and WebSocket finish their handshakes; HTTP/2 waits for the peer's initial SETTINGS). Warmed peers each check a 64-byte exchange. Then close all peer sockets, reconcile task/socket counts and sample after two seconds; repeat in the same processes. The census-only allocator measures outstanding Rust-requested bytes, not allocator arena size or foreign allocations. RSS has no such exclusion. Raw rows record heap, RSS, descriptors, sockets and task counts. `host-summary.json` reports median slopes over the paired endpoints for 0→1,000 and 1,000→5,000, both cycles, against both controls. Keep the per-host medians and take the median across hosts separately for each width; check both endpoints and both drains, not only the slopes.
 - **Overload:** Offer 12, 20 or 100 simultaneous loopback connections against 10 admission slots (1.2×, 2× and 10× concurrent capacity; the existing `baseline.py overload` still covers paced arrival-rate multiples). Keep two admitted readers stopped after the heads of 8 MiB responses. The other eight admitted clients check a healthy reply while excess sockets get closed at admission. With no reads from either slow client, require two armed write-stall timers, 16 MiB of charged response bodies, and two deadline closes. Verify each partial body after the server closes, then require ten fresh checked replies in each of two one-second windows within 20 seconds, followed by a two-second quiet drain. Run six cycles in the same processes. In the server and the client, reject more than 8 KiB of additional live Rust-requested bytes at any quiet cycle end compared with cycle one. For server RSS, subtract the [free pages of the allocator](#allocator-pages-in-the-overload-check) and reject if both final drains exceed the first by more than 1 MiB; report the free pages separately. The client has no large buffers, so the same budget applies to its whole RSS. Keep comparing socket and descriptor counts. The separate `overload-leak-control.jsonl` must show two rejections: by the live-byte rule when the present server retains 16 KiB after the first full drain, and by the RSS rule when it retains one 8 MiB block outside the Rust allocator at the fourth. Do not include these samples in recovery results. The raw workload rows report both processes' live Rust heap and RSS separately. The common Hyper HTTP/1 fixture on Tokio and on both Ritsu cores through compat has the same 3-second stalled-write deadline, measured using each runtime's timer. The fixture looks at the deadline before it writes. Runs up to 52874219376 did it the other way round and show a recovery of 8 instead of 5 seconds on both Ritsu cores: a poll of a Ritsu stream always tries the socket, so at the deadline it wrote bytes for which the kernel had made room by itself, and the fixture restarted the 3 seconds. Tokio does not try before an event. Do not compare those recovery times. The native HTTP, TLS, WebSocket and HTTP/2 overload stacks do not have matched admission/write-deadline policy in this fixture and are excluded from this comparison; do not infer their overload behavior from it. The timer and charge counts refer to the fixture's write waits and retained response bodies, not all internal timers or kernel buffers. Compare refusal, reply, deadline and recovery counts with both controls; review the raw per-phase records even when the job is green.
