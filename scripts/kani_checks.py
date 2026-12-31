@@ -67,7 +67,7 @@ CASES = {
         ("string_and_socket", "scripts/checkers/std_boundaries.rs", "text.to_ascii_lowercase()", "text.to_string()", "only ASCII is folded"),
     ],
 }
-DRIVERS = {"scripts/kani_checks.py", "scripts/bootstrap.sh", "scripts/proof_inputs.py", "scripts/mutate.py"}
+DRIVERS = {"scripts/kani_checks.py", "scripts/bootstrap.sh", "scripts/checkers/install-kani.sh", "scripts/proof_inputs.py", "scripts/mutate.py"}
 
 
 def check(root, cases, *, controls=True):

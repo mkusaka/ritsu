@@ -77,7 +77,7 @@ jobs:
           path: |
             .tools/kani/*.tgz
             .tools/kani/rustup
-          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/bootstrap.sh') }}
+          key: kani-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install-kani.sh') }}
       - name: Provision pinned Kani
         if: contains(matrix.needs, 'kani')
         shell: bash

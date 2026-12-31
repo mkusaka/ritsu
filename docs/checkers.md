@@ -15,6 +15,16 @@ it builds two historical revisions and needs the full Git history.
 [Weak memory](../.github/workflows/weak-memory.yml) stays manual for native Miri
 samples.
 
+**Pinned tools.** `scripts/bootstrap.sh` has one option for each installer in
+`scripts/checkers`, and the installer holds the versions and SHA-256 sums. GenMC
+builds only in Checks, from a pinned commit in [its action](../.github/actions/genmc/action.yml).
+Checks caches Kani, herd7 and GenMC under the tool, the platform and the hash of
+the file with the pins, so a changed pin never restores an older build. A failed
+setup fails the job. The deductive jobs and Creusot install from scratch each
+time. The sums do not cover the package index from which opam resolves build
+dependencies of herd7 and Creusot, the signed Ubuntu and LLVM packages, or what
+rustup and Cargo check themselves.
+
 At `952b045c` the [gap list](proof-gaps.txt) has 106 direct, 16 no-proof,
 16 no-production, six model-only and three no-source entries. Those are
 **relationships**, not counts of bugs or assumptions. The experiment below
@@ -244,6 +254,10 @@ provisioning, not runtime performance. Run `bash scripts/check.sh kani`
 (all positives and controls) or append `--harness NAME` for one. The mutation
 runner requires the named property to fail, not just a failed compilation or
 an unwind limit. Worktree edits are never used as scratch space.
+The controls of `std_boundaries` and `many_refunds` change the harness, not
+production code. Except for `task_cell` and `runtime_words`, the roots are
+compiled with `opt-level=1`, with overflow checks and debug assertions on. An
+invalid operation that the optimizer removes can go unseen there.
 
 ### Unsafe inventory
 
