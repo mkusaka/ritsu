@@ -49,3 +49,15 @@ CONTINUATION and 65,536-byte limits. A complete block still performs the
 stream ID, priority, stale-stream and admission checks in the same order.
 The stream proof checks which bytes reach the decoder boundary; the HPACK
 proof, not the stream proof's decoder model, checks the decoder itself.
+
+## Cut 2: omit HTTP/1 wire bytes for an empty field list
+
+The old response adapter constructed and discarded one HTTP/1 head and,
+for a whole response without trailers, one HTTP/1 chunk terminator. An
+empty field list cannot name a forbidden header and these calls supplied
+no connection field. Skip the temporary head for that case, and return the
+identical empty HPACK block for empty trailers (two throwaway serializations
+to zero for an empty whole response, one to zero for a streaming head).
+Nonempty lists still use the very same checked HTTP/1 path, and HPACK still
+encodes all actual response fields, including the managed status, length and
+Date. No mailbox, charge, finish or flush transition changes.

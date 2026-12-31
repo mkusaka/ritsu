@@ -412,6 +412,7 @@ row itself only when new evidence confirms or refines it.
 | 0378 | 2026-12-31 | Send neighbours to the shortest peer before a predicted long poll | rejected | At eight workers a repeatable mix moved 25,738 tasks instead of 5,407 for a modeled short p99 of 1,970 instead of 1,985 µs, and the 8,000-task tail grew 3.5%. | [Replay](mixed-task-sizes.md#what-the-replay-shows) |
 | 0379 | 2026-12-31 | Give flushed HTTP/2 reply handlers the cleanup window on a settled disconnect | adopted | Closing after a complete DATA/END_STREAM could abort its handler before it observed the published receipt; drop the socket first and keep the existing 5 s default cleanup bound and explicit abort. | [Driver shutdown](http2-output-proof.md#shutdown-and-control-selection) |
 | 0380 | 2026-12-31 | Borrow a complete HTTP/2 field block from its frame | open | An unsplit block needs zero assembly copies instead of one; fragmented blocks keep the same storage bound and the same decode order. | [Request cost](http2-request-cost.md#cut-1-decode-complete-headers-in-place) |
+| 0381 | 2026-12-31 | Skip throwaway HTTP/1 serialization for empty HTTP/2 output fields | open | Two throwaway serializations become zero for an empty whole response; nonempty lists retain the checked path. | [Request cost](http2-request-cost.md#cut-2-omit-http1-wire-bytes-for-an-empty-field-list) |
 
 ## Sources that disagree
 

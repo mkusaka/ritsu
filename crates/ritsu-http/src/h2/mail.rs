@@ -509,7 +509,10 @@ pub(crate) fn block(
     // Reuse exactly the H1 managed and forbidden-name checks, including future changes.
     let mut scratch = vec![];
     if let Some((status, len)) = status {
-        encode_response(&mut scratch, status, headers, BodyLength::None, None).map_err(|_| ())?;
+        if !headers.is_empty() {
+            encode_response(&mut scratch, status, headers, BodyLength::None, None)
+                .map_err(|_| ())?;
+        }
         fields.push(Field {
             name: b":status".to_vec(),
             value: status.code().to_string().into_bytes(),
@@ -531,6 +534,8 @@ pub(crate) fn block(
                 sensitive: false,
             });
         }
+    } else if headers.is_empty() {
+        return Ok(Vec::new());
     } else {
         encode_last_chunk(&mut scratch, headers).map_err(|_| ())?;
     }

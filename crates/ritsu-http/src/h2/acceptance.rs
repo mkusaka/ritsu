@@ -1500,6 +1500,30 @@ fn a_response_head_has_one_date_and_trailers_have_none() {
 }
 
 #[test]
+fn empty_response_fields_still_encode_managed_fields() {
+    use ritsu_http_proto::h2::hpack::{Block, Decoder};
+    let empty = Headers::new();
+    let head = Some((Status::OK, Some(0)));
+    let fields = Decoder::default()
+        .decode(Block::Head, &block(head, &empty).unwrap())
+        .unwrap();
+    assert_eq!(
+        (&fields[0].name[..], &fields[0].value[..]),
+        (&b":status"[..], &b"200"[..])
+    );
+    assert_eq!(
+        (&fields[1].name[..], &fields[1].value[..]),
+        (&b"content-length"[..], &b"0"[..])
+    );
+    assert_eq!(fields[2].name, b"date");
+    assert_eq!(fields.len(), 3);
+    assert!(block(None, &empty).unwrap().is_empty());
+    let forbidden = Headers::from_pairs([("connection", "close")]).unwrap();
+    assert!(block(head, &forbidden).is_err());
+    assert!(block(None, &forbidden).is_err());
+}
+
+#[test]
 fn configured_deadlines_apply() {
     let h = Arc::new(hang);
     let start = |set: &dyn Fn(&mut crate::ServerConfig)| {
