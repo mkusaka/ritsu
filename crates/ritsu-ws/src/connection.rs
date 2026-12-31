@@ -11,7 +11,9 @@ use ritsu::{
     time::timeout_at,
 };
 use std::{
-    fmt, io,
+    fmt,
+    future::Future,
+    io,
     time::{Duration, Instant},
 };
 
@@ -437,16 +439,21 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
     }
 
     // Commit inside the outer wait, before dropping its timer can run a waker destructor.
-    async fn step(&mut self) -> Result<(), Error> {
-        let limit = self.out.send_timeout;
-        let result = self.chunk.send(&mut self.stream, limit).await;
-        self.out.sent(&mut self.chunk, result)
+    fn step(&mut self) -> impl Future<Output = Result<(), Error>> + Send + '_ {
+        let out = &mut self.out;
+        self.chunk
+            .send(&mut self.stream, out.send_timeout, move |chunk, result| {
+                out.sent(chunk, result)
+            })
     }
 
     async fn pump(&mut self) -> Result<(), Error> {
         while self.load()? {
             let limit = self.out.send_timeout;
-            let result = self.chunk.send(&mut self.stream, limit).await;
+            let result = self
+                .chunk
+                .send(&mut self.stream, limit, |_, result| result)
+                .await;
             self.out.sent(&mut self.chunk, result)?;
             ritsu::coop::checkpoint().await;
         }

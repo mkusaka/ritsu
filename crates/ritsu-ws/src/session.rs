@@ -178,31 +178,33 @@ impl Chunk {
         }
     }
 
-    /// Write or flush once, for at most `limit` since the last progress. Return
-    /// None if the limit passed. Dropping the future keeps the start of the
-    /// wait. Pass the result to [`Outbound::sent`] without suspending.
-    pub(crate) async fn send<W: AsyncWrite>(
+    /// Write or flush once, for at most `limit` since the last progress.
+    /// `finish` receives None if the limit passed. A dropped wait keeps its start.
+    pub(crate) async fn send<W: AsyncWrite, T>(
         &mut self,
         writer: &mut W,
         limit: Option<Duration>,
-    ) -> Option<io::Result<Sent>> {
-        let Some(limit) = limit else {
-            return Some(self.step(writer).await);
-        };
-        waits::arm(&mut self.deadline, limit, Instant::now);
-        loop {
-            let result = timeout_at(self.deadline, self.step(writer)).await.ok();
-            // A caller that was away until now gives the peer one more chance.
-            if !waits::retry_write(
-                &mut self.deadline,
-                &mut self.late,
-                result.is_some(),
-                CHANCE,
-                Instant::now,
-            ) {
-                return result;
+        finish: impl FnOnce(&mut Self, Option<io::Result<Sent>>) -> T + Send,
+    ) -> T {
+        let result = if let Some(limit) = limit {
+            waits::arm(&mut self.deadline, limit, Instant::now);
+            loop {
+                let result = timeout_at(self.deadline, self.step(writer)).await.ok();
+                // A caller that was away until now gives the peer one more chance.
+                if !waits::retry_write(
+                    &mut self.deadline,
+                    &mut self.late,
+                    result.is_some(),
+                    CHANCE,
+                    Instant::now,
+                ) {
+                    break result;
+                }
             }
-        }
+        } else {
+            Some(self.step(writer).await)
+        };
+        finish(self, result)
     }
 }
 
@@ -316,7 +318,10 @@ fn interruption_does_not_renew_a_stalled_write_or_flush() {
                 late: true,
                 ..Chunk::empty()
             };
-            assert!(chunk.send(&mut Interrupted, Some(CHANCE)).await.is_none());
+            assert!(chunk
+                .send(&mut Interrupted, Some(CHANCE), |_, result| result)
+                .await
+                .is_none());
         }
     });
 }

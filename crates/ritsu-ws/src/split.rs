@@ -102,7 +102,10 @@ impl<W: AsyncWrite> Shared<W> {
         };
         let limit = self.lock().out.send_timeout;
         while self.with(|out| out.load(&mut port.chunk))? {
-            let result = port.chunk.send(&mut port.writer, limit).await;
+            let result = port
+                .chunk
+                .send(&mut port.writer, limit, |_, result| result)
+                .await;
             self.with(|out| out.sent(&mut port.chunk, result))?;
             ritsu::coop::checkpoint().await;
         }

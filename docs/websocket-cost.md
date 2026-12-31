@@ -495,6 +495,28 @@ of 128 B after the old wrapper tail-call. These are static path counts,
 not server counts. Check text and fragmented workloads and remove the
 hints if the fallback regresses in the paired screen.
 
+## Cut 14: keep the flush commit in the chunk future
+
+`Whole::step` now returns the chunk's write future directly. A synchronous
+completion closure records the result before that future returns `Ready`,
+so an enclosing timeout cannot retire an observer before the byte cursor
+and first error are committed. The separate stall and outer waits still
+arbitrate exactly as before, including interrupted writes and the late
+retry. The split port and receive pump keep their synchronous commit at the
+existing caller boundary. Applying the same closure to the receive pump
+raised its retained macOS layout by 16 B, so that variant was dropped.
+
+In the Stable 1.101.0 arm64 Linux-target `WebSocket<TcpStream>` assembly
+probe, the first ready timed write visits 238 → 221 instructions across
+outer and inner waits, chunk completion and drop glue (excluding shared
+clock, stream poll, and output-accounting bodies). The inner timeout is
+now out of line; these counts include it, rather than assuming disabled
+work from a missing symbol. Fixed macOS layouts remain 1,984 B for echo,
+880 B for the connection, 912 B for receive and 848 B for send. The
+virtual-clock observer-panic test from cut 11 still writes the frame once
+and is now retained as `write_order` under the `test-clock` test feature.
+These checks are not a server instruction or Linux idle-memory pass.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -506,11 +528,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb) $(git rev-parse 04086f22)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-11`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-12`) in addition to the
 original control, candidate and reference. Use the same registry cache but
 separate Cargo target directories for each revision in both jobs. A local
 control/candidate probe once reused the control's binary when both source

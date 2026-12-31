@@ -4288,3 +4288,23 @@ Clippy, 82 targeted WebSocket tests, six TLS tests and 14 release wire-smoke
 combinations passed. Both Python harness suites and workflow lint passed.
 Next: measure these stages and check the streaming fallback before adopting
 any inlining based on the ready branch.
+
+### Commit within the undivided write future
+
+2026-12-31 — The chunk future commits a ready write before returning to
+its enclosing timeout. This removes one coroutine without moving the
+commit past timer observer retirement. Separate deadlines, retry and
+interrupted-write handling stay unchanged. The virtual-clock regression
+is now a `ritsu-ws --features test-clock --test write_order` test and
+passes: a panic while retiring the previous observer cannot replay the
+ready frame. The existing kernels did not change; 7/7 affected proof
+roots, 82 targeted WebSocket tests, six TLS tests, 14 wire-smoke cases
+and Clippy passed on Stable 1.101.0.
+
+The isolated Linux arm64 ready-write assembly route visits 238 → 221
+instructions in the waits, chunk completion and cleanup, excluding the
+common clock, transport poll and accounting calls. Mac fixed layouts
+remain 1,984 B echo, 880 B connection, 912 B receive, 848 B send. Reusing
+the committing future in the receive pump added 16 B to the echo and
+receive layouts; that trial was dropped. Next: measure the host slopes,
+Linux idle allocation and p99 before attributing a server gain.

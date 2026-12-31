@@ -95,7 +95,7 @@ jobs:
       - name: Count the same verified traffic on each server revision
         run: |
           read -r -a stages <<< "$BEFORE"
-          (( ${#stages[@]} >= 1 && ${#stages[@]} <= 11 ))
+          (( ${#stages[@]} >= 1 && ${#stages[@]} <= 12 ))
           mkdir -p counts
           { rustc "+$SCREEN_RUST" -Vv; valgrind --version; strace -V; lscpu; } > counts/environment.txt
           src=perf/connmem

@@ -161,7 +161,10 @@ so resuming a cancelled shutdown takes both from one observation. In the
 undivided reader `receive_expired` rejects an earlier output retry even if
 service is late enough that the receive deadline has now passed. Equal
 instants count for receive. These checks cover the production decisions,
-not timer registration.
+not timer registration. The undivided no-repeat guarantee also depends on
+committing a ready chunk before the enclosing timeout retires its timer.
+`write_order` exercises that order with a virtual clock and an observer
+whose destructor panics. It is not a proof about arbitrary unwinding.
 
 `Outcome::report` and `usable` return the [public enum](../crates/ritsu-ws/src/public_error.rs).
 The `distinguish` client proves equality of reports **iff** the inputs are
