@@ -4143,9 +4143,9 @@ connection. Neither test repair changes the runtime.
 native cell replacement for two slots and rejected a shifted pointer. iRC11
 verified 26 obligations including the production token decisions; a relaxed
 take lost the required view. The history and the actual ring remain assumed.
-Shuttle exposed the one-poll idle read, Loom reproduced fast retries on the
-adaptive experiment's parent, and proptest shrank a reversed WebSocket block
-order to 32 bytes. These tests do not establish service or kernel behavior.
+Shuttle exposed the one-poll idle read, which the probe above replaced. Loom
+reproduced fast retries on the adaptive experiment's parent, and proptest
+shrank a reversed WebSocket block order to 32 bytes. These tests do not establish service or kernel behavior.
 Repeat the cell experiment with `bash scripts/check.sh kani --harness
 replace_one_waker_slot` and the other commands on the linked page. Kani now
 runs in normal Checks; hosted cold and warm setup are reported separately.
