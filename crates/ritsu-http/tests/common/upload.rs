@@ -26,7 +26,7 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
     let (known, held, interrupted, cancel) = (bit(0), bit(1), bit(2), bit(3));
     let (sizes, input) = rest.split_at(usize::from(first >> 4).min(rest.len()));
     let body: Vec<Vec<u8>> = (sizes.iter().zip(b'a'..))
-        .map(|(&size, letter)| vec![letter; usize::from(size) * 16])
+        .map(|(&size, letter)| vec![letter; size.into()])
         .collect();
     let whole = body.concat();
 
