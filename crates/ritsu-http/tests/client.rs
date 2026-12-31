@@ -2,8 +2,9 @@
 mod common;
 use common::{within, Output, Script, Step};
 use ritsu::{
-    io::{AsyncWrite, TcpListener},
+    io::{AsyncRead, AsyncWrite, TcpListener},
     sync::CancellationToken,
+    time::timeout,
     Runtime,
 };
 use ritsu_http::{
@@ -1203,5 +1204,40 @@ fn limits_hold_under_concurrent_and_cancelled_requests() {
         assert_eq!(client.open_connections(), 0);
         stop.cancel();
         server.join_next().await.unwrap().1.unwrap().unwrap();
+    });
+}
+
+#[test]
+fn a_stream_that_reports_input_it_did_not_append_ends_the_request() {
+    struct Claims(Script);
+    impl AsyncRead for Claims {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            self.0.read(dst).await
+        }
+        async fn read_append<'a>(&'a mut self, _: &'a mut Vec<u8>, _: usize) -> io::Result<usize> {
+            Ok(1)
+        }
+    }
+    impl AsyncWrite for Claims {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            self.0.write(src).await
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    within(async {
+        let script = Script::new([Step::Stall]).0;
+        let mut client = ClientConnection::new(Claims(script), ConnectionConfig::default());
+        let headers = host();
+        let send = client.send(&Method::Get, "/", &headers, b"");
+        let error = timeout(Duration::from_secs(5), send)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Io(e) if e.kind() == io::ErrorKind::InvalidData),
+            "{error:?}"
+        );
     });
 }

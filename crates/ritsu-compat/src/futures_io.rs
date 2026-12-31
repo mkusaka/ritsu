@@ -32,7 +32,12 @@ impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
         dst: &mut [u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let result = this.inner.poll_read(&mut this.state, cx, dst);
+        let result = match this.inner.poll_read(&mut this.state, cx, dst) {
+            Poll::Ready(Ok(n)) if n > dst.len() => {
+                Poll::Ready(Err(io::ErrorKind::InvalidData.into()))
+            }
+            result => result,
+        };
         retry(cx, result)
     }
 }

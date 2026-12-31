@@ -25,17 +25,22 @@ pub async fn read_some<R: AsyncRead + ?Sized>(source: &mut R, dst: &mut [u8]) ->
 }
 
 /// As [read_some], for [AsyncRead::read_append], which holds no memory while a
-/// socket has no input.
+/// socket has no input. A count above the limit, or one that the vector did not
+/// grow by, fails with `InvalidData`.
 pub async fn append_some<R: AsyncRead + ?Sized>(
     source: &mut R,
     dst: &mut Vec<u8>,
     limit: usize,
 ) -> io::Result<usize> {
     crate::coop::checkpoint().await;
+    let start = dst.len();
     loop {
         match source.read_append(dst, limit).await {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                 crate::coop::retry_interrupted().await
+            }
+            Ok(n) if n > limit || dst.len().checked_sub(start) != Some(n) => {
+                return Err(io::ErrorKind::InvalidData.into())
             }
             result => return result,
         }

@@ -49,6 +49,7 @@ struct Writer<'a, 'b, S>(&'a mut S, &'a mut PollState, &'a mut Context<'b>);
 impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
     fn write(&mut self, v: [&[u8]; 5]) -> Result<Option<usize>, ()> {
         use std::io::IoSlice;
+        let total: usize = v.iter().map(|part| part.len()).sum();
         let result = if v[2].is_empty() && v[4].is_empty() {
             self.0.poll_write(self.1, self.2, v[0])
         } else {
@@ -65,7 +66,9 @@ impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
         };
         match result {
             Poll::Pending => Ok(None),
-            Poll::Ready(r) => r.map(Some).map_err(|_| ()),
+            // The proof of the output takes a count within what was offered.
+            Poll::Ready(Ok(n)) if n <= total => Ok(Some(n)),
+            Poll::Ready(_) => Err(()),
         }
     }
     fn flush(&mut self) -> Result<bool, ()> {

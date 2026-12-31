@@ -32,6 +32,9 @@ impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
         // ReadBuf remembers what it has initialized across calls.
         let free = dst.initialize_unfilled();
         let n = ready!(this.inner.poll_read(&mut this.state, cx, free))?;
+        if n > free.len() {
+            return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+        }
         dst.advance(n);
         Poll::Ready(Ok(()))
     }

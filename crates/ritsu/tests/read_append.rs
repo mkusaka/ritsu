@@ -1,7 +1,7 @@
 //! Reads that append to a vector and writes from several buffers, through every
 //! kind of stream half.
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
+    io::{append_some, AsyncRead, AsyncWrite, TcpListener, TcpStream},
     time::timeout,
     LocalExecutor,
 };
@@ -100,6 +100,34 @@ fn the_default_leaves_nothing_behind() {
         Poll::Ready(Ok(2))
     ));
     assert_eq!(out, [1, 7, 7]);
+}
+
+/// Appends and reports numbers of its own.
+struct Claims {
+    appends: usize,
+    reports: usize,
+}
+impl AsyncRead for Claims {
+    async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+        unreachable!()
+    }
+    async fn read_append<'a>(&'a mut self, dst: &'a mut Vec<u8>, _: usize) -> io::Result<usize> {
+        dst.resize(dst.len() + self.appends, 7);
+        Ok(self.reports)
+    }
+}
+
+#[test]
+fn append_some_rejects_a_count_that_is_not_what_was_appended() {
+    // Nothing appended, less and more than reported, and beyond the limit.
+    for (appends, reports) in [(0, 6), (0, 3), (2, 3), (3, 2), (6, 6), (6, 5)] {
+        let mut claims = Claims { appends, reports };
+        let mut out = vec![1];
+        let Poll::Ready(Err(error)) = poll_once(append_some(&mut claims, &mut out, 5)) else {
+            panic!("appended {appends}, reported {reports}: accepted");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 #[test]

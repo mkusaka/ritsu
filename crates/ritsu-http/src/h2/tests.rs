@@ -26,6 +26,7 @@ pub(super) struct Socket {
     vectors: usize,
     fail_write: bool,
     write_zero: bool,
+    write_over: bool,
     interrupt: bool,
     interrupt_read: bool,
     fail_flush: bool,
@@ -46,6 +47,7 @@ impl Default for Socket {
             vectors: 0,
             fail_write: false,
             write_zero: false,
+            write_over: false,
             interrupt: false,
             interrupt_read: false,
             fail_flush: false,
@@ -118,6 +120,9 @@ impl PollWrite for Socket {
         }
         if self.write_zero {
             return Poll::Ready(Ok(0));
+        }
+        if self.write_over {
+            return Poll::Ready(Ok(src.len() + 1));
         }
         if self.write == 0 {
             return Poll::Pending;
@@ -199,6 +204,19 @@ fn a_zero_write_ends_the_connection_without_retry() {
     ));
     assert_eq!(w.io.writes, 1);
     assert!(w.io.out.is_empty());
+}
+
+#[test]
+fn a_write_count_beyond_the_output_ends_the_connection() {
+    let mut w = Wire::new(Socket {
+        write_over: true,
+        ..Socket::default()
+    });
+    assert!(matches!(
+        w.write(&mut cx(), &mut Streams::new(1)),
+        Err(Error::Cancel)
+    ));
+    assert_eq!(w.io.writes, 1);
 }
 
 #[test]

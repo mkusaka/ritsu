@@ -234,3 +234,28 @@ fn vectored_writes_reach_the_futures_stream_in_one_call() {
         assert_eq!(&bytes, b"abcde");
     });
 }
+
+#[test]
+fn a_count_beyond_the_buffer_is_an_error() {
+    use ritsu::io::{PollRead, PollState};
+    use std::{
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+    struct TooMuch;
+    impl PollRead for TooMuch {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(dst.len() + 1))
+        }
+    }
+    let mut stream = Compat::new(TooMuch);
+    let cx = &mut Context::from_waker(Waker::noop());
+    let mut bytes = [0; 8];
+    let read = futures_io::AsyncRead::poll_read(Pin::new(&mut stream), cx, &mut bytes);
+    assert!(matches!(read, Poll::Ready(Err(e)) if e.kind() == ErrorKind::InvalidData));
+}
