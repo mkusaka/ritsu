@@ -20,6 +20,8 @@ unstable-h3 = ["unstable-h2"]
 [dev-dependencies]
 # Tests reach HTTP/2 and HTTP/3 without a flag. Mutation tests cannot pass one.
 ritsu-http-proto = { version = "0.1.0", path = ".", features = ["unstable-h3"] }
+# A second opinion on heads and chunks, the parser of hyper.
+httparse = "1"
 # Generated inputs with shrinking, for tests only.
 proptest = { version = "1", default-features = false, features = ["std"] }
 # The random generator of the tests.

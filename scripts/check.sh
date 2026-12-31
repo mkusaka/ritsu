@@ -72,7 +72,9 @@ case "${1:-all}" in
       cargo +stable run --locked -p ritsu-compat --all-features --features ritsu-core-proto/diagnostics --example core_soak -- "spread=$spread" seconds=20
     done
     # --doc overrides doctest = false. The examples of these sources run in ritsu.
-    cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process --doc --locked
+    cargo +stable test --workspace --exclude ritsu-loom --exclude ritsu-shuttle --exclude ritsu-core-proto --exclude ritsu-core-loom --exclude ritsu-core-shuttle --features ritsu/process,ritsu/diagnostics,ritsu-tls/http --doc --locked
+    # The same sources under the name of the replay package, which --workspace leaves out.
+    cargo +stable test --locked -p ritsu-http-replay --doc
     cargo +stable run --locked --example hello -p ritsu
     cargo +stable run --locked --example roundtrip -p ritsu
     cargo +stable run --locked --example counter -p ritsu
@@ -167,6 +169,7 @@ case "${1:-all}" in
     cargo +stable nextest run --manifest-path "$manifest" --locked
     ;;
   atomic-cuts)
+    python3 scripts/test-atomics.py
     time -p python3 scripts/checkers/atomics.py
     time -p python3 scripts/checkers/herd.py
     ;;
@@ -211,11 +214,13 @@ case "${1:-all}" in
     python3 scripts/test-test-cuts.py
     python3 scripts/test-cuts.py "${2:-}"
     python3 scripts/checkers/modules.py
+    python3 scripts/test-atomics.py
+    python3 scripts/checkers/atomics.py
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     bash scripts/packages.sh
-    echo 'Not run here, only in CI: atomic-cuts, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
+    echo 'Not run here, only in CI: herd7, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   stress-thread|stress-worker)

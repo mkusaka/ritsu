@@ -105,8 +105,11 @@ def run(cmd, marker, expected=0):
 
 
 def tlc(name, config, *extra, marker='No error has been found', code=0):
+    # The liveness check of 168,780 Core states peaked at 3.2 GB of heap with 6 GB allowed, 2.0 GB
+    # of it live after a collection. It ran out of memory with 768 MB. Free runners have 16 GB.
+    heap = '4g' if name == 'Core' else '768m'
     Path(name + '.cfg').write_text(config + '\nCHECK_DEADLOCK FALSE\n')
-    log = run(['java', '-Xmx768m', '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
+    log = run(['java', '-Xmx' + heap, '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
                'tlc2.TLC', '-workers', WORKERS, '-cleanup', *extra, name], marker, code)
     print('TLC', name, marker, next(line for line in log.splitlines() if 'states generated,' in line), flush=True)
     return log
@@ -178,7 +181,7 @@ def check(name, args):
     coverage(name, source, log)
     tlc(name, 'INIT Defect\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
     tlc(name, 'SPECIFICATION Spec\nCONSTANT Init <- Defect\nPROPERTY Progress',
-        marker='Temporal property Progress was violated', code=13)
+        marker='Temporal properties were violated', code=13)
     own = OWN_MUTANTS if args.cut and args.cut.endswith('true') else []
     for what, old, new in MUTANTS[name] + own:
         if source.count(old) != 1:
@@ -186,7 +189,7 @@ def check(name, args):
         Path(name + '.tla').write_text(source.replace(old, new))
         if (what, old, new) in own:
             tlc(name, 'SPECIFICATION Spec\nPROPERTY Progress',
-                marker='Temporal property Progress was violated', code=13)
+                marker='Temporal properties were violated', code=13)
         else:
             tlc(name, 'INIT Init\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
         print(name, 'rejected:', what, flush=True)
@@ -200,10 +203,11 @@ def check(name, args):
     depth = 12 if args.wide else 5
     positive = [('Init', 'Inductive', 0), ('Arbitrary', 'Inductive', 1)] if name in ('Upgrade', 'Pool') else [('Init', 'Safe', depth)]
     for initial, inv, length in positive + [('Defect', 'Safe', depth)]:
-        cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', f'--init={initial}',
+        # As with TLC, the end of a system is no error. Apalache would return 12 as for a violation.
+        cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', '--no-deadlock', f'--init={initial}',
                f'--inv={inv}', f'--length={length}', name + '.tla']
         defect = initial == 'Defect'
-        run(cmd, ' violated.' if defect else 'The outcome is: NoError', 12 if defect else 0)
+        run(cmd, ' violated.' if defect else 'Checker reports no error up to', 12 if defect else 0)
         print(f'Apalache {name} {initial} -> {inv} length {length}: ' + ('rejected' if defect else 'safe'), flush=True)
 
 
@@ -217,6 +221,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.cut and (args.models != ['Core'] or args.export or args.wide):
         parser.error('--cut requires Core alone')
+    if not args.cut:
+        java = subprocess.run(['java', '--version'], stdout=subprocess.PIPE, text=True).stdout
+        if int(re.match(r'\S+ (\d+)', java)[1]) < 21:
+            raise SystemExit(f'Apalache 0.63.0 needs Java 21 or later, found {java}')
     os.environ.setdefault('JVM_ARGS', '-Xmx1536m')
     for name in args.models or PATHS:
         if name not in PATHS:

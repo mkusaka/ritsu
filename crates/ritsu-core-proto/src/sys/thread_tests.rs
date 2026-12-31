@@ -60,18 +60,31 @@ fn a_failed_worker_or_lookout_start_unwinds_the_partial_runtime() {
 
 #[test]
 fn a_failed_notification_thread_returns_the_batch_to_the_closer() {
-    struct Report(std::sync::mpsc::Sender<std::thread::ThreadId>);
+    struct Report(
+        std::sync::mpsc::Sender<std::thread::ThreadId>,
+        std::sync::mpsc::Sender<()>,
+    );
     impl Wake for Report {
         fn wake(self: Arc<Self>) {
             self.0.send(current().id()).unwrap();
+            self.1.send(()).unwrap();
         }
     }
     let runtime = RuntimeBuilder::new(1).limit(1).build().unwrap();
-    let held = runtime.spawn(pending::<()>());
+    // The worker keeps the place until the waiter was called. Otherwise it could cancel the task
+    // before the closer refuses the waiter, and pass the place on.
+    let (entered, begun) = std::sync::mpsc::channel();
+    let (open, gate) = std::sync::mpsc::channel();
+    let held = runtime.spawn(async move {
+        entered.send(()).unwrap();
+        gate.recv().unwrap();
+        pending::<()>().await
+    });
+    begun.recv().unwrap();
     let spawner = runtime.spawner();
     let mut wait = pin!(spawner.spawn_wait(async {}));
     let (tx, rx) = std::sync::mpsc::channel();
-    let waker = Waker::from(Arc::new(Report(tx)));
+    let waker = Waker::from(Arc::new(Report(tx, open)));
     assert!(wait
         .as_mut()
         .poll(&mut Context::from_waker(&waker))

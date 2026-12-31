@@ -6,11 +6,63 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import http1_profile as profile
 import http1_screen as h1
 from h2_count import exclusive
 
 
 class Screen(unittest.TestCase):
+    def test_profile_slopes_and_screen_depths(self):
+        for depth, mode in zip(profile.DEPTHS, ('serial', 'train'), strict=True):
+            self.assertIn(f'get1-{mode}', h1.CASES)
+            self.assertEqual(h1.DEPTH[mode], depth)
+            self.assertTrue(all(n % depth == 0 for n in profile.SAMPLES))
+        pair = profile.slopes([700, 1980, 4540])
+        self.assertEqual(pair, (10, 10))
+        self.assertTrue(profile.stable(pair))
+        self.assertFalse(profile.stable((10, 11)))
+        self.assertFalse(profile.stable((0, 0)))
+
+    def test_exclusive_function_deltas(self):
+        def counts(poll, wake):
+            return profile.self_counts(f'''Ir file:function
+21,000 PROGRAM TOTALS
+{poll:,} src/conn.rs:Conn::poll [server]
+{wake:,} src/task.rs:Task::wake [server]
+17 src/task.rs:Task::wake [helper]
+''')
+
+        self.assertEqual(counts(1024, 7), {'Conn::poll': 1024, 'Task::wake': 24})
+        with self.assertRaisesRegex(ValueError, 'no exclusive'):
+            profile.self_counts('21,000 PROGRAM TOTALS')
+
+        samples = [[counts(poll * n, wake * n) for n in profile.SAMPLES]
+                   for poll, wake in ((16, 3), (4, 2), (8, 2))]
+        del samples[1][0]['Task::wake']  # A function may not appear in every sample.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / 'functions.tsv'
+            profile.write_deltas(out, samples)
+            with out.open() as stream:
+                poll, wake = csv.DictReader(stream, delimiter='\t')
+        self.assertEqual(poll['name'], 'Conn::poll')
+        self.assertEqual(float(poll['candidate_minus_present_late']), -12)
+        self.assertEqual(float(poll['candidate_minus_hyper_late']), -4)
+        self.assertEqual(wake['name'], 'Task::wake')
+        self.assertEqual(float(wake['candidate_late']), 2)
+        self.assertGreater(float(wake['candidate_early']), 4)
+
+    def test_syscall_summary_counts_calls_including_errors(self):
+        data = '''% time     seconds  usecs/call     calls    errors syscall
+------ ----------- ----------- --------- --------- ----------------
+ 59.13    0.001234           2       512           writev
+ 40.87    0.000853           2       481        19 sendto
+------ ----------- ----------- --------- --------- ----------------
+100.00    0.002087           2       993        19 total
+'''
+        self.assertEqual(profile.syscall_counts(data), {'writev': 512, 'sendto': 481})
+        with self.assertRaisesRegex(ValueError, 'no syscall counts'):
+            profile.syscall_counts('strace unavailable')
+
     def test_wire_fixtures(self):
         for n in (1, 10, 30):
             request, body = h1.fixture(f'get{n}')

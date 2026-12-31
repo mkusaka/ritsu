@@ -48,6 +48,10 @@ pub async fn idle_driver(io: impl PollRead + PollWrite + 'static) {
 const WINDOW: i64 = 65_535;
 /// Bytes at the start of a reply that tell which handler wrote it.
 const TAG: usize = 8;
+/// Reads and writes of a few bytes in one connection. Each costs the driver a turn over its
+/// streams. This cuts at least four pages, while replies to a hundred requests in writes of
+/// seven bytes took 290,000 turns and, with instrumentation, longer than an input may.
+const SHORT: usize = 10_000;
 
 struct Time(Clock);
 impl Millis for Time {
@@ -143,6 +147,8 @@ struct World {
     eof: bool,
     fail_read: bool,
     fail_write: bool,
+    /// Transfers so far that a small `read` or `write` cut.
+    short: usize,
     /// The server writes no more. It may still wait for the peer to leave.
     closed: bool,
     wakers: [Option<Waker>; 2],
@@ -171,6 +177,12 @@ struct World {
 }
 
 impl World {
+    /// Count a transfer that `most` has cut. Whether that direction must be fast again.
+    fn tired(&mut self, n: usize, most: usize) -> bool {
+        self.short += usize::from(n == most && n < 1000);
+        self.short >= SHORT
+    }
+
     /// Bytes that the server has taken.
     fn arrived(&mut self, bytes: &[u8]) {
         self.received.push(bytes);
@@ -255,7 +267,10 @@ impl World {
                         s.body.extend(&f.data);
                         // Nobody knows before the ACK whether a new value was used.
                         let initial = self.initial[self.acked..].iter().max().unwrap();
-                        assert!(s.body.len() as i64 <= initial + s.credit, "stream window");
+                        // An empty frame may end a stream whose window a new value has made
+                        // negative, see RFC 9113 sections 6.9.1 and 6.9.2.
+                        let fits = s.body.len() as i64 <= initial + s.credit;
+                        assert!(fits || ends && f.data.is_empty(), "stream window");
                         self.credit -= f.data.len() as i64;
                         assert!(self.credit >= 0, "connection window");
                     } else {
@@ -395,6 +410,9 @@ impl PollRead for Shared {
             w.wakers[0] = Some(cx.waker().clone());
             return Poll::Pending;
         }
+        if w.tired(n, w.read) {
+            w.read = PAGE;
+        }
         let bytes: Vec<u8> = w.input.drain(..n).collect();
         dst[..n].copy_from_slice(&bytes);
         w.progress += 1;
@@ -420,6 +438,9 @@ impl PollWrite for Shared {
             return Poll::Pending;
         }
         let n = w.write.min(src.len());
+        if w.tired(n, w.write) {
+            w.write = PAGE + 9;
+        }
         w.progress += 1;
         w.left(&src[..n]);
         Poll::Ready(Ok(n))

@@ -25,8 +25,29 @@ ROUTE = [
 
 if __name__ == "__main__":
     src = "ritsu-core-proto/src/"
-    shared = (src + "publication.rs", src + "runtime/queue.rs", "verus-memory/proofs/support/std_specs.rs")
-    root = "ritsu-core-proto/proofs/token.rs"
+    proofs = "ritsu-core-proto/proofs/"
+    client = proofs + "support/delivery.rs"
+    common = (src + "runtime/queue.rs", "verus-memory/proofs/support/std_specs.rs",
+              proofs + "task_state.rs", src + "state.rs", proofs + "closing.rs", src + "closing_steps.rs",
+              proofs + "slab.rs", src + "slab.rs")
+    root = proofs + "token.rs"
+    refuse("crates", src + "seat.rs", root, [
+        ("park a new seat before its first look", "AtomicU8::new(EMPTY)", "AtomicU8::new(PARKED)"),
+        ("wake the first seat instead of the chosen worker", "&seats[worker]", "&seats[0]"),
+        ("treat an armed seat as awake", "load(SeqCst) == PARKED", "load(SeqCst) == EMPTY"),
+    ], "--verify-only-module", "seat", also=(*common, client, src + "publication.rs", src + "sleep.rs", src + "token.rs"))
+    common = (*common, src + "seat.rs")
+    shared = (src + "publication.rs", client, *common)
+    refuse("crates", client, root, [
+        ("forget the publisher on an idle wake", "if send {", "if false {"),
+        ("forget a refused hand", "Err(x) => Some(x)", "Err(_) => None"),
+        ("omit the credit after enqueue", "f.hands.push(mark.after_unlock(()));", ""),
+        ("discard an in-poll wake", "if again {", "if false {"),
+        ("run a dropped ticket", "!dropping && !task_state", "!task_state"),
+        ("unlist another task after cancellation", "r.leave(receipt.slot)", "r.leave(0)"),
+        ("skip the last close callback", "if last { close(); }", ""),
+        ("ignore a foreign holder", "closing::account(rolls,&[])", "Ok(())"),
+    ], "--verify-root", also=(*common, src + "publication.rs", src + "sleep.rs", src + "token.rs"))
     refuse("crates", src + "publication.rs", root,
            [("retarget at unlock", "_guard: G) -> Self {\n        self", "_guard: G) -> Self {\n        Self::at(0)")],
            also=(*shared[1:], src + "sleep.rs", src + "token.rs"))

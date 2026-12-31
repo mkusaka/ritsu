@@ -4,8 +4,10 @@ import runpy
 import tempfile
 import unittest
 
+from rust_source import blank
+
 module = runpy.run_path(str(pathlib.Path(__file__).with_name("proof-coverage.py")))
-Coverage, blank, compare, table = (module[n] for n in ("Coverage", "blank", "compare", "table"))
+Coverage, compare, table = (module[n] for n in ("Coverage", "compare", "table"))
 
 STEPS = "macro_rules! %s { ($emit:ident) => { $emit! { fn %s(n:&mut u64) { *n += 1; } } }; }\n"
 FILES = {
