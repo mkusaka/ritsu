@@ -1424,7 +1424,7 @@ fn a_connection_that_ends_in_order_did_not_fail() {
         let mut config = ServeConfig::default();
         let h = Arc::new(hang);
         // A handler that is busy after its reply keeps this long.
-        config.cleanup = Duration::from_millis(20);
+        config.cleanup = Duration::from_millis(250);
         let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
         if advance != 0 {
             assert!(run.as_mut().poll(&mut cx()).is_pending());

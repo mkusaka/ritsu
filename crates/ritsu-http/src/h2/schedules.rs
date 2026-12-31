@@ -322,7 +322,7 @@ fn peer_close_after_terminal_write_preserves_only_flushed_reply() {
                 let mut config = ServeConfig::default();
                 let abort = config.abort.clone();
                 config.cleanup =
-                    Duration::from_millis(if after == After::Busy { 20 } else { 60_000 });
+                    Duration::from_millis(if after == After::Busy { 250 } else { 60_000 });
                 let handler = Arc::new(move |mut x: Endpoint| {
                     let replies = replies.clone();
                     let abort = abort.clone();
