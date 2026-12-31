@@ -107,6 +107,10 @@ fn a_socket_waker_that_panics_stops_neither_the_next_waiter_nor_the_runtime() {
         peer.write_all(b"ab").unwrap();
         wakes.recv_timeout(LIMIT).unwrap();
         works().await;
+        // It comes after the panic, which takes as long as the report of it.
+        while calm.load(SeqCst) == 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
         assert_eq!(calm.load(SeqCst), 1);
         assert_eq!(good.as_mut().await.unwrap(), 1);
         assert_eq!(hostile.as_mut().await.unwrap(), 1);

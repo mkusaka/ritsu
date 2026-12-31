@@ -45,7 +45,8 @@ impl AsyncWrite for Liar {
     }
 }
 
-fn answer(lie: Lie) -> Result<(), String> {
+/// The error that ends a request.
+fn answer(lie: Lie) -> String {
     let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
     // Without a flush the peer has no request, so it sends nothing.
     let step = if lie == Lie::FlushNever {
@@ -57,7 +58,8 @@ fn answer(lie: Lie) -> Result<(), String> {
     within(async {
         let mut config = ConnectionConfig::default();
         config.write_timeout = Duration::from_millis(50);
-        config.response_timeout = Duration::from_millis(50);
+        // A failed write is reported once the wait for an early response ends.
+        config.response_timeout = Duration::from_millis(200);
         let mut client = ClientConnection::new(Liar(script, lie, 0), config);
         let mut host = Headers::new();
         host.append("Host", "a").unwrap();
@@ -67,7 +69,7 @@ fn answer(lie: Lie) -> Result<(), String> {
         };
         match timeout(Duration::from_secs(5), ask).await {
             Ok(Ok(body)) => panic!("{lie:?} was believed: {body:?}"),
-            Ok(Err(error)) => Err(format!("{error:?}")),
+            Ok(Err(error)) => format!("{error:?}"),
             Err(_) => panic!("{lie:?} hangs"),
         }
     })
@@ -75,13 +77,13 @@ fn answer(lie: Lie) -> Result<(), String> {
 
 #[test]
 fn a_write_that_reports_nothing_or_too_much_ends_the_client() {
-    println!("{:?}", answer(Lie::WriteZero));
-    println!("{:?}", answer(Lie::WriteTooMuch));
+    assert_eq!(answer(Lie::WriteZero), "Io(Kind(WriteZero))");
+    assert_eq!(answer(Lie::WriteTooMuch), "Io(Kind(InvalidData))");
 }
 
 #[test]
 fn a_flush_that_never_ends_is_cut_off_in_the_client_and_in_the_server() {
-    println!("{:?}", answer(Lie::FlushNever));
+    assert_eq!(answer(Lie::FlushNever), "Timeout(\"write\")");
     let (script, _) = Script::text("GET / HTTP/1.1\r\nHost: a\r\n\r\n");
     let mut config = ServerConfig::default();
     config.write_timeout = Duration::from_millis(50);
@@ -92,7 +94,7 @@ fn a_flush_that_never_ends_is_cut_off_in_the_client_and_in_the_server() {
             exchange.respond(Response::new(Status::OK).body("ok")).await
         });
         let ended = timeout(Duration::from_secs(5), run).await;
-        println!("{ended:?}");
-        assert!(ended.expect("the server hangs").is_err());
+        let error = ended.expect("the server hangs").unwrap_err();
+        assert_eq!(format!("{error:?}"), "Timeout(\"write\")");
     });
 }
