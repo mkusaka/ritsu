@@ -383,7 +383,7 @@ run, and macOS is not covered. Missing evidence means normal selection.
 ### Current fuzz targets
 
 The 12 targets in the December 29 timing sample were the set at the time.
-Today, when a push selects `fuzz`, it runs all 18 targets, not just those
+Today, when a push selects `fuzz`, it runs every target, not just those
 whose files changed. The daily and manual long runs use [Fuzzing](../.github/workflows/fuzz.yml),
 not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
 so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
@@ -405,6 +405,7 @@ The last two columns are the default time budgets per target, not measured times
 | HTTP/3 request stream | `h3_request` | Field validation, body length and stream completion agree | 60 s | 20 min |
 | QPACK | `qpack` | Field bounds and round-trip; split instructions yield the same state | 60 s | 20 min |
 | TLS ClientHello acceptance | `tls_accept` | Whole and 127-byte reads agree on acceptance | 60 s | 20 min |
+| TLS streams, both roles | `tls_stream` | A rustls peer sends whole, changed, foreign and cut records over a scripted transport with late polls, interrupted calls, short writes and dropped reads. Only whole records before the damage become plaintext, a missing close is an error, and an undamaged stream echoes everything and closes. A [stable test](../crates/ritsu-tls/tests/fuzz_records.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | WebSocket handshake | `ws_handshake` | Split reads agree for both roles; accepted headers meet upgrade constraints | 60 s | 20 min |
 | WebSocket session | `ws_session` | An echoing connection over split reads and short writes delivers the messages of the reference decoder. Its output is legal, echoes and pongs keep their order, and the close frame and the result match who closed first or what was wrong. A [stable test](../crates/ritsu-ws/tests/fuzz_session.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |

@@ -123,7 +123,7 @@ OWN_TARGETS = ("tests", "benches", "examples")
 # Helpers for a person. No suite and no workflow starts them, which a test checks.
 BY_HAND = ("scripts/same-code.sh",)
 # Read by tests at run time, so no include names them.
-DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "ws")}
+DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "tls", "ws")}
 # Prose and recorded measurements. They matter only where a source includes or a script names them.
 RECORDS = (".md", ".csv", ".png", ".svg")
 # Its table names pages and files only as examples.
