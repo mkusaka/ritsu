@@ -3890,7 +3890,12 @@ two threads each allocating and freeing 8 MiB with glibc 2.41 moved from
 increased by 16,515,072 bytes with no live response buffers. Fixing the
 `mmap` threshold at 128 KiB for that diagnostic kept both chunks mmapped
 on every cycle. This is an allocator observation, not a runtime proof or
-a reason to change allocator settings in the measured job.
+a reason to change allocator settings in the measured job. The matching
+present/H1 release fixture also held 27,496 live server bytes and 38,063
+live client bytes at all six full drains. On defaults the server gained
+16,756,736 anonymous resident bytes on the second drain and only another
+8,192 bytes through drain six. With the fixed threshold applied to just the
+server, the step disappeared without changing either live-byte count.
 
 The overload gate now retains six full-cycle snapshots, including the client
 heap and RSS. It keeps the 1 MiB RSS budget over multiple fully warmed drains
