@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 import runpy
 
 from contracts import FRAME, IO, PRUSTI, ROOT, RULES, WS, flux_groups
+from kani_checks import CASES
 
 CRATES = ('ritsu-http-proto', 'ritsu-ws', 'ritsu-tls', 'ritsu', 'ritsu-core-proto')
 DOC = ROOT / 'docs/checker-modules.md'
@@ -45,7 +46,7 @@ def inventory():
     # The source walk treats the hyphenated `test-clock` feature as a test gate.
     production = set(coverage.production) | {IO / 'io/test_clock.rs'}
     aeneas = {RULES, WS / 'port_steps.rs', ROOT / 'crates/ritsu-tls/src/stream/steps.rs'}
-    kani = {ROOT / 'crates/ritsu-core-proto/src/task/cell.rs'}
+    kani = {ROOT / path for cases in CASES.values() for _, path, *_ in cases}
     links = (('V', verus), ('K', kani),
              ('F', flux_groups()), ('P', PRUSTI), ('A', aeneas), ('C', {RULES, FRAME}))
     totals, details = [], []
@@ -74,7 +75,7 @@ def inventory():
         'Test-only files are excluded. Model backends that the crate can build',
         'under `ritsu_model` are included, not counted as proofs.', '',
         'V = Verus source link from [proof coverage](proof-coverage.md); K = Kani',
-        'bounded harness; F = Flux; P = Prusti; A = Aeneas/Rocq; C = Creusot/Why3.',
+        'harness that rejects a defect in the file; F = Flux; P = Prusti; A = Aeneas/Rocq; C = Creusot/Why3.',
         'A link means at least one body or shared expansion, not proof of every',
         'function in the file, contract strength, or proof of all its callers.',
         'A dash in the second column of the detailed tables means no cheap',

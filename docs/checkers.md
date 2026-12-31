@@ -226,16 +226,7 @@ Flux adds 37 production functions, Prusti seven, and Aeneas/Rocq two:
 46 distinct functions beyond the original contracts, with a planted defect
 rejected for each. Creusot's original two contracts remain in the matrix.
 The [complete module inventory](checker-modules.md) names each production
-source path, the linked provers and the next cheap claims. Counts below are source paths with a link,
-not functions or whole-module proofs; columns can overlap.
-
-| Crate | Paths | Verus | Kani | Flux | Prusti | Aeneas | Creusot |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ritsu-http-proto | 53 | 44 | 0 | 7 | 4 | 1 | 2 |
-| ritsu-ws | 19 | 11 | 0 | 1 | 1 | 1 | 0 |
-| ritsu-tls | 18 | 8 | 0 | 0 | 0 | 1 | 0 |
-| ritsu | 222 | 118 | 0 | 9 | 0 | 0 | 0 |
-| ritsu-core-proto | 60 | 24 | 1 | 0 | 0 | 0 | 0 |
+source path, the linked provers and the next cheap claims, with counts per crate.
 
 | Group | Further production claims | Example rejected control |
 | --- | --- | --- |
