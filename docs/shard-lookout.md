@@ -1,6 +1,9 @@
 # Per-worker queues with one adaptive lookout: open for a free screen
 
-**Test the opt-in join on free runners; do not book the paid run.** The
+**Do not book the paid run.** The [free screen](screen-reading.md#joined-queues-exclusions-and-tails)
+([x64 52845460970](https://github.com/mkusaka/ritsu/actions/runs/52845460970),
+[ARM64 52845447895](https://github.com/mkusaka/ritsu/actions/runs/52845447895))
+did not qualify either depth and missed the series-help limit on both architectures. The
 historical ARM64 projection is **546.5 / 368.4 µs** at 8 / 12 workers,
 **16.5 / 11.4 µs above** the **530 / 357 µs** ceilings. Even giving credit for
 the slower clock gives **541.9 / 365.5 µs**. The misses are about 3%, within
@@ -241,7 +244,7 @@ gh run download "$arm64_run" -D free/arm64
 python3 -B perf/busy_tail.py paid --shards shards --depth free
 ```
 
-**Current result:** no free samples have been run; the recalibrated replay
-has no verdict yet. The older 546.5/368.4 µs forecast is not a paid-run pass.
+**Current result:** the free runs did not qualify for recalibration. The
+older 546.5/368.4 µs forecast is not a paid-run pass.
 Do not dispatch the paid 8/12-worker workflow; a joined paid arm belongs
 there only after a passing free screen, recalibration and joined verification.

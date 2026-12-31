@@ -140,6 +140,12 @@ The same `read_tls` slice copy remains. See [proof limits](tls-proof.md#what-the
 
 ## Warm work and Linux comparison
 
+[ARM64 run 52875097690](https://github.com/mkusaka/ritsu/actions/runs/52875097690)
+uploaded no CSV. Its [raw log rounds](screen-reading.md#tls-idle-log-evidence-is-narrower-than-adoption-evidence)
+meet the numeric 3-of-4 threshold in all five cells; small/host 3 and
+fragmented/host 1 miss p99 individually. This is log evidence for warm ARM64
+traffic only. Without x64 or the separate service checks, keep the default.
+
 With no experiment flags in the environment, run
 `python3 perf/baseline.py h1cost --only tls-idle --rounds 0`. The driver
 builds the same revision twice, enabling `ritsu_tls_idle` only for `after`.

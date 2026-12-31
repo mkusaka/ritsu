@@ -4449,3 +4449,16 @@ Linux preemption. On all three captures even zero runnable wait with
 other costs fixed missed both limits in both layouts. No runtime change.
 Can a different schedule reduce the queue and service residuals themselves
 while keeping movable work available for rescue?
+
+## 2026-12-31 — Fixed-criteria measurement readout
+
+[One table for joined queues, echo cuts, the connection census and TLS idle](screen-reading.md).
+The joined depth artifacts fail qualification, and series help misses on
+both architectures. The ARM64 echo rest burst passes after two late rounds
+are dropped, but light CPU and series help miss. The four ARM64 memory jobs
+return connection objects, not all RSS; the ARM64 TLS warm ratios meet the
+numeric limit in logs, with no CSV artifact or x64 comparison. These are
+Actions observations, not proofs or a replacement decision. Trust the named
+runner/harness revisions and the client's workload checks only within their
+measured cells. Next: can the series miss be reproduced independently, and
+can an unsaturated two-client setup qualify without changing the depths?
