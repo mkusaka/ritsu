@@ -4088,3 +4088,21 @@ returned 16 replies. Fixture files do not validate kernel throttling. The next q
 are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
 closes the public retry gap in a new rehearsal, and the matched protocol/CPU
 rows on the actual replacement.
+
+## WebSocket echo cost
+
+2026-12-31 — Server-only Linux arm64 counts put a 4-byte binary echo at
+3,356 instructions/message versus 1,775 for Tokio/Tungstenite. The verified
+short mask append skips its empty block iterator; system absolute timeouts
+build the same timer only after Pending. The staged late slopes are
+3,356 → 3,270 → 3,034 Ir/message. Text, four fragments and payloads up to 64 KiB
+were also counted. The [function ranks and HTTP/1.1 follow-ups](websocket-cost.md)
+separate codec, I/O, allocation and timer state; some large-message samples
+are sensitive to the read boundary. The WebSocket codec specification and
+trusted whole-block iterator contract are unchanged; timeout selection still
+trusts the transport's pending/cancellation rules and the underlying clock.
+
+No throughput, CPU or p99 gain has been established. Next run the paired
+[free-runner screen](websocket-cost.md#deciding-screen-on-free-linux-runners)
+with a matched control on x64 and ARM64, keeping the interrupted-close repair
+on both arms if it is included.

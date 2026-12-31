@@ -195,3 +195,72 @@ The WebSocket interrupted-poll repair (`fa7d8d25`) changes the post-expiry
 session probe, not `Limited` or the mask append. Keep its bounded retry and
 close-timeout tests; skipping creation of an unpolled timer is not a license
 to skip a final readiness attempt.
+
+## Whole-server counts across both cuts
+
+| Cell | Baseline early → late | After mask cut | After timer cut | Combined Δ (late) |
+| --- | ---: | ---: | ---: | ---: |
+| 4/binary/1 | 3,369 → 3,356 | 3,264 → 3,270 | 2,982 → 3,034 | −322 |
+| 4/binary/4 | 5,021 → 5,013 | 4,798 → 4,702 | 4,449 → 4,489 | −523 |
+| 4/text/1 | 3,335 → 3,394 | 3,399 → 3,335 | 3,088 → 3,101 | −294 |
+| 4/text/4 | 5,007 → 5,082 | 5,023 → 5,043 | 4,864 → 4,775 | −307 |
+| 64/binary/1 | 3,348 → 3,346 | 3,402 → 3,282 | 3,155 → 2,994* | −353 |
+| 64/binary/4 | 5,723 → 5,680 | 5,701 → 5,694 | 5,458 → 5,389 | −291 |
+| 64/text/1 | 3,496 → 3,497 | 3,442 → 3,461 | 3,233 → 3,151 | −345 |
+| 64/text/4 | 6,125 → 6,116 | 6,038 → 6,096 | 5,753 → 5,841 | −275 |
+| 4096/binary/1 | 7,463 → 7,514 | 7,460 → 7,328 | 7,196 → 7,267 | −247 |
+| 4096/binary/4 | 9,639 → 10,757* | 10,031 → 9,833 | 10,469 → 10,698 | −59 |
+| 4096/text/1 | 10,108 → 10,021 | 9,979 → 10,125 | 9,700 → 9,759 | −262 |
+| 4096/text/4 | 12,872 → 12,573 | 12,801 → 12,767 | 11,901 → 12,553* | −20 |
+| 65536/binary/1 | 67,607 → 66,729 | 66,887 → 67,212 | 66,850 → 66,717 | −12 |
+| 65536/binary/4 | 68,940 → 69,489 | 69,167 → 69,030 | 68,190 → 69,127 | −362 |
+| 65536/text/1 | 107,237 → 108,973 | 108,732 → 108,547 | 107,925 → 107,536 | −1,437 |
+| 65536/text/4 | 108,317 → 111,228 | 113,958 → 110,475 | 104,940 → 104,736 | −6,492 |
+
+The four-byte one-frame bundle saves 322 Ir on the late slope (**9.6%**).
+The larger cells can change call frequencies in the socket transport and
+allocator; these independent process traces do not isolate the largest
+late-slope changes to either cut or predict a speedup. In particular the
+four-frame 4 KiB binary early slope rises 830 Ir/reply even though the late
+slope falls 59. Treat that cell as unresolved.
+
+## Deciding screen on free Linux runners
+
+The integrator dispatches once after publishing the candidate ref. For the
+isolated lane use the original control below. If the candidate includes the
+interrupted-poll repair or other work, use a control with those same changes
+but without the two cuts; do not attribute unrelated changes to this pair.
+
+```sh
+gh workflow run websocket-cost.yml --ref "$REF" \
+  -f present="$(git rev-parse cc8e1b98)"
+```
+
+The job builds the same post-upgrade echo server with the unchanged lockfile on
+both revisions, plus Tokio/Tungstenite from the candidate build. The duplicate
+is the same present binary. On each of three x64 and three ARM64 jobs the
+four arms rotate through eight rounds. Two persistent verified peers on two
+separate logical CPUs drive the server on the other two. Closed windows cover
+4-byte binary and 64-byte text (single-frame), 4 KiB text and 64 KiB binary
+(four input fragments); fixed demand uses two 1 kmsg/s peers with 64-byte
+binary frames. All measurements use default protocol guards. The peer checks
+every wire reply, counts verified messages, and timestamps each completed
+reply at its receiving read, from batch launch or the paced target time.
+Use the worse peer's p99 and the server process CPU clock for CPU/message.
+No localhost timings on the development Mac are evidence for this screen.
+
+The workflow archives `samples.csv` and compiler, architecture and source
+identities. To rerun the same decision on the downloaded six artifacts:
+
+```sh
+python3 -B perf/ws_screen.py judge results/ws-screen-*/samples.csv
+```
+
+`judge` checks the exact matrix and positive finite samples, peer CPU below
+80% of its assigned CPU, and paced throughput within 3% of 2,000 msg/s with
+p99 launch lag at most 500 µs. It uses each host's median of paired ratios
+and refuses drifting duplicates. Exit 2 means no verdict; exit 1 means a
+regression beyond the stated limits on a host, or no metric/cell with a benefit
+beyond the same threshold on **all** hosts of both architectures. Exit 0 is
+screen evidence for the cuts, not a finding that Tungstenite's different
+guarantees are equivalent or that the correctness checks can be skipped.
