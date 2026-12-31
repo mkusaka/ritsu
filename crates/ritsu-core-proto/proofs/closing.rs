@@ -83,7 +83,7 @@ pub struct Roll<T> {
     pub pinned_gone: bool,
 }
 
-pub closed spec fn occupied<T>(s: &Slab<T>, n:nat) -> nat
+pub(crate) closed spec fn occupied<T>(s: &Slab<T>, n:nat) -> nat
     decreases n,
 {
     if n == 0 { 0 } else {
@@ -128,7 +128,11 @@ pub(crate) proof fn removed<T>(a:&Roll<T>, b:&Roll<T>, i:u32)
 }
 
 impl<T> Roll<T> {
-    pub open spec fn size(&self) -> int { occupied(&self.live,self.live.size()) as int }
+    pub closed spec fn size(&self) -> int { occupied(&self.live,self.live.size()) as int }
+    pub(crate) proof fn same_count(&self, other:&Self)
+        requires self.live == other.live,
+        ensures self.size() == other.size(),
+    {}
     pub proof fn listed(&self, i:u32)
         requires self.valid(), self.live.at(i).is_some(),
         ensures self.size() > 0,

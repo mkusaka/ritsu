@@ -159,6 +159,8 @@ proof fn no_stragglers(model:TempPred<Drain>)
             let i = choose|i:u32| a.roll.live.at(i).is_some() && b.roll.live.at(i).is_none()
                 && forall|j:u32| j != i ==> b.roll.live.at(j) == a.roll.live.at(j);
             closing::removed(&a.roll,&b.roll,i);
+        } else {
+            a.roll.same_count(&b.roll);
         }
     }
     d.settle(model,|a:Drain|true,|a:Drain|empty(a));
