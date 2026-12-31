@@ -1685,10 +1685,10 @@ fn system_model_http2() {
                 }
                 "Block" => d.wire.io.write = 0,
                 "Expire" => {
-                    d.configure(&crate::ServerConfig {
-                        write_timeout: Duration::from_secs(5),
-                        ..Default::default()
-                    });
+                    // Another crate includes this file, and the type is non-exhaustive.
+                    let mut config = ServeConfig::default();
+                    config.connection.write_timeout = Duration::from_secs(5);
+                    d.configure(&config.connection);
                     d.turn(&mut cx(), 4999, &h).unwrap();
                     assert_eq!(d.turn(&mut cx(), 5000, &h), Err(FULL));
                     assert_eq!(phase, "Closed");

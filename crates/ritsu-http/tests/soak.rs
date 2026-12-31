@@ -17,13 +17,7 @@ use ritsu_http::{
     proto::{Headers, Method, Status},
     serve, Body, Client, ClientConfig, Error, ServeReport, TcpConnector,
 };
-use std::{
-    future::Future,
-    net::SocketAddr,
-    sync::Arc,
-    task::{Context, Waker},
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 const WORKERS: usize = 2;
 const CAPACITY: usize = 64;
