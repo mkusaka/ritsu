@@ -358,7 +358,8 @@ thread/cell operations, not another production implementation.
 
 ## Compiled memory checks
 
-Run `python3 scripts/checkers/atomics.py` for the source inventory. For the
+Run `python3 scripts/checkers/atomics.py` for the source inventory; `check.sh
+affected` includes it, because it needs no tool. For the
 bounded checks use `bash scripts/bootstrap.sh --herd` then
 `python3 scripts/checkers/herd.py`. Use an arm64 Mac or x86-64 Linux with
 OCaml, make, pkg-config, GMP headers, Python 3.11+ and stable Rust with both

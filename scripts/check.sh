@@ -167,6 +167,7 @@ case "${1:-all}" in
     cargo +stable nextest run --manifest-path "$manifest" --locked
     ;;
   atomic-cuts)
+    python3 scripts/test-atomics.py
     time -p python3 scripts/checkers/atomics.py
     time -p python3 scripts/checkers/herd.py
     ;;
@@ -209,11 +210,13 @@ case "${1:-all}" in
     python3 scripts/concurrent-types.py
     python3 scripts/proof-coverage.py --check
     python3 scripts/checkers/modules.py
+    python3 scripts/test-atomics.py
+    python3 scripts/checkers/atomics.py
     python3 scripts/test-audit-tests.py
     python3 scripts/audit-tests.py
     python3 scripts/decisions.py
     bash scripts/packages.sh
-    echo 'Not run here, only in CI: atomic-cuts, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
+    echo 'Not run here, only in CI: herd7, genmc, weak-loom, Flux, Prusti, Aeneas and Creusot. See docs/checkers.md'
     python3 scripts/run-proofs.py --changed "${@:2}"
     ;;
   stress-thread|stress-worker)
