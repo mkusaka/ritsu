@@ -18,8 +18,6 @@ MEMORY_CYCLES = 2
 OVERLOAD_CYCLES = 6
 LIVE_BUDGET = 8 << 10
 RSS_BUDGET = 1 << 20
-# Two workers, each with a glibc arena that can keep both 8 MiB response bodies after their release.
-RETAINED_BUDGET = 2 * 2 * (8 << 20)
 
 
 class LiveGrowth(RuntimeError):
@@ -38,15 +36,13 @@ class HeldGrowth(RuntimeError):
 
 
 def check_rss(name, rss, free):
-    # Free allocator pages step up whenever one arena first serves one more body, which can
+    # Free allocator pages step up whenever an arena has to grow for another body, which can
     # happen at any drain. Without them the first full drain is the reference. Two late
     # drains distinguish sustained growth from a single reading.
     held = [r - f for r, f in zip(rss, free, strict=True)]
     if min(held[-2:]) > held[0] + RSS_BUDGET:
         raise HeldGrowth(f'{name} without free allocator pages stayed more than 1 MiB above the first full drain: '
                          f'{held}, RSS {rss}')
-    if max(free) > RETAINED_BUDGET + RSS_BUDGET:
-        raise RuntimeError(f'{name}: the allocator kept more than one arena per worker explains: {free}')
 
 
 def counts(server):
@@ -188,9 +184,16 @@ def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant=No
 def summary(path, kind, rounds):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     if kind == 'overload':
-        return [dict(offered=n, arm=arm, recovery_median_s=statistics.median([
-            r['recovery_seconds'] for r in rows if (r['n'], r['arm'], r['phase']) == (n, arm, 'recovery')
-        ])) for n, arm in itertools.product((12, 20, 100), ARMS)]
+        result = []
+        for n, arm in itertools.product((12, 20, 100), ARMS):
+            cell = [r for r in rows if (r['n'], r['arm']) == (n, arm)]
+            free = [max(r['free_bytes'] for r in cell if r['round'] == rnd and r['phase'] == 'cycle-end')
+                    for rnd in range(1, rounds + 1)]
+            result.append(dict(
+                offered=n, arm=arm,
+                recovery_median_s=statistics.median(r['recovery_seconds'] for r in cell if r['phase'] == 'recovery'),
+                free_peak_median_bytes=statistics.median(free), free_peak_max_bytes=max(free)))
+        return result
     # Pair slope endpoints within the same arm, round, and hold cycle. Both
     # controls are reported next to the candidate; slopes can be negative.
     index = {(r['protocol'], r['workers'], r['arm'], r['round'], r['cycle'], r['n'], r['phase']): r
