@@ -100,13 +100,9 @@ type Count<'a> = &'a AtomicUsize;
 mod mark_steps;
 use mark_steps::*;
 
-/// The sleep of one worker at a place.
-#[repr(align(128))]
-struct Seat {
-    token: AtomicU8,
-    /// Whether it waits in the event queue. Written before PARKED.
-    in_queue: AtomicBool,
-}
+#[path = "seat.rs"]
+mod seat;
+use seat::Seat;
 
 /// Neighbours on one cache line would slow each other down.
 #[repr(align(128))]
@@ -149,12 +145,7 @@ impl Marks {
             used: AtomicUsize::new(0),
             role: AtomicUsize::new(0),
             offered: OwnLine(AtomicU64::new(0)),
-            seats: (0..workers)
-                .map(|_| Seat {
-                    token: AtomicU8::new(EMPTY),
-                    in_queue: AtomicBool::new(false),
-                })
-                .collect(),
+            seats: (0..workers).map(|_| Seat::new()).collect(),
         };
         (marks, (0..workers).map(|worker| Me { worker }).collect())
     }
@@ -324,22 +315,22 @@ impl Marks {
     // The token. A waker sets it, and only the one that replaces PARKED has to ring.
 
     pub(crate) fn make_bed(&self, me: &mut Me, in_queue: bool) {
-        sleep::make_bed(&mut &self.seats[me.worker].in_queue, in_queue);
+        sleep::make_bed(&mut &Seat::at(&self.seats, me.worker).in_queue, in_queue);
     }
     /// Fails if the token is set already.
     pub(crate) fn try_park(&self, me: &mut Me) -> bool {
-        token::try_park(&mut &self.seats[me.worker].token)
+        token::try_park(&mut &Seat::at(&self.seats, me.worker).token)
     }
     /// Whether the token is not set yet.
     pub(crate) fn is_parked(&self, worker: usize) -> bool {
-        self.seats[worker].token.load(SeqCst) == PARKED
+        Seat::parked(&self.seats, worker)
     }
     /// Returns whether it was set.
     pub(crate) fn take_token(&self, me: &mut Me) -> bool {
-        token::take(&mut &self.seats[me.worker].token)
+        token::take(&mut &Seat::at(&self.seats, me.worker).token)
     }
     fn set_token(&self, worker: usize) -> Option<Ring> {
-        sleep::set_token(&mut &self.seats[worker].token, worker)
+        sleep::set_token(&mut &Seat::at(&self.seats, worker).token, worker)
     }
     /// By the one who took the bit.
     pub(crate) fn wake(&self, wake: Wake) -> Option<Ring> {
@@ -354,7 +345,7 @@ impl Marks {
         self.set_token(worker)
     }
     pub(crate) fn find(&self, ring: Ring) -> RingAt {
-        sleep::find(&self.seats[ring.worker].in_queue, ring)
+        sleep::find(&Seat::at(&self.seats, ring.worker).in_queue, ring)
     }
 
     #[cfg(any(ritsu_model, feature = "diagnostics"))]
