@@ -3879,3 +3879,23 @@ socket; no production contract changed. This and the debug smoke are tests,
 not proofs or timing observations. Next: collect paired 1,000/5,000-connection
 and overload samples on both free Linux runner architectures, with the
 exact reviewed replacement, and review the native overload policy separately.
+
+## Overload allocator retention
+
+[Three ARM64 reference arms](https://github.com/mkusaka/ritsu/actions/runs/52845601863)
+returned to 27,496 live Rust-requested bytes at both complete drains, but
+RSS rose by about 16 MiB on the second drain. In an ARM64 Linux container,
+two threads each allocating and freeing 8 MiB with glibc 2.41 moved from
+`mmap` in cycle one to allocator arenas in cycle two; free arena space
+increased by 16,515,072 bytes with no live response buffers. Fixing the
+`mmap` threshold at 128 KiB for that diagnostic kept both chunks mmapped
+on every cycle. This is an allocator observation, not a runtime proof or
+a reason to change allocator settings in the measured job.
+
+The overload gate now retains six full-cycle snapshots, including the client
+heap and RSS. It keeps the 1 MiB RSS budget over multiple fully warmed drains
+and separately rejects more than 8 KiB of new live heap. Run
+`python3 perf/test_gatecensus.py -v` for the rule tests; the overload job also
+requires rejection of an actual 16 KiB retained allocation in a separate
+control process. Next: check the paired Linux artifacts, including the control
+and all six drains, before drawing a replacement conclusion.

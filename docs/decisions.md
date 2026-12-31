@@ -391,6 +391,7 @@ row itself only when new evidence confirms or refines it.
 | 0357 | 2026-12-31 | Discard an unclaimed local output as the task core does | adopted | A panicking destructor of the output escaped from `detach` or the drop of a `LocalTask` into its owner, unlike the handle of a task that can move and the local tasks of `ritsu`. | [Regression](../crates/ritsu-core-proto/tests/runtime.rs), [local tasks](../crates/ritsu-core-proto/src/local.rs) |
 | 0358 | 2026-12-31 | Reset a saturated prototype eventfd and retry the notification | adopted | After consuming the edge at 2^64 − 2, the next notification produced 0 events instead of 1. | [Regression](../crates/ritsu-core-proto/src/sys/epoll.rs) |
 | 0359 | 2026-12-31 | Reserve descriptor numbers per prototype kqueue and probe both filters before reuse | adopted | A second registration replaced the first waiter's key on macOS instead of returning AlreadyExists; after close both filters are absent. | [Regression](../crates/ritsu-core-proto/tests/sockets.rs), [reuse](../crates/ritsu-core-proto/src/sys/kqueue.rs) |
+| 0360 | 2026-12-31 | Gate overload drains on live heap and sustained RSS separately | adopted | The one-step 1 MiB RSS rule rejected all three ARM64 hosts despite a flat 27,496 live bytes, so use two full warmups and keep the RSS budget alongside an 8 KiB live-growth budget checked with a 16 KiB leak. | [Overload census](task-core-swap-checks.md#connection-census-and-overload) |
 
 ## Sources that disagree
 
