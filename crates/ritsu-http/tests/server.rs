@@ -197,6 +197,7 @@ fn ready_pipeline_wins_even_with_no_wait_budget() {
     limits.header_timeout = Duration::ZERO;
     limits.body_total_timeout = Duration::ZERO;
     limits.body_timeout = Duration::ZERO;
+    limits.drain_timeout = Duration::ZERO;
     let input = "POST /a HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nxGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
     let (text, result) = run(Script::text(input), limits, echo);
     result.unwrap();

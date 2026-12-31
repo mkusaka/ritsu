@@ -1,0 +1,120 @@
+# HTTP/1.1 request cost
+
+## Criteria before counting
+
+Count server-only work with a warmed loopback connection, TCP_NODELAY, one
+outstanding request and default limits. Test GET with 1, 10 and 30 fields
+(including Host), a fixed 1 KiB POST consumed by the handler, and a fixed
+1 KiB reply. Verify replies and uploads; use the same fixture and stable
+compiler for each revision. Compare slopes `(Ir256−Ir128)/128` and
+`(Ir512−Ir256)/256`, marking differences over 5%. Rank exclusive emitted
+functions to avoid double counting. An inlined function is part of its caller;
+a shared `memcpy` count does not identify its caller. Use the 32-request
+train only as a cross-check against the earlier WebSocket report, not as the
+serial baseline.
+
+Preserve framing, request limits, idle probing, every wait on incomplete
+input, response backpressure, cancellation, and wire output. Look for work
+that is redundant once the message is ready, repeated passes over ordinary
+fields, and formatting or allocation not needed for common responses.
+Unchanged counts for a body reject the corresponding saving prediction;
+instructions alone cannot approve a cut. In particular, the earlier
+[HTTP/1 proof cost trial](http-framing.md#http1-proof-costs) and its follow-ups
+showed that lower instruction counts do not reliably lower CPU cost.
+
+Adoption requires a paired free Linux screen on three x64 and three ARM64
+hosts, comparing the candidate, an otherwise identical current-code control,
+its binary duplicate, the actual main revision, and Hyper/Tokio. Rotate
+arms within hosts. Report throughput, process CPU per verified request and
+end-to-end p99 under a repeated comparable load as well as a windowed load.
+A duplicate outside ±3% throughput/CPU or ±5% p99, incorrect replies,
+client saturation, missing rows, or missed offered-load windows yields no
+verdict. On each host do not accept a CPU or throughput regression over 3%
+or p99 regression over 5% versus the matched control, and require a benefit
+past one of those thresholds in the same cell on both architectures. Main
+and Hyper show context, not a substitute for the matched control.
+
+## Server-only counts and function ranks
+
+The counted control is `27336747` (before these HTTP cuts). Linux ARM64,
+Rust 1.101.0, Valgrind 3.24.0; release with a non-PIE executable and unwind
+tables, one warm exchange, then 128/256/512 replies. The same validating
+peer runs outside Callgrind. `*` marks a change over 5% between the early
+and late slopes. These are executed user-space instructions, not CPU time.
+
+| Case, one outstanding | Ritsu early → late | Hyper/Tokio early → late | Ritsu minus reference, late |
+| --- | ---: | ---: | ---: |
+| GET, 1 field | 9,867 → 9,779 | 7,566 → 7,625 | +2,154 |
+| GET, 10 fields | 18,486 → 17,195* | 16,422 → 15,893 | +1,302 |
+| GET, 30 fields | 36,062 → 35,951 | 39,354 → 39,384 | −3,433 |
+| POST, 1 KiB | 13,725 → 14,132 | 12,080 → 12,110 | +2,022 |
+| GET, 1 KiB reply | 10,099 → 11,598* | 8,149 → 8,207 | +3,391 |
+
+Top eight emitted bodies per arm, in descending late Ir/request (`*` has
+its own unstable slope). `Submitted` includes inlined server/runtime code;
+`handler poll` includes the fixture and inlined body/response operations.
+Names below are abbreviated; allocator and memory bodies are exclusive, not
+charges to particular callers.
+
+| Case | Ritsu | Hyper/Tokio |
+| --- | --- | --- |
+| GET 1 | `memset` 605*, `Submitted::poll` 548, `memcpy` 471, `head_line` 450, `RequestParser::parse` 436, `Limit::timer` 358, `commit_field` 295, `free` 287 | `free` 433, `Server::parse` 405, `Server::encode` 304, worker `Context::run` 287, `malloc` 284, `Buffered::poll_flush` 223, `httparse::parse_headers_iter_uninit` 219, `Registration::poll_ready` 164 |
+| GET 10 | `commit_field` 3,562, `head_line` 2,295, `RequestParser::parse` 2,060, `memcpy` 621, `Head::feed` 572, `Submitted::poll` 545, `memset` 504*, `Items::next` 408 | `httparse::parse_headers_iter_uninit` 1,554, `free` 1,269, `Server::parse` 1,143, `HeaderMap::append` 1,010, `malloc` 800, `HeaderName::from_bytes` 793, `_int_malloc` 534*, `hash_elem_using` 528 |
+| GET 30 | `commit_field` 10,822, `head_line` 6,395, `RequestParser::parse` 5,660, `Head::feed` 1,452, `Items::next` 1,168, `memcpy` 965, `memset` 611*, `Submitted::poll` 549 | `httparse::parse_headers_iter_uninit` 4,534, `_int_malloc` 4,137, `HeaderMap::append` 3,020, `free` 2,990, `Server::parse` 2,783, `HeaderName::from_bytes` 2,433, `malloc` 1,992, `_int_free_chunk` 1,599 |
+| POST 1 KiB | `memcpy` 746, `commit_field` 740, handler poll 682, `memset` 655*, `head_line` 643, `RequestParser::parse` 619, `Submitted::poll` 551, `_int_malloc` 538 | `Server::parse` 589, `free` 546, worker `Context::run` 419*, `httparse::parse_headers_iter_uninit` 353, `bcmp` 347, `malloc` 336, `Dispatcher::poll_catch` 309*, `Server::encode` 304 |
+| Reply 1 KiB | `memset` 965*, `Submitted::poll` 571*, `memcpy` 462, `RequestParser::parse` 454, `head_line` 435, `free` 385, `Limit::timer` 363, `Instant::now` 302* | `free` 431, `Server::parse` 405, `Server::encode` 334, `Buffered::poll_flush` 307, worker `Context::run` 301*, `malloc` 284, `httparse::parse_headers_iter_uninit` 219, `Dispatcher::poll_write` 196 |
+
+The 30-field case reverses the gap with these distinct, nonstandard names:
+Hyper spends more on name conversion, hash table insertion and allocation.
+Do not generalize this to 30 standard names, repeated names or other value
+sizes. The 1 KiB upload includes `bcmp` of the accepted bytes on both sides
+(Ritsu 361, Hyper 347); it is fixture work, not framing. The large swing in
+Ritsu's 1 KiB reply totals does not appear in its parse or field loops. I/O
+poll boundaries, internal initialization and scheduling vary; count changes
+in this cell require the strongest caveat. Only the free screen can judge the
+combined change.
+
+## What the functions pay for
+
+The reference is [Hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/)
+with [httparse 1.10.1](https://docs.rs/crate/httparse/1.10.1/source/) on Tokio.
+The default builder is used without a `Timer`, as in the earlier comparison.
+These are not equivalent configurations:
+
+| Ritsu path | Work and guarantee | Reference path and differences |
+| --- | --- | --- |
+| `head_size`, `head_line`, `copy_plain`, `scan::Head::read_head` | Bounded reservation and line collection with exact consumed prefixes and a latched first error, including across a split CRLF. Default 8 KiB start/field lines, 64 KiB combined, 100 fields. A pending CR counts as a partial head. | `Buffered::parse` and `Server::parse` use httparse over the contiguous read buffer, with a partial-read precheck, and httparse uses target-selected vector scans. There are 100 headers by default, a URI length bound and an adaptive buffer with a 417,792-byte default cap instead of these particular head/line quotas. httparse's default request syntax handles LF as well as CRLF; it still rejects bad field syntax, obs-fold and space before the colon. |
+| `commit_field`, `valid_value`, packed `matches_name` and `Entries::split` | Validate names, trim and check values, preserve order and use packed records. One head buffer, not an allocation per field. The scanner appends bytes behind the prior fields then writes the prefix in place. | `record_header_indices` records offsets from borrowed httparse slices into inline scratch space; `BytesMut::split_to().freeze()` and `HeaderValue` share bytes. Hyper converts names, constructs/reuses a `HeaderMap` and computes connection/framing flags while inserting. It avoids Ritsu's owned per-field payload copies; it still pays for indexing, normalization and container work. |
+| `request_line`, `valid_host`, `RequestParser::parse`, `declared::{declared, content_length}` | Validate method, version, target, single Host for HTTP/1.1 and authority agreement. Resolve ordered duplicate decimal lengths, require sole plain chunked coding, reject CL+TE, and fail on conflicting or invalid lengths. Connection/expectation selection is separate. | `Server::parse` converts the method and shared URI and checks the standard framing fields while building the map; it does not enforce the same Host count/agreement. It rejects differing encountered lengths before TE, rejects TE on HTTP/1.0, and requires a final chunked coding, but uses TE precedence, drops CL and disables keep-alive for CL+TE instead of rejecting the request. It does not impose Ritsu's single-coding decision; individual request CL values in this version use a decimal-only parser, not Ritsu's unanimous comma-list acceptance. These are policy differences, not exploit claims. |
+| `Take`/`BodyDecoder::decode`, `Core::read`, and transport copy | Preserve the exact fixed or chunked body boundary and next request. Apply 1 MiB default request-body cap, chunk line/extension/trailer bounds, per-piece/total/minimum receive rates, and bounded unread-body drain. The POST handler here uses a stack buffer; fixed-body bytes are copied into it. | `Decoder::decode` and `Incoming::poll_frame` deliver `Bytes` pieces; the handler checks them directly. Hyper checks framing lengths and has chunk-extension and trailer limits (see `decode.rs`); its default connection path has no application upload cap, equivalent minimum rates, or total body-wait policy. |
+| `encode_dated_response`, `outgoing::write_head`, `write_length`, and copy/allocator bodies | Guard against injected or application-managed framing fields and emit one wire boundary. Date text is already cached per thread per wall-clock second; lengths and status normally format into the reused output. Unknown status codes still use their original generic representation. The public native response owns a `Vec` for the 1 KiB download. | `Server::encode` has a `200 OK` fast path, caches date text, uses a finite write-buffer queue and can send a static `Bytes` body separately. The 1 KiB reply includes this public body-ownership difference, not only the wire encoder. |
+| `Limit::timer`, `Limited::poll`, `Instant::now`, `Core::next_head`/`drain`, `Transport::send`/`resume`, `write_once` | Idle, partial head and drain windows; response progress and rate charge over short writes, interrupted retries and final flush. Ready waits may still prepare/drop a timer without registering it. The idle-close probe still distinguishes an interrupted poll from silence. Connection age and close linger remain. | `Connection::poll`, `Dispatcher::poll_write` and `Buffered::poll_flush` drive asynchronous read/write state. Hyper's nominal 30 s header wait needs an installed `Timer`; this fixture installs none. There are no matching idle, age, drain/linger, body-rate or write-stall bounds on this path by default. Tokio still pays for readiness and runtime scheduling. |
+
+The profile cannot assign the whole gap to safety checks: indexing, ownership,
+copying, inlining, user handler and runtime paths all participate. The earlier
+same-harness [TCP/WebSocket analysis](websocket-cost.md) distinguishes transport
+from protocol work; this lane does not change either runtime's TCP driver.
+
+## Cut 1: no watchdog for an already complete head or fixed body
+
+The initial parse runs before the existing partial-head timeout. If it
+already has a complete head, pass that result through the same `Scanning`
+permit without constructing a timer. For `remaining() == Some(0)`, the fixed
+body decoder is proved to produce End without consuming input, mutating the
+body, or charging the drain budget. Use the same shutdown/reuse decision
+without starting the drain watchdog. The guard does not generalize to chunked
+bodies. Partial heads (including split CR), unfinished bodies, idle probing,
+and all write/flush/close waits keep their own deadlines. A zero-deadline test
+exercises an already-ready fixed upload followed by a pipelined request.
+
+| Case | Control Ir, early → late | Cut 1 Ir, early → late | `Limit::timer` before → after, late |
+| --- | ---: | ---: | ---: |
+| GET 1 | 9,867 → 9,779 | 9,882 → 8,541* | 358 → 213 |
+| GET 10 | 18,486 → 17,195* | 17,044 → 17,280 | 356 → 217 |
+| GET 30 | 36,062 → 35,951 | 34,654 → 35,635 | 358 → 217 |
+| POST 1 KiB | 13,725 → 14,132 | 14,175 → 13,755 | 499 → 358 |
+| Reply 1 KiB | 10,099 → 11,598* | 10,203 → 8,418* | 363 → 212 |
+
+Timer setup cuts about 140–151 exclusive instructions in every late cell.
+It does not establish a whole-server reduction of thousands in the noisy
+cells, or remove any timer enrollment for a peer that can actually block.

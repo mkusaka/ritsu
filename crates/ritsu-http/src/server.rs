@@ -312,16 +312,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 continue;
             }
             let (limit, scan) = wait::scan(permit, &self.config);
-            let read = async {
-                while wait::refill(&head, parser.is_partial()) {
-                    if self.io.fill().await? == 0 {
-                        return Err(Error::UnexpectedEof);
+            let result = if head.is_some() {
+                Ok(Ok(head))
+            } else {
+                timeout(limit, async {
+                    while wait::refill(&head, parser.is_partial()) {
+                        if self.io.fill().await? == 0 {
+                            return Err(Error::UnexpectedEof);
+                        }
+                        head = self.parse_head(parser)?;
                     }
-                    head = self.parse_head(parser)?;
-                }
-                Ok(head)
+                    Ok(head)
+                })
+                .await
             };
-            let result = timeout(limit, read).await;
             match wait::scanned(scan, result, Error::Timeout("request head"))? {
                 wait::Scanned::Idle(next) => permit = next,
                 wait::Scanned::Parsed(head, parsed) => return Ok(Some((head, parsed))),
@@ -609,6 +613,9 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         drain: wait::Drain,
         mut left: u64,
     ) -> Result<Option<wait::Head>, Error> {
+        if self.body.remaining() == Some(0) {
+            return Ok(wait::resume(drain, true, self.shutdown.is_cancelled()));
+        }
         let drained = timeout(wait::drain_limit(&drain, &self.config), async {
             loop {
                 if let Some(reuse) = self.io.drain_body(&mut self.body, &mut left)? {
