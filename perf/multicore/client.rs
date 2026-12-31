@@ -13,7 +13,8 @@
 //! measured from its real start, and the delay is reported as lag.
 //!
 //! LOW-HIGH are two rates in turn, 50 ms each, starting with the low one.
-//! rest-burst schedules eight simultaneous requests every 100 ms.
+//! rest-burst schedules eight simultaneous requests every 100 ms; burst-5000
+//! schedules five every millisecond without changing the legacy burst client.
 //! capacity-private and capacity-reuse are closed loops for the 16 KiB screen.
 //!
 //! `arrivals COUNT SHARE` says how the requests of the window really arrived: the part that was
@@ -52,12 +53,27 @@ fn together(sent: &mut [Instant]) -> f64 {
 enum Schedule {
     /// Requests in a phase of each rate.
     Paced([u64; 2]),
-    RestBurst,
+    Burst {
+        requests: u64,
+        millis: u64,
+    },
 }
 impl Schedule {
     fn parse(load: &str) -> Self {
-        if load == "rest-burst" {
-            return Self::RestBurst;
+        match load {
+            "rest-burst" => {
+                return Self::Burst {
+                    requests: 8,
+                    millis: 100,
+                }
+            }
+            "burst-5000" => {
+                return Self::Burst {
+                    requests: 5,
+                    millis: 1,
+                }
+            }
+            _ => {}
         }
         let (low, high) = load.split_once('-').unwrap_or((load, load));
         let phases = [low, high].map(|rate| {
@@ -73,8 +89,11 @@ impl Schedule {
     }
     /// When a request is due, from the start of the load.
     fn due(&self, number: u64) -> Duration {
-        let Self::Paced([low, high]) = *self else {
-            return Duration::from_millis(number / 8 * 100);
+        let (low, high) = match *self {
+            Self::Paced([low, high]) => (low, high),
+            Self::Burst { requests, millis } => {
+                return Duration::from_millis(number / requests * millis)
+            }
         };
         let (rounds, rest) = (number / (low + high), number % (low + high));
         let (before, index, requests) = if rest < low {
@@ -539,10 +558,12 @@ mod tests {
     }
 
     #[test]
-    fn eight_requests_share_each_burst_start() {
-        let schedule = Schedule::parse("rest-burst");
-        for n in 0..32 {
-            assert_eq!(schedule.due(n), Duration::from_millis(100 * (n / 8)));
+    fn groups_share_each_burst_start() {
+        for (load, width, millis) in [("rest-burst", 8, 100), ("burst-5000", 5, 1)] {
+            let schedule = Schedule::parse(load);
+            for n in 0..32 {
+                assert_eq!(schedule.due(n), Duration::from_millis(millis * (n / width)));
+            }
         }
     }
 

@@ -248,6 +248,11 @@ def load_ok(row, *, spinning=False, tail=False, quota=False, paced=True):
     return not quota or (has(row, 'nr_throttled', 'nr_periods', 'throttled_usec') and num(row['nr_throttled']) > 0)
 
 
+def small_load_ok(row, burst):
+    return (load_ok(row, spinning=True) and has(row, 'near', 'per_second') and
+            4950 <= num(row['per_second']) <= 5050 and (num(row['near']) >= .75 if burst else num(row['near']) <= .05))
+
+
 def arrival_screen(by_arm):
     if any(len(arm.get('trials', [])) != 3 or {trial.get('factor') for trial in arm['trials']} != {1.2, 2, 10}
            or any(trial.get('void') is not False for trial in arm['trials']) or arm.get('storm', {}).get('void') is not False
@@ -291,8 +296,8 @@ def judge(e):
     conditions = [
         ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{CANDIDATE}@h32') for k in cases)),
         ('2 CPU/reply, bursts and single arrivals', combine(e.cell(
-            ('any', a, 2, case), best_cpu, lambda row: load_ok(row, spinning=case.startswith('single')), best=True)
-            for a in ARCHES for case in ('even-paced', 'busy-worker', 'single-5000', 'single-5000-64'))),
+            ('any', a, 2, case), best_cpu, lambda row: small_load_ok(row, case.startswith('burst')), best=True)
+            for a in ARCHES for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'))),
         ('3 busy throughput, including one accept task', combine(e.cell(k, best_rate, busy, best=b, again=f'{CANDIDATE}@h32')
                                                                  for k in cases for b in (True, 'tokio'))),
     ]

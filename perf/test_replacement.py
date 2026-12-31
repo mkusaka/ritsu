@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import baseline
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
-from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, paired
+from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, paired, small_load_ok
 
 SHA = 'a' * 64
 
@@ -30,6 +30,7 @@ class Replacement(unittest.TestCase):
         paid = next(i for i, c in enumerate(commands) if 'work=spread' in c)
         self.assertLess(smoke, protocol)
         self.assertLess(protocol, paid)
+        self.assertTrue(any('(single|burst)-5000(-64)?' in field for c in commands for field in c))
         self.assertIn('seconds=9000', next(c for c in commands[paid:] if c[3] == 'core-soak.yml'))
         self.assertTrue(all('protocol_candidate=' + SHA in c for c in commands if 'protocol_prototype=true' in c))
 
@@ -74,6 +75,14 @@ class Replacement(unittest.TestCase):
         self.assertIn('one: no artifact files', evidence.notes)
         self.assertTrue(any('not this revision' in line for line in evidence.notes))
         self.assertTrue(any('exact revision' in line for line in evidence.notes))
+
+    def test_small_cpu_loads_require_distinct_arrivals_and_measured_lag(self):
+        sample = dict(isolated=True, replies=50000, max_us=200, client_lag_us=8, per_second=5000, near=.8)
+        self.assertTrue(small_load_ok(sample, burst=True))
+        self.assertFalse(small_load_ok(sample, burst=False))
+        self.assertTrue(small_load_ok(sample | {'near': .02}, burst=False))
+        self.assertFalse(small_load_ok(sample | {'client_lag_us': None}, burst=True))
+        self.assertFalse(small_load_ok(sample | {'per_second': 4500}, burst=True))
 
     def test_overload_requires_accounting_and_recovery_not_just_a_finished_run(self):
         trial = dict(void=False, recovered_s=2, high={'outcomes': {'busy': 5}})

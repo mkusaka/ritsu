@@ -71,6 +71,14 @@ example, a green opt-in soak does not close `shutdown-proof` or
 `public-endurance`. The playbook below is still required on the eventual public
 replacement.
 
+For owner condition 2, the exact small-load screen uses the same spinning
+client for `burst-5000(-64)?` (five scheduled together per millisecond) and
+`single-5000(-64)?`. Both must offer a comparable load: 4,950–5,050 completed
+replies/s, launch p99 at most 100 µs, with at least 75% close sends for bursts
+and at most 5% for singles. Keep the legacy `even-paced` and `busy-worker`
+workloads as diagnostics. Their client-clock quantization does not give a
+measured launch-lag verdict.
+
 ## Run order and commands
 
 Integrator only, on Actions. Set `REF` to the published, unchanged candidate ref and `SHA` to its full hash, `BASE` to its reviewed fixed predecessor; verify actual checkout SHAs in every artifact. The commands below use `ARMS=ritsu,tokio,proto` for the selectable prototype screen. Re-run with the three correct public-candidate arms and port the named harnesses before claiming adoption; keep client source identical. Stop at the first blocking failure, not just at a red workflow exit. No paid runs if a cheaper prerequisite fails.

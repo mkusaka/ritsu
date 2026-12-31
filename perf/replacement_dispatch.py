@@ -9,7 +9,7 @@ ARMS = f'ritsu,tokio,{CANDIDATE}'
 RUNNERS = ('ubuntu-24.04', 'github-arm64')  # Unconditionally free hosted runners.
 STAGES = ('correctness', 'smoke', 'screens', 'diagnostics', 'paid', 'endurance')
 TAIL = '|'.join(case[0] for case in TAILS)
-SMALL = 'even-paced|busy-worker|busy-worker-paced|single-5000(-64)?'
+SMALL = 'even-paced|busy-worker|busy-worker-paced|(single|burst)-5000(-64)?'
 
 
 def plan(ref, sha, stage):
