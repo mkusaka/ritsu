@@ -235,6 +235,62 @@ class Replacement(unittest.TestCase):
         self.assertEqual(arrival_screen(arms | {'new': clean | {'returned': False}}), MISS)
         self.assertEqual(arrival_screen(arms | {'tokio': clean | {'storm': {'void': True}}}), OPEN)
 
+    def test_overload_census_needs_six_cycles_both_controls_and_this_revision(self):
+        body = 8 << 20
+
+        def rows(n, arm, rnd, *, live=0, held=0, cycles=6):
+            tags = dict(host=1, protocol='h1', workers=2, n=n, round=rnd, arm=arm, errors=0)
+            yield dict(tags, phase='empty', sockets=3)
+            for c in range(1, cycles + 1):
+                # Freed bodies stay in the allocator from the second drain on, one more on Tokio.
+                free = 0 if c == 1 else (3 if arm == 'tokio' else 2) * body
+                end = dict(tags, cycle=c, tasks=0, timers=0, charged=0, sockets=3, descriptors=12, accepted=30 * c,
+                           closed=30 * c, deadlines=2 * c, refused=(n - 10) * c, heap_bytes=27_496 + (c > 1) * live,
+                           client_heap_bytes=38_063, rss_bytes=6_000_000 + free + (c > 3) * held,
+                           client_rss_bytes=5_000_000, free_bytes=free)
+                yield dict(tags, cycle=c, phase='peak', timers=2, charged=2 * body, tasks=10)
+                yield dict(tags, cycle=c, phase='recovery', recovery_seconds=8)
+                for phase in ('await-deadlines', 'drained', 'recovered-window', 'recovered-window'):
+                    yield dict(tags, cycle=c, phase=phase)
+                yield dict(end, phase='cycle-end')
+
+        def verdict(*, revision=SHA, cycles=6, controls=('plant-census-leak', 'plant-foreign-leak'), lacks=None, **leak):
+            with TemporaryDirectory() as folder:
+                for arch in ('x86_64', 'aarch64'):
+                    for host in (1, 2, 3):
+                        out = Path(folder) / f'{arch}-{host}'
+                        out.mkdir()
+                        meta = dict(candidate=revision, present=revision, mode='prototype', layout='shared', smoke=False,
+                                    arch=arch, toolchain='1.101.0', rounds=5, server_cpus='0,1', client_cpu='2',
+                                    cycles=cycles, host=str(host))
+                        (out / 'census-build.json').write_text(json.dumps(meta))
+                        (out / 'overload-leak-control.jsonl').write_text(''.join(
+                            json.dumps(dict(plant=p, expected_failure='grew')) + '\n' for p in controls))
+                        with (out / 'overload.jsonl').open('w') as f:
+                            for n in (12, 20, 100):
+                                for rnd in range(1, 6):
+                                    for arm in ('present', 'tokio', 'candidate'):
+                                        for row in rows(n, arm, rnd, cycles=cycles, **(leak if arm == 'candidate' else {})):
+                                            row.pop(lacks, None)
+                                            print(json.dumps(row | {'host': host}), file=f)
+                evidence = Evidence([Path(folder)], SHA)
+            evidence.review['overload-replay'] = PASS
+            evidence.arrival = {'x86_64': PASS, 'aarch64': PASS}
+            output = io.StringIO()
+            with redirect_stdout(output):
+                status = dict(judge_artifacts(evidence)[1])['7 overload and recovery']
+            return status, output.getvalue()
+
+        status, text = verdict()
+        self.assertEqual(status, PASS)
+        self.assertIn('aarch64 host 3 offered 100: present 16.0/16.0, tokio 24.0/24.0, candidate 16.0/16.0', text)
+        self.assertEqual(verdict(live=16 << 10)[0], MISS)
+        self.assertEqual(verdict(held=body)[0], MISS)
+        for refused in (dict(revision='b' * 64), dict(cycles=2), dict(controls=('plant-census-leak',)),
+                        dict(controls=()), dict(lacks='free_bytes')):
+            with self.subTest(refused):
+                self.assertEqual(verdict(**refused)[0], OPEN)
+
 
 if __name__ == '__main__':
     unittest.main()

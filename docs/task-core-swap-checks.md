@@ -109,6 +109,9 @@ different layouts. Most free jobs rotate both layouts with both controls;
 protocol/census, arrival overload and paid spread run a separate matched set
 per layout to fit the job budget. The judge rejects smokes, old revisions,
 wrong-layout evidence, mismatched controls, trace timings and invalid pairs.
+For the overload census it applies the [rules of the harness](#connection-census-and-overload)
+to the raw rows of all six cycles, needs the rejection of both planted leaks, and prints
+the free allocator pages of each arm without judging them.
 It exits 0 only if one layout passes every row, 1 if both layouts have a miss,
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.

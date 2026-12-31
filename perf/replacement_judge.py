@@ -13,6 +13,7 @@ from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
     DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, TAILS,
 )
+from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
 from protocells import CELLS, SHIPPED
 
 PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
@@ -20,6 +21,7 @@ ARCHES = ('x86_64', 'aarch64')
 CONTROLS = ('ritsu', 'tokio')
 ARMS = (*CONTROLS, *CANDIDATES)
 SERVICE_ARMS = ('present', 'tokio', 'candidate')
+OVERLOAD_MEMORY = ('heap_bytes', 'client_heap_bytes', 'rss_bytes', 'client_rss_bytes', 'free_bytes')
 
 
 def combine(items):
@@ -182,6 +184,16 @@ class Evidence:
                     or not meta.get('server_cpus') or not meta.get('client_cpu')
                     or meta['client_cpu'] in meta['server_cpus'].split(',')):
                 return
+            if not protocol:
+                if meta.get('cycles') != (OVERLOAD_CYCLES if path.stem == 'overload' else MEMORY_CYCLES):
+                    raise ValueError('census has another number of cycles')
+                if path.stem == 'overload':
+                    control = path.with_name('overload-leak-control.jsonl')
+                    planted = [json.loads(line) for line in control.read_text().splitlines()]
+                    if {r['plant'] for r in planted if 'expected_failure' in r} != {'plant-census-leak', 'plant-foreign-leak'}:
+                        raise ValueError('the planted leaks were not both rejected')
+                    if any(not has(r, *OVERLOAD_MEMORY) for r in rows if r.get('phase') == 'cycle-end'):
+                        raise ValueError('a full drain lacks a memory reading')
             for row in rows:
                 host, rnd, arm = int(meta['host']), int(row['round']), row['arm']
                 if int(row['host']) != host or not 1 <= rnd <= int(meta['rounds']) or arm not in SERVICE_ARMS:
@@ -294,20 +306,28 @@ def arrival_screen(by_arm):
 
 def drains(rows, memory):
     ends = [r for r in rows if r['phase'] == ('drained' if memory else 'cycle-end')]
-    if len(ends) != 2 or any(not has(r, 'rss_bytes', 'sockets', 'descriptors') or
-                             any(r.get(k) != 0 for k in ('errors', 'tasks', 'timers', 'charged')) or
-                             r.get('accepted') != r.get('closed') for r in ends):
+    if len(ends) != (MEMORY_CYCLES if memory else OVERLOAD_CYCLES):
         return False
-    first, last = ends
+    if any(not has(r, 'rss_bytes', 'sockets', 'descriptors') or
+           any(r.get(k) != 0 for k in ('errors', 'tasks', 'timers', 'charged')) or
+           r.get('accepted') != r.get('closed') for r in ends):
+        return False
     empty = next(r for r in rows if r['phase'] == 'empty')
-    if first['descriptors'] != last['descriptors'] or any(r['sockets'] != empty.get('sockets') for r in ends):
+    if len({r['descriptors'] for r in ends}) != 1 or any(r['sockets'] != empty.get('sockets') for r in ends):
         return False
     if memory:
         return all(has(r, 'sockets', 'tasks') and r['sockets'] == empty['sockets'] + r['n']
                    and r['tasks'] >= r['n'] for r in rows if r['phase'] in ('idle', 'warm'))
     peaks = (r for r in rows if r['phase'] == 'peak')
     recovery = [num(r.get('recovery_seconds')) for r in rows if r['phase'] == 'recovery']
-    return (last['rss_bytes'] <= first['rss_bytes'] + 2**20 and len(recovery) == 2 and
+    try:  # The rules of the harness, on the raw rows.
+        for row in ends[1:]:
+            check_live(ends[0], row)
+        check_rss('server', [r['rss_bytes'] for r in ends], [r['free_bytes'] for r in ends])
+        check_rss('client', [r['client_rss_bytes'] for r in ends], [0] * len(ends))
+    except (LiveGrowth, HeldGrowth):
+        return False
+    return (len(recovery) == OVERLOAD_CYCLES and
             all(r is not None and r <= 20 for r in recovery) and
             all(r.get('timers') == 2 and r.get('charged') == 16 * 2**20 and r.get('tasks') == 10 for r in peaks) and
             all(r.get('deadlines') == 2 * r['cycle'] and r.get('refused') == (r['n'] - 10) * r['cycle'] for r in ends))
@@ -419,9 +439,18 @@ def judge(e):
                      itertools.product(ARCHES, (2, 8), ('h1', 'h1-tls', 'ws', 'h2'), (0, 1000, 5000)))
     heap = combine(MISS if n > 256 else PASS for n in e.counts if n is not None)
     overload = combine(e.census_cell(('overload', a, 2, 'h1', n),
-                                     Counter(empty=1, peak=2, drained=2, recovery=2, **{'await-deadlines': 2,
-                                             'recovered-window': 4, 'cycle-end': 2}), lambda rows: drains(rows, memory=False))
+                                     Counter({'empty': 1, 'recovered-window': 2 * OVERLOAD_CYCLES} | dict.fromkeys(
+                                         ('peak', 'await-deadlines', 'drained', 'recovery', 'cycle-end'),
+                                         OVERLOAD_CYCLES)), lambda rows: drains(rows, memory=False))
                        for a, n in itertools.product(ARCHES, (12, 20, 100)))
+    print('# Diagnostic only: peak free allocator pages under overload, MiB per round, median/maximum.')
+    for a, n in itertools.product(ARCHES, (12, 20, 100)):
+        for host, rounds in sorted(e.census.get(('overload', a, 2, 'h1', n), {}).items()):
+            peaks = {arm: [max(r['free_bytes'] for r in arms[arm] if r['phase'] == 'cycle-end') / 2**20
+                           for arms in rounds.values() if any(r.get('phase') == 'cycle-end' for r in arms.get(arm, []))]
+                     for arm in SERVICE_ARMS}
+            print(f'#   {a} host {host} offered {n}: ' + ', '.join(
+                f'{arm} {median(v):.1f}/{max(v):.1f}' for arm, v in peaks.items() if v))
     lifecycle = combine(e.cell(('swap', a, w, 'lifecycle'), {}, lambda r: has(r, 'cycles', 'start_p99_us', 'start_max_us',
                                                                               'shutdown_p99_us', 'shutdown_max_us')
                               and num(r['cycles']) == 100) for a, w in itertools.product(ARCHES, (2, 8)))
