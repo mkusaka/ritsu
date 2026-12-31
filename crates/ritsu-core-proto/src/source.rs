@@ -17,6 +17,7 @@
 //! | All of the bytes asked for were passed to the kernel | It takes 1,024 buffers in one call, and more can be there |
 //! | Edge-triggered epoll or kqueue | Another driver would not report the rest |
 //! | More than 0 and less than 1 GiB | 0 is the end, and the kernel cuts very long transfers |
+//! | For a read, less than 1 KiB | The peer of a bulk transfer is often still sending, and a wait costs the place in the queue |
 //! | No end of the stream was reported | It came in the same edge, and none follows |
 //! | No urgent data was reported | A read stops there |
 use crate::{

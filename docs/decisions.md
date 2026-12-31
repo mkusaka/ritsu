@@ -476,3 +476,4 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
+| 0426 | 2027-01-01 | Let a short TCP read end the turn in the new core only below 1 KiB | open | Narrows 0117. The first messages of a bulk upload needed up to 12 turns instead of 2, which raised the p99 of 1 MiB over WebSocket and TLS to 1.4 to 1.8 times the present core on x64; small requests keep the saved call. A container shows the repair, an x64 screen has to confirm it. | [Bulk uploads](task-core-prototype.md#short-reads-of-a-bulk-upload) |
