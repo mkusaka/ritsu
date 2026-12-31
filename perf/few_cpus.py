@@ -12,8 +12,8 @@ def replay(rows, computes):
         raise ValueError('no recorded compute boundaries')
     measured, local, remote = [], [], []
     won = 0
-    for latency, off, service, after, queue, unmatched, rest, waker, _, ready in rows.values():
-        assert latency == off + service + after + queue + unmatched + rest
+    for latency, off, service, after, queue, unmatched, rest, waker, _, lag, ready, *_ in rows.values():
+        assert latency == off + service + after + queue + unmatched + rest + lag
         measured.append(latency)
         i = bisect_left(ends, ready)
         if waker is not None and i < len(ends) and ends[i] - ready < off:

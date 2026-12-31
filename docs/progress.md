@@ -4403,3 +4403,15 @@ skipped worker has to be available while all visited workers refuse. It is
 not a practical 64-bit load case. This is an arithmetic bound, not a time
 measurement. Next: check the native stop/refill/restart history and the
 retirement/callback composition without weakening their contracts.
+## 2026-12-31 — Two-CPU busy-worker attribution screen
+
+[Archived comparison and dispatch](busy-worker-arm.md). Across three ARM64
+hosts the lazy prototype's burst p99 was 117–162 µs higher than Tokio's;
+across three x64 hosts it was within 7 µs. The existing client generated
+different arrival patterns and the two server CPUs were SMT siblings only
+on x64. The new diagnostic retains the old workload and adds an evenly
+paced comparison, with request-level kernel and poll traces on two CPU
+lanes. Synthetic reducer checks verify accounting and reject broken joins;
+they do not verify kernel timestamps or establish a timing result. No
+production scheduler code changed. Which request stage accounts for the
+ARM64 excess when the client, compute polls and CPU placement qualify?

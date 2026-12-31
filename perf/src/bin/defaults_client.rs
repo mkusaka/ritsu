@@ -51,6 +51,8 @@ struct Seen {
     nanos: Vec<u64>,
     /// When each request of the window was sent, in nanoseconds from the start.
     sent: Vec<u64>,
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    trace: Vec<(u64, u64, u128, u128)>,
 }
 
 struct Peer {
@@ -106,6 +108,8 @@ async fn run(mut peer: Peer, options: Options, id: usize, start: Instant) -> See
     let begin = start + options.warm;
     let end = begin + options.window;
     let mut seen = Seen::default();
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    let trace = std::env::var_os("QUOTA_TRACE_DIR").is_some();
     if options.idle {
         tokio::time::sleep_until((end + Duration::from_millis(200)).into()).await;
         seen.owner = peer.exchange().await;
@@ -144,6 +148,18 @@ async fn run(mut peer: Peer, options: Options, id: usize, start: Instant) -> See
             seen.inside += 1;
         }
         if sent >= begin {
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            if trace {
+                use rustix::time::{clock_gettime, ClockId};
+                let time = clock_gettime(ClockId::Monotonic);
+                let ns = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
+                seen.trace.push((
+                    peer.sequence,
+                    ns,
+                    (done - sent).as_nanos(),
+                    (begun - sent).as_nanos(),
+                ));
+            }
             seen.nanos.push((done - sent).as_nanos() as u64);
             seen.sent.push((begun - start).as_nanos() as u64);
         }
@@ -286,6 +302,15 @@ fn main() {
         seen.extend(part);
     }
     assert_eq!(seen.len(), options.connections);
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    if let Some(dir) = std::env::var_os("QUOTA_TRACE_DIR") {
+        let path = std::path::PathBuf::from(dir).join("client-burst.tsv");
+        let mut out = io::BufWriter::new(std::fs::File::create(path).unwrap());
+        for (sequence, ns, latency, lag) in seen.iter().flat_map(|s| &s.trace) {
+            writeln!(out, "{sequence}\t{ns}\t{latency}\t{lag}").unwrap();
+        }
+        out.flush().unwrap();
+    }
     let inside: u64 = seen.iter().map(|s| s.inside).sum();
     let counts = || seen.iter().map(|s| s.inside);
     println!(

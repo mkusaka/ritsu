@@ -131,7 +131,8 @@ def build_prototypes(runtimes, counters=False, trace=False):
         env.pop("RITSU_TRIAL_LOOKOUT_HOLD", None)
         if variant in HOLD_ARMS and not commit:
             env["RITSU_TRIAL_LOOKOUT_HOLD"] = HOLD_ARMS[variant]
-        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
+        bins = ["--bin", "server"] if trace else ["--bins"]
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", *bins, "--features", features,
             "--target-dir", built(name, counters, trace), cwd=home, env=env)
 
 
@@ -426,6 +427,7 @@ BALANCE = [
     ("single-5000", 1000, SMALL, "=5000", "plain"),
     ("single-20000", 1000, SMALL, "=20000", "plain"),
     ("single-5000-64", 64, SMALL, "=5000", "plain"),
+    ("busy-worker-paced", 64, SMALL, "=5000", "busy"),
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
     ("rest-burst-64", 64, SMALL, "=rest-burst", "plain"),
 ]
@@ -534,11 +536,12 @@ def load_client(cpus, address, conns, payload, load, window, trace=None):
         command = [RELEASE / "multicore_client"] if trace is None else [
             "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "release" / "multicore_client"]
         return defaults.Child(cpus, *command, address, conns, payload, load[1:], WARM, window, 1)
-    return defaults.Child(cpus, defaults.BIN / "defaults_client", f"tcp:{address}", conns, payload, load, WARM, window)
+    command = [defaults.BIN / "defaults_client"] if trace is None else [
+        "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "burst" / "release" / "defaults_client"]
+    return defaults.Child(cpus, *command, f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus, quota=None, trace=None):
-    from swap_checks import quota_command, quota_stats, rates, snapshot
+def socket_sample(case, runtime, cpus, *, trace=None, settings=()):
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
     window = WINDOW if load == "closed" else PACED_WINDOW
@@ -558,7 +561,7 @@ def socket_sample(case, runtime, cpus, quota=None, trace=None):
         client.expect("connected")
         if trace is not None:
             trace.start(server.process.pid, int(address[0].rpartition(":")[2]))
-            if is_prototype(runtime):
+            if counted:
                 server.send("worker-counts")
                 trace.counts("before", server.expect("counted")[1])
         server.send("noise")
@@ -578,12 +581,12 @@ def socket_sample(case, runtime, cpus, quota=None, trace=None):
         _, lines = client.expect("done")
         if trace is not None:
             trace.threads("after", server.process.pid)
-            if is_prototype(runtime):
+            if counted:
                 server.send("worker-counts")
                 trace.counts("after", server.expect("counted")[1])
             server.send("quit")
             if server.process.wait(timeout=2):
-                raise defaults.Failure("server did not flush the quota trace")
+                raise defaults.Failure("server did not flush the trace")
     finally:
         for child in children:
             child.close()
@@ -601,12 +604,12 @@ def socket_sample(case, runtime, cpus, quota=None, trace=None):
         elif line[0] == "arrivals":
             row["sent"] = int(line[1])
             row["near"] = float(line[2])
+        elif line[0] == "busy":
+            row["client_busiest"] = max(map(float, line[1:]))
         elif line[0] == "average":
             row["mean_us"], row["p90_us"] = map(float, line[1:])
         elif line[0] == "lag":
             row["launch_p99_us"] = row["client_lag_us"] = float(line[3])
-        elif line[0] == "busy":
-            row["client_busiest"] = max(map(float, line[1:]))
         elif line[0] == "latency" and len(line) == 6:
             # multicore_client has no per-owner rows.
             row["latency_samples"] = int(line[1])
@@ -849,11 +852,14 @@ def measure(options):
                             from quota_trace import Trace, analyze
                             place = cpus[0][:1], cpus[1][:1]
                             control = socket_sample(case, runtime, place)
-                            trace = Trace(options.out / f"trace-{runtime}-{number}", cpus[0], cpus[1])
+                            spare = (cpus[0][1:] + cpus[1][1:])
+                            if not spare:
+                                raise defaults.Failure("quota trace needs a separate off-server tracer CPU")
+                            trace = Trace(options.out / f"trace-{runtime}-{number}", *place, spare[0])
                             (trace.path / "untraced.json").write_text(json.dumps(control) + "\n")
                             row = socket_sample(case, runtime, place, trace=trace)
                             (trace.path / "traced.json").write_text(json.dumps(row) + "\n")
-                            row.update(analyze(trace.path, row["latency_samples"]))
+                            row.update(analyze(trace.path, row["latency_samples"], cpus=place[0]))
                             row["untraced_p99_us"] = control["p99_us"]
                             row["trace_p99_ratio"] = row["p99_us"] / control["p99_us"]
                         else:
@@ -1466,7 +1472,7 @@ def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", "quota-trace", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost", "busy-trace"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -1553,6 +1559,9 @@ def main():
         return tighten(options.root)
     if options.rounds < 1:
         parser.error("rounds must be positive")
+    if options.group == "busy-trace":
+        import busy_worker
+        return busy_worker.measure(sys.modules[__name__], options)
     return counts(options) if options.group == "counts" else measure(options)
 
 

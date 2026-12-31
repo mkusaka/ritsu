@@ -39,11 +39,19 @@ fn listening(address: SocketAddr) {
     std::io::stdout().flush().unwrap();
 }
 
-fn compute() {
+fn busy_slice() -> Duration {
+    std::env::var("BASELINE_BUSY_US").map_or(SLICE, |value| {
+        let micros = value.parse().unwrap();
+        assert!(micros > 0);
+        Duration::from_micros(micros)
+    })
+}
+
+fn compute(slice: Duration) {
     #[cfg(all(target_os = "linux", feature = "quota-trace"))]
     quota_trace::compute(b'B');
     let start = Instant::now();
-    while start.elapsed() < SLICE {
+    while start.elapsed() < slice {
         std::hint::spin_loop();
     }
     #[cfg(all(target_os = "linux", feature = "quota-trace"))]
@@ -171,8 +179,9 @@ mod on_ritsu {
         commands(|| match mode {
             "busy" => {
                 let job = async {
+                    let slice = busy_slice();
                     loop {
-                        compute();
+                        compute(slice);
                         yield_now().await;
                     }
                 };
@@ -234,16 +243,24 @@ mod on_tokio {
     }
 
     pub fn run(workers: usize, payload: usize, mode: &str) {
-        let runtime = Builder::new_multi_thread()
-            .worker_threads(workers)
-            .enable_all()
-            .build()
-            .unwrap();
+        let mut builder = Builder::new_multi_thread();
+        builder.worker_threads(workers).enable_all();
+        #[cfg(all(feature = "quota-trace", tokio_unstable))]
+        {
+            if let Ok(ticks) = std::env::var("BASELINE_TOKIO_EVENT_INTERVAL") {
+                builder.event_interval(ticks.parse().unwrap());
+            }
+            if std::env::var_os("BASELINE_TOKIO_NO_LIFO").is_some() {
+                builder.disable_lifo_slot();
+            }
+        }
+        let runtime = builder.build().unwrap();
         runtime.spawn(accept(payload));
         commands(|| match mode {
             "busy" => drop(runtime.spawn(async {
+                let slice = busy_slice();
                 loop {
-                    compute();
+                    compute(slice);
                     yield_now().await;
                 }
             })),
@@ -293,8 +310,9 @@ mod on_smol {
         smol::spawn(accept(payload)).detach();
         commands(|| match mode {
             "busy" => smol::spawn(async {
+                let slice = busy_slice();
                 loop {
-                    compute();
+                    compute(slice);
                     yield_now().await;
                 }
             })
@@ -387,8 +405,9 @@ mod on_proto {
         commands(|| match mode {
             "busy" => runtime
                 .spawn(async {
+                    let slice = busy_slice();
                     loop {
-                        compute();
+                        compute(slice);
                         yield_now().await;
                     }
                 })
