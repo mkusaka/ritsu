@@ -593,6 +593,51 @@ fn header(
     }))
 }
 
+/// The admitted fields of a short final client data frame at a message boundary.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r.is_some() ==> ({
+        let (op, len, key) = r.unwrap();
+        &&& role == Role::Server && input.len() >= 6
+        &&& input@[0] == 129 || input@[0] == 130
+        &&& op == (if input@[0] == 129 { Opcode::Text } else { Opcode::Binary })
+        &&& input@[1] & 128u8 != 0 && len == (input@[1] & 127u8) && len < 126
+        &&& len <= limits.0 && len <= limits.1
+        &&& key == [input@[2], input@[3], input@[4], input@[5]]
+        &&& key@ == input@.subrange(2,6)
+    }),
+    no_unwind
+))]
+pub(super) fn short_masked(
+    input: &[u8],
+    role: Role,
+    limits: (usize, usize),
+) -> Option<(Opcode, usize, [u8; 4])> {
+    if !matches!(role, Role::Server) || input.len() < 6 {
+        return None;
+    }
+    let second = input[1];
+    let length = (second & 0x7f) as usize;
+    if matches!(input[0], 0x81 | 0x82)
+        && second & 0x80 != 0
+        && length < 126
+        && length <= limits.0
+        && length <= limits.1
+    {
+        let op = if input[0] == 0x81 {
+            Opcode::Text
+        } else {
+            Opcode::Binary
+        };
+        let key = [input[2], input[3], input[4], input[5]];
+        #[cfg(verus_only)]
+        proof! { assert(key@ =~= input@.subrange(2,6)); }
+        Some((op, length, key))
+    } else {
+        None
+    }
+}
+
 // Stop at the byte that completes or invalidates the header. In particular,
 // do not look for a payload byte to trigger an empty frame.
 #[cfg_attr(verus_only, verus_spec(r =>
@@ -642,23 +687,12 @@ pub(super) fn read_header(
 ) -> Result<(usize, Option<Frame>), ProtocolError> {
     #[cfg(verus_only)]
     proof! { reveal(ready); reveal(spec::scan); assert(input@.take(0) =~= Seq::<u8>::empty()); }
-    if *filled == 0 && !open && matches!(role, Role::Server) && input.len() >= 6 {
-        let second = input[1];
-        let length = (second & 0x7f) as usize;
-        if matches!(input[0], 0x81 | 0x82)
-            && second & 0x80 != 0
-            && length < 126
-            && length <= limits.0
-            && length <= limits.1
-        {
+    if *filled == 0 && !open {
+        if let Some((opcode, length, key)) = short_masked(input, role, limits) {
             let frame = Frame {
                 fin: true,
-                opcode: if input[0] == 0x81 {
-                    Opcode::Text
-                } else {
-                    Opcode::Binary
-                },
-                key: Some([input[2], input[3], input[4], input[5]]),
+                opcode,
+                key: Some(key),
                 length,
                 received: 0,
             };
@@ -671,7 +705,7 @@ pub(super) fn read_header(
             }
             // Keep the header for the same resumable decoder state as the byte path.
             h[0] = input[0];
-            h[1] = second;
+            h[1] = input[1];
             h[2] = input[2];
             h[3] = input[3];
             h[4] = input[4];

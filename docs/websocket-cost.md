@@ -326,6 +326,37 @@ both width boundaries and the tail with an unaligned input, existing output
 prefix and nonzero phase; the unchanged split and fragment tests cover
 resuming the decoder and leaving unrelated frames alone.
 
+## Cut 7: finish a buffered short binary frame directly
+
+When the decoder is between messages, one complete final masked short binary
+frame can be delivered without installing and clearing a resumable frame.
+Use the same `short_masked` admission as the header path and require the
+entire body in the current offer. The decoder allocates and unmasks the same
+owned payload and charges the same length; it does not include any suffix in
+the message or store the length before admission. Empty frames work too.
+An unfinished message, closed decoder, text, incomplete input or invalid
+header still goes through the streaming decoder. Its two error exits latch
+the error before returning, as the public decoder did previously. No new
+memory survives a suspension and no deadline or control behavior changes.
+
+The executable codec proof connects the direct result to `stream::run` for
+the exact prefix and proves nothing was delivered on the previous byte. A
+regression compares single cuts and byte-at-a-time input for two binary
+messages (one empty) followed by an invalid header, and refuses them if an earlier
+fragment is still open.
+
+In a `cargo +stable rustc --locked --release --target aarch64-unknown-linux-gnu
+-p ritsu-ws --lib -- --emit=asm` build, the binary
+route in `Decoder::decode` visits 72 static instructions versus 198 on the
+old route, excluding the common callee for mask/append. The selection of
+branches is for an idle server and a complete legal short binary frame. The
+function's stack adjustment is 112 versus 304 bytes (not total call depth).
+The fallback tail-branches to `advance` after dropping its own stack frame;
+it still pays the additional dispatch. Both builds call `decode` from
+`Inbound::step`. Predict about 126 fewer decoder instructions in that path,
+not 126 fewer ticks or a CPU/p99 gain. Refute with the matched 4-byte binary
+slopes and check the text, split-header and large workloads for degradation.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -337,11 +368,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-4`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-5`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with

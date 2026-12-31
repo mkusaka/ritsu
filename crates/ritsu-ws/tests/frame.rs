@@ -109,6 +109,33 @@ fn short_masked_headers_leave_the_next_frame_and_keep_both_limits() {
 }
 
 #[test]
+fn complete_short_binary_keeps_the_next_error_and_fragment_state() {
+    let mut bytes = encode(
+        Role::Client,
+        &[
+            (true, Opcode::Binary, b"\0\xff\0\xff"),
+            (true, Opcode::Binary, b""),
+        ],
+    );
+    bytes.extend_from_slice(b"\x89\x00"); // An unmasked ping, after both data messages.
+    let (events, error, _) = check_all_splits(Role::Server, &bytes);
+    assert_eq!(
+        events,
+        [
+            Event::Message(Message::Binary(b"\0\xff\0\xff".to_vec())),
+            Event::Message(Message::Binary(Vec::new())),
+        ]
+    );
+    assert_eq!(error, Some(E::Unmasked));
+
+    let mut fragmented = encode(Role::Client, &[(false, Opcode::Binary, b"part")]);
+    fragmented.extend_from_slice(&bytes);
+    let (events, error, _) = check_all_splits(Role::Server, &fragmented);
+    assert!(events.is_empty());
+    assert_eq!(error, Some(E::UnfinishedMessage));
+}
+
+#[test]
 fn control_frames_interleave_with_fragments_at_every_split() {
     for (from, to) in [(Role::Client, Role::Server), (Role::Server, Role::Client)] {
         let text = "a\u{20ac}\u{1f600}".as_bytes();
