@@ -111,7 +111,7 @@ class Intervals:
         return self.before(end) - self.before(start)
 
 
-def schedule(switches, wakes, tids):
+def schedule(switches, wakes, tids, sleeps=None):
     """R and R+ (preempted, TASK_REPORT_MAX) remain runnable across switches."""
     running, waiting, unknown, off = defaultdict(list), defaultdict(list), defaultdict(list), {}
     at, previous, _, state = switches[0]
@@ -130,6 +130,8 @@ def schedule(switches, wakes, tids):
                     runnable = start
                 else:
                     runnable = wakes[tid][at]
+                    if sleeps is not None:
+                        sleeps.append((tid, departed, runnable, start))
             waiting[tid].append((runnable, start))
         off[tid] = end, state
         running[tid].append((start, end))
@@ -197,6 +199,7 @@ def request_rows(path, ready, waiting, unknown, tids, lower, upper):
 
 def analyze(path, expected, *, replay=None):
     ready, wakes, waits, yields, switches = defaultdict(list), defaultdict(list), Counter(), Counter(), []
+    returns = []
     trace = [line.strip() for line in (path / 'kernel.txt').read_text().splitlines() if line.strip()]
     starts, ends = trace.count('start'), trace.count('end')
     if starts != 1 or ends != 1 or trace.index('start') >= trace.index('end'):
@@ -214,6 +217,8 @@ def analyze(path, expected, *, replay=None):
         elif kind == 'A':
             wakes[key].append(ns)
         elif kind == 'I':
+            if replay is not None:
+                returns.append((ns, key, rest[0]))
             waits[(key, 'events' if rest[0] > 0 else 'timeout' if rest[0] == 0 else 'error')] += 1
         elif kind == 'Y':
             yields[key] += 1
@@ -229,7 +234,8 @@ def analyze(path, expected, *, replay=None):
     if threads.keys() != after.keys():
         raise Failure('server thread population changed during trace')
     tids = set(map(int, threads))
-    running, waiting, unknown = schedule(switches, wakes, tids)
+    sleeps = [] if replay is not None else None
+    running, waiting, unknown = schedule(switches, wakes, tids, sleeps)
     rows, client, computes = request_rows(path, ready, waiting, unknown, tids, switches[0][0], switches[-1][0])
     if len(client) != expected or not client:
         raise Failure(f'client clock log contains {len(client)} of {expected} latency samples')
@@ -238,9 +244,10 @@ def analyze(path, expected, *, replay=None):
     tail = [rows[seq] for seq in cohort if seq in rows]
     if len(rows) < .995 * expected or len(tail) < .99 * len(cohort):
         raise Failure(f'request joins {len(rows)}/{expected}, p99 band {len(tail)}/{len(cohort)}')
-    if replay is not None:
-        return replay(rows, computes)
     first, last = min(end - d for end, d in client.values()), max(end for end, _ in client.values())
+    if replay is not None:
+        return replay(rows, computes, switches=switches, sleeps=sleeps, threads=threads,
+                      returns=returns, first=first, last=last)
     summary = {}
     for text, info in threads.items():
         tid = int(text)
