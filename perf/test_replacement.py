@@ -11,9 +11,11 @@ import unittest
 from unittest.mock import patch
 
 import baseline
+from defaults import Failure
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
 from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, small_load_ok
 from replacement_power import resample
+from swap_checks import help_waits
 
 SHA = 'a' * 64
 
@@ -36,7 +38,8 @@ class Replacement(unittest.TestCase):
         self.assertTrue(all('rounds=10' in c and 'hosts=[1,2,3,4,5,6,7,8,9,10]' in c for c in depth))
         self.assertTrue(all('rounds=8' in c and c.index('groups=["any"]') > 0 for c in confirm))
         free = [c for c in commands if c[3] == 'prototype.yml' and c not in depth + confirm]
-        self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in free))
+        quota = 'groups=["quota"]'
+        self.assertTrue(all(f'runtimes={DISPATCH_ARMS}' + f',{baseline.REPEAT}' * (quota in c) in c for c in free))
         owned = [c for c in commands if 'owned' in ' '.join(c)]
         self.assertTrue(owned and all(c[3] == 'multicore.yml' and 'candidate_layout=owned' in c for c in owned))
         self.assertEqual({w for c in owned for w in c if w.startswith('work=')}, {'work=rehearse', 'work=spread', 'work=set'})
@@ -118,6 +121,45 @@ class Replacement(unittest.TestCase):
         self.assertEqual((verdict(equal, rounds=8), verdict(equal, rounds=7)), (PASS, OPEN))
         self.assertEqual(verdict(equal, count=15), OPEN)
         self.assertEqual(verdict(equal, again=1.04), OPEN)
+
+    def test_only_the_arms_of_a_comparison_can_void_it(self):
+        limits, arms = dict(p99_us=('<', 1.1, 0)), (*ARMS[:3], baseline.REPEAT)
+
+        def verdict(*, again=1, broken=None, mine=1, both=False):
+            data = {h: {n: {a: dict(p99_us=v, ok=a != broken or n > 2) for a, v in zip(arms, (10, 20, 10 * mine, 10 * again), strict=True)}
+                        for n in range(10)} for h in range(15)}
+            return screened(data, arms[:3], limits, lambda r: r['ok'], count=15, both=both, repeat=arms[3])[0]
+
+        self.assertEqual([verdict(broken=a) for a in (None, *arms)], [PASS, OPEN, PASS, OPEN, OPEN])
+        self.assertEqual(verdict(broken=arms[1], both=True), OPEN)
+        self.assertEqual([verdict(again=r) for r in (1.09, 1.11, .92, .9)], [PASS, OPEN, PASS, OPEN])
+        self.assertEqual((verdict(mine=1.11), verdict(mine=1.11, broken=arms[1])), (MISS, MISS))
+
+    def test_help_needs_its_own_limit_and_the_planted_loss(self):
+        def text(wait_us, *, blocks=200, lost=0, throttled=0):
+            return f'{wait_us * 1000} {throttled} {wait_us // 100}\n' * (blocks - lost) + f'{lost} 100000 10000000000 {throttled * blocks}\n'
+
+        row = help_waits(text(50000, throttled=48000), 200)
+        self.assertEqual((row['p99_us'], row['held_p99_us'], row['free_p99_us'], row['per_second']), (50000, 2000, 0, 10000))
+        self.assertEqual(help_waits(text(2000, lost=1), 200), dict(lost=1))
+        with self.assertRaises(Failure):
+            help_waits(text(2000), 201)
+        key = ('quota', 'aarch64', 2, 'help-one-cpu')
+
+        def verdict(mine, *, plant=50000, lost=0, scene=key):
+            e = Evidence([], SHA)
+            for host in range(15):
+                for rnd in range(10):
+                    for arm in ('ritsu', baseline.REPEAT, 'tokio', baseline.CANDIDATE):
+                        ours = arm == baseline.CANDIDATE
+                        row = help_waits(text(mine if ours else 50000), 200) | dict(cpu_us=100, isolated=True)
+                        e.samples[scene][host][rnd][arm] = row | (dict(plant_held_us=plant, lost=lost) if ours else {})
+            with redirect_stdout(io.StringIO()):
+                return e.help(scene)
+
+        self.assertEqual([verdict(us) for us in (2100, 3100, 50000)], [PASS, MISS, MISS])  # The last is as good as the present core.
+        self.assertEqual((verdict(2100, plant=2100), verdict(2100, lost=1)), (OPEN, MISS))
+        self.assertEqual(verdict(2100, scene=(*key[:3], 'help-half-cpu')), OPEN)  # It was never throttled.
 
     def test_recorded_rounds_pass_when_equal_and_fail_with_a_planted_loss(self):
         cells = {}

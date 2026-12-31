@@ -460,6 +460,8 @@ RESCUE_STARTS = 500
 DEPTH = {"closed-166-64": 166, "closed-250-64": 250}
 DEPTH_ONE = {"closed-83-64": 83, "closed-125-64": 125}
 DEPTH_ARMS = ("ritsu", "tokio", CANDIDATE, f"{CANDIDATE}@h32")
+# The repeat of the present core in the quota group, and the blocks of one sample of its help cells.
+REPEAT, HELP_BLOCKS = "ritsu@again", 200
 # The paired cells of the replacement on free runners: rounds, and hosts for each cell.
 SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS = 10, 10, 15, 25
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
@@ -814,8 +816,16 @@ def measure(options):
         if WORKERS != 2 or (path / "cpu.max").read_text().split() != ["50000", "100000"]:
             raise SystemExit("quota requires two workers and a cgroup with cpu.max = 50000 100000")
         cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu", "quota-two-cpus")]
+        cases += [("help-one-cpu",), ("help-half-cpu",)]
 
         def take(case, runtime, cpus):
+            if case[0].startswith("help-"):
+                import swap_checks
+                number = len(list(options.out.glob(f"{case[0]}-{runtime}-*.log")))
+                return swap_checks.help_sample(
+                    program("probe", runtime), program("probe", runtime + "@0") if is_prototype(runtime) else None,
+                    cpus[0][:1], WORKERS, HELP_BLOCKS * options.window // 10000,
+                    options.out / f"{case[0]}-{runtime}-{number}.log", path if case[0] == "help-half-cpu" else None)
             if case[0] == "quota-two-cpus":
                 # Four workers on both server CPUs, which are siblings of one core on x64.
                 return socket_sample(case, f"{runtime}{':' if '@' in runtime else '@'}w4", cpus)
@@ -1570,7 +1580,7 @@ def main():
     if options.group in ("swap", "quota", "quota-trace"):
         if not LINUX or os.getenv("GITHUB_ACTIONS") != "true":
             parser.error("swap and quota timings require Linux Actions; use swap --smoke for a local check")
-        if any(name not in ("ritsu", "tokio") and name not in PROTOTYPES for name in options.runtimes):
+        if any(name not in ("ritsu", "tokio", REPEAT) and name not in PROTOTYPES for name in options.runtimes):
             parser.error("swap and quota require ritsu, tokio and/or a prototype without placement or watch overrides")
     unknown = {name for name in options.runtimes if name.partition("@")[0] not in RUNTIMES and not is_prototype(name)}
     if unknown:

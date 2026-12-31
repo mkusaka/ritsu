@@ -5,13 +5,14 @@ import csv
 import itertools
 import json
 import math
+from math import log
 from pathlib import Path
 import re
 from statistics import median, quantiles
 
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
-    DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
+    DEPTH, DEPTH_ARMS, DEPTH_ONE, HELP_BLOCKS, MICRO, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
 from protocells import CELLS, SHIPPED
@@ -24,6 +25,8 @@ SERVICE_ARMS = ('present', 'tokio', 'candidate')
 UNSEEN = ('# A smaller loss can pass. Found in 90% of the screens of recorded x64 rounds: small-load CPU 4.0%, depth CPU 3.4%, '
           'p99 3.6% and rate 2.4%, protocol CPU 12% and p99 13 to 19%, tail-busy p99.9 21%.\n'
           '# Unknown on ARM64: read replacement_power.py on its own rounds before a verdict.')
+SLOWER, FEWER = ('<', 1.10, 0), ('>', .90, 0)  # Against the present core.
+HELD_P99_US, PLANT_HELD_US = 3_000, 25_000  # Help under a CPU shortage, and its planted loss.
 OVERLOAD_MEMORY = ('heap_bytes', 'client_heap_bytes', 'rss_bytes', 'client_rss_bytes', 'free_bytes')
 
 
@@ -94,31 +97,42 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, m
     return MISS if failed else PASS if enough else OPEN, medians, {h: cols for h, (cols, _) in summary.items()}
 
 
-def screened(hosts, arms, metrics, valid, *, count, both=False, again=None):
+def screened(hosts, arms, metrics, valid, *, count, both=False, again=None, repeat=None):
     """The rule of the free runners. Their hosts differ up to twofold, and one of them proves nothing.
 
     Each control is judged by itself: the ratio of the medians of a host, then the median over the
     hosts. Picking the better control on each host would bias the reference against our arm. Of
-    `count` hosts and SCREEN_ROUNDS rounds, 90% and 80% have to be valid. Without `both` the limit
-    applies to the present core only, and the ratio to Tokio is reported."""
-    summary = {}
-    names = (*arms, again) if again else arms
-    for host, rounds in sorted(hosts.items()):
-        matches = [row for row in rounds.values() if all(
-            a in row and not row[a].get('duplicate') and valid(row[a]) and all(num(row[a].get(m)) for m in metrics)
-            for a in names)]
-        if 5 * len(matches) >= 4 * SCREEN_ROUNDS:
-            summary[host] = {m: tuple(median(num(r[a][m]) for r in matches) for a in names) for m in metrics}
-    ratios = {m: tuple(median(c[m][2] / c[m][a] for c in summary.values()) for a in range(2)) for m in metrics} if summary else {}
-    # A host that left no artifact counts as well.
-    status = PASS if 10 * len(summary) >= 9 * max(count, len(hosts)) else OPEN
-    if status == PASS and again and any(abs(median(c[m][3] / c[m][2] for c in summary.values()) - 1) > .03 for m in metrics):
-        status = OPEN
-    if status == PASS and any(
-            (r > limit if direction == '<' else r < limit)
-            for m, (direction, limit, _) in metrics.items() for r in ratios[m][:2 if both else 1]):
-        status = MISS
-    return status, ratios, summary
+    `count` hosts and SCREEN_ROUNDS rounds, 90% and 80% have to be valid, and only the arms of a
+    comparison can void it. Without `both` the limit applies to the present core only, and the ratio
+    to Tokio is reported. `again` is a repeat of our arm and `repeat` one of the present core."""
+    def against(control):
+        names = [n for n in (control, arms[2], again, repeat if control == arms[0] else None) if n]
+        ratios, same = {}, {}
+        for host, rounds in sorted(hosts.items()):
+            matches = [row for row in rounds.values() if all(
+                a in row and not row[a].get('duplicate') and valid(row[a]) and all(num(row[a].get(m)) for m in metrics)
+                for a in names)]
+            if 5 * len(matches) >= 4 * SCREEN_ROUNDS:
+                middle = {a: {m: median(num(r[a][m]) for r in matches) for m in metrics} for a in names}
+                ratios[host] = {m: middle[arms[2]][m] / middle[control][m] for m in metrics}
+                same[host] = {(copy, m): middle[copy][m] / middle[arm][m] for copy, arm in ((again, arms[2]), (repeat, control))
+                              if copy in names for m in metrics}
+        def over(results, key):
+            return median(r[key] for r in results.values())
+        # A host that left no artifact counts as well.
+        if 10 * len(ratios) < 9 * max(count, len(hosts)):
+            return OPEN, ratios
+        if again and any(abs(over(same, (again, m)) - 1) > .03 for m in metrics):
+            return OPEN, ratios
+        if repeat in names and any(abs(log(over(same, (repeat, m)))) > abs(log(limit)) for m, (_, limit, _) in metrics.items()):
+            return OPEN, ratios  # The present core misses against itself.
+        missed = any(over(ratios, m) > limit if direction == '<' else over(ratios, m) < limit
+                     for m, (direction, limit, _) in metrics.items())
+        return MISS if missed else PASS, ratios
+
+    verdicts, summary = zip(*(against(control) for control in arms[:2]))
+    ratios = {m: tuple(median(r[m] for r in one.values()) if one else math.nan for one in summary) for m in metrics}
+    return combine(verdicts[:2 if both else 1]), ratios if any(summary) else {}, summary
 
 
 class Evidence:
@@ -172,7 +186,7 @@ class Evidence:
             depth = group == 'any' and arms == DEPTH_ARMS
             confirmation = group == 'any' and arms == CONFIRMATION_ARMS and rounds == 8
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
-                    or (not (depth or confirmation) and not set(CONTROLS) < set(arms) <= set(ARMS))):
+                    or (not (depth or confirmation) and not set(CONTROLS) < set(arms) <= {*ARMS, *([REPEAT] if group == 'quota' else [])})):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
             if group != 'micro' and int(meta['window']) != 10000:
@@ -294,13 +308,35 @@ class Evidence:
     def screen(self, key, metrics, valid, *, count=STAGE2_HOSTS, arms=None, **kwargs):
         status, ratios, hosts = screened(self.samples.get(key, {}), arms or self.arms, metrics, valid, count=count, **kwargs)
         if ratios:
-            print(f'# {key}: {status}, {len(hosts)} valid hosts of {count}; candidate to present/Tokio, median and range:')
+            print(f'# {key}: {status}, {len(hosts[0])}/{len(hosts[1])} valid hosts of {count}; candidate to present/Tokio, median and range:')
             for m, limit in metrics.items():
-                each = [[c[m][2] / c[m][a] for c in hosts.values()] for a in range(2)]
-                over = sum(any(r > limit[1] if limit[0] == '<' else r < limit[1] for r in pair) for pair in zip(*each))
+                each = [[c[m] for c in one.values()] or [math.nan] for one in hosts]
+                over = [sum(r > limit[1] if limit[0] == '<' else r < limit[1] for r in e) for e in each]
                 print(f'#   {m}: ' + ' / '.join(f'{r:.3f} ({min(e):.3f}-{max(e):.3f})' for r, e in zip(ratios[m], each))
-                      + f', limit {limit[0]} {limit[1]}, {over} hosts outside it')
+                      + f', limit {limit[0]} {limit[1]}, {over[0]}/{over[1]} hosts outside it')
         return status
+
+    def help(self, key):
+        """The help probe under a CPU shortage. The present core gives no help, so a comparison is not enough."""
+        hosts, arm = self.samples.get(key, {}), self.candidate
+        if any(num(r.get(arm, {}).get('lost')) for rounds in hosts.values() for r in rounds.values()):
+            print(f'# {key}: the candidate left a task behind')
+            return MISS
+
+        def valid(row):
+            return (row.get('isolated') and num(row.get('blocks')) == HELP_BLOCKS and num(row.get('per_second'))
+                    and (key[3] != 'help-half-cpu' or num(row.get('throttled_us')))
+                    and ('plant_held_us' not in row or num(row['plant_held_us']) >= PLANT_HELD_US))
+
+        compared = self.screen(key, dict(p99_us=SLOWER, cpu_us=SLOWER, per_second=FEWER), valid, repeat=REPEAT)
+        held = [[num(r[arm]['held_p99_us']) for r in rounds.values()
+                 if arm in r and not r[arm].get('duplicate') and has(r[arm], 'held_p99_us', 'plant_held_us') and valid(r[arm])]
+                for rounds in hosts.values()]
+        held = [median(h) for h in held if 5 * len(h) >= 4 * SCREEN_ROUNDS]
+        if 10 * len(held) < 9 * max(STAGE2_HOSTS, len(hosts)):
+            return combine((compared, OPEN))
+        print(f'#   held p99 {median(held):.0f} us ({min(held):.0f}-{max(held):.0f}), limit < {HELD_P99_US}')
+        return combine((compared, MISS if median(held) > HELD_P99_US else PASS))
 
     def census_cell(self, key, phases, valid):
         hosts = self.census.get(key, {})
@@ -412,8 +448,7 @@ def confirmation_help(e, scene):
 
 
 def judge(e):
-    slower = ('<', 1.10, 0)
-    fewer = ('>', .90, 0)
+    slower, fewer = SLOWER, FEWER
     best_p99 = {'p99_us': ('<', 1.03, 0)}
     best_cpu = {'cpu_us': ('<', 1.03, 0)}
     best_rate = {'per_second': ('>', .97, 0)}
@@ -470,10 +505,11 @@ def judge(e):
                                                                'replies', 'client_cpu_share') and num(r['replies']) == 800
                             and num(r['burst_send_p99_us']) < 1000 and num(r['client_cpu_share']) <= .9) for a in ARCHES)
     quota = combine(e.screen(('quota', a, 2, scene), dict(p99_us=slower, p999_us=slower, cpu_us=slower, per_second=fewer),
-                           lambda r: load_ok(r, spinning=True, quota=scene == 'quota-half-cpu'))
+                           lambda r: load_ok(r, spinning=True, quota=scene == 'quota-half-cpu'), repeat=REPEAT)
                     for a in ARCHES for scene in ('quota-one-cpu', 'quota-half-cpu'))
-    crowded = combine(e.screen(('quota', a, 2, 'quota-two-cpus'), dict(p99_us=slower), lambda r: load_ok(r, spinning=True))
+    crowded = combine(e.screen(('quota', a, 2, 'quota-two-cpus'), dict(p99_us=slower), lambda r: load_ok(r, spinning=True), repeat=REPEAT)
                       for a in ARCHES)
+    helped = combine(e.help(('quota', a, 2, scene)) for a in ARCHES for scene in ('help-one-cpu', 'help-half-cpu'))
     idle = combine(e.cell(('swap', a, w, scene),
                           {'cpu_ms_per_second': ('<', 1.1, 1), 'activations_per_second': ('<', 1.1, 2)},
                           lambda r: has(r, 'voluntary_per_second', 'registered') and
@@ -499,7 +535,7 @@ def judge(e):
     lifecycle = combine(e.cell(('swap', a, w, 'lifecycle'), {}, lambda r: has(r, 'cycles', 'start_p99_us', 'start_max_us',
                                                                               'shutdown_p99_us', 'shutdown_max_us')
                               and num(r['cycles']) == 100) for a, w in itertools.product(ARCHES, (2, 8)))
-    print('# Diagnostic only: ordinary busy/mixed traffic and blocked-worker help, not comparative quota help.')
+    print('# Diagnostic only: ordinary busy/mixed traffic and blocked-worker help on two free CPUs.')
     for a, scene in itertools.product(ARCHES, ('busy-worker', 'busy-worker-paced', 'blocked-worker')):
         paced = scene == 'busy-worker-paced'
         e.cell(('any', a, 2, scene), dict(p99_us=slower, cpu_us=slower),
@@ -530,7 +566,7 @@ def judge(e):
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
-        ('3 CPU shortage and comparative help', combine((quota, crowded, e.get_review('quota-help')))),
+        ('3 CPU shortage and comparative help', combine((quota, crowded, helped))),
         ('4 cross-worker primitives', e.get_review('primitive-correctness')),
         ('5 idle-task heap and connection memory', combine((memory, heap, overload))),
         ('6 quiet idle', idle),

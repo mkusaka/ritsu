@@ -33,12 +33,20 @@ class Trial(unittest.TestCase):
         with TemporaryDirectory() as folder, patch.dict(os.environ, BASELINE_SERVER_CGROUP=folder), \
                 patch.object(bench, 'run'), patch.object(bench, 'processors', return_value=([0, 1], [2, 3])), \
                 patch('swap_checks.burst', return_value={'replies': 1}) as smoke, \
+                patch('swap_checks.help_sample', return_value={'checked': 1}) as short, \
                 patch.object(bench, 'socket_sample', return_value={'checked': 1}) as socket, \
                 patch.object(bench, 'rescue_probe', return_value={'checked': 1}) as help_probe:
             path = Path(folder)
             (path / 'cpu.max').write_text('50000 100000')
-            opts = SimpleNamespace(group='quota', runtimes=ARMS, only='.*', rounds=5, host=1, out=path)
+            opts = SimpleNamespace(group='quota', runtimes=ARMS, only='.*', rounds=5, host=1, out=path, window=10000)
             self.assertFalse(bench.measure(opts))
+            helped = Counter()
+            for call in short.call_args_list:
+                probe, plant, cpus, workers, blocks, raw, quota = call.args
+                self.assertEqual((cpus, workers, blocks), ([0], 2, 200))
+                self.assertEqual('PROTO_WATCH_US=0' in (plant or ()), 'proto' in probe)
+                helped[raw.name[:raw.name.index('-cpu')], quota] += 1
+            self.assertEqual(helped, Counter({('help-one', None): 5 * len(ARMS), ('help-half', path): 5 * len(ARMS)}))
             self.assertEqual(smoke.call_count, len(ARMS))
             cells = Counter()
             for call in socket.call_args_list:
