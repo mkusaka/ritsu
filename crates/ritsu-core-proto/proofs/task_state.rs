@@ -6,7 +6,8 @@
 //   of the future, so polls and destruction exclude each other (invariant 1)
 // - an accepted wake or abort leaves QUEUED set until the next Begin or the end,
 //   and while QUEUED is set the right exists outside the word. So whoever holds it
-//   cannot give it up without queueing it again (invariant 2, safety part)
+//   cannot give it up without queueing it again (invariant 2, safety part).
+//   proofs/token.rs carries this same Right through the worker queues.
 // - DONE is final. The future is destroyed once, the output is stored once, and
 //   exactly one of handle and finisher receives it (invariant 3)
 // - the waker cell has one owner at a time
@@ -28,7 +29,7 @@ use vstd::resource::ghost_var::*;
 use vstd::resource::Loc;
 
 #[path = "../src/state.rs"]
-mod state;
+pub(crate) mod state;
 use state::*;
 
 verus! {
@@ -171,7 +172,19 @@ pub struct Task<F, T, W> {
     shared: Tracked<AtomicInvariant<Ids, Shared<F, T, W>, Protocol>>,
 }
 
-// The one bridge to production: `apply` in src/task.rs maps a Change to the same
+// Between destruction and publishing DONE the roll can already release this task.
+pub tracked struct Retired<F,T> {
+    stage: PointsTo<Stage<F,T>>,
+    phase: GhostVar<Phase>,
+}
+impl<F,T> Retired<F,T> {
+    pub closed spec fn wf(self, k:Ids) -> bool {
+        self.stage.id() == k.stage && self.stage.value() is Output
+            && self.phase.id() == k.phase && self.phase@ == Phase::Running
+    }
+}
+
+// The one bridge to production: `apply` in src/task/word.rs maps a Change to the same
 // three operations. The operations below take the one that `word_change` returns.
 impl<F, T, W> Task<F, T, W> {
     pub closed spec fn k(&self) -> Ids { self.shared@.constant() }
@@ -200,11 +213,13 @@ impl<F, T, W> Task<F, T, W> {
     }
 
     // Any thread, at any time, any number of times.
-    pub fn wake(&self, abort: bool) -> (out: (bool, Tracked<Option<Right<F, T>>>))
+    pub fn wake(&self, abort: bool) -> (out: (bool, Tracked<Option<Right<F, T>>>, Ghost<Phase>))
         requires self.wf(),
         ensures out.0 == out.1@.is_some(), out.0 ==> out.1@.unwrap().wf(self.k(), Phase::Queued),
+            out.0 == (out.2@ is Idle),
     {
         let old;
+        let ghost mut before = Phase::Idle;
         let tracked mut right: Option<Right<F, T>> = None;
         let op = if abort { Op::Abort } else { Op::Wake };
         let change = word_change(op);
@@ -214,6 +229,7 @@ impl<F, T, W> Task<F, T, W> {
             let bits = match change { Change::Set(bits) => bits, _ => 0 };
             old = self.word.fetch_or(Tracked(&mut s.word), bits);
             proof {
+                before = s.phase@;
                 s.woken@ = true;
                 if gains_right(old) {
                     let tracked mut r = s.right.tracked_take();
@@ -223,11 +239,11 @@ impl<F, T, W> Task<F, T, W> {
                 }
             }
         });
-        (must_queue(old), Tracked(right))
+        (must_queue(old), Tracked(right), Ghost(before))
     }
 
     // The holder of a queued right.
-    fn begin(&self, Tracked(right): Tracked<&mut Right<F, T>>) -> (old: u32)
+    pub fn begin(&self, Tracked(right): Tracked<&mut Right<F, T>>) -> (old: u32)
         requires self.wf(), old(right).wf(self.k(), Phase::Queued),
         ensures final(right).wf(self.k(), Phase::Running), may_begin(old),
     {
@@ -246,7 +262,7 @@ impl<F, T, W> Task<F, T, W> {
         old
     }
 
-    fn pause(&self, Tracked(right): Tracked<Right<F, T>>) -> (out: (bool, Tracked<Option<Right<F, T>>>))
+    pub fn pause(&self, Tracked(right): Tracked<Right<F, T>>) -> (out: (bool, Tracked<Option<Right<F, T>>>))
         requires self.wf(), right.wf(self.k(), Phase::Running),
         ensures out.0 == out.1@.is_some(), out.0 ==> out.1@.unwrap().wf(self.k(), Phase::Queued),
     {
@@ -274,17 +290,23 @@ impl<F, T, W> Task<F, T, W> {
         (must_requeue(old), Tracked(kept))
     }
 
-    // Destroy the future, publish the output, and deliver both. Returns the waker to
-    // call and the output that nobody wants.
-    fn finish(&self, output: T, Tracked(right): Tracked<Right<F, T>>) -> (out: (Option<W>, Option<T>))
+    pub fn destroy(&self, output: T, Tracked(right): Tracked<Right<F, T>>) -> (out: Tracked<Retired<F,T>>)
         requires self.wf(), right.wf(self.k(), Phase::Running),
+        ensures out@.wf(self.k()),
     {
         let tracked mut right = right;
         let future = self.stage.replace(Tracked(&mut right.stage), Stage::Empty);
         assert(future is Future);
         let none = self.stage.replace(Tracked(&mut right.stage), Stage::Output(output));
         assert(none is Empty);
-        let tracked Right { stage, mut phase } = right;
+        let tracked Right { stage, phase } = right;
+        Tracked(Retired { stage, phase })
+    }
+
+    pub fn publish(&self, Tracked(retired): Tracked<Retired<F,T>>) -> (out: (Option<W>, Option<T>))
+        requires self.wf(), retired.wf(self.k()),
+    {
+        let tracked Retired { stage, mut phase } = retired;
         let tracked mut stage: Option<PointsTo<Stage<F, T>>> = Some(stage);
         let tracked mut waker: Option<PointsTo<Option<W>>> = None;
         let old;
@@ -313,6 +335,12 @@ impl<F, T, W> Task<F, T, W> {
             }
         } else { None };
         (notify, unwanted)
+    }
+
+    fn finish(&self, output:T, right:Tracked<Right<F,T>>) -> (Option<W>,Option<T>)
+        requires self.wf(), right@.wf(self.k(),Phase::Running),
+    {
+        self.publish(self.destroy(output,right))
     }
 
     // One turn of the holder. `poll` stands for the code of a user, which gets the

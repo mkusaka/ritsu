@@ -1,0 +1,115 @@
+//! HTTP/1.1 server fixture. The counting and timing peers are separate processes.
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::TokioIo;
+use ritsu_http::{proto::Status, Response, ServerConnection};
+use std::{io, net::TcpListener};
+
+const UPLOAD: [u8; 1024] = [b'u'; 1024];
+const DOWNLOAD: [u8; 1024] = [b'd'; 1024];
+
+async fn native(socket: std::net::TcpStream) {
+    let stream = ritsu::io::TcpStream::from_std(socket).unwrap();
+    ServerConnection::new(stream, Default::default())
+        .run(&|mut exchange| async move {
+            let response = match exchange.request().target.as_str() {
+                "/" => Response::new(Status::OK),
+                "/in" => {
+                    let mut seen = 0;
+                    let mut data = [0; 1024];
+                    loop {
+                        let n = exchange.read(&mut data).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        assert_eq!(data[..n], UPLOAD[seen..seen + n]);
+                        seen += n;
+                    }
+                    assert_eq!(seen, UPLOAD.len());
+                    Response::new(Status::OK)
+                }
+                "/out" => Response::new(Status::OK).body(DOWNLOAD.to_vec()),
+                target => panic!("unexpected target {target}"),
+            };
+            exchange.respond(response).await
+        })
+        .await
+        .unwrap();
+}
+
+async fn reference(socket: std::net::TcpStream) {
+    let stream = TokioIo::new(tokio::net::TcpStream::from_std(socket).unwrap());
+    let service = hyper::service::service_fn(
+        |mut request: hyper::Request<hyper::body::Incoming>| async move {
+            let reply = match request.uri().path() {
+                "/" => Bytes::new(),
+                "/in" => {
+                    let mut seen = 0;
+                    while let Some(frame) = request.body_mut().frame().await {
+                        let data = frame?.into_data().expect("unexpected trailers");
+                        assert_eq!(data[..], UPLOAD[seen..seen + data.len()]);
+                        seen += data.len();
+                    }
+                    assert_eq!(seen, UPLOAD.len());
+                    Bytes::new()
+                }
+                "/out" => Bytes::from_static(&DOWNLOAD),
+                target => panic!("unexpected target {target}"),
+            };
+            Ok::<_, hyper::Error>(hyper::Response::new(Full::new(reply)))
+        },
+    );
+    hyper::server::conn::http1::Builder::new()
+        .serve_connection(stream, service)
+        .await
+        .unwrap();
+}
+
+fn accept(socket: io::Result<std::net::TcpStream>) -> io::Result<std::net::TcpStream> {
+    let socket = socket?;
+    socket.set_nodelay(true)?;
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let runtime = args.next().expect("h1_screen ritsu|tokio [--once]");
+    let once = args.next().is_some_and(|arg| {
+        assert_eq!(arg, "--once");
+        true
+    });
+    assert!(args.next().is_none());
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    match runtime.as_str() {
+        "ritsu" => {
+            let rt = ritsu::Runtime::builder().workers(2).capacity(64).build()?;
+            println!("listen,{},{}", std::process::id(), port);
+            for incoming in listener.incoming() {
+                let task = rt.spawn(native(accept(incoming)?)).unwrap();
+                if once {
+                    rt.block_on(task).unwrap();
+                    break;
+                }
+                task.detach();
+            }
+        }
+        "tokio" => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()?;
+            println!("listen,{},{}", std::process::id(), port);
+            for incoming in listener.incoming() {
+                let task = rt.spawn(reference(accept(incoming)?));
+                if once {
+                    rt.block_on(task).unwrap();
+                    break;
+                }
+            }
+        }
+        _ => panic!("unknown runtime {runtime}"),
+    }
+    Ok(())
+}

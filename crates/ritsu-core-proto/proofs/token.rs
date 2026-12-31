@@ -13,6 +13,15 @@ mod sleep;
 use std::sync::Mutex;
 #[path = "../src/token.rs"]
 mod token;
+use token::{EMPTY, PARKED};
+use self::{Location as AtomicBool, Sc as AtomicU8};
+#[path = "../src/seat.rs"]
+mod seat;
+#[allow(dead_code, unused_attributes)]
+mod task_state;
+#[allow(dead_code, unused_attributes)]
+mod closing;
+include!("support/delivery.rs");
 fn main() {}
 
 // One location in the SC order. The production alias is a shared atomic reference.
@@ -23,6 +32,7 @@ verus! {
 #[derive(Clone, Copy)]
 struct Location { value: bool }
 impl Location {
+    fn new(value:bool) -> (out:Self) ensures out.value == value { Self { value } }
     fn store(&mut self, b: bool, _: Order) ensures final(self).value == b { self.value = b; }
     fn load(&self, _: Order) -> (b:bool) ensures b == self.value { self.value }
 }
@@ -51,6 +61,8 @@ impl Mask {
 }
 
 impl Sc {
+    fn new(value:u8) -> (out:Self) ensures out.value == value { Self { value } }
+    fn load(&self, _:Order) -> (out:u8) ensures out == self.value { self.value }
     fn swap(&mut self, next: u8, _: Order) -> (was: u8)
         ensures was == old(self).value, final(self).value == next,
     {
@@ -286,7 +298,22 @@ fn begin<T,R>(m:&Mutex<Queue<T,R>>, bits:Mask, word:Sc, bed:Location, w:usize) -
         hands:Vec::new(), call:None, ring:None, endpoint:None })
 }
 
-enum Action<T> { Push(T,bool), Batch, Tell, Park(bool), Call, Ring }
+// The plain sleep need not test the bit again. A competing claimant can
+// already hold the wake when the owner makes its last locked observation.
+fn last_look<T,R>(q:&Queue<T,R>,bits:Mask,word:Sc,bed:Location,w:usize,call:Option<sleep::Wake>)
+    -> (out:Option<Flight>)
+    requires w < 64, fits(q), word.value == 0 || word.value == 2,
+        covered(bits,w,false,call is Some,word.value == 2), call is Some ==> call->0.worker == w,
+    ensures out.is_some() == (q.size() == 0),
+        out is Some ==> out->0.valid(w) && !out->0.waiting && out->0.issued@ == 0
+            && out->0.call == call && out->0.word.value == word.value,
+{
+    if q.len() != 0 { return None; }
+    Some(Flight { bits,word,bed,waiting:false,destination:false,issued:Ghost(0nat),
+        hands:Vec::new(),call,ring:None,endpoint:None })
+}
+
+enum Action<T> { Push(T,bool), Batch, Tell, Park(bool), Claim, Call, Notify, Ring }
 
 // Any number of these steps, in any order, until take ends this wait.
 // The induction records concrete obligations, not just a Boolean that a
@@ -301,7 +328,11 @@ fn advance<T,R>(m:&Mutex<Queue<T,R>>, w:usize, f:&mut Flight, tasks:&mut Vec<T>,
         action is Push && back is None ==> final(f).issued@ == old(f).issued@ + 1,
         action is Batch && old(tasks)@.len() > 0 && final(tasks)@.len() == 0 ==> final(f).issued@ == old(f).issued@ + 1,
         action is Tell && old(f).hands@.len() > 0 ==> final(f).hands@.len() + 1 == old(f).hands@.len(),
-        action is Call && old(f).call is Some && old(f).waiting ==> final(f).requested(),
+        action is Claim ==> final(f).call is Some || final(f).word.value == 2,
+        ((action is Call && old(f).call is Some) || action is Notify) ==> final(f).word.value == 2
+            && (final(f).waiting ==> final(f).requested()),
+        action is Park ==> final(f).waiting == (old(f).word.value == 0),
+        action is Park && old(f).word.value == 2 ==> !final(f).waiting && final(f).word.value == 2,
         action is Ring && old(f).ring is Some ==> final(f).endpoint is Some && final(f).ring is None,
         old(f).waiting ==> final(f).waiting && final(f).destination == old(f).destination,
         final(f).waiting && final(f).issued@ > 0 ==> final(f).hands@.len() > 0 || final(f).call is Some
@@ -337,12 +368,24 @@ fn advance<T,R>(m:&Mutex<Queue<T,R>>, w:usize, f:&mut Flight, tasks:&mut Vec<T>,
             f.destination = dest;
             f.waiting = park_at(&mut f.bed,&mut f.word,dest);
         },
+        Action::Claim => {
+            proof { cleared(f.bits.value,w as u64,w as u64); }
+            if let Some(call) = sleep::take_asleep(&mut f.bits,w) {
+                f.call = Some(call);
+            }
+        },
         Action::Call => {
             if let Some(call) = f.call.take() {
                 if let Some(ring) = dispatch(&mut f.word,call,w,Ghost(f.waiting),Ghost(pending),
                         Ghost(requested),f.bits,Ghost(n),Ghost(left)) {
                     f.ring = Some(ring);
                 }
+            }
+        },
+        // Shutdown and independent notices need not have claimed the bit.
+        Action::Notify => {
+            if let Some(ring) = sleep::set_token(&mut f.word,w) {
+                f.ring = Some(ring);
             }
         },
         Action::Ring => {
@@ -368,6 +411,14 @@ fn advance<T,R>(m:&Mutex<Queue<T,R>>, w:usize, f:&mut Flight, tasks:&mut Vec<T>,
     }
     back
 }
+
+// If take does not see the notification, the owner has already left
+// the wait and a publication still has a teller or a call in flight.
+fn consume(mut f:Flight,w:usize) -> (seen:bool)
+    requires w < 64, f.valid(w),
+    ensures seen == (f.word.value == 2), f.requested() ==> seen,
+        f.issued@ > 0 && !seen ==> f.hands@.len() > 0 || f.call is Some,
+{ token::take(&mut f.word) }
 
 enum Step { Park, Publish, Take }
 

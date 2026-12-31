@@ -4503,9 +4503,6 @@ the pinned dependency, not a new end-to-end trim or its timing. Stream
 contracts and proofs are unchanged. Reopen if a non-reading, non-growing
 upstream trim can be paired with a pre-close idle notification without
 adding work to active waits.
-are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
-closes the public retry gap in a new rehearsal, and the matched protocol/CPU
-rows on the actual replacement.
 
 ## WebSocket echo cost
 
@@ -4771,3 +4768,20 @@ on main and 1,968 here; the connection stays at 864. That is a layout, not the
 allocator total that the 2,509-byte limit applies to, so the `counts` suite still
 has to pass on Linux. No speed was measured. Next: the
 [paired screen](websocket-cost.md#deciding-screen-on-free-linux-runners).
+
+## Moving-core wake and shutdown
+
+2026-12-31 — [Delivery and drainage](core-delivery.md) links the last locked
+look to production queue, seat and token decisions. Verus also checks the
+real slab, cancellation cursor, pinned count, final closer transfer and
+ordinary external shutdown result. A temporal proof derives zero occupied
+slots and no pending closer from fair retirement, pinned reporting and
+ring service. It does not promise that user code returns or that an expired
+shutdown succeeds. No scheduler rule changed.
+
+Reproduce with `bash scripts/check.sh affected`. The production controls
+reject parking over a notification and skipping a live slot, among other
+faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
+`closing_check`, `shutdown`, `shutdown_compat` and library `retirement`
+checks are tests, not proofs. Next: connect the native header and callback
+histories to the checked cuts rather than assuming that mapping.

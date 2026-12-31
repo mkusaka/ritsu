@@ -288,7 +288,7 @@ Kani, is **not** a proof beyond the stated domain.
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
 | [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir) in Checks; upstream CTest stays manual. No unbounded retry or service claim. |
 | [herd7 7.58](https://github.com/herd/herdtools7/releases/tag/7.58) (pinned) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | [Release cuts](#compiled-memory-checks) on ARM64 and x86-64, including negative controls. |
-| [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Five finite systems](system-models.md), fair cycles in TLC and separate safety in Apalache, inductive for two of them. Rust tests replay selected TLC paths. |
+| [TLC 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | [Five finite systems](system-models.md), fair cycles in TLC and separate safety in Apalache, inductive for two of them. Rust tests replay selected TLC paths. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | [Scope observer](../scripts/models/Delivery.p) versus successor return, corresponding to two orders in the handoff replay. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | [Stream place](../scripts/models/stream/src/main.rs): execute the actual buffer and competing receive at the send cut. |
 | [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | [Credit updates and HTTP/2 preface scan](#independent-rust-contracts); no native calls. |
@@ -358,7 +358,8 @@ thread/cell operations, not another production implementation.
 
 ## Compiled memory checks
 
-Run `python3 scripts/checkers/atomics.py` for the source inventory. For the
+Run `python3 scripts/checkers/atomics.py` for the source inventory; `check.sh
+affected` includes it, because it needs no tool. For the
 bounded checks use `bash scripts/bootstrap.sh --herd` then
 `python3 scripts/checkers/herd.py`. Use an arm64 Mac or x86-64 Linux with
 OCaml, make, pkg-config, GMP headers, Python 3.11+ and stable Rust with both
