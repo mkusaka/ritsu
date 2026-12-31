@@ -1,0 +1,40 @@
+# Native HTTP/2 request cost
+
+## Criteria before counting
+
+Compare cleartext native HTTP/2 with Hyper 1.13.1 / h2 0.4.21 over the
+same one-worker Ritsu runtime and TCP sockets. A separate peer uses a
+warmed TCP_NODELAY connection. The reference sets the native initial receive
+windows (65,535 per stream and 1 MiB per connection); default native abuse,
+assembly, header, queue and timing bounds remain in force. The peer checks
+200, END_STREAM and exact response bytes; the handlers check the complete
+upload. GET has one ordinary field (in addition to the pseudo-fields), or
+30 distinct fields with equal-length values. Also count a 1 KiB response,
+a 16 KiB upload, a GET/1 depth-32 train, and a 100-stream GET/1 burst on one
+connection. A train or burst submits all requests before awaiting replies.
+
+On Linux ARM64 in Docker, use ordinary release code with fixed ELF addresses
+and unwind tables. Count only the server process's user-space instructions
+with Callgrind. Compare 128/256/512 verified requests (400/800/1,600 for the
+100-stream case); flag >5% disagreement between the early and late slopes.
+Rank exclusive emitted functions; inlined work belongs to its emitted body,
+and shared copy and allocator functions do not identify their callers.
+Instructions exclude kernel work, time, and cache and branch costs. A drop in
+a local function can identify redundant work without settling the total.
+
+Look for repeated work on ordinary fields, assembly copies for unsplit
+HEADERS, and repeated stream-accounting work. Do not weaken abuse, rapid-reset,
+CONTINUATION, HPACK or window limits, change handler/reply retirement, or
+infer a speedup from instruction counts. A cut that moves work must charge
+both old and new paths. The unchanged peer and corpus tests, affected proofs
+and the paired screen are separate evidence.
+
+For adoption, use the same validity and paired thresholds as the HTTP/1
+screen: three free Linux hosts per architecture, rotated arms, a matched
+control, a byte-identical duplicate, actual main and Hyper on Ritsu. No
+verdict with missing/invalid cells, client saturation or duplicate drift
+(3% CPU/throughput or 5% p99). Require no control-relative regression of
+that magnitude on any host, and a benefit of that magnitude in the same
+cell on both architectures. Main and Hyper provide context, not substitutes
+for the matched control. Report CPU/request, throughput and p99 in both
+windowed and paced loads.

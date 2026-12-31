@@ -18,6 +18,7 @@ ritsu = { path = "../../crates/ritsu" }
 ritsu-compat = { path = "../../crates/ritsu-compat", features = ["hyper", "tokio-io"] }
 ritsu-http = { package = "ritsu-http-replay", path = "../h2-server", features = ["unstable-h2"] }
 ritsu-tls = { path = "../../crates/ritsu-tls" }
+rustix = { version = "1", features = ["time"] }
 stats_alloc = "0.1"
 tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
