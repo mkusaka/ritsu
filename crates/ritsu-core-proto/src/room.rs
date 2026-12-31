@@ -650,6 +650,49 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
+    fn claiming_a_served_ticket_retires_the_unused_waker_after_unlocking() {
+        use std::{
+            cell::RefCell,
+            task::{RawWaker, RawWakerVTable},
+        };
+
+        thread_local! {
+            static PROBE: RefCell<Option<(Arc<Room>, bool)>> = const { RefCell::new(None) };
+        }
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &OPS)
+        }
+        fn retire(_: *const ()) {
+            PROBE.with_borrow_mut(|probe| {
+                if let Some((room, unlocked)) = probe {
+                    *unlocked = room.state.try_lock().is_ok();
+                }
+            });
+        }
+        static OPS: RawWakerVTable = RawWakerVTable::new(clone, |_| {}, |_| {}, retire);
+
+        let room = Arc::new(Room::new(1));
+        assert!(room.try_take(1));
+        let mut take = std::pin::pin!(room.take(1));
+        assert!(take
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        room.give_back(1).run();
+        // A raw waker can run code on every drop, not just when its last clone is gone.
+        PROBE.set(Some((room.clone(), false)));
+        // SAFETY: the vtable ignores the pointer and uses only thread-local state.
+        let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
+        assert_eq!(
+            take.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Ok(()))
+        );
+        let (_, unlocked) = PROBE.take().unwrap();
+        assert!(unlocked, "unused waker retired under the room lock");
+    }
+
+    #[test]
     fn a_refill_keeps_the_balance_for_extreme_batches() {
         for batch in [usize::MAX, 0] {
             let room = Room::with_batch((STOPPED + 1) as usize, 1, batch);
