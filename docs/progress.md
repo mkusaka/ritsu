@@ -4765,7 +4765,7 @@ path, and no test fails without them. `Upgraded` does not pass the capability on
 so a WebSocket accepted through ritsu-http still polls its flush. The screen
 uses a plain `TcpStream` and says nothing about that case.
 
-The affected checks passed 9/9, including Kani with its planted defects. Stable
+The affected checks passed 13/13, including Kani with its planted defects. Stable
 1.101.0 compiles the echo task of `counts websocket` for x86_64 Linux to 1,984 bytes
 on main and 1,968 here; the connection stays at 864. That is a layout, not the
 allocator total that the 2,509-byte limit applies to, so the `counts` suite still
