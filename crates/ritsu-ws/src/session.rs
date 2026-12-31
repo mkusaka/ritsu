@@ -394,6 +394,11 @@ impl Outbound {
     /// Accept a whole message or nothing.
     pub(crate) fn queue(&mut self, payload: Payload<'_>) -> Result<(), Error> {
         self.has_room()?;
+        self.queue_checked(payload)
+    }
+
+    /// Append immediately after `has_room` succeeded, without an intervening state change.
+    pub(crate) fn queue_checked(&mut self, payload: Payload<'_>) -> Result<(), Error> {
         let bytes = payload.as_bytes();
         let frames = outgoing::needed(bytes.len(), self.fragment_size);
         // The only step that can fail comes before the first change.

@@ -228,8 +228,13 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// two apart. Call the three steps yourself to avoid the question.
     pub async fn send(&mut self, message: impl Into<Payload<'_>>) -> Result<(), Error> {
         let payload = message.into();
-        self.ready().await?;
-        self.queue(payload)?;
+        if self.link.out.has_room()? {
+            self.link.out.queue_checked(payload)?;
+        } else {
+            self.flush().await?;
+            // Read-ahead can close the connection while this flush waits.
+            self.queue(payload)?;
+        }
         self.flush().await
     }
 

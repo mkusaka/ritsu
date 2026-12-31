@@ -254,6 +254,34 @@ fn a_delivered_message_is_not_reported_as_failed() {
 }
 
 #[test]
+fn send_checks_admission_again_after_a_flush_reads_close() {
+    let mut config = quiet();
+    config.write_buffer = 1;
+    config.close_timeout = Duration::from_secs(1);
+    let (mut peer, mut socket) = server(SMALL, config);
+    run(async {
+        feed(&mut peer, CLOSE).await;
+        socket.queue(&BIG[..]).unwrap();
+        {
+            let mut send = std::pin::pin!(socket.send("not accepted"));
+            assert!(common::poll_times(1, send.as_mut()).await.is_none());
+            // Let the blocked write's slice expire before the peer drains it.
+            sleep(Duration::from_millis(25)).await;
+            assert!(common::poll_times(1, send.as_mut()).await.is_none());
+            let mut bytes = [0; BIG.len() + 6];
+            let (result, drained) =
+                join(send, Transfer::new(&mut bytes[..]).read_exact(&mut peer)).await;
+            assert!(matches!(result, Err(Error::Closed)));
+            drained.unwrap();
+            assert_eq!(&bytes[..4], b"\x82\x7e\x03\xe8");
+            assert_eq!(&bytes[4..4 + BIG.len()], &BIG);
+            assert_eq!(&bytes[4 + BIG.len()..], b"\x88\x00");
+        }
+        assert_eq!(socket.accepted(), 1);
+    });
+}
+
+#[test]
 fn admission_counts_the_chunk_that_the_receiver_writes() {
     // L4. Two messages of 94 encoded bytes pass a mark of 100, not three.
     let mut config = quiet();

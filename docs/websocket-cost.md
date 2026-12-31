@@ -251,6 +251,28 @@ a single server read. The 1.20× target at the old reference of 1,775 Ir is
 2,130 Ir (904 fewer than 3,034). Recompute from the matched Tokio arm. The
 instruction target and the CPU/p99 adoption screen are independent.
 
+## Cut 4: do not repeat admission without a state change
+
+The undivided `send` previously called `ready` then `queue`, both of which
+checked stopped output, closing and acceptance-counter exhaustion. If the
+first check finds room, no operation or suspension intervenes before append;
+use its result once. If a flush for room is needed, use the checked queue
+path afterwards. Read-ahead may have accepted the peer's close in that
+flush. A new regression drains one previously queued message and the close
+reply while requiring the waiting send to reject its new message. Split
+senders and public `ready`, `queue` and `flush` keep their existing checks.
+The verified append, chunk installation and partial-write cursor do not
+change. Source reasoning and the regression cover the two new call paths;
+the generated `send` future is not itself verified.
+
+Predicted saving: 20–60 Ir per ready send, zero while flushing for room. Count
+on the same workload; noise or a matching/regressing late slope refutes a
+whole-exchange gain. This does not remove the flush poll. The TCP flush in
+the benchmark is a no-op, but a TLS or buffered byte stream can suspend,
+return an error, or hold the final close frame there. Treating those bytes
+as delivered would be wrong. A socket-specific public capability or batching
+replies that the application did not queue together is outside this cut.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref. For the
