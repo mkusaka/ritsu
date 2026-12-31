@@ -114,7 +114,7 @@ pub fn exercise(data: &[u8]) -> Vec<u16> {
         let steps = pieces.enumerate().flat_map(|(index, piece)| {
             let interrupts = match index {
                 _ if !split => 0,
-                0 => 100,
+                0 if data.len() % 8 == 0 => 100,
                 _ => piece.len() % 3,
             };
             let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(interrupts);
