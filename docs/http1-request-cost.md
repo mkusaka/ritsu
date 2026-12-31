@@ -343,3 +343,14 @@ row stayed at 40,961. The admission ceiling alone would not catch that
 increase. Restore the forwarding block and keep the existing ownership and
 panic boundary. These are allocation counts, not timing or a claim that a
 particular future field accounts for every measured byte.
+
+After restoring the forwarding block, compare separately built stable debug
+`idle_memory` test binaries at `78540b86` and the retained candidate. Twelve
+alternating runs gave medians of 15,264 and 15,200 live bytes per connection
+(paired median −66 bytes), with two high candidate snapshots. In temporary
+archived copies, `size_of` of the TCP
+`Core` and return `Desk` was 328 and 40 bytes on both revisions;
+`size_of_val` of `run_staged` with a boxed empty-reply handler was 1,520 on
+both. Idle buffer release and handler lifetime rules are unchanged. The
+layout check is exact for this monomorphization; the live counts are noisy
+snapshots that include the runtime.
