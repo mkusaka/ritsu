@@ -90,6 +90,7 @@ pub type Job = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 /// of the whole sample.
 pub fn help(
     count: usize,
+    armed: bool,
     start: impl Fn(Job),
     spawn: fn(Job),
     pause: fn(Duration) -> Job,
@@ -101,8 +102,10 @@ pub fn help(
         stop: AtomicBool::new(false),
     });
     let (begun, before) = (Instant::now(), marks.read().0);
-    // As in a server, a timer is always armed. A worker without any reads its clock less often.
-    start(pause(FAR));
+    // A server always has a timer or a socket. A worker without any reads its clock less often.
+    if armed {
+        start(pause(FAR));
+    }
     let (stopped, computed) = channel();
     let seen = marks.clone();
     start(Box::pin(async move {

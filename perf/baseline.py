@@ -816,7 +816,7 @@ def measure(options):
         if WORKERS != 2 or (path / "cpu.max").read_text().split() != ["50000", "100000"]:
             raise SystemExit("quota requires two workers and a cgroup with cpu.max = 50000 100000")
         cases = [(name, 64, SMALL, "=20000", "busy") for name in ("quota-one-cpu", "quota-half-cpu", "quota-two-cpus")]
-        cases += [("help-one-cpu",), ("help-half-cpu",)]
+        cases += [("help-one-cpu",), ("help-half-cpu",), ("help-one-cpu-bare",)]
 
         def take(case, runtime, cpus):
             if case[0].startswith("help-"):
@@ -825,7 +825,8 @@ def measure(options):
                 return swap_checks.help_sample(
                     program("probe", runtime), program("probe", runtime + "@0") if is_prototype(runtime) else None,
                     cpus[0][:1], WORKERS, HELP_BLOCKS * options.window // 10000,
-                    options.out / f"{case[0]}-{runtime}-{number}.log", path if case[0] == "help-half-cpu" else None)
+                    options.out / f"{case[0]}-{runtime}-{number}.log", path if case[0] == "help-half-cpu" else None,
+                    "help-bare" if case[0].endswith("-bare") else "help")
             if case[0] == "quota-two-cpus":
                 # Four workers on both server CPUs, which are siblings of one core on x64.
                 return socket_sample(case, f"{runtime}{':' if '@' in runtime else '@'}w4", cpus)

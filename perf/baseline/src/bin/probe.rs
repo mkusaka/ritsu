@@ -49,7 +49,7 @@ macro_rules! swap_arm {
                         $shutdown,
                     );
                 }
-                "help" => {
+                "help" | "help-bare" => {
                     let runtime = $build;
                     let start = |$job: swap::Job| {
                         let $runtime = &runtime;
@@ -60,7 +60,9 @@ macro_rules! swap_arm {
                             sleep(time).await;
                         })
                     };
-                    swap::help(count, start, $inside, pause, || Box::pin($turn));
+                    swap::help(count, work == "help", start, $inside, pause, || {
+                        Box::pin($turn)
+                    });
                     ($shutdown)(runtime);
                 }
                 "idle-sockets" => {

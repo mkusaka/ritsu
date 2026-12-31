@@ -184,10 +184,10 @@ def help_waits(text, blocks):
                 free_max_us=max(free), throttled_us=throttled, turns=turns, per_second=turns * 1e9 / time_ns)
 
 
-def help_sample(probe, plant, cpus, workers, blocks, raw, quota=None):
+def help_sample(probe, plant, cpus, workers, blocks, raw, quota=None, work='help'):
     """One sample, and for a prototype a short one without its mutual looks, whose loss it has to find."""
     def once(command, blocks, raw):
-        command = [*command, 'help', blocks, workers]
+        command = [*command, work, blocks, workers]
         if quota is not None:
             command = quota_command(['env', f'HELP_CPU_STAT={quota / "cpu.stat"}', *command], quota)
         used = resource.getrusage(resource.RUSAGE_CHILDREN)

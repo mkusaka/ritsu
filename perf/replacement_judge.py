@@ -510,6 +510,9 @@ def judge(e):
     crowded = combine(e.screen(('quota', a, 2, 'quota-two-cpus'), dict(p99_us=slower), lambda r: load_ok(r, spinning=True), repeat=REPEAT)
                       for a in ARCHES)
     helped = combine(e.help(('quota', a, 2, scene)) for a in ARCHES for scene in ('help-one-cpu', 'help-half-cpu'))
+    print('# Reported only: help without a timer or socket in use. Its clock is read every 32 turns, so 3 ms does not apply.')
+    for a in ARCHES:
+        e.help(('quota', a, 2, 'help-one-cpu-bare'))
     idle = combine(e.cell(('swap', a, w, scene),
                           {'cpu_ms_per_second': ('<', 1.1, 1), 'activations_per_second': ('<', 1.1, 2)},
                           lambda r: has(r, 'voluntary_per_second', 'registered') and

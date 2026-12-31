@@ -42,11 +42,12 @@ class Trial(unittest.TestCase):
             self.assertFalse(bench.measure(opts))
             helped = Counter()
             for call in short.call_args_list:
-                probe, plant, cpus, workers, blocks, raw, quota = call.args
+                probe, plant, cpus, workers, blocks, raw, quota, work = call.args
                 self.assertEqual((cpus, workers, blocks), ([0], 2, 200))
                 self.assertEqual('PROTO_WATCH_US=0' in (plant or ()), 'proto' in probe)
-                helped[raw.name[:raw.name.index('-cpu')], quota] += 1
-            self.assertEqual(helped, Counter({('help-one', None): 5 * len(ARMS), ('help-half', path): 5 * len(ARMS)}))
+                helped[raw.name[:raw.name.index('-proto' if 'proto' in probe else f'-{probe[-1]}')], quota, work] += 1
+            self.assertEqual(helped, Counter(dict.fromkeys((
+                ('help-one-cpu', None, 'help'), ('help-half-cpu', path, 'help'), ('help-one-cpu-bare', None, 'help-bare')), 5 * len(ARMS))))
             self.assertEqual(smoke.call_count, len(ARMS))
             cells = Counter()
             for call in socket.call_args_list:
