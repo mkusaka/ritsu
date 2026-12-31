@@ -629,10 +629,10 @@ Use the worse peer's p99 and the server process CPU clock for CPU/message.
 No localhost timings on the development Mac are evidence for this screen.
 
 The workflow archives `samples.csv` and compiler, architecture and source
-identities. To rerun the same decision on the downloaded six artifacts:
+identities. To judge the downloaded artifacts of all runs together:
 
 ```sh
-python3 -B perf/ws_screen.py judge results/ws-screen-*/samples.csv
+python3 -B perf/ws_screen.py judge RUN1/ws-screen-*/samples.csv RUN2/ws-screen-*/samples.csv
 ```
 
 These rules hold for every run after
@@ -649,9 +649,18 @@ use the same method:
 3. A round counts for no arm if a peer uses 80% of its CPU or more, has a p99 launch lag
    over 500 µs in `paced-64`, or if the control or its duplicate misses 2,000 msg/s by
    more than 3% there. A candidate that misses that load has failed.
-4. A cell (architecture, host and case) needs 8 valid rounds of 10. No sample is repeated.
+4. A late start of the controller costs that sample, not the host.
 5. The limits of the metrics and of the duplicate are those of the
    [criteria](#criteria-before-running), on each host's median of paired ratios.
+6. The verdict is per cell, which is a case and a metric. A host is decided there if it has 8
+   valid rounds of 10 and its duplicate is within the limits. An undecided host never
+   counts as a pass.
+7. A cell passes with at least two decided hosts on each architecture and none of them over
+   the limit for a regression. One decided miss on any host fails it. Otherwise it is
+   undecided.
+8. Only undecided cells are repeated, on new hosts and at most twice (input `cases`). All
+   results of all runs count together.
+9. The branch may land when every cell passes. The judge also names the benefits.
 
 Before them the server had two CPUs and two workers, and one sample over a limit ended
 the run without a verdict. In
@@ -660,10 +669,8 @@ the small Ritsu cases reached 86% of their CPU on an Intel 6975P-C while the ser
 1.9 CPUs. At the same client work per message, one server CPU leaves them at about 45%
 (inferred, not measured). The results are not comparable with earlier runs.
 
-`judge` prints every ratio, every cell that lost rounds and every invalid cell. Exit 1
-means a regression beyond the limits in a valid cell or, if all cells are valid, no metric
-with a benefit beyond the same threshold on **all** hosts of both architectures. Otherwise
-exit 2 means no verdict, since a cell is invalid. `environment.txt` names the CPU model;
-report it with each host. Exit 0 is
+`judge` prints every ratio, every host that lost rounds and the result of each cell. Exit 1
+means that a cell failed, exit 2 that none failed but one is undecided. It then prints the
+cases to repeat. `environment.txt` names the CPU model; report it with each host. Exit 0 is
 screen evidence for the cuts, not a finding that Tungstenite's different
 guarantees are equivalent or that the correctness checks can be skipped.

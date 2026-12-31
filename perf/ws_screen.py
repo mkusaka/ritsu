@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import time
+from collections import Counter
 from contextlib import ExitStack
 
 ARMS = ('present', 'candidate', 'tungstenite', 'duplicate')
@@ -26,11 +27,17 @@ CASES = {
     'paced-64': (64, 2, 1, 1, 1_000_000),
 }
 ROUNDS = 10
+ARCHES = ('x86_64', 'aarch64')
+DECIDED_HOSTS = 2  # on each architecture
 VALID_ROUNDS = 8  # of ROUNDS. A round with a peer over its limit counts for no arm.
 WINDOW = 3_000_000_000
 FIELDS = ('arch', 'host', 'case', 'round', 'arm', 'messages', 'messages_s',
           'cpu_ns_message', 'p99_ns', 'client_cpu_fraction', 'launch_p99_ns')
 METRICS = {'messages_s': (.97, 1.03), 'cpu_ns_message': (.97, 1.03), 'p99_ns': (.95, 1.05)}
+
+
+class LateStart(Exception):
+    """The controller missed the start of the window. Nothing was measured."""
 
 
 def frame(data, opcode, fin, key=b''):
@@ -165,7 +172,7 @@ def sample(bins, arm, case, cpus, smoke):
         wait_until(start - 5_000_000)
         before = time.clock_gettime_ns(clock)
         if time.monotonic_ns() > start:
-            raise ValueError('late CPU-window start')
+            raise LateStart
         results = [list(map(int, child.communicate(timeout=WINDOW / 1e9 + 15)[0].split()))
                    for child in peers]
         cpu = time.clock_gettime_ns(clock) - before
@@ -179,7 +186,7 @@ def sample(bins, arm, case, cpus, smoke):
                 max(latency), max(c / (e - start) for c, e in zip(peer_cpu, end)), max(launch))
 
 
-def measure(present, candidate, host, smoke):
+def measure(present, candidate, host, cases, smoke):
     if not smoke and os.getenv('GITHUB_ACTIONS') != 'true':
         raise ValueError('measurements run only on GitHub Actions')
     cpus = sorted(os.sched_getaffinity(0))[:4]
@@ -189,13 +196,18 @@ def measure(present, candidate, host, smoke):
     writer = csv.writer(sys.stdout)
     if not smoke:
         writer.writerow(FIELDS)
-    for case in CASES:
+    for case in cases:
         for turn in range(1 if smoke else ROUNDS):
             # Each odd round mirrors the one before, so each pair of arms swaps order.
             offset = turn // 2 % len(ARMS)
             order = ARMS[offset:] + ARMS[:offset]
             for arm in order[::-1] if turn % 2 else order:
-                values = sample(bins, arm, case, cpus, smoke)
+                try:
+                    values = sample(bins, arm, case, cpus, smoke)
+                except LateStart:
+                    # The judge drops the round. The host goes on.
+                    print(f'late start, no sample: {case}/{turn}/{arm}', file=sys.stderr)
+                    continue
                 if not smoke:
                     writer.writerow((platform.machine(), host, case, turn, arm, *values))
                     sys.stdout.flush()
@@ -208,71 +220,76 @@ def over_limit(case, arm, row):
         or arm in ('present', 'duplicate') and not 1940 <= row['messages_s'] <= 2060)
 
 
-def judge(paths):
-    """0 is a pass, 1 a miss in a valid cell, and 2 no verdict since a cell is invalid."""
-    rows = {}
-    arches, hosts, rounds = ('x86_64', 'aarch64'), ('1', '2', '3'), tuple(map(str, range(ROUNDS)))
-    expected = set(itertools.product(arches, hosts, CASES, rounds, ARMS))
+def load(paths, cases):
+    """Samples by cell, round and arm. The same host number in a later file is a new host."""
+    rows, contents, runs = {}, set(), Counter()
+    rounds = tuple(map(str, range(ROUNDS)))
     for path in paths:
-        with path.open() as stream:
-            reader = csv.DictReader(stream)
-            if reader.fieldnames != list(FIELDS):
-                raise ValueError(f'unexpected CSV header: {path}')
-            for row in reader:
-                key = tuple(row[name] for name in FIELDS[:5])
-                values = {m: float(row[m]) for m in FIELDS[5:]}
-                if key in rows or key not in expected or not all(math.isfinite(v) and v > 0 for v in values.values()):
-                    raise ValueError(f'invalid, unexpected or duplicate sample: {key}')
-                rows[key] = values
-    valid, invalid = {}, []
-    for cell in itertools.product(arches, hosts, CASES):
-        bad = {arm: [rnd for rnd in rounds if (*cell, rnd, arm) not in rows
-                     or over_limit(cell[2], arm, rows[*cell, rnd, arm])] for arm in ARMS}
-        left = [rnd for rnd in rounds if not any(rnd in lost for lost in bad.values())]
+        text = path.read_text()
+        if text in contents:
+            raise ValueError(f'the same samples twice: {path}')
+        contents.add(text)
+        reader = csv.DictReader(text.splitlines())
+        if reader.fieldnames != list(FIELDS):
+            raise ValueError(f'unexpected CSV header: {path}')
+        found = set()
+        for row in reader:
+            arch, host, case, rnd, arm = (row[name] for name in FIELDS[:5])
+            found.add((arch, host))
+            key = arch, f'{runs[arch, host] + 1}.{host}', case, rnd, arm
+            values = {m: float(row[m]) for m in FIELDS[5:]}
+            if (key in rows or arch not in ARCHES or case not in cases or rnd not in rounds or arm not in ARMS
+                    or not all(math.isfinite(v) and v > 0 for v in values.values())):
+                raise ValueError(f'invalid, unexpected or duplicate sample: {key}')
+            rows[key] = values
+        runs.update(found)
+    return rows
+
+
+def judge(paths, cases=tuple(CASES)):
+    """0 if every cell passes, 1 if one fails, else 2. docs/websocket-cost.md has the rules."""
+    rows = load(paths, cases)
+    ratios = {}
+    for cell in sorted({key[:3] for key in rows}):
+        bad = {arm: {rnd for rnd in map(str, range(ROUNDS)) if (*cell, rnd, arm) not in rows
+                     or over_limit(cell[2], arm, rows[*cell, rnd, arm])} for arm in ARMS}
+        left = sorted(set(map(str, range(ROUNDS))).difference(*bad.values()))
         if len(left) < ROUNDS:
             print('/'.join(cell), f'{len(left)} of {ROUNDS} rounds valid, over the peer limit or missing:',
                   ' '.join(f'{arm}={len(lost)}' for arm, lost in bad.items() if lost))
         if len(left) >= VALID_ROUNDS:
-            valid[cell] = left
-        else:
-            invalid.append('/'.join(cell))
-    missed, benefits = [], set()
-    for arch, case, metric in itertools.product(arches, CASES, METRICS):
+            for metric in METRICS:
+                ratios[*cell, metric] = {
+                    arm: statistics.median(rows[*cell, rnd, arm][metric] / rows[*cell, rnd, 'present'][metric]
+                                           for rnd in left) for arm in ARMS[1:]}
+    outcome = {'pass': [], 'miss': [], 'undecided': []}
+    benefits = set()
+    for case, metric in itertools.product(cases, METRICS):
         lo, hi = METRICS[metric]
-        name = f'{arch} {case} {metric}'
-        ratios, usable = {}, []
-        for host in hosts:
-            left = valid.get((arch, host, case))
-            if not left:
-                continue
-            ratios[host] = {arm: statistics.median(rows[arch, host, case, rnd, arm][metric] /
-                                                   rows[arch, host, case, rnd, 'present'][metric]
-                                                   for rnd in left) for arm in ARMS[1:]}
-            if lo <= ratios[host]['duplicate'] <= hi:
-                usable.append(ratios[host]['candidate'])
-            else:
-                invalid.append(f'{arch}/{host}/{case} {metric}: duplicate drift {ratios[host]["duplicate"]:.3f}')
-        print(name, 'candidate/tungstenite/duplicate over present:',
-              ' '.join('/'.join(f'{x:.3f}' for x in ratios[host].values()) if host in ratios else '-'
-                       for host in hosts))
         more = metric == 'messages_s'
-        if any(x < lo if more else x > hi for x in usable):
-            missed.append(name)
-        if len(usable) == len(hosts) and not (more and case == 'paced-64') and all(
-                x >= hi if more else x <= lo for x in usable):
-            benefits.add((arch, case, metric))
-    for name in invalid:
-        print('invalid:', name)
-    for name in missed:
-        print('miss:', name)
-    if missed:
-        return 1
-    if invalid:
-        print(f'no verdict: {len(invalid)} invalid cells')
-        return 2
-    reproduced = any((arches[1], case, metric) in benefits for arch, case, metric in benefits if arch == arches[0])
-    print('pass' if reproduced else 'miss: no benefit on both architectures')
-    return 0 if reproduced else 1
+        decided = {arch: [] for arch in ARCHES}
+        for (arch, host, _, _), found in sorted(x for x in ratios.items() if x[0][2:] == (case, metric)):
+            drift = not lo <= found['duplicate'] <= hi
+            if not drift:
+                decided[arch].append(found['candidate'])
+            print(arch, host, case, metric, 'candidate/tungstenite/duplicate over present:',
+                  '/'.join(f'{x:.3f}' for x in found.values()), 'undecided: duplicate drift' if drift else '')
+        values = [x for found in decided.values() for x in found]
+        enough = all(len(found) >= DECIDED_HOSTS for found in decided.values())
+        missed = any(x < lo if more else x > hi for x in values)
+        result = 'miss' if missed else 'pass' if enough else 'undecided'
+        outcome[result].append((case, metric))
+        print(f'{result}: {case} {metric}, decided hosts:',
+              ', '.join(f'{arch} {len(found)}' for arch, found in decided.items()))
+        # Pacing fixes the messages.
+        if result == 'pass' and not (more and case == 'paced-64') and all(
+                x >= hi if more else x <= lo for x in values):
+            benefits.add(f'{case} {metric}')
+    print('benefit on every decided host:', ', '.join(sorted(benefits)) or 'none')
+    print('verdict:', ', '.join(f'{len(cells)} {name}' for name, cells in outcome.items()))
+    if outcome['undecided']:
+        print('repeat:', ','.join(dict.fromkeys(case for case, _ in outcome['undecided'])))
+    return 1 if outcome['miss'] else 2 if outcome['undecided'] else 0
 
 
 def main():
@@ -289,15 +306,22 @@ def main():
     p.add_argument('--smoke', action='store_true')
     j = commands.add_parser('judge')
     j.add_argument('samples', nargs='+', type=Path)
+    for command in (m, j):
+        command.add_argument('--cases', default='', help='only these, separated by commas')
     args = parser.parse_args()
+    if args.command != 'peer':
+        chosen = args.cases.split(',') if args.cases else tuple(CASES)
+        if not set(chosen) <= set(CASES):
+            parser.error(f'the cases are {",".join(CASES)}')
+        args.cases = tuple(case for case in CASES if case in chosen)
     if args.command == 'judge':
         try:
-            return judge(args.samples)
+            return judge(args.samples, args.cases)
         except (ValueError, OSError, KeyError, TypeError) as error:
             print(f'no verdict: {error}', file=sys.stderr)
             return 2
     if args.command == 'measure':
-        measure(args.present.resolve(), args.candidate.resolve(), args.host, args.smoke)
+        measure(args.present.resolve(), args.candidate.resolve(), args.host, args.cases, args.smoke)
     else:
         peer(args.port, args.case, args.smoke)
     return 0

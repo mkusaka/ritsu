@@ -5,6 +5,7 @@ import itertools
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import ws_screen as screen
 
@@ -19,55 +20,91 @@ class Screen(unittest.TestCase):
         for case in screen.CASES:
             self.assertNotEqual(*[reply for _, reply in screen.fixtures(case)])
 
-    def judge(self, fault=None):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / 'samples.csv'
-            with path.open('w') as stream:
-                writer = csv.writer(stream)
-                writer.writerow(screen.FIELDS)
-                for arch, host, case, turn, arm in itertools.product(
-                    ('x86_64', 'aarch64'), ('1', '2', '3'), screen.CASES, range(screen.ROUNDS), screen.ARMS
-                ):
-                    cpu = 90 if arm == 'candidate' and case == 'binary-4' else 100
-                    rate, client = 2000, .3
-                    if (arch, host, case) == ('aarch64', '3', 'paced-64'):
-                        if fault == 'missing' and arm == 'tungstenite':
-                            continue
-                        if (fault, arm) in (('duplicate', 'duplicate'), ('regression', 'candidate')):
-                            cpu = 104
-                        if (fault, arm) in (('overload', 'candidate'), ('host', 'present')):
-                            rate = 1900
-                    if (arch, case) == ('x86_64', 'text-64') and arm == 'tungstenite' and isinstance(fault, int):
-                        client = .8 if turn < fault else .3
-                    if fault == 'client' and arm == 'tungstenite':
+    def samples(self, path, fault=None, cases=tuple(screen.CASES), seed=0):
+        """A fault ends with the number of hosts that have it. Paced ARM64 cells get it."""
+        kind, hosts = (fault[:-1], int(fault[-1])) if fault else ('', 0)
+        with path.open('w') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(screen.FIELDS)
+            for arch, host, case, turn, arm in itertools.product(
+                screen.ARCHES, (1, 2, 3), cases, range(screen.ROUNDS), screen.ARMS
+            ):
+                cpu = 90 if arm == 'candidate' and case == 'binary-4' else 100
+                rate, client = 2000, .3
+                if arch == 'aarch64' and case == 'paced-64' and host > 3 - hosts:
+                    if (kind, arm) == ('missing', 'tungstenite'):
+                        continue
+                    if (kind, arm) in (('drift', 'duplicate'), ('drifted-miss', 'duplicate'),
+                                       ('drifted-miss', 'candidate'), ('regression', 'candidate')):
+                        cpu = 104
+                    if (kind, arm) in (('overload', 'candidate'), ('slow-host', 'present')):
+                        rate = 1900
+                    if arm == 'tungstenite' and turn < {'two-rounds': 2, 'client': 3}.get(kind, 0):
                         client = .8
-                    writer.writerow((arch, host, case, turn, arm, 6000, rate, cpu, 40_000, client, 20_000))
-            with contextlib.redirect_stdout(io.StringIO()) as text:
-                return screen.judge([path]), text.getvalue()
+                writer.writerow((arch, host, case, turn, arm, 6000 + seed, rate, cpu, 40_000, client, 20_000))
 
-    def test_paired_verdict(self):
-        self.assertEqual(self.judge()[0], 0)
-        cell = 'aarch64/3/paced-64'
+    def judge(self, fault=None, cases=tuple(screen.CASES)):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as text:
+            path = Path(tmp) / 'samples.csv'
+            self.samples(path, fault, cases)
+            return screen.judge([path], cases), text.getvalue()
+
+    def test_verdict_per_cell(self):
+        for cases in (tuple(screen.CASES), ('binary-4',)):
+            code, text = self.judge(cases=cases)
+            self.assertEqual(code, 0)
+            self.assertIn('benefit on every decided host: binary-4 cpu_ns_message', text)
+            self.assertIn(f'verdict: {3 * len(cases)} pass, 0 miss, 0 undecided', text)
+        host = 'aarch64/1.3/paced-64'
+        cell = 'paced-64 cpu_ns_message, decided hosts: x86_64 3, aarch64'
         for fault, code, lines in [
-            ('regression', 1, ['miss: aarch64 paced-64 cpu_ns_message']),
-            # The peer offered the load, so a candidate that did not serve it has missed.
-            ('overload', 1, ['miss: aarch64 paced-64 messages_s']),
-            ('host', 2, [f'invalid: {cell}']),
-            ('missing', 2, [f'{cell} 0 of 10 rounds valid', 'tungstenite=10', f'invalid: {cell}']),
-            ('duplicate', 2, [f'invalid: {cell} cpu_ns_message: duplicate drift 1.040']),
-            (2, 0, ['x86_64/1/text-64 8 of 10 rounds valid', 'tungstenite=2']),
-            (3, 2, [f'invalid: x86_64/{host}/text-64' for host in (1, 2, 3)]),
-            ('client', 2, [f'invalid: {arch}/{host}/{case}' for arch in ('x86_64', 'aarch64')
-                           for host in (1, 2, 3) for case in screen.CASES]),
+            # One undecided host of three does not matter, two do.
+            ('drift1', 0, ['undecided: duplicate drift', f'pass: {cell} 2']),
+            ('drift2', 2, [f'undecided: {cell} 1', 'verdict: 14 pass, 0 miss, 1 undecided', 'repeat: paced-64\n']),
+            ('drifted-miss1', 0, [f'pass: {cell} 2']),
+            ('drifted-miss2', 2, [f'undecided: {cell} 1']),
+            ('two-rounds2', 0, [f'{host} 8 of 10 rounds valid', 'tungstenite=2', f'pass: {cell} 3']),
+            ('client1', 0, [f'{host} 7 of 10 rounds valid', f'pass: {cell} 2']),
+            ('client2', 2, ['3 undecided']),
+            ('missing2', 2, [f'{host} 0 of 10 rounds valid', 'tungstenite=10', '3 undecided']),
+            ('slow-host2', 2, ['3 undecided']),
+            # One decided miss is enough, also in a candidate that did not serve the load.
+            ('regression1', 1, [f'miss: {cell} 3']),
+            ('overload1', 1, ['miss: paced-64 messages_s']),
         ]:
             with self.subTest(fault=fault):
                 got, text = self.judge(fault)
                 self.assertEqual(got, code, text)
                 for line in lines:
                     self.assertIn(line, text)
-                if code != 2:
-                    self.assertNotIn('invalid:', text)
-                self.assertIn('x86_64 text-4096-fragments p99_ns', text)
+
+    def test_repeats_count_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, repeat = Path(tmp) / 'first.csv', Path(tmp) / 'repeat.csv'
+            for fault, again, code in [('drift2', None, 0), ('regression1', None, 1), ('drift2', 'regression1', 1)]:
+                self.samples(first, fault)
+                self.samples(repeat, again, ('paced-64',), seed=1)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(screen.judge([first, repeat]), code)
+            with self.assertRaisesRegex(ValueError, 'same samples twice'):
+                screen.judge([first, first])
+
+    def test_late_start_costs_one_sample(self):
+        calls = iter(itertools.product(screen.CASES, range(screen.ROUNDS), screen.ARMS))
+
+        def sample(bins, arm, case, *_):
+            if (case, next(calls)[1], arm) == ('binary-4', 3, 'candidate'):
+                raise screen.LateStart
+            return (1, 2, 3, 4, 5, 6)
+
+        with (patch.object(screen, 'sample', sample), patch.dict(screen.os.environ, GITHUB_ACTIONS='true'),
+              patch.object(screen.os, 'sched_getaffinity', lambda _: range(4), create=True),
+              contextlib.redirect_stdout(io.StringIO()) as text,
+              contextlib.redirect_stderr(io.StringIO()) as errors):
+            screen.measure(Path('p'), Path('c'), 1, tuple(screen.CASES), False)
+        self.assertEqual(len(text.getvalue().splitlines()),
+                         len(screen.CASES) * screen.ROUNDS * len(screen.ARMS))
+        self.assertIn('binary-4/3/candidate', errors.getvalue())
 
     def test_client_limits(self):
         row = {'client_cpu_fraction': .3, 'launch_p99_ns': 10, 'messages_s': 2000}
