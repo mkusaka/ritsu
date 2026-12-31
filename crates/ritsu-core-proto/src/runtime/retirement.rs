@@ -35,6 +35,11 @@ impl Drop for Observe {
 }
 
 #[test]
+fn releasing_the_role_does_not_release_the_watcher() {
+    crate::marks::check_role_and_watcher();
+}
+
+#[test]
 fn immediate_refusal_does_not_allow_another_poll() {
     let runtime = Builder::new(1).build().unwrap();
     let (started, busy) = mpsc::channel();
@@ -123,6 +128,51 @@ fn listed_through_destruction() {
     }
 }
 
+#[test]
+fn nearest_owns_the_right_driver_in_nested_and_foreign_contexts() {
+    assert!(super::nearest().is_err());
+    let outer = Builder::new(1).build().unwrap();
+    let inner = Builder::new(1).build().unwrap();
+    let a = outer.spawner();
+    let b = inner.spawner();
+    let retained = block_on(outer.spawn(async move {
+        let (driver, worker) = super::nearest().unwrap();
+        assert_eq!(worker, Some(0));
+        assert!(super::Arc::ptr_eq(&driver, &a.shared().driver));
+        let from_outside = |spawner: &super::Spawner| {
+            let (found, worker) = super::nearest().unwrap();
+            assert_eq!(worker, None);
+            assert!(super::Arc::ptr_eq(&found, &spawner.shared().driver));
+        };
+        inner.block_on(async { from_outside(&b) });
+        block_on(async { from_outside(&a) });
+        assert_eq!(super::nearest().unwrap().1, Some(0));
+        driver
+    }))
+    .unwrap();
+    drop(outer);
+    assert!(retained.is_closed());
+    assert!(super::nearest().is_err());
+}
+
+#[test]
+fn concurrent_home_selection_returns_a_home_of_the_same_runtime() {
+    let runtime = Builder::new(3).build().unwrap();
+    let spawner = runtime.spawner();
+    spawner.shared().turn.store(usize::MAX - 1, SeqCst);
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                for _ in 0..6 {
+                    let home = spawner.next_home();
+                    assert!(Arc::ptr_eq(home, &spawner.0[home.worker]));
+                    assert!(Arc::ptr_eq(&home.shared, &spawner.0[0].shared));
+                }
+            });
+        }
+    });
+}
+
 const SHORT: Duration = Duration::from_millis(5);
 const LONG: Duration = Duration::from_secs(60);
 
@@ -157,6 +207,23 @@ fn held(runtime: &Runtime, end: impl FnOnce() + Send + 'static) -> (Runnable<Hea
     let place = place.unwrap_or_else(|_| panic!("it is open"));
     task.header().slot.store(place, SeqCst);
     (task, handle)
+}
+
+#[test]
+fn unlocking_a_queue_publishes_its_updated_hints() {
+    let runtime = Builder::new(1).build().unwrap();
+    let worker = super::Worker::new(0);
+    let (task, handle) = held(&runtime, || ());
+    let mut locked = worker.lock();
+    locked.push(task).by_itself();
+    assert_eq!(worker.queued.load(SeqCst), 0);
+    drop(locked);
+    let hints = || (worker.queued.load(SeqCst), worker.movable.load(SeqCst));
+    assert_eq!(hints(), (1, 1));
+    let task = worker.lock().queue.pop().unwrap();
+    assert_eq!(hints(), (0, 0));
+    drop(task);
+    assert_eq!(block_on(handle), Err(JoinError::Cancelled));
 }
 
 fn runtime() -> Runtime {

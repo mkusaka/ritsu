@@ -659,6 +659,23 @@ impl<T: Send> Join<T> for Ended<T> {
     }
 }
 
+#[test]
+fn an_ended_task_discloses_its_stored_result_once() {
+    for (result, expected) in [
+        (Ok(Box::new(7)), Ok(Box::new(7))),
+        (Err(JoinError::Closed), Err(JoinError::Closed)),
+    ] {
+        let task = Ended(std::sync::Mutex::new(Some(result)));
+        let mut side = None;
+        assert_eq!(task.join(Waker::noop(), &mut side), Poll::Ready(expected));
+        assert_eq!(
+            task.join(Waker::noop(), &mut side),
+            Poll::Ready(Err(JoinError::Cancelled))
+        );
+        assert!(side.is_none());
+    }
+}
+
 /// The right to abort a task, apart from its handle. It neither keeps the task running nor
 /// aborts it when it is dropped. After the end of the task it does nothing, and it never
 /// reaches a later one.

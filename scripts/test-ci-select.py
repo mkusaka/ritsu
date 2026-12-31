@@ -117,8 +117,9 @@ class Table(unittest.TestCase):
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
             self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
-        for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
-            self.check(WHOLE | {"windows", "miri-proto"}, edit=[path])
+        core = WHOLE | {"windows", "miri-proto"}
+        self.check(core | {"library-proofs", "runtime-proofs"}, edit=["crates/ritsu-core-proto/src/task.rs"])
+        self.check(core, edit=["crates/ritsu-core-proto/tests/threads.rs"])
         self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
         self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
         self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])

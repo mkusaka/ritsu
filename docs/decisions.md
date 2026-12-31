@@ -428,6 +428,7 @@ row itself only when new evidence confirms or refines it.
 | 0394 | 2026-12-31 | Try yielding to the OS after an oversubscribed shared driver's role miss | rejected | On the qualified ARM64 host the trial reduced p99 from 838 to 288 µs but increased p99.9 from 977 to 2,236 µs, missing the present-core limit at both percentiles. | [One-CPU tail](one-cpu-tail.md) |
 | 0395 | 2026-12-31 | Cap task takers at startup parallelism, alone or with active event scans | rejected | A 1 ms spare check cannot cover a blocked sole permit within the 216 µs tail limit, and the cap can outlive a quota change. | [Alternatives](few-cpus.md) |
 | 0396 | 2026-12-31 | Try active collection from every live event queue with a separate Linux park set | open | Spending one extra descriptor per driver only above CPU count targets 777–792 µs of runnable wait without exposing a parked worker's bell. | [Few CPUs](few-cpus.md) |
+| 0397 | 2026-12-31 | Reduce the outside scheduling cursor before scanning workers | adopted | With three workers and the cursor at `usize::MAX`, the old scan tried workers 0, 0, 1, potentially dropping an accepted runnable without trying worker 2. Split the scan at the already reduced start; both ranges are disjoint and together visit all workers. One remainder per scan; no timing result. | [Worker distribution](proof-gap-review.md#running-checks-for-the-first-class) |
 
 ## Sources that disagree
 

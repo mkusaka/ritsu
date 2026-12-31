@@ -7,6 +7,42 @@ use vstd::prelude::*;
 pub(super) const STOPPED: u64 = 0x8000_0000;
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) const UNITS: u64 = 0x7fff_ffff;
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const RESTART: u64 = !STOPPED;
+
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out.is_some() == (word & STOPPED == 0 && word & UNITS > 0),
+        out.is_some() ==> out.unwrap() & UNITS == (word & UNITS) - 1
+            && out.unwrap() >> 31 == word >> 31,
+))]
+pub(super) fn debit(word: u64) -> Option<u64> {
+    if word & STOPPED != 0 || word & UNITS == 0 {
+        return None;
+    }
+    #[cfg(verus_only)]
+    proof! {
+        assert(word > 0 && (sub(word, 1) & 0x7fff_ffff) == sub(word & 0x7fff_ffff, 1)
+            && sub(word, 1) >> 31 == word >> 31)
+            by(bit_vector) requires word & 0x7fff_ffff != 0;
+    }
+    Some(word - 1)
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures out >> 32 == word >> 32,
+    out & UNITS == 0, (out & STOPPED != 0) == stopped,
+))]
+pub(super) fn clear(word: u64, stopped: bool) -> u64 {
+    let mark = if stopped { STOPPED } else { 0 };
+    let new = (word & !0xffff_ffffu64) | mark;
+    #[cfg(verus_only)]
+    proof! {
+        assert(new >> 32 == word >> 32 && new & 0x7fff_ffff == 0
+            && new & 0x8000_0000 == mark) by(bit_vector)
+            requires mark == 0 || mark == 0x8000_0000,
+                new == (word & !0xffff_ffffu64) | mark;
+    }
+    new
+}
 
 #[cfg(verus_only)]
 verus! {

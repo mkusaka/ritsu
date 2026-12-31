@@ -177,7 +177,9 @@ def check_delivery():
             "else { self.shared.lookout.leave(); } self.own.kept.take()",
             "self.lookout.stop(); self.exits.announce(self.close_events());",
             "self.event_drivers() .fold(Later::default(), |later, driver| later.and(driver.close()))",
-            "match self.give(start.wrapping_add(offset) % count, task) { Ok(()) => return, Err(back) => task = back, } "
+            "let start = start % count; (start..count).chain(0..start)",
+            "for worker in distribution(start, count) { "
+            "match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } "
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
             "debug_assert!(!locked.queue.closed); locked.keep(group);",
