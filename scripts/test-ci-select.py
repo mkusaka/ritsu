@@ -503,7 +503,7 @@ class Coverage(unittest.TestCase):
         workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
         job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
         self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
-        self.assertIn('timeout-minutes: 90', job)
+        self.assertIn('timeout-minutes: 55', job)
         self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
         self.assertIn('memory|overload)', job)
         self.assertIn('perf/gatecensus.py "$PROTOCOL_WORK"', job)
@@ -544,7 +544,7 @@ class Coverage(unittest.TestCase):
                 expected.append("${{ " + force_free +
                                 "inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}")
                 protocols = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
-                self.assertIn('timeout-minutes: 90', protocols)
+                self.assertIn('timeout-minutes: 55', protocols)
             self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), expected)
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
