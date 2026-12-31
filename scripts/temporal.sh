@@ -272,6 +272,17 @@ echo 'Rejected releasing a raw write one CQ window before its witness.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/driver.rs"
+delivery="$root/temporal/core_delivery.rs"
+"$verus" "${tla_args[@]}" "$delivery"
+for control in skip_turn:delivery skip_release:shutdown; do
+    if "$verus" "${tla_args[@]}" "$delivery" --verify-root --verify-function "${control#*:}" \
+        --cfg "${control%:*}" >"$tmp/log" 2>&1 ||
+       ! grep -Fq 'assertion failed' "$tmp/log" || ! grep -Fq 'assert(d.valid())' "$tmp/log"; then
+        cat "$tmp/log" >&2
+        exit 1
+    fi
+    echo "Rejected moving-core progress rule ${control%:*}"
+done
 "$verus" "${tla_args[@]}" "$root/temporal/shares.rs"
 # A release that lowers nothing would leave a waiting writer behind endless readers.
 sed -e "s|../../ritsu/|$PWD/crates/ritsu/|" -e "s|\"role_progress.rs\"|\"$PWD/$root/temporal/role_progress.rs\"|" \
