@@ -4536,9 +4536,9 @@ ARM64 with allocator readings.
 
 ## 2026-12-31 — Rounds 28 and 29 on main, and a candidate for the core
 
-Main is at `4056221c`. [Its full Checks](https://github.com/mkusaka/ritsu/actions/runs/52930703159)
-passed on Linux and macOS. The Windows job was still waiting for a runner
-when this was written.
+Both rounds landed with `4056221c`. In [its full Checks](https://github.com/mkusaka/ritsu/actions/runs/52930703159)
+all 25 jobs that got a runner passed. The Windows job got none before the run was
+cancelled, and the macOS run of that commit was cancelled as well.
 
 Merged, each with its own section or page:
 
