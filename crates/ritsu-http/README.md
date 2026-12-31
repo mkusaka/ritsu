@@ -235,6 +235,12 @@ bytes received after the request. The client side is
 `ClientConnection::upgrade`, and `ClientConnection::connect` for tunnels. Both
 consume the connection and return it if the server refuses.
 
+If the handler hands off the upgraded stream and the HTTP connection task
+ends, the stream no longer counts toward the server's `max_connections`.
+Limit those streams separately: acquire an application permit before sending
+101, refuse the upgrade if no permit is available, and keep the permit with
+the stream until it is dropped. Leave descriptor headroom for both limits.
+
 ## Listening
 
 [hello_server](examples/hello_server.rs) takes an address and an optional

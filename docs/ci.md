@@ -495,6 +495,16 @@ inputs. After a change of the rules start it with
 `gh workflow run ci.yml -f audit=true`. The first audit on 2026-12-27 found one
 missing file in 15 suites.
 
+### Kani scheduling
+
+The adopted policy is to run the short Kani checks in normal full Checks and
+include them in affected proof selection, keyed on the harness, tool and
+production inputs. Reserve the weekly job for Kani checks that take minutes.
+The existing trial wires a standalone native-slot harness into weekly Deep
+checks; moving the short check to full and affected Checks is follow-up work,
+not coverage provided by this checkout. Record bounds and check unwinding;
+verify that a known wrong implementation fails the intended assertion.
+
 ## Changing a suite
 
 A new suite needs a part in `check.sh` and a row in `ci-select.py` with its

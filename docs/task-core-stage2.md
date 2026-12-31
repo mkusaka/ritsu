@@ -1,6 +1,12 @@
 # Plan: the new core replaces the present one
 
-The owner wants the change in one go, without a time in which `ritsu` has two cores. This page is the plan. **Preparation has started. The owner is asked once more directly before the [replacement](#the-replacement) itself.** The earlier plan, both cores behind a feature, is in the history of this page.
+Replace the core in one go, without a public release with two backends.
+**Preparation has started; keep the present runtime until the
+[replacement conditions](task-core.md#conditions-for-replacing-the-present-core)
+pass on the exact candidate.** The [replacement](#the-replacement) is already
+authorized on those terms; unresolved changes of public contracts and
+existing defaults still require approval. The earlier plan, both cores
+behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
 The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime has not switched.
@@ -200,6 +206,40 @@ What is lost: going back by a switch, and a time in which a user can compare bot
 The tests of the old core are not run again after the replacement. Its last complete run is that of the tag.
 
 ## What the trial showed
+
+**Keep the present core.** The [third rehearsal](progress.md#2026-12-31--third-public-core-rehearsal)
+exercised the repaired FIFO through public `ritsu`. The failed-waker progress
+regression passed, but that does not decide the assigned-seat contract above.
+macOS results do not replace native Linux ring, Windows fallback, audit or
+shutdown evidence on the final candidate. Retire fixed-only assertions only
+after a portable test covers the obligation that survives; indexed runtime
+and Hyper placement must be retired together, not silently turned into
+no-op shims.
+
+The follow-up at `cd8a5dda` ran four portable admission tests on both cores
+on macOS: aggregate default capacity, a remote wake at full capacity,
+release during waker replacement, and withdrawal from a selected group
+admission. The fixed-only tests stayed intact. On both cores the supervision
+example needed an explicit unsupported result on non-Unix systems instead
+of importing Unix-only APIs. Windows cross-Clippy passed after that repair.
+The [native rehearsal](https://github.com/mkusaka/ritsu/actions/runs/52843564602)
+at `cd8a5dda` then passed portable TCP, UDP, timer and admission cases on
+Windows and all 71 doctests; 37 old-core assertions still failed. Linux x64
+and ARM64 each passed strict ring/direct mode, both public blocked-worker
+regressions and both scripted peer replays. Their full suites still had 42
+and 40 failures, respectively. This is bounded rehearsal evidence, not a
+pass of the final candidate or a service-latency result.
+
+The extra x64 descriptor census failure counted an epoll/eventfd/timerfd
+trio while the prior executor's final wake could still hold the queue.
+Snapshots returned to baseline after quiescence and showed no extra socket.
+The fixture at `0773a8c0` keeps one executor across the samples and also
+checks exact teardown, without a sleep, retry or weaker equality test.
+Repeat the unfiltered suites and the separately named portable checks in
+`rehearsal/new-core-4`; do not hide old-core failures or treat them as
+migration requirements.
+
+### Second trial (historical)
 
 The second rehearsal on macOS passed 1,403 of 1,442 executed tests across `ritsu`, HTTP, TLS, WebSocket and compat after adjusting the driver fixture. Both blocked-worker cases passed. Ten failures concern capacity waits: a wake reserves a place instead of inviting a retry, so a panicking waker can strand the next waiter. The other 29 concern fixed-scheduler internals or [contracts that change](#second-rehearsal-placement-and-capacity-tests-to-replace). Three skipped tests are not counted.
 

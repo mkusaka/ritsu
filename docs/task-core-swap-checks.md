@@ -1,6 +1,6 @@
 # Checked beside the conditions
 
-Keep the present core until the [six conditions](task-core.md#conditions-for-replacing-the-present-core) and the blocking rows below pass on the exact replacement. Neither rehearsal is that candidate. The replacement is authorized once all agreed conditions pass; decisions on changed contracts or defaults must still be settled as part of those conditions. Passing a smoke, a name inventory or a proof of a model does not pass an adoption row. The six conditions and their rules are unchanged.
+Keep the present core until the [six conditions](task-core.md#conditions-for-replacing-the-present-core) and the blocking rows below pass on the exact replacement. None of the rehearsals is that candidate. The replacement is authorized once all agreed conditions pass; decisions on changed contracts or defaults must still be settled as part of those conditions. Passing a smoke, a name inventory or a proof of a model does not pass an adoption row. The six conditions and their rules are unchanged.
 
 **Comparison rules, set before running:** Use stable 1.101.0, the same workload and client, equal worker and resource limits, separate client/server CPUs, fresh processes and rotating order within each round. Screen on free Linux x64 and ARM64 runners; judge performance on at least three hosts per judged architecture, five complete rounds per host. Pair within host, report host medians and median of those medians against **both** controls. Below, “present +10%” means at most 1.10 times the same-host present median on every valid host (for throughput, at least 0.90 times); compare to Tokio in the same rounds but do not make Tokio's absolute result an extra gate here. Hard resource/correctness bounds apply to every valid repetition. For a timing verdict keep all raw results; fewer than five common valid rounds on any host, client CPU above 90% of one assigned CPU for a non-spinning client, client p99 launch lag over 100 µs where paced, or reference interquartile spread over 10% makes the cell inconclusive. The spinning paced client needs a dedicated physical core; its near-100% CPU is intentional, not proof of a bottleneck. Use the stricter validity rules of an existing experiment when applicable; record missing fields rather than treating them as zero. A missing or inconclusive blocking result keeps that row open. No timing verdict from a smoke, this Mac, a loopback client bottleneck or a different scheduler revision.
 
@@ -20,6 +20,61 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 | 10 | Coverage. [Audit rehearsal](audit-rehearsal.md) maps original tests; the [coverage ledger](#coverage-to-carry-over) maps removed proofs/models and controls. | Run `python3 scripts/audit-tests.py`, `bash scripts/check.sh models`, `bash scripts/check.sh miri` and the remaining proof, Loom/Shuttle, fuzz and control commands under A and the coverage ledger, against moved production text, not an old shell copy. Review `docs/proof-gaps.txt` and both security audits. | **Block** on a missing affected disposition, unsound/inapplicable replacement evidence presented as a pass, surviving required control, new safety finding or unproved obligation required by the six conditions. Name every other proof gap and its assumption. |
 | 11 | User contract. Both rehearsals and the [API comparison](ci.md#public-api) find names, trait impls and feature/identity changes but cannot detect behavior from signatures. | A: run `RUSTUP_TOOLCHAIN=1.101.0 python3 scripts/api-diff.py "$BASE"` against the exact predecessor (six crates, both TLS providers), then review the [contract ledger](#contract-to-carry-over), each rustdoc/feature delta and all replay failures. `cargo +stable test --locked -p ritsu --test spawn panicking_observers_cannot_strand_the_next_waiter` must match and pass, not disappear. On the prototype, `cargo +stable test --locked -p ritsu-core-proto --lib retry_tests` runs the ported cases; it does not replace the public test. | **Block** on an unexplained break, retry or shutdown-progress failure, missing migration notes or unapproved changed public behavior. Semver tool success alone is not a pass. |
 | 12 | Rollback. [Stage 2](task-core-stage2.md#old-against-new-afterwards) built two package versions from separate trees; the same version conflicts and the Cargo Git dependency cannot read this repository format. | Run `git revert --no-commit "$BASE..$SWAP"` on a disposable **integrator** checkout using [the rollback recipe](#rollback), then verify the reverted tree equals the predecessor. Build both cores against the same client with `BASELINE_FIXED="$BASE" python3 perf/baseline.py micro --runtimes fixed,tokio,ritsu --only spawn-outside-1 --rounds 1` after porting the paired build from the rehearsal. | **Block** unless a single contiguous non-merge range reverts, the restored core builds/tests, and both references build side by side. No dual backend in the public runtime; one week without changes that depend on the swap. |
+
+## Later screen and fixture evidence
+
+With two workers sharing one CPU, the archived ARM64 screen measured
+`proto-lazy` p99 of 846–862 µs against 190–210 µs for present Ritsu
+([run 52845587334](https://github.com/mkusaka/ritsu/actions/runs/52845587334)).
+A follow-up review across three hosts found that two exceed the 10% reference
+noise limit; the qualified host still missed at 4.10× present. The half-CPU
+quota cell is separate. In the later [matched screen](https://github.com/mkusaka/ritsu/actions/runs/52852746557)
+only one host qualified: yielding cut p99 from roughly 838 to 288 µs but
+raised p99.9 from 977 to 2,236 µs. Both still missed the 1.10× limit against
+present Ritsu. Adaptive did not help and shards worsened both percentiles.
+Keep the default and leave the CPU-shortage row open.
+
+In three recovered [request-linked traces](https://github.com/mkusaka/ritsu/actions/runs/52852759536),
+88–91% of time in the lazy arm's client p99–p99.5 band was time the event
+worker was runnable but off CPU before calling the read waker. These are
+same-request diagnostic splits, not standalone percentiles or a validated
+adoption run; the failed reducer job lost its adjacent untraced comparisons.
+Repeat with the repaired trace harness at `3a7a2ba8`. Test whether an already
+scheduled worker can serve the event and start the read without losing queue
+ownership, idle waiting or blocked-worker rescue. Do not advance the yield
+trial.
+
+The three-core protocol harness (`bb059242`) checked 960 replies across 80
+combinations and three arms against each of two rehearsal setups. It checks
+reply identity, complete bodies and server counts. This was a smoke, not a
+latency or CPU result. Once the harness is integrated, run its `prototype.yml`
+`protocol_candidate` jobs first on free Linux x64, then ARM64, with three
+hosts and five rounds per host on the exact public candidate. Keep native
+HTTP/2 report-only and compare each shipped protocol to both controls.
+
+A follow-up census (`fc0c9219`) exercised idle, warm and drained phases in four
+protocols, and a shared Hyper HTTP/1 overload fixture with stopped readers,
+charged bodies, refusals and recovery. The smoke checked fixture accounting;
+it did not establish that the exact replacement passes rows 5 or 7, nor that
+native HTTP or the other transports have matched overload coverage. Retained
+requested heap, RSS, descriptors and fixture byte charges are separate; the
+last of these excludes kernel send buffers.
+
+In the later [overload screen](https://github.com/mkusaka/ritsu/actions/runs/52845601863),
+all three ARM64 present/H1 servers returned to 27,496 live Rust heap bytes
+and zero tasks, timers and charged bodies, while post-drain RSS rose about
+16 MiB. A threaded glibc allocation/free control reproduced the step without
+live growth; the fixed mmap threshold removed it in that control. This is
+allocator retention in this fixture, not proof that smaller or later leaks
+are absent. Keep RSS reported separately, use the retained-heap and resource
+checks in `83e72165`, and repeat overload before judging adoption. Do not
+change the production allocator. The later [protocol screen](https://github.com/mkusaka/ritsu/actions/runs/52845570354)
+had a native HTTP/2 server-completion count mismatch despite checked
+client replies, and many shipped-protocol samples exceeded the client CPU
+or launch-lag limits. The mismatch came from handlers aborted
+[after their reply was flushed](http2-output-proof.md#shutdown-and-control-selection)
+and is repaired with the reconciliation check unchanged; repeat the screen.
+The limits remain open.
 
 ## Run order and commands
 
@@ -195,7 +250,7 @@ Classify every source/API delta as preserve, approved change with migration, or 
 
 | Surface | What callers need to know |
 | --- | --- |
-| Admission, placement and sizing | `Runtime::{new,builder,with_work_stealing}` and `RuntimeBuilder::{capacity,workers,work_stealing,io_driver,build}`: runtime-wide `workers × capacity` instead of per-worker seats; cap default at 64, reject counts outside `1..=64` and overflow at build. Work can move after first poll, with no same-thread cleanup/order promise; use `spawn_local` for owner-affine work. `Spawner::{spawn_on,spawn_preferred,spawn_on_wait,spawn_preferred_wait}` and `HyperExecutor::on_worker` validate a worker but don't place work in the first rehearsal; retire together only as approved, with ordinary submission as migration. `outstanding_tasks`/`outstanding_on` describe listed work, not where the task runs. Keep `SpawnError::{kind,into_inner}` and the `SpawnErrorKind::{Full,Closed,InvalidWorker}` dispositions until approved otherwise. Preserve retry forwarding after callback panic and rejection before cancellation; **the rehearsals did not pass that contract**. Since then the prototype has a [first-in, first-out handoff](progress.md#capacity-handoff-during-waker-replacement) that passes ports of the ten failed cases. No rehearsal has run with it, so this stays open. It can return `Full` for a last seat that is assigned to a waiter, which the [owner has to decide](task-core-stage2.md#owner-decision-capacity-handoff). Later handle-returning `spawn`, fallible `try_spawn` and public scopes are separate decisions. |
+| Admission, placement and sizing | `Runtime::{new,builder,with_work_stealing}` and `RuntimeBuilder::{capacity,workers,work_stealing,io_driver,build}`: runtime-wide `workers × capacity` instead of per-worker seats; cap default at 64, reject counts outside `1..=64` and overflow at build. Work can move after first poll, with no same-thread cleanup/order promise; use `spawn_local` for owner-affine work. `Spawner::{spawn_on,spawn_preferred,spawn_on_wait,spawn_preferred_wait}` and `HyperExecutor::on_worker` validate a worker but don't place work in the first rehearsal; retire together only as approved, with ordinary submission as migration. `outstanding_tasks`/`outstanding_on` describe listed work, not where the task runs. Keep `SpawnError::{kind,into_inner}` and the `SpawnErrorKind::{Full,Closed,InvalidWorker}` dispositions until approved otherwise. Preserve retry forwarding after callback panic and rejection before cancellation; the first two trials did not establish that contract. The [first-in, first-out handoff](progress.md#capacity-handoff-during-waker-replacement) passes ports of the ten failed cases, and the [third rehearsal](progress.md#2026-12-31--third-public-core-rehearsal) passed the public failed-waker regression. That is not an exact-candidate pass. It can return `Full` for a last seat that is assigned to a waiter, which the [owner has to decide](task-core-stage2.md#owner-decision-capacity-handoff). Later handle-returning `spawn`, fallible `try_spawn` and public scopes are separate decisions. |
 | Driving and I/O | `LocalExecutor::new` uses a lazy caller-owned driver; `LocalExecutor::with_io_driver`/`RuntimeBuilder::io_driver` no longer select one (`IoDriver::{ReactorThread,Worker}` compatibility spellings). Check `LocalExecutor::polls_io`, `Runtime::polling_workers`, `LocalExecutor` type/auto traits, `tick` and `run_until_with_spin_budget`. `Runtime::block_on`, `Spawner::current` and `NoRuntime` must preserve documented caller context, borrowing root and same-runtime worker refusal; do not confuse nested local polls with nested Tokio `block_on`. Cross-owner socket waits transfer a watch, not the existing waiter; timer/source ordering follows observed events, not fixed-owner priority. Explicit `EMFILE` during setup may replace fallback; test retry and partial cleanup. Audit `inline-readiness` feature removal and, even though unstable, removal of `internal::shutdown_idle_reactor`, `internal::shutdown_idle_timer` and signature changes to internal `local_executor`/`LocalPoller`/`LocalQueue`. |
 | Handles, shutdown and protocol defaults | `RemoteTask` changes from alias to wrapper; recheck `AbortHandle`, `DetachOnDrop`, `JoinSet` keys, auto traits and result/error propagation. `RemoteTask::compact_abort_handle` and `JoinSet::compact_abort_handle` have no special relay advantage; use `abort_handle` if eventually removed. Keep drop-cancels vs detach, pin identity, panic reporting, and exactly-once result/disposal. `Runtime::{shutdown,shutdown_timeout,shutdown_background,shutdown_graceful}` and `ShutdownTimeout::workers` / `RunningWorker::{index,task_name}` must report actual stuck workers and preserve documented diagnostics (one trial lost names), not a selected index. Document worker-initiated self-exclusion and close-before-cancel without promising preemption. `serve`, `serve_with`, `serve_requests`: default connection scope, limits and cancellation of detached work including upgrades would change lifetime; decide and document explicitly, with compat, TLS, WS and HTTP tests. Unrelated API changes in the comparison log (including rustls identity) must not slip into the swap range. |
 
