@@ -359,12 +359,15 @@ run, and macOS is not covered. Missing evidence means normal selection.
   and joins the shared timer after all three cases. It does not test OS I/O.
 - Proofs and their controls read the sources and proofs of the three core
   crates, what the proofs of other crates include, and the scripts that the
-  suite starts.
+  suite starts. The proof runner also follows the modules of each source that a
+  proof script reads, so those count.
+- `packages.sh` packs whole crates, so every file below `crates` is an input of
+  `stable`.
 - Tests, benchmarks and examples count for the suites that build their own
   package. Cargo does not compile them for a package that depends on it.
-- A manifest of a crate counts for the suites that build the crate, for the
-  advisories and for the development compiler. What it changes for others is in
-  `Cargo.lock`.
+- Cargo reads the manifests of all workspace members before it builds any, so
+  they count for every suite that builds one. They also count for the advisories
+  and for the development compiler.
 - A file that no rule knows is an input of every suite. So are `ci.yml`,
   `suites.yml`, lock files and shared scripts. Helpers that only a person starts
   are listed in the script, and a test checks that no suite names them.
