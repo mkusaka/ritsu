@@ -4118,3 +4118,16 @@ slopes were unstable. `python3 -B perf/few_cpus.py` on the host 2 traces
 still gives 326 / 1,198 µs p99 for shared / owned with fixed residuals.
 Can the actual trial also reduce those residuals without regressing help,
 light CPU or the two-CPU tail?
+
+## 2026-12-31 — One-CPU wake versus dispatch
+
+[Handoff traces and bound](one-cpu-handoff.md). In recovered ARM64 host 3
+traces the shared waiter and Tokio's waiter both slept about 10 µs at
+median. Their subsequent waits to run were 678 and 87 µs; present Ritsu's
+was 63 µs. The old captures have no paired calibration. Run
+`python3 -B perf/onecpu_handoff.py` with the raw trace directories;
+`python3 -B perf/test_onecpu_handoff.py` checks synthetic schedules, not
+Linux preemption. On all three captures even zero runnable wait with
+other costs fixed missed both limits in both layouts. No runtime change.
+Can a different schedule reduce the queue and service residuals themselves
+while keeping movable work available for rescue?

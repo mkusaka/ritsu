@@ -417,6 +417,7 @@ row itself only when new evidence confirms or refines it.
 | 0383 | 2026-12-31 | Try yielding to the OS after an oversubscribed shared driver's role miss | rejected | On the qualified ARM64 host the trial reduced p99 from 838 to 288 µs but increased p99.9 from 977 to 2,236 µs, missing the present-core limit at both percentiles. | [One-CPU tail](one-cpu-tail.md) |
 | 0384 | 2026-12-31 | Cap task takers at startup parallelism, alone or with active event scans | rejected | A 1 ms spare check cannot cover a blocked sole permit within the 216 µs tail limit, and the cap can outlive a quota change. | [Alternatives](few-cpus.md) |
 | 0385 | 2026-12-31 | Try active collection from every live event queue with a separate Linux park set | open | Spending one extra descriptor per driver only above CPU count targets 777–792 µs of runnable wait without exposing a parked worker's bell. | [Few CPUs](few-cpus.md) |
+| 0386 | 2026-12-31 | Ring a parked peer at a long compute boundary above CPU count | rejected | Even eliminating all runnable wait with other costs fixed leaves at least 276/321 µs p99/p99.9 shared and 1,065/1,326 µs owned across three ARM64 traces. | [Handoff replay](one-cpu-handoff.md) |
 
 ## Sources that disagree
 
