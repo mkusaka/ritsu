@@ -18,6 +18,11 @@ use std::{
 /// Enough for several batches of records in each direction.
 const MOST: usize = 256 * 1024;
 
+/// After this many reads or writes that direction moves all there is at once, and
+/// after this much plaintext a read takes a whole record. One byte at a time, a short
+/// input could cost millions of calls.
+const SHORT: usize = 10_000;
+
 type Configs = (Arc<ClientConfig>, Arc<ServerConfig>);
 
 /// Made once. Without resumption, no input depends on an earlier one.
@@ -58,6 +63,7 @@ struct Peer {
     turn: usize,
     suspended: bool,
     write_size: usize,
+    writes: usize,
     harm: Option<Harm>,
     wire: VecDeque<u8>,
     ended: bool,
@@ -197,6 +203,7 @@ impl PollRead for Reader {
         let mut peer = self.0.lock().unwrap();
         let size = match peer.sizes.as_slice() {
             [] => usize::MAX,
+            _ if peer.turn >= SHORT => usize::MAX,
             sizes => usize::from(sizes[peer.turn % sizes.len()]),
         };
         if size == 0 && !peer.suspended {
@@ -242,6 +249,10 @@ impl AsyncWrite for Writer {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
         let count = {
             let mut peer = self.0.lock().unwrap();
+            peer.writes += 1;
+            if peer.writes > SHORT {
+                peer.write_size = usize::MAX;
+            }
             let count = src.len().min(peer.write_size);
             peer.receive(&src[..count]);
             count
@@ -300,6 +311,7 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
         turn: 0,
         suspended: false,
         write_size: 1 + 64 * usize::from(*writes),
+        writes: 0,
         harm,
         wire: VecDeque::new(),
         ended: false,
@@ -332,6 +344,9 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
         let mut piece = vec![0; 1 + 128 * usize::from(sizes.first().copied().unwrap_or(255))];
         let mut mute = false;
         let end = loop {
+            if received.len() >= SHORT && piece.len() < 1 << 14 {
+                piece.resize(1 << 14, 0);
+            }
             match finish!(cancel, read(&mut stream, polled, &mut piece)) {
                 Ok(0) => break Ok(()),
                 Ok(count) => {
