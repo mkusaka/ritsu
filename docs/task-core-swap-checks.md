@@ -147,6 +147,14 @@ each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one bu
 | Protocols, paced and uploads | 97% or more each | CPU 12%, p99 13 to 19% |
 | `tail-busy`, 25 hosts | 99% | p99.9 21% |
 
+Three hosts sample the CPU model as well as noise: `burst-5000` of the candidate against present was 0.87, 0.98 and
+1.01 on three x64 CPUs. If the better control of each host is the reference, 30 paced protocol cells of an unchanged
+core pass 88% of the screens with 15 hosts, against 99% with each control by itself. A second build for each host
+gained at most 1.1 points with 10 hosts, so one is enough on x64. With the old 3 hosts and 5 rounds an unchanged
+core passed each of the four small-load cells in 47 to 71% of the screens and each depth metric in 40 to 85%. The cost
+by estimate, from the job times of `74337928`: about 18 runner hours for stage 1 on both architectures, and 70 for
+stage 2, or about a third less without own queues.
+
 Only three hosts were recorded, for some bulk cells one. ARM64 has no such rounds yet, so run
 `python3 perf/replacement_power.py --revision "$SHA" artifacts/*` on its own rounds before reading
 its verdict. The verdict on `74337928` stays a miss under the rule that it was run with. The paid runs of

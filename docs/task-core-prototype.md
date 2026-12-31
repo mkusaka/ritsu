@@ -1040,14 +1040,33 @@ sets the bit at once, but the look at the sleepers comes once, with the offer of
 requests called a sleeper at its second task. In half of the batches that one took a task, slept again in the event queue, and was called again
 before the last waker. Counted for each reply of `burst-5000-64` in an ARM64 container: 0.30 calls before and 0.20 after, 0.10
 writes to the event queue before and none after, 3.84 system calls before and 3.63 after. CPU time was 0.95 (quartiles 0.88 and 1.03) in
-13 pairs, for orientation; the screen decides. The p99 of `single-5000-64` was 1.09 (95% 0.90 to 1.39) of that before in 100 quiet
-rounds, with a limit of 1.10 set before, and two runs of the old code differed by 0.96 (0.79 to 1.09). So the container only excludes
-a loss above 39%, and that cell is the one to look at in the x64 screen.
+13 pairs, for orientation; the screen decides.
 
-The place of the call matters. At the end of the delivery, before the worker took its own task, the sleeper took half
-of the batch, and the CPU time was that of before. As a call of its own just before the offer of the turn it
-gave 0.33 calls, because that offer then set the bit of a queue that was empty already. So both are one now, and a worker
-that finds no task, or ends, makes the call as well.
+**The p99 of `single-5000-64` is not shown to be unchanged.** All container runs, each against the code before. Runs 4 to 6 count only rounds
+whose client was at most 100 µs late at p99, and have a rule and a limit of 1.10 that were written before the run:
+
+| Run | Compared | Quiet rounds | p99 after / before | Reading |
+| --- | --- | ---: | --- | --- |
+| 3 | trial switch in one binary | 8 pairs | 1.95 (quartiles 1.6 and 9.6) | unsettled |
+| 4 | the same, two controls | 40 of 90 | 0.81 (0.45 and 1.12) of the mean of the controls; 1.00 and 0.92 of each | within the limit |
+| 5 | the real change against the older trial binary | 40 of 47 | 1.17 (0.61 and 2.12) of the mean; 1.06 and 1.22 of each | **miss** |
+| 6, deciding | the real change, otherwise equal sources | 100 of 260 | 1.09 (95% 0.90 to 1.39) of the geometric mean | within the limit, narrowly |
+
+In run 6 the two controls differed by 0.96 (0.79 to 1.09), p50 was 1.00 (0.99 to 1.02) and p99.9 1.16 (0.90 to 1.46). It was planned
+with 120 quiet rounds and stopped at its cap of 260. So the container only excludes a p99 loss above 39%, and this is the cell to look at first in
+the x64 screen. Runs 1 and 2 tried other forms and had no such comparison.
+
+**The place of the call matters.** Dropped forms, for each reply of `burst-5000-64`; the count before is 0.30 calls:
+
+| Form | Result | Why dropped |
+| --- | --- | --- |
+| Call only if two tasks wait besides the next one, or three, or five | Calls 0.19 with two, 0.01 with five | p99 beside a blocked worker 7.1 to 7.4 ms instead of 0.8: a single waiting task is left to the clock of 10 ms |
+| A thief does not call for the one task behind its own | Calls 0.301 instead of 0.302 | It never applied, because a thief nearly always takes one task |
+| At most one call within a delivery | Calls 0.302 | The second call only moves to the first turn |
+| The call at the end of the delivery | Calls 0.20, CPU time 1.01 (0.98 and 1.05) | The sleeper takes half of the batch before the worker has taken its own task: 0.82 tasks moved instead of 0.50 |
+| A call of its own just before the offer of the turn | Calls 0.33, CPU time 1.00 (0.96 and 1.08) | That offer then set the bit of a queue that was empty already |
+
+So the call and the offer of the turn are one, and a worker that finds no task, or ends, makes the call as well.
 
 The price: if a waker of the program blocks, then what was woken before it in the same delivery is not called for at once. A
 worker that is awake finds it by its bit. If all others sleep, the look at the others finds it: with the

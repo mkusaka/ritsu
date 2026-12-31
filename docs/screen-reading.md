@@ -141,6 +141,52 @@ cells. All four meet both limits for the other three cells. There is no x64
 twin in this evidence. Setup, first promotion, post-bulk retention and
 blocked-worker help are outside this warm pipe comparison; keep the default.
 
+## First replacement candidate `74337928` on x64: no row passes
+
+Runs of 2026-12-31: [52963245034](https://github.com/mkusaka/ritsu/actions/runs/52963245034), [52963249421](https://github.com/mkusaka/ritsu/actions/runs/52963249421), [52963253697](https://github.com/mkusaka/ritsu/actions/runs/52963253697), [52963257733](https://github.com/mkusaka/ritsu/actions/runs/52963257733), [52963262490](https://github.com/mkusaka/ritsu/actions/runs/52963262490), [52963267067](https://github.com/mkusaka/ritsu/actions/runs/52963267067),
+[52963271180](https://github.com/mkusaka/ritsu/actions/runs/52963271180), [52963275396](https://github.com/mkusaka/ritsu/actions/runs/52963275396), [52963279877](https://github.com/mkusaka/ritsu/actions/runs/52963279877), [52963284169](https://github.com/mkusaka/ritsu/actions/runs/52963284169), [52963296886](https://github.com/mkusaka/ritsu/actions/runs/52963296886). Three hosts, two workers unless
+stated, shared and own queues as two candidates, judged with the script and the rules of that revision. There were
+no ARM64 runs, paid cells, reviews or soak files, so only a row with a miss is decided. The runs 52963289756,
+52963301457 and 52963306523 were cancelled and left no memory census of the shared layout and no overload census.
+
+| Row | Shared | Own |
+| --- | --- | --- |
+| Condition 2, CPU for each reply | **miss** | **miss** |
+| Depth, 125 connections: host 2 against Tokio, limits 1.03 and 0.98 | **miss**: CPU 1.042, rate 0.960 | **miss**: CPU 1.039, rate 0.962 |
+| Tail: block and spike | pass | pass |
+| Tail: busy, one | unqualified, 0 and 1 of 3 hosts | the same |
+| First burst after rest | unqualified, 2 of 3 hosts | the same |
+| Quota: half a CPU | pass | pass |
+| Quota: one CPU, limit 1.10 | unqualified, 2 of 3 hosts; p99 **20.4 and 23.5 times** present | unqualified, 2 of 3; **8.5 and 9.6 times** |
+| Memory census | cancelled | all 24 cells pass; heap and overload missing |
+| Quiet idle | pass | pass |
+| Overload by arrivals | void, because a control arm was void | pass |
+| Lifecycle | cells pass, review missing | the same |
+| Protocols, 60 cells | 3 pass, none misses, 57 unqualified | 2 pass, none misses, 58 unqualified |
+| Earlier confirmation: p99 of series | pass | pass |
+
+**Condition 2 missed under a rule that compares machines.** One reference was used for all hosts, and Tokio alone needed
+10.2, 14.3 and 20.0 µs for each reply on the three. Against the better control on the same host (limit 1.03, not the rule of that run, so
+no verdict):
+
+| Cell | Shared, hosts 1 / 2 / 3 | Own, hosts 1 / 2 / 3 |
+| --- | --- | --- |
+| `burst-5000` | 0.992 / 0.999 / 1.012 | 1.055 / 0.997 / 0.963 |
+| `burst-5000-64` | 1.045 / 1.009 / 1.048 | 1.073 / 0.971 / 0.974 |
+| `single-5000` | 1.007 / 0.986 / 1.009 | 1.049 / 0.993 / 1.027 |
+| `single-5000-64`, one host | 1.018 | 1.036 |
+
+The [rule of the free runners](task-core-swap-checks.md#rule-of-the-free-runners) replaces it for later runs. The miss of `burst-5000-64` led to
+[one call after a delivery](task-core-prototype.md#the-look-before-a-sleep), and one CPU to
+[the extra system call](one-cpu-tail.md#cause-and-a-system-call-that-repairs-it).
+
+Warnings without a verdict:
+
+- The p99 of the closed 1 MiB upload over WebSocket and TLS was 1.63 and 1.38 times present with shared queues and 1.75 and 1.81 with own ones, and
+  1.22 over WebSocket with own queues on one host. See [short reads](task-core-prototype.md#short-reads-of-a-bulk-upload).
+- CPU beside a blocked worker with own queues was 1.14 to 1.21 of present, with a diagnostic limit of 1.10.
+- Reported only, against present: ping-pong of two workers 2.0 to 2.7, eight channels to one 1.15 to 1.24, `spawn-local-1` 1.08 to 1.20.
+
 [join-x64]: https://github.com/mkusaka/ritsu/actions/runs/52845460970
 [join-arm]: https://github.com/mkusaka/ritsu/actions/runs/52845447895
 [echo-arm]: https://github.com/mkusaka/ritsu/actions/runs/52865835350

@@ -2,6 +2,28 @@
 
 The ARM64 p99 gap is real in the archived burst workload. Its cause is **not yet established**. Keep the original row and add `busy-worker-paced` to compare the same 64 connections, 64-byte frames, 5,000 replies/s and one 100 µs computing task without millisecond timer bunching. This second row tests a different arrival process; it does not supersede the first result or justify a scheduler change by itself.
 
+## Trace runs: not calibrated, no cause
+
+Runs [52876857779](https://github.com/mkusaka/ritsu/actions/runs/52876857779) (ARM64) and [52876870575](https://github.com/mkusaka/ritsu/actions/runs/52876870575) (x64) at `ad6e3a7e`, three hosts each. All six jobs are red because the harness exits with 1 when any row misses its calibration. Nothing crashed, and the raw files are complete.
+
+| | ARM64 | x64 |
+| --- | ---: | ---: |
+| Rows reduced, of 81 | 79 | 81 |
+| Rows qualified | 20 | 21 |
+| Of them in `busy-worker-no-idle` | 12 | 14 |
+| Hosts where `busy-worker` qualifies for both lazy and Tokio | 0 of 3 | 0 of 3 |
+| Traced minus untraced p99 without `no-idle`, median (quartiles), µs | 22 (15–30) | 39 (14–64) |
+| Fewest joined requests in a reduced row | 99.98% | 99.97% |
+
+Two ARM64 rows of `proto-lazy-slot` on host 1 were not reduced, as 50 of 51 requests in the tail band joined and the rule asks for 99%. Most of the others miss because tracing adds tens of µs to an untraced p99 that is itself often only 20–125 µs, beyond the 15% allowed. Some also change the share of close arrivals by more than 10 points. **By the rule above no request path may be attributed to the lazy–Tokio gap from these runs.** Lazy does not qualify in `busy-worker` on any host.
+
+Two observations from the untraced sample beside each trace, one 2 s round per host and so not a screen:
+
+- The gap itself was not there. On ARM64 (Neoverse-V3 and twice N2) lazy's burst p99 was 36, 80 and 73 µs and Tokio's 35, 65 and 73 µs. The archive's 117–162 µs came from Neoverse-N1. A cause worth 75 µs cannot be looked for on these hosts.
+- `busy-worker-no-idle` raises the p99 of every arm to 0.9–1.07 ms, traced or not. Its rows mostly qualify only because the tracing cost is small against that. The spinner changes the workload, so this control cannot say whether guest idle matters.
+
+Next: run the uninstrumented five-round screen below first. Repeat the trace only if the gap reappears there, and with less tracing per request.
+
 ## What the archives do and do not show
 
 [ARM64 52845447895](https://github.com/mkusaka/ritsu/actions/runs/52845447895) tested `774c1042` on Neoverse-N1 (no SMT); [x64 52834267252](https://github.com/mkusaka/ritsu/actions/runs/52834267252) tested `ac157c97` on EPYC 7763 (the server's two logical CPUs were SMT siblings). Both used stable 1.101.0, isolated server and client CPU sets, three hosts and eight rounds per host. Values below are ranges across the three host medians, except ratios, which are ranges across host medians of **paired** ratios to present Ritsu. The arms and revisions differ across architectures, so this is not a processor-only experiment.
