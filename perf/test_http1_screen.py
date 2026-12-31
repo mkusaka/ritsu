@@ -105,25 +105,59 @@ totals: 17
                     ('x86_64', 'aarch64'), ('1', '2', '3'), cases, range(h1.ROUNDS), h1.ARMS
                 ):
                     cpu = 90 if arm == 'candidate' and case == 'get1-window' else 100
+                    requests, peer_cpu = 2000, .4
                     if (arch, host, case) == ('aarch64', '3', 'reply1k-paced'):
                         if fault == 'missing' and arm == 'main':
                             continue
-                        if fault == 'duplicate' and arm == 'duplicate':
+                        if fault == 'duplicate' and arm == 'duplicate' or fault == 'regression' and arm == 'candidate':
                             cpu = 104
-                        if fault == 'regression' and arm == 'candidate':
-                            cpu = 104
-                    peer_cpu = .8 if fault == 'peer' and arm == 'hyper' else .4
-                    writer.writerow((arch, host, case, turn, arm, 6000, 2000, cpu, 200, peer_cpu, 10))
-            with redirect_stdout(io.StringIO()):
-                return h1.judge([path], cases)
+                        if fault == 'overload' and arm == 'candidate':
+                            requests = 1900
+                        if fault == 'host' and arm == 'present':
+                            requests = 1900
+                    if (arch, case) == ('x86_64', 'get30-window') and arm == 'hyper' and isinstance(fault, int):
+                        peer_cpu = .8 if turn < fault else .4
+                    if fault == 'peer' and arm == 'hyper':
+                        peer_cpu = .8
+                    writer.writerow((arch, host, case, turn, arm, 6000, requests, cpu, 200, peer_cpu, 10))
+            with redirect_stdout(io.StringIO()) as text:
+                return h1.judge([path], cases), text.getvalue()
 
     def test_paired_verdict(self):
-        self.assertEqual(self.decide(), 0)
-        self.assertEqual(self.decide(cases=h1.H2_CASES), 0)
-        self.assertEqual(self.decide('regression'), 1)
-        for fault, message in [('missing', 'incomplete'), ('duplicate', 'duplicate drift'), ('peer', 'peer could not drive')]:
-            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, message):
-                self.decide(fault)
+        self.assertEqual(self.decide()[0], 0)
+        self.assertEqual(self.decide(cases=h1.H2_CASES)[0], 0)
+        cell = 'aarch64/3/reply1k-paced'
+        for fault, code, lines in [
+            ('regression', 1, ['miss: aarch64 reply1k-paced cpu_ns_request']),
+            # The peer offered the load, so a candidate that did not serve it has missed.
+            ('overload', 1, ['miss: aarch64 reply1k-paced requests_s']),
+            ('host', 2, [f'invalid: {cell}']),
+            ('missing', 2, [f'{cell} 0 of 10 rounds valid', 'main=10', f'invalid: {cell}']),
+            ('duplicate', 2, [f'invalid: {cell} cpu_ns_request: duplicate drift 1.040']),
+            (2, 0, ['x86_64/1/get30-window 8 of 10 rounds valid', 'hyper=2']),
+            (3, 2, [f'invalid: x86_64/{host}/get30-window' for host in (1, 2, 3)]),
+            ('peer', 2, [f'invalid: {arch}/{host}/{case}' for arch in ('x86_64', 'aarch64')
+                         for host in (1, 2, 3) for case in h1.CASES]),
+        ]:
+            with self.subTest(fault=fault):
+                got, text = self.decide(fault)
+                self.assertEqual(got, code, text)
+                for line in lines:
+                    self.assertIn(line, text)
+                if code != 2:
+                    self.assertNotIn('invalid:', text)
+                self.assertIn('x86_64 post1k-paced p99_ns', text)
+
+    def test_peer_limits(self):
+        row = {'peer_cpu_fraction': .4, 'launch_p99_ns': 10, 'requests_s': 2000}
+        for case, arm, change, over in [
+            ('get1-window', 'candidate', {'launch_p99_ns': 600_000}, False),
+            ('get1-paced', 'candidate', {'launch_p99_ns': 600_000}, True),
+            ('get1-paced', 'candidate', {'requests_s': 1900}, False),
+            ('get1-paced', 'present', {'requests_s': 1900}, True),
+            ('get1-window', 'main', {'peer_cpu_fraction': .8}, True),
+        ]:
+            self.assertEqual(h1.over_limit(case, arm, row | change), over)
 
 
 if __name__ == '__main__':

@@ -4572,3 +4572,12 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## 2026-12-31 — Peers that cost less than the server
+
+The first HTTP/2 screen has no verdict, because its peers and not the servers were at their
+limit on every host. Both HTTP screens now follow [one method](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2):
+one CPU for the server, a cheap HTTP/2 peer, and a judge that lists every invalid cell. Tests of
+the judge, the wire format and the fixtures pass. There is no new timing yet.
+
+Next: do the peers stay under 80% on the free runners, and does the duplicate stay in its limits?

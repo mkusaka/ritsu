@@ -1,9 +1,14 @@
 name: Screen HTTP/1.1 request cost
 on:
+  # The ref of the run gives the fixture, peers and rules. Each server comes from its own commit.
   workflow_dispatch:
     inputs:
+      candidate:
+        description: Full commit ID of the candidate
+        required: true
+        type: string
       present:
-        description: Full commit ID of the matched control for the candidate cuts
+        description: Full commit ID of the matched control, an ancestor of the candidate without its cuts
         required: true
         type: string
       main:
@@ -41,37 +46,41 @@ jobs:
       - run: rustup toolchain install "$SCREEN_RUST" --profile minimal
       - name: Build the candidate, matched control and main with the same fixture
         env:
+          CANDIDATE: ${{ inputs.candidate }}
           PRESENT: ${{ inputs.present }}
           MAIN: ${{ inputs.main }}
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          [[ "$PRESENT" =~ ^[0-9a-f]{64}$ && "$MAIN" =~ ^[0-9a-f]{64}$ ]]
-          git merge-base --is-ancestor "$PRESENT" HEAD
+          for rev in "$CANDIDATE" "$PRESENT" "$MAIN"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
+          git merge-base --is-ancestor "$PRESENT" "$CANDIDATE"
           git merge-base --is-ancestor "$MAIN" origin/main
-          mkdir -p control/{present-src,main-src} results
+          mkdir -p control results
           {
-            git rev-parse HEAD "$PRESENT" "$MAIN"
+            git rev-parse HEAD "$CANDIDATE" "$PRESENT" "$MAIN"
             rustc "+$SCREEN_RUST" -Vv
             uname -srm
             lscpu
             taskset -pc $$
           } > results/environment.txt
           src=perf/connmem
-          for arm in present main; do
-            rev=$PRESENT
-            if [[ $arm == main ]]; then rev=$MAIN; fi
+          for arm in candidate present main; do
+            case $arm in
+              candidate) rev=$CANDIDATE ;;
+              present) rev=$PRESENT ;;
+              main) rev=$MAIN ;;
+            esac
             tree="control/$arm-src"
+            mkdir -p "$tree"
             git archive "$rev" | tar -x -C "$tree"
             mkdir -p "$tree/$src/src/bin"
             cp "$src/src/bin/h1_screen.rs" "$tree/$src/src/bin/"
             cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target/$arm"
             cp "screen-target/$arm/release/h1_screen" "control/$arm"
           done
-          cmp "$src/Cargo.lock" "control/present-src/$src/Cargo.lock"
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target"
-          sha256sum control/{present,main} screen-target/release/h1_screen >> results/environment.txt
-          if cmp -s control/present screen-target/release/h1_screen; then
+          cmp "control/candidate-src/$src/Cargo.lock" "control/present-src/$src/Cargo.lock"
+          sha256sum control/{candidate,present,main} >> results/environment.txt
+          if cmp -s control/present control/candidate; then
             echo 'Present and candidate unexpectedly produced the same binary' >&2
             exit 1
           fi
@@ -80,7 +89,7 @@ jobs:
           HOST: ${{ matrix.host }}
         run: |
           python3 -B perf/test_http1_screen.py
-          args=(control/present screen-target/release/h1_screen control/main "$HOST")
+          args=(control/present control/candidate control/main "$HOST")
           python3 -B perf/http1_screen.py measure "${args[@]}" --smoke
           python3 -B perf/http1_screen.py measure "${args[@]}" > results/samples.csv
       - name: Count server work outside the timing window
@@ -89,7 +98,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y valgrind strace
           { valgrind --version; strace --version; } >> results/environment.txt
-          python3 -B perf/http1_profile.py control/present screen-target/release/h1_screen results/profile \
+          python3 -B perf/http1_profile.py control/present control/candidate results/profile \
             | tee -a "$GITHUB_STEP_SUMMARY" results/instructions.md
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -414,3 +414,49 @@ connection tasks logged broken pipes around teardown (178 panics), not
 propagated by the original client. The client now cancels and joins drivers
 before dropping senders and fails on early exit. This change was smoke-tested,
 not remeasured. A second client process or host is needed for the busy cells. No ranking from incomplete cells.
+
+## Request cost screens: one method for HTTP/1.1 and HTTP/2
+
+The [HTTP/2 run of 2026-12-31](https://github.com/mkusaka/ritsu/actions/runs/52935601035)
+(`763e1a7a` against `af302b81`) has no verdict. By the rules fixed before it, one sample with
+a peer at 80% CPU or a launch lag over 500 µs is enough for that. 664 of 3,000 samples were
+over a limit, on all six hosts (Neoverse N2, EPYC 7763 and 9V74), so another host would
+not have helped:
+
+- Hyper as the peer cost more CPU per request than the server. All closed-loop cells on x64
+  and three of five on ARM64 went over 80%, with post16k on x64 at up to 99.9%.
+- After a sleep of 100 ms the ARM64 peers woke up to 4 ms late, which lost the paced burst.
+
+Eight of 20 cells had no invalid sample, and none of them shows a regression of the candidate.
+Five also had a duplicate within its limits. They are a reading, not a verdict:
+
+| Cell | CPU/request over the control, three hosts | p99 |
+| --- | --- | --- |
+| x64 get30-paced | 0.846 / 0.884 / 0.866 | 0.952 / 1.007 / 0.951 |
+| x64 post16k-paced | 0.953 / 0.969 / 0.939 | 0.962 / 0.998 / 0.985 |
+| ARM64 get30-paced | 0.878 / 0.901 / 0.869 | 0.911 / 0.980 / 0.956 |
+| ARM64 post16k-window | 0.862 / 0.865 / 0.868 | 0.916 / 0.846 / 0.874 |
+| ARM64 reply1k-paced | 0.978 / 0.983 / 0.991 | 0.985 / 0.984 / 0.944 |
+
+In x64 reply1k-paced (CPU), ARM64 post16k-paced (p99) and ARM64 reply1k-window (requests, CPU)
+the duplicate left its limits. In the invalid x64 get1-paced cell the candidate had a p99 of 1.078
+on one host, and 0.978 and 0.955 on the others.
+
+Rules for later runs of both screens, fixed before any of them:
+
+1. The server has CPU 0 and one worker. CPU 1, on x64 the other thread of that core, stays idle.
+   The two peers have CPUs 2 and 3. The screens do not measure work between workers.
+2. The HTTP/2 peer sends prepared field blocks and checks each frame of the reply without Hyper.
+   The HTTP/1.1 peer remains the Python one. Its CPU per request was about half of the server's.
+3. A peer sleeps until 5% of the interval before a launch and spins for the rest. The lag counts
+   from the launch time or the end of the reply before, whichever is later. Latency counts from the
+   launch time, so a slow server cannot invalidate its own sample.
+4. A round counts for no arm if a peer uses 80% of its CPU or more, launches over 500 µs late, or if
+   the control or its duplicate misses the offered load by 3%. A candidate that misses it has failed.
+5. A cell needs 8 valid rounds of 10. The judge prints all ratios and every invalid cell. It ends
+   with a miss if a valid cell has one, else without a verdict if any cell is invalid.
+6. The limits of the metrics and of the duplicate are as before.
+
+The results are not comparable with earlier runs. In a check of the peers in a shared ARM64 VM, not
+a timing of the servers, the HTTP/2 peers used at most 20% of a CPU and the HTTP/1.1 peers 42%.
+The runners decide.

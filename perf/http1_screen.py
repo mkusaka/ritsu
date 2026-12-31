@@ -26,6 +26,7 @@ WINDOW = 3_000_000_000
 INTERVAL = 1_000_000  # each of two peers offers 1,000 requests/s
 FIELDS = ('arch', 'host', 'case', 'round', 'arm', 'requests', 'requests_s',
           'cpu_ns_request', 'p99_ns', 'peer_cpu_fraction', 'launch_p99_ns')
+VALID_ROUNDS = 8  # of ROUNDS. A round with a peer over its limit counts for no arm.
 METRICS = {'requests_s': (.97, 1.03), 'cpu_ns_request': (.97, 1.03), 'p99_ns': (.95, 1.05)}
 
 
@@ -33,10 +34,13 @@ def p99(values):
     return sorted(values)[math.ceil(len(values) * .99) - 1]
 
 
-def wait_until(when):
-    delay = when - time.monotonic_ns()
+def wait_until(when, spin=0):
+    """Sleep, but not in the last `spin` nanoseconds."""
+    delay = when - spin - time.monotonic_ns()
     if delay > 0:
         time.sleep(delay / 1e9)
+    while time.monotonic_ns() < when:
+        pass
 
 
 def stop(child):
@@ -107,15 +111,16 @@ def peer(port, case, smoke):
             due = start + INTERVAL * turn if paced else now
             if due >= end or now >= end:
                 break
-            wait_until(due)
-            launches.append(time.monotonic_ns() - due)
+            wait_until(due, INTERVAL // 20 if paced else 0)
+            # A late reply delays the next launch too. That is latency, not lag of the peer.
+            launches.append(time.monotonic_ns() - max(due, now))
             sock.sendall(batch)
             for _ in range(depth):
                 read_reply(reader, body, length_line)
                 latencies.append(time.monotonic_ns() - due)
         wait_until(end)
         print(len(latencies), time.monotonic_ns(), time.process_time_ns() - cpu,
-              p99(latencies), p99(launches), flush=True)
+              p99(latencies), max(1, p99(launches)), flush=True)
 
 
 def sample(bins, arm, case, cpus, smoke, h2=False):
@@ -126,7 +131,9 @@ def sample(bins, arm, case, cpus, smoke, h2=False):
         server_args = ('tokio' if arm == 'hyper' else 'ritsu',)
         peer_command = (sys.executable, '-B', __file__, 'peer')
     with ExitStack() as stack:
-        server = start_process(stack, ','.join(map(str, cpus[:2])), bins[arm], *server_args)
+        # One CPU, so that the peers have more than the server can use. The second one, on x64
+        # the other thread of the same core, stays idle.
+        server = start_process(stack, str(cpus[0]), bins[arm], *server_args)
         tag, pid, port = announcement(server).split(',')
         if tag != 'listen' or int(pid) != server.pid:
             raise ValueError('wrong server announcement')
@@ -157,8 +164,6 @@ def sample(bins, arm, case, cpus, smoke, h2=False):
         elapsed = max(ends) - start
         if min(ends) - start < WINDOW or elapsed > WINDOW * 1.05:
             raise ValueError('invalid measurement window')
-        if case.endswith('-paced') and min(counts) < .97 * WINDOW / INTERVAL:
-            raise ValueError('a peer missed the offered load')
         return (sum(counts), sum(counts) * 1e9 / elapsed, cpu / sum(counts), max(latency),
                 max(c / (e - start) for c, e in zip(peer_cpu, ends)), max(launch))
 
@@ -168,7 +173,7 @@ def measure(args):
         raise ValueError('measurements run only on GitHub Actions')
     cpus = sorted(os.sched_getaffinity(0))[:4]
     if len(cpus) != 4:
-        raise ValueError('need two server CPUs and two separate peer CPUs')
+        raise ValueError('need a server CPU, an idle one and two peer CPUs')
     bins = dict(zip(ARMS, (args.present, args.candidate, args.candidate, args.main, args.present), strict=True))
     bins = {arm: binary.resolve() for arm, binary in bins.items()}
     output = csv.writer(sys.stdout)
@@ -185,8 +190,18 @@ def measure(args):
                 sys.stdout.flush()
 
 
+def over_limit(case, arm, row):
+    """Whether the peer or the host, not this arm, may have set the result."""
+    return row['peer_cpu_fraction'] >= .80 or case.endswith('-paced') and (
+        row['launch_p99_ns'] > 500_000
+        or arm in ('present', 'duplicate') and not 1940 <= row['requests_s'] <= 2060)
+
+
 def judge(paths, cases=CASES):
+    """0 is a pass, 1 a miss in a valid cell, and 2 no verdict since a cell is invalid."""
     rows = {}
+    arches, hosts, rounds = ('x86_64', 'aarch64'), ('1', '2', '3'), tuple(map(str, range(ROUNDS)))
+    expected = set(itertools.product(arches, hosts, cases, rounds, ARMS))
     for path in paths:
         with path.open() as stream:
             reader = csv.DictReader(stream)
@@ -195,38 +210,58 @@ def judge(paths, cases=CASES):
             for row in reader:
                 key = tuple(row[name] for name in FIELDS[:5])
                 values = {m: float(row[m]) for m in FIELDS[5:]}
-                if key in rows or not all(math.isfinite(v) and v > 0 for v in values.values()):
-                    raise ValueError(f'invalid or duplicate sample: {key}')
-                if values['peer_cpu_fraction'] >= .80 or (row['case'].endswith('-paced') and (
-                    values['launch_p99_ns'] > 500_000 or not 1940 <= values['requests_s'] <= 2060
-                )):
-                    raise ValueError(f'peer could not drive {key}')
+                if key in rows or key not in expected or not all(math.isfinite(v) and v > 0 for v in values.values()):
+                    raise ValueError(f'invalid, unexpected or duplicate sample: {key}')
                 rows[key] = values
-    arches, hosts, rounds = ('x86_64', 'aarch64'), ('1', '2', '3'), tuple(map(str, range(ROUNDS)))
-    if rows.keys() != set(itertools.product(arches, hosts, cases, rounds, ARMS)):
-        raise ValueError('incomplete or unexpected sample matrix')
-    missed, benefits = False, set()
+    valid, invalid = {}, []
+    for cell in itertools.product(arches, hosts, cases):
+        bad = {arm: [rnd for rnd in rounds if (*cell, rnd, arm) not in rows
+                     or over_limit(cell[2], arm, rows[*cell, rnd, arm])] for arm in ARMS}
+        left = [rnd for rnd in rounds if not any(rnd in lost for lost in bad.values())]
+        if len(left) < ROUNDS:
+            print('/'.join(cell), f'{len(left)} of {ROUNDS} rounds valid, over the peer limit or missing:',
+                  ' '.join(f'{arm}={len(lost)}' for arm, lost in bad.items() if lost))
+        if len(left) >= VALID_ROUNDS:
+            valid[cell] = left
+        else:
+            invalid.append('/'.join(cell))
+    missed, benefits = [], set()
     for arch, case, metric in itertools.product(arches, cases, METRICS):
         lo, hi = METRICS[metric]
-        ratios = {arm: [statistics.median(rows[arch, host, case, rnd, arm][metric] /
-                                          rows[arch, host, case, rnd, 'present'][metric]
-                                          for rnd in rounds) for host in hosts] for arm in ARMS[1:]}
-        if not all(lo <= x <= hi for x in ratios['duplicate']):
-            raise ValueError(f'duplicate drift {arch}/{case}/{metric}: {ratios["duplicate"]}')
-        print(arch, case, metric, 'candidate/hyper/main/duplicate over present:',
-              ' '.join('/'.join(f'{x:.3f}' for x in host) for host in zip(*ratios.values(), strict=True)))
-        candidate = ratios['candidate']
-        if metric == 'requests_s':
-            missed |= min(candidate) < lo
-            better = min(candidate) >= hi and not case.endswith('-paced')
-        else:
-            missed |= max(candidate) > hi
-            better = max(candidate) <= lo
-        if better:
+        name = f'{arch} {case} {metric}'
+        ratios, usable = {}, []
+        for host in hosts:
+            left = valid.get((arch, host, case))
+            if not left:
+                continue
+            ratios[host] = {arm: statistics.median(rows[arch, host, case, rnd, arm][metric] /
+                                                   rows[arch, host, case, rnd, 'present'][metric]
+                                                   for rnd in left) for arm in ARMS[1:]}
+            if lo <= ratios[host]['duplicate'] <= hi:
+                usable.append(ratios[host]['candidate'])
+            else:
+                invalid.append(f'{arch}/{host}/{case} {metric}: duplicate drift {ratios[host]["duplicate"]:.3f}')
+        print(name, 'candidate/hyper/main/duplicate over present:',
+              ' '.join('/'.join(f'{x:.3f}' for x in ratios[host].values()) if host in ratios else '-'
+                       for host in hosts))
+        more = metric == 'requests_s'
+        if any(x < lo if more else x > hi for x in usable):
+            missed.append(name)
+        if len(usable) == len(hosts) and not (more and case.endswith('-paced')) and all(
+                x >= hi if more else x <= lo for x in usable):
             benefits.add((arch, case, metric))
+    for name in invalid:
+        print('invalid:', name)
+    for name in missed:
+        print('miss:', name)
+    if missed:
+        return 1
+    if invalid:
+        print(f'no verdict: {len(invalid)} invalid cells')
+        return 2
     reproduced = any((arches[1], case, metric) in benefits for arch, case, metric in benefits if arch == arches[0])
-    print('miss' if missed or not reproduced else 'pass')
-    return 1 if missed or not reproduced else 0
+    print('pass' if reproduced else 'miss: no benefit on both architectures')
+    return 0 if reproduced else 1
 
 
 def main():
