@@ -4788,7 +4788,7 @@ Later screens give the server one CPU, so that the client has more than the serv
 The [constant that declared a flush a no-op](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait)
 is gone. An undivided send now polls the ordinary flush once before it builds the timed
 wait. Local arm64 counts keep the four-byte train at 1.14 times the instructions of
-Tungstenite. The proof covers the commit and the unchanged state of a pending flush, not
+Tungstenite. The hosted count gave the same ratio but no verdict, since Tokio's slope drifted by 5.5%. The proof covers the commit and the unchanged state of a pending flush, not
 the poll.
 
 The next screen failed in the 64 KiB case on one x64 host of three, by a rule that used one build of

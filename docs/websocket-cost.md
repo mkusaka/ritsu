@@ -354,7 +354,9 @@ The executable codec proof connects the direct result to `stream::run` for
 the exact prefix and proves nothing was delivered on the previous byte. A
 regression compares single cuts and byte-at-a-time input for two binary
 messages (one empty) followed by an invalid header, and refuses them if an earlier
-fragment is still open.
+fragment is still open. If a refused header is not remembered in the direct short path, no
+test fails, because the kept header bytes repeat the error. Only the proof of `advance`
+catches it.
 
 In a `cargo +stable rustc --locked --release --target aarch64-unknown-linux-gnu
 -p ritsu-ws --lib -- --emit=asm` build, the binary
@@ -416,9 +418,12 @@ early → late:
 | 1 KiB binary | 3,512 → 3,562 | 3,564 → 3,585 | 2,330 → 2,414 |
 | 64 KiB binary | 62,883 → 62,920 | 62,961 → 62,928 | 42,124 → 41,867 |
 
-The binary train is at 1.14× on the late slope, within the 1.20× target. On the
-Actions host the same train cost 2,567 without any cut. CPU and p99 of the early poll
-are not measured.
+The binary train is at 1.14× on the late slope, within the 1.20× target. The hosted
+count of [52977570858](https://github.com/mkusaka/ritsu/actions/runs/52977570858) gave
+2,092.6 against 1,829.5 (1.144), but the slope of Tokio drifted by 5.5%, over the limit of
+5%, so it gives no verdict on the target. On the Actions host the same train cost 2,567
+without any cut. CPU and p99 of the early poll
+alone are not measured.
 
 ## Cut 9: reuse the wide XOR lanes for in-place text masking
 
@@ -429,6 +434,7 @@ in-place path, the loop changes only the offered bytes at the same mask
 phase. It does not move UTF-8 validation, copy or allocate, or inspect a new
 read. The loop proof covers either width at each step. The alignment and
 phase oracle now includes every length through two wide blocks and a tail.
+For 32-bit and big-endian targets the mask loops were read, not run.
 
 In an isolated Stable 1.101.0 Linux-target assembly probe wrapping
 `apply_mask`, the middle of a large buffer visits 17 rather than 24 loop
@@ -677,11 +683,21 @@ That run used an earlier rule: three hosts, one build of each commit, and one ho
 failed the cell. It failed and stays failed (`72463da7` against `037f0dba`). `binary-65536-fragments`
 had 0.943 times the messages/s, 1.061 times the CPU and 1.058 times the p99 on one of two Xeon
 8573C hosts. The CPU was 0.971 to 1.014 on the four other decided hosts. x64 instructions
-fell from 91,218 to 90,039 per message, and the append body is the same 136 instructions. In
-a local build its loop lay in one 32-byte block in the control and crossed a 64-byte line in the
+fell from 91,218 to 90,039 per message, and the append body is the same 136 instructions. For
+one frame the ratio is 0.988 (88,939 to 87,856), without a verdict: the early slope of the
+candidate is 93,540. The counts come from an emulated amd64 container and not from the binaries
+of the runner. In a local build its loop lay in one 32-byte block in the control and crossed a 64-byte line in the
 candidate. Whether that or noise caused the result is not known. All 12 other cells passed.
 
-Before both rules the server had two CPUs and two workers, and one sample over a limit ended
+Run [52970109274](https://github.com/mkusaka/ritsu/actions/runs/52970109274) (`7703c7e8`, with the
+flush constant, against `9719f8d6`) has no verdict and is replaced by 52977570858. It was cancelled
+after all hosts had measured. On an Intel 6975P-C the client passed its limit in 47 of 64 samples of
+`binary-4` and `text-64`. On the other five hosts these cases had 0.873 to 0.963 times the CPU.
+`binary-65536-fragments` had 0.973 to 1.014 times the CPU and 0.968 to 1.033 times the p99, with a
+duplicate over its limit on three of six hosts. The p99 of `paced-64` was 1.503 on one x64 host
+and 0.973 to 1.017 on the others.
+
+Up to that run the server had two CPUs and two workers, and one sample over a limit ended
 the run without a verdict. In
 [52940473142](https://github.com/mkusaka/ritsu/actions/runs/52940473142) the peers of
 the small Ritsu cases reached 86% of their CPU on an Intel 6975P-C while the server used
