@@ -480,3 +480,4 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
+| 0430 | 2027-01-01 | Judge condition 2 and depth against the better control of the same host on free runners | adopted | The x64 hosts of the first candidate needed 10.2, 14.3 and 20.0 µs per reply on Tokio alone, so one reference over all hosts compared machines. The ratio is paired per round and the limits are unchanged. Set before any run of the second candidate; the verdict on the first stays a miss. | [Reference on free runners](task-core-swap-checks.md#opt-in-candidate) |

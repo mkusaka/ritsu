@@ -56,7 +56,10 @@ def quiet(values):
 
 
 def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, minimum=5):
-    """Keep common rounds, select a reference from controls only, then read our arm."""
+    """Keep common rounds, select a reference from controls only, then read our arm.
+
+    With best='host' the reference is the better control of the same host, and our arm is the
+    median over the rounds of its ratio to that control. Free hosts have different CPUs."""
     summary = {}
     for host, rounds in sorted(hosts.items()):
         matches = [row for row in rounds.values() if all(
@@ -65,6 +68,8 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, m
         if len(matches) < minimum:
             continue
         if not hard and any(not quiet([r[a][m] for r in matches]) for a in arms[:2] for m in metrics):
+            continue
+        if best == 'host' and any(not num(r[a][m]) for r in matches for a in arms[:2] for m in metrics):
             continue
         if again and any(
             any(not num(r[arms[2]][m]) for r in matches)
@@ -82,9 +87,13 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, m
             continue
         for columns, matches in summary.values():
             p, t, c = columns[metric]
-            if best:
+            if best == 'host':
+                control = arms[(t < p) if direction == '<' else (t > p)]
+                p = 1
+                c = median(num(r[arms[2]][metric]) / num(r[control][metric]) for r in matches)
+            elif best:
                 p, t, _ = medians[metric]
-            ref = t if best == 'tokio' else (min(p, t) if direction == '<' else max(p, t)) if best else p
+            ref = t if best == 'tokio' else (min(p, t) if direction == '<' else max(p, t)) if best is True else p
             bound = max(floor, fraction * ref)
             values = [num(r[arms[2]][metric]) for r in matches] if hard else [c]
             failed |= any(v > bound if direction == '<' else v < bound for v in values)
@@ -384,7 +393,7 @@ def judge(e):
     conditions = [
         ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{e.candidate}@h32') for k in cases)),
         ('2 CPU/reply, bursts and single arrivals', combine(e.cell(
-            ('any', a, 2, case), best_cpu, lambda row: small_load_ok(row, case.startswith('burst')), best=True)
+            ('any', a, 2, case), best_cpu, lambda row: small_load_ok(row, case.startswith('burst')), best='host')
             for a in ARCHES for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'))),
         ('3 busy throughput, including one accept task', combine(e.cell(k, best_rate, busy, best=b, again=f'{e.candidate}@h32')
                                                                  for k in cases for b in (True, 'tokio'))),
@@ -477,7 +486,7 @@ def judge(e):
     depth = combine(e.cell(('depth', a, w, scene), depth_metrics,
                            lambda row: busy(row) and row.get('isolated') and 0 < num(row['client_busiest']) < .9
                            and has(row, 'busy_workers') and num(row['busy_workers']) >= w * .9,
-                           best=True, again=f'{e.candidate}@h32')
+                           best='host', again=f'{e.candidate}@h32')
                     for a, w, scenes in (('x86_64', 1, DEPTH_ONE), ('aarch64', 2, DEPTH)) for scene in scenes)
     confirmation_cpu = combine(e.cell(('confirmation', a, 2, case), best_cpu,
                                      lambda row: small_load_ok(row, burst=False), minimum=3,

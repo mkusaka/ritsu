@@ -117,6 +117,17 @@ It exits 0 only if one layout passes every row, 1 if both layouts have a miss,
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.
 
+**Reference on free runners,** set on 2027-01-01 before any run of the second
+candidate. Condition 2 and the depth calibration compare each round with the
+better control of the same host. For each value the better control is the one
+with the better median over the rounds of that host, chosen without our arm.
+The judged number is the median over the rounds of candidate divided by that
+control. The limits stay at 1.03 for CPU and p99 and 0.98 for the rate. The
+free x64 hosts differ up to twofold in CPU per reply, so one reference for all
+hosts compared machines. The verdict on `74337928` stays a miss under the rule
+that it was run with. The paid runs of conditions 1 and 3 keep the reference
+in [the conditions](task-core.md#conditions-for-replacing-the-present-core).
+
 **Pre-paid depth calibration.** The earlier x64 client saturated with two
 server workers, so the free x64 repeat uses one server worker on one logical
 CPU and two client threads on the separate physical core. Use 83 and 125

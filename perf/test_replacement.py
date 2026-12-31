@@ -79,6 +79,31 @@ class Replacement(unittest.TestCase):
         hosts[1][1][ARMS[1]] = {'p99_us': 50}
         self.assertEqual(judge()[0], OPEN)  # Reference IQR, not a vote for the candidate.
 
+    def test_the_better_control_of_the_same_host_is_the_reference(self):
+        limits = dict(cpu_us=('<', 1.03, 0), per_second=('>', .98, 0))
+        arms = ARMS[:3]
+        def verdict(*candidates, best='host'):
+            hosts = {}
+            for host, (speed, better, cpu, rate) in enumerate(candidates):
+                controls = [speed * (1 if n == better else 1.2) for n in (0, 1)]
+                hosts[host] = {}
+                for n in range(5):  # The whole host drifts by up to 4%. A pair of one round does not.
+                    drift = 1 + n / 100
+                    cost = (*controls, speed * cpu)
+                    done = (*(1000 / c for c in controls), 1000 / speed * rate)
+                    hosts[host][n] = {a: dict(cpu_us=c * drift, per_second=d / drift)
+                                      for a, c, d in zip(arms, cost, done, strict=True)}
+            return paired(hosts, arms, limits, lambda _: True, best=best)[0]
+        equal = [(speed, better, 1.02, .985) for speed, better in ((10, 0), (14, 1), (20, 0))]
+        self.assertEqual(verdict(*equal), PASS)  # The hosts differ twofold, the runtimes do not.
+        self.assertEqual(verdict(*equal, best=True), MISS)
+        for cpu, rate in ((1.04, 1), (1, .97)):
+            for host in range(3):
+                bad = list(equal)
+                bad[host] = (*bad[host][:2], cpu, rate)
+                self.assertEqual(verdict(*bad), MISS)
+        self.assertEqual(verdict(*equal[:2]), OPEN)
+
     def test_stale_and_smoke_artifacts_are_inventoried_but_not_judged(self):
         with TemporaryDirectory() as folder:
             out = Path(folder)
