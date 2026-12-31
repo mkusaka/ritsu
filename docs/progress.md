@@ -4039,3 +4039,22 @@ without axioms. All 32 controls failed verification. The Verus stream root verif
 143 items. These proofs rely on the selected Rust bodies, compiler and library
 models, not an execution history. Do setup and controls fit the ten-minute
 budget on the full Checks runners?
+
+## Wider independent contracts
+
+2026-12-31 — The [inventory](checker-modules.md) lists 372 production source
+paths across the protocol and runtime crates. `python3 scripts/checkers/contracts.py flux`
+selects 58 production functions (37 new), and `python3 scripts/checkers/contracts.py prusti`
+selects 15 (seven new). `bash scripts/checkers/aeneas.sh` proves three
+transitions (two new) with no axioms reported. Each new function has its own
+rejected control. The [caller list](checkers.md#caller-bounds-and-trust)
+separates local arithmetic proofs from production invariants, delivery and
+allocation.
+
+The unpacked Linux Coq verifier now uses a private findlib config; the old
+script failed before translation on Ubuntu 24.04, and the repaired script
+proved the half-close and rejected its control there. Creusot's hosted
+cold setup and proofs took 4:27 total, so all four jobs now run in full
+Checks. Measure setup and control steps for the widened jobs there and
+compare Creusot's cold and cache-hit runs. Next proof question: extend
+WebSocket scalar admission through the incremental header and its caller.

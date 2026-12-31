@@ -146,7 +146,7 @@ with Java and Rocq 9.3.0. Linux uses the unpacked Coq 8.18 packages.
 
 These are **deductive proofs**, not bounded search or sampled tests. None
 proves a whole crate. [Contracts](../scripts/checkers/contracts.py) selects
-unique free items from production source, including the functions inside
+unique items from production source, including methods and functions inside
 I/O emitters, then adds attributes only in a temporary crate. No workspace
 dependencies, feature switches or changes to Verus input. Each row names
 one control; rerun the same command to check every defect separately.
@@ -208,6 +208,65 @@ allocator success, kernel behavior or correct choice of call arguments.
   just the flags conditional on success, but does not connect the event to
   a particular stream. Neither found a production discrepancy.
 
+### Widened production checks
+
+Flux adds 37 production functions, Prusti seven, and Aeneas/Rocq two:
+46 distinct functions beyond the original contracts, with a planted defect
+rejected for each. Creusot's original two contracts remain in the matrix.
+The [complete module inventory](checker-modules.md) names each production
+source path, the linked provers and the next cheap claims. Counts below are source paths with a link,
+not functions or whole-module proofs; columns can overlap.
+
+| Crate | Paths | Verus | Kani | Flux | Prusti | Aeneas | Creusot |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| ritsu-http-proto | 53 | 44 | 0 | 7 | 4 | 1 | 2 |
+| ritsu-ws | 19 | 11 | 0 | 1 | 1 | 1 | 0 |
+| ritsu-tls | 18 | 8 | 0 | 0 | 0 | 1 | 0 |
+| ritsu | 222 | 118 | 0 | 9 | 0 | 0 | 0 |
+| ritsu-core-proto | 60 | 24 | 1 | 0 | 0 | 0 | 0 |
+
+| Group | Further production claims | Example rejected control |
+| --- | --- | --- |
+| HTTP/1 chunk and head limits | Flux checks all selected line scanning, decimal/hex arithmetic, chunk prefix and bounded body slicing together, including `plain::copy_plain`. Prusti checks the head and chunk transitions and agreement between length declarations. | Flux rejects inspecting one byte past the chunk prefix or passing an uncapped slice to `scan_line`; Prusti rejects an incorrect next CRLF state. |
+| Packed headers and HPACK | Flux checks token and trim indexing, packing array access, continuation integer accumulation and a maximum of ten consumed HPACK integer bytes. Prusti checks one-based static and dynamic table indices and rejects indices outside their live table. | Flux rejects permitting an eleventh continuation byte; Prusti rejects an index exactly past the dynamic table end. |
+| HTTP/2 windows | Flux checks two-window debit, including zero-length debit on negative credit, and overflow in signed adjustment. Prusti checks when pending credit is due. | Flux rejects debiting only the stream or resetting adjusted credit to zero; Prusti rejects skipping the exact half-window threshold. |
+| WebSocket lengths and handoff | Flux checks header-width bounds and 63-bit, minimal-length and message-budget admission, including accumulated continuation length. Prusti checks deadline staleness; Aeneas/Rocq checks when the port has residue. | Reject forgetting previous fragments, missed deadline changes, and failing to re-notify for queued residue. |
+| TLS handoff | Aeneas/Rocq proves the successful result pair of `handshake_exit` for all boolean inputs, with no axioms reported. | Reject issuing tickets after handshake failure. |
+| Ring and timers | Flux checks ring depth, reserve/refund, fence/witness, scan countdown, tick anchor and offset through `MissedTick::advance`, timer stamp overflow, rate refill and charge. | Reject replacing an armed marker too early, returning a zero skip interval, or always choosing burst mode. |
+
+Each new advertised function has a separate deliberately wrong body. The
+positive run is required first; Rust compilation or translation failure does
+not satisfy the negative check. Flux checks the helpers called by other
+selected bodies without trust annotations. The vector-copy refinements
+prove index and selected-count bounds, not the appended sequence or final
+capacity; the Verus framing proof also checks the sequence. The packed
+writer check does not prove a round trip. Aeneas did not translate boolean
+`!=` to well-typed Coq in `stale`; Prusti checks the body instead. The packed diagnostic trace is
+still open: Flux's library model did not expose the `u64` minimum used by
+`metrics::micros`, so that body is not counted.
+
+### Caller bounds and trust
+
+These are cross-prover boundaries, not new assumptions inserted into
+production. An existing caller proof (where noted) does not turn the
+standalone harness into a proof of the runtime calling context.
+
+| Contracts | Premise and where it comes from |
+| --- | --- |
+| HTTP/1 `head_line`, `scan_line`, `copy_plain` | Initial scratch length is at most the line limit (`scan`'s state invariant). Flux checks that this bound is passed from `head_line` through `scan_line` to `copy_plain`; the next call's buffer invariant remains on the production caller/Verus proof. |
+| Packed `prefix`, `number` | Name/value sizes are at most entry size when packing, and reading a packed word requires `at + 4 <= input.len()`. The packed code and Verus client check the layout; these are explicit when checking the helpers alone. |
+| HTTP/2 `size`, `gather`, `advance`, `pending` | `size` needs three bytes (the fixed frame header); `gather` starts at or below its end and cursor operations start at or below their slice length. Assume the caller maintains these bounds across reads; the existing Verus frame proof reasons about that state. |
+| HTTP/2 `charge`, `release`, `grant`, `release_count`, `adjust` | Total credit at most 2³¹−1, release at most held, held at most received, and signed window initially in [−(2³¹−1), 2³¹−1]. These are stream invariants at the Verus callers; independent checks do not cover event or stream selection. |
+| I/O `room`, `write_boundary`, `commit_write`, `window_start`, `exposed`, `exposed_mut` | Copy total does not exceed target; the cursor starts at or before end; initialized bytes cover a window's size; exposed slice length covers the requested suffix. These bounds remain on the copy/window callers. |
+| WebSocket `admit` | The previous fragmented message size is at most the configured message cap. The Verus header reader maintains this across header reads; the independent check starts at scalar admission. |
+| Ring `refund_slots` | Free slots plus returned charge fit `usize`. This assumes a charge is refunded at most once and belongs to the original budget (`uring/budget.rs`); it is not a Flux proof of lifecycle or kernel completion. |
+| `advance_tick`, `refill` | Period is nonzero (`Interval::at` rejects zero; the simulated interval stores `NonZeroU64`). Tokens do not exceed capacity on entry to locked `refill` (`time/rate.rs`); construction and subsequent calls are outside the projection. |
+
+All projections rely on the pinned compiler/translator and solver, library
+specifications (including slice and vector operations), and 64-bit types.
+They make no claim about allocation, scheduling, weak memory, rustls's
+cryptography or the kernel.
+
 ## Coverage and maintenance inventory
 
 Snapshot 2026-12-31. Links identify upstream release, tag, registry or source
@@ -231,9 +290,9 @@ Kani, is **not** a proof beyond the stated domain.
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | No current use. Prefer existing sequential histories until a global cycle matters. |
 | [Creusot 0.16.0](https://github.com/creusot-rs/creusot/releases/tag/v0.16.0) (Dec) | Deductive all-input contracts via Why3 for supported Rust; sequential borrows | Invariants, termination where claimed, external specs | [Credit updates and HTTP/2 preface scan](#independent-rust-contracts); no native calls. |
-| [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | [21 production length and index checks](#independent-rust-contracts); does not prove iterator order. |
-| [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | Eight [stream and frame contracts](#independent-rust-contracts), not a lock model. |
-| [Aeneas f06cd91e15](https://github.com/AeneasVerif/aeneas/tree/f06cd91e15) (Dec) | Translates supported safe Rust to functional definitions; universal only after backend proofs | Translation subset, external semantics and termination | [Coq proof of both HTTP/2 half-closes](#independent-rust-contracts); no unsafe cells or native atomics. |
+| [Flux 449f299227](https://github.com/flux-rs/flux/tree/449f299227) (Dec) | Refinement proofs across typed inputs; no native weak memory | Supported types, refinements and trusted signatures | [Production length, index and timer bounds](#widened-production-checks); does not prove iterator order. |
+| [Prusti v-2026-11-27-1309](https://github.com/prusti/prusti/tree/v-2026-11-27-1309) (Dec) | Deductive Viper contracts for supported sequential Rust | Loop invariants, external functions, overflow settings | [State, credit and table contracts](#widened-production-checks), not a lock model. |
+| [Aeneas f06cd91e15](https://github.com/AeneasVerif/aeneas/tree/f06cd91e15) (Dec) | Translates supported safe Rust to functional definitions; universal only after backend proofs | Translation subset, external semantics and termination | [Half-close, WebSocket residue and TLS handshake theorems](#widened-production-checks); no unsafe cells or native atomics. |
 | [Bolero 0.13.7](https://crates.io/crates/bolero/0.13.7) ([Nov](https://github.com/camshaft/bolero)) | Generated or coverage-guided samples; native execution | Backend, corpus, bytes and budget | No use; 18 libFuzzer targets already share properties. Avoid a second driver for the same oracle. |
 | [proptest 1.12.0](https://crates.io/crates/proptest/1.12.0) + [state machine 0.9.0](https://crates.io/crates/proptest-state-machine/0.9.0) (Oct) | Sampled, shrunk values or sequential action traces, native | Cases, sizes, generator, reference relation | proptest already used; not the extension. Use existing `Spec` and fragmented mask property before adding it. |
 | [cargo-mutants 27.1.0](https://github.com/sourcefrog/cargo-mutants/releases/tag/v27.1.0) (Dec) | Test sensitivity, not correctness; test binary memory model | Operators, files, timeout and tests | Five areas in sevenths plus separate callback swaps. No guarantee against omitted faults or equivalent edits. |
