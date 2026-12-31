@@ -7,6 +7,13 @@ pub(crate) use slab::Slab;
 fn main() {}
 
 verus! {
+impl<T> Slab<T> {
+    pub(crate) proof fn outside(&self, i: u32)
+        requires i >= self.size(),
+        ensures self.at(i).is_none(),
+    {}
+}
+
 // The free stack in push order. Its last element is the next slot to reuse.
 spec fn top(p: Seq<u32>) -> Option<u32> {
     if p.len() == 0 { None } else { Some(p.last()) }

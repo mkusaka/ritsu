@@ -28,16 +28,13 @@ impl<T> Slab<T> {
     pub closed spec fn valid(&self) -> bool {
         self.entries@.len() <= u32::MAX && (exists|p: Seq<u32>| linked(self.entries@, self.free, p))
     }
-    pub closed spec fn at(&self, i: u32) -> Option<T> {
-        if i < self.entries@.len() {
-            match self.entries@[i as int] { Entry::Full(v) => Some(v), _ => None }
-        } else { None }
+    pub closed spec fn entry(&self, i: u32) -> Option<T> {
+        match self.entries@[i as int] { Entry::Full(v) => Some(v), _ => None }
+    }
+    pub open spec fn at(&self, i: u32) -> Option<T> {
+        if i < self.size() { self.entry(i) } else { None }
     }
     pub closed spec fn size(&self) -> nat { self.entries@.len() }
-    pub(crate) proof fn outside(&self, i: u32)
-        requires i >= self.size(),
-        ensures self.at(i).is_none(),
-    {}
     pub(crate) closed spec fn head(&self) -> Option<u32> { self.free }
     pub closed spec fn capacity_left(&self) -> bool {
         self.free.is_some() || self.entries@.len() < u32::MAX

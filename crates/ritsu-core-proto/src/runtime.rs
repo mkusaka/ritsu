@@ -344,15 +344,23 @@ impl Current {
     }
 
     fn list_pinned(&self, task: &Runnable<Header>) {
-        let slot = self.pinned_live.borrow_mut().insert(task.reference());
-        self.pinned_count.set(self.pinned_count.get() + 1);
+        let (slot, count) = closing::pin_member(
+            &mut self.pinned_live.borrow_mut(),
+            self.pinned_count.get(),
+            task.reference(),
+        );
+        self.pinned_count.set(count);
         task.header().slot.store(slot, Relaxed);
     }
 
     /// The only way down for the count that W1 needs.
     fn unlist_pinned(&self, Left(place, _retired): Left) -> Option<Reference<Header>> {
-        let reference = self.pinned_live.borrow_mut().remove(place);
-        self.pinned_count.set(self.pinned_count.get() - 1);
+        let (reference, count) = closing::unpin_member(
+            &mut self.pinned_live.borrow_mut(),
+            self.pinned_count.get(),
+            place,
+        );
+        self.pinned_count.set(count);
         reference
     }
 
@@ -1182,7 +1190,7 @@ impl Shared {
                 .queue
                 .retire_one(current.pop_pinned(), current.pinned_count.get());
             // W1, if somebody cancels the tasks while another thread still waits for them.
-            let toll = done.then(|| locked.queue.roll.tell_pinned_gone());
+            let toll = closing::retirement_toll(&mut locked.queue.roll, done);
             drop(locked);
             self.forgotten(forgotten);
             toll.into_iter().for_each(|toll| self.bell.ring(toll));
@@ -2057,11 +2065,7 @@ impl Runtime {
             closing::wait(shared, &shared.bell, deadline);
         }
         // The wait can end without an answer, so this decides.
-        let tasks = closing::remaining(shared);
-        if workers.is_empty() && tasks == 0 {
-            return Ok(());
-        }
-        Err(Stuck::new(workers, tasks, shared))
+        closing::account(shared, &workers).map_err(|tasks| Stuck::new(workers, tasks, shared))
     }
 
     /// Wait for all workers except the current thread. Returns those that are left at the deadline.

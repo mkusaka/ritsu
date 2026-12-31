@@ -28,6 +28,14 @@ fn decode(word: u8) -> Stage {
     }
 }
 
+#[inline]
+#[cfg_attr(verus_only, verus_spec(
+    ensures final(word).value == if old(word).value < to as u8 { to as u8 } else { old(word).value },
+))]
+fn raise_phase(word: &mut PhaseWord<'_>, to: Stage) {
+    word.fetch_max(to as u8, SeqCst);
+}
+
 impl Stage {
     #[cfg_attr(verus_only, verus_spec(out =>
         ensures out == (self is Stopping || self is Ending),
@@ -42,6 +50,52 @@ impl Stage {
     pub(crate) fn leave_park(self, may_tell: bool) -> bool {
         self.stops_polling() || (matches!(self, Self::Refusing) && may_tell)
     }
+}
+
+// Pinned members are counted from admission, not first at refusal.
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires old(live).valid(), old(live).capacity_left(), old(live).size() <= u32::MAX,
+        count == occupied(old(live),old(live).size()), count < usize::MAX,
+    ensures final(live).valid(), final(live).at(out.0) == Some(member), old(live).at(out.0).is_none(),
+        out.1 == count + 1, out.1 == occupied(final(live),final(live).size()),
+        forall|i:u32| i != out.0 ==> final(live).at(i) == old(live).at(i),
+))]
+pub(crate) fn pin_member<T>(live: &mut Slab<T>, count: usize, member: T) -> (u32, usize) {
+    let slot = live.insert(member);
+    #[cfg(verus_only)]
+    proof! { edit(old(live), live, slot, live.size()); }
+    (slot, count + 1)
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires old(live).valid(), old(live).size() <= u32::MAX, old(live).at(slot).is_some(),
+        count == occupied(old(live),old(live).size()),
+    ensures final(live).valid(), final(live).at(slot).is_none(), out.0 == old(live).at(slot),
+        out.1 + 1 == count, out.1 == occupied(final(live),final(live).size()),
+        forall|i:u32| i != slot ==> final(live).at(i) == old(live).at(i),
+))]
+pub(crate) fn unpin_member<T>(live: &mut Slab<T>, count: usize, slot: u32) -> (Option<T>, usize) {
+    let member = live.remove(slot);
+    #[cfg(verus_only)]
+    proof! {
+        if slot >= live.size() { old(live).outside(slot); }
+        edit(old(live), live, slot, live.size());
+    }
+    (member, count - 1)
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires old(roll).valid(),
+    ensures final(roll).valid(), out.is_some() == done,
+        done ==> final(roll).pinned_gone && out.unwrap().0 == final(roll).complete(),
+        !done ==> *final(roll) == *old(roll), final(roll).live == old(roll).live,
+        final(roll).ending == old(roll).ending, final(roll).refusing == old(roll).refusing,
+))]
+pub(crate) fn retirement_toll<T: Clone>(roll: &mut Roll<T>, done: bool) -> Option<Toll> {
+    if done { Some(roll.tell_pinned_gone()) } else { None }
 }
 
 impl<T: Clone> Roll<T> {
@@ -79,6 +133,7 @@ impl<T: Clone> Roll<T> {
             final(self).size() + (if out.0.is_some() { 1int } else { 0int }) == old(self).size(),
             out.1.0 == (out.0.is_some() && final(self).complete()),
             out.0 == old(self).live.at(place), final(self).live.at(place).is_none(),
+            final(self).live.size() == old(self).live.size(),
             forall|j:u32| j != place ==> final(self).live.at(j) == old(self).live.at(j),
     ))]
     pub fn leave(&mut self, place: u32) -> (Option<T>, Toll) {
@@ -150,6 +205,61 @@ impl<T: Clone> Roll<T> {
         count
     }
 
+    /// A full portion advances the cursor. A short one has reached the end.
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires self.valid(), last is Some ==> last->0 < self.live.size(),
+            forall|v:&T| #[trigger] duplicate.requires((v,)),
+            forall|v:&T,t:T| #[trigger] duplicate.ensures((v,),t) ==> *v == t,
+        ensures out@.len() <= most,
+            forall|j:int,k:int| 0 <= j < k < out@.len() ==> #[trigger] out@[j].0 < #[trigger] out@[k].0,
+            forall|j:int| 0 <= j < out@.len() ==> self.live.at(#[trigger] out@[j].0) == Some(out@[j].1)
+                && (last is None || out@[j].0 > last->0) && out@[j].0 < self.live.size(),
+            forall|i:u32| (last is None || i > last->0) && i < self.live.size()
+                && (out@.len() < most || (out@.len() > 0 && i <= out@.last().0))
+                && #[trigger] self.live.at(i).is_some() ==> out@.contains((i,self.live.at(i)->0)),
+    ))]
+    pub(crate) fn scan(&self, last: Option<u32>, most: usize, duplicate: impl Fn(&T) -> T) -> Vec<(u32, T)> {
+        let mut found = Vec::new();
+        let mut place = match last {
+            Some(i) => i + 1,
+            None => 0,
+        };
+        #[cfg_attr(verus_only, verus_spec(
+            invariant self.valid(), place <= self.live.size(), found@.len() <= most,
+                forall|v:&T| #[trigger] duplicate.requires((v,)),
+                forall|v:&T,t:T| #[trigger] duplicate.ensures((v,),t) ==> *v == t,
+                last is Some ==> last->0 < place,
+                forall|j:int,k:int| 0 <= j < k < found@.len() ==> #[trigger] found@[j].0 < #[trigger] found@[k].0,
+                forall|j:int| 0 <= j < found@.len() ==> self.live.at(#[trigger] found@[j].0) == Some(found@[j].1)
+                    && (last is None || found@[j].0 > last->0) && found@[j].0 < place,
+                forall|i:u32| (last is None || i > last->0) && i < place
+                    && #[trigger] self.live.at(i).is_some() ==> found@.contains((i,self.live.at(i)->0)),
+            decreases self.live.size() - place,
+        ))]
+        while found.len() < most && place < self.live.places() {
+            #[cfg(verus_only)]
+            proof_decl! { let ghost before = found@; }
+            if let Some(member) = self.live.get(place) {
+                let copy = duplicate(member);
+                found.push((place, copy));
+                #[cfg(verus_only)]
+                proof! {
+                    assert(copy == *member);
+                    assert(found@[before.len() as int] == (place, *member));
+                    assert forall|i:u32| (last is None || i > last->0) && i < place
+                        && #[trigger] self.live.at(i).is_some() implies found@.contains((i,self.live.at(i)->0)) by {
+                        let x = (i,self.live.at(i)->0);
+                        assert(before.contains(x));
+                        let j = choose|j:int| 0 <= j < before.len() && before[j] == x;
+                        assert(found@[j] == x);
+                    }
+                }
+            }
+            place += 1;
+        }
+        found
+    }
+
     /// Nothing is left, and no task of a user comes any more.
     #[cfg_attr(verus_only, verus_spec(out => requires self.valid(), ensures out == self.complete()))]
     pub fn is_done(&self) -> bool {
@@ -169,6 +279,17 @@ impl<T: Clone> Roll<T> {
 }
 
 impl Waiting {
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(out =>
+        requires old(self).valid(),
+        ensures final(self).valid(), final(self).next == old(self).next,
+            final(self).wakers@ == old(self).wakers@.remove(number),
+            out == (if old(self).wakers@.contains_key(number) { Some(old(self).wakers@[number]) } else { None }),
+    ))]
+    fn withdraw(&mut self, number: u64) -> Option<Waker> {
+        self.wakers.remove(&number)
+    }
+
     #[inline]
     #[cfg_attr(verus_only, verus_spec(previous =>
         requires old(self).valid(),
@@ -231,6 +352,29 @@ fn advance<D: Rolls>(rolls: &D, passed: &mut usize) -> bool {
         *passed += 1;
     }
     true
+}
+
+/// The last worker completes driver close before registering its own exit.
+#[cfg_attr(verus_only, verus_spec(last =>
+    requires exited@.len() < workers,
+    ensures last == (exited@.len() + 1 == workers),
+))]
+pub(crate) fn is_last(exited: &[usize], workers: usize) -> bool {
+    exited.len() + 1 == workers
+}
+
+/// Ordinary external shutdown. A deadline only ends the wait, not the accounting.
+#[cfg_attr(verus_only, verus_spec(out =>
+    ensures out.is_ok() == (stuck@.len() == 0 && (forall|i:int| 0 <= i < rolls.sizes()@.len() ==> rolls.sizes()@[i] == 0)),
+        out is Err ==> (out->Err_0 == 0 <==> forall|i:int| 0 <= i < rolls.sizes()@.len() ==> rolls.sizes()@[i] == 0),
+))]
+pub(crate) fn account<D: Rolls>(rolls: &D, stuck: &[usize]) -> Result<(), usize> {
+    let tasks = remaining(rolls);
+    if stuck.is_empty() && tasks == 0 {
+        Ok(())
+    } else {
+        Err(tasks)
+    }
 }
 
 /// E4: how many tasks are listed at all rolls together. After the refusal no task of a user is added,

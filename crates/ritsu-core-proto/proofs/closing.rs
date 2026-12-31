@@ -9,13 +9,34 @@ mod storage;
 use storage::Slab;
 
 verus! {
-struct Waker { id: u64 }
-struct Waiting {
-    next: u64,
-    wakers: BTreeMap<u64, Waker>,
+// One SeqCst RMW in the phase order, including concurrent lower raises.
+struct PhaseCell { value: u8 }
+type PhaseWord<'a> = PhaseCell;
+enum Order { SeqCst }
+use Order::SeqCst;
+impl PhaseCell {
+    fn fetch_max(&mut self, to:u8, _:Order)
+        ensures final(self).value == if old(self).value < to { to } else { old(self).value },
+    { if self.value < to { self.value = to; } }
+}
+
+pub(crate) struct Waker { id: u64 }
+pub(crate) struct Waiting {
+    pub(crate) next: u64,
+    pub(crate) wakers: BTreeMap<u64, Waker>,
 }
 impl Waiting {
-    spec fn valid(&self) -> bool {
+    pub(crate) closed spec fn registered(&self) -> bool {
+        exists|n:u64| self.wakers@.contains_key(n)
+    }
+    pub(crate) fn pay(&mut self) -> (out:Ghost<Map<u64,Waker>>)
+        requires old(self).valid(),
+        ensures final(self).valid(), !final(self).registered(), out@ == old(self).wakers@,
+    {
+        let batch = self.detach();
+        Ghost(batch@)
+    }
+    pub(crate) closed spec fn valid(&self) -> bool {
         btree_map_wf(&self.wakers) &&
             forall|k: u64| #[trigger] self.wakers@.contains_key(k) ==> 0 < k <= self.next
     }
@@ -62,7 +83,7 @@ pub struct Roll<T> {
     pub pinned_gone: bool,
 }
 
-spec fn occupied<T>(s: &Slab<T>, n:nat) -> nat
+pub closed spec fn occupied<T>(s: &Slab<T>, n:nat) -> nat
     decreases n,
 {
     if n == 0 { 0 } else {
@@ -94,8 +115,20 @@ proof fn positive<T>(s:&Slab<T>, i:u32, n:nat)
     if i+1 < n { positive(s,i,(n-1) as nat); }
 }
 
+// The temporal relation identifies a removal by its changed slot, not by
+// assuming that the count fell.
+pub(crate) proof fn removed<T>(a:&Roll<T>, b:&Roll<T>, i:u32)
+    requires a.valid(), b.valid(), a.live.size() == b.live.size(),
+        a.live.at(i).is_some(), b.live.at(i).is_none(),
+        forall|j:u32| j != i ==> b.live.at(j) == a.live.at(j),
+    ensures a.size() == b.size()+1,
+{
+    if i >= a.live.size() { a.live.outside(i); }
+    edit(&a.live,&b.live,i,a.live.size());
+}
+
 impl<T> Roll<T> {
-    pub closed spec fn size(&self) -> int { occupied(&self.live,self.live.size()) as int }
+    pub open spec fn size(&self) -> int { occupied(&self.live,self.live.size()) as int }
     pub proof fn listed(&self, i:u32)
         requires self.valid(), self.live.at(i).is_some(),
         ensures self.size() > 0,
@@ -124,6 +157,39 @@ impl<T> Roll<T> {
 include!("../src/closing_steps.rs");
 
 verus! {
+// Both orders at the bell lock. In the early order an already complete
+// scan cannot register. In the late order every still-registered number
+// is transferred by the last toll, including any earlier concurrent waiters.
+fn last_change<T:Clone>(r:&mut Roll<T>, slot:u32, waiting:&mut Waiting, waker:Waker,
+    first:bool, cancel:bool)
+    requires old(r).valid(), old(r).ending, old(r).pinned_gone, old(r).size() == 1,
+        old(r).live.at(slot).is_some(), old(waiting).valid(), old(waiting).next < u64::MAX,
+    ensures final(r).complete(), final(r).left == 0,
+        forall|n:u64| !final(waiting).wakers@.contains_key(n),
+{
+    let mut id = None;
+    if !first {
+        let ready = r.is_done();
+        assert(!ready);
+        let _ = waiting.register(&mut id,waker);
+        if cancel {
+            let previous = waiting.withdraw(id.unwrap());
+            assert(previous == Some(waker));
+        }
+    }
+    let (_, toll) = r.leave(slot);
+    assert(toll.0);
+    let batch = waiting.detach();
+    assert forall|n:u64| old(waiting).wakers@.contains_key(n) implies
+        batch@.contains_key(n) && #[trigger] batch@[n] == old(waiting).wakers@[n] by {};
+    if first { let ready = r.is_done(); assert(ready); }
+    else {
+        let key = id.unwrap();
+        assert(batch@.contains_key(key) == !cancel);
+        if !cancel { assert(batch@[key] == waker); }
+    }
+}
+
 // A worker observing E1 or any later fetch-max cannot resume or park for work.
 fn after_stop(word: u8, may_tell: bool)
     requires word >= Stage::Stopping as u8,
