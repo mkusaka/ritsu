@@ -40,7 +40,7 @@ for rule in burst refill routing progress deadline padding replay retirement epo
         terminal) file=machine; old='(end && n != s.queued)'; new='(end && n <= s.queued)'; expected='accepted(*old(self)' ;;
         debit) file=rules; old='*stream -= amount'; new='*stream -= 0'; expected='*final(stream) + n' ;;
         adjust) file=rules; old='0x7fff_ffff..=0x7fff_ffff'; new='0x7fff_ffff..=0x7fff_fffe'; expected='ok == (-2147483647' ;;
-        lookup) file=machine; old='self.live[i].id, key.connection'; new='key.id, key.connection'; expected='r.is_some() ==' ;;
+        lookup) file=machine; old='} else if current > id {'; new='} else if false {'; expected='self.live@[self.order@[r.unwrap() as int] as int].id == id' ;;
         unread) file=machine; old='self.receive, s.receive.held'; new='self.receive, 0'; expected='deletion(*old(self)' ;;
         queued) file=machine; old='self.queued += n'; new='self.queued += 0'; diagnostic='assertion failed'; expected='assert(valid(*self))' ;;
         commit) file=machine; old='self.live[i].send, n'; new='self.live[i].send, 0'; expected='committed(*old(self)' ;;
