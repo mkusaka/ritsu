@@ -18,14 +18,15 @@ but the controlled runs could not settle p99 at 1,000 busy connections.
 | [Security at rehearsal](task-core-stage2.md#security-at-rehearsal) | Every cited test has a counterpart or a [named way to run it](audit-rehearsal.md). [Resource tests](audit-rehearsal.md#resource-bounds-and-shutdown) pass on the prototype. Check the default connection limits at accept and rerun the audit on the replacement |
 
 Twelve [further checks](task-core-swap-checks.md) stand beside these conditions. None has a result on a replacement yet.
-The protocol, connection memory and overload checks now have jobs to run. The [cost map](cost-map.md) shows where the prototype spends more under light load.
+The protocol, connection memory and overload checks now have jobs to run. With two workers on one CPU
+the prototype [misses the p99 limit](task-core-swap-checks.md#later-screen-and-fixture-evidence) on the one valid host. The [cost map](cost-map.md) shows where the prototype spends more under light load.
 See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](plan.md#planned-and-not-started).
 
 ## In work
 
 | Subject | Question | Where |
 | --- | --- | --- |
-| Adaptive lookout | An opt-in clock looks each 1 ms for a chosen number of quiet looks before it returns to 10 ms. Its [look budget](lookout-budget.md) is proved, and the holds 8, 16 and 100 wait for [Linux runs](lookout-hold.md). With this clock a stall right after a rest below 9 ms can still be served later than 20 ms. The default clock is unchanged. | [Trial](adaptive-lookout.md) |
+| Adaptive lookout | An opt-in clock looks each 1 ms for a chosen number of quiet looks before it returns to 10 ms. Its [look budget](lookout-budget.md) is proved, and the holds 8, 16 and 100 wait for [Linux runs](lookout-hold.md). Before that budget it [missed the limit for stalls in series](research-light-load.md#preliminary-arm64-adaptive-screen) on two ARM hosts. With this clock a stall right after a rest below 9 ms can still be served later than 20 ms. The default clock is unchanged. | [Trial](adaptive-lookout.md) |
 | Credits returned to the new core | A carry could mark a full stock as stopped. The [guarded credit](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check) removes it, with one load and a strong CAS instead of an addition, and takes the room lock when the update is contested. Its cost is not measured. | [Decision 0388](decisions.md) |
 | Retained native readiness | The [paired Linux screen](readiness-loop.md#result-of-the-screen) was inconclusive on both architectures. The trial is not adopted and stays opt-in, which does not refute it. A new decision needs a measurement whose controls agree. First answer why paced HTTP on ARM loses p99. | [Readiness proof](readiness-loop.md#retaining-a-miss-across-enrollment) |
 | Proofs of whole protocol machines | HTTP/1.1, HTTP/2 [frames](http2-frame-proof.md), [streams](http2-proof.md) and [output](http2-output-proof.md), HPACK, [WebSocket](websocket-proof.md), [TLS](tls-proof.md) and the [client](http-client-proof.md) have proofs of production code. Each page names what is open, mostly cancellation of suspended operations and wakes. The client drops credentials on a change of origin for good, also proved | [Roadmap](proof-roadmap.md) |
@@ -54,7 +55,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 - Whether to trade up to 5,504,924 extra bytes per connection for [HTTP/2 receive progress](http2-window-sharing.md) beside unread bodies. Keep 1 MiB for now.
 - ALPN `http/1.1` by default for HTTP servers in `ritsu-tls`, and optional limits for connections per address and for the total time of a client request in `ritsu-http`. See the [audit](security-protocols.md).
 - Whether to pursue [10 ms instead of 1 ms patrols](research-light-load.md#one-lookout-clock-for-sleeping-workers). The trial saved 29–31% CPU per reply on x64 at 5k singles but missed the blocked-worker p99 limit on both architectures. Four ARM64 scenarios need a three-host repeat. The [adaptive lookout](adaptive-lookout.md) is the open attempt to keep the saving.
-- Replacing the present core, when the conditions are met or when only the second one is missed.
+- What to do if only the second [replacement condition](task-core.md#conditions-for-replacing-the-present-core) is missed. If all pass, the replacement is already authorized.
 - HTTP/2, see the [questions](http2-design.md#questions-for-the-owner): a common request type beside `Exchange`, the budgets by default, and what has to be gained.
 - Whether to expose tenant keys and budgets in `ritsu-http`, and what to reserve before authentication. See [fair admission](fair-admission.md).
 - A filter for resolved addresses on `TcpConnector`, and whether `LocalExecutor` contains the panic of a task. See the [design review](security-design.md#what-a-program-has-to-do-itself).
