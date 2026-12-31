@@ -23,6 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(all(target_os = "linux", feature = "quota-trace"))]
+#[path = "server/quota_trace.rs"]
+mod quota_trace;
+
 const SLICE: Duration = Duration::from_micros(100);
 const BLOCK: Duration = Duration::from_millis(50);
 
@@ -35,11 +39,23 @@ fn listening(address: SocketAddr) {
     std::io::stdout().flush().unwrap();
 }
 
-fn compute() {
+fn busy_slice() -> Duration {
+    std::env::var("BASELINE_BUSY_US").map_or(SLICE, |value| {
+        let micros = value.parse().unwrap();
+        assert!(micros > 0);
+        Duration::from_micros(micros)
+    })
+}
+
+fn compute(slice: Duration) {
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    quota_trace::compute(b'B');
     let start = Instant::now();
-    while start.elapsed() < SLICE {
+    while start.elapsed() < slice {
         std::hint::spin_loop();
     }
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    quota_trace::compute(b'E');
 }
 
 /// One request in this many is long. Zero for none.
@@ -87,10 +103,25 @@ fn commands(mut noise: impl FnMut()) {
                 }
                 println!("counted");
             }
+            #[cfg(all(
+                target_os = "linux",
+                feature = "quota-trace",
+                feature = "proto-counters"
+            ))]
+            "worker-counts" => {
+                for (worker, counts) in ritsu_core_proto::metrics::workers() {
+                    for (name, value) in counts {
+                        println!("worker-count {worker} {name} {value}");
+                    }
+                }
+                println!("counted");
+            }
             "quit" => break,
             other => panic!("unknown command {other}"),
         }
     }
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    quota_trace::flush();
     // Shutdown is not part of this comparison.
     std::process::exit(0);
 }
@@ -107,7 +138,17 @@ mod on_ritsu {
 
     async fn echo(mut socket: TcpStream, owner: usize, payload: usize) {
         let mut frame = vec![0; payload];
-        while socket.read_exact(&mut frame).await.is_ok() {
+        #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+        let mut trace = quota_trace::Socket::new(|| socket.peer_addr());
+        loop {
+            let read = socket.read_exact(&mut frame);
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            let read = trace.read(read);
+            if read.await.is_err() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            trace.complete(&frame);
             answer();
             frame[0] = owner as u8;
             if socket.write_all(&frame).await.is_err() {
@@ -138,8 +179,9 @@ mod on_ritsu {
         commands(|| match mode {
             "busy" => {
                 let job = async {
+                    let slice = busy_slice();
                     loop {
-                        compute();
+                        compute(slice);
                         yield_now().await;
                     }
                 };
@@ -171,7 +213,17 @@ mod on_tokio {
 
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
-        while socket.read_exact(&mut frame).await.is_ok() {
+        #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+        let mut trace = quota_trace::Socket::new(|| socket.peer_addr());
+        loop {
+            let read = socket.read_exact(&mut frame);
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            let read = trace.read(read);
+            if read.await.is_err() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            trace.complete(&frame);
             answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
@@ -191,16 +243,24 @@ mod on_tokio {
     }
 
     pub fn run(workers: usize, payload: usize, mode: &str) {
-        let runtime = Builder::new_multi_thread()
-            .worker_threads(workers)
-            .enable_all()
-            .build()
-            .unwrap();
+        let mut builder = Builder::new_multi_thread();
+        builder.worker_threads(workers).enable_all();
+        #[cfg(all(feature = "quota-trace", tokio_unstable))]
+        {
+            if let Ok(ticks) = std::env::var("BASELINE_TOKIO_EVENT_INTERVAL") {
+                builder.event_interval(ticks.parse().unwrap());
+            }
+            if std::env::var_os("BASELINE_TOKIO_NO_LIFO").is_some() {
+                builder.disable_lifo_slot();
+            }
+        }
+        let runtime = builder.build().unwrap();
         runtime.spawn(accept(payload));
         commands(|| match mode {
             "busy" => drop(runtime.spawn(async {
+                let slice = busy_slice();
                 loop {
-                    compute();
+                    compute(slice);
                     yield_now().await;
                 }
             })),
@@ -250,8 +310,9 @@ mod on_smol {
         smol::spawn(accept(payload)).detach();
         commands(|| match mode {
             "busy" => smol::spawn(async {
+                let slice = busy_slice();
                 loop {
-                    compute();
+                    compute(slice);
                     yield_now().await;
                 }
             })
@@ -280,7 +341,17 @@ mod on_proto {
 
     async fn echo(mut socket: TcpStream, payload: usize) {
         let mut frame = vec![0; payload];
-        while socket.read_exact(&mut frame).await.is_ok() {
+        #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+        let mut trace = quota_trace::Socket::new(|| socket.peer_addr());
+        loop {
+            let read = socket.read_exact(&mut frame);
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            let read = trace.read(read);
+            if read.await.is_err() {
+                return;
+            }
+            #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+            trace.complete(&frame);
             answer();
             frame[0] = 0;
             if socket.write_all(&frame).await.is_err() {
@@ -334,8 +405,9 @@ mod on_proto {
         commands(|| match mode {
             "busy" => runtime
                 .spawn(async {
+                    let slice = busy_slice();
                     loop {
-                        compute();
+                        compute(slice);
                         yield_now().await;
                     }
                 })

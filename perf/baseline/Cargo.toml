@@ -40,6 +40,10 @@ proto-lazy = ["proto", "ritsu-core-proto/lazy-role"]
 proto-lazy-slot = ["proto-lazy", "ritsu-core-proto/wake-slot"]
 proto-shards = ["proto-lazy", "ritsu-core-proto/own-event-queues"]
 proto-counters = ["proto", "ritsu-core-proto/counters"]
+quota-trace = ["rustix/thread"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(tokio_unstable)"] }
 
 # For the size of the smallest program only. Everything else uses release.
 [profile.small]

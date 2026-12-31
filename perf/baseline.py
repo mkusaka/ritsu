@@ -89,9 +89,12 @@ def prototype_build(name):
     return ADAPTIVE + sep + commit if variant == SHARDS else name
 
 
-def built(name, counters=False):
+TRACE_BUILD = HOME / "target" / "quota-trace"
+
+
+def built(name, counters=False, trace=False):
     """Where the programs of a prototype are built."""
-    return HOME / "target" / (prototype_build(name) + "-counters" * counters)
+    return (TRACE_BUILD if trace else HOME / "target") / (prototype_build(name) + "-counters" * counters)
 
 
 def placed(runtime, cpus):
@@ -100,7 +103,7 @@ def placed(runtime, cpus):
     return (cpus[:options["c"]] if cpus and "c" in options else cpus), options.get("w", WORKERS)
 
 
-def build_prototypes(runtimes, counters=False):
+def build_prototypes(runtimes, counters=False, trace=False):
     for name in dict.fromkeys(prototype_build(name.partition("@")[0]) for name in runtimes):
         if not is_prototype(name):
             continue
@@ -117,15 +120,18 @@ def build_prototypes(runtimes, counters=False):
             subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
             home = tree / "perf" / "baseline"
         features = PROTOTYPES[variant] + (",proto-counters" if counters else "")
+        if trace:
+            features += ",quota-trace"
         env = os.environ.copy()
         env.pop("RITSU_TRIAL_LOOKOUT_HOLD", None)
         if variant in HOLD_ARMS and not commit:
             env["RITSU_TRIAL_LOOKOUT_HOLD"] = HOLD_ARMS[variant]
-        run("cargo", f"+{RUST}", "build", "--locked", "--release", "--bins", "--features", features,
-            "--target-dir", built(name, counters), cwd=home, env=env)
+        bins = ["--bin", "server"] if trace else ["--bins"]
+        run("cargo", f"+{RUST}", "build", "--locked", "--release", *bins, "--features", features,
+            "--target-dir", built(name, counters, trace), cwd=home, env=env)
 
 
-def program(kind, runtime, counters=False):
+def program(kind, runtime, counters=False, trace=False):
     """The command that starts one runtime."""
     name, _, options = runtime.partition("@")
     if name == "go":
@@ -136,9 +142,9 @@ def program(kind, runtime, counters=False):
                     for part in options.split(":") if part and part[0] not in "wc"]
         if name.partition("+")[0] == SHARDS:
             settings.append("PROTO_OWN_EVENT_QUEUES=1")
-        command = [built(name, counters) / "release" / kind, "proto"]
+        command = [built(name, counters, trace) / "release" / kind, "proto"]
         return ["env", *settings, *command] if settings else command
-    return [RELEASE / kind, name]
+    return [(TRACE_BUILD / "release" if trace else RELEASE) / kind, name]
 
 
 def allocations():
@@ -416,6 +422,7 @@ BALANCE = [
     ("single-5000", 1000, SMALL, "=5000", "plain"),
     ("single-20000", 1000, SMALL, "=20000", "plain"),
     ("single-5000-64", 64, SMALL, "=5000", "plain"),
+    ("busy-worker-paced", 64, SMALL, "=5000", "busy"),
     ("single-20000-64", 64, SMALL, "=20000", "plain"),
     ("rest-burst-64", 64, SMALL, "=rest-burst", "plain"),
 ]
@@ -513,30 +520,45 @@ def on_this_machine(script):
     return script.replace("tracepoint:syscalls:sys_exit_epoll_wait, ", "") if ARM else script
 
 
-def load_client(cpus, address, conns, payload, load, window):
+def load_client(cpus, address, conns, payload, load, window, trace=None):
     """The client of a scenario. A rate after = means single arrivals at exact times."""
     if load in CAPACITY:
         from multicore.measure import LONG_WARM
         return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load, LONG_WARM, window, 2)
     if load.startswith("="):
         # It spins, so it gets one thread, on CPUs that share nothing with the server.
-        return defaults.Child(cpus, RELEASE / "multicore_client", address, conns, payload, load[1:], WARM, window, 1)
-    return defaults.Child(cpus, defaults.BIN / "defaults_client", f"tcp:{address}", conns, payload, load, WARM, window)
+        command = [RELEASE / "multicore_client"] if trace is None else [
+            "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "release" / "multicore_client"]
+        return defaults.Child(cpus, *command, address, conns, payload, load[1:], WARM, window, 1)
+    command = [defaults.BIN / "defaults_client"] if trace is None else [
+        "env", f"QUOTA_TRACE_DIR={trace.path}", TRACE_BUILD / "burst" / "release" / "defaults_client"]
+    return defaults.Child(cpus, *command, f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus):
+def socket_sample(case, runtime, cpus, *, trace=None, settings=()):
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
     window = WINDOW if load == "closed" else PACED_WINDOW
     children = []
     own, workers = placed(runtime, cpus[0])
     try:
-        server = defaults.Child(own, *program("server", runtime), workers, payload, mode)
+        counted = trace is not None and is_prototype(runtime)
+        command = program("server", runtime, counters=counted, trace=trace is not None or bool(settings))
+        if trace is not None:
+            settings = (*settings, f"QUOTA_TRACE_DIR={trace.path}")
+        if settings:
+            command = ["env", *settings, *command]
+        server = defaults.Child(own, *command, workers, payload, mode)
         children.append(server)
         address, _ = server.expect("listening")
-        client = load_client(cpus[1], address[0], conns, payload, load, window)
+        client = load_client(cpus[1], address[0], conns, payload, load, window, trace)
         children.append(client)
         client.expect("connected")
+        if trace is not None:
+            trace.start(server.process.pid, int(address[0].rpartition(":")[2]))
+            if counted:
+                server.send("worker-counts")
+                trace.counts("before", server.expect("counted")[1])
         server.send("noise")
         client.send("go")
         client.expect("begin")
@@ -546,9 +568,19 @@ def socket_sample(case, runtime, cpus):
         # Its threads end about now, so their own times cannot be read any more.
         ended = whole_time(client.process.pid)
         _, lines = client.expect("done")
+        if trace is not None:
+            trace.threads("after", server.process.pid)
+            if counted:
+                server.send("worker-counts")
+                trace.counts("after", server.expect("counted")[1])
+            server.send("quit")
+            if server.process.wait(timeout=2):
+                raise defaults.Failure("server did not flush the trace")
     finally:
         for child in children:
             child.close()
+        if trace is not None:
+            trace.finish()
     row = {} if spent is None or ended is None else {"client_cpus": (ended - spent) / 1e6 / window}
     for line in lines:
         if line[0] == "replies":
@@ -557,6 +589,8 @@ def socket_sample(case, runtime, cpus):
             row["cpu_us"] = used / 1000 / max(replies, 1)
         elif line[0] == "arrivals":
             row["near"] = float(line[2])
+        elif line[0] == "busy":
+            row["client_busiest"] = max(map(float, line[1:]))
         elif line[0] == "average":
             row["mean_us"], row["p90_us"] = map(float, line[1:])
         elif line[0] == "lag":
@@ -565,13 +599,16 @@ def socket_sample(case, runtime, cpus):
                 raise defaults.Failure(f"the client was late, {line[3]} us at p99")
         elif line[0] == "latency" and "." in line[2]:
             # The other client has no owners.
-            row |= {name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[2:])}
+            row["latency_samples"] = int(line[1])
+            row |= dict(zip(("p50_us", "p99_us", "p999_us", "max_us"), map(float, line[2:]), strict=True))
         elif line[0] == "latency" and int(line[2]):
             # Only Ritsu can say which worker owns a connection.
             if line[1] != "all" and (runtime.partition("@")[0] != "ritsu" or mode == "plain"):
                 continue
             prefix = "" if line[1] == "all" else line[1] + "_"
-            row |= {prefix + name: float(value) for name, value in zip(("p50_us", "p99_us", "p999_us"), line[3:])}
+            row[prefix + "latency_samples"] = int(line[2])
+            row |= {prefix + name: float(value) for name, value in
+                    zip(("p50_us", "p99_us", "p999_us", "max_us"), line[3:], strict=True)}
     if load == "=rest-burst" and not (79.2 <= row.get("per_second", 0) <= 80.8 and row.get("near", 0) >= .75):
         raise defaults.Failure("rest bursts did not deliver 80 replies/s with at least 75% close arrivals")
     return row
@@ -1371,7 +1408,7 @@ def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost", "busy-trace"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -1429,6 +1466,9 @@ def main():
         return tighten(options.root)
     if options.rounds < 1:
         parser.error("rounds must be positive")
+    if options.group == "busy-trace":
+        import busy_worker
+        return busy_worker.measure(sys.modules[__name__], options)
     return counts(options) if options.group == "counts" else measure(options)
 
 

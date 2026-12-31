@@ -284,6 +284,8 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
         let number = turn / ids.len() * options.connections + ids[turn % ids.len()];
         zero + options.schedule.unwrap().due(number as u64)
     };
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    let mut trace = std::env::var_os("QUOTA_TRACE_DIR").map(|dir| (dir, Vec::new()));
     let mut turn = 0;
     let inside = |time: Instant| time >= begin && time < end;
     if options.schedule.is_none() {
@@ -370,7 +372,14 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                 peer.inside += 1;
             }
             if peer.sent >= begin && peer.sent < end {
-                seen.latency.add(done - peer.sent);
+                let latency = done - peer.sent;
+                seen.latency.add(latency);
+                #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+                if let Some((_, records)) = &mut trace {
+                    let time = clock_gettime(ClockId::Monotonic);
+                    let ns = time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64;
+                    records.push((peer.sequence, ns, latency.as_nanos()));
+                }
             }
             if done >= end {
                 continue;
@@ -392,6 +401,15 @@ fn worker(index: usize, options: Options, ready: Arc<Barrier>) -> Seen {
                 }
             }
         }
+    }
+    #[cfg(all(target_os = "linux", feature = "quota-trace"))]
+    if let Some((dir, records)) = trace {
+        let path = std::path::PathBuf::from(dir).join(format!("client-{index}.tsv"));
+        let mut out = io::BufWriter::new(std::fs::File::create(path).unwrap());
+        for (sequence, ns, latency) in records {
+            writeln!(out, "{sequence}\t{ns}\t{latency}").unwrap();
+        }
+        out.flush().unwrap();
     }
     seen.busy = (after.unwrap() - before.unwrap()) / options.window.as_secs_f64();
     seen.fewest = peers
