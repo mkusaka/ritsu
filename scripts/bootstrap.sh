@@ -24,6 +24,15 @@ if [[ ${1:-} == --models ]]; then
     cargo +stable fetch --locked --manifest-path ../../scripts/models/stream/Cargo.toml
     exit 0
 fi
+if [[ ${1:-} == --deductive ]]; then
+    exec bash scripts/checkers/install.sh "${2:?expected a prover name}"
+fi
+if [[ ${1:-} == --herd ]]; then
+    exec bash scripts/checkers/install-herd.sh
+fi
+if [[ ${1:-} == --kani ]]; then
+    exec bash scripts/checkers/install-kani.sh
+fi
 if [[ $(uname -s) == Darwin && ${1:-} == --nextest ]]; then
     archive=.tools/nextest-macos.tgz
     digest=0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8

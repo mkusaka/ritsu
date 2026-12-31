@@ -6,6 +6,9 @@ use super::{
     Headers, Method, RequestHead, ResponseHead, Status, Version,
 };
 use std::{fmt, net::Ipv6Addr};
+#[cfg(kani)]
+#[path = "kani_head.rs"]
+mod kani_head;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

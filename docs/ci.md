@@ -82,8 +82,8 @@ tracing job must not delay the start of stress and duplex tests.
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
 - Two repository variables name the machines: `SHORT_RUNNER` for the
-  decisions, quick checks, Checks `counts` and standalone `uring`
-  (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
+  decisions, quick checks, Checks `counts`, compiled-memory checks and standalone
+  `uring` (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
   fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
   The fallback is `ubuntu-24.04`.
   If jobs stay queued, delete both, cancel the run and start it again.

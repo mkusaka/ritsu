@@ -18,6 +18,55 @@ use waiter::{claim, register};
 #[path = "../../src/permit_steps.rs"]
 mod permit_steps;
 use permit_steps::release_credit;
+#[path = "../../src/channel/oneshot_steps.rs"]
+mod oneshot;
+#[path = "../../../verus-memory/src/transitions.rs"]
+mod transitions;
+use transitions::{close, publish, take, Slot, TryTakeError};
+
+// One send against one poll, then a retry on notification. A detached
+// observer stands for a wake owed outside the lock, not actual delivery.
+fn send_or_register(lose_wake: bool) {
+    loom::model(move || {
+        let state = Arc::new(Mutex::new((Slot::Empty, None)));
+        let sender = state.clone();
+        let send = thread::spawn(move || {
+            let (slot, waiting) = &mut *sender.lock().unwrap();
+            let (result, wake) = oneshot::complete(slot, waiting, 7);
+            result.unwrap();
+            wake.is_some() && !lose_wake
+        });
+        let poll = || {
+            let (slot, waiting) = &mut *state.lock().unwrap();
+            oneshot::poll_once(slot, waiting, ()).0
+        };
+        let first = poll();
+        let notified = send.join().unwrap();
+        if first == Err(TryTakeError::Empty) {
+            assert!(notified, "lost registered observer");
+            assert_eq!(poll(), Ok(7));
+        } else {
+            assert_eq!(first, Ok(7));
+            assert!(!notified);
+        }
+        let (slot, waiting) = &mut *state.lock().unwrap();
+        assert!(matches!(
+            oneshot::retire(slot, waiting),
+            (Slot::Closed, None)
+        ));
+    });
+}
+
+#[test]
+fn oneshot_value_or_wake() {
+    send_or_register(false);
+}
+
+#[test]
+#[should_panic(expected = "lost registered observer")]
+fn oneshot_omitted_wake() {
+    send_or_register(true);
+}
 
 #[test]
 fn close_and_two_senders_keep_every_value() {

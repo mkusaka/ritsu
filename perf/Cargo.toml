@@ -37,4 +37,4 @@ quota-trace = ["dep:rustix"]
 
 # Verus sets this while it verifies. Contracts are attached under it.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)"] }

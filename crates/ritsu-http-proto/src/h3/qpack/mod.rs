@@ -4,6 +4,8 @@ mod decode;
 mod encode;
 #[cfg(test)]
 mod exercise;
+#[cfg(kani)]
+mod kani_qpack;
 mod line;
 mod number;
 mod stream;
