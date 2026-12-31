@@ -603,6 +603,8 @@ fn dated_response_supplies_only_a_missing_date() {
         }
         let mut wire = Vec::new();
         encode_dated_response(&mut wire, Status::OK, &headers, BodyLength::Fixed(0), None).unwrap();
+        assert!(wire.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(wire.ends_with(b"Content-Length: 0\r\n\r\n"));
         let (_, head) = ResponseParser::new(Limits::default()).parse(&wire).unwrap();
         let head = head.unwrap();
         let actual = head.headers.get_only("date").unwrap();

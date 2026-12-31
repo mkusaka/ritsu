@@ -198,6 +198,13 @@ Count driver returns separately from task polls: [two event batches per poll](re
 
 Separate receiving bytes from acting on them. A [header in a short read's spare space](http2-native-turns.md#ready-upload-bursts) saved a receive without moving the point where the driver collects credit. Readiness alone does not mean two pages can be decoded in the same turn.
 
+A proved terminal boundary can also avoid preparing for a wait. In
+[HTTP/1.1](http1-request-cost.md#cut-1-no-watchdog-for-an-already-complete-head-or-fixed-body),
+a parsed head and the end of a fixed body need no timer; a partial head or
+unfinished body does. Count timer construction separately from registration
+and compare whole-server CPU and p99 before adopting: changing pipeline depth
+alone substantially changed the instruction gap against Hyper.
+
 **Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
 Neither may weaken what a completed call promises today.
 

@@ -4106,3 +4106,24 @@ No throughput, CPU or p99 gain has been established. Next run the paired
 [free-runner screen](websocket-cost.md#deciding-screen-on-free-linux-runners)
 with a matched control on x64 and ARM64, keeping the interrupted-close repair
 on both arms if it is included.
+
+## HTTP/1.1 request cost
+
+2026-12-31 — The [server-only instruction ranks](http1-request-cost.md) put
+one serial GET/empty reply at 9,779 versus 7,625 for Hyper/Tokio on Linux
+ARM64; the 32-request train gives 8,008 versus 4,169. At 30 ordinary fields
+Hyper performs more name conversion and allocation, and that instruction
+comparison reverses. Three cuts leave complete heads and exhausted fixed
+bodies out of waits, avoid redundant packed-field passes, and prepare the
+common status and zero body length. The combined late slope is 8,545 for the
+one-field GET and 34,084 versus 35,951 at 30 fields. Some intermediate slopes
+are unstable; these are work counts, not CPU or latency results.
+
+`python3 -B scripts/run-proofs.py crates/ritsu-http-proto/proofs/framing.rs
+crates/ritsu-http/proofs/http_server.rs` checks the fixed end, packed-list
+suffix, and length emission in context. The dated status adapter and peer
+waits have wire/corpus and scripted peer tests; proofs still assume the
+allocator, the transport poll contracts and the wall clock. Next use the
+[paired free screen](http1-request-cost.md#what-stays-and-what-decides) to
+choose whether to land the cuts; keep all slow-peer deadlines and stop if the
+duplicate drifts.

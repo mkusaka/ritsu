@@ -53,8 +53,13 @@ pub fn encode_dated_response(
     length: BodyLength,
     connection: Option<&'static str>,
 ) -> Result<(), InvalidHeader> {
-    let digits = status.digits();
-    let start = status_line(status, &digits);
+    let digits;
+    let start = if status == Status::OK {
+        [b"HTTP/1.1 200 OK\r\n" as &[u8], b"", b"", b"", b""]
+    } else {
+        digits = status.digits();
+        status_line(status, &digits)
+    };
     write_head(out, start, true, headers, length, connection)
 }
 

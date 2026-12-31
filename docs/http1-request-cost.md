@@ -145,3 +145,60 @@ Some of the removed iterator work now appears in the caller. At 30 fields
 The short cells move in opposite directions between slopes; their whole-server
 change is unresolved. The request parser's line scanner, packed representation,
 and allocation behavior are unchanged.
+
+## Cut 3: prepare the common status and zero-length bytes
+
+Pass the static `HTTP/1.1 200 OK` line to the same checked dated writer and
+use a fixed zero and two CRLF pairs for `Content-Length: 0`. Other statuses,
+lengths and the validation and ordering of supplied fields use the same
+paths. The Verus `write_length` postcondition still requires the exact
+rendered length field and final blank; the dated adapter has wire assertions
+for both an automatic and an application-supplied Date. Date text was already
+cached per thread and second: keep the same freshness rule and avoid a second
+cache or an unverified complete-response bypass.
+
+| Case | Cut 2 Ir, early → late | Cut 3 Ir, early → late | Combined late change vs control |
+| --- | ---: | ---: | ---: |
+| GET 1 | 8,873 → 9,465* | 8,471 → 8,545 | −1,234 (−12.6%) |
+| GET 10 | 16,704 → 16,781 | 17,000 → 16,272 | −923 (−5.4%; control noisy) |
+| GET 30 | 34,125 → 33,875 | 33,899 → 34,084 | −1,867 (−5.2%) |
+| POST 1 KiB | 13,298 → 13,493 | 13,558 → 13,327 | −805 (−5.7%) |
+| Reply 1 KiB | 9,043 → 9,392 | 9,230 → 9,058 | −2,540 (−21.9%; control noisy) |
+
+In every cell `encode_dated_response` goes **75 → 61** and its dated
+`outgoing::write_head` **164 → 132** late Ir. `write_length` plus the
+formerly separate `write_number` goes **92 → 41** for zero and **130 → 111**
+for 1 KiB. The three bodies therefore remove **97** instructions when the
+reply is empty and **65** for the 1 KiB reply. Except for the one-field GET,
+the whole-server slopes for this cut disagree in sign; quote the local
+function saving, not a throughput or total-cost win for the cut by itself.
+
+## What stays and what decides
+
+The scanner already compares eight-byte blocks in verified safe code before
+its first-delimiter fallback, and headers already pack fields without a
+per-field heap object. Do not replace either with an unproved scanner or a
+second index. `refill` and `sent_all` clear the connection's retained input and
+output lengths; `relax` gives back allocations over 1 KiB when empty without
+losing over-read bytes. The parser hands its packed buffer to an owned `RequestHead`;
+reclaiming it from an asynchronously moved exchange would change ownership and
+retention, so this lane does not do that. A single deadline across distinct
+waits would change the service contract. These cuts remove needless setup,
+not the independent idle, receive, drain or write budgets.
+
+The depth-32 GET/1 cross-check gave **8,115 → 8,008** Ritsu and
+**4,103 → 4,169** Hyper/Tokio instructions. It is closer to the earlier
+8,041/3,946 train than the depth-one comparison, but uses this fixture and
+revision. More idle/readiness transitions are part of depth one; the difference
+between the two loads is not a parser-only measurement.
+
+Use [the dispatchable screen](../.github/workflows/http1-cost.yml) with separate
+full commit IDs for the matched `present` and for `main`. If Actions has not
+registered the workflow yet, land the independent screen-only commit without
+the cuts before dispatching the candidate. The same Rust fixture builds at
+all revisions, two pinned peers drive each server, and the duplicate uses the
+exact present binary. Ten rotated rounds per cell report verified requests/s,
+server process CPU/request and the worse of the two peer p99s. Run the three
+host pairs per architecture and keep the actual main and Hyper rows even
+though the adoption gate uses the matched control. Neither the local smoke
+nor the counts are timing evidence.
