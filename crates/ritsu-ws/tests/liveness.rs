@@ -20,7 +20,7 @@ use std::{
         Arc,
     },
     task::Poll,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const SMALL: Shape = Shape {
@@ -310,7 +310,7 @@ fn buffered_receive_keeps_the_checkpoint_and_unread_suffix() {
 }
 
 #[test]
-fn no_op_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
+fn ready_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
     #[derive(Default)]
     struct Unbuffered(Vec<u8>);
     impl AsyncRead for Unbuffered {
@@ -319,8 +319,6 @@ fn no_op_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
         }
     }
     impl AsyncWrite for Unbuffered {
-        const FLUSH_IS_NOOP: bool = true;
-
         async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             self.0.extend_from_slice(bytes);
             Ok(bytes.len())
@@ -345,6 +343,60 @@ fn no_op_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
         socket.send("two").await.unwrap();
         assert_eq!(socket.accepted(), 2);
         assert_eq!(socket.get_ref().0, b"\x81\x03one\x81\x03two");
+    });
+}
+
+#[test]
+fn a_flush_that_is_pending_first_keeps_its_limit_and_survives_cancellation() {
+    #[derive(Default)]
+    struct Slow {
+        bytes: Vec<u8>,
+        attempts: usize,
+        ready_at: usize,
+    }
+    impl AsyncRead for Slow {
+        async fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Slow {
+        async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        async fn flush(&mut self) -> std::io::Result<()> {
+            self.attempts += 1;
+            if self.attempts < self.ready_at {
+                std::future::pending().await
+            }
+            Ok(())
+        }
+    }
+    const LIMIT: Duration = Duration::from_millis(50);
+    let open = |ready_at| {
+        let mut config = quiet();
+        config.send_timeout = Some(LIMIT);
+        let stream = Slow {
+            ready_at,
+            ..Slow::default()
+        };
+        WebSocket::new(stream, Role::Server, config, vec![]).unwrap()
+    };
+    run(async {
+        // The look before the wait and the wait itself, then the flush after a cancellation.
+        let mut socket = open(3);
+        assert!(common::poll_times(1, socket.send("one")).await.is_none());
+        assert_eq!(socket.get_ref().attempts, 2);
+        socket.flush().await.unwrap();
+        assert_eq!(socket.get_ref().attempts, 3);
+        assert_eq!(socket.get_ref().bytes, b"\x81\x03one");
+
+        let mut socket = open(usize::MAX);
+        let start = Instant::now();
+        assert!(matches!(socket.send("two").await, Err(Error::SendTimeout)));
+        assert!(start.elapsed() >= LIMIT);
+        assert_eq!(socket.get_ref().bytes, b"\x81\x03two");
     });
 }
 

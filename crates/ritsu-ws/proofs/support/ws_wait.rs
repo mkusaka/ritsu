@@ -48,23 +48,30 @@ fn write_wait(start: Instant, limit: Duration, chance: Duration, mut polls: Vec<
     }
 }
 
-// An open undivided sender may omit a flush known to be immediately successful.
-// At that cut it must commit exactly what a successful timed (or untimed) flush commits.
-fn noop_flush(mut chunk: Chunk<Instant>, mut delivered: u64, mut closed: bool, timed: bool)
+// An open undivided sender polls the flush once before the timed wait. If it is done,
+// the commit is exactly that of a successful timed (or untimed) flush. If not, the timed
+// wait starts from the same state, so it arms its full limit or keeps an earlier one.
+fn first_flush(mut chunk: Chunk<Instant>, mut delivered: u64, mut closed: bool, timed: bool, done: bool)
     requires chunk.sent == chunk.bytes.len(), chunk.unflushed,
 {
     let ghost before = chunk;
     let ghost were_closed = closed;
+    let ghost were_delivered = delivered;
     let mut deadline = chunk.deadline;
     let mut late = chunk.late;
-    if timed {
+    if timed && done {
         let again = retry_write(&mut deadline,&mut late,true,0,|| 0);
         assert(!again);
     }
     let pending = chunk.flush_pending();
     assert(pending);
-    chunk.commit_noop_flush(timed,&mut delivered,&mut closed);
+    let committed = chunk.first_flush(done,timed,&mut delivered,&mut closed);
+    assert(committed == done);
     assert(chunk.deadline == deadline && chunk.late == late);
+    if !done {
+        assert(chunk == before && delivered == were_delivered && closed == were_closed);
+        return;
+    }
     assert(chunk.done() && chunk.bytes@ == before.bytes@);
     assert(delivered == before.messages && closed == (were_closed || before.closes));
 }

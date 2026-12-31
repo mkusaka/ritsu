@@ -572,12 +572,13 @@ impl Outbound {
         self.usable()
     }
 
-    pub(crate) fn finish_noop_flush(&mut self, chunk: &mut Chunk) {
-        chunk.commit_noop_flush(
+    pub(crate) fn first_flush(&mut self, chunk: &mut Chunk, done: bool) -> bool {
+        chunk.first_flush(
+            done,
             self.send_timeout.is_some(),
             &mut self.delivered,
             &mut self.close_sent,
-        );
+        )
     }
 
     /// Give up on output. The first reason stays.

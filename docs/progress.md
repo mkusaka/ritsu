@@ -4756,11 +4756,10 @@ a short binary frame after a close was only covered by the proof; and Kani did n
 reach the 64-byte blocks of the trusted append. One new test counted flush
 attempts exactly and failed under load when the 1 ms retry came due early.
 
-Of the conditions of the no-op flush only "the whole chunk is written" protects
+Of the conditions of the early flush only "the whole chunk is written" protects
 data. An open read-ahead turn, a close and unfinished input only select the old
-path, and no test fails without them. `Upgraded` does not pass the capability on,
-so a WebSocket accepted through ritsu-http still polls its flush. The screen
-uses a plain `TcpStream` and says nothing about that case.
+path, and no test fails without them. The screen uses a plain `TcpStream` and says
+nothing about a WebSocket accepted through ritsu-http.
 
 The affected checks passed 13/13, including Kani with its planted defects. Stable
 1.101.0 compiles the echo task of `counts websocket` for x86_64 Linux to 1,984 bytes
@@ -4781,8 +4780,15 @@ The first paired screen gave small messages 0.89 to 0.96 times the CPU and 0.90 
 0.96 times the p99 of the control on five hosts, and the four-byte train 1.08 times the
 instructions of Tungstenite. Binary messages of 64 KiB got worse. The cause is the
 [64-byte append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes), which
-is taken out together with its Kani harness. That the large case is now level with the
-control is inferred from the counts, not measured. Next: repeat the
+is taken out together with its Kani harness. One of these hosts, an Intel 6975P-C, exceeded
+the client limit in the cases with 4 and 64 bytes, so four hosts support the small gains. That the large case is now level with the
+control is inferred from the counts, not measured.
+
+The [constant that declared a flush a no-op](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait)
+is gone. An undivided send now polls the ordinary flush once before it builds the timed
+wait. Local arm64 counts keep the four-byte train at 1.14 times the instructions of
+Tungstenite. The proof covers the commit and the unchanged state of a pending flush, not
+the poll. Next: repeat the
 [paired screen](websocket-cost.md#deciding-screen-on-free-linux-runners).
 
 ## Moving-core wake and shutdown

@@ -14,8 +14,10 @@ use ritsu::{
 };
 use std::{
     fmt,
-    future::Future,
+    future::{poll_fn, Future},
     io,
+    pin::pin,
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -267,14 +269,13 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         let mut probed = false;
         while self.link.load()? {
             ritsu::coop::checkpoint().await;
-            // Keep the checkpoint. Only bypass polling when no other wait needs service.
-            if S::FLUSH_IS_NOOP
-                && self.link.chunk.flush_pending()
+            // Look once before building the timed wait, if no other wait needs service.
+            if self.link.chunk.flush_pending()
                 && self.link.turn.is_none()
                 && !self.link.out.is_closing()
                 && !self.inbound.unfinished()
+                && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
             {
-                self.link.out.finish_noop_flush(&mut self.link.chunk);
                 continue;
             }
             let now = Instant::now();
@@ -449,6 +450,19 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
             .send(&mut self.stream, out.send_timeout, move |chunk, result| {
                 out.sent(chunk, result)
             })
+    }
+
+    /// Poll the flush once. False if it has to go on in the timed wait, which starts
+    /// with its full limit. A flush that is dropped while pending has no effect.
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
+        let done = match pin!(unconstrained(self.stream.flush())).poll(cx) {
+            Poll::Ready(Err(error)) if error.kind() != io::ErrorKind::Interrupted => {
+                self.out.sent(&mut self.chunk, Some(Err(error)))?;
+                false
+            }
+            poll => matches!(poll, Poll::Ready(Ok(()))),
+        };
+        Ok(self.out.first_flush(&mut self.chunk, done))
     }
 
     async fn pump(&mut self) -> Result<(), Error> {

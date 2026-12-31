@@ -31,8 +31,6 @@ impl<T: AsyncRead + ?Sized> AsyncRead for &mut T {
 }
 
 impl<T: AsyncWrite + ?Sized> AsyncWrite for &mut T {
-    const FLUSH_IS_NOOP: bool = T::FLUSH_IS_NOOP;
-
     fn write<'a>(
         &'a mut self,
         src: &'a [u8],

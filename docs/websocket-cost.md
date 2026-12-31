@@ -368,46 +368,57 @@ it still pays the additional dispatch. Both builds call `decode` from
 not 126 fewer ticks or a CPU/p99 gain. Refute with the matched 4-byte binary
 slopes and check the text, split-header and large workloads for degradation.
 
-## Cut 8: commit a no-op native socket flush without polling it
+## Cut 8: poll the flush once before building the timed wait
 
 The original four-byte profile attributed 271 Ir to `WebSocket::flush`,
-254 to `Whole::step` and 148 to the outer `Limited<Whole::step>` poll.
-These old values are across the send, not the cost of only its final
-flush. For native sockets the transport's flush is immediate success
-without effects. The default-false `AsyncWrite::FLUSH_IS_NOOP` lets the
-transport declare this explicitly instead of assuming that an arbitrary
-`flush` can be dropped. TCP and Unix streams opt in; buffered and TLS
-writers do not. The constant is hidden from the documentation and not part of
-the contract of `AsyncWrite`, since a wrong `true` in a stream of a user would
-silently lose a flush. `Upgraded` does not forward it. A forwarding `&mut` uses the underlying declaration.
+254 to `Whole::step` and 148 to the outer `Limited<Whole::step>` poll,
+across the whole send. For native sockets the flush is immediate success, so
+its deadline, timer state and nested polls are built for nothing.
 
-When an undivided send is at the final flush of a fully written chunk,
-has no outstanding turn, is not closing, and has no unfinished input,
-keep the same cooperative checkpoint and commit the successful flush in
-place. The implementation discharges the same output delivery and close
-accounting and retires the same stall wait. The writer never polls a new
-operation in that branch. Partial and interrupted writes, buffered flushes,
-closing, and charges to unfinished input continue through the
-old polling path. No batching, new socket calls, or state stored across a
-suspension are required.
+When an undivided send is at the final flush of a fully written chunk, has no
+outstanding turn, is not closing and has no unfinished input, it keeps the
+cooperative checkpoint and polls the ordinary `flush` of the stream once. If it
+is done, the send commits the same delivery and close accounting in place and
+retires the same stall wait. If it is pending or was interrupted, nothing
+changes, and the timed wait repeats it with the full limit. Dropping the first
+pending flush relies on the rule that every wait here already relies on: a pending
+operation has no effect when dropped. An error ends the output as before. This
+applies to every stream, so a TLS flush is always called and never assumed.
 
-Prediction for ready TCP echoes before the paired run: 150–300 fewer Ir
-per message. This cuts one layer of WebSocket polling but should not change
-write or read syscall slopes. The original attribution does not justify an
-exact count. The new cancellation regression spends the last cooperative
-unit on the write and drops before delivery; resuming cannot repeat the
-bytes. The executable proof compares the synchronous commit with the
-normal timed and untimed successful flush cuts. Transport implementations
-must respect their declared capability; the proof does not verify OS
-behavior or the generated async state machine. An isolated Stable 1.101.0
-arm64 Linux-target `WebSocket<TcpStream>` instantiation emits the ready
-branch before the clock sample and nested timeout polls. This confirms the
-intended code shape, not server instruction counts.
+The executable proof compares the commit with the timed and untimed successful
+flush and shows that a flush that is not done changes no state. The poll itself and
+the caller are not verified. One test has a flush that is pending first: it is
+repeated in the timed wait, survives a cancellation without a second frame, and
+fails only after its limit. Another spends the last cooperative unit on the
+write and drops before delivery.
 
-The branch `measure/websocket-flush` sets the constant to false for native
-sockets and must never be merged. A screen with the commit before it as `present`
-prices this cut alone, with the sides swapped: a gain of the cut shows as a loss
-of the measured branch. Without a clear gain in CPU/message or p99 the cut goes.
+**First form, taken out.** A hidden `AsyncWrite::FLUSH_IS_NOOP` let native sockets
+skip the flush without a poll. A screen of that cut alone (run 52941560390) gave no
+verdict: on both Intel 6975P-C hosts the client passed its 80% limit in the
+`binary-4` and `text-64` cases. CPU without the cut, relative to the arm with it:
+
+| Host | `binary-4` | `text-64` |
+| --- | ---: | ---: |
+| ARM, three hosts | 1.060, 1.121, 1.056 | 1.041, 1.060, 1.062 |
+| x86_64, AMD EPYC 9V45 | 1.023 | 1.010 |
+
+The gain on the AMD host is inside the 3% limit, so the cut could not pass on both
+architectures, and a constant in a public trait needs more than that.
+
+The early poll keeps the instructions. Local Callgrind counts in a Linux arm64
+container (Valgrind 3.24.0, Stable 1.101.0, the traffic of `perf/ws_counts.py`),
+early → late:
+
+| Case | With the constant | Early poll | Tokio/Tungstenite |
+| --- | ---: | ---: | ---: |
+| 4-byte binary train | 2,040 → 1,963 | 1,991 → 2,068 | 1,823 → 1,808 |
+| 4-byte text train | 2,205 → 2,253 | 2,315 → 2,303 | 1,880 → 1,903 |
+| 1 KiB binary | 3,512 → 3,562 | 3,564 → 3,585 | 2,330 → 2,414 |
+| 64 KiB binary | 62,883 → 62,920 | 62,961 → 62,928 | 42,124 → 41,867 |
+
+The binary train is at 1.14× on the late slope, within the 1.20× target. On the
+Actions host the same train cost 2,567 without any cut. CPU and p99 of the early poll
+are not measured.
 
 ## Cut 9: reuse the wide XOR lanes for in-place text masking
 

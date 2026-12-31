@@ -104,10 +104,11 @@ Keep the clock identity and initial time sample if they can change during
 poll, and preserve the final operation-first attempt. Counts do not decide
 CPU or tail latency.
 
-A [declared no-op flush](websocket-cost.md#cut-8-commit-a-no-op-native-socket-flush-without-polling-it)
-can avoid both a poll and its wait machinery. Keep the cooperative checkpoint
-and commit delivery at the same cut. This does not apply to a buffered flush
-or a turn that might need to service another deadline.
+Poll an operation that is usually ready [once before building its timed wait](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait).
+For the WebSocket flush this kept the gain of a constant that declared it a no-op, without
+an API. Keep the cooperative checkpoint and commit delivery at the same cut. The operation
+must have no effect when dropped while pending. Skip this for a turn that might need to
+service another deadline.
 
 Set up an async wait [after the buffered decode](websocket-cost.md#cut-10-enter-the-receive-future-for-waiting-only-after-buffered-decode).
 Even when LLVM inlines a child coroutine, it can keep state setup and a
