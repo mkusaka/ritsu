@@ -3,7 +3,7 @@ import argparse
 import re
 import shlex
 
-from baseline import CANDIDATES, DEPTH_ARMS, TAILS
+from baseline import CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_CELLS, DEPTH_ARMS, TAILS
 
 ARMS = ','.join(('ritsu', 'tokio', *CANDIDATES))
 SOAK_ARMS = '["candidate","candidate-owned"]'
@@ -56,6 +56,7 @@ def plan(ref, sha, stage):
             screen(runner, '["swap"]', workers=8, only='idle-.*|lifecycle')
             screen(runner, '["micro"]', only='memory-.*|spawn-.*|ping-pong-.*|channel-.*')
             screen(runner, '["any"]', only=f'{TAIL}|{SMALL}|blocked-worker(-first|-series)?|closed-(64|5000)-64')
+            screen(runner, '["any"]', runtimes=','.join(CONFIRMATION_ARMS), rounds=8, only=CONFIRMATION_CELLS)
             screen(runner, '["any"]', runtimes=','.join(DEPTH_ARMS), rounds=8, workers=overload_workers,
                    only='closed-(83|125)-64' if overload_workers == 1 else 'closed-(166|250)-64')
             for arm in CANDIDATES:

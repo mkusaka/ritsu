@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import baseline
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
-from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, judge as judge_artifacts, main, paired, small_load_ok
+from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, small_load_ok
 
 SHA = 'a' * 64
 
@@ -29,7 +29,11 @@ class Replacement(unittest.TestCase):
         self.assertEqual(len(depth), 2)
         self.assertTrue({'runner=ubuntu-24.04', 'workers=1', 'only=closed-(83|125)-64'}.issubset(depth[0]))
         self.assertTrue({'runner=github-arm64', 'workers=2', 'only=closed-(166|250)-64'}.issubset(depth[1]))
-        both = [c for c in commands if c[3] == 'prototype.yml' and 'groups=["overload"]' not in c and c not in depth]
+        confirm = [c for c in commands if 'runtimes=' + ','.join(baseline.CONFIRMATION_ARMS) in c]
+        self.assertEqual(len(confirm), 2)
+        self.assertTrue(all('rounds=8' in c and c.index('groups=["any"]') > 0 for c in confirm))
+        both = [c for c in commands if c[3] == 'prototype.yml' and 'groups=["overload"]' not in c
+                and c not in depth + confirm]
         self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in both))
         for kind in ('protocol_work=protocol', 'work=spread'):
             for layout in baseline.CANDIDATES.values():
@@ -130,6 +134,49 @@ class Replacement(unittest.TestCase):
             verdict(PASS, OPEN)
             artifact('aarch64', 1, cpu=1, isolated=False)
             verdict(OPEN, OPEN)
+
+    def test_confirmation_uses_exact_controls_and_both_series_limits(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            scene = 'blocked-worker-series'
+            def artifact(arch, host, *, owned=1500, fixed=800, isolated=True, attributed=True, exact=True):
+                out = root / f'{arch}-{host}'
+                out.mkdir(exist_ok=True)
+                (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
+                arms = ','.join(baseline.CONFIRMATION_ARMS)
+                if not exact:
+                    arms = arms.replace(baseline.CONFIRMATION_BASE, 'b' * 64)
+                meta = dict(group='any', host=host, workers=2, rounds=8, window=10000, runtimes=arms)
+                (out / 'baseline-build.json').write_text(json.dumps(meta))
+                (out / 'placement.json').write_text(json.dumps(dict(physical_disjoint=isolated)))
+                with (out / 'any.csv').open('w', newline='') as f:
+                    w = csv.writer(f)
+                    w.writerow(('scenario', 'runtime', 'round', 'metric', 'value'))
+                    for rnd in range(3):
+                        for arm in baseline.CONFIRMATION_ARMS:
+                            patrol = arm == baseline.CONFIRMATION_FIXED
+                            p99 = fixed if patrol else owned if arm == ARMS[3] else 1200
+                            row = dict(p50_us=100, p99_us=p99, p999_us=2600)
+                            if rnd == 0 and (attributed or arm != ARMS[3]):
+                                row.update(patrol_fraction=int(patrol), call_fraction=int(not patrol))
+                            w.writerows((scene, arm, rnd, k, v) for k, v in row.items())
+            def status(arm=ARMS[3]):
+                with redirect_stdout(io.StringIO()):
+                    return confirmation_help(Evidence([root], SHA, arm), scene)
+            for arch in ('x86_64', 'aarch64'):
+                for host in (1, 2, 3):
+                    artifact(arch, host)
+            self.assertEqual(status(), PASS)
+            artifact('aarch64', 1, owned=1501)
+            self.assertEqual((status(ARMS[2]), status()), (PASS, MISS))
+            artifact('aarch64', 1, fixed=700)
+            self.assertEqual(status(), MISS)  # Within 1.5 ms, but over twice fixed.
+            artifact('aarch64', 1, owned=1501, isolated=False)
+            self.assertEqual(status(), OPEN)
+            artifact('aarch64', 1, attributed=False)
+            self.assertEqual(status(), OPEN)
+            artifact('aarch64', 1, exact=False)
+            self.assertEqual(status(), OPEN)
 
     def test_one_worker_depth_pins_the_server_and_rejects_client_saturation(self):
         v = dict(counts=1, fewest_of_a_connection=1, client_busiest=.89, busy_workers=.91)

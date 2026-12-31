@@ -70,6 +70,13 @@ FEW_SHARDS = "proto-lazy-few-shards"
 CANDIDATE = "proto-candidate"
 CANDIDATES = {CANDIDATE: "shared", f"{CANDIDATE}-owned": "owned"}
 PROTOTYPES.update(dict.fromkeys(CANDIDATES, "proto-candidate"))
+# First parent of the earlier-confirmation merge; both layouts keep the same hold.
+CONFIRMATION_BASE = "ae5e709dd364514f16b880b2e687ff364db9180375717104c9054509438e9949"
+CONFIRMATION_FIXED = "proto-lazy"
+CONFIRMATION_ARMS = (CONFIRMATION_FIXED, *CANDIDATES,
+                     *(f"{arm}+{CONFIRMATION_BASE}" for arm in CANDIDATES),
+                     *(f"{arm}@h32" for arm in CANDIDATES))
+CONFIRMATION_CELLS = "blocked-worker(-first|-series)?|busy-worker(-paced)?|single-5000(-64)?"
 PROTOTYPES[FEW] = "proto-lazy,ritsu-core-proto/few-cpus"
 PROTOTYPES[FEW_SHARDS] = "proto-shards,ritsu-core-proto/few-cpus"
 PROTOTYPES[ADAPTIVE] = PROTOTYPES[SHARDS] = "proto-shards"
@@ -1439,10 +1446,12 @@ def compare(options):
                 others = tuple(ref + sep + placement for ref in ("ritsu", "tokio", control))
             elif name == ADAPTIVE:
                 others += ("proto-lazy",)
-            elif is_adaptive(name):
-                others += (ADAPTIVE,)
             elif name == SHARDS:
                 others += (ADAPTIVE, *prior_shards)
+            elif name in CANDIDATES and f"{name}+{CONFIRMATION_BASE}" in names:
+                others += (CONFIRMATION_FIXED, f"{name}+{CONFIRMATION_BASE}")
+            elif is_adaptive(name):
+                others += (ADAPTIVE,)
             for other in others:
                 ratios = []
                 for host in hosts[key]:
@@ -1453,6 +1462,8 @@ def compare(options):
                          if other not in prior_shards else other.partition("+")[2])
                 if arm in (FEW, FEW_SHARDS) and other.startswith("proto-"):
                     label = "control"
+                if other.endswith("+" + CONFIRMATION_BASE):
+                    label = "pre-confirmation"
                 text += f" ({label} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
             cells.append(text)
         print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")

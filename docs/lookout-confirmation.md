@@ -11,6 +11,24 @@ Test a 150 µs second sample only for a changed turn with movable work during a 
 
 Use the [adaptive screen](adaptive-lookout.md#screen-fixed-before-measurement) for workloads, pairing, attribution, ordinary traffic and service gates: stable 1.101.0, three hosts each on Linux x64 and ARM64, two workers, eight rotated rounds, 500 starts (50 ms pause, discarded seed then eight gaps cycling 0–6 ms; isolated starts use the current 125 ms pause and phase sweep). Report p50/p99/p99.9, median paired ratios and range, flag any host breach before adoption. Require ≥3 complete valid pairs per host, duplicate CPU within 3%, rate within 1%, launch lag p99 ≤100 µs for singles. Check counters separately including worker and lookout looks and finds on both 5k singles, mixed and busy. Compare 100 µs queued polls with and without a seeded hold; count offers for short turns, not unrelated event calls. Missing or invalid data is inconclusive. No local timing. A prediction is not a pass.
 
+## Integrated candidate comparison
+
+Use the replacement dispatch list. It pairs each current layout with the
+same layout at `ae5e709d`, the first parent of the earlier-confirmation
+merge, with the same 100-look hold and CPU-shortage settings. `proto-lazy`
+is the fixed worker-patrol reference; the predecessor is the control for
+attributing changes to confirmation. Compare each layout separately.
+
+The replacement judge requires series p99 at most 1.5 ms and at most twice
+the fixed-patrol and predecessor p99 by same-round ratios, and first p99
+at most 12 ms. Require three qualified hosts per architecture and three
+common rounds per host from the eight scheduled rounds, with separate
+call/patrol attribution. For the guardrail row, also require matched
+single-arrival CPU within 3% of the predecessor, and record the reviewed
+`confirmation-counts` gate for looks/reply, false calls and settled idle.
+Keep the raw counter artifacts separate from uninstrumented timing. The
+free screen is not evidence for the 8+ worker owned layout at scale.
+
 ## Why the clocks differ
 
 [Probe](../perf/baseline/src/bin/probe.rs), [worker](../crates/ritsu-core-proto/src/runtime.rs),

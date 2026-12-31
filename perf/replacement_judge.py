@@ -9,7 +9,10 @@ from pathlib import Path
 import re
 from statistics import median, quantiles
 
-from baseline import CANDIDATE, CANDIDATES, DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, TAILS
+from baseline import (
+    CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
+    DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, TAILS,
+)
 from protocells import CELLS, SHIPPED
 
 PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
@@ -50,14 +53,14 @@ def quiet(values):
     return hi - lo <= .1 * middle
 
 
-def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None):
+def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, minimum=5):
     """Keep common rounds, select a reference from controls only, then read our arm."""
     summary = {}
     for host, rounds in sorted(hosts.items()):
         matches = [row for row in rounds.values() if all(
             a in row and not row[a].get('duplicate') and valid(row[a]) and has(row[a], *metrics)
             for a in (*arms, again) if a)]
-        if len(matches) < 5:
+        if len(matches) < minimum:
             continue
         if not hard and any(not quiet([r[a][m] for r in matches]) for a in arms[:2] for m in metrics):
             continue
@@ -135,8 +138,9 @@ class Evidence:
             rounds = int(meta['rounds'])
             arms = tuple(meta['runtimes'].split(','))
             depth = group == 'any' and arms == DEPTH_ARMS
+            confirmation = group == 'any' and arms == CONFIRMATION_ARMS and rounds == 8
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
-                    or (not depth and set(arms) != set(ARMS))):
+                    or (not (depth or confirmation) and set(arms) != set(ARMS))):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
             if group != 'micro' and int(meta['window']) != 10000:
@@ -149,7 +153,8 @@ class Evidence:
                 rnd, arm, metric = int(row['round']), row['runtime'], row['metric']
                 if not 0 <= rnd < rounds or arm not in arms:
                     continue
-                data = self.series(('depth' if depth else group, arch, width, row['scenario']), host, rnd, arm)
+                screen = 'depth' if depth else 'confirmation' if confirmation else group
+                data = self.series((screen, arch, width, row['scenario']), host, rnd, arm)
                 if metric in data:
                     data['duplicate'] = True
                 data[metric] = row['value']
@@ -308,6 +313,43 @@ def drains(rows, memory):
             all(r.get('deadlines') == 2 * r['cycle'] and r.get('refused') == (r['n'] - 10) * r['cycle'] for r in ends))
 
 
+def confirmation_help(e, scene):
+    """Each host supplies a same-layout predecessor and a fixed-patrol reference."""
+    fixed, before, now = CONFIRMATION_FIXED, f'{e.candidate}+{CONFIRMATION_BASE}', e.candidate
+    metrics = ('p50_us', 'p99_us', 'p999_us')
+    series = scene == 'blocked-worker-series'
+    results = []
+    for arch in ARCHES:
+        hosts = e.samples.get(('confirmation', arch, 2, scene), {})
+        if len(hosts) < 3:
+            results.append(OPEN)
+        for host, rounds in sorted(hosts.items()):
+            counting = rounds.get(0, {})  # Independent counter window in the raw artifact.
+            def attribution(arm):
+                row = counting.get(arm, {})
+                active, other = ('patrol_fraction', 'call_fraction') if arm == fixed else ('call_fraction', 'patrol_fraction')
+                return (row.get('isolated') and not row.get('duplicate') and has(row, active, other)
+                        and .98 <= num(row[active]) <= 1 and num(row[other]) <= .02)
+
+            def timing(row):
+                return (row.get('isolated') and not row.get('duplicate') and has(row, *metrics)
+                        and 0 < num(row[metrics[0]]) <= num(row[metrics[1]]) <= num(row[metrics[2]]))
+
+            valid = [r for r in rounds.values() if all(timing(r.get(a, {})) for a in (fixed, before, now))]
+            if len(valid) < 3 or not all(attribution(a) for a in (fixed, before, now)):
+                results.append(OPEN)
+                continue
+            p99 = median(num(r[now]['p99_us']) for r in valid)
+            ratios = [median(num(r[now]['p99_us']) / num(r[a]['p99_us']) for r in valid) for a in (fixed, before)]
+            failed = p99 > (1500 if series else 12000) or (series and max(ratios) > 2)
+            results.append(MISS if failed else PASS)
+            values = ', '.join('/'.join(f'{median(num(r[a][m]) for r in valid):.4g}' for m in metrics)
+                               for a in (fixed, before, now))
+            print(f'# {scene} {arch} host {host}: fixed, predecessor, candidate p50/p99/p99.9 (µs): {values}; '
+                  f'p99 ratios to fixed and predecessor {ratios[0]:.3f}/{ratios[1]:.3f}')
+    return combine(results)
+
+
 def judge(e):
     slower = ('<', 1.10, 0)
     fewer = ('>', .90, 0)
@@ -406,6 +448,11 @@ def judge(e):
                            and has(row, 'busy_workers') and num(row['busy_workers']) >= w * .9,
                            best=True, again=f'{e.candidate}@h32')
                     for a, w, scenes in (('x86_64', 1, DEPTH_ONE), ('aarch64', 2, DEPTH)) for scene in scenes)
+    confirmation_cpu = combine(e.cell(('confirmation', a, 2, case), best_cpu,
+                                     lambda row: small_load_ok(row, burst=False), minimum=3,
+                                     arms=(f'{e.candidate}+{CONFIRMATION_BASE}', CONFIRMATION_FIXED, e.candidate),
+                                     again=f'{e.candidate}@h32')
+                               for a, case in itertools.product(ARCHES, ('single-5000', 'single-5000-64')))
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
@@ -420,6 +467,9 @@ def judge(e):
         ('10 proof/test/security coverage', e.get_review('coverage')),
         ('11 public contract', e.get_review('public-contract')),
         ('12 public rollback', e.get_review('public-rollback')),
+        ('Earlier confirmation series p99', confirmation_help(e, 'blocked-worker-series')),
+        ('Earlier confirmation guardrails', combine((confirmation_help(e, 'blocked-worker-first'), confirmation_cpu,
+                                                       e.get_review('confirmation-counts')))),
         ('Depth calibration before paid runs', depth),
     ]
     return conditions, screens

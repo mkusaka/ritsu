@@ -34,9 +34,9 @@ controls. Shared is the main candidate. Owned is a separate alternative for
 correctness checks and calibration, not a recommendation to use it there.
 The [prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU
 and series help. The [queue-only replay](own-busy.md) shows the series miss
-also affects shared adaptive; earlier confirmation is separate work, not
-a scheduler repair in this revision. Do not book the paid run on either
-historical result.
+also affects shared adaptive. Both layouts now use [funded earlier confirmation](lookout-confirmation.md#integrated-candidate-comparison);
+judge each against its exact pre-merge layout and the fixed worker patrol.
+Do not book the paid run on either historical result.
 
 On an immutable published opt-in ref, `python3 perf/replacement_dispatch.py
 "$REF" "$SHA"` prints the run order. Use `--stage correctness` first, inspect
@@ -48,7 +48,7 @@ public-path replays that still exercise the present runtime on this branch.
 Download each run into its own directory and pass them to
 `python3 perf/replacement_judge.py --revision "$SHA" artifacts/*`. The first
 six rows implement the owner conditions; the next twelve are the companion
-screens, followed by a pre-paid calibration row. Each row shows a verdict
+screens, followed by earlier-confirmation and pre-paid calibration rows. Each row shows a verdict
 per layout. Do not mix passing rows from
 different layouts. Most free jobs rotate both layouts with both controls;
 protocol/census, arrival overload and paid spread run a separate matched set
@@ -94,7 +94,8 @@ job, proof or reviewed ledger.
 Omit unresolved gates. The keys are `shutdown-proof`, `public-endurance`,
 `runtime-audit`, `protocol-audit`, `security-replay`, `miri`, `protocol-replay`,
 `quota-help`, `primitive-correctness`, `overload-replay`, `local-replay`,
-`platforms`, `coverage`, `public-contract` and `public-rollback`. This records
+`platforms`, `coverage`, `public-contract`, `public-rollback` and
+`confirmation-counts` (separate counter passes for looks, false calls and idle). This records
 manual dispositions, not overrides of raw timing or resource checks. For
 example, a green opt-in soak does not close `shutdown-proof` or
 `public-endurance`. The playbook below is still required on the eventual public
