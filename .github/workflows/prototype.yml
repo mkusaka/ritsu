@@ -210,8 +210,11 @@ jobs:
           python3 perf/baseline.py "$GROUP" --host "$HOST" --rounds "$ROUNDS" --runtimes "$RUNTIMES" --only "$ONLY" --workers "$WORKERS" --window "$WINDOW" --out results
       - if: always() && matrix.group == 'quota'
         run: if [[ -n "${BASELINE_SERVER_CGROUP:-}" ]]; then sudo rmdir "$BASELINE_SERVER_CGROUP"; fi
+      - name: Count light and busy looks separately from confirmation timings
+        if: matrix.group == 'any' && contains(inputs.runtimes, 'proto-lazy-adaptive+')
+        run: python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'single-5000(-64)?|busy-worker|blocked-worker' > results/confirmation-counts.md
       - name: Adaptive service and settled idle on this architecture
-        if: matrix.host == 1 && matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive-h') || (inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')))
+        if: matrix.host == 1 && matrix.group == 'any' && (contains(inputs.runtimes, 'proto-lazy-adaptive-h') || contains(inputs.runtimes, 'proto-lazy-adaptive+') || (inputs.checks && contains(inputs.runtimes, 'proto-lazy-adaptive')))
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_DEV_DEBUG: '0'

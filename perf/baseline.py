@@ -82,6 +82,11 @@ def is_prototype(runtime):
     return runtime.partition("@")[0].partition("+")[0] in PROTOTYPES
 
 
+def is_adaptive(runtime):
+    # A pinned control still uses calls, not the idle worker patrol.
+    return runtime.partition("@")[0].partition("+")[0] in HOLD_ARMS
+
+
 def built(name, counters=False):
     """Where the programs of a prototype are built."""
     return HOME / "target" / (name + "-counters" * counters)
@@ -633,7 +638,7 @@ def rescue_probe(scene, runtime, cpus, counters=False):
         raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
     if counters:
         looks, calls = looks / RESCUE_STARTS, calls / RESCUE_STARTS
-        adaptive = runtime.partition("@")[0] in HOLD_ARMS
+        adaptive = is_adaptive(runtime)
         found, other = (calls, looks) if adaptive else (looks, calls)
         if not (0.98 <= found <= 1 and 0 <= other <= 0.02):
             raise defaults.Failure(f"{scene} {runtime}: patrol={looks:.1%}, call={calls:.1%}")
@@ -734,7 +739,7 @@ def measure(options):
         # Scenarios of several groups on one host, chosen with --only.
         cases = EVERY if group == "any" else SOCKETS[group]
         take = socket_sample
-    hold_arms = tuple(name for name in options.runtimes if name.partition("@")[0] in HOLD_ARMS)
+    hold_arms = tuple(name for name in options.runtimes if is_adaptive(name))
     if group == "any" and hold_arms:
         cases = cases + [(scene,) for scene in BLOCKED_HELP | HOLD_CELLS]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
@@ -855,7 +860,7 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
-        if name.partition("@")[0] in HOLD_ARMS:
+        if is_adaptive(name):
             # The split cases qualify attribution on the same host as the samples.
             continue
         # A round can wait until the next patrol, so a rare patrol gets fewer rounds.
@@ -1300,7 +1305,7 @@ def compare(options):
             others = ("ritsu", "tokio") if is_prototype(name) else ()
             if name == ADAPTIVE:
                 others += ("proto-lazy",)
-            elif name.partition("@")[0] in HOLD_ARMS:
+            elif is_adaptive(name):
                 others += (ADAPTIVE,)
             for other in others:
                 ratios = []
