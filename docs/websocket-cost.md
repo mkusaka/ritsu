@@ -295,6 +295,17 @@ The existing timeout, cancellation, close and slow-peer paths are unchanged.
 
 ## Cut 6: group the fused mask copy in four lanes
 
+**Taken out.** The counts and the screen refuted the prediction below. On arm64 the
+append body rose from 24,887 to 26,642 Ir per 64 KiB message, the whole server from
+64,543 to 65,269, and `binary-65536-fragments` used 0.995 to 1.053 times the CPU of
+the control on four of five hosts (1.257 on a noisy fifth). The shipped library is
+compiled in several units, the probe below in one. In the shipped object the 64-byte
+loop writes each masked chunk to the stack, compares addresses for overlap and copies
+it from there to the vector, on both architectures. The 16-byte loop stays in a
+register. It is back, with the instructions of the control. The four lanes remain in
+the [in-place loop](#cut-9-reuse-the-wide-xor-lanes-for-in-place-text-masking), which
+fell from 24,756 to 17,618 Ir on 64 KiB of text.
+
 The late 64 KiB binary profile had 24,887 Ir in the fused append body.
 Changing to a single 64-byte indexed XOR scalarized in an isolated stable
 assembly trial on both Linux targets. Four explicit 16-byte operations
@@ -549,11 +560,11 @@ ancestor of the candidate. This pair decides:
 
 ```sh
 gh workflow run websocket-cost.yml --ref perf/websocket-shape \
-  -f present="$(git rev-parse 4056221c)" -f before="$(git rev-parse 25a92492)"
+  -f present="$(git rev-parse 9719f8d6)" -f before="$(git rev-parse 6d35893c)"
 ```
 
-`25a92492` is the merge itself. The commits after it change no production code,
-so `stage-1` and the candidate should count the same.
+`6d35893c` still has the [wide append](#cut-6-group-the-fused-mask-copy-in-four-lanes),
+so the step from `stage-1` to the candidate is the price of that cut.
 
 To attribute instructions to single cuts, run the stages from before the merge
 on a ref at `2ee07358`. They cannot join the run above, since main has changed the

@@ -161,7 +161,9 @@ checking remaining length emitted an extra bounds check. The wider step
 still gives the same bytes and phase. In the [short append tail](websocket-cost.md#cut-15-apply-masking-to-four-byte-tail-groups-as-a-word),
 explicitly packing four bytes emits a word XOR, where adjacent byte XORs
 stayed scalar. The one-byte path gains checks rather than losing work;
-static instruction counts do not bound p99 for short offers.
+static instruction counts do not bound p99 for short offers. Read the loop in the
+shipped object, not only in a probe: a [wider append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes)
+halved the loop when compiled as one unit, but went through the stack in the library.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 

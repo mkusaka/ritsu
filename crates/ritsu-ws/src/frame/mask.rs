@@ -116,45 +116,15 @@ fn xor_wide(chunk: &mut [u8], key: [u8; 4]) {
 // vstd lacks as_chunks, FlatMap and Vec::extend. Only the iterator is trusted.
 #[cfg_attr(verus_only, verus_verify(external_body))]
 #[cfg_attr(verus_only, verus_spec(
-    requires WIDTH == 16 || WIDTH == 64, bytes.len() % WIDTH == 0,
-    ensures final(out)@ == old(out)@ + masked(bytes@, key, 0),
-))]
-fn append_blocks<const WIDTH: usize>(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
-    let (chunks, _) = bytes.as_chunks::<WIDTH>();
-    out.extend(chunks.iter().copied().flat_map(|mut chunk| {
-        if WIDTH == 64 {
-            xor_wide(&mut chunk, key);
-        } else {
-            xor(&mut chunk, key);
-        }
-        chunk
-    }));
-}
-
-#[inline]
-#[cfg_attr(verus_only, verus_verify(spinoff_prover))]
-#[cfg_attr(verus_only, verus_spec(
     requires bytes.len() % 16 == 0,
     ensures final(out)@ == old(out)@ + masked(bytes@, key, 0),
 ))]
-fn whole_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
-    let wide = bytes.len() - bytes.len() % 64;
-    if wide != 0 {
-        append_blocks::<64>(out, key, &bytes[..wide]);
-    }
-    #[cfg(verus_only)]
-    proof! {
-        let all = masked(bytes@, key, 0);
-        assert(masked(bytes@.take(wide as int), key, 0) =~= all.take(wide as int));
-        assert(out@ =~= old(out)@ + all.take(wide as int));
-    }
-    if wide != bytes.len() {
-        append_blocks::<16>(out, key, &bytes[wide..]);
-        #[cfg(verus_only)]
-        proof! { assert(masked(bytes@.skip(wide as int), key, 0) =~= masked(bytes@, key, 0).skip(wide as int)); }
-    }
-    #[cfg(verus_only)]
-    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }
+fn append_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
+    let (chunks, _) = bytes.as_chunks::<16>();
+    out.extend(chunks.iter().copied().flat_map(|mut chunk| {
+        xor(&mut chunk, key);
+        chunk
+    }));
 }
 
 #[inline]
@@ -200,7 +170,7 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     }
     if start != 0 {
         out.reserve(bytes.len());
-        whole_blocks(out, key, &bytes[..start]);
+        append_blocks(out, key, &bytes[..start]);
     }
     #[cfg(verus_only)]
     proof! { assert(out@ == old(out)@ + masked(bytes@.take(start as int), key, 0)); }

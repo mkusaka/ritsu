@@ -110,18 +110,16 @@ logic or generated code. Inspect safety comments on every change.
 ### WebSocket mask append
 
 [`append_blocks`](../crates/ritsu-ws/src/frame/mask.rs) is a safe Rust
-`external_body`. For a block width of 16 or 64 and input divisible by that
-width, assuming successful allocation, we trust it to preserve the prefix and
+`external_body`. For input divisible by 16, assuming successful allocation, we trust it to preserve the prefix and
 append the masked input in order. Pinned Verus lacks specifications for
-`as_chunks`, `FlatMap` and `Vec::extend`. The 16-byte XOR and the round of
-four 16-byte lanes are verified separately. Their invocation and iterator
-composition are trusted. The caller proves the split between bulk widths,
-phase and tail handling.
+`as_chunks`, `FlatMap` and `Vec::extend`. The 16-byte XOR is
+verified separately. Its invocation and iterator composition are trusted. The
+caller proves the split, phase and tail handling.
 `append_matches_in_place` checks lengths 0–300, four phases and four prefix
 and capacity pairs against verified in-place masking. `ws_frames` compares
 encoded payloads with that same oracle for arbitrary keys and bytes.
-The Kani harnesses `websocket_mask_blocks` and `websocket_mask_wide_blocks` check
-two blocks of each width for every payload, key and one-byte prefix.
+The Kani harness `websocket_mask_blocks` checks two blocks for every payload, key
+and one-byte prefix.
 
 ### WebSocket transport
 

@@ -4775,7 +4775,14 @@ took 5 to 22 of 30 million units over four seeds. The four-lane XOR took up to
 6.9 million and 61 thousand over eight seeds. One planted mask fault failed with
 a message that its control does not accept, and one planted fault in the write
 chunk did not compile. Both are planted differently, and both control scripts now
-run to the end. Next: the
+run to the end.
+
+The first paired screen gave small messages 0.89 to 0.96 times the CPU and 0.90 to
+0.96 times the p99 of the control on five hosts, and the four-byte train 1.08 times the
+instructions of Tungstenite. Binary messages of 64 KiB got worse. The cause is the
+[64-byte append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes), which
+is taken out together with its Kani harness. That the large case is now level with the
+control is inferred from the counts, not measured. Next: repeat the
 [paired screen](websocket-cost.md#deciding-screen-on-free-linux-runners).
 
 ## Moving-core wake and shutdown
