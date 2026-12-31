@@ -82,8 +82,9 @@ The single `ritsu-core-proto/replacement-candidate` feature builds both
 layouts. `Builder::replacement_candidate(false)` selects the shared event
 queue (`proto-candidate`); `true` selects per-worker queues
 (`proto-candidate-owned`). Both use the repaired adaptive lookout (100 fast
-looks after a confirmed find) and Linux active event collection when workers
-outnumber available CPUs. The unchanged public `ritsu` and Tokio remain the
+looks after a confirmed find). On Linux with more workers than
+available CPUs, a busy worker [enters the kernel after a missed event role](one-cpu-tail.md#cause-and-a-system-call-that-repairs-it).
+Owned queues have no such repair. The unchanged public `ritsu` and Tokio remain the
 controls. Shared is the main candidate. Owned is a separate alternative for
 8 or more workers, not the low-worker default. Small owned jobs are
 correctness checks and calibration, not a recommendation to use it there.

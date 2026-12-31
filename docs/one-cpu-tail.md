@@ -53,6 +53,75 @@ The other two recovered lazy traces corroborate the split: 780 of 883 µs and 79
 
 **Next candidate, not implemented:** make the already scheduled worker collect work from every event queue when the configured workers outnumber CPUs. In the shared layout, an idle worker must leave event service to an active worker instead of holding the event role across a park. In the sharded layout the scheduled worker needs to collect from other shards too. The transition must use the existing park/retirement exclusion or an equivalent acknowledgement: a timeout-zero epoll poll must not consume an edge-triggered bell owed to a parked worker. Keep an idle kernel waiter when no worker is active, preserve existing rescue when a worker stops inside user code, and never hold a worker permit across arbitrary polls or wakers. This targets the off-CPU delay without guessing the kernel slice. In a fixed-cost counterfactual that subtracts each raw trace request's runnable-off-CPU time and reranks, lazy p99 remains 276–332 µs and shards remains 1,065–1,176 µs across the three captures. This is not a prediction for a scheduler change: remaining service, queue and client costs are held fixed. It rules out claiming a pass from removing CPU wait alone in those samples. The trial also needs to keep event delivery and subsequent polls together where safe and measure whether the wake-to-poll delay actually falls.
 
+## Cause and a system call that repairs it
+
+**Cause.** The tail is the time until the kernel acts on a wakeup that it has already accepted. The
+traces fit lazy preemption: Linux only marks the running thread and switches at its next return to
+user space, after a system call or an interrupt, at the latest the 1 ms tick. This is inferred from where
+the threads are switched. The preemption model of the kernels was not read. In trace run 52873966956 (ARM64,
+three hosts, about 200 requests per host in the p99–p99.5 band):
+
+| Arm | What the slow request waits for | Longest slice in the band, median |
+| --- | --- | ---: |
+| Present | The connection owner computes and looks at its own queue after each turn. That call lets the other worker run | 123–132 µs |
+| Tokio | The computing worker writes to the event descriptor after a turn. That call lets the other worker run | about 208 µs |
+| Shared lazy | The computing worker misses the event role and makes no call, so it runs until the tick. The other worker is runnable 4–7 µs after readiness | 873–918 µs |
+| Shared `few-cpus` | Both workers are runnable. The one that has detached the event is preempted before it calls the waker, and the other computes until its slice has ended | 2,819–2,835 µs |
+
+In 596 of 603 slow `few-cpus` requests the worker that later called the waker had been preempted while
+runnable. The replay in [few CPUs](few-cpus.md) let the running worker take the event at its next
+boundary, but the event was already in the hand of the preempted one. So it predicted 326 µs instead
+of 2.9 ms.
+
+So 2.9 ms is a kernel time slice, rounded up to the tick. This is supported, not proved. On the hosted runners
+with 4 CPUs the usual default is 2.1 ms (computed, not read), and the slices end near 3 ms on a tick. In the
+container described below the default is 2.8 ms (read). There the slice was changed for the server alone with
+`sched_setattr`. At 1.4 ms `few-cpus` p99 fell from 2,990 to 1,978 µs, at 0.7 ms to 1,929 µs. The
+prediction was 1.5 and 0.8–1.0 ms, so it failed: rounding explains the first value but not the second. The
+shared control stayed at 969 µs against 973 µs, as predicted for a turn that the tick ends. Kernel stacks of the preemptions agree: at
+returns from system calls in the present core and Tokio, at interrupts in the control.
+
+**Ranking test.** A container on Linux 7.2 (ARM64) with the server on one CPU and the client on
+another ordered present, Tokio, both controls and shared `few-cpus` as the hosted runs did. The machine
+was shared and loaded. Use these numbers to rank ideas, not as a verdict. Rounds of 1 s, only those
+with a client launch lag up to 100 µs:
+
+| Arm | Qualified rounds of 12 | p99, median | Against present | p99.9, median |
+| --- | ---: | ---: | ---: | ---: |
+| Present | 9 | 142 µs | 1.00 | 698 µs |
+| Tokio | 9 | 182 µs | 1.28 | 244 µs |
+| Shared adaptive control | 8 | 958 µs | 6.76 | 1,073 µs |
+| Candidate, shared | 9 | 120 µs | 0.85 | 433 µs |
+| Owned queues replaced by the shared one | 8 | 114 µs | 0.81 | 224 µs |
+
+Owned queues themselves were at 1,212–1,495 µs in earlier runs, about 10–12×, with and without the first
+design below.
+
+**Designs.** The predictions were written down before the trials.
+
+1. *One system call after a missed event role.* Predicted 1.0–1.1× for the shared queue and no change for
+   owned queues. Measured 0.87× and 9.7×. The runnable stays with the computing worker, so the other
+   one serves its events and sleeps again. The rejected yield offered the runnable first and gave up
+   the slice as well.
+2. *No calls for spare workers, except from the lookout.* Predicted 1.0–1.3× for owned queues. Measured
+   1.92× together with the first design, and shared p99 beside a blocked worker rose from 3.0 to
+   8.6 ms.
+3. *Yield at a turn boundary.* Already measured on hosted runners, see the table above. Not repeated.
+
+The candidate has the first design, for the shared queue only. **No design repaired owned queues.** Using the
+shared queue instead when workers outnumber CPUs would (last row above), but help beside a
+blocked worker is then that of the shared queue: p99 of 3.0 ms instead of 1.06 ms in the container.
+That is a separate decision and not part of the candidate.
+
+The condition uses `available_parallelism` at startup. A later change of affinity or quota can cost
+the improvement, but no task or event is held back for it, and calls for a second worker beside a
+blocked one are unchanged. With enough CPUs the only addition is one test of a flag after a missed role.
+`tests/kernel_entry.rs` checks on one and on more CPUs when the call is made.
+
+**Open.** The hosted quota cells have to confirm the ranking on ARM64 and x64. The condition is more workers
+than CPUs, but the evidence is for one CPU. Two workers on two CPUs and four workers on two CPUs are
+unmeasured: under a load average above 20 only 1–5 of 10 rounds qualified for each arm.
+
 ## CPU sizing is separate
 
 - **Present Ritsu** defaults to Rust `available_parallelism()` in [`RuntimeBuilder`](../crates/ritsu/src/runtime/builder.rs); the **prototype** takes an explicit count in `Builder::new(workers)`. Neither the workload nor the trial silently reduces the requested two workers. [Rust 1.101](https://github.com/rust-lang/rust/blob/1.101.0/library/std/src/sys/thread/unix.rs) on Linux combines the calling thread's affinity with recognized cgroup v1/v2 bandwidth limits, rounding down and clamping the quota to at least one. A read failure or changed placement is not a reliable CPU budget.

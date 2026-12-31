@@ -233,6 +233,13 @@ pub(crate) struct Shared {
     watch: Option<Duration>,
     #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
     yield_for_events: bool,
+    /// More workers than CPUs, so a busy worker has to let the one in the event queue run.
+    #[cfg(all(
+        feature = "replacement-candidate",
+        target_os = "linux",
+        not(ritsu_model)
+    ))]
+    crowded: bool,
     haul: usize,
     batch: usize,
     level: bool,
@@ -1178,6 +1185,21 @@ impl Shared {
                     } else {
                         self.driver.look(place, &mut own.scratch)
                     };
+                    // With lazy preemption Linux only marks this thread when it wakes the other
+                    // worker, and acts on the mark at the next return from the kernel. Without a
+                    // system call that is the tick. Any call does. `sched_yield` would also give up
+                    // the slice, and the task in `again` stays here, so that nobody takes it and
+                    // both workers compute.
+                    #[cfg(all(
+                        feature = "replacement-candidate",
+                        target_os = "linux",
+                        not(ritsu_model)
+                    ))]
+                    if !fetched && self.crowded {
+                        #[cfg(feature = "counters")]
+                        crate::metrics::kernel_entry();
+                        let _ = std::os::unix::process::parent_id();
+                    }
                     #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
                     {
                         yield_for_events = !SWEEP && self.yield_for_events && long_turn && !fetched;
@@ -1946,8 +1968,7 @@ impl Builder {
     }
 
     /// Select shared (`false`) or worker-owned (`true`) event queues for the
-    /// replacement screen. Both use the adaptive lookout and Linux active
-    /// event collection when workers outnumber available CPUs.
+    /// replacement screen. Both use the adaptive lookout.
     #[cfg(all(feature = "replacement-candidate", not(ritsu_model)))]
     pub fn replacement_candidate(mut self, owned: bool) -> Self {
         self.own_event_queues = owned;
@@ -2053,6 +2074,13 @@ impl Builder {
             yield_for_events: !owned
                 && self.workers > 1
                 && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() == 1),
+            #[cfg(all(
+                feature = "replacement-candidate",
+                target_os = "linux",
+                not(ritsu_model)
+            ))]
+            crowded: std::thread::available_parallelism()
+                .is_ok_and(|cpus| self.workers > cpus.get()),
             haul: self.haul,
             batch: self.batch,
             level: self.level,

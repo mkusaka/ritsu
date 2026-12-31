@@ -25,7 +25,7 @@ adaptive-lookout = []
 # Opt-in builder arm for per-worker event queues with the adaptive lookout.
 own-event-queues = ["adaptive-lookout"]
 # One opt-in replacement screen; the public runtime and its defaults are unchanged.
-replacement-candidate = ["own-event-queues", "few-cpus"]
+replacement-candidate = ["own-event-queues", "lazy-role"]
 # The tasks of a batch of events go to the shortest queues, or to a home for each task.
 spread-shortest = []
 spread-home = []
