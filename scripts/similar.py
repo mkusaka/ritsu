@@ -24,10 +24,11 @@ from collections import Counter
 from itertools import combinations
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import sys
 import tempfile
+
+from rust_source import blank, close
 
 ROOT = Path(__file__).resolve().parent.parent
 # Other versions score differently. 0.3.1 reports thousands of pairs. CI builds the commit in ci.yml.
@@ -37,7 +38,6 @@ SHARED = 0.6
 # Written alike in every type. Rust asks for one of each.
 BOILERPLATE = {"fmt", "drop", "default"}
 
-RUST = runpy.run_path(str(Path(__file__).with_name('proof-coverage.py')))
 TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*mod tests\s*\{")
 START = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))? )?(?:(?:const|async|unsafe) )*fn (\w+)", re.M)
 TEST = re.compile(r"#\[(?:\w+::)?test\b[^\n]*\]\s*(?:#\[[^\n]*\]\s*)*$")
@@ -48,9 +48,9 @@ PAIR = re.compile(r"(\d+)\.rs:\d+-\d+ \w+ (\w+) <-> \S+ \w+ (\w+)\n\s+Similarity
 def functions(text):
     """Name, source and tokens of each function that is long enough."""
     # Comments and literals could hold braces. Keep all positions.
-    code = RUST['blank'](text)
+    code = blank(text)
     for tests in TEST_MODULE.finditer(code):
-        end = RUST['close'](code, tests.end() - 1)
+        end = close(code, tests.end() - 1)
         code = code[:tests.start()] + ' ' * (end - tests.start()) + code[end:]
     for match in START.finditer(code):
         depth, end = 0, match.end()
