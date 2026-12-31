@@ -4,11 +4,11 @@ mod steps;
 use crate::{
     body::{Body, Content, Source},
     proto::{encode_chunk, encode_last_chunk, Headers},
-    transport::{now, Transport},
+    transport::{attempt, now, Transport},
     Error,
 };
 use ritsu::{
-    coop::checkpoint,
+    coop::{checkpoint, yield_now},
     future::{either, Either},
     io::{AsyncRead, AsyncWrite},
     stream,
@@ -182,6 +182,20 @@ async fn push<S: AsyncRead + AsyncWrite>(
     }
 }
 
+/// Push again after each interruption, so that one is pending and not a result.
+async fn push_through<S: AsyncRead + AsyncWrite>(
+    io: &mut Transport<S>,
+    data: Option<&[u8]>,
+) -> io::Result<usize> {
+    loop {
+        let written = push(io, data).await;
+        if moved_on(&written) {
+            return written;
+        }
+        yield_now().await;
+    }
+}
+
 /// Continue sending until some input arrives, and return its length. Zero is
 /// the end of the stream. The input buffer must be empty.
 ///
@@ -218,8 +232,8 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                     (limit.saturating_sub(spent), "body")
                 }
             };
-            let filled = timeout(limit, io.fill()).await;
-            return Ok(Some(filled.map_err(|_| Error::Timeout(what))??));
+            let filled = attempt(limit, || io.fill()).await;
+            return Ok(Some(filled.ok_or(Error::Timeout(what))??));
         }
         if let Some(source) = upload.source.as_mut().filter(|_| settled) {
             // Only the application delays the request now, so no limit applies.
@@ -249,12 +263,21 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                 }
             }
             let left = write_timeout.saturating_sub(moved.elapsed());
-            if left.is_zero() {
-                return Err(Error::Timeout("write"));
-            }
             let hold = slice.min(left);
             slice = (slice * 2).min(MAX_SLICE);
-            if read && *reading {
+            if left.is_zero() {
+                // The looks above may have been interrupted.
+                written = attempt(left, || push_through(io, data)).await;
+                if written.is_none() {
+                    if read {
+                        if let Some(filled) = attempt(left, || io.fill()).await {
+                            *reading = true;
+                            return Ok(Some(filled?));
+                        }
+                    }
+                    return Err(Error::Timeout("write"));
+                }
+            } else if read && *reading {
                 if let Ok(filled) = timeout(hold, io.fill()).await {
                     return Ok(Some(filled?));
                 }

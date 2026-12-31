@@ -405,13 +405,28 @@ fn setup_deadline_reclaims_the_only_slot() {
                 arm.store(i == 3, Ordering::Release);
                 let mut io = TcpStream::connect(addr).await.unwrap();
                 for (index, byte) in hello[..n].iter().enumerate() {
-                    io.write_all(std::slice::from_ref(byte)).await.unwrap();
+                    match io.write_all(std::slice::from_ref(byte)).await {
+                        // Closing with unread input can reset the connection instead of sending EOF.
+                        Err(error)
+                            if i == 1
+                                && matches!(
+                                    error.kind(),
+                                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+                                ) =>
+                        {
+                            break
+                        }
+                        result => result.unwrap(),
+                    }
                     if i == 1 {
                         // Keep progressing until the original setup deadline wins.
                         match ritsu::time::timeout(Duration::from_millis(80), io.read(&mut [0]))
                             .await
                         {
                             Ok(Ok(0)) => break,
+                            Ok(Err(error)) if error.kind() == io::ErrorKind::ConnectionReset => {
+                                break
+                            }
                             Err(_) => assert!(index + 1 < n, "progress renewed the setup deadline"),
                             other => panic!("unexpected partial hello reply: {other:?}"),
                         }
@@ -419,11 +434,13 @@ fn setup_deadline_reclaims_the_only_slot() {
                 }
                 let mut received = 0;
                 loop {
-                    let count = io.read(&mut [0; 4096]).await.unwrap();
-                    if count == 0 {
-                        break;
+                    match io.read(&mut [0; 4096]).await {
+                        Ok(0) => break,
+                        Err(error) if i == 1 && error.kind() == io::ErrorKind::ConnectionReset => {
+                            break
+                        }
+                        result => received += result.unwrap(),
                     }
-                    received += count;
                 }
                 assert_eq!(received > 0, n == hello.len());
                 common::until("setup released", || {

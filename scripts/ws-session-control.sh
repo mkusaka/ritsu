@@ -6,7 +6,8 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 ws=crates/ritsu-ws
-mkdir -p "$tmp/ws/proofs" "$tmp/ws/src" "$tmp/verus-memory/proofs/support"
+mkdir -p "$tmp/ws/proofs" "$tmp/ws/src" "$tmp/verus-memory/proofs/support" "$tmp/verus-async/proofs/shared"
+cp crates/verus-async/proofs/shared/poll.rs "$tmp/verus-async/proofs/shared/"
 cp crates/verus-memory/proofs/support/std_specs.rs "$tmp/verus-memory/proofs/support/"
 cp "$ws/proofs/port.rs" "$ws/proofs/ws_session.rs" "$tmp/ws/proofs/"
 cp -R "$ws/proofs/support" "$tmp/ws/proofs/"
@@ -69,6 +70,8 @@ control ws_session shutdown 'self.outcome = Some(result)' 'self.outcome = None'
 control ws_session waits 'arm(&mut self.close, span, now)' 'arm(&mut self.eof, span, now)' start
 control ws_session waits 'arm(&mut self.eof, span, now)' 'arm(&mut self.close, span, now)' server
 control ws_session waits 'if slot.is_none()' 'if true' arm
+control ws_session waits 'Poll::Pending if woken => Look::Unknown' 'Poll::Pending if woken => Look::Quiet' look
+control ws_session waits 'Look::Unknown if *left > 0' 'Look::Unknown if false' settle
 control ws_session waits 'if *late {' 'if false {'
 control ws_session waits 'now().checked_add(chance)' 'None'
 control ws_session waits 'Some(x.min(y))' 'Some(x.max(y))'

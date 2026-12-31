@@ -4,6 +4,7 @@ use super::waits::*;
 use super::outgoing::Frames;
 use super::frame::{Event, Role};
 use super::chunk::Chunk;
+use super::poll::{self, Outcome as Answer, Reason, Sample, Use};
 use vstd::prelude::*;
 
 verus! {
@@ -66,6 +67,44 @@ fn noop_flush(mut chunk: Chunk<Instant>, mut delivered: u64, mut closed: bool, t
     assert(chunk.deadline == deadline && chunk.late == late);
     assert(chunk.done() && chunk.bytes@ == before.bytes@);
     assert(delivered == before.messages && closed == (were_closed || before.closes));
+}
+
+// Polls after a limit. The environment may interrupt any number of them in a
+// row. Only a poll that really waits, or the end of all repeats, is silence.
+fn silence(mut polls: Vec<(std::task::Poll<usize>,bool)>, repeats: u32) {
+    let mut left = repeats;
+    let ghost mut interrupted: nat = 0;
+    let ghost mut quiet = false;
+    while polls.len() != 0
+        invariant left + interrupted == repeats,
+        decreases polls.len(),
+    {
+        let (poll,woken) = polls.pop().unwrap();
+        let seen = look(poll,woken);
+        proof {
+            let sample = match poll {
+                std::task::Poll::Ready(_) => Sample::Input,
+                std::task::Poll::Pending => if woken { Sample::Pending(Reason::Interrupted,Some(())) }
+                    else { Sample::ConfirmedEmpty },
+            };
+            let report = match seen { Look::Done(_) => Answer::Input, Look::Quiet => Answer::Empty, Look::Unknown => Answer::Unknown };
+            assert(poll::checked((),sample,report));
+            poll::safety((),sample,report,Use::End);
+            quiet = poll::permits(report,Use::End);
+        }
+        match super::waits::settle(seen,&mut left) {
+            std::task::Poll::Ready(Some(n)) => { assert(poll == std::task::Poll::Ready(n)); return; },
+            std::task::Poll::Ready(None) => {
+                assert(poll == std::task::Poll::<usize>::Pending);
+                assert(quiet || interrupted == repeats);
+                return;
+            },
+            std::task::Poll::Pending => {
+                assert(poll == std::task::Poll::<usize>::Pending && woken);
+                proof { interrupted = interrupted + 1; }
+            },
+        }
+    }
 }
 
 // Continuously waiting for one unfinished message. A ping or a cancelled

@@ -13,9 +13,15 @@ use ritsu::{
 };
 use std::{
     collections::VecDeque,
-    future::Future,
+    future::{poll_fn, Future},
     io::{self, Error as IoError, ErrorKind},
     num::NonZeroUsize,
+    pin::pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, Instant},
 };
 
@@ -32,6 +38,62 @@ const LEAVE: Duration = Duration::from_millis(100);
 /// Time that a blocked write gets after its limit, so that a caller who comes
 /// back late does not judge by its first attempt alone.
 const CHANCE: Duration = Duration::from_millis(10);
+
+/// Turns of the task that an attempt after its limit gets while each one is
+/// interrupted. A stream that never stops waking its task still ends. Not a
+/// time, which a loaded machine uses up without looking.
+const REPEATS: u32 = 256;
+
+/// Passes wakes on to the task and remembers that there was one.
+struct Alarm {
+    rung: AtomicBool,
+    task: Waker,
+}
+impl Wake for Alarm {
+    fn wake(self: Arc<Self>) {
+        self.rung.store(true, Ordering::Release);
+        self.task.wake_by_ref();
+    }
+}
+
+/// As `timeout_at`, but a pending poll after the limit counts only if it did not
+/// wake the task. See [`again`].
+///
+/// `attempt` in the transport of ritsu-http is the same rule for its own futures, and
+/// `timeout` of ritsu gives one more turn only (decision 0370). A change of the rule
+/// belongs in all three.
+pub(crate) async fn attempt<F: Future>(
+    end: Option<Instant>,
+    make: impl FnOnce() -> F,
+) -> Option<F::Output> {
+    let mut future = pin!(make());
+    match timeout_at(end, future.as_mut()).await {
+        Ok(output) => Some(output),
+        Err(_) => again(|| future).await,
+    }
+}
+
+/// Look once more after a limit. Pending counts only if nothing has woken the task
+/// since. An interrupted call or a spent budget wakes it, and says nothing about the
+/// peer. Such polls repeat, at most [`REPEATS`] times.
+/// Made here, because an async function would store an argument twice.
+async fn again<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
+    let mut future = pin!(make());
+    let mut left = REPEATS;
+    poll_fn(|cx| {
+        let alarm = Arc::new(Alarm {
+            rung: AtomicBool::new(false),
+            task: cx.waker().clone(),
+        });
+        let waker = Waker::from(alarm.clone());
+        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+        waits::settle(
+            waits::look(poll, alarm.rung.load(Ordering::Acquire)),
+            &mut left,
+        )
+    })
+    .await
+}
 
 /// Limits and timing of a connection.
 #[derive(Debug, Clone)]
@@ -189,7 +251,12 @@ impl Chunk {
         let result = if let Some(limit) = limit {
             waits::arm(&mut self.deadline, limit, Instant::now);
             loop {
-                let result = timeout_at(self.deadline, self.step(writer)).await.ok();
+                // Each connection keeps room for this. Two steps one after the other share
+                // their memory, which `attempt` cannot do.
+                let mut result = timeout_at(self.deadline, self.step(writer)).await.ok();
+                if result.is_none() {
+                    result = again(|| self.step(writer)).await;
+                }
                 // A caller that was away until now gives the peer one more chance.
                 if !waits::retry_write(
                     &mut self.deadline,
@@ -691,6 +758,7 @@ impl Inbound {
         out: &mut Outbound,
         end: Instant,
     ) -> bool {
+        let end = Some(end);
         let mut progress = false;
         let mut may_read = true;
         while self.reads_ahead() && matches!(out.shutdown.phase(), Phase::Open) {
@@ -721,11 +789,11 @@ impl Inbound {
                     let result = {
                         let start = self.unfinished().then(Instant::now);
                         let _clock = start.map(|start| Stopwatch(&mut self.waited, start));
-                        timeout_at(end, unconstrained(self.input.read(reader))).await
+                        attempt(end, || unconstrained(self.input.read(reader))).await
                     };
                     match result {
-                        Err(_) => break,
-                        Ok(result) => self.received(result),
+                        None => break,
+                        Some(result) => self.received(result),
                     }
                 }
             }
@@ -769,7 +837,8 @@ pub(crate) enum Waited {
     Read(io::Result<usize>),
     /// The state changed. Look again.
     Changed,
-    /// `wake` passed, and a read attempted since then found no input.
+    /// `wake` passed, and a read attempted since then found no input. Only
+    /// interruptions without end can hide some.
     Expired,
 }
 
@@ -833,7 +902,7 @@ pub(crate) async fn receive<L: Link>(
             Phase::Over(outcome) => return outcome.report(io::Error::from),
             Phase::Ending(outcome, end) => {
                 // Without this a TLS stream looks truncated.
-                let _ = timeout_at(end, link.close_write()).await;
+                let _ = attempt(end, || link.close_write()).await;
                 link.with_out(|out| out.shutdown.finished(outcome));
                 continue;
             }

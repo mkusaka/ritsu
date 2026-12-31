@@ -109,9 +109,22 @@ pub fn exercise(data: &[u8]) -> Vec<u16> {
         };
         // An empty read would be the end of the stream.
         let pieces = pieces.into_iter().filter(|piece| !piece.is_empty());
-        let (mut stream, output) = Script::new(pieces.map(|piece| Step::Data(piece.to_vec())));
+        // Interruptions change nothing, however many come in a row. One run is longer than
+        // what a task may repeat in one turn.
+        let steps = pieces.enumerate().flat_map(|(index, piece)| {
+            let interrupts = match index {
+                _ if !split => 0,
+                0 if data.len() % 8 == 0 => 100,
+                _ => piece.len() % 3,
+            };
+            let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(interrupts);
+            interrupts.chain([Step::Data(piece.to_vec())])
+        });
+        let (mut stream, output) = Script::new(steps);
         if split {
             stream.write_size = 1 + usize::from(delivery.cuts.last().copied().unwrap_or(0));
+            // More in a row than a task may repeat in one turn.
+            stream.interrupts = Some(100);
             stream.vectored = data.first().is_some_and(|first| first & 0x40 != 0);
         }
         let mut config = ServerConfig::default();

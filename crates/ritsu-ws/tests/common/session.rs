@@ -26,6 +26,8 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
     let pieces = pieces.filter(|piece| !piece.is_empty()).map(Step::Data);
     let (mut stream, output) = Script::new(pieces);
     stream.write_size = 1 + last;
+    // More in a row than a task may repeat in one turn.
+    stream.interrupts = (data.len() % 2 == 0).then_some(100);
     let mut config = Config::default();
     config.limits = limits;
     config.fragment_size = NonZeroUsize::new(1 + last);

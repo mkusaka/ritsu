@@ -1,6 +1,6 @@
 use ritsu::runtime::SpawnErrorKind;
 use ritsu::{channel::oneshot, Cancelled, LocalExecutor, Runtime};
-use std::future::{pending, poll_fn};
+use std::future::{pending, poll_fn, Future};
 use std::sync::mpsc;
 use std::task::Poll;
 use std::thread;
@@ -17,6 +17,43 @@ fn rejects_bad_configuration_and_addresses() {
         rt.spawner().spawn_on(1, async {}),
         Err(e) if e.kind() == SpawnErrorKind::InvalidWorker
     ));
+}
+
+#[test]
+fn a_full_runtime_services_a_remote_wake_and_readmits_work() {
+    let rt = Runtime::new(2, 1).unwrap();
+    let (send, mut receive) = oneshot::channel();
+    let (started, wait) = mpsc::channel();
+    let mut started = Some(started);
+    let first = rt
+        .spawn(poll_fn(move |cx| {
+            let poll = std::pin::Pin::new(&mut receive).poll(cx);
+            if let Some(started) = started.take() {
+                assert!(poll.is_pending());
+                started.send(()).unwrap();
+            }
+            poll.map(Result::unwrap)
+        }))
+        .unwrap();
+    wait.recv_timeout(LIMIT).unwrap();
+    let other = rt.spawn(pending::<()>()).unwrap();
+    assert!(rt.spawn(async {}).unwrap_err().is_full());
+
+    rt.block_on(ritsu::time::timeout(LIMIT, async {
+        let mut next = std::pin::pin!(rt.spawn_wait(async { 7 }));
+        poll_fn(|cx| {
+            assert!(next.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        thread::spawn(move || send.send(42).unwrap())
+            .join()
+            .unwrap();
+        assert_eq!(first.await, Ok(42));
+        assert_eq!(next.await.unwrap().await, Ok(7));
+    }))
+    .unwrap();
+    drop(other);
 }
 
 /// Present core only: a worker has a capacity of its own.

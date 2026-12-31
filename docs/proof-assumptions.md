@@ -70,6 +70,18 @@ and [std_specs](../crates/verus-memory/tests/std_specs.rs).
 | `h2_frame` and `h2_streams` `Vec::reserve_exact` (two declarations) | T | `alloc/src/vec/mod.rs` reserves via the buffer without changing length or elements. Byte-sized totals through `isize::MAX`; streams also allow totals through 65,536. Not a guarantee that a huge element allocation succeeds. `full_padding_survives_payload_reservation_and_split`, `cancel_during_trailers_releases_padded_data_once` and `reservation_and_wrapped_rotation_preserve_the_sequence`. |
 | `support/h2_routes` `VecDeque::rotate_left` | T | `alloc/src/collections/vec_deque/mod.rs` checks the cut and rotates by it or the complementary distance. The reservation test covers empty and every cut of a wrapped deque; `hundred_ready_replies` exercises the driver. |
 
+## Independent bounded checks
+
+[Kani coverage](checkers.md#kani-coverage-and-limits) tracks checks of the
+native adapters in this ledger. In particular, checked UTF-8, drain and
+extend, reserve and rotate, first entry and guard access are observable on
+concrete Rust types. The guards are neither contended nor poisoned; the
+models' prophecy and linear rights are not runtime values. The arena check
+exercises native generations; the ready and request checks observe one
+queue and the immediate notifications only. `drop` still has no general
+postcondition; testing one in-place destruction does not give that contract
+a receipt for arbitrary T.
+
 ## Coverage, vacuity and remaining premises
 
 - Scan Rust below `crates/*/src`, `crates/*/proofs` and all `crates/verus-*`

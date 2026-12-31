@@ -150,6 +150,15 @@ uses the later of the last receive and last ping, does not move the idle
 limit, and that charging continuous waits preserves the message deadline
 until expiration. For an unfinished message outside closing, the blocked
 send's `ahead_expired` agrees with the receive deadline at every such cut.
+A poll after a limit is judged by `look`: pending counts as silence only if
+the poll did not wake its own task. Otherwise the call was interrupted or gave
+way, and `settle` repeats it. `silence` lets the environment interrupt any
+number of polls in a row and proves that the wait ends only on a quiet poll or
+after 256 repeats. Controls call an unknown answer quiet or drop the repeats.
+That a stream wakes its own task whenever it is pending without having looked
+is an assumption about the stream; those of Ritsu do. The waker, the timer and
+their order in `attempt` are tested, not proved.
+
 Idle wins ties. An output retry can bring the next wake
 forward but cannot delay it. Closing preempts keepalive. Disabled limits
 and clock overflow (`checked_add` returns `None`) do not imply finite waits.

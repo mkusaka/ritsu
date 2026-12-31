@@ -146,17 +146,16 @@ fn assert_no_tasks(runtime: &Runtime) {
     assert!(runtime.spawn(async {}).is_err());
 }
 
-#[test]
-fn descriptors_and_tasks_return_to_the_start() {
-    let rounds = std::env::var("RITSU_HTTP_SOAK_ROUNDS");
-    let rounds: u64 = rounds.map_or(3, |text| text.parse().unwrap());
+/// Run one runtime until its end and count the descriptors that are left.
+fn life(rounds: u64) -> usize {
     let runtime = Runtime::new(WORKERS, CAPACITY).unwrap();
+    // An in-flight wake can briefly retain the executor's queue after a round.
+    let executor = LocalExecutor::new();
     let within = |future| {
-        LocalExecutor::new()
+        executor
             .run_until(timeout(Duration::from_secs(120), future))
             .expect("the soak stalled")
     };
-    // The first round starts the shared readiness and timer threads.
     within(round(&runtime, 1));
     let start = descriptors();
     for _ in 0..rounds {
@@ -165,4 +164,17 @@ fn descriptors_and_tasks_return_to_the_start() {
         assert_eq!(descriptors(), start);
     }
     assert_no_tasks(&runtime);
+    runtime.shutdown_timeout(Duration::from_secs(60)).unwrap();
+    drop(executor);
+    descriptors()
+}
+
+#[test]
+fn descriptors_and_tasks_return_to_the_start() {
+    let rounds = std::env::var("RITSU_HTTP_SOAK_ROUNDS");
+    let rounds: u64 = rounds.map_or(3, |text| text.parse().unwrap());
+    // The first runtime leaves what belongs to the process: the event queue of the
+    // shared reactor and, on macOS, the one in which the timer thread waits.
+    let idle = life(0);
+    assert_eq!(life(rounds), idle, "descriptors retained after shutdown");
 }

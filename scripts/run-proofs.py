@@ -33,6 +33,7 @@ import time
 import traceback
 import urllib.request
 
+from kani_checks import CASES as KANI_ROOTS, DRIVERS as KANI_INPUTS, TOOL as KANI
 from proof_inputs import reached, shared, verifier_identity
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +44,7 @@ SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof",
+        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof", "gapclose-control",
     )),
     "crates/verus-memory/check-arena.py",
 ]
@@ -57,7 +58,7 @@ SUITES = {
     "io-controls": [
         "scripts/ring-control.sh", "scripts/http1-control.sh", "scripts/websocket-control.sh",
         "scripts/buffer-control.sh", "scripts/sync-control.sh", "scripts/http2-control.sh",
-        "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh",
+        "scripts/streams-control.sh", "scripts/channel-control.sh", "scripts/hpack-control.sh", "scripts/proof-kit-control.sh",
         "scripts/h3-control.sh", "scripts/qpack-control.sh", "scripts/h3-fields-control.sh",
         "scripts/timer-control.sh", "scripts/lookout-control.sh", "scripts/h2-output-control.sh", "scripts/h2-refunds-control.sh",
         "scripts/blocking-control.sh", "scripts/history-control.sh",
@@ -100,6 +101,8 @@ class Checks:
         return subprocess.run(install, stdout=subprocess.PIPE, text=True, check=True).stdout.strip()
 
     def kind(self, name):
+        if name in KANI_ROOTS:
+            return "kani"
         if name.endswith(".sh"):
             return "control"
         if name.endswith(".py"):
@@ -118,7 +121,7 @@ class Checks:
         for name in chosen:
             included |= inputs(self.root, name, self.scanned) - {name}
         roots = [PROJECTED.get(name, name) for name in always] + sorted(chosen - included)
-        return sorted({*roots, *(s for s in SCRIPTS if (self.root / s).is_file())})
+        return sorted({*roots, *(s for s in (*SCRIPTS, *KANI_ROOTS) if (self.root / s).is_file())})
 
     def trace(self, name):
         return self.cache / "reads" / (name.replace("/", "-") + ".json")
@@ -128,6 +131,8 @@ class Checks:
         # Shell controls always remake their mutations and inspect the diagnostics.
         if self.kind(name) == "control":
             return None
+        if self.kind(name) == "kani":
+            return KANI_INPUTS | inputs(self.root, name, self.scanned, include_missing=include_missing)
         if self.kind(name) != "script":
             return inputs(self.root, name, self.scanned, include_missing=include_missing)
         try:
@@ -156,8 +161,21 @@ class Checks:
         files = self.inputs(name)
         if files is None:
             return None
-        verifier = self.weak if self.kind(name) == "weak" else self.verus
-        lines = [FORMAT, name, self.version(verifier), TLA_REVISION]
+        kind = self.kind(name)
+        if kind == "kani":
+            tool = self.root / KANI
+            bundle = tool.parent.parent
+            compiler = bundle / "toolchain/bin/rustc"
+            if not tool.is_file() or not compiler.is_file():
+                raise SystemExit("Run bash scripts/bootstrap.sh --kani first")
+            # The driver uses the GOTO tools and bundled Kani libraries as well as CBMC.
+            parts = sorted(tool.parent.iterdir()) + sorted((bundle / "lib").glob("lib*"))
+            parts += [bundle / "rustc-version", compiler]
+            identity = [platform.system(), platform.machine(), *(self.digest(str(part)) for part in parts)]
+        else:
+            verifier = self.weak if kind == "weak" else self.verus
+            identity = [self.version(verifier), TLA_REVISION]
+        lines = [FORMAT, name, *identity]
         lines += [f"{path} {self.digest(path)}" for path in sorted(files)]
         return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
@@ -211,6 +229,8 @@ class Checks:
 
     def command(self, name):
         kind = self.kind(name)
+        if kind == "kani":
+            return [sys.executable, "scripts/kani_checks.py", name]
         if kind == "script":
             return [sys.executable, str(Path(__file__).resolve()), "--trace", str(self.trace(name)), name]
         if kind == "weak":
@@ -334,7 +354,7 @@ def run(checks, names, jobs, fresh=False):
             code, log, elapsed = task.result()
             print(f"Checking {name}", flush=True)
             # Keep results and rejected controls of a pass, and everything of a failure.
-            sys.stdout.buffer.write(log if code or checks.kind(name) == 'control' else b"".join(
+            sys.stdout.buffer.write(log if code or checks.kind(name) in {'control', 'kani'} else b"".join(
                 line for line in log.splitlines(keepends=True) if re.match(rb"verification results|[A-Z]", line)
             ))
             sys.stdout.buffer.flush()

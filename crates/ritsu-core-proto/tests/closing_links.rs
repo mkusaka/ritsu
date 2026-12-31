@@ -30,6 +30,54 @@ fn unwinding_a_nested_destructor_restores_the_outer_registration() {
     assert!(!exits.destroys_here());
 }
 
+#[cfg(not(miri))]
+#[test]
+fn concurrent_raises_keep_the_highest_phase() {
+    use loom::{sync::Arc, thread};
+    use ritsu_core_loom::closing::{Phase, Stage};
+
+    loom::model(|| {
+        let phase = Arc::new(Phase::default());
+        let other = phase.clone();
+        let raise = thread::spawn(move || other.raise(Stage::Ending));
+        phase.raise(Stage::Stopping);
+        let before = phase.now();
+        phase.raise(Stage::Refusing);
+        assert!(phase.now() >= before);
+        raise.join().unwrap();
+        assert_eq!(phase.now(), Stage::Ending);
+        assert!(!phase.seems_open());
+    });
+}
+
+#[cfg(not(miri))]
+#[test]
+fn exactly_the_last_worker_runs_the_callback_before_being_counted() {
+    use loom::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        sync::Arc,
+        thread,
+    };
+    use ritsu_core_loom::closing::Exits;
+
+    loom::model(|| {
+        let exits = Arc::new(Exits::default());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let leave = |exits: Arc<Exits>, calls: Arc<AtomicUsize>, worker| {
+            exits.leave(worker, 2, || {
+                assert_eq!(exits.workers(&[0, 1], Some(Instant::now())), [worker]);
+                assert_eq!(calls.fetch_add(1, SeqCst), 0);
+            });
+        };
+        let (other, count) = (exits.clone(), calls.clone());
+        let first = thread::spawn(move || leave(other, count, 0));
+        leave(exits.clone(), calls.clone(), 1);
+        first.join().unwrap();
+        assert_eq!(calls.load(SeqCst), 1);
+        assert!(exits.workers(&[0, 1], Some(Instant::now())).is_empty());
+    });
+}
+
 struct Trace(Alone<()>, RefCell<Vec<usize>>);
 
 impl Rolls for Trace {

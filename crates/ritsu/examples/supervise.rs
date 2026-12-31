@@ -1,5 +1,6 @@
 //! Forward the output of a child line by line until it exits or the user
-//! presses Ctrl-C. Run a command of your own by passing it as arguments.
+//! presses Ctrl-C. Run a command of your own by passing it as arguments (Unix only).
+#[cfg(unix)]
 use ritsu::{
     future::race,
     internal::{shutdown_idle_reactor, shutdown_idle_timer},
@@ -9,13 +10,16 @@ use ritsu::{
     time::timeout,
     LocalExecutor,
 };
+#[cfg(unix)]
 use std::{io, process::Stdio, time::Duration};
 
+#[cfg(unix)]
 enum Event {
     Exited,
     Stop(&'static str),
 }
 
+#[cfg(unix)]
 async fn forward(child: &mut Child) -> io::Result<Event> {
     let Some(mut output) = child.stdout.take() else {
         return Err(io::ErrorKind::NotFound.into());
@@ -29,6 +33,7 @@ async fn forward(child: &mut Child) -> io::Result<Event> {
     }
 }
 
+#[cfg(unix)]
 async fn supervise() -> io::Result<()> {
     // Listen before the child exists, so no request is missed.
     let stop = shutdown();
@@ -62,9 +67,18 @@ async fn supervise() -> io::Result<()> {
     stdout().write_all(summary.as_bytes()).await
 }
 
+#[cfg(unix)]
 fn main() -> io::Result<()> {
     LocalExecutor::new().run_until(supervise())?;
     shutdown_idle_timer()?;
     shutdown_idle_reactor()?;
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn main() -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "the supervise example requires Unix process and signal support",
+    ))
 }

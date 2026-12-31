@@ -10,6 +10,10 @@ use vstd::prelude::*;
         out.0 == if has_waiter { free as int } else { free + 1 },
         out.0 as int + (if out.1 { 1int } else { 0int }) == free as int + 1,
 ))]
+#[cfg_attr(kani, kani::requires(has_waiter || free < usize::MAX))]
+#[cfg_attr(kani, kani::ensures(|out: &(usize, bool)|
+    out.1 == has_waiter && out.0 == if has_waiter { free } else { free + 1 }
+))]
 pub(super) fn release_credit(free: usize, has_waiter: bool) -> (usize, bool) {
     if has_waiter {
         (free, true)

@@ -10,7 +10,18 @@ use ritsu_ws::{
     frame::{Decoder, Event, Limits, Role},
     Config, Error, Message, Receiver, Sender, WebSocket,
 };
-use std::{cell::Cell, time::Duration};
+use std::{
+    cell::Cell,
+    future::{poll_fn, Future},
+    io,
+    pin::pin,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    task::Poll,
+    time::Duration,
+};
 
 const SMALL: Shape = Shape {
     capacity: 16,
@@ -732,4 +743,164 @@ fn a_send_that_does_not_read_takes_no_time_from_a_message() {
         let (received, ()) = join(socket.recv(), feed(&mut peer, &BIG)).await;
         assert_eq!(received.unwrap(), Some(Message::Binary(BIG.to_vec())));
     });
+}
+
+/// Interrupts this many of the next operations, even if they could proceed.
+#[derive(Clone, Default)]
+struct Signals(Arc<AtomicUsize>);
+impl Signals {
+    fn send(&self, count: usize) {
+        self.0.store(count, Ordering::Relaxed);
+    }
+    fn interrupt(&self) -> io::Result<()> {
+        let left = self.0.load(Ordering::Relaxed);
+        if left == 0 {
+            return Ok(());
+        }
+        self.send(left - 1);
+        Err(io::ErrorKind::Interrupted.into())
+    }
+}
+struct Interrupted<S>(S, Signals);
+impl<S: AsyncRead> AsyncRead for Interrupted<S> {
+    async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        self.1.interrupt()?;
+        self.0.read(dst).await
+    }
+}
+impl<S: AsyncWrite> AsyncWrite for Interrupted<S> {
+    async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        self.1.interrupt()?;
+        self.0.write(src).await
+    }
+    async fn close_write(&mut self) -> io::Result<()> {
+        self.0.close_write().await
+    }
+}
+fn interrupted(config: Config) -> (End, WebSocket<Interrupted<End>>, Signals) {
+    let (peer, end) = pipe(WIDE);
+    let signals = Signals::default();
+    let end = Interrupted(end, signals.clone());
+    let socket = WebSocket::new(end, Role::Server, config, vec![]).unwrap();
+    (peer, socket, signals)
+}
+fn halves(end: Interrupted<End>) -> (Interrupted<ReadEnd>, Interrupted<WriteEnd>) {
+    let (reader, writer) = end.0.split();
+    (
+        Interrupted(reader, end.1.clone()),
+        Interrupted(writer, end.1),
+    )
+}
+
+#[test]
+fn an_interrupted_look_after_a_limit_does_not_prove_silence() {
+    #[derive(Debug, Clone, Copy)]
+    enum Limit {
+        Idle,
+        Message,
+        Close,
+    }
+    // Start the receive, stay away past the limit and come back.
+    async fn late<T>(
+        receive: impl Future<Output = T>,
+        limit: Limit,
+        peer: &mut End,
+        signals: &Signals,
+        count: usize,
+    ) -> T {
+        let mut receive = pin!(receive);
+        if let Limit::Message = limit {
+            feed(peer, LARGE).await;
+            let waits = poll_fn(|cx| Poll::Ready(receive.as_mut().poll(cx).is_pending()));
+            assert!(waits.await);
+            feed(peer, &BIG).await;
+        }
+        sleep(Duration::from_millis(15)).await;
+        signals.send(count);
+        receive.await
+    }
+    for limit in [Limit::Idle, Limit::Message, Limit::Close] {
+        for split in [false, true] {
+            for count in [0, 1, 2, 3, 50] {
+                let mut config = quiet();
+                let short = Duration::from_millis(5);
+                match limit {
+                    Limit::Idle => config.idle_timeout = Some(short),
+                    Limit::Message => config.message_timeout = Some(short),
+                    Limit::Close => config.close_timeout = short,
+                }
+                let (mut peer, mut socket, signals) = interrupted(config);
+                run(async {
+                    match limit {
+                        Limit::Idle => feed(&mut peer, TEXT).await,
+                        Limit::Message => {}
+                        Limit::Close => {
+                            feed(&mut peer, TEXT).await;
+                            socket.start_close(None);
+                        }
+                    }
+                    let received = if split {
+                        let (mut rx, _tx) = socket.into_split(halves);
+                        late(rx.recv(), limit, &mut peer, &signals, count).await
+                    } else {
+                        late(socket.recv(), limit, &mut peer, &signals, count).await
+                    };
+                    let context = format!("{limit:?} {split} {count} {received:?}");
+                    let expected = match limit {
+                        Limit::Message => Message::Binary(BIG.to_vec()),
+                        _ => Message::Text("hi".into()),
+                    };
+                    assert_eq!(received.ok().flatten(), Some(expected), "{context}");
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn an_interrupted_write_after_a_limit_does_not_prove_a_blocked_peer() {
+    for split in [false, true] {
+        for count in [0, 1, 2, 3, 50] {
+            let mut config = quiet();
+            config.close_timeout = Duration::from_millis(5);
+            let (mut peer, mut socket, signals) = interrupted(config);
+            run(async {
+                socket.start_close(None);
+                sleep(Duration::from_millis(15)).await;
+                signals.send(count);
+                let _keep = if split {
+                    let (rx, mut tx) = socket.into_split(halves);
+                    tx.flush().await.unwrap();
+                    (Some((rx, tx)), None)
+                } else {
+                    socket.flush().await.unwrap();
+                    (None, Some(socket))
+                };
+                let mut bytes = [0; 2];
+                let arrived = timeout(Duration::from_secs(1), peer.read(&mut bytes)).await;
+                assert!(matches!(arrived, Ok(Ok(2))), "{split} {count}");
+                assert_eq!(&bytes, b"\x88\x00");
+            });
+        }
+    }
+}
+
+#[test]
+fn endless_interruptions_do_not_extend_a_limit_for_long() {
+    for split in [false, true] {
+        let mut config = quiet();
+        config.idle_timeout = Some(Duration::from_millis(5));
+        let (_peer, mut socket, signals) = interrupted(config);
+        signals.send(usize::MAX);
+        run(async {
+            let end = timeout(Duration::from_secs(5), async {
+                if split {
+                    socket.into_split(halves).0.recv().await
+                } else {
+                    socket.recv().await
+                }
+            });
+            assert!(matches!(end.await, Ok(Err(Error::IdleTimeout))));
+        });
+    }
 }

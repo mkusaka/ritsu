@@ -1,5 +1,7 @@
 //! Arbitration for a transport that cannot split its directions.
 use super::Mutex;
+#[path = "turn.rs"]
+mod turn;
 use std::{
     future::poll_fn,
     task::{Context, Poll, Waker},
@@ -33,38 +35,32 @@ pub(super) struct Turn<'a, S> {
 
 impl<S> Turn<'_, S> {
     pub(super) fn poll(&self, cx: &mut Context<'_>) -> Poll<S> {
-        let waker = cx.waker().clone();
+        let mut waker = Some(cx.waker().clone());
         let mut home = self.home.lock().unwrap();
-        if home.next.is_none_or(|next| next == self.side) {
-            if let Some(stream) = home.stream.take() {
-                home.next = None;
-                let old = home.waiting[self.side].take();
-                drop(home);
-                drop(old);
-                return Poll::Ready(stream);
-            }
-        }
-        let old = home.waiting[self.side].replace(waker);
-        let holder = home.holder.take();
+        let Home {
+            stream,
+            next,
+            waiting,
+            holder,
+            ..
+        } = &mut *home;
+        let (result, old, notify) =
+            turn::poll_turn(stream, next, waiting, holder, self.side, &mut waker);
         drop(home);
         drop(old);
-        wake(holder);
-        Poll::Pending
+        wake(notify);
+        result
     }
 }
 
 impl<S> Drop for Turn<'_, S> {
     fn drop(&mut self) {
         let mut home = self.home.lock().unwrap();
-        let old = home.waiting[self.side].take();
-        // Pass on a turn that will not be used.
-        let other = (home.next == Some(self.side)).then(|| {
-            home.next = None;
-            home.waiting[1 - self.side].take()
-        });
+        let Home { next, waiting, .. } = &mut *home;
+        let (old, notify) = turn::leave_turn(next, waiting, self.side);
         drop(home);
         drop(old);
-        wake(other.flatten());
+        wake(notify);
     }
 }
 
@@ -78,13 +74,19 @@ pub(super) struct Loan<'a, S> {
 impl<S> Drop for Loan<'_, S> {
     fn drop(&mut self) {
         let mut home = self.home.lock().unwrap();
-        home.stream = self.stream.take();
-        let old = home.holder.take();
-        let other = home.waiting[1 - self.side].take();
-        home.next = other.is_some().then_some(1 - self.side);
+        let Home {
+            stream,
+            next,
+            waiting,
+            holder,
+            ..
+        } = &mut *home;
+        let (prior, old, notify) =
+            turn::return_loan(stream, &mut self.stream, next, waiting, holder, self.side);
         drop(home);
+        drop(prior);
         drop(old);
-        wake(other);
+        wake(notify);
     }
 }
 
@@ -93,21 +95,22 @@ pub(super) async fn next_read<S>(home: &Mutex<Home<S>>, seen: u64) {
     poll_fn(|cx| {
         let waker = cx.waker().clone();
         let mut home = home.lock().unwrap();
-        if home.reads != seen {
-            return Poll::Ready(());
-        }
-        let old = home.paused.replace(waker);
+        let (done, old) = turn::await_read(home.reads, seen, &mut home.paused, waker);
         drop(home);
         drop(old);
-        Poll::Pending
+        if done {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     })
     .await
 }
 
 pub(super) fn read_done<S>(home: &Mutex<Home<S>>) {
     let mut home = home.lock().unwrap();
-    home.reads = home.reads.wrapping_add(1);
-    let paused = home.paused.take();
+    let Home { reads, paused, .. } = &mut *home;
+    let paused = turn::finish_read(reads, paused);
     drop(home);
     wake(paused);
 }
@@ -118,13 +121,17 @@ impl<S> Loan<'_, S> {
         poll_fn(|cx| {
             let waker = cx.waker().clone();
             let mut home = home.lock().unwrap();
-            if home.waiting[1 - side].is_some() {
-                return Poll::Ready(());
-            }
-            let old = home.holder.replace(waker);
+            let Home {
+                waiting, holder, ..
+            } = &mut *home;
+            let (wanted, old) = turn::await_peer(waiting, holder, side, waker);
             drop(home);
             drop(old);
-            Poll::Pending
+            if wanted {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
         })
         .await
     }

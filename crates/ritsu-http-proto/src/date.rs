@@ -29,7 +29,8 @@ fn seconds(time: SystemTime) -> u64 {
 }
 
 /// Format a time as an IMF-fixdate such as `Sun, 06 Nov 1994 08:49:37 GMT`.
-/// Times before 1970 are clamped to the epoch.
+/// Times before 1970 are clamped to the epoch; times after year 9999 are
+/// clamped to the last second of that year.
 pub fn http_date(time: SystemTime) -> String {
     let mut text = String::new();
     format(seconds(time), &mut text);
@@ -37,6 +38,8 @@ pub fn http_date(time: SystemTime) -> String {
 }
 
 fn format(seconds: u64, text: &mut String) {
+    // IMF-fixdate has exactly four year digits (RFC 9110 §5.6.7).
+    let seconds = seconds.min(253_402_300_799);
     const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -66,6 +69,16 @@ fn format(seconds: u64, text: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_after_year_9999_still_have_four_year_digits() {
+        let year_10000 = UNIX_EPOCH + std::time::Duration::from_secs(253_402_300_800);
+        assert_eq!(
+            http_date(year_10000 - std::time::Duration::from_secs(2)),
+            "Fri, 31 Dec 9999 23:59:58 GMT"
+        );
+        assert_eq!(http_date(year_10000), "Fri, 31 Dec 9999 23:59:59 GMT");
+    }
 
     #[test]
     fn a_cached_date_follows_the_clock() {

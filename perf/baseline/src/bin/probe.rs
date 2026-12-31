@@ -305,7 +305,17 @@ mod on_proto {
     /// How long a task queued behind a blocked turn waits, in microseconds. Count rounds
     /// with a patrol and rounds with a call. The timer's eager handover can already have
     /// woken the peer, so a patrol after leaving sleep need not count as a sleep limit.
-    async fn rescue(count: usize) {
+    async fn rescue(work: &str, count: usize) {
+        fn child() -> Duration {
+            let start = std::time::Instant::now();
+            let (done, wait) = std::sync::mpsc::channel();
+            Spawner::current()
+                .unwrap()
+                .spawn(async move { done.send(start.elapsed()).unwrap() })
+                .detach();
+            wait.recv_timeout(Duration::from_secs(5)).expect("no help")
+        }
+
         #[cfg(feature = "proto-counters")]
         let marks = || rescue_marks(&ritsu_core_proto::runtime::counts());
         #[cfg(not(feature = "proto-counters"))]
@@ -313,13 +323,35 @@ mod on_proto {
         let (mut looks, mut calls) = (0usize, 0usize);
         let mut waits = Vec::with_capacity(count);
         for round in 0..count {
-            sleep(Duration::from_millis(round as u64 % 7)).await;
+            if work == "rescue-series" && round % 8 == 0 {
+                sleep(Duration::from_millis(50)).await;
+                // Warm the lookout on a first stall, not included in the series percentile.
+                let before = marks();
+                child();
+                #[cfg(feature = "proto-counters")]
+                assert_eq!(marks()[2] - before[2], 1, "moves in the first stall");
+                #[cfg(not(feature = "proto-counters"))]
+                let _ = before;
+            }
+            let pause = if work == "rescue-first" {
+                // Expire even the longest trial hold before rearming.
+                125
+            } else {
+                round as u64 % 7
+            };
+            if work == "rescue-series" && pause == 0 {
+                ritsu::coop::yield_now().await;
+            } else {
+                sleep(Duration::from_millis(pause)).await;
+            }
+            if work == "rescue-first" {
+                // Clear the fast rearm sample without offering a child. Sweep one
+                // slow interval before starting the poll that actually needs help.
+                thread::sleep(Duration::from_micros(12_000 + 100 * (round as u64 % 100)));
+                ritsu::coop::yield_now().await;
+            }
             let before = marks();
-            let start = std::time::Instant::now();
-            let (done, wait) = std::sync::mpsc::channel();
-            let child = async move { done.send(start.elapsed()).unwrap() };
-            Spawner::current().unwrap().spawn(child).detach();
-            waits.push(wait.recv().unwrap());
+            waits.push(child());
             let after = marks();
             #[cfg(feature = "proto-counters")]
             assert_eq!(after[2] - before[2], 1, "moves in round {round}");
@@ -334,6 +366,109 @@ mod on_proto {
             at(0.99),
             at(0.999)
         );
+    }
+
+    fn lookout_marks() -> [u64; 4] {
+        #[cfg(feature = "proto-counters")]
+        {
+            let counts = ritsu_core_proto::runtime::counts();
+            [
+                "lookout_looks",
+                "lookout_finds",
+                "lookout_retries",
+                "lookout_rests",
+            ]
+            .map(|name| counts.iter().find(|part| part.0 == name).unwrap().1)
+        }
+        #[cfg(not(feature = "proto-counters"))]
+        [0; 4]
+    }
+
+    async fn bounded_stall(millis: u64) -> (u128, bool) {
+        use std::time::Instant;
+        let start = Instant::now();
+        let child = Spawner::current().unwrap().spawn(async { Instant::now() });
+        thread::sleep(Duration::from_millis(millis));
+        let end = Instant::now();
+        let ran = child.await.unwrap();
+        (ran.duration_since(start).as_micros(), ran >= end)
+    }
+
+    fn report_lookout(label: &str, since: std::time::Instant, before: [u64; 4]) {
+        let elapsed = since.elapsed().as_secs_f64();
+        let after = lookout_marks();
+        let [looks, finds, retries, rests] = std::array::from_fn(|i| after[i] - before[i]);
+        println!(
+            "counts,{label},{:.3},{finds},{retries},{rests},{elapsed:.6}",
+            looks as f64 / elapsed
+        );
+    }
+
+    async fn hold_gaps(work: &str, count: usize) {
+        use std::time::Instant;
+        let mut seed = 1u32;
+        let resting = work == "rescue-rest";
+        let cohorts: &[&str] = if resting {
+            &["rest"]
+        } else {
+            &["short", "long"]
+        };
+        for &label in cohorts {
+            // Start each cohort with a lasting stall; log it outside the
+            // percentiles so the first slow confirmation cannot hide recurrence.
+            let (wait, missed) = bounded_stall(15).await;
+            println!("seed,{label},{wait},{}", u8::from(missed));
+            ritsu::coop::yield_now().await;
+            let mut attempts = Vec::with_capacity(count);
+            let before = lookout_marks();
+            let since = Instant::now();
+            for round in 0..count {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let gap = if resting {
+                    25 + seed as u64 % 76
+                } else if label == "long" {
+                    9 + seed as u64 % 92
+                } else {
+                    9 + round as u64 % 22
+                };
+                let gap_start = Instant::now();
+                if resting {
+                    sleep(Duration::from_millis(gap)).await;
+                    // Sweep the phase after the first fast baseline, too.
+                    thread::sleep(Duration::from_micros(100 * (round as u64 % 120)));
+                } else {
+                    // Keep an owner in a running poll; the other worker can sleep and help.
+                    compute(gap as usize);
+                }
+                ritsu::coop::yield_now().await;
+                let actual_gap = gap_start.elapsed().as_micros();
+                let (wait, missed) = bounded_stall(4).await;
+                attempts.push((gap, actual_gap, wait, missed));
+            }
+            report_lookout(label, since, before);
+            for (gap, actual_gap, wait, missed) in attempts {
+                println!(
+                    "attempt,{label},{gap},{actual_gap},{wait},{}",
+                    u8::from(missed)
+                );
+            }
+        }
+    }
+
+    async fn rare_finds(seconds: usize) {
+        use std::time::Instant;
+        let since = Instant::now();
+        let before = lookout_marks();
+        let mut missed = 0;
+        for tick in 1..=500 * seconds {
+            let due = since + Duration::from_millis(2 * tick as u64);
+            sleep(due.saturating_duration_since(Instant::now())).await;
+            if tick % 500 == 250 {
+                missed += usize::from(bounded_stall(15).await.1);
+            }
+        }
+        report_lookout("rare", since, before);
+        println!("rare,{seconds},{missed}");
     }
 
     /// A socket wakes a task that then blocks for 10 ms. Just after it began, others send a
@@ -418,7 +553,24 @@ mod on_proto {
         let runtime = Builder::new(WORKERS).watch(every).build().unwrap();
         match work {
             "gap" => gap(count, &runtime),
-            "rescue" => runtime.block_on(runtime.spawn(rescue(count))).unwrap(),
+            "rescue" | "rescue-first" | "rescue-series" => {
+                let work = work.to_owned();
+                runtime
+                    .block_on(runtime.spawn(async move { rescue(&work, count).await }))
+                    .unwrap();
+            }
+            "rescue-active" | "rescue-rest" | "rescue-rare" => {
+                let work = work.to_owned();
+                runtime
+                    .block_on(runtime.spawn(async move {
+                        if work == "rescue-rare" {
+                            rare_finds(count).await;
+                        } else {
+                            hold_gaps(&work, count).await;
+                        }
+                    }))
+                    .unwrap();
+            }
             // Calls while one worker computes and the other is idle, for each ms.
             "beside" => {
                 let task = runtime.spawn(async move { compute(count) });

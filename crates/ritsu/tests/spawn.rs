@@ -869,6 +869,55 @@ fn replacing_an_observer_can_close_admission_before_the_retry() {
 }
 
 #[test]
+fn a_release_during_waker_replacement_reaches_both_submitters() {
+    struct Release(Option<Held>);
+    impl Wake for Release {
+        fn wake(self: Arc<Self>) {
+            panic!("a displaced waker must not be called");
+        }
+    }
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.take().unwrap().finish();
+        }
+    }
+
+    bounded(|| {
+        for start in runtimes::both() {
+            let rt = start(1, 1).unwrap();
+            let old = Waker::from(Arc::new(Release(Some(Held::new(&rt)))));
+            let mut first = std::pin::pin!(rt.spawn_wait(pending::<()>()));
+            let mut next = std::pin::pin!(rt.spawn_wait(async { 7 }));
+            let successor = Arc::<Parent>::default();
+            assert!(first
+                .as_mut()
+                .poll(&mut Context::from_waker(&old))
+                .is_pending());
+            assert!(successor.poll(next.as_mut()).is_pending());
+            drop(old);
+
+            // Replacing the last reference frees the seat during registration.
+            let replacement = Arc::<Parent>::default();
+            let mut task = replacement.poll(first.as_mut());
+            if task.is_pending() {
+                eventually(|| replacement.wakes() != 0, true);
+                task = replacement.poll(first.as_mut());
+            }
+            let Poll::Ready(Ok(task)) = task else {
+                panic!("the first submission lost the release");
+            };
+            task.abort();
+            assert!(rt.block_on(task).unwrap_err().is_cancelled());
+            eventually(|| successor.wakes() != 0, true);
+            let Poll::Ready(Ok(task)) = successor.poll(next.as_mut()) else {
+                panic!("the successor lost the release");
+            };
+            assert_eq!(rt.block_on(task), Ok(7));
+        }
+    });
+}
+
+#[test]
 fn a_release_during_registration_forwards_the_selected_retry() {
     use std::sync::Mutex;
 
@@ -1670,6 +1719,39 @@ fn shutdown_retires_sparse_admission_slots_after_steal_and_reuse() {
                 assert!((4..=6).contains(&id));
             }
             assert_eq!(Arc::strong_count(&marker), 1);
+        }
+    });
+}
+
+#[test]
+fn dropping_selected_group_admission_releases_the_body_and_services_the_next_waiter() {
+    bounded(|| {
+        for start in runtimes::both() {
+            let rt = start(1, 1).unwrap();
+            let held = Held::new(&rt);
+            let mut group = rt.group();
+            let (selected, successor) = (Arc::<Parent>::default(), Arc::<Parent>::default());
+            let polls = Arc::new(AtomicUsize::new(0));
+            let mut next = std::pin::pin!(rt.spawn_wait(async { 7 }));
+            {
+                let count = polls.clone();
+                let mut wait = std::pin::pin!(group.spawn_wait(async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }));
+                assert!(selected.poll(wait.as_mut()).is_pending());
+                assert!(successor.poll(next.as_mut()).is_pending());
+                assert_eq!(Arc::strong_count(&polls), 2);
+                held.finish();
+                eventually(|| selected.wakes() != 0, true);
+            }
+            assert!(group.is_empty());
+            assert_eq!(Arc::strong_count(&polls), 1);
+            assert_eq!(polls.load(Ordering::SeqCst), 0);
+            eventually(|| successor.wakes() != 0, true);
+            let Poll::Ready(Ok(task)) = successor.poll(next.as_mut()) else {
+                panic!("abandoning the group submission stranded the next waiter");
+            };
+            assert_eq!(rt.block_on(task), Ok(7));
         }
     });
 }

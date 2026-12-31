@@ -191,6 +191,8 @@ how many tasks a thief takes, and the size of an io_uring batch. The safeguard f
 
 Check that yesterday's signal predicts the next decision. In a [ready-burst replay](mixed-task-sizes.md), one deferral cut short p99 by 58% with repeatable polls but lost the gain after shuffling their costs. A bound on overtakes is not a time bound when the next poll can stop.
 
+For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
+
 For retained memory, count the live blocks after a completed exchange **and**
 the allocation calls on return to work. A smaller idle footprint can just
 move allocations to the next request. Separate shared table growth from
@@ -198,7 +200,12 @@ per-connection reservations; see the [idle connection counts](connection-memory.
 Check the largest suspended phase too: setup can determine the size of the
 whole future long after it finishes. A temporary box helps only if another
 phase does not need the same space, and costs an allocation at setup
-([TLS example](tls-idle.md#counts)).
+([TLS example](tls-idle.md#counts)). Sample after both small and bulk traffic:
+a peer can force a private window to grow, and a library may leave its own
+buffer large until the next receive. Separate the ability to trim storage from
+having a true idle signal: pending I/O can be part of a busy transfer, and a
+counter on received records cannot fire after the last one
+([HTTPS example](https-memory.md#post-bulk-idle-reclamation)).
 
 ## 6. Count who can run, not who exists
 

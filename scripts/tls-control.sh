@@ -9,7 +9,7 @@ cp crates/ritsu-tls/proofs/{transport,sender_history,split_wake}.rs "$tmp/proofs
 reject() {
     local routine=$1
     shift
-    cp crates/ritsu-tls/src/stream/{steps,window,output,fault,send_slot,session_steps}.rs "$tmp/src/stream/"
+    cp crates/ritsu-tls/src/stream/{steps,window,output,fault,send_slot,session_steps,fanout,turn}.rs "$tmp/src/stream/"
     local file=${5:-steps}.rs
     python3 scripts/mutate.py "crates/ritsu-tls/src/stream/$file" "$tmp/src/stream/$file" "$1" "$2"
     if "$verus" "$tmp/proofs/${6:-transport}.rs" --verify-only-module "${file%.rs}" --verify-function "$routine" >"$tmp/log" 2>&1 ||
@@ -20,6 +20,8 @@ reject() {
     fi
     echo "Rejected $4"
 }
+reject poll_turn 'next.is_none() || *next == Some(side)' 'true' 'if old(stream).is_some()' 'taking the other turn' turn split_wake
+reject waiter 'waiting[side]' 'waiting[1 - side]' 'ensures *slot' 'borrowing the other waiter' turn split_wake
 reject register 'Side::Read => &mut pair.0' 'Side::Read => &mut pair.1' 'ensures match side' 'reader overwriting writer' fanout split_wake
 reject detach 'pair.1.take()' 'None' 'out == *old(pair)' 'lost detached writer' fanout split_wake
 reject deliver 'd.send(reader);' '' 'ensures calls' 'missing reader wake' fanout split_wake

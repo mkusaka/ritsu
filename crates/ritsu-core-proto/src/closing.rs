@@ -453,3 +453,43 @@ pub fn wait(rolls: &impl Rolls, bell: &Bell, deadline: Option<Instant>) {
         }
     }
 }
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicBool, Weak};
+
+    #[test]
+    fn replacing_a_shutdown_waker_drops_it_after_unlocking_the_bell() {
+        struct Probe(Weak<Bell>, Arc<AtomicBool>);
+        impl Wake for Probe {
+            fn wake(self: Arc<Self>) {
+                panic!("the replaced waker should not be called");
+            }
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let bell = self.0.upgrade().unwrap();
+                self.1.store(bell.0.try_lock().is_ok(), Relaxed);
+            }
+        }
+
+        let bell = Arc::new(Bell::default());
+        let rolls = Alone::<()>::new(1);
+        refuse(&rolls, &bell);
+        let mut waiting = pin!(done(&rolls, &bell));
+        let unlocked = Arc::new(AtomicBool::new(false));
+        let old = Waker::from(Arc::new(Probe(Arc::downgrade(&bell), unlocked.clone())));
+        assert!(waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(&old))
+            .is_pending());
+        drop(old);
+        assert!(!unlocked.load(Relaxed));
+        assert!(waiting
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        assert!(unlocked.load(Relaxed), "waker retired under the bell lock");
+    }
+}

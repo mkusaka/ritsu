@@ -735,14 +735,23 @@ impl<S: PollRead + PollWrite> Driver<S> {
             }
         };
         timer.set(None);
+        // A peer that has left, or a scope that has run out of time, gets no more of it.
+        // This closes the socket before any wait for a handler.
+        let mut wire = (result != Err(Error::Cancel)).then_some(self.wire);
+        if clean && wire.is_none() {
+            // Every reply was flushed, but a handler may not have seen that yet.
+            // Those that stay past the limit are aborted and joined below.
+            let finished = async { while self.tasks.join_next().await.is_some() {} };
+            let finished = ritsu::future::race(config.abort.cancelled(), finished);
+            let _ = ritsu::time::timeout(config.cleanup, finished).await;
+        }
         routes::teardown(&mut self.live);
         self.tasks.abort_all();
-        // A peer that has left, or a scope that has run out of time, gets no more of it.
-        if result != Err(Error::Cancel) {
+        if let Some(wire) = &mut wire {
             let limit = config.connection.drain_timeout.as_millis() as u64;
             let mut timer = pin!(clock.until(clock.ticks().saturating_add(limit)));
             let mut abort = pin!(config.abort.cancelled());
-            let mut linger = pin!(self.wire.linger());
+            let mut linger = pin!(wire.linger());
             poll_fn(|cx| {
                 if timer.as_mut().poll(cx).is_ready() || abort.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(());
@@ -751,7 +760,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
             })
             .await;
         }
-        drop(self.wire);
+        drop(wire);
         let _ = ritsu::time::timeout(config.cleanup, async {
             while self.tasks.join_next().await.is_some() {}
         })

@@ -4,7 +4,9 @@
 on both cores. It saves 1,024 bytes per connection but has not passed the
 multi-host latency screen. The larger question is why the adapter needs a
 second input window alongside rustls at all. The [follow-up](tls-idle.md)
-explains the transport read savings and tests a shorter private window.
+explains the transport read savings and tests a shorter private window. See
+[held HTTPS](https-memory.md) for the composed HTTP/TLS allocation census
+before HTTP, after a small request and after bulk uploads.
 
 ## Live bytes / allocations for one more server connection
 

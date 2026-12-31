@@ -1,5 +1,5 @@
 //! Absolute limits are retained by the connection, not by the driving future.
-use super::{Duration, Instant, Outcome};
+use super::{Duration, Instant, Outcome, Poll};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -44,6 +44,48 @@ pub(crate) fn receive_expired<F: FnOnce() -> Instant>(
 #[cfg_attr(verus_only, verus_spec(r => ensures r == after(start,span)))]
 fn deadline(start: Instant, span: Option<Duration>) -> Option<Instant> {
     start.checked_add(span?)
+}
+
+/// What one poll says about the peer. Only `Quiet` is evidence that it does nothing.
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) enum Look<T> {
+    Done(T),
+    Quiet,
+    /// The poll woke its own task: it was interrupted, or yielded, before it could tell.
+    Unknown,
+}
+
+#[cfg_attr(verus_only, verus_spec(r => ensures r == match poll {
+    Poll::Ready(v) => Look::Done(v),
+    Poll::Pending => if woken { Look::Unknown } else { Look::Quiet },
+}))]
+pub(crate) fn look<T>(poll: Poll<T>, woken: bool) -> Look<T> {
+    match poll {
+        Poll::Ready(output) => Look::Done(output),
+        Poll::Pending if woken => Look::Unknown,
+        Poll::Pending => Look::Quiet,
+    }
+}
+
+/// Judge an attempt after its limit. `None` ends the wait, so an unknown answer
+/// gives it only once `left` more turns are used up.
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    match look {
+        Look::Done(v) => r == Poll::Ready(Some(v)) && *final(left) == *old(left),
+        Look::Quiet => r == Poll::<Option<T>>::Ready(None) && *final(left) == *old(left),
+        Look::Unknown if *old(left) > 0 => r == Poll::<Option<T>>::Pending && *final(left) == *old(left) - 1,
+        Look::Unknown => r == Poll::<Option<T>>::Ready(None) && *final(left) == 0,
+    },
+))]
+pub(crate) fn settle<T>(look: Look<T>, left: &mut u32) -> Poll<Option<T>> {
+    match look {
+        Look::Done(output) => Poll::Ready(Some(output)),
+        Look::Unknown if *left > 0 => {
+            *left -= 1;
+            Poll::Pending
+        }
+        Look::Unknown | Look::Quiet => Poll::Ready(None),
+    }
 }
 
 /// The close handshake and the client's subsequent EOF wait can both be resumed.

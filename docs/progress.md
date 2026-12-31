@@ -2990,7 +2990,7 @@ Stable 1.101.0 on macOS arm64, `cargo +stable test --locked`:
   projection and the script rejected seven controls. These cover the retry
   protocol, not the decision to reuse the result.
 
-Next: can a generation check [replace the subscription retry](http2-cpu.md#next-experiment-not-implemented)
+Next: can a generation check [replace the subscription retry](http2-cpu.md#original-proposals-before-the-short-read-trial)
 without adding more work than one receive costs?
 
 ## 2026-12-30 — HTTP/2 stream rate bounds
@@ -4037,6 +4037,8 @@ the server had closed. `Transport::probe` now polls with a waker of its own.
 Pending without a wake means that the read waits, so there is no input. After a
 wake it polls once more, and if that ends the same way the probe fails with
 `Interrupted`. The client then refuses the connection and the server closes it.
+`unconstrained_reads_wake_in_their_poll_only_if_interrupted` holds the reads of
+real sockets to this rule.
 So no number of interruptions counts as no input, also below TLS, where the
 session passes the wake on.
 
@@ -4085,6 +4087,422 @@ path needs a server-only cgroup with the CPU controller enabled. `quota --smoke`
 with the same binary directory passed for all three arms: the launched server
 joined the fixture's process list, the statistics parsed and the echo burst
 returned 16 replies. Fixture files do not validate kernel throttling. The next questions
+were whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
+closed the public retry gap and whether the replacement passes the matched
+protocol/CPU rows. The third rehearsal answers only part of the first question.
+
+## Portable admission checks before the core switch
+
+2026-12-31 — Four new public tests passed on the present and moving cores
+on arm64 macOS, using stable Rust 1.101.0. Run
+`cargo +stable nextest run --locked --all-features -p ritsu --test contracts
+--test runtime --test spawn -E 'test(=default_capacity_bounds_ordinary_submissions)
+| test(=a_full_runtime_services_a_remote_wake_and_readmits_work)
+| test(=a_release_during_waker_replacement_reaches_both_submitters)
+| test(=dropping_selected_group_admission_releases_the_body_and_services_the_next_waiter)'`
+in each checkout. The moving core ran in the public rehearsal, which is not on
+main, so on main this command checks the present core only.
+
+The tests check the aggregate default limit, a foreign wake at capacity,
+registration that releases a seat while replacing an observer, and cleanup
+of a selected but unclaimed group submission. They do not require a worker
+to own a seat or a release to leave an unreserved seat for immediate callers.
+The pre-existing admission tests remain unchanged. Two HTTP resource checks
+now open a lazily created queue and event batch before their first count;
+their equality assertions are the same. These tests rely on the selected
+thread schedules and standard waker delivery; they are not liveness proofs.
+Can the Linux and Windows rehearsals preserve these outcomes as well as
+native ring, readiness and shutdown behavior?
+
+## Three-core protocol workload
+
+`python3 perf/protocells.py --smoke --candidate rehearsal/new-core-2`
+replays 80 protocol, payload and load combinations in debug builds, with
+four checked exchanges per arm in each combination. The two Ritsu arms
+compile the same protocol and adapter source with different runtime trees;
+the independent Tokio client checks status, identity, length and every
+byte, and the controller reconciles accepted and completed connections.
+The smoke is a loopback test, not a performance observation or proof.
+
+The [replacement recipe](task-core-swap-checks.md#protocol-cells) specifies
+both Linux dispatches and the comparison rules before measurement. Native
+HTTP/2 is report-only. The slow-reader overload and large idle/warmed RSS
+slope remain separate open cases. Next: rerun the selected candidate's
+correctness checks and get valid paired samples on both architectures.
+
+## Connection census and matched overload
+
+Rows 5 and 7 now have [paired Linux jobs](task-core-swap-checks.md#connection-census-and-overload)
+for the present core, a rebuilt candidate and Tokio. The connection census
+holds HTTP/1.1, HTTPS, WebSocket and compat HTTP/2 before and after a checked
+exchange, then samples each complete drain. Requested heap and RSS have
+separate columns and slopes. The overload check combines two stalled 8 MiB
+responses with eight healthy peers and explicit connection refusals, checks
+both deadline closes, and requires two healthy recovery windows. It uses one
+Hyper HTTP/1 fixture across the three runtimes, not the native HTTP admission
+or deadline implementation. Counts trust the runtime's task metrics, the
+fixture's timer/body ownership, the Rust allocator instrument and Linux `/proc`.
+
+The [handoff test](task-core-swap-checks.md#websocket-handoff-limit) observed
+five live WebSockets at a configured limit of two after all HTTP handlers
+returned. The proposed limit is an application-owned permit, moved with the
+socket; no production contract changed. This and the debug smoke are tests,
+not proofs or timing observations. Next: collect paired 1,000/5,000-connection
+and overload samples on both free Linux runner architectures, with the
+exact reviewed replacement, and review the native overload policy separately.
+
+## Adaptive lookout trial
+
+2026-12-31 — [Screen fixed before timing](adaptive-lookout.md). The opt-in
+lookout replaces sleeping workers' default patrols, not busy-worker
+patrols. `python3 perf/lookout_replay.py` chooses eight empty looks at
+1 ms before returning to 10 ms in the recorded series shape. The
+[gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+checks the production cadence and persistent observations through the
+switch, with native socket/timer checks and separate Loom and Shuttle
+schedules. To recheck the tests, run `cargo +stable test --locked
+-p ritsu-core-proto --features lazy-role,adaptive-lookout,counters
+--test lookout --test lookout_park --test counters`. The proof does not
+guarantee visibility, scheduling or the return of callbacks. No host
+performance result is available. Do the isolated and series probes pass
+their two help limits without losing ordinary p99 or light-load CPU?
+
+## Lookout hold trial
+
+2026-12-31 — [Criteria, replay and free-runner commands](lookout-hold.md).
+The trial arms use fixed holds of 8, 16 and 100. Only a confirmed find
+refreshes the hold. A short rest can carry an unexpired remainder, aged on
+wake without an idle timer. The gate proof checks the executable transitions
+with arbitrary hold and elapsed values; the Loom/Shuttle schedules race
+departures at demotion for each arm. Native service and idle tests are
+separate from those models. Run `python3 perf/lookout_replay.py` for virtual
+sample counts, not CPU or service times. A short Mac smoke exercised the
+active-gap and rest-separated probes; it is not a performance result.
+Does hold 100 meet the 3 ms p99 and the 5% rare-find CPU budget on both
+Linux architectures?
+
+## Adaptive lookout budget and progress
+
+2026-12-31 — The [production-clock proof](lookout-budget.md) bounds looks
+by `11L ≤ 2T + 9HF + 9` for any hold. It exposed a second way to spend
+unfunded fast ticks: retry at demotion or rearm cold after a short rest.
+The opt-in clock now requires a slow sample or sufficient rest time, respectively.
+The fixed clock of the default build keeps its 1 ms baseline after every rest.
+Run `bash scripts/check.sh affected` for the budget and verus-tla roots;
+`scripts/lookout-control.sh` changes the production bodies, not the model.
+The virtual replay still puts hold 100 at about 2 ms for 9–30 ms gaps;
+this is not a host result. Does the corrected clock pass the unchanged
+native acceptance gates on both Linux architectures?
+
+## Fair cycles and production replays
+
+2026-12-31 — [System models](system-models.md). `python3 scripts/models/check.py`
+checked safety and conditional progress with TLC: 900 core, 32 handoff,
+738 HTTP/2, 16 pool and 13 upgrade states. Each historical variant violated
+both an invariant and progress. Apalache checked safety through five steps
+and rejected the same controls. These are finite models, not Rust proofs.
+The `system_model` tests replay 23 TLC paths (125 post-states) at selected
+production boundaries, not arbitrary interleavings. P sampled 20 schedules
+(two timelines) and rejected the missing scope recheck. Stateright explored
+48 stream states and detected an omitted release. The remaining question is
+whether splitting enqueue from the sleeper claim exposes a new fair cycle
+when several publishers and user callbacks can overlap.
+
+## Shared poll and work rules
+
+2026-12-31 — [Proof kit](proof-kit.md). Four clients share two proof-only
+modules: a TLS read and a permit acquire say what one poll establishes, and
+HTTP/2 control replies and task wakes bound their work for every prefix. The
+production change is limited to ghost code in the TLS steps. Run
+`bash scripts/proof-kit-control.sh`: each deliberate fault fails its intended
+obligation, and a source limited to one interruption accepts a loop that the
+real contract rejects. Lock adapters, complete inventories and wake delivery
+remain premises. Can the HTTP idle probe use the poll rule once its contract
+separates a wait from an interruption?
+
+## Verus features on production decisions
+
+2026-12-31 — [Four trials](verus-features.md#four-production-trials) on the
+pinned release. `python3 scripts/run-proofs.py --fresh crates/ritsu-core-proto/proofs/{room,scope_places}.rs crates/ritsu-tls/proofs/split_wake.rs`
+checks 27, 6 and 7 items respectively. Direct coverage gaps fell from 106
+to 103: the locked TLS turn, scope alarm exchange and stock refill debit
+now run checked steps. This does not prove the outer lock or callback,
+actual RMW or absence of a carry under concurrent returns. A tokenized
+receipt checks one claim, not the production history of issuance. Can a
+single instance follow a reservation through cancellation and spawn without
+assuming the right is delivered?
+
+## Locked TLS transfers, scheduler marks and stock limits
+
+2026-12-31 — Closed 25 direct rows: five locked unsplit TLS transitions,
+19 marks operations and the foreign-thread unpark token. The other 120
+rows have [individual dispositions in risk order](proof-gap-review.md).
+For the exact claims see [unsplit TLS](tls-proof.md#unsplit-turn) and
+[scheduler marks](core-park-proof.md#scheduler-mark-transitions). Run
+`python3 scripts/gapclose-control.py` with `VERUS` set to check the
+production-body controls and the wrapper cuts. Native atomics, locking,
+implicit destruction and delivery remain trust boundaries, not lemmas.
+
+Two [stock regression cuts](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check)
+failed before the fix: `cargo +stable test --locked -p ritsu-core-proto --lib low_field_limit`
+reported 2^31 excess used units in both cases. The guarded credit refuses a
+stale or unrepresentable update without moving units. The room unit tests
+and `room_check` pass with it. The stock proof checks a single CAS with an
+arbitrary intervening word; Meter checks the loop projections, not external
+fairness. Next: measure hot returns after replacing fetch-add with a load and
+conditional CAS, and connect stop/refill/restart to a native visibility history.
+
+## Cost map for one operation
+
+2026-12-31 — [Cost map](cost-map.md). `python3 perf/cost-map.py` on Linux
+lists executed instructions, atomic operations, allocations and system calls
+per function for eight operations on the present core, the prototype and
+Tokio. One arm64 host gives counts, not a speed ranking. The dedicated
+lookout returns three times per rest, which explains about 30 of the 34 to 37
+extra activations per second. A worker patrol of 4 ms did not lower that count
+and was dropped. Can the quiet confirmation share a park transition that is
+already proved, without a lost wake?
+
+## Default readiness future sizes
+
+2026-12-31 — The [last green counts](https://github.com/mkusaka/ritsu/actions/runs/52815705707)
+at `239cda64` and the [failure](https://github.com/mkusaka/ritsu/actions/runs/52835035808)
+at `952b045c` differ by 16 bytes in each of five rows. This starts at
+`b8f36b97`, not at the later fixes for interrupted I/O or exhausted poll
+budgets. `Attempt::run` carried an `Option<usize>` report sample even with
+`retained-readiness` off, when a miss could never be reused. The sample
+increased each of three echo/read futures by 16 bytes, and the boxed HTTP
+handler by the same amount per request through its socket write future.
+The default now omits the sample and always performs the subscribed
+recheck. The opt-in generation checks and interrupt handling still run as
+before. The two projected subscription traces are unchanged.
+
+Build `counts` with `cargo +1.101.0 build --locked --release --manifest-path
+perf/baseline/Cargo.toml --bin counts`, then run `counts size` and
+`counts http` against that binary. On Linux x86_64 in a container, the
+five values in CSV order (1-field and 10-field HTTP bytes, echo,
+echo with timeout, and read with timeout and cancellation) were
+1,387 / 1,841 / 576 / 592 / 432 at `90291259` and
+1,403 / 1,857 / 592 / 608 / 448 at `b8f36b97`. Round 27 (`cc8e1b98`)
+matched `952b045c` in all five; the idle probe can still allocate its waker
+when it runs, which these warm requests do not exercise. These are counts,
+not timing observations. The last counts log also permits tightening
+outsider wake calls from 2.7 to 2.6 and the wake turn from 654.6 to 634.3
+instructions per operation. The next check is the complete counts job on
+the short x64 runner, including the kernel-dependent syscall counts.
+
+## Hosted macOS readiness failures
+
+2026-12-31 — [Run 52835035750](https://github.com/mkusaka/ritsu/actions/runs/52835035750)
+failed the eight-worker lookout test's 20 ms bound, not its lost-wake
+watchdog: each of its five attempts received the wake and completed. The
+old measurement includes scheduling of the receiving thread, so it cannot
+say when the lookout actually delivered the wake. The timer and socket
+tests now require a wake from the lookout while all runtime workers are
+still inside their polls. The timeout is a watchdog for a missing event,
+not a latency limit. `cargo +stable test --locked -p ritsu-core-proto --test
+lookout` exercises this on the local OS.
+
+[Run 52815705822](https://github.com/mkusaka/ritsu/actions/runs/52815705822)
+stopped earlier, in the compatibility TLS setup test: macOS returned a TCP
+reset while the client was still sending a partial hello. Closing with
+unread input can reset the peer instead of sending EOF. The test accepts
+that transport outcome only for the partial hello and still requires the
+setup deadline event, release of the only slot and a successful replacement
+connection. Neither test repair changes the runtime.
+
+## Packed fields and the next native proof cuts
+
+2026-12-31 — [First-class handoffs](proof-gap-review.md#running-checks-for-the-first-class)
+name the production checkpoints, bounded cases and controls that already run in
+Checks. The formal ledger retains the outstanding obligations; in particular a
+Loom execution is not a guarantee about a native lock, unbounded interleavings,
+weak-memory publication, clock delivery or compiler-generated cleanup.
+
+The [packed-word inventory](packed-words.md) records the runtime and wire
+layouts with proof links. The new executable checks cover a stock debit and
+clear, the stock restart mask, the timing sample round trip, and the arithmetic
+projection of task and readiness states. No whole-registry snapshot is claimed.
+Reproduce new field controls with `python3 scripts/gapclose-control.py` and the
+positive checks with `python3 scripts/run-proofs.py` on the linked roots.
+
+Outside distribution now reduces the cursor before visiting two disjoint
+ranges. The old three-worker scan at `usize::MAX` visited `[0, 0, 1]`;
+a ready worker 2 could go untried. The regression spans every supported
+worker count at the wrap. This needs about 4.29 billion cursor increments
+on a 32-bit target (about 72 minutes at one million per second), and the
+skipped worker has to be available while all visited workers refuse. It is
+not a practical 64-bit load case. This is an arithmetic bound, not a time
+measurement. Next: check the native stop/refill/restart history and the
+retirement/callback composition without weakening their contracts.
+
+## Overload allocator retention
+
+[Three ARM64 reference arms](https://github.com/mkusaka/ritsu/actions/runs/52845601863)
+returned to 27,496 live Rust-requested bytes at both complete drains, but
+RSS rose by about 16 MiB on the second drain. In an ARM64 Linux container,
+two threads each allocating and freeing 8 MiB with glibc 2.41 moved from
+`mmap` in cycle one to allocator arenas in cycle two; free arena space
+increased by 16,515,072 bytes with no live response buffers. Fixing the
+`mmap` threshold at 128 KiB for that diagnostic kept both chunks mmapped
+on every cycle. This is an allocator observation, not a runtime proof or
+a reason to change allocator settings in the measured job. The matching
+present/H1 release fixture also held 27,496 live server bytes and 38,063
+live client bytes at all six full drains. On defaults the server gained
+16,756,736 anonymous resident bytes on the second drain and only another
+8,192 bytes through drain six. With the fixed threshold applied to just the
+server, the step disappeared without changing either live-byte count.
+
+The overload gate now retains six full-cycle snapshots, including the client
+heap and RSS. It keeps the 1 MiB RSS budget over multiple fully warmed drains
+and separately rejects more than 8 KiB of new live heap. Run
+`python3 perf/test_gatecensus.py -v` for the rule tests; the overload job also
+requires rejection of an actual 16 KiB retained allocation in a separate
+control process. Next: check the paired Linux artifacts, including the control
+and all six drains, before drawing a replacement conclusion.
+
+## Held HTTPS memory by allocation site
+
+2026-12-31 — The [loopback allocation census](https-memory.md) separates the
+HTTPS connection task, rustls state and deframer, adapter record buffers and
+HTTP buffers on both cores and Tokio. Current Ritsu parked at 36,209 requested
+bytes before HTTP and 65,249 after alternating small and 16 KiB uploads; Proto
+at 34,865 and 63,905. The short private window trial still takes 345 calls
+(90 reallocations) on the last 15 request pairs on both cores; after promotion
+only about 6 KiB of its initial 24 KiB saving remains. Keep it opt-in and keep
+the current bounds. These are heap observations and source attribution, not
+CPU or p99 results or new proofs. Next: the paired Linux screen and a separate
+check of the first-use and real socket costs before any default change.
+
+## 2026-12-31 — Third public core rehearsal
+
+Keep the present core. On macOS, the all-feature public rehearsal with the
+repaired FIFO passed 1,565 tests, failed 44, timed out in two and skipped
+three. The 46 non-passes were classified as 24 fixed-core internals, 17
+contract differences, one adapter defect, two resource-fixture baselines and
+two harness cutoffs. TLS, WebSocket and demo suites passed, as did the public
+failed-waker progress regression. The assigned-seat behavior remains a
+[public decision](task-core-stage2.md#owner-decision-capacity-handoff).
+
+At `5fc67d48` the waiting adapter stores the submitted future once. The
+original wrapper needed 2,168 bytes against the unchanged 1,184-byte limit for
+a 1,024-byte future; `wrappers_store_their_futures_once` passes with the repair.
+Warm the lazy event queue and rescue batch before comparing exact resource
+counts (`cf9661bf`); the HTTP heap and descriptor equalities pass unchanged.
+The two scripted peers passed unchanged in isolation after the concurrent
+run hit the harness deadline. This is not a liveness or performance bound.
+
+Reproduce on the rehearsal with `cargo +1.101.0 nextest run --locked
+--all-features --no-fail-fast -p ritsu -p ritsu-http -p ritsu-tls -p ritsu-ws
+-p ritsu-compat -p ritsu-demo`, keeping per-test results. Run the two scripted
+peer instances separately on Linux. Cross-Clippy is compile evidence only;
+native Linux x64 and ARM64, strict io_uring, Windows, and proof links from
+worker exit through final wake and source reuse remain open. None of these
+observations is a verdict on the [replacement checks](task-core-swap-checks.md).
+
+## Independent checks at proof boundaries
+
+2026-12-31 — [Five checks, controls and ten fixes](checkers.md). Kani checked
+native cell replacement for two slots and rejected a shifted pointer. iRC11
+verified 26 obligations including the production token decisions; a relaxed
+take lost the required view. The history and the actual ring remain assumed.
+Shuttle exposed the one-poll idle read, which the probe above replaced. Loom
+reproduced fast retries on the adaptive experiment's parent, and proptest
+shrank a reversed WebSocket block order to 32 bytes. These tests do not establish service or kernel behavior.
+Repeat the cell experiment with `bash scripts/check.sh kani --harness
+replace_one_waker_slot` and the other commands on the linked page. Kani now
+runs in normal Checks; hosted cold and warm setup are reported separately.
+
+## Compiled weak-memory cuts
+
+2026-12-31 — [Atomic sites](atomic-accesses.md) and [reproduction](checkers.md#compiled-memory-checks).
+`python3 scripts/checkers/herd.py` with herd7 7.58 and stable 1.101.0:
+28 two-thread cuts, forbidden outcome absent on ARM64 LSE and x86-64.
+Recompiling without the ordering edges admitted it in all 28 ARM cuts
+and four x86 cuts. These are bounded checks of extracted operations;
+caller ordering, the handoff for relaxed hints and OS delivery remain
+premises. The one-shot Loom test rejected a lost callback. Native Miri
+samples are a separate manual job, not a proof. Can a compiled whole caller
+remove the handoff premise for the scheduler slot?
+
+## Stable Rust IR under GenMC
+
+2026-12-31 — [Reproduction and bounds](checkers.md#genmc-on-stable-rust-ir).
+`python3 scripts/checkers/genmc.py park` and the `seat` and `oneshot` variants
+checked 3, 2 and 4 complete executions respectively under each of RC11 and IMM.
+Relaxed take and return exposed stale bytes; relaxed mutex release exposed a
+race. These are two-thread cuts, not proofs of service, std or Rust aliasing.
+The external LLVM 23 port passed 77 unit tests. Can the upstream maintainers
+supply the missing parallel driver so both LLVM versions can run all of CTest?
+
+`python3 scripts/checkers/genmc.py sites` added 13 more two-thread cuts,
+each with two complete executions and a rejected control under each model.
+Eight assume a separate handoff. The [inventory](atomic-accesses.md) maps
+206 runtime operations and 154 test sites to checkers. The same `sites`
+command groups test operations into 17 additional typed visibility checks;
+each had two complete executions and a rejected handoff control under both
+models. This does not verify the surrounding test or every caller. In particular, the registered `spin-fmutex` counts change
+with newer Clang IR; use GenMC alongside independent checks, not alone.
+
+## Independent production contracts
+
+2026-12-31 — [Reproduction and trust boundaries](checkers.md#independent-rust-contracts).
+Flux checked 21 production functions and Prusti eight. Creusot and Why3
+checked the final HTTP/2 credit fields and preface scan bounds. Charon and
+Aeneas translated HTTP/2 `finish`; Rocq proved the two half-close equations
+without axioms. All 32 controls failed verification. The Verus stream root verified
+143 items. These proofs rely on the selected Rust bodies, compiler and library
+models, not an execution history. Do setup and controls fit the ten-minute
+budget on the full Checks runners?
+
+## Wider independent contracts
+
+2026-12-31 — The [inventory](checker-modules.md) lists 372 production source
+paths across the protocol and runtime crates. `python3 scripts/checkers/contracts.py flux`
+selects 58 production functions (37 new), and `python3 scripts/checkers/contracts.py prusti`
+selects 15 (seven new). `bash scripts/checkers/aeneas.sh` proves three
+transitions (two new) with no axioms reported. Each new function has its own
+rejected control. The [caller list](checkers.md#caller-bounds-and-trust)
+separates local arithmetic proofs from production invariants, delivery and
+allocation.
+
+The unpacked Linux Coq verifier now uses a private findlib config; the old
+script failed before translation on Ubuntu 24.04, and the repaired script
+proved the half-close and rejected its control there. Creusot's hosted
+cold setup and proofs took 4:27 total, so all four jobs now run in full
+Checks. Measure setup and control steps for the widened jobs there and
+compare Creusot's cold and cache-hit runs. Next proof question: extend
+WebSocket scalar admission through the incremental header and its caller.
+
+## Wider system models
+
+2026-12-31 — [System models](system-models.md) now split insertion, claim, token and
+each step of a worker's sleep. With three publishers and three workers TLC explored
+all 168,780 states with a shared event queue and 165,036 with own queues. No fair
+cycle strands work while some worker can run, and no wake is lost. HTTP/2 grew to
+19,283 states with every flood, too many streams and a peer that never reads.
+Apalache proved inductive invariants for Pool and Upgrade, so their safety has no
+bound on steps. Every action must fire; all but two are replayed on production code
+(46 paths, 302 post-states). TLC rejected one-line wrong variants of each model.
+These are model checks and tests, not proofs of Rust. The models assume fair patrol,
+stealing and turns, and Core, Handoff and HTTP/2 have finite bounds. Can their
+invariants be made inductive as well?
+
+## Post-bulk HTTPS idle reclamation
+
+2026-12-31 — Keep the existing opt-in unchanged. The [post-bulk
+screen](https-memory.md#post-bulk-idle-reclamation) bounds the two adapter
+buffers at 18,529 reclaimable bytes in the promoted upload census, short of
+20 KiB. Rustls 0.23.49 can return another 28,672 bytes when its deframer is
+empty, but only as a side effect of preparing a read. Pending is not an idle
+notification, a small-record counter cannot run in silence, and adding a
+quiet timer costs work on busy waits. A direct TLS 1.2/1.3 probe moved the
+shrink without adding allocations through a second bulk record, but grew
+4,096 → 8,192 bytes when called after one byte of that record. This checks
+the pinned dependency, not a new end-to-end trim or its timing. Stream
+contracts and proofs are unchanged. Reopen if a non-reading, non-growing
+upstream trim can be paired with a pre-close idle notification without
+adding work to active waits.
 are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
 closes the public retry gap in a new rehearsal, and the matched protocol/CPU
 rows on the actual replacement.
