@@ -380,34 +380,23 @@ fn end_if(ended: bool, by: &mut Option<Attend>) {
     }
 }
 
+// The native, Loom, and Shuttle tests each supply their own execution context.
 #[cfg(all(test, not(ritsu_model)))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn releasing_the_role_does_not_release_the_watcher() {
-        let check = || {
-            let (marks, mut workers) = Marks::new(2);
-            let [first, second] = &mut workers[..] else {
-                unreachable!()
-            };
-            assert!(marks.try_role(first));
-            assert!(!marks.try_role(second));
-            assert!(marks.try_watch(second));
-            assert_eq!(marks.waiter(), 1);
-            marks.end_role(first);
-            assert!(marks.is_watched(first));
-            assert!(marks.try_role(second));
-            assert_eq!(marks.waiter(), 2);
-            marks.end_watch(second);
-            assert!(!marks.is_watched(first));
-            assert_eq!(marks.waiter(), 2);
-            marks.end_role(second);
-        };
-        // call_loom includes this file with Loom atomics; they need an active model.
-        #[cfg(not(miri))]
-        loom::model(check);
-        #[cfg(miri)]
-        check();
-    }
+pub(crate) fn check_role_and_watcher() {
+    let (marks, mut workers) = Marks::new(2);
+    let [first, second] = &mut workers[..] else {
+        unreachable!()
+    };
+    assert!(marks.try_role(first));
+    assert!(!marks.try_role(second));
+    assert!(marks.try_watch(second));
+    assert_eq!(marks.waiter(), 1);
+    marks.end_role(first);
+    assert!(marks.is_watched(first));
+    assert!(marks.try_role(second));
+    assert_eq!(marks.waiter(), 2);
+    marks.end_watch(second);
+    assert!(!marks.is_watched(first));
+    assert_eq!(marks.waiter(), 2);
+    marks.end_role(second);
 }

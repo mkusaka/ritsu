@@ -35,6 +35,11 @@ impl Drop for Observe {
 }
 
 #[test]
+fn releasing_the_role_does_not_release_the_watcher() {
+    crate::marks::check_role_and_watcher();
+}
+
+#[test]
 fn immediate_refusal_does_not_allow_another_poll() {
     let runtime = Builder::new(1).build().unwrap();
     let (started, busy) = mpsc::channel();
