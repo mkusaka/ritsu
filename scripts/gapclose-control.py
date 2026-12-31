@@ -69,7 +69,9 @@ def adapters(core, tls):
           "if let Some(task) = self.0.take() { task.cancel(); }",
           "let (running, _) = self.cells.begin(); self.finish(running, Err(self.header.aborted()));",
           "let store = |retired| later = self.header.finished(retired); let (waker, stage) = running.end(Stage::Output(result), store);",
-          "running.with(|stage| *stage = Stage::Empty)",
+          "fn clear_future(&mut self) { self.with(|stage| *stage = Stage::Empty); }",
+          "let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
+          "let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));",
           "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
     check(core + "src/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
