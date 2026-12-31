@@ -1,9 +1,14 @@
 name: Screen WebSocket echo cost
 on:
+  # The ref of the run gives the fixture, peers and rules. Each server comes from its own commit.
   workflow_dispatch:
     inputs:
+      candidate:
+        description: Full commit ID of the candidate
+        required: true
+        type: string
       present:
-        description: Full commit ID of the unchanged Ritsu control
+        description: Full commit ID of the unchanged Ritsu control, an ancestor of the candidate
         required: true
         type: string
       before:
@@ -40,34 +45,44 @@ jobs:
       - run: rustup toolchain install "$SCREEN_RUST" --profile minimal
       - name: Build both revisions with the same echo server and lockfile
         env:
+          CANDIDATE: ${{ inputs.candidate }}
           PRESENT: ${{ inputs.present }}
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          [[ "$PRESENT" =~ ^[0-9a-f]{64}$ ]]
-          git merge-base --is-ancestor "$PRESENT" HEAD
-          mkdir -p control/src results
+          for rev in "$CANDIDATE" "$PRESENT"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
+          git merge-base --is-ancestor "$PRESENT" "$CANDIDATE"
+          mkdir -p control results
           {
-            git rev-parse HEAD "$PRESENT"
+            git rev-parse HEAD "$CANDIDATE" "$PRESENT"
             rustc "+$SCREEN_RUST" -Vv
             uname -srm
             lscpu
           } > results/environment.txt
-          git archive "$PRESENT" | tar -x -C control/src
           src=perf/connmem
-          mkdir -p "control/src/$src/src/bin"
-          cmp "$src/Cargo.lock" "control/src/$src/Cargo.lock"
-          cp "$src/src/bin/ws_screen.rs" "control/src/$src/src/bin/"
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "control/src/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/control/target"
-          cp control/target/release/ws_screen control/present
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target"
-          sha256sum control/present screen-target/release/ws_screen >> results/environment.txt
+          for arm in candidate present; do
+            rev=$PRESENT
+            if [[ $arm == candidate ]]; then rev=$CANDIDATE; fi
+            tree="control/$arm-src"
+            mkdir -p "$tree"
+            git archive "$rev" | tar -x -C "$tree"
+            mkdir -p "$tree/$src/src/bin"
+            cp "$src/src/bin/ws_screen.rs" "$tree/$src/src/bin/"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target/$arm"
+            cp "screen-target/$arm/release/ws_screen" "control/$arm"
+          done
+          cmp "control/candidate-src/$src/Cargo.lock" "control/present-src/$src/Cargo.lock"
+          sha256sum control/{candidate,present} >> results/environment.txt
+          if cmp -s control/present control/candidate; then
+            echo 'Present and candidate unexpectedly produced the same binary' >&2
+            exit 1
+          fi
       - name: Verify replies and rotate all four arms
         env:
           HOST: ${{ matrix.host }}
         run: |
           python3 -B perf/test_ws_screen.py
-          args=(control/present screen-target/release/ws_screen "$HOST")
+          args=(control/present control/candidate "$HOST")
           python3 -B perf/ws_screen.py measure "${args[@]}" --smoke
           python3 -B perf/ws_screen.py measure "${args[@]}" > results/samples.csv
       - if: always()
@@ -80,6 +95,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 35
     env:
+      CANDIDATE: ${{ inputs.candidate }}
       PRESENT: ${{ inputs.present }}
       BEFORE: ${{ inputs.before }}
       RUSTFLAGS: -C force-unwind-tables=yes
@@ -111,24 +127,22 @@ jobs:
           n=0
           previous=$PRESENT
           bins=()
-          for rev in "$PRESENT" "${stages[@]}"; do
+          for rev in "$PRESENT" "${stages[@]}" "$CANDIDATE"; do
             [[ "$rev" =~ ^[0-9a-f]{64}$ ]]
             git merge-base --is-ancestor "$previous" "$rev"
             arm=stage-$n
             if (( n == 0 )); then arm=present; fi
+            if (( n > ${#stages[@]} )); then arm=candidate; fi
             printf '%s %s\n' "$arm" "$rev" >> counts/environment.txt
             mkdir -p "control/$arm"
             git archive "$rev" | tar -x -C "control/$arm"
-            cmp "$src/Cargo.lock" "control/$arm/$src/Cargo.lock"
+            cmp "control/present/$src/Cargo.lock" "control/$arm/$src/Cargo.lock"
             cp "$src/src/bin/ws_screen.rs" "control/$arm/$src/src/bin/"
             build "control/$arm" "$arm"
-            bins+=("counts/$arm")
+            if [[ $arm != candidate ]]; then bins+=("counts/$arm"); fi
             previous=$rev
             n=$((n + 1))
           done
-          git merge-base --is-ancestor "$previous" HEAD
-          printf 'candidate and tokio %s\n' "$(git rev-parse HEAD)" >> counts/environment.txt
-          build . candidate
           python3 -B perf/test_ws_counts.py
           python3 -B perf/ws_counts.py counts/candidate "${bins[@]}" > counts/slopes.tsv
       - if: always()

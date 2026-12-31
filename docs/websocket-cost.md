@@ -571,19 +571,21 @@ ancestor of the candidate. This pair decides:
 
 ```sh
 gh workflow run websocket-cost.yml --ref perf/websocket-shape \
-  -f present="$(git rev-parse 9719f8d6)" -f before="$(git rev-parse 6d35893c)"
+  -f candidate="$(git rev-parse 5c5b8375)" -f present="$(git rev-parse 9719f8d6)" \
+  -f before="$(git rev-parse 7703c7e8)"
 ```
 
-`6d35893c` still has the [wide append](#cut-6-group-the-fused-mask-copy-in-four-lanes),
-so the step from `stage-1` to the candidate is the price of that cut.
+`7703c7e8` has the flush constant instead of the
+[early poll](#cut-8-poll-the-flush-once-before-building-the-timed-wait), so the step
+from `stage-1` to the candidate is the price of that change.
 
 To attribute instructions to single cuts, run the stages from before the merge
-on a ref at `2ee07358`. They cannot join the run above, since main has changed the
+with `2ee07358` as the candidate. They cannot join the run above, since main has changed the
 lockfile. Their paired screen compares code without the repair and decides nothing:
 
 ```sh
-gh workflow run websocket-cost.yml --ref "$CUTS" \
-  -f present="$(git rev-parse cc8e1b98)" \
+gh workflow run websocket-cost.yml --ref perf/websocket-shape \
+  -f candidate="$(git rev-parse 2ee07358)" -f present="$(git rev-parse cc8e1b98)" \
   -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb) $(git rev-parse 04086f22) $(git rev-parse e1cac72f)"
 ```
 
@@ -612,11 +614,12 @@ fixed number of reads. This confirms read amortization, not the boundaries of
 any particular TCP read. Do not use syscall counts as kernel instructions
 or futex counts as all lock acquisitions.
 
-The job builds the same post-upgrade echo server with the unchanged lockfile on
-both revisions, plus Tokio/Tungstenite from the candidate build. The duplicate
-is the same present binary. On each of three x64 and three ARM64 jobs the
-four arms rotate through eight rounds. Two persistent verified peers on two
-separate logical CPUs drive the server on the other two. Closed windows cover
+The ref of the run gives the echo server, the peers and the rules; the library of
+each arm comes from its own commit. The job builds the same post-upgrade server with
+the unchanged lockfile on both revisions, plus Tokio/Tungstenite from the candidate
+build. The duplicate is the same present binary. On each of three x64 and three ARM64
+jobs the four arms rotate through ten rounds, each odd round in the reverse order of
+the one before. Closed windows cover
 4-byte binary and 64-byte text (single-frame), 4 KiB text and 64 KiB binary
 (four input fragments); fixed demand uses two 1 kmsg/s peers with 64-byte
 binary frames. All measurements use default protocol guards. The peer checks
@@ -632,11 +635,35 @@ identities. To rerun the same decision on the downloaded six artifacts:
 python3 -B perf/ws_screen.py judge results/ws-screen-*/samples.csv
 ```
 
-`judge` checks the exact matrix and positive finite samples, peer CPU below
-80% of its assigned CPU, and paced throughput within 3% of 2,000 msg/s with
-p99 launch lag at most 500 µs. It uses each host's median of paired ratios
-and refuses drifting duplicates. Exit 2 means no verdict; exit 1 means a
-regression beyond the stated limits on a host, or no metric/cell with a benefit
-beyond the same threshold on **all** hosts of both architectures. Exit 0 is
+These rules hold for every run after
+[52970109274](https://github.com/mkusaka/ritsu/actions/runs/52970109274), which keeps the
+rules of its own commit. They are written before any such run, and the HTTP screens
+use the same method:
+
+1. The server has the first CPU and one worker. The second CPU, on x64 the other thread
+   of that core, stays idle. The two peers have one CPU each of the other two. The
+   screen does not measure work between workers.
+2. A paced peer sleeps until 5% of the interval before a launch and spins for the rest.
+   Its lag counts from the launch time or the end of the reply before, whichever is later.
+   Latency counts from the launch time.
+3. A round counts for no arm if a peer uses 80% of its CPU or more, has a p99 launch lag
+   over 500 µs in `paced-64`, or if the control or its duplicate misses 2,000 msg/s by
+   more than 3% there. A candidate that misses that load has failed.
+4. A cell (architecture, host and case) needs 8 valid rounds of 10. No sample is repeated.
+5. The limits of the metrics and of the duplicate are those of the
+   [criteria](#criteria-before-running), on each host's median of paired ratios.
+
+Before them the server had two CPUs and two workers, and one sample over a limit ended
+the run without a verdict. In
+[52940473142](https://github.com/mkusaka/ritsu/actions/runs/52940473142) the peers of
+the small Ritsu cases reached 86% of their CPU on an Intel 6975P-C while the server used
+1.9 CPUs. At the same client work per message, one server CPU leaves them at about 45%
+(inferred, not measured). The results are not comparable with earlier runs.
+
+`judge` prints every ratio, every cell that lost rounds and every invalid cell. Exit 1
+means a regression beyond the limits in a valid cell or, if all cells are valid, no metric
+with a benefit beyond the same threshold on **all** hosts of both architectures. Otherwise
+exit 2 means no verdict, since a cell is invalid. `environment.txt` names the CPU model;
+report it with each host. Exit 0 is
 screen evidence for the cuts, not a finding that Tungstenite's different
 guarantees are equivalent or that the correctness checks can be skipped.

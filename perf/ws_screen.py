@@ -25,10 +25,12 @@ CASES = {
     'binary-65536-fragments': (65536, 2, 4, 4, 0),
     'paced-64': (64, 2, 1, 1, 1_000_000),
 }
-ROUNDS = 8
+ROUNDS = 10
+VALID_ROUNDS = 8  # of ROUNDS. A round with a peer over its limit counts for no arm.
 WINDOW = 3_000_000_000
 FIELDS = ('arch', 'host', 'case', 'round', 'arm', 'messages', 'messages_s',
           'cpu_ns_message', 'p99_ns', 'client_cpu_fraction', 'launch_p99_ns')
+METRICS = {'messages_s': (.97, 1.03), 'cpu_ns_message': (.97, 1.03), 'p99_ns': (.95, 1.05)}
 
 
 def frame(data, opcode, fin, key=b''):
@@ -79,10 +81,13 @@ def p99(values):
     return sorted(values)[math.ceil(len(values) * .99) - 1]
 
 
-def wait_until(when):
-    delay = when - time.monotonic_ns()
+def wait_until(when, spin=0):
+    """Sleep, but not in the last `spin` nanoseconds."""
+    delay = when - spin - time.monotonic_ns()
     if delay > 0:
         time.sleep(delay / 1e9)
+    while time.monotonic_ns() < when:
+        pass
 
 
 def peer(port, case, smoke):
@@ -102,16 +107,17 @@ def peer(port, case, smoke):
         cpu = time.process_time_ns()
         latencies, launches = [], []
         for turn in itertools.count():
-            due = start + interval * turn if interval else time.monotonic_ns()
-            if due >= end or time.monotonic_ns() >= end:
+            now = time.monotonic_ns()
+            due = start + interval * turn if interval else now
+            if due >= end or now >= end:
                 break
-            wait_until(due)
-            launched = time.monotonic_ns()
+            wait_until(due, interval // 20)
+            # A late reply delays the next launch too. That is latency, not lag of the peer.
+            launches.append(time.monotonic_ns() - max(due, now))
             exchange(sock, *pairs[turn % 2], received, depth=depth, due=due, latencies=latencies)
-            launches.append(launched - due)
         wait_until(end)
         print(len(latencies), time.monotonic_ns(), time.process_time_ns() - cpu,
-              p99(latencies), p99(launches), flush=True)
+              p99(latencies), max(1, p99(launches)), flush=True)
 
 
 def stop(child):
@@ -137,7 +143,9 @@ def announcement(child):
 def sample(bins, arm, case, cpus, smoke):
     runtime = 'tokio' if arm == 'tungstenite' else 'ritsu'
     with ExitStack() as stack:
-        server = start_process(stack, ','.join(map(str, cpus[:2])), bins[arm], runtime)
+        # One CPU, so that the peers have more than the server can use. The second one, on x64
+        # the other thread of the same core, stays idle.
+        server = start_process(stack, str(cpus[0]), bins[arm], runtime)
         port = int(announcement(server))
         peers = [start_process(stack, str(cpu), sys.executable, __file__, 'peer', port, case,
                                *(['--smoke'] if smoke else [])) for cpu in cpus[2:]]
@@ -176,26 +184,35 @@ def measure(present, candidate, host, smoke):
         raise ValueError('measurements run only on GitHub Actions')
     cpus = sorted(os.sched_getaffinity(0))[:4]
     if len(cpus) < 4:
-        raise ValueError('need two server CPUs and two separate peer CPUs')
+        raise ValueError('need a server CPU, an idle one and two peer CPUs')
     bins = dict(zip(ARMS, (present, candidate, candidate, present)))
     writer = csv.writer(sys.stdout)
     if not smoke:
         writer.writerow(FIELDS)
     for case in CASES:
         for turn in range(1 if smoke else ROUNDS):
-            # Each arm takes every position twice and each pair swaps order.
-            order = ARMS if turn < 4 else ARMS[::-1]
-            offset = turn % 4
-            for arm in order[offset:] + order[:offset]:
+            # Each odd round mirrors the one before, so each pair of arms swaps order.
+            offset = turn // 2 % len(ARMS)
+            order = ARMS[offset:] + ARMS[:offset]
+            for arm in order[::-1] if turn % 2 else order:
                 values = sample(bins, arm, case, cpus, smoke)
                 if not smoke:
                     writer.writerow((platform.machine(), host, case, turn, arm, *values))
                     sys.stdout.flush()
 
 
+def over_limit(case, arm, row):
+    """Whether the peer or the host, not this arm, may have set the result."""
+    return row['client_cpu_fraction'] >= .80 or case == 'paced-64' and (
+        row['launch_p99_ns'] > 500_000
+        or arm in ('present', 'duplicate') and not 1940 <= row['messages_s'] <= 2060)
+
+
 def judge(paths):
+    """0 is a pass, 1 a miss in a valid cell, and 2 no verdict since a cell is invalid."""
     rows = {}
-    numeric = FIELDS[5:]
+    arches, hosts, rounds = ('x86_64', 'aarch64'), ('1', '2', '3'), tuple(map(str, range(ROUNDS)))
+    expected = set(itertools.product(arches, hosts, CASES, rounds, ARMS))
     for path in paths:
         with path.open() as stream:
             reader = csv.DictReader(stream)
@@ -203,55 +220,59 @@ def judge(paths):
                 raise ValueError(f'unexpected CSV header: {path}')
             for row in reader:
                 key = tuple(row[name] for name in FIELDS[:5])
-                values = {m: float(row[m]) for m in numeric}
-                if key in rows or not all(math.isfinite(v) and v > 0 for v in values.values()):
-                    raise ValueError(f'invalid or duplicate sample: {key}')
+                values = {m: float(row[m]) for m in FIELDS[5:]}
+                if key in rows or key not in expected or not all(math.isfinite(v) and v > 0 for v in values.values()):
+                    raise ValueError(f'invalid, unexpected or duplicate sample: {key}')
                 rows[key] = values
-    arches = ('x86_64', 'aarch64')
-    hosts = ('1', '2', '3')
-    rounds = tuple(map(str, range(ROUNDS)))
-    if rows.keys() != set(itertools.product(arches, hosts, CASES, rounds, ARMS)):
-        raise ValueError('incomplete or unexpected sample matrix')
-    metrics = ('messages_s', 'cpu_ns_message', 'p99_ns')
-    bounds = ((.97, 1.03), (.97, 1.03), (.95, 1.05))
-    table = {}
-    for arch, case in itertools.product(arches, CASES):
-        for metric, (lo, hi) in zip(metrics, bounds, strict=True):
-            for arm in ARMS[1:]:
-                ratios = []
-                for host in hosts:
-                    pairs = []
-                    for rnd in rounds:
-                        cur = rows[arch, host, case, rnd, arm]
-                        ref = rows[arch, host, case, rnd, 'present']
-                        for row in (cur, ref):
-                            if row['client_cpu_fraction'] >= .80 or (case == 'paced-64' and (
-                                row['launch_p99_ns'] > 500_000 or not 1940 <= row['messages_s'] <= 2060
-                            )):
-                                raise ValueError(f'peer could not drive {arch}/{host}/{case}/{rnd}')
-                        pairs.append(cur[metric] / ref[metric])
-                    ratios.append(statistics.median(pairs))
-                if arm == 'duplicate' and not all(lo <= x <= hi for x in ratios):
-                    raise ValueError(f'duplicate drift {arch}/{case}/{metric}: {ratios}')
-                table[arch, case, metric, arm] = ratios
-    missed, benefit = False, set()
-    for arch, case in itertools.product(arches, CASES):
-        for i, (metric, (lo, hi)) in enumerate(zip(metrics, bounds, strict=True)):
-            c, t, d = (table[arch, case, metric, arm] for arm in ARMS[1:])
-            print(arch, case, metric, 'candidate/tungstenite/duplicate over present:',
-                  ' '.join('/'.join(f'{x:.3f}' for x in v) for v in (c, t, d)))
-            if i == 0:
-                missed |= min(c) < lo
-                better = min(c) >= hi and case != 'paced-64'
+    valid, invalid = {}, []
+    for cell in itertools.product(arches, hosts, CASES):
+        bad = {arm: [rnd for rnd in rounds if (*cell, rnd, arm) not in rows
+                     or over_limit(cell[2], arm, rows[*cell, rnd, arm])] for arm in ARMS}
+        left = [rnd for rnd in rounds if not any(rnd in lost for lost in bad.values())]
+        if len(left) < ROUNDS:
+            print('/'.join(cell), f'{len(left)} of {ROUNDS} rounds valid, over the peer limit or missing:',
+                  ' '.join(f'{arm}={len(lost)}' for arm, lost in bad.items() if lost))
+        if len(left) >= VALID_ROUNDS:
+            valid[cell] = left
+        else:
+            invalid.append('/'.join(cell))
+    missed, benefits = [], set()
+    for arch, case, metric in itertools.product(arches, CASES, METRICS):
+        lo, hi = METRICS[metric]
+        name = f'{arch} {case} {metric}'
+        ratios, usable = {}, []
+        for host in hosts:
+            left = valid.get((arch, host, case))
+            if not left:
+                continue
+            ratios[host] = {arm: statistics.median(rows[arch, host, case, rnd, arm][metric] /
+                                                   rows[arch, host, case, rnd, 'present'][metric]
+                                                   for rnd in left) for arm in ARMS[1:]}
+            if lo <= ratios[host]['duplicate'] <= hi:
+                usable.append(ratios[host]['candidate'])
             else:
-                missed |= max(c) > hi
-                better = max(c) <= lo
-            if better:
-                benefit.add((arch, case, metric))
-    reproduced = any((arches[1], case, metric) in benefit for arch, case, metric in benefit
-                     if arch == arches[0])
-    print('miss' if missed or not reproduced else 'pass')
-    return 1 if missed or not reproduced else 0
+                invalid.append(f'{arch}/{host}/{case} {metric}: duplicate drift {ratios[host]["duplicate"]:.3f}')
+        print(name, 'candidate/tungstenite/duplicate over present:',
+              ' '.join('/'.join(f'{x:.3f}' for x in ratios[host].values()) if host in ratios else '-'
+                       for host in hosts))
+        more = metric == 'messages_s'
+        if any(x < lo if more else x > hi for x in usable):
+            missed.append(name)
+        if len(usable) == len(hosts) and not (more and case == 'paced-64') and all(
+                x >= hi if more else x <= lo for x in usable):
+            benefits.add((arch, case, metric))
+    for name in invalid:
+        print('invalid:', name)
+    for name in missed:
+        print('miss:', name)
+    if missed:
+        return 1
+    if invalid:
+        print(f'no verdict: {len(invalid)} invalid cells')
+        return 2
+    reproduced = any((arches[1], case, metric) in benefits for arch, case, metric in benefits if arch == arches[0])
+    print('pass' if reproduced else 'miss: no benefit on both architectures')
+    return 0 if reproduced else 1
 
 
 def main():

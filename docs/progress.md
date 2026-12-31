@@ -4776,13 +4776,14 @@ a message that its control does not accept, and one planted fault in the write
 chunk did not compile. Both are planted differently, and both control scripts now
 run to the end.
 
-The first paired screen gave small messages 0.89 to 0.96 times the CPU and 0.90 to
-0.96 times the p99 of the control on five hosts, and the four-byte train 1.08 times the
-instructions of Tungstenite. Binary messages of 64 KiB got worse. The cause is the
+The first paired screen gave messages of 4 and 64 bytes 0.89 to 0.96 times the CPU and 0.92
+to 0.96 times the p99 of the control on the four valid hosts, and the four-byte train 1.08
+times the instructions of Tungstenite. Binary messages of 64 KiB got worse. The cause is the
 [64-byte append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes), which
-is taken out together with its Kani harness. One of these hosts, an Intel 6975P-C, exceeded
-the client limit in the cases with 4 and 64 bytes, so four hosts support the small gains. That the large case is now level with the
-control is inferred from the counts, not measured.
+is taken out together with its Kani harness. That the large case is now level with the
+control is inferred from the counts, not measured. Of the two other hosts, an Intel 6975P-C
+exceeded the client limit in the cases with 4 and 64 bytes, and the run was cancelled on an ARM host.
+Later screens give the server one CPU, so that the client has more than the server can use.
 
 The [constant that declared a flush a no-op](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait)
 is gone. An undivided send now polls the ordinary flush once before it builds the timed
