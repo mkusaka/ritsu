@@ -418,6 +418,7 @@ row itself only when new evidence confirms or refines it.
 | 0384 | 2026-12-31 | Defer HTTP/1 flush while another request is buffered | rejected | Even if a 32-reply train needed only one write, it would leave completed output waiting for a later user poll or another read, which violates ready-reply delivery. | [Shape follow-up](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler) |
 | 0385 | 2026-12-31 | Use a scalar socket write for a single nonempty slice | open | A contiguous reply needs no gather setup (one syscall per ready reply either way), without changing readiness, the sent cursor or flush; confirm work and CPU on the paired screen. | [Prediction and boundaries](http1-request-cost.md#one-contiguous-socket-write) |
 | 0386 | 2026-12-31 | Anchor the HTTP/1 write and flush watchdogs to their existing clock sample | open | Predict two fewer clock samples and unused timer constructions per ready reply while maintaining separate per-progress and flush deadlines, with a real timer on Pending. | [Deadline evidence boundary](http1-request-cost.md#start-the-write-deadline-at-the-blocked-time-sample) |
+| 0387 | 2026-12-31 | Arm the HTTP/1 exchange return signal on vacant collection | open | Skip one notification call per ordinary handler while retaining the sticky delivery obligation after a vacant collect, without adding state to the idle connection. | [Handoff proof and prediction](http1-request-cost.md#notify-only-a-collector-that-might-wait) |
 
 ## Sources that disagree
 

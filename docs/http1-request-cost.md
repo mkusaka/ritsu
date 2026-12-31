@@ -310,3 +310,22 @@ completes; it sees the first response already on the wire.
 The clock implementation, timer enrollment and transport polls remain
 trusted boundaries of the HTTP proof. The tests exercise the composition;
 they are not an end-to-end liveness proof.
+
+### Notify only a collector that might wait
+
+`Slot` distinguishes `Lent` from `Waiting` in the existing discriminant.
+On a vacant collection attempt, mark `Waiting` under the lock that guards
+settlement. Settlement stores `Returned` or `Taken` under the same lock and
+notifies outside it only if it observed `Waiting`. Settlement before the
+first collection is consumed directly; after a vacant collection it either
+wakes the waiter or sets a sticky signal before registration. Repeated checks
+cannot mint a second core. The `handoff` proof checks the shared steps for
+both delivery orders and arbitrarily many vacant checks. It assumes the
+mutex serializes those steps and `Notify` keeps and delivers that signal.
+
+Predict **one fewer call to `Notify::notify_one` and its lock per ordinary
+request**, not a reduction of one scheduler wake. In a ready 32-request
+train this saves 32 calls. A handler that moves the exchange and returns
+first still has a notification path; cancellation still drops the collector
+without revoking an outstanding loan. No new heap object, idle state or
+retained buffer.

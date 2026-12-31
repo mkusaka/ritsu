@@ -205,6 +205,14 @@ unfinished body does. Count timer construction separately from registration
 and compare whole-server CPU and p99 before adopting: changing pipeline depth
 alone substantially changed the instruction gap against Hyper.
 
+Batching ready I/O is not the same as running more application code before
+committing earlier output. In [HTTP/1.1](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler),
+read-ahead cannot guarantee that the next handler will return, even on its
+first poll. Keep the earlier flush before entering it. A loan that comes
+back before collection starts needs no notification; have the same lock
+record both the intent to wait and the settlement so a genuinely pending
+collector cannot miss the signal.
+
 **Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
 Neither may weaken what a completed call promises today.
 

@@ -699,8 +699,10 @@ struct Desk<S> {
 }
 impl<S> Desk<S> {
     fn settle(&self, slot: Slot<Box<Core<S>>>) {
-        self.core.lock().unwrap().settle(slot);
-        self.returned.notify_one();
+        let waiting = self.core.lock().unwrap().settle(slot);
+        if waiting {
+            self.returned.notify_one();
+        }
     }
 
     /// Wait for the exchange to end. None if it took the stream.
@@ -710,11 +712,43 @@ impl<S> Desk<S> {
             match slot {
                 Slot::Returned(core) => return Some(core),
                 Slot::Taken => return None,
-                Slot::Lent => (),
+                // The same lock armed the handoff; Notify keeps an early signal.
+                Slot::Lent | Slot::Waiting => (),
             }
             self.returned.notified().await;
         }
     }
+}
+
+#[test]
+fn the_desk_signals_only_after_collection_arms_the_handoff() {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
+    let desk = Desk::<()> {
+        core: Mutex::new(Slot::Lent),
+        returned: Notify::new(),
+    };
+    desk.settle(Slot::Taken);
+    ritsu::LocalExecutor::new().run_until(async {
+        {
+            let mut signal = pin!(desk.returned.notified());
+            poll_fn(|cx| {
+                assert!(signal.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        assert!(desk.collect().await.is_none());
+
+        let mut collect = pin!(desk.collect());
+        poll_fn(|cx| {
+            assert!(collect.as_mut().poll(cx).is_pending());
+            desk.settle(Slot::Taken);
+            assert!(matches!(collect.as_mut().poll(cx), Poll::Ready(None)));
+            Poll::Ready(())
+        })
+        .await;
+    });
 }
 
 /// A request together with the right to answer it.

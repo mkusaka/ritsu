@@ -48,22 +48,32 @@ pub(super) fn reject<S>(failure: &mut Option<S>, keep: &mut bool, status: S) {
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) enum Slot<T> {
     Lent,
+    Waiting,
     Returned(T),
     Taken,
 }
 
 impl<T> Slot<T> {
-    #[cfg_attr(verus_only, verus_spec(
-        requires *old(self) == Slot::Lent, value != Slot::Lent,
-        ensures *final(self) == value,
+    #[cfg_attr(verus_only, verus_spec(wake =>
+        requires matches!(*old(self), Slot::Lent | Slot::Waiting),
+            !matches!(value, Slot::Lent | Slot::Waiting),
+        ensures *final(self) == value, wake == (*old(self) == Slot::Waiting),
     ))]
-    pub(super) fn settle(&mut self, value: Self) {
+    pub(super) fn settle(&mut self, value: Self) -> bool {
+        let wake = matches!(self, Self::Waiting);
         *self = value;
+        wake
     }
 
-    #[cfg_attr(verus_only, verus_spec(out => ensures out == *old(self), *final(self) == Slot::Lent))]
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == *old(self),
+        *final(self) == if matches!(out, Slot::Lent | Slot::Waiting) { Slot::Waiting } else { Slot::Lent },
+    ))]
     pub(super) fn collect(&mut self) -> Self {
-        let mut slot = Self::Lent;
+        let mut slot = if matches!(self, Self::Lent | Self::Waiting) {
+            Self::Waiting
+        } else {
+            Self::Lent
+        };
         std::mem::swap(self, &mut slot);
         slot
     }
