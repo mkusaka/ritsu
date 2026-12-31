@@ -93,7 +93,7 @@ historical implementations. The ten-fix table above is separate.
 
 | Check and command from the root | Domain, successful run and deliberate fault |
 | --- | --- |
-| [Shuttle](../crates/ritsu-check/tests/idle_probe.rs) `cargo +stable test --locked -p ritsu-check --test idle_probe -- --nocapture` | DFS, one reader, one close thread, 0–3 interruptions and at most two polls of one pinned `append_some` with a waker that notes a wake. Two tests passed; the old single poll with `now` failed `missed data or EOF`. Uses the actual `now`, cooperative retry and default append, a copy of the loop in `Transport::probe`, not a TLS or OS model. |
+| [Shuttle](../crates/ritsu-check/tests/idle_probe.rs) `cargo +stable test --locked -p ritsu-check --test idle_probe -- --nocapture` | DFS, one reader, one close thread, 0–3 interruptions and at most two polls, a turn apart, of one pinned `append_some` with a waker that notes a wake. Two tests passed; the old single poll with `now` failed `missed data or EOF`. Uses the actual `now`, cooperative retry and default append, a copy of the loop in `Transport::probe`, not a TLS or OS model. |
 | [Loom](../scripts/checkers/lookout.rs) `bash scripts/checkers/lookout.sh` | One writer advances the turn twice, two relaxed samples, work available, a sleeper assumed, initial slow cadence. `b2a223ef` kept the next tick fast after two retries. `5dd71570` passed (four two-retry executions, 0.01 s); deleting `!self.confirming` in a copy failed `retry renewed fast mode`. This checks `waiting_work`, `sampled` and `millis`, not clocks, worker service or performance. Requires those Git objects. |
 | [proptest](../crates/ritsu-ws/src/frame/mask.rs) `PROPTEST_RNG_SEED=7103 cargo +stable test --locked -p ritsu-ws --lib frame::mask::tests` | Two tests passed (0.01 s). Default 256 generated cases: arbitrary four-byte key, `usize` offset, existing prefix, 1–8 pieces of 0–65 bytes. Compare the complete result to one Verus-checked `apply_mask`. Reversing complete blocks in the trusted iterator failed on the first case and shrank to 32 bytes, last byte 1, zero key and offset. Both paths share XOR and key rotation; not an independent proof of those. |
 | [Kani](../scripts/checkers/task_cell.rs) `bash scripts/check.sh kani --harness replace_one_waker_slot` | Kani 0.69.0, CBMC 6.11.0, two native `Cell<Option<u32>>` slots, either index, arbitrary old values and replacement, one owner at a time, four replacements including two clears. No unbounded loop. 0/266 failed, six unreachable (0.82 s verifier output). `value.add(1)` instead of `value` in `Owned::with` failed `pointer outside object bounds`. Unsupported caller location and foreign call reported; no reachable unsupported operation passed as checked. |
@@ -101,11 +101,11 @@ historical implementations. The ten-fix table above is separate.
 
 **Idle is an observation, not a guarantee.** The client polled once until
 `be50f3ee` and took an interrupted read for an empty socket. The probe now
-polls the same read at most twice. Pending without a wake means that the read
-waits, so the connection may be reused, also after one interruption. A second
-consecutive interruption is the error `Interrupted`, and the connection is
-refused. Input can still arrive just after the probe, so never infer safe
-replay of a request from its result.
+polls the same read at most twice, a turn apart. Pending without a wake means
+that the read waits, so the connection may be reused, also after one
+interruption. A second consecutive interruption leaves the state of the stream
+unknown, and the connection is refused. Input can still arrive just after the
+probe, so never infer safe replay of a request from its result.
 
 **Scope of the proof.** The new root runs the production `token::set` and
 `take` with one-operation adapters. Given adjacent successful RMWs in one
