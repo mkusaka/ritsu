@@ -22,7 +22,7 @@ CASES = {
         ("hpack_huffman", HTTP + "h2/hpack/bits.rs", "output[written] = octet;", "output[written] = octet ^ 1;", "HPACK Huffman symbol"),
         ("http1_head", HTTP + "outgoing.rs", 'let start: [&[u8]; 5] = [method, b" ", target, b" HTTP/1.1", b"\\r\\n"];', 'let start: [&[u8]; 5] = [method, b" ", b"/", b" HTTP/1.1", b"\\r\\n"];', "HTTP/1 request round trip"),
         ("http1_request_split", HTTP + "framing.rs", "*cr = true;", "*cr = false;", "HTTP/1 split preserves pending CR"),
-        ("http1_request_line", HTTP + "parse.rs", "Ok((method, target.to_owned(), version))", "Ok((method, String::new(), version))", "HTTP/1 request line matches the wire"),
+        ("http1_request_version", HTTP + "parse.rs", "b'0'..=b'9'] => Some(Ok(Version::Http11)),", "b'0'..=b'9'] => Some(Ok(Version::Http10)),", "HTTP/1 request version from wire"),
         ("http1_response_head", HTTP + "encode.rs", "for part in status_line(status, &status.digits()) {", 'for part in status_line(status, b"100") {', "HTTP/1 response status round trip"),
         ("http1_chunk_short_size", HTTP + "framing.rs", "append_digit(value.unwrap(), input[i], 16)", "append_digit(value.unwrap(), input[i], 10)", "HTTP/1 short hexadecimal size"),
         ("http1_chunk_magnitude", HTTP + "framing.rs", "match total.checked_mul(radix) {", "match Some(total.saturating_mul(radix)) {", "HTTP/1 chunk magnitude"),

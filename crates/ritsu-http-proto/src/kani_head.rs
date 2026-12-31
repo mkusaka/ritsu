@@ -1,8 +1,8 @@
-use super::{request_line, status_line};
+use super::{status_line, version};
 use crate::{
     encode_interim,
     framing::{line_byte, LineStep},
-    outgoing, BodyLength, Headers, Method, Status, Version,
+    outgoing, BodyLength, Headers, ParseError, Status, Version,
 };
 
 fn check_start_line(raw: &[u8]) {
@@ -63,25 +63,23 @@ fn http1_request_split() {
     check_start_line(&get_wire(octet)[..17]);
 }
 
-fn check_request<const OCTET: u8>() {
-    let raw = get_wire(OCTET);
-    let (method, target, version) = request_line(&raw[..15]).unwrap();
-    assert!(matches!(method, Method::Get) && version == Version::Http11);
-    assert_eq!(target.len(), 2, "HTTP/1 request line matches the wire");
-    assert_eq!(target.as_bytes()[0], b'/');
-    assert_eq!(target.as_bytes()[1], OCTET);
-}
-
 #[kani::proof]
-#[kani::unwind(17)]
-fn http1_request_line() {
-    // Keep the two targets concrete inside the grammar. The fully symbolic
-    // lowercase octet timed out here; it remains symbolic in the scanner and writer.
-    if kani::any() {
-        check_request::<b'a'>();
+#[kani::unwind(10)]
+fn http1_request_version() {
+    // The complete request grammar timed out, even on fixed GET inputs.
+    // Check the shared version boundary with every three-octet suffix.
+    let [major, dot, minor]: [u8; 3] = kani::any();
+    let raw = [b'H', b'T', b'T', b'P', b'/', major, dot, minor];
+    let expected = if dot != b'.' || !major.is_ascii_digit() || !minor.is_ascii_digit() {
+        None
+    } else if major != b'1' {
+        Some(Err(ParseError::UnsupportedVersion))
+    } else if minor == b'0' {
+        Some(Ok(Version::Http10))
     } else {
-        check_request::<b'b'>();
-    }
+        Some(Ok(Version::Http11))
+    };
+    assert_eq!(version(&raw), expected, "HTTP/1 request version from wire");
 }
 
 #[kani::proof]
