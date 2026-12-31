@@ -156,12 +156,6 @@ fn assert_no_tasks(runtime: &Runtime) {
 fn descriptors_and_tasks_return_to_the_start() {
     let rounds = std::env::var("RITSU_HTTP_SOAK_ROUNDS");
     let rounds: u64 = rounds.map_or(3, |text| text.parse().unwrap());
-    let runtime = Runtime::new(WORKERS, CAPACITY).unwrap();
-    let within = |future| {
-        LocalExecutor::new()
-            .run_until(timeout(Duration::from_secs(120), future))
-            .expect("the soak stalled")
-    };
     // Foreign waits can lazily open a process-wide queue even if the first
     // service round never needs to promote a private socket registration.
     {
@@ -171,6 +165,15 @@ fn descriptors_and_tasks_return_to_the_start() {
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending());
     }
+    let idle = descriptors();
+    let runtime = Runtime::new(WORKERS, CAPACITY).unwrap();
+    // An in-flight wake can briefly retain the executor's queue after a round.
+    let executor = LocalExecutor::new();
+    let within = |future| {
+        executor
+            .run_until(timeout(Duration::from_secs(120), future))
+            .expect("the soak stalled")
+    };
     within(round(&runtime, 1));
     let start = descriptors();
     for _ in 0..rounds {
@@ -179,4 +182,7 @@ fn descriptors_and_tasks_return_to_the_start() {
         assert_eq!(descriptors(), start);
     }
     assert_no_tasks(&runtime);
+    runtime.shutdown_timeout(Duration::from_secs(60)).unwrap();
+    drop(executor);
+    assert_eq!(descriptors(), idle, "descriptors retained after shutdown");
 }
