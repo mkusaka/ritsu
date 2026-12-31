@@ -256,7 +256,7 @@ mod tests {
         #[test]
         fn fragmented_append_matches_one_mask(
             key: [u8; 4], offset: usize, prefix: Vec<u8>,
-            pieces in proptest::collection::vec(proptest::collection::vec(proptest::num::u8::ANY, 0..=65), 1..=8),
+            pieces in proptest::collection::vec(proptest::collection::vec(proptest::num::u8::ANY, 0..=145), 1..=8),
         ) {
             let mut expected = prefix.clone();
             expected.extend(pieces.iter().flatten());

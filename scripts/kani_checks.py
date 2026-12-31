@@ -39,6 +39,7 @@ CASES = {
         ("websocket_head", WS + "frame/rules.rs", "let short = second & 0x7f;", "let short = (second & 0x7f) ^ 1;", "WebSocket extended header length"),
         ("websocket_frame", WS + "frame.rs", "out.push(first);", "out.push(first ^ 8);", "WebSocket binary round trip"),
         ("websocket_mask_blocks", WS + "frame/mask.rs", "chunks.iter().copied()", "chunks.iter().rev().copied()", "WebSocket mask block order"),
+        ("websocket_mask_wide_blocks", WS + "frame/mask.rs", "xor_wide(&mut chunk, key);", "xor(&mut chunk[..48], key);", "WebSocket mask block order"),
         ("websocket_mask", WS + "frame/mask.rs", "let k = offset % 4;", "let k = offset.wrapping_add(1) % 4;", "WebSocket mask phase"),
     ],
     "scripts/checkers/task_cell.rs": [

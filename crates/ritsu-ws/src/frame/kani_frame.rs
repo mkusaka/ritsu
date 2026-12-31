@@ -98,15 +98,13 @@ fn websocket_frame() {
     assert_eq!(&wire[used..], &body);
 }
 
-#[kani::proof]
-#[kani::unwind(34)]
-fn websocket_mask_blocks() {
-    // Two complete blocks exercise the iterator boundary and its write
-    // order, with arbitrary payload, key and existing prefix.
-    let data: [u8; 32] = kani::any();
+// Two complete blocks exercise the iterator boundary and its write order,
+// with arbitrary payload, key and existing prefix.
+fn mask_blocks<const N: usize>() {
+    let data: [u8; N] = kani::any();
     let key: [u8; 4] = kani::any();
     let prefix: u8 = kani::any();
-    let mut appended = Vec::with_capacity(33);
+    let mut appended = Vec::with_capacity(N + 1);
     appended.push(prefix);
     extend_masked(&mut appended, key, &data);
     assert_eq!(appended.len(), data.len() + 1);
@@ -117,6 +115,18 @@ fn websocket_mask_blocks() {
         data[i] ^ key[i % 4],
         "WebSocket mask block order"
     );
+}
+
+#[kani::proof]
+#[kani::unwind(34)]
+fn websocket_mask_blocks() {
+    mask_blocks::<32>();
+}
+
+#[kani::proof]
+#[kani::unwind(130)]
+fn websocket_mask_wide_blocks() {
+    mask_blocks::<128>();
 }
 
 #[kani::proof]
