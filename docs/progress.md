@@ -4086,3 +4086,16 @@ counts do not measure CPU or latency. The affected check passed 34/34, with
 kernel scheduling assumptions remain, as do the joined proof gaps. Do the
 paired free x64 and ARM64 screens pass both ordinary CPU and p99 and the
 blocked-worker help limits?
+
+## 2026-12-31 — Fixed-criteria measurement readout
+
+[One table for joined queues, echo cuts, the connection census and TLS idle](screen-reading.md).
+The joined depth artifacts fail qualification, and series help misses on
+both architectures. The ARM64 echo rest burst passes after two late rounds
+are dropped, but light CPU and series help miss. The four ARM64 memory jobs
+return connection objects, not all RSS; the ARM64 TLS warm ratios meet the
+numeric limit in logs, with no CSV artifact or x64 comparison. These are
+Actions observations, not proofs or a replacement decision. Trust the named
+runner/harness revisions and the client's workload checks only within their
+measured cells. Next: can the series miss be reproduced independently, and
+can an unsaturated two-client setup qualify without changing the depths?

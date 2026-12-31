@@ -204,6 +204,15 @@ batch before the same callback and leaves the multiple-waker path unchanged;
 its delivery proof checks the ordered callback log. None changes a park-gate
 transition or proves the open joined delivery and retirement boundaries.
 
+## ARM64 timing screen
+
+[Run 52865835350](https://github.com/mkusaka/ritsu/actions/runs/52865835350)
+did not clear the screen. The [paired readout](screen-reading.md#echo-cuts-a-failed-job-is-not-a-blanket-exclusion)
+keeps six valid host-1 rest-burst rounds after rejecting rounds 4 and 7 for
+late launches. The rest cell passes on ARM64, but qualified light CPU and
+series help miss their limits. Duplicate drift leaves six other ARM64 cells
+without a verdict. No x64 result was supplied.
+
 ## Dispatch (integrator only)
 
 Publish the integrated ref with `c33085b0` available as the unchanged joined
