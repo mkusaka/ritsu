@@ -226,6 +226,12 @@ fn a_stopped_socket_owner_gets_help_while_the_other_worker_keeps_polling() {
     running.recv_timeout(LIMIT).unwrap();
     let before = polls.load(Relaxed);
     let _client = TcpStream::connect(connect).unwrap();
+    // A fast delivery can finish before the peer's next poll; establish its progress explicitly.
+    let deadline = Instant::now() + LIMIT;
+    while polls.load(Relaxed) == before {
+        assert!(Instant::now() < deadline, "the peer stopped polling");
+        thread::sleep(Duration::from_millis(1));
+    }
     release.send(()).unwrap();
     let waited = runtime.block_on(owner).unwrap();
     assert!(waited < LIMIT);
