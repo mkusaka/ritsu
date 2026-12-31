@@ -12,6 +12,8 @@ crates/ritsu-check/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-compat/src/lib.rs  #![forbid(unsafe_code)]
 crates/ritsu-core-proto/src/lib.rs  #![deny(unsafe_code)]
 crates/ritsu-core-proto/src/lib.rs  #![deny(unsafe_op_in_unsafe_fn)]
+crates/ritsu-core-proto/src/room.rs  #[allow(unsafe_code)]
+crates/ritsu-core-proto/src/room.rs  let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
 crates/ritsu-core-proto/src/sys/kqueue.rs  #[allow(unsafe_code)]
 crates/ritsu-core-proto/src/sys/kqueue.rs  unsafe { kqueue::kevent(queue, changes, events, limit) }
 crates/ritsu-core-proto/src/task/cell.rs  #![allow(unsafe_code)]

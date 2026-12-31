@@ -463,7 +463,9 @@ mod tests {
     fn replacing_a_shutdown_waker_drops_it_after_unlocking_the_bell() {
         struct Probe(Weak<Bell>, Arc<AtomicBool>);
         impl Wake for Probe {
-            fn wake(self: Arc<Self>) {}
+            fn wake(self: Arc<Self>) {
+                panic!("the replaced waker should not be called");
+            }
         }
         impl Drop for Probe {
             fn drop(&mut self) {
