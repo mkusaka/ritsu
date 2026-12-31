@@ -118,6 +118,8 @@ WRONG = [
     ("spare work is shown by nothing", """            Err(pile) => Some(self.marks.offer(pile)),
 """, """            Err(_) => None,
 """),
+    ("what a delivery has to call is forgotten", "            *held = match held.take() {\n                Some(held) => Some(self.marks.join(held, more)),\n                None => Some(more),\n            };\n",
+     "            *held = None;\n"),
     ("no look into the queue after the look at the others", "        sleeper.patrol(me);\n        sleeper.has_work(me)\n", "        sleeper.patrol(me);\n        false\n"),
     ("wakers are called before the watch is handed on", "                sleeper.keep(waited);\n", "                sleeper.deliver(me, waited);\n"),
     ("a worker calls wakers and then leaves its sleep", """        // Also after finding work at once.
@@ -196,6 +198,16 @@ def check_delivery():
             "duty.withdraw(Empty::seen(self.worker.number, &mut self.queue)); } found",
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
             "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
+            # One call after a delivery stands for what its wakers have made spare. Each way on comes by.
+            "if self.watch.is_some() { let before = current.held.take().flatten(); current.held.set(Some(before)); } self.measure();",
+            "if let Some(mut held) = current.held.take() { self.driver.duty.hold(&mut held, need.take()); "
+            "current.held.set(Some(held)); } } self.call(need);",
+            "let Some(task) = next else { self.call_held(current, None); if !self.search(place) {",
+            "let more = self.driver.duty.offer(Pile::behind(me, left)); self.call_held(current, more); budget::reset();",
+            "loop { self.call_held(current, None); worker .turns .store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed); "
+            "let mut locked = worker.lock(); let forgotten = locked.queue.forget(current.ended.take()); let (next, done) = locked",
+            "let mut need = current.held.take().flatten(); self.driver.duty.hold(&mut need, more); self.call(need); }",
+            "if need.is_some() { if let Some(call) = self.driver.duty.call(&mut need) { count(Count::Calls, 1); self.wake(call); } }",
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
         ],
         "runtime/lookout.rs": [

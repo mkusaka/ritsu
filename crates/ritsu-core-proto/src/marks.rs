@@ -257,6 +257,10 @@ impl Marks {
         crate::metrics::add(18, 1);
         Attend(())
     }
+    /// Both stand for the spare work of one queue, so one call is enough for them.
+    pub(crate) fn join(&self, _held: Attend, more: Attend) -> Attend {
+        more
+    }
     pub(crate) fn is_offered(&self, empty: &Empty<'_>) -> bool {
         self.offered.0.load(SeqCst) & (1 << empty.worker) != 0
     }

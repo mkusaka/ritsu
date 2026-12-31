@@ -68,6 +68,42 @@ impl Sleeper for Looker {
     fn note(&mut self, _: Note) {}
 }
 
+/// A worker whose delivery makes work spare twice while another one falls asleep. The bit is set at
+/// once, and one call at the end, before the first turn, stands for both. In between the other one
+/// can end the offer, because it finds the queue empty.
+fn delivery(calls_at_the_end: bool) {
+    let (duty, mut places) = Duty::new(2, false);
+    let duty = Arc::new(duty);
+    let peer = Arc::new(Mutex::new(0));
+    let (there, tasks) = (duty.clone(), peer.clone());
+    let giver = shuttle::thread::spawn(move || {
+        let mut held = None;
+        for movable in 2..4 {
+            *tasks.lock().unwrap() = movable;
+            let more = there.offer(Pile::grown(1, movable));
+            there.hold(&mut held, more);
+        }
+        calls_at_the_end && there.call(&mut held).is_some()
+    });
+    let mut looker = Looker {
+        duty: duty.clone(),
+        peer,
+        giver: Some(giver),
+    };
+    duty.sleep(&mut places[0], &mut looker);
+}
+
+#[test]
+fn one_call_after_a_delivery_is_enough() {
+    shuttle::check_dfs(|| delivery(true), None);
+}
+
+#[test]
+#[should_panic(expected = "nobody has seen the other")]
+fn a_delivery_without_its_call_leaves_a_sleeper() {
+    shuttle::check_dfs(|| delivery(false), None);
+}
+
 #[test]
 fn spare_work_and_a_worker_that_falls_asleep_see_each_other() {
     // An old offer is out of date, and the looker withdraws it at the same time.

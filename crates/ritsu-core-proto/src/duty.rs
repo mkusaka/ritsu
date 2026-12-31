@@ -17,6 +17,9 @@
 //! | sets its bit in `asleep` | sets the bit of the queue in `offered`, if it is not set |
 //! | reads `offered`, and looks into the queues whose bit is set | looks at the sleepers |
 //!
+//! A worker that calls the wakers of a delivery sets the bit at once and looks at the sleepers once,
+//! before its next turn, see [`Duty::hold`].
+//!
 //! A looker that finds such a queue empty clears its bit under the lock of the queue. Then the
 //! queue is empty at that moment, so whoever saw the bit before it has nothing left to show.
 //!
@@ -151,6 +154,8 @@ impl Duty {
     pub closed spec fn may_look(&self, me: &Me) -> bool { self.is_sound() && self.marks.may_look(me) }
     pub closed spec fn saw_all(&self, me: &Me) -> bool { forall|v: nat| v < self.workers() && v != me.worker() ==> #[trigger] me.saw().contains(v) }
     pub closed spec fn needs(&self, by: Option<Attend>) -> bool { self.marks.needs(by) }
+    // It stands for spare work in this queue.
+    pub closed spec fn shows(&self, by: &Attend, worker: nat) -> bool { self.marks.shows(by, worker) }
     pub closed spec fn must_offer(&self, pile: &Pile) -> bool { self.marks.is_piled(pile) }
     pub closed spec fn must_wake(&self, wake: &Wake) -> bool { self.marks.is_owed(wake.worker, wake.debt@, Owed::Wake(wake.worker as nat)) }
     pub open spec fn must_ring(&self, ring: &RingAt) -> bool { self.records().is_owed(ring.worker, ring.debt@, Owed::RingAt(ring.worker as nat, ring.in_queue)) }
@@ -557,7 +562,7 @@ impl Duty {
     /// returns.
     #[cfg_attr(verus_only, verus_spec(out =>
         requires self.is_sound(), self.must_offer(&pile),
-        ensures self.needs(out), out is Some == pile.spare,
+        ensures self.needs(out), out is Some == pile.spare, out is Some ==> self.shows(&out->0, pile.worker as nat),
     ))]
     pub(crate) fn offer(&self, pile: Pile) -> Option<Attend> {
         if !pile.is_spare() {
@@ -566,6 +571,27 @@ impl Duty {
         match self.marks.see_offer(pile) {
             Ok(need) => Some(need),
             Err(pile) => Some(self.marks.offer(pile)),
+        }
+    }
+
+    /// From a delivery until its next turn a worker keeps what [`Duty::offer`] returns for its own queue.
+    /// The bit of the queue is set at once, and one [`Duty::call`] stands for all of them.
+    #[cfg_attr(verus_only, verus_spec(
+        requires
+            self.is_sound(), self.needs(*old(held)), self.needs(more),
+            (*old(held)) is Some && more is Some ==> more->0.debt@.value() is Offered && self.shows(&more->0, more->0.queue())
+                && self.shows(&(*old(held))->0, more->0.queue()),
+        ensures
+            self.needs(*final(held)), (*final(held)) is Some <==> (*old(held)) is Some || more is Some,
+            more is Some ==> (*final(held))->0.debt@.value() == more->0.debt@.value(),
+            more is None ==> *final(held) == *old(held),
+    ))]
+    pub(crate) fn hold(&self, held: &mut Option<Attend>, more: Option<Attend>) {
+        if let Some(more) = more {
+            *held = match held.take() {
+                Some(held) => Some(self.marks.join(held, more)),
+                None => Some(more),
+            };
         }
     }
 

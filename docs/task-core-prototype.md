@@ -1035,6 +1035,29 @@ that may have spare work.
 | Only a looker that finds the queue empty clears the bit, under the lock of the queue | A bit can be out of date, but none is missing. While a queue keeps its work, further pushes do not write the shared word |
 | A worker that falls asleep looks only into the queues whose bit is set, and so does the search for work | One read if nothing waits. Each lock beyond that finds work, or clears a bit that one push has set |
 
+**One call after a delivery.** While a worker calls the wakers of its events, each task that makes its queue spare
+sets the bit at once, but the look at the sleepers comes once, with the offer of the next turn. A burst of five
+requests called a sleeper at its second task. In half of the batches that one took a task, slept again in the event queue, and was called again
+before the last waker. Counted for each reply of `burst-5000-64` in an ARM64 container: 0.30 calls before and 0.20 after, 0.10
+writes to the event queue before and none after, 3.84 system calls before and 3.63 after. CPU time was 0.95 (quartiles 0.88 and 1.03) in
+13 pairs, for orientation; the screen decides. The p99 of `single-5000-64` was 1.09 (95% 0.90 to 1.39) of that before in 100 quiet
+rounds, with a limit of 1.10 set before, and two runs of the old code differed by 0.96 (0.79 to 1.09). So the container only excludes
+a loss above 39%, and that cell is the one to look at in the x64 screen.
+
+The place of the call matters. At the end of the delivery, before the worker took its own task, the sleeper took half
+of the batch, and the CPU time was that of before. As a call of its own just before the offer of the turn it
+gave 0.33 calls, because that offer then set the bit of a queue that was empty already. So both are one now, and a worker
+that finds no task, or ends, makes the call as well.
+
+The price: if a waker of the program blocks, then what was woken before it in the same delivery is not called for at once. A
+worker that is awake finds it by its bit. If all others sleep, the look at the others finds it: with the
+adaptive lookout after two looks in the same turn, so within about 20 ms after quiet, as in
+[condition 4](task-core.md#conditions-for-replacing-the-present-core), and otherwise within the interval of `Builder::watch`. A lone task that was woken before such a waker
+already waited for that. Without a watch each call comes at once, as before. Both are in
+[blocking_wakers.rs](../crates/ritsu-core-proto/tests/blocking_wakers.rs). The proof covers that two duties to call become one, and
+[offer_shuttle.rs](../crates/ritsu-core-proto/tests/offer_shuttle.rs) runs all orders of a delivery beside a worker that falls asleep; without the
+last call it fails.
+
 Two visible changes: a lone movable task that is woken during a turn is spare when the next turn begins, also if pinned
 tasks wait. And a sleeper that is called for a lone task at a busy worker takes it now. Before, it went back to sleep.
 

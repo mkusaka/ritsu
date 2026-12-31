@@ -12,7 +12,7 @@ bound in milliseconds is proved.
 ## Proved on the production text
 
 Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled. The
-[proof](../crates/ritsu-core-proto/proofs/watch.rs) has 173 checked items.
+[proof](../crates/ritsu-core-proto/proofs/watch.rs) has 206 checked items.
 
 | Claim | In words |
 | --- | --- |
@@ -24,7 +24,7 @@ Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled.
 | A set token reaches its worker | While a worker waits and its token is set, it was rung where it waits, or whoever set the token still has to ring there |
 | The order of the steps | Each worker has a value that says where it is in the rules. A step from a wrong place does not verify. This includes `park`: take the role, write down the place, park, wait, take the token, end the role, leave the sleep and hand on what others need, and only then call wakers |
 
-[duty-proof.py](../scripts/duty-proof.py) puts 44 wrong rules into duty.rs, among them the earlier versions. All
+[duty-proof.py](../scripts/duty-proof.py) puts 45 wrong rules into duty.rs, among them the earlier versions. All
 are refused.
 
 ## Assumed
@@ -52,7 +52,7 @@ a worker has at that moment that others wait for.
 | The place in the event queue | No, it is given back first |
 | The search for spare work, during which nobody else is called | No, it is given up first. That was missing too |
 | A task that others could run | No, [it is in a queue](task-core-prototype.md) by then |
-| Tasks that were woken before by the same look | They are in the queue, and others can take them. The wakers behind the one that blocks wait for it, by decision |
+| Tasks that were woken before by the same look | They are in the queue, and others can take them. A sleeper is called for them [after the delivery, with the next turn](task-core-prototype.md#the-look-before-a-sleep), or by the look at the others if a waker blocks, within about 20 ms. The wakers behind the one that blocks wait for it, by decision |
 | A lock | No. Until 2026-12-29 `wait` and `wait_alone` in readiness.rs and `renew` in timers.rs copied a waker under a lock that a worker needs to deliver. A copy of an `Arc` only counts, but a waker from unsafe code can block or panic there |
 
 The first three are one function, `Duty::deliver`. Its contract accepts only a worker that is awake. That the search has

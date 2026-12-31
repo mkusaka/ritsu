@@ -287,6 +287,9 @@ struct Current {
     told: Cell<bool>,
     /// While events are delivered: how many movable tasks they have put into the own queue.
     woken: Cell<Option<usize>>,
+    /// From a delivery until the next turn of this worker: what has to be called for the spare
+    /// work in the own queue.
+    held: Cell<Option<Option<Attend>>>,
     home: Arc<Home>,
     homes: Homes,
     /// A task of this worker that has ended. Its place in the list is cleared with
@@ -677,7 +680,7 @@ impl<const SWEEP: bool> Sleeper for Asleep<'_, SWEEP> {
             self.shared.driver.attend(None);
         }
         if waited {
-            self.shared.deliver(self.own);
+            self.shared.deliver(self.current, self.own);
         }
     }
 
@@ -804,12 +807,17 @@ impl Shared {
         locked.push_woken(task).by_itself();
         let pile = locked.pile();
         drop(locked);
+        let mut need = self.driver.duty.offer(pile);
         if let Some(current) = current {
             current
                 .woken
                 .set(current.woken.get().map(|count| count + 1));
+            if let Some(mut held) = current.held.take() {
+                self.driver.duty.hold(&mut held, need.take());
+                current.held.set(Some(held));
+            }
         }
-        self.offer(pile);
+        self.call(need);
     }
 
     /// Give a task from outside to the workers in turn. Not inline, so that a wake on a worker stays as
@@ -838,16 +846,25 @@ impl Shared {
         Ok(())
     }
 
-    /// Wake whoever waited for the events of the last look.
-    fn deliver(&self, own: &mut Own) {
+    /// Wake whoever waited for the events of the last look. A sleeper is called once for all of the
+    /// tasks, after this worker has taken its own, see `call_held`. One that is called at the second
+    /// task often sleeps again before the last.
+    ///
+    /// A waker can be code of the program and block. Then the tasks that were woken before it wait for
+    /// the look at the others that `watch` sets, see docs/task-core-prototype.md. Without one each call
+    /// comes at once.
+    fn deliver(&self, current: &Current, own: &mut Own) {
+        if self.watch.is_some() {
+            // A second look can come before the next turn.
+            let before = current.held.take().flatten();
+            current.held.set(Some(before));
+        }
         self.measure();
         if self.owns_events() || self.spread == Spread::Own {
             self.event_driver(own.me).deliver(&mut own.scratch);
             return;
         }
-        // The tasks go into the own queue first, where others see them. A waker can be code of the
-        // program and block, and then nothing that was woken before it may wait for that.
-        let current = current().expect("only a worker delivers");
+        // The tasks go into the own queue first, where others see them while a waker blocks.
         current.woken.set(Some(0));
         self.driver.deliver(&mut own.scratch);
         if let Some(woken @ 1..) = current.woken.take() {
@@ -1036,7 +1053,19 @@ impl Shared {
     /// Show spare work to others. Then wake one sleeper to look for it, unless one is looking
     /// already.
     fn offer(&self, pile: Pile) {
-        let mut need: Option<Attend> = self.driver.duty.offer(pile);
+        self.call(self.driver.duty.offer(pile));
+    }
+
+    /// The one call for the last delivery, and for `more` from the own queue. Both loops of a worker do
+    /// this before a turn, a sleep or the end. Before this worker has taken its own task a sleeper would
+    /// take half of the batch.
+    fn call_held(&self, current: &Current, more: Option<Attend>) {
+        let mut need = current.held.take().flatten();
+        self.driver.duty.hold(&mut need, more);
+        self.call(need);
+    }
+
+    fn call(&self, mut need: Option<Attend>) {
         if need.is_some() {
             if let Some(call) = self.driver.duty.call(&mut need) {
                 count(Count::Calls, 1);
@@ -1213,7 +1242,7 @@ impl Shared {
                             .as_ref()
                             .is_some_and(|task: &Runnable<Header>| !task.header().pinned);
                         if !holds {
-                            self.deliver(own);
+                            self.deliver(current, own);
                         } else if driver.has_events(&own.scratch) {
                             let mut locked = worker.lock();
                             if let Some(task) = again.take() {
@@ -1222,7 +1251,7 @@ impl Shared {
                             let left = locked.queue.movable();
                             drop(locked);
                             self.offer(Pile::behind(me, left));
-                            self.deliver(own);
+                            self.deliver(current, own);
                         }
                         // Otherwise nothing came. A timer that is due by now waits for the next look,
                         // because `deliver` reads the clock again and would call its waker.
@@ -1276,6 +1305,7 @@ impl Shared {
                 break;
             }
             let Some(task) = next else {
+                self.call_held(current, None);
                 if !self.search(place) {
                     let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
                     if owned {
@@ -1297,7 +1327,8 @@ impl Shared {
             };
             self.driver.duty.found(place);
             // What is left waits behind this turn.
-            self.offer(Pile::behind(me, left));
+            let more = self.driver.duty.offer(Pile::behind(me, left));
+            self.call_held(current, more);
             // Nothing polls around a turn, and the next one sets this again.
             budget::reset();
             // The closure alone would cost instructions in every turn.
@@ -1344,6 +1375,7 @@ impl Shared {
         let live: Vec<_> = current.pinned_live.borrow().iter().cloned().collect();
         live.into_iter().for_each(Reference::abort);
         loop {
+            self.call_held(current, None);
             worker
                 .turns
                 .store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed);
@@ -2153,6 +2185,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         pinned_count: Cell::new(0),
         told: Cell::new(false),
         woken: Cell::new(None),
+        held: Cell::new(None),
         home,
         homes,
         ended: Cell::new(None),
