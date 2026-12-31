@@ -6,10 +6,22 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import http1_profile as profile
 import http1_screen as h1
 
 
 class Screen(unittest.TestCase):
+    def test_profile_slopes_and_screen_depths(self):
+        for depth, mode in zip(profile.DEPTHS, ('serial', 'train'), strict=True):
+            self.assertIn(f'get1-{mode}', h1.CASES)
+            self.assertEqual(h1.DEPTH[mode], depth)
+            self.assertTrue(all(n % depth == 0 for n in profile.SAMPLES))
+        pair = profile.slopes([700, 1980, 4540])
+        self.assertEqual(pair, (10, 10))
+        self.assertTrue(profile.stable(pair))
+        self.assertFalse(profile.stable((10, 11)))
+        self.assertFalse(profile.stable((0, 0)))
+
     def test_wire_fixtures(self):
         for n in (1, 10, 30):
             request, body = h1.fixture(f'get{n}')

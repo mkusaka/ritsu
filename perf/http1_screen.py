@@ -17,11 +17,11 @@ import time
 
 ARMS = ('present', 'candidate', 'hyper', 'main', 'duplicate')
 SHAPES = ('get1', 'get10', 'get30', 'post1k', 'reply1k')
-CASES = tuple(f'{shape}-{mode}' for shape in SHAPES for mode in ('window', 'paced'))
+CASES = tuple(f'{shape}-{mode}' for shape in SHAPES for mode in ('window', 'paced')) + ('get1-serial', 'get1-train')
+DEPTH = {'paced': 1, 'window': 16, 'serial': 1, 'train': 32}
 ROUNDS = 10
 WINDOW = 3_000_000_000
 INTERVAL = 1_000_000  # each of two peers offers 1,000 requests/s
-DEPTH = 16
 FIELDS = ('arch', 'host', 'case', 'round', 'arm', 'requests', 'requests_s',
           'cpu_ns_request', 'p99_ns', 'peer_cpu_fraction', 'launch_p99_ns')
 METRICS = {'requests_s': (.97, 1.03), 'cpu_ns_request': (.97, 1.03), 'p99_ns': (.95, 1.05)}
@@ -84,7 +84,7 @@ def peer(port, case, smoke):
     request, body = fixture(shape)
     length_line = f'content-length: {len(body)}\r\n'.encode()
     paced = mode == 'paced'
-    depth = 1 if paced else DEPTH
+    depth = DEPTH[mode]
     with socket.create_connection(('127.0.0.1', port), timeout=10) as sock, sock.makefile('rb') as reader:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         batch = request * depth
@@ -210,7 +210,7 @@ def judge(paths):
         candidate = ratios['candidate']
         if metric == 'requests_s':
             missed |= min(candidate) < lo
-            better = min(candidate) >= hi and case.endswith('-window')
+            better = min(candidate) >= hi and not case.endswith('-paced')
         else:
             missed |= max(candidate) > hi
             better = max(candidate) <= lo

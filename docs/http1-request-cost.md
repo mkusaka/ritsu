@@ -202,3 +202,48 @@ server process CPU/request and the worse of the two peer p99s. Run the three
 host pairs per architecture and keep the actual main and Hyper rows even
 though the adoption gate uses the matched control. Neither the local smoke
 nor the counts are timing evidence.
+
+## Shape follow-up: flush before the next handler
+
+**Decision:** keep one flush per complete response, even with another head
+already buffered. Measure depth one (closed loop) and depth 32 (send all
+before reading) separately. The existing depth-16 `window` and offered-load
+`paced` cells remain regression controls. For server-only instructions, use
+the same executable fixture, warmup, 128/256/512 slopes and 5% stability
+rule above on Linux. The goal is at most 1.10× the matched Hyper total in
+**both** depths, not a mean across cells. Apply the existing throughput,
+CPU, p99, correctness and duplicate gates independently of that goal.
+
+Hyper 1.13.1's default `pipeline_flush` is **false**. Its dispatcher loops up
+to 16 times, calling `poll_read`, `poll_write` and `poll_flush` each pass;
+`wants_read_again` continues buffered work without a wake or a new task poll.
+Its optional `Buffered::poll_flush` suppresses writes while `read_buf` is
+nonempty. That option is not the measured fixture and cannot explain the
+whole difference. It can leave the first completed reply in user space while
+the next handler waits. Even flushing when that handler returns Pending is
+too late: its first poll can do synchronous work, and it can depend on a
+client that is waiting for the previous reply. A partial incoming head can
+cause the same dependency. Keep the existing ordering: flush the earlier
+reply, make the existing close/drain/reuse decision, then enter any later
+handler. This also keeps write limits local to each response, bounds output
+retention and avoids a new cancellation point carrying prior output.
+
+With 32 heads ready and an always-ready writer, predict 32 transport writes
+and 32 flushes for the small replies (not 32 connection polls or wakes).
+A read-buffer-driven batch might use one write and flush on that input, but
+fails the ordering requirement. Short writes add attempts, and a blocked
+write/flush must retain the same deadline and prevent dispatch of a later
+request. Keep the framing decoder, reuse gate, cancellation poison, half-close
+and linger unchanged. Test the two-handler ordering on a transport where
+bytes are not visible until flush. No new retained output or handler storage.
+
+The paired screen runs the new closed-loop cells with the same two verified
+peers, all five arms, and the original duplicate/reproducibility checks. Once
+the timing window is over, the first ARM64 job profiles `present`, `candidate`
+and Hyper on a separate one-connection run. It saves Callgrind instruction
+and call-edge data, function annotations, and an independent syscall summary
+per sample. Use function deltas without adding a function to its callers;
+count native writes including `writev` and socket sends, not `poll_flush`
+invocations. Do not attribute inlined costs or count a poll as a wake. The
+summary marks both ratios independently and withholds a verdict on slope
+drift. It does not replace the paired adoption gate.
