@@ -10,7 +10,7 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 | --- | --- | --- | --- |
 | 1 | Protocols. [Second rehearsal](task-core-stage2.md#what-the-trial-showed) compiled and ran HTTP, TLS, WebSocket and compat; [`h1cost`](../perf/h1cost.py) has HTTP/1, TLS and WS cost cells; [HTTP/2 pilot](http2-measure.md) and [connmem](connection-memory.md) are not matched moving-core service measurements. | **Harness ready; matched results still open.** Run `python3 perf/protocells.py --candidate "$SHA"` on Actions with the [protocol recipe](#protocol-cells). It checks HTTP/1.1, HTTPS, WS, WSS and Hyper HTTP/2 through compat (cleartext and TLS); the private native driver is a separate report-only comparison. In both closed and paced modes, run 64 bytes each way, 16 KiB each way, 1 MiB upload and 1 MiB download on persistent connections, plus one 64-byte exchange per new connection. Run `python3 perf/h2.py --smoke --native` for the existing H2 path and `cargo +stable test --locked -p ritsu-http -p ritsu-tls -p ritsu-ws` for protocol regressions on Actions. | **Block** on any lost, wrong, truncated or unaccounted reply, or CPU, p99, goodput or connection rate outside present +10% for shipped protocols. The unshipped native H2 cells are **report-only**, without waiving the separate HTTP/2 release gate. |
 | 2 | Tail. [Baseline](baseline.md#uneven-load-64-connections-and-5000-requestss-unless-stated) measures busy and blocked polls and one-worker accept; [`dissect`](../perf/baseline.py) and [multicore](multicore.md) already record p99.9 and max. | **Gap: paired candidate rounds and first burst after idle.** Run `python3 perf/baseline.py any --only 'tail-.*' --runtimes "$ARMS" --window 10000` on Actions at 20,000/s (≥100,000 successful samples), with a rare long poll, one computing task, one blocking poll and all connections accepted on worker 0. The paced client's histogram gives max to within 1%; `dissect` can diagnose a miss with shorter windows and exact sampled maxima. In `one` mode fixed Ritsu pins the accept loop and children there (adverse control). The other arms each use one accept task, not a guaranteed single accepting worker after migration; record this distinction rather than claim affinity was proved. `swap` adds 100 bursts of eight already-connected clients after 100 ms of silence, recording first and last reply of each burst. | **Block** if sustained p99.9 or burst-last p99 exceeds present +10%, or any issued request is lost or expires. The paced client checks reply identity and bounds its drain; compare offered goodput separately, since it can stop scheduling more work at the window boundary. **Report** max for every arm and burst-first p99; a single observed maximum is not a bound. For the burst, require p99 send span below 1 ms so it represents one burst. |
-| 3 | CPU shortage. [Multicore](multicore.md#what-a-second-worker-costs) has two workers on one logical CPU and separate-core controls, not CFS bandwidth limits. | **Gap: container quota and help.** Dispatch `gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=["quota"]' -f runtimes="$ARMS" -f window=10000`: two workers restricted to one CPU, then the same CPU placement with a cgroup-v2 server quota of 0.5 CPU (50 ms/100 ms), client on another physical core outside the cgroup. A third cell, `quota-two-cpus`, runs four workers on both server CPUs with the same load and no bandwidth quota. Its limit, set before any run: p99 at most 1.10× present on both architectures, with the host and round rules of the one-CPU cell. Its p99.9, CPU and goodput are only reported. Require a nonzero throttled-period delta in the quota arm. Collect `cpu.stat` deltas plus CPU/reply, p99/p99.9 and goodput, paced at 20k/s with a computing poll; record voluntary switches and whether throttling actually occurred. Separately queue a short runnable behind a 50 ms block (same placement and independent timestamp as `probe proto rescue`) beside sustained CPU work and record ready-to-first-poll p99/max on both placements. The existing `perf/baseline/target/release/probe proto rescue 1000` (Actions only) is prototype-only and cannot qualify a throttled comparative help result yet. | **Block** on lost progress, or p99, CPU or goodput outside present +10% in either confirmed cell. **Report** throttled time, wake/run counts and helper delay (distinguish a helper without CPU from a runnable left waiting while a CPU is available); the original ~1 ms promise in its applicable conditions still holds. |
+| 3 | CPU shortage. [Multicore](multicore.md#what-a-second-worker-costs) has two workers on one logical CPU and separate-core controls, not CFS bandwidth limits. | **Gap: container quota and help.** Dispatch `gh workflow run prototype.yml --ref "$REF" -f checks=false -f 'groups=["quota"]' -f runtimes="$ARMS" -f window=10000`: two workers restricted to one CPU, then the same CPU placement with a cgroup-v2 server quota of 0.5 CPU (50 ms/100 ms), client on another physical core outside the cgroup. A third cell, `quota-two-cpus`, runs four workers on both server CPUs with the same load and no bandwidth quota. Its limit, set before any run: p99 at most 1.10× present on both architectures, with the host and round rules of the one-CPU cell. Its p99.9, CPU and goodput are only reported. Require a nonzero throttled-period delta in the quota arm. Collect `cpu.stat` deltas plus CPU/reply, p99/p99.9 and goodput, paced at 20k/s with a computing poll; record voluntary switches and whether throttling actually occurred. Separately queue a short runnable behind a 50 ms block beside sustained CPU work and record ready-to-first-poll p99/max on both placements: the cells `help-one-cpu` and `help-half-cpu`, with [their own limits](#opt-in-candidate). | **Block** on lost progress, or p99, CPU or goodput outside present +10% in either confirmed cell. **Report** throttled time, wake/run counts and helper delay (distinguish a helper without CPU from a runnable left waiting while a CPU is available); the original ~1 ms promise in its applicable conditions still holds. |
 | 4 | Cross-worker primitives. [Baseline](baseline.md#tasks-and-channels) and [multicore](multicore.md#what-more-workers-gain) have spawn/join, ping-pong and 8-to-8 channels. [Audit rehearsal](audit-rehearsal.md#resource-bounds-and-shutdown) has file/job, timer, waiter and cancellation cases. | Run `python3 perf/baseline.py micro --only 'spawn-.*|ping-pong-.*|channel-.*' --runtimes "$ARMS"` and `cargo +stable test --locked -p ritsu-core-proto --test threads --test process` on Actions. **Gap: matched contention/lifecycle cost** for mutex and semaphore (eight contenders, capacity one; include cancellation), 10,000 coexisting timers, abort+join of 10,000 already pending tasks, bounded batches of 64 file jobs and eight concurrently reaped short child processes. Extend `perf/baseline/src/bin/bench.rs` for unmatched timing cells, reusing the existing primitive and process tests as workload checks. Verify cross-thread polling/wakes separately, not by pinning candidate jobs. | **Block** on lost values/permits/tasks, early timers, lost file results or unreaped children. **Report** ns/op, throughput and p99; flag a repeatable >10% cost against present. |
 | 5 | Memory. Baseline has live heap and RSS per task; [connmem](connection-memory.md) splits cold/warm protocol allocations across three arms; [overload](overload.md) records warm/peak/final RSS. | Run `python3 perf/baseline.py prototype-counts --runtimes "$ARMS"` with Linux strace, `python3 perf/connmem/check.py` after the build in C, and the `swap`/overload commands in rows 6–7. **Harness ready; public-candidate results open.** Run [connection census](#connection-census-and-overload) `memory` jobs for empty, 1,000 and 5,000 held idle and warmed connections, at 2 and 8 workers. Attach paired RSS and requested heap slopes. Repeat the burst and sample two seconds after complete cleanup, not while jobs still own charges. | **Block** if a trivial idle task exceeds 256 requested heap bytes, native object counts fail to return, or the bounded overload case fails its live-heap or sustained-RSS drain rule. **Report** remaining slopes, peaks and any >10% memory cost versus present. |
 | 6 | Idle. [Idle protocol](task-core-idle.md#which-source-was-measured) counts empty prototype waits; `prototype-counts` and `watching` don't pair a quiet socket/timer workload. | Run `python3 perf/baseline.py swap --runtimes "$ARMS" --only 'idle-.*' --window 10000 --workers 2` on Actions; repeat with `--workers 8`. Measure after settling, empty and with 64 idle TCP sockets each with a registered far timer. Report server CPU ms/s, scheduling activations/s and voluntary switches/s from Linux process threads. Activations include preemption and are a conservative wake proxy, not exact wake tracepoints. | **Block** if CPU exceeds max(present +10%, 1 ms/s) or activations exceed max(present +10%, 2/s). **Report** the wake proxy and, if it moves, trace the excess; no periodic spin on quiet sockets/far timers. |
@@ -128,6 +128,36 @@ hosts compared machines. The verdict on `74337928` stays a miss under the rule
 that it was run with. The paid runs of conditions 1 and 3 keep the reference
 in [the conditions](task-core.md#conditions-for-replacing-the-present-core).
 
+**Help while the CPU is short,** set on 2027-01-01 before any run of this probe. The cells `help-one-cpu` and
+`help-half-cpu` of the quota group have the placement of `quota-one-cpu` and `quota-half-cpu`, without a client.
+
+- **Workload,** the same in every arm: two workers. One task computes for 100 µs and yields, all the time. Another one waits
+  0 to 6 ms on a timer, spawns a short task from its own turn and then blocks its thread for 50 ms. One sample has 200
+  blocks. Where the runtime puts the short task is part of what is measured.
+- **Time.** The program reads the clock of the standard library just before the spawn and in the first poll. It uses no counter
+  and no timer of the runtime. At both points it also reads `throttled_usec` of the cgroup and the
+  number of finished computing turns.
+- **Three parts of a wait.** Throttled: nobody had a CPU. Computing: the helper had it and did not look, 100 µs for
+  each turn. The rest is *free*: a task waited although the CPU had nothing else to do, or the host took the CPU away. The *held* wait is the wait
+  without the throttled time.
+- **Valid sample:** both CPU sets on separate cores, 200 short tasks counted, at least one computing turn, throttling in `help-half-cpu`, and the
+  plant found in the same round.
+- **Plant.** The candidate runs 40 blocks with its mutual looks switched off (`@0`). The short task then has no
+  helper. The probe finds this if the median held wait is at least 25 ms, half of the block. Otherwise the round counts for nobody.
+- **Limits of the candidate.** Compared with the present core: p99 of the wait and CPU per computing turn at most 1.10×,
+  computing turns per second at least 1/1.10. The present core leaves a task beside a blocked one where it is, so this comparison alone would accept a
+  candidate that lost its help. Therefore also its own limit: p99 of the held wait at most 3 ms. The
+  [model](task-core.md#scheduler-first-version) has about 2 ms and one turn if all others are busy, and 3 ms leaves room for one more look.
+- **Lost progress:** one short task that has not run 2 s after the last block is a miss, on any host.
+- **Reported only:** maximum, p99 of the free part, throttled time, and Tokio.
+
+**Which arms can void a comparison,** set on 2027-01-01 before any run of the final candidate. A round and a host qualify for the
+comparison with the present core by the present core, its repeat and the candidate only. A bad round of
+Tokio voids only the comparison with Tokio. In the quota group the repeat is a second run of the same file, `ritsu@again`. If the median
+over the hosts of the repeat against the present core is itself outside a limit, in either direction, that cell has no verdict.
+The limits do not change, and earlier runs get no new verdict. The quota group belongs to the second stage: 15 hosts
+and 10 rounds. That number is taken from its class, because the resampling had no quota cell.
+
 **Pre-paid depth calibration.** The earlier x64 client saturated with two
 server workers, so the free x64 repeat uses one server worker on one logical
 CPU and two client threads on the separate physical core. Use 83 and 125
@@ -147,8 +177,8 @@ The prototype protocol and census jobs run exact same-revision fixed and
 prototype builds with common protocol code. Both Ritsu TLS arms use the socket's
 owned halves; the prototype uses its own Hyper spawn adapter and Linux I/O.
 The native HTTP/2 smoke is a regression of the unshipped stack, not a candidate
-measurement. The draft public compatibility contracts, comparative help under
-quota, and the unmatched primitive timings listed above still require reviews
+measurement. The draft public compatibility contracts
+and the unmatched primitive timings listed above still require reviews
 or their named follow-up workloads. Do not substitute the request trace for
 comparative help under throttling. Keep the [one-CPU replay](one-cpu-handoff.md)
 and the [two-CPU ARM tail diagnosis](busy-worker-arm.md#what-would-distinguish-the-causes)
@@ -161,16 +191,9 @@ For gates that cannot be read from numbers, add a reviewed
 `revision`, `layout` (`shared` or `owned`), and a `gates` object whose entries
 contain `status` (`pass` or `miss`) and an `evidence` reference to the exact
 job, proof or reviewed ledger.
-`quota-help` needs a new measurement, not only a review. It asks how long a short task waits behind a 50 ms block while
-another task computes, on one CPU and with half a CPU of quota, for all arms. Three parts are missing: a probe with a
-timestamp taken outside the runtime under test (`probe rescue` exists for the prototype only), its run inside the quota group with
-`cpu.stat`, and a count that every task ran. It then reports p99 and maximum, tells a helper without a CPU from a task
-left waiting beside a free one, and blocks on lost progress. The 1 ms promise applies only while a CPU is free. Until
-then the key stays out.
-
 Omit unresolved gates. The keys are `shutdown-proof`, `public-endurance`,
 `runtime-audit`, `protocol-audit`, `security-replay`, `miri`, `protocol-replay`,
-`quota-help`, `primitive-correctness`, `overload-replay`, `local-replay`,
+`primitive-correctness`, `overload-replay`, `local-replay`,
 `platforms`, `coverage`, `public-contract`, `public-rollback` and
 `confirmation-counts` (separate counter passes for looks, false calls and idle). This records
 manual dispositions, not overrides of raw timing or resource checks. For
