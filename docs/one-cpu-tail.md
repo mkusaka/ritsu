@@ -123,9 +123,27 @@ With kill and with trap the process ended with SIGSYS. Only a runtime with more 
 A Docker profile that refuses it did not start a container here at all, because `runc` itself makes the call
 after it has set the filter.
 
-**Open.** The hosted quota cells have to confirm the ranking on ARM64 and x64. The condition is more workers
-than CPUs, but the evidence is for one CPU. Two workers on two CPUs are
-unmeasured. **Four workers on two CPUs missed 1.10× in the ranking test** in 24 rounds of 1 s:
+**Hosted verdict for the shared candidate.** Five rounds of 10 s on three hosts for each architecture, judged by
+`replacement_judge.py`. The runs are [x64](https://github.com/mkusaka/ritsu/actions/runs/52972981608) and
+[ARM64](https://github.com/mkusaka/ritsu/actions/runs/52972986237) at `e784c2f2`, then
+[x64](https://github.com/mkusaka/ritsu/actions/runs/52976463380) and
+[ARM64](https://github.com/mkusaka/ritsu/actions/runs/52976467262) at `120f422d` with the same runtime code and the third
+cell. Ranges are over the hosts, against the present core:
+
+| Cell | Architecture | p99 | p99.9 | Verdict |
+| --- | --- | ---: | ---: | --- |
+| One CPU | ARM64, both runs | 0.84–0.88 | 0.82–0.87 | pass, pass |
+| One CPU | x64, both runs | 0.82–0.88 | 0.68–0.92 | pass, then none: one host had a noisy reference |
+| Half a CPU | both, both runs | 0.94–0.97 | 0.93–0.96 | pass |
+| Four workers on two CPUs | ARM64 | 0.24–0.28 | 0.74–0.94 | pass |
+| Four workers on two CPUs | x64 | 0.13–0.51 | 0.60–2.95 | none: only one of three hosts qualified |
+
+On the two x64 hosts without a verdict the p99 of Tokio, 14–24 µs, varied by more than the 10% that the rule allows.
+The candidate was at 0.13 and 0.16 of the present core there. The rule stays as it was set. On two x64 hosts p99.9
+was 2.8 and 2.95 times the present core, 625 and 327 µs, and Tokio was at 1.5 and 3.1 times. That metric has no limit
+in this cell. The owned layout missed one CPU at 9.4–19.0× and four on two at 3.3–8.5×.
+
+**Local ranking.** Two workers on two CPUs are unmeasured. Four workers on two CPUs missed 1.10× in the container in 24 rounds of 1 s:
 
 | Arm | Qualified rounds of 24 | p99, median | Against present | p99.9, median |
 | --- | ---: | ---: | ---: | ---: |
@@ -134,8 +152,9 @@ unmeasured. **Four workers on two CPUs missed 1.10× in the ranking test** in 24
 | Shared adaptive control | 18 | 920 µs | 7.69 | 3,990 µs |
 | Candidate, shared | 17 | 201 µs | 1.68 | 3,383 µs |
 
-The candidate had 7 rounds at 105–124 µs and the others at 189–4,833 µs. The cause is not known, and the present
-core also had rounds up to 1,216 µs. The hosted cell `quota-two-cpus` decides, with its limit in
+The candidate had 7 rounds at 105–124 µs and the others at 189–4,833 µs. The present
+core also had rounds up to 1,216 µs. The hosted hosts do not show this, so the shared and loaded machine is the
+likely reason, but it was not traced. Do not rank this cell in the container. Its limit is in
 [row 3](task-core-swap-checks.md) of the replacement checks.
 
 ## CPU sizing is separate
