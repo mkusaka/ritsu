@@ -5,6 +5,7 @@ include!("../src/h2/streams/machine.rs");
 mod input;
 use h2::frame::{Frame, Payload};
 use fields::Fields;
+use hpack::Decoder;
 
 // Boundary values, not a parser. The invariant imposes no restriction on
 // the next decoder result, including a protocol or compression failure.

@@ -201,13 +201,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 Action::Pong(b) => self.wire.controls.push_back(Action::Pong(b)),
                 Action::Ack => self.wire.controls.push_back(Action::Ack),
                 Action::Open(key, _) | Action::NotImplemented(key) => {
-                    let mut request = match fields {
+                    let request = match fields {
                         Some(Fields::Head(r)) => Some(r),
                         _ => None,
                     };
                     let mail = Mail::new(
                         charge.take().unwrap(),
-                        request.as_mut(),
+                        request.as_ref(),
                         matches!(action, Action::Open(_, true)),
                     );
                     let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));

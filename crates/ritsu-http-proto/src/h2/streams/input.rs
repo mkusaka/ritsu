@@ -25,7 +25,7 @@ impl Streams {
 
     #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)), codec(f),
-        forall|d: &mut hpack::Decoder, bytes: &[u8], t: bool| decode.requires((d,bytes,t)),
+        forall|d: &mut Decoder, bytes: &[u8], t: bool| decode.requires((d,bytes,t)),
         ensures step(*old(self), *final(self), f, r),
     ))]
     pub(super) fn process<'a>(
@@ -33,11 +33,7 @@ impl Streams {
         f: Frame<'a>,
         admit: bool,
         out: &mut Option<Fields>,
-        decode: impl FnOnce(
-            &mut hpack::Decoder,
-            &[u8],
-            bool,
-        ) -> Result<(Option<Fields>, Option<u64>), Error>,
+        decode: impl FnOnce(&mut Decoder, &[u8], bool) -> Result<(Option<Fields>, Option<u64>), Error>,
     ) -> Result<Action<'a>, Error> {
         let id = f.stream;
         let end = f.flags & 1 != 0;
@@ -177,7 +173,7 @@ impl Streams {
 
     #[cfg_attr(verus_only, verus_spec(r => requires valid(*old(self)),
         match f.payload { Payload::Headers(b) | Payload::Continuation(b) => b@ == bytes@, _ => false },
-        forall|d: &mut hpack::Decoder, data: &[u8], t: bool| decode.requires((d,data,t)),
+        forall|d: &mut Decoder, data: &[u8], t: bool| decode.requires((d,data,t)),
         ensures step(*old(self), *final(self), *f, r),
     ))]
     fn field_block(
@@ -186,11 +182,7 @@ impl Streams {
         bytes: &[u8],
         admit: bool,
         out: &mut Option<Fields>,
-        decode: impl FnOnce(
-            &mut hpack::Decoder,
-            &[u8],
-            bool,
-        ) -> Result<(Option<Fields>, Option<u64>), Error>,
+        decode: impl FnOnce(&mut Decoder, &[u8], bool) -> Result<(Option<Fields>, Option<u64>), Error>,
     ) -> Result<Action<'static>, Error> {
         self.append(f, bytes)?;
         if f.flags & 4 == 0 {

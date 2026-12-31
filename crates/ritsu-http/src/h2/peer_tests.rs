@@ -468,7 +468,7 @@ async fn handle(mut x: Endpoint, world: Shared, gate: CancellationToken) -> Resu
         w.reached.count("handlers")
     };
     let _running = Running(world.clone());
-    let target = x.request.target.as_bytes();
+    let target = x.request.target().as_bytes();
     let choice = |i: usize| target.get(i).copied().unwrap_or(0) % 32;
     let (kind, size) = (choice(1), usize::from(choice(2)) * 5000);
     let wire = x.request.method != Method::Head;

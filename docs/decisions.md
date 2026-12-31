@@ -416,6 +416,7 @@ row itself only when new evidence confirms or refines it.
 | 0382 | 2026-12-31 | Stop the HPACK static scan at an ordinary name match | open | Each ordinary name appears once, so nonempty length and Date fields together skip 61 of 122 table probes while repeated pseudo-fields still search for exact values. | [Request cost](http2-request-cost.md#cut-3-stop-at-the-only-static-entry-for-an-ordinary-field) |
 | 0383 | 2026-12-31 | Validate stored HTTP/2 values in the packed header writer | open | One text pass replaces two for ordinary values, while pseudo-fields and joined Cookies retain their explicit check. | [Request cost](http2-request-cost.md#cut-4-validate-stored-http2-field-values-once) |
 | 0384 | 2026-12-31 | Start the HPACK search for length and Date at their static indices | open | Two probes replace 61 for the generated fields, without bypassing representation or never-index checks. | [Request cost](http2-request-cost.md#cut-5-start-the-generated-length-and-date-search-at-their-static-entries) |
+| 0385 | 2026-12-31 | Decode HPACK to reusable packed spans and publish the URI with the fields | open | One message buffer replaces two owned byte vectors per occurrence and a mailbox clone, while 8-byte spans let the decoder retain at most 128 independent dynamic entries. | [Shape](http2-shape.md#a-packed-decode) |
 
 ## Sources that disagree
 

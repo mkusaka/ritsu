@@ -154,10 +154,10 @@ impl RequestExchange {
                 Request {
                     protocol: Protocol::H2,
                     method: &r.method,
-                    target: &r.target,
-                    scheme: Some(&r.scheme),
-                    authority: &r.authority,
-                    headers: &r.headers,
+                    target: r.target(),
+                    scheme: Some(r.scheme()),
+                    authority: r.authority(),
+                    headers: r.headers(),
                     content_length: r.content_length,
                 }
             }
@@ -240,7 +240,7 @@ impl RequestExchange {
                 return self.too_large().await;
             }
             if let Side::Two(x) = &mut self.side {
-                if !x.started && x.request.headers.contains("expect") {
+                if !x.started && x.request.headers().contains("expect") {
                     let result = x.send(true, false, b"\x08\x03100").await.map_err(failed);
                     self.body_result(result)?;
                     self.continued = true;
@@ -453,7 +453,7 @@ where
                         async move {
                             let _request = service.2.monitor.request();
                             if x.request
-                                .headers
+                                .headers()
                                 .get_all("expect")
                                 .any(|v| !v.eq_ignore_ascii_case(b"100-continue"))
                             {

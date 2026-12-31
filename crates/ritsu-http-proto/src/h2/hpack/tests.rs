@@ -195,6 +195,26 @@ fn appendix_b_every_code_at_every_bit_offset() {
 }
 
 #[test]
+fn repacking_retains_the_newest_entries_and_reuses_block_storage() {
+    let mut decoder = Decoder::default();
+    let mut wire = vec![0x40, 1, b'x', 100];
+    wire.resize(104, 0);
+    decoder.packed(Head, &wire).unwrap();
+    let data = decoder.scratch.text.as_ptr();
+    for n in 1..=255 {
+        wire[4] = n;
+        decoder.packed(Head, &wire).unwrap();
+        assert_eq!(decoder.scratch.text.as_ptr(), data);
+        assert!(decoder.entries.text.len() <= 8192);
+    }
+    // 30 entries at 133 bytes each. Probe both ends after multiple repacks.
+    let fields = decoder.decode(Head, &[190, 219]).unwrap();
+    assert_eq!(fields[0].value[0], 255);
+    assert_eq!(fields[1].value[0], 226);
+    assert_eq!(decoder.decode(Head, &[220]).err(), Some(Compression));
+}
+
+#[test]
 fn table_updates_and_eviction() {
     for bad in [
         &[0x80][..],
