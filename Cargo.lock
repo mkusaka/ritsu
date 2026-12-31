@@ -1152,6 +1152,7 @@ dependencies = [
 name = "ritsu-http-proto"
 version = "0.1.0"
 dependencies = [
+ "httparse",
  "proptest",
  "ritsu",
  "ritsu-http-proto",

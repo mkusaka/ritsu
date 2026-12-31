@@ -4674,19 +4674,6 @@ contracts and proofs are unchanged. Reopen if a non-reading, non-growing
 upstream trim can be paired with a pre-close idle notification without
 adding work to active waits.
 
-## Overload verdict despite allocator steps
-
-2026-12-31 — The x64 overload run stopped on Tokio as well, because freed 8 MiB
-bodies stay in glibc's arenas and a new step can come at any drain. The gate now
-subtracts the free pages that `mallinfo2` reports and keeps its 1 MiB budget for
-the rest, from the first drain on. In 18 samples of the release fixture in an ARM64
-container the rest rose by at most 153 KiB, the old rule would have stopped 7, and
-planted leaks of 16 KiB and of 8 MiB outside the Rust allocator were rejected. The
-free pages peaked at 32.4 MiB on Tokio, 24.7 on the candidate and 16.5 on the present
-core. [Cause, limits and reasons](task-core-swap-checks.md#allocator-pages-in-the-overload-check).
-These are tests and observations on one machine. Next: the paired run on x64 and
-ARM64 with allocator readings.
-
 ## Moving-core wake and shutdown
 
 2026-12-31 — [Delivery and drainage](core-delivery.md) links the last locked
@@ -4703,3 +4690,55 @@ faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
 `closing_check`, `shutdown`, `shutdown_compat` and library `retirement`
 checks are tests, not proofs. Next: connect the native header and callback
 histories to the checked cuts rather than assuming that mapping.
+
+## Overload verdict despite allocator steps
+
+2026-12-31 — The x64 overload run stopped on Tokio as well, because freed 8 MiB
+bodies stay in glibc's arenas and a new step can come at any drain. The gate now
+subtracts the free pages that `mallinfo2` reports and keeps its 1 MiB budget for
+the rest, from the first drain on. In 18 samples of the release fixture in an ARM64
+container the rest rose by at most 153 KiB, the old rule would have stopped 7, and
+planted leaks of 16 KiB and of 8 MiB outside the Rust allocator were rejected. The
+free pages peaked at 32.4 MiB on Tokio, 24.7 on the candidate and 16.5 on the present
+core. [Cause, limits and reasons](task-core-swap-checks.md#allocator-pages-in-the-overload-check).
+These are tests and observations on one machine. Next: the paired run on x64 and
+ARM64 with allocator readings.
+
+## 2026-12-31 — Rounds 28 and 29 on main, and a candidate for the core
+
+Both rounds landed with `4056221c`. In [its full Checks](https://github.com/mkusaka/ritsu/actions/runs/52930703159)
+all 25 jobs that got a runner passed. The Windows job got none before the run was
+cancelled, and the macOS run of that commit was cancelled as well.
+
+Merged, each with its own section or page:
+
+- Checks of the production code by tools that do not share Verus's assumptions:
+  [Kani, GenMC, herd7, Flux, Prusti, Creusot and Aeneas](checkers.md), five
+  [system models](system-models.md) and an [inventory of atomic accesses](atomic-accesses.md).
+- Repairs: a [guarded stock credit](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check),
+  [idle HTTP/1 probes](#interrupted-http1-idle-probes) that take neither an interruption nor
+  a poll without an answer for silence, and HTTP/2 handlers that
+  [see their flushed reply](http2-output-proof.md#shutdown-and-control-selection) after a clean disconnect.
+- Measurements and jobs: [memory of held HTTPS connections](https-memory.md),
+  the [cost map](cost-map.md) and the [protocol, memory and overload checks](task-core-swap-checks.md)
+  for the replacement.
+
+The present core stays the default. A candidate for the replacement is frozen at
+[`48a3162f`](https://github.com/mkusaka/ritsu/tree/exp/replacement-candidate), with shared
+queues first and owned queues for eight and more workers. Its smoke jobs, the long soak and the paired
+[HTTP/1.1 screen](../.github/workflows/http1-cost.yml) of a separate branch are started and
+have no result yet. Proofs, bounded models, tests and timings are kept apart on the linked pages.
+
+Next: do the smoke jobs and then the screens of exactly this candidate meet the
+[replacement conditions](task-core.md#conditions-for-replacing-the-present-core)?
+
+## 2026-12-31 — How long a hostile client can hold a connection
+
+The time after an overload is no longer a list of cases: a [model](system-models.md) picks
+every event, order and time, and requires each of 266 combinations to occur. The
+[bound B](overload.md#how-long-a-connection-keeps-its-seat) is exact there (160,051 states),
+[proved](http-server-proof.md#longest-hold) for all limits on the production decisions
+and met to the tick by 12 replayed paths on the server in virtual time. The proof
+trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
+
+Next: which greatest age does HTTP/2 need before its driver becomes public?

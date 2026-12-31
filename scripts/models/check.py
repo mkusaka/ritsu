@@ -56,6 +56,24 @@ PATHS = {
         'Coalesced Flush Switch ReadEarly ReadEarly Peer Send Complete Drop',
         'Coalesced Flush Switch Local ReadEarly ReadEarly Send Peer Complete Drop',
     ]),
+    # The first path is the longest hold. The second starts with a full table.
+    'Recovery': ('phase seats charge hold last', [
+        'Admit Tick Ready Tick Tick First Upload Answer Tick Tick Piece Tick Piece Tick Respond Tick Tick Take Tick Take Tick Flushed Tick Drained '
+        'Tick Tick First Tick Blank Tick Tick First Tick Upload Tick Tick Piece Tick Piece Tick Respond '
+        'Tick Tick Take Tick Take Tick Flushed Tick Tick Closed Tick Expire',
+        'Leave Admit Tick Interrupt Expire',
+        'Admit Ready Tick Tick Interrupt Expire Tick Tick Interrupt Expire',
+        'Admit Ready First Trickle Tick Expire Take Flushed Closed Trickle HalfClose',
+        'Admit Ready First Blank First Malformed Take Flushed Closed Tick Expire',
+        'Admit Ready First Upload Tick Tick Expire Respond Take Take Flushed Closed Disconnect',
+        'Admit Ready First Upload Tick Piece HalfClose',
+        'Admit Ready First Parsed Respond Tick Tick Interrupt Expire',
+        'Admit Ready First Parsed Respond Tick Tick Take Tick Interrupt Expire',
+        'Admit Ready First Parsed Respond Tick Take Disconnect',
+        'Admit Ready First Parsed Respond Take Take Tick Tick Interrupt Expire',
+        'Admit Ready First Parsed Respond Take Take Flushed Tick Interrupt Expire Closed Tick Expire',
+        'Admit Ready First Parsed Respond Take Take Flushed Drained HalfClose Closed HalfClose',
+    ]),
 }
 
 # One wrong line each, besides the historical Defect. TLC must find a bad state.
@@ -84,6 +102,18 @@ MUTANTS = {
          '/\\ (flushed \\/ broken) /\\ phase\' = "WS"\n          /\\ connections\' = 0 /\\ UNCHANGED <<http,ws,bytes,broken>>'),
         ('drop bytes read with the 101', '~peer /\\ consumed = early', '~peer'),
     ],
+    'Recovery': [
+        ('restart the write limit at each byte', "credit' = Least(credit + 1, Grace + Parts + 1)", "credit' = Grace"),
+        ('no limit in a phase', '[] phase = "Drain" -> spent >= Drain', '[] phase = "Drain" -> FALSE'),
+        ('return the seat twice', '/\\ To("Linger") /\\ UNCHANGED seats', '/\\ To("Linger") /\\ seats\' = seats - 1'),
+        ('keep the charge of a lost peer', "/\\ charge' = 0\n", "/\\ UNCHANGED charge\n"),
+    ],
+}
+
+# Claims that a correct model must refute.
+FALSE_CLAIMS = {
+    'Pool': ['NoUnsolicited'],
+    'Recovery': ['Slack', 'NoRate', 'NoEnd', 'NoBody', 'NoAge', 'NoUpgradeLimit', 'NoAgeHttp2'],
 }
 
 
@@ -105,18 +135,25 @@ def run(cmd, marker, expected=0):
 
 
 def tlc(name, config, *extra, marker='No error has been found', code=0):
+    # The liveness check of 168,780 Core states peaked at 3.2 GB of heap with 6 GB allowed, 2.0 GB
+    # of it live after a collection. It ran out of memory with 768 MB. Free runners have 16 GB.
+    heap = '4g' if name == 'Core' else '768m'
     Path(name + '.cfg').write_text(config + '\nCHECK_DEADLOCK FALSE\n')
-    log = run(['java', '-Xmx768m', '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
+    log = run(['java', '-Xmx' + heap, '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
                'tlc2.TLC', '-workers', WORKERS, '-cleanup', *extra, name], marker, code)
     print('TLC', name, marker, next(line for line in log.splitlines() if 'states generated,' in line), flush=True)
     return log
 
 
+def named(source):
+    body = re.search(r'^Next == (.*(?:\n +.*)*)', source, re.M)[1]
+    return {op.strip() for op in body.split(r'\/')}
+
+
 def coverage(name, source, log):
     # Require flat, named alternatives. TLC reports distinct:generated; a second
     # action can reach a known state without ever discovering a new one.
-    body = re.search(r'^Next == (.*(?:\n +.*)*)', source, re.M)[1]
-    actions = {op.strip() for op in body.split(r'\/')}
+    actions = named(source)
     counts = {op: int(n.replace(',', '')) for op, n in re.findall(
         r'^<(\w+) line .*?>: [\d,]+:([\d,]+)$', log, re.M) if op != 'Init'}
     if counts.keys() != actions or not all(counts.values()):
@@ -135,12 +172,13 @@ def export(name, update):
     projection = r"""VARIABLES phase, result, uploaded
 One == req[1] # 2 /\ req[2] = 0 /\ stray[2] = 0
 View == phase = state[1] /\ result = answer[1] /\ uploaded = sent[1]
-Follow == phase' = state'[1] /\ result' = answer'[1] /\ uploaded' = sent'[1] /\ One'""" if name == 'Pool' else 'View == TRUE\nFollow == TRUE'
+Follow == phase' = state'[1] /\ result' = answer'[1] /\ uploaded' = sent'[1] /\ One'""" if name == 'Pool' else r"""View == missing = "none" /\ others = IF scenario = 1 THEN Cap ELSE Cap - 1
+Follow == TRUE""" if name == 'Recovery' else 'View == TRUE\nFollow == TRUE'
     Path('Replay.tla').write_text(f'''------------------- MODULE Replay -------------------
 EXTENDS {name}
 VARIABLES scenario, pc
 {projection}
-Begin == Init /\\ View /\\ scenario \\in 0..{len(paths)-1} /\\ pc = 0
+Begin == Init /\\ scenario \\in 0..{len(paths)-1} /\\ View /\\ pc = 0
 Walk == /\\ Next /\\ Follow /\\ pc' = pc + 1 /\\ UNCHANGED scenario
         /\\ ({choices})
 =====================================================
@@ -164,6 +202,37 @@ Walk == /\\ Next /\\ Follow /\\ pc' = pc + 1 /\\ UNCHANGED scenario
     elif fixture.read_text() != text:
         raise SystemExit(f'stale {fixture.name}: inspect --export diff')
     print(f'{fixture.name}: {len(paths)} paths, {len(rows)} post-states', flush=True)
+
+
+def cases(source):
+    """List what the peer and the clock can do in each phase, as TLC reaches it."""
+    ready = 'Ready First Blank Parsed Upload Malformed Piece Take Flushed Drained Closed Trickle'.split()
+    events = {'ready': ' \\/ '.join(ready), 'half close': 'HalfClose', 'disconnect': 'Disconnect',
+              'interrupt': 'Interrupt', 'deadline': 'Expire'}
+    walk = ' \\/ '.join(f'(({action}) /\\ Mark("{event}"))' for event, action in events.items())
+    marked = set(re.findall(r'\w+', ' '.join(events.values())))
+    quiet = ' \\/ '.join(sorted(named(source) - marked))
+    Path('Cases.tla').write_text(f'''------------------- MODULE Cases -------------------
+EXTENDS Recovery, TLC
+ASSUME TLCSet(1, {{}})
+Mark(event) == LET k == <<phase, event, Due, again, seats = Cap>> IN
+    k \\in TLCGet(1) \\/ (TLCSet(1, TLCGet(1) \\cup {{k}}) /\\ PrintT(<<"CASE", k>>))
+Walk == {quiet} \\/ {walk}
+=====================================================
+''')
+    # The registers belong to a worker.
+    log = tlc('Cases', 'INIT Init\nNEXT Walk\nINVARIANT Safe', '-workers', '1')
+    seen = set(re.findall(r'<<"CASE", <<"(\w+)", "([\w ]+)", (\w+), (\w+), (\w+)>>>>', log))
+    phases = set(re.findall(r'phase = "(\w+)" ->', source)) | {'Write', 'Flush'}
+    flags = 'FALSE', 'TRUE'
+    waits = phases - {'Queue', 'Handler', 'Upgraded', 'Gone'}
+    wanted = {(p, e, due, again, full) for p in waits for due in flags for again in flags for full in flags
+              for e in events if (e != 'deadline' or due == 'TRUE') and (e != 'interrupt' or again == 'FALSE')
+              and (e != 'half close' or p not in ('Write', 'Flush', 'Close'))}
+    wanted |= {('Upgraded', 'disconnect', 'FALSE', 'FALSE', full) for full in flags}
+    if seen != wanted:
+        raise SystemExit(f'cases missing {sorted(wanted - seen)}, unexpected {sorted(seen - wanted)}')
+    print(f'Recovery cases: {len(seen)} of phase, event, limit passed, interrupted before, full table', flush=True)
 
 
 def check(name, args):
@@ -193,17 +262,22 @@ def check(name, args):
     if args.cut:
         return
     Path(name + '.tla').write_text(source)
-    if name == 'Pool':
-        tlc(name, 'INIT Init\nNEXT Next\nINVARIANT NoUnsolicited',
-            marker='Invariant NoUnsolicited is violated', code=12)
+    for claim in FALSE_CLAIMS.get(name, []):
+        tlc(name, f'INIT Init\nNEXT Next\nINVARIANT {claim}',
+            marker=f'Invariant {claim} is violated', code=12)
+    if name == 'Recovery':
+        cases(source)
     export(name, args.export)
+    if name == 'Recovery':
+        return  # Its bad states lie past the symbolic depth, and the search above is complete.
     depth = 12 if args.wide else 5
     positive = [('Init', 'Inductive', 0), ('Arbitrary', 'Inductive', 1)] if name in ('Upgrade', 'Pool') else [('Init', 'Safe', depth)]
     for initial, inv, length in positive + [('Defect', 'Safe', depth)]:
-        cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', f'--init={initial}',
+        # As with TLC, the end of a system is no error. Apalache would return 12 as for a violation.
+        cmd = [TOOLS / 'apalache-0.63.0/bin/apalache-mc', 'check', '--no-deadlock', f'--init={initial}',
                f'--inv={inv}', f'--length={length}', name + '.tla']
         defect = initial == 'Defect'
-        run(cmd, ' violated.' if defect else 'The outcome is: NoError', 12 if defect else 0)
+        run(cmd, ' violated.' if defect else 'Checker reports no error up to', 12 if defect else 0)
         print(f'Apalache {name} {initial} -> {inv} length {length}: ' + ('rejected' if defect else 'safe'), flush=True)
 
 
@@ -217,6 +291,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.cut and (args.models != ['Core'] or args.export or args.wide):
         parser.error('--cut requires Core alone')
+    if not args.cut:
+        java = subprocess.run(['java', '--version'], stdout=subprocess.PIPE, text=True).stdout
+        if int(re.match(r'\S+ (\d+)', java)[1]) < 21:
+            raise SystemExit(f'Apalache 0.63.0 needs Java 21 or later, found {java}')
     os.environ.setdefault('JVM_ARGS', '-Xmx1536m')
     for name in args.models or PATHS:
         if name not in PATHS:

@@ -6,6 +6,8 @@ mod transport_steps;
 mod wait;
 #[path = "../../verus-async/proofs/shared/poll.rs"]
 mod poll;
+#[path = "support/hold.rs"]
+mod hold;
 #[path = "support/look.rs"]
 mod source;
 use poll::{Reason, Sample, Use};
@@ -22,6 +24,7 @@ type Duration = u128;
 struct ServerConfig {
     idle_timeout: Duration, header_timeout: Duration,
     body_timeout: Duration, body_total_timeout: Duration, drain_timeout: Duration, write_timeout: Duration,
+    max_connection_age: Duration,
 }
 
 // A sample covers only time inside the body wait. A new rate credit

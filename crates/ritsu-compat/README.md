@@ -73,6 +73,12 @@ of hyper 1.13 and what a public server has to add:
 Pings only find a peer that is gone. A client that answers them can still keep an HTTP/2
 connection open without requests, so bound the lifetime of a connection too.
 
+If you put a timer around each write instead, poll the timer before the write. A write
+through `Compat` tries the socket on every poll, so at the deadline it can still take bytes
+for a peer that reads nothing, and a timer that restarts on progress then runs again. Such a
+timer never limits the total: add a minimum rate or a total limit. `ritsu::time::timeout`
+around the whole send is a total limit.
+
 ## Behavior to know
 
 - `Compat` never reads ahead. A pending single read or write has transferred

@@ -18,6 +18,55 @@ pub(super) struct Clean(());
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) struct Drain(());
 
+/// What a connection can wait for at its client. Every limit comes from [`limit`], so a
+/// new wait does not compile without one, and the proof of the longest hold in
+/// proofs/support/hold.rs does not compile without its share.
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Clone, Copy)]
+pub(super) enum Wait {
+    Idle,
+    Head,
+    /// The next piece, with the allowance for the bytes so far and the time spent.
+    Body(Duration, Duration),
+    /// Progress of a write or a flush. [`paced`] can shorten it.
+    Write,
+    Drain,
+    Close,
+    /// The end of the input, with the time since the last response.
+    Linger(Option<Duration>),
+}
+
+#[cfg_attr(verus_only, verus_spec(out => ensures
+    match wait {
+        Wait::Idle => out == config.idle_timeout,
+        Wait::Head => out == config.header_timeout,
+        Wait::Body(rate, waited) => out <= config.body_timeout
+            && (out == 0 <==> config.body_timeout == 0 || waited >= rate || waited >= config.body_total_timeout)
+            && (out > 0 ==> waited + out <= rate && waited + out <= config.body_total_timeout)
+            && (out == config.body_timeout || waited + out >= rate || waited + out >= config.body_total_timeout),
+        Wait::Write | Wait::Close => out == config.write_timeout,
+        Wait::Drain => out == config.drain_timeout,
+        Wait::Linger(Some(t)) if t < config.drain_timeout => out + t == config.drain_timeout,
+        Wait::Linger(_) => out == 0,
+    },
+))]
+pub(super) fn limit(wait: Wait, config: &ServerConfig) -> Duration {
+    match wait {
+        Wait::Idle => config.idle_timeout,
+        Wait::Head => config.header_timeout,
+        Wait::Body(rate, waited) => config
+            .body_total_timeout
+            .min(rate)
+            .saturating_sub(waited)
+            .min(config.body_timeout),
+        Wait::Write => config.write_timeout,
+        Wait::Drain => config.drain_timeout,
+        Wait::Close => config.write_timeout,
+        Wait::Linger(Some(elapsed)) => config.drain_timeout.saturating_sub(elapsed),
+        Wait::Linger(None) => Duration::default(),
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec())]
 pub(super) fn first() -> Head {
     Head(())
@@ -25,7 +74,7 @@ pub(super) fn first() -> Head {
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out == config.idle_timeout))]
 pub(super) fn idle(_head: &Head, config: &ServerConfig) -> Duration {
-    config.idle_timeout
+    limit(Wait::Idle, config)
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -49,7 +98,7 @@ pub(super) fn arrival<E>(input: Option<Result<usize, E>>) -> Arrival {
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out.0 == config.header_timeout))]
 pub(super) fn scan(_head: Head, config: &ServerConfig) -> (Duration, Scanning) {
-    (config.header_timeout, Scanning(()))
+    (limit(Wait::Head, config), Scanning(()))
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out == (head.is_none() && partial)))]
@@ -174,12 +223,12 @@ pub(super) fn conclude(
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out == config.write_timeout))]
 pub(super) fn write(config: &ServerConfig) -> Duration {
-    config.write_timeout
+    limit(Wait::Write, config)
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures out == config.drain_timeout))]
 pub(super) fn drain_limit(_drain: &Drain, config: &ServerConfig) -> Duration {
-    config.drain_timeout
+    limit(Wait::Drain, config)
 }
 
 #[cfg_attr(verus_only, verus_spec(out => ensures
@@ -208,10 +257,7 @@ pub(super) fn discard_after_close(half_closed: bool, unread: bool, until_close: 
     },
 ))]
 pub(super) fn linger(config: &ServerConfig, elapsed: Option<Duration>) -> Duration {
-    match elapsed {
-        Some(t) => config.drain_timeout.saturating_sub(t),
-        None => Duration::default(),
-    }
+    limit(Wait::Linger(elapsed), config)
 }
 
 #[cfg_attr(verus_only, verus_spec(ensures
@@ -252,9 +298,5 @@ pub(super) fn resume(_drain: Drain, done: bool, shutdown: bool) -> Option<Head> 
     out == config.body_timeout || waited + out >= rate || waited + out >= config.body_total_timeout,
 ))]
 pub(super) fn body(config: &ServerConfig, rate: Duration, waited: Duration) -> Duration {
-    config
-        .body_total_timeout
-        .min(rate)
-        .saturating_sub(waited)
-        .min(config.body_timeout)
+    limit(Wait::Body(rate, waited), config)
 }
