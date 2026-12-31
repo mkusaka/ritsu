@@ -571,13 +571,12 @@ ancestor of the candidate. This pair decides:
 
 ```sh
 gh workflow run websocket-cost.yml --ref perf/websocket-shape \
-  -f candidate="$(git rev-parse 5c5b8375)" -f present="$(git rev-parse 9719f8d6)" \
-  -f before="$(git rev-parse 7703c7e8)"
+  -f candidate="$(git rev-parse 72463da7)" -f present="$(git rev-parse 037f0dba)" \
+  -f before="$(git rev-parse 72463da7)"
 ```
 
-`7703c7e8` has the flush constant instead of the
-[early poll](#cut-8-poll-the-flush-once-before-building-the-timed-wait), so the step
-from `stage-1` to the candidate is the price of that change.
+`before` names the candidate again, only to start the instruction job. Leave it out and
+set `cases` to repeat undecided cells.
 
 To attribute instructions to single cuts, run the stages from before the merge
 with `2ee07358` as the candidate. They cannot join the run above, since main has changed the
