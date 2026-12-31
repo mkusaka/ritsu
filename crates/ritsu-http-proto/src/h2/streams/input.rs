@@ -247,6 +247,13 @@ impl Streams {
             self.pay(Cost::Tiny)?;
         }
         let Some(i) = self.active(id)? else {
+            #[cfg(verus_only)]
+            proof! {
+                assert(*self == (Streams { rates: self.rates, ..*old(self) }));
+                assert(base(*old(self), *self));
+                assert(ledger(*old(self), *self, *f, Ok(Action::None)));
+                assert(cost(*old(self), *self, *f, Ok(Action::None)));
+            }
             return Ok(Action::None);
         };
         let result = match f.payload {
