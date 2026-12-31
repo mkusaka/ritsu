@@ -173,6 +173,12 @@ totals: 17
             self.assertIn('pass: reply1k-paced cpu_ns_request aarch64, 47 hosts', text.getvalue())
             with self.assertRaisesRegex(ValueError, 'same samples twice'):
                 h1.judge([first, first])
+            # Later hosts have nothing to measure in a repeat without a paced cell.
+            empty = [Path(tmp) / f'empty-{i}.csv' for i in range(2)]
+            for path in empty:
+                path.write_text(','.join(h1.FIELDS) + '\n')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(h1.judge([first, repeat, *empty]), 0)
 
     def test_late_start_costs_one_sample(self):
         late = [('get1-window', 3, 'present2')]

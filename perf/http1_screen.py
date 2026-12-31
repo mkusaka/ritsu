@@ -220,7 +220,7 @@ def load(paths, cases):
     rounds = tuple(map(str, range(ROUNDS)))
     for path in paths:
         text = path.read_text()
-        if text in contents:
+        if text in contents and text.count('\n') > 1:  # A host without a cell to measure writes only the header.
             raise ValueError(f'the same samples twice: {path}')
         contents.add(text)
         reader = csv.DictReader(text.splitlines())
