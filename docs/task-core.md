@@ -252,7 +252,7 @@ and report the gap rather than replacing it.
 | 6 | Close every [security row](task-core-stage2.md#security-at-rehearsal): repeat both audits, recheck present-core verdicts, pass each runtime test or its named successor, verify default limits and deadlines, pass Miri and settle shutdown and counter findings | | | Open |
 
 **How the better one is chosen,** fixed before any result is seen: for each cell and each value, take the median of the rounds on each host, then the median over the hosts, for the present core and for
-Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice. For condition 2 and the depth calibration the free runners use the [better control of the same host](task-core-swap-checks.md#opt-in-candidate) instead, from the second candidate on.
+Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice. For condition 2 and the depth calibration the free runners compare our arm with each of the two [on the same host](task-core-swap-checks.md#rule-of-the-free-runners) instead, and both comparisons have to hold, from the second candidate on.
 
 - The numbers for bursts in the second row are ratios to the present core. The [later two-worker comparison](task-core-shards.md#controlled-comparison-with-two-workers) also measures single requests.
 - **If all connections start on one worker,** the measure is Tokio. In Tokio and in the new core one task accepts all connections in any case, so the usual cell with busy connections already is that

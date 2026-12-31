@@ -11,7 +11,7 @@ from statistics import median, quantiles
 
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
-    DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, TAILS,
+    DEPTH, DEPTH_ARMS, DEPTH_ONE, MICRO, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
 from protocells import CELLS, SHIPPED
@@ -21,6 +21,9 @@ ARCHES = ('x86_64', 'aarch64')
 CONTROLS = ('ritsu', 'tokio')
 ARMS = (*CONTROLS, *CANDIDATES)
 SERVICE_ARMS = ('present', 'tokio', 'candidate')
+UNSEEN = ('# A smaller loss can pass. Found in 90% of the screens of recorded x64 rounds: small-load CPU 4.0%, depth CPU 3.4%, '
+          'p99 3.6% and rate 2.4%, protocol CPU 12% and p99 13 to 19%, tail-busy p99.9 21%.\n'
+          '# Unknown on ARM64: read replacement_power.py on its own rounds before a verdict.')
 OVERLOAD_MEMORY = ('heap_bytes', 'client_heap_bytes', 'rss_bytes', 'client_rss_bytes', 'free_bytes')
 
 
@@ -56,10 +59,7 @@ def quiet(values):
 
 
 def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, minimum=5):
-    """Keep common rounds, select a reference from controls only, then read our arm.
-
-    With best='host' the reference is the better control of the same host, and our arm is the
-    median over the rounds of its ratio to that control. Free hosts have different CPUs."""
+    """Keep common rounds, select a reference from controls only, then read our arm."""
     summary = {}
     for host, rounds in sorted(hosts.items()):
         matches = [row for row in rounds.values() if all(
@@ -68,8 +68,6 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, m
         if len(matches) < minimum:
             continue
         if not hard and any(not quiet([r[a][m] for r in matches]) for a in arms[:2] for m in metrics):
-            continue
-        if best == 'host' and any(not num(r[a][m]) for r in matches for a in arms[:2] for m in metrics):
             continue
         if again and any(
             any(not num(r[arms[2]][m]) for r in matches)
@@ -87,17 +85,40 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None, m
             continue
         for columns, matches in summary.values():
             p, t, c = columns[metric]
-            if best == 'host':
-                control = arms[(t < p) if direction == '<' else (t > p)]
-                p = 1
-                c = median(num(r[arms[2]][metric]) / num(r[control][metric]) for r in matches)
-            elif best:
+            if best:
                 p, t, _ = medians[metric]
             ref = t if best == 'tokio' else (min(p, t) if direction == '<' else max(p, t)) if best is True else p
             bound = max(floor, fraction * ref)
             values = [num(r[arms[2]][metric]) for r in matches] if hard else [c]
             failed |= any(v > bound if direction == '<' else v < bound for v in values)
     return MISS if failed else PASS if enough else OPEN, medians, {h: cols for h, (cols, _) in summary.items()}
+
+
+def screened(hosts, arms, metrics, valid, *, count, both=False, again=None):
+    """The rule of the free runners. Their hosts differ up to twofold, and one of them proves nothing.
+
+    Each control is judged by itself: the ratio of the medians of a host, then the median over the
+    hosts. Picking the better control on each host would bias the reference against our arm. Of
+    `count` hosts and SCREEN_ROUNDS rounds, 90% and 80% have to be valid. Without `both` the limit
+    applies to the present core only, and the ratio to Tokio is reported."""
+    summary = {}
+    names = (*arms, again) if again else arms
+    for host, rounds in sorted(hosts.items()):
+        matches = [row for row in rounds.values() if all(
+            a in row and not row[a].get('duplicate') and valid(row[a]) and all(num(row[a].get(m)) for m in metrics)
+            for a in names)]
+        if 5 * len(matches) >= 4 * SCREEN_ROUNDS:
+            summary[host] = {m: tuple(median(num(r[a][m]) for r in matches) for a in names) for m in metrics}
+    ratios = {m: tuple(median(c[m][2] / c[m][a] for c in summary.values()) for a in range(2)) for m in metrics} if summary else {}
+    # A host that left no artifact counts as well.
+    status = PASS if 10 * len(summary) >= 9 * max(count, len(hosts)) else OPEN
+    if status == PASS and again and any(abs(median(c[m][3] / c[m][2] for c in summary.values()) - 1) > .03 for m in metrics):
+        status = OPEN
+    if status == PASS and any(
+            (r > limit if direction == '<' else r < limit)
+            for m, (direction, limit, _) in metrics.items() for r in ratios[m][:2 if both else 1]):
+        status = MISS
+    return status, ratios, summary
 
 
 class Evidence:
@@ -151,7 +172,7 @@ class Evidence:
             depth = group == 'any' and arms == DEPTH_ARMS
             confirmation = group == 'any' and arms == CONFIRMATION_ARMS and rounds == 8
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
-                    or (not (depth or confirmation) and set(arms) != set(ARMS))):
+                    or (not (depth or confirmation) and not set(CONTROLS) < set(arms) <= set(ARMS))):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
             if group != 'micro' and int(meta['window']) != 10000:
@@ -191,7 +212,7 @@ class Evidence:
                     or meta.get('present') != self.revision or meta.get('smoke')
                     or meta.get('arch') not in ARCHES or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5
                     or not meta.get('server_cpus') or not meta.get('client_cpu')
-                    or meta['client_cpu'] in meta['server_cpus'].split(',')):
+                    or {meta['client_cpu'], meta.get('second_client_cpu')} & set(meta['server_cpus'].split(','))):
                 return
             if not protocol:
                 if meta.get('cycles') != (OVERLOAD_CYCLES if path.stem == 'overload' else MEMORY_CYCLES):
@@ -268,6 +289,17 @@ class Evidence:
             for label, columns in [*hosts.items(), ('all', medians)]:
                 values = ', '.join(f'{m} ' + '/'.join(f'{v:.4g}' for v in vals) for m, vals in columns.items())
                 print(f'#   {label}: {values}')
+        return status
+
+    def screen(self, key, metrics, valid, *, count=STAGE2_HOSTS, arms=None, **kwargs):
+        status, ratios, hosts = screened(self.samples.get(key, {}), arms or self.arms, metrics, valid, count=count, **kwargs)
+        if ratios:
+            print(f'# {key}: {status}, {len(hosts)} valid hosts of {count}; candidate to present/Tokio, median and range:')
+            for m, limit in metrics.items():
+                each = [[c[m][2] / c[m][a] for c in hosts.values()] for a in range(2)]
+                over = sum(any(r > limit[1] if limit[0] == '<' else r < limit[1] for r in pair) for pair in zip(*each))
+                print(f'#   {m}: ' + ' / '.join(f'{r:.3f} ({min(e):.3f}-{max(e):.3f})' for r, e in zip(ratios[m], each))
+                      + f', limit {limit[0]} {limit[1]}, {over} hosts outside it')
         return status
 
     def census_cell(self, key, phases, valid):
@@ -392,8 +424,9 @@ def judge(e):
     cases = [('spread', 'arm64', w, 'closed, 1,000') for w in (8, 12)]
     conditions = [
         ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{e.candidate}@h32') for k in cases)),
-        ('2 CPU/reply, bursts and single arrivals', combine(e.cell(
-            ('any', a, 2, case), best_cpu, lambda row: small_load_ok(row, case.startswith('burst')), best='host')
+        ('2 CPU/reply, bursts and single arrivals', combine(e.screen(
+            ('any', a, 2, case), best_cpu, lambda row: small_load_ok(row, case.startswith('burst')),
+            count=STAGE1_HOSTS, both=True)
             for a in ARCHES for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'))),
         ('3 busy throughput, including one accept task', combine(e.cell(k, best_rate, busy, best=b, again=f'{e.candidate}@h32')
                                                                  for k in cases for b in (True, 'tokio'))),
@@ -425,20 +458,21 @@ def judge(e):
             if k in e.samples:
                 failed = any(num(r.get('candidate', {}).get('errors')) not in (None, 0)
                              for host in e.samples[k].values() for r in host.values())
-                statuses.append(MISS if failed else e.cell(k, metrics, checked_protocol, arms=SERVICE_ARMS))
+                statuses.append(MISS if failed else e.screen(k, metrics, checked_protocol, arms=SERVICE_ARMS))
         return combine(statuses)
 
     protocols = combine(protocol(*k) for k in itertools.product(ARCHES, SHIPPED, CELLS, ('closed', 'paced')))
-    tail = combine(e.cell(('any', a, 2, case[0]), {'p999_us': slower},
-                          lambda r: load_ok(r, spinning=True, tail=True)) for a in ARCHES for case in TAILS)
-    bursts = combine(e.cell(('swap', a, 2, 'burst-after-rest'), {'burst_last_p99_us': slower},
+    tail = combine(e.screen(('any', a, 2, case[0]), {'p999_us': slower}, lambda r: load_ok(r, spinning=True, tail=True),
+                            count=TAIL_BUSY_HOSTS if case[0] == 'tail-busy' else STAGE2_HOSTS)
+                   for a in ARCHES for case in TAILS)
+    bursts = combine(e.screen(('swap', a, 2, 'burst-after-rest'), {'burst_last_p99_us': slower},
                             lambda r: r.get('isolated') and has(r, 'burst_send_p99_us', 'burst_first_p99_us', 'burst_max_us',
                                                                'replies', 'client_cpu_share') and num(r['replies']) == 800
                             and num(r['burst_send_p99_us']) < 1000 and num(r['client_cpu_share']) <= .9) for a in ARCHES)
-    quota = combine(e.cell(('quota', a, 2, scene), dict(p99_us=slower, p999_us=slower, cpu_us=slower, per_second=fewer),
+    quota = combine(e.screen(('quota', a, 2, scene), dict(p99_us=slower, p999_us=slower, cpu_us=slower, per_second=fewer),
                            lambda r: load_ok(r, spinning=True, quota=scene == 'quota-half-cpu'))
                     for a in ARCHES for scene in ('quota-one-cpu', 'quota-half-cpu'))
-    crowded = combine(e.cell(('quota', a, 2, 'quota-two-cpus'), dict(p99_us=slower), lambda r: load_ok(r, spinning=True))
+    crowded = combine(e.screen(('quota', a, 2, 'quota-two-cpus'), dict(p99_us=slower), lambda r: load_ok(r, spinning=True))
                       for a in ARCHES)
     idle = combine(e.cell(('swap', a, w, scene),
                           {'cpu_ms_per_second': ('<', 1.1, 1), 'activations_per_second': ('<', 1.1, 2)},
@@ -483,10 +517,10 @@ def judge(e):
         if case.startswith(('spawn-', 'ping-pong-', 'channel-')):
             e.cell(('micro', a, 2, case), {'ns': slower}, lambda r: True)  # Report-only timings.
     depth_metrics = best_cpu | best_p99 | {'per_second': ('>', .98, 0)}
-    depth = combine(e.cell(('depth', a, w, scene), depth_metrics,
+    depth = combine(e.screen(('depth', a, w, scene), depth_metrics,
                            lambda row: busy(row) and row.get('isolated') and 0 < num(row['client_busiest']) < .9
                            and has(row, 'busy_workers') and num(row['busy_workers']) >= w * .9,
-                           best='host', again=f'{e.candidate}@h32')
+                           count=STAGE1_HOSTS, both=True, again=f'{e.candidate}@h32')
                     for a, w, scenes in (('x86_64', 1, DEPTH_ONE), ('aarch64', 2, DEPTH)) for scene in scenes)
     confirmation_cpu = combine(e.cell(('confirmation', a, 2, case), best_cpu,
                                      lambda row: small_load_ok(row, burst=False), minimum=3,
@@ -523,7 +557,8 @@ def main():
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.revision) or any(not p.is_dir() for p in args.roots):
         parser.error('use a full checkout revision and existing artifact directories')
     print(f'# Opt-in screen at {args.revision}; not a public-core adoption verdict.')
-    print('# Shared is the main candidate. Own queues are an independent alternative for 8+ workers only.')
+    print('# Shared is the main candidate and decides. Own queues are an arm of the paid cells at 8 and 12 workers only.')
+    print(UNSEEN)
     results = []
     for candidate in CANDIDATES:
         print(f'\n# {candidate}')
@@ -536,7 +571,7 @@ def main():
         for (name, s), (_, o) in zip(shared, owned, strict=True):
             print(f'| {name} | {s} | {o} |')
     dispositions = [combine(value for _, value in conditions + screens) for conditions, screens in results]
-    return 0 if PASS in dispositions else 1 if all(v == MISS for v in dispositions) else 2
+    return 0 if PASS in dispositions else 1 if dispositions[0] == MISS else 2
 
 
 if __name__ == '__main__':

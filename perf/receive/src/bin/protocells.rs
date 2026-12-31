@@ -902,7 +902,7 @@ fn main() -> Result<()> {
             MAX_CONNECTIONS,
             false,
         ),
-        [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke]
+        [mode, name, up, down, cert, port, lanes, requests, rate, fresh, smoke, threads]
             if mode == "client" =>
         {
             let load = Load {
@@ -913,7 +913,7 @@ fn main() -> Result<()> {
                 smoke: smoke.parse()?,
             };
             assert!(load.lanes > 0 && load.requests >= load.lanes);
-            tokio_runtime(1)?.block_on(client(
+            tokio_runtime(threads.parse()?)?.block_on(client(
                 Cell::parse(name, up, down)?,
                 port.parse()?,
                 cert,

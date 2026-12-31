@@ -73,9 +73,7 @@ PROTOTYPES.update(dict.fromkeys(CANDIDATES, "proto-candidate"))
 # First parent of the earlier-confirmation merge; both layouts keep the same hold.
 CONFIRMATION_BASE = "ae5e709dd364514f16b880b2e687ff364db9180375717104c9054509438e9949"
 CONFIRMATION_FIXED = "proto-lazy"
-CONFIRMATION_ARMS = (CONFIRMATION_FIXED, *CANDIDATES,
-                     *(f"{arm}+{CONFIRMATION_BASE}" for arm in CANDIDATES),
-                     *(f"{arm}@h32" for arm in CANDIDATES))
+CONFIRMATION_ARMS = (CONFIRMATION_FIXED, CANDIDATE, f"{CANDIDATE}+{CONFIRMATION_BASE}", f"{CANDIDATE}@h32")
 CONFIRMATION_CELLS = "blocked-worker(-first|-series)?|busy-worker(-paced)?|single-5000(-64)?"
 PROTOTYPES[FEW] = "proto-lazy,ritsu-core-proto/few-cpus"
 PROTOTYPES[FEW_SHARDS] = "proto-shards,ritsu-core-proto/few-cpus"
@@ -461,7 +459,9 @@ HOLD_CELLS = {"blocked-worker-active": "rescue-active", "blocked-worker-rest": "
 RESCUE_STARTS = 500
 DEPTH = {"closed-166-64": 166, "closed-250-64": 250}
 DEPTH_ONE = {"closed-83-64": 83, "closed-125-64": 125}
-DEPTH_ARMS = ("ritsu", "tokio", *CANDIDATES, *(f"{arm}@h32" for arm in CANDIDATES))
+DEPTH_ARMS = ("ritsu", "tokio", CANDIDATE, f"{CANDIDATE}@h32")
+# The paired cells of the replacement on free runners: rounds, and hosts for each cell.
+SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS = 10, 10, 15, 25
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
            "per_second": "replies per second", "mean_us": "mean, us", "p50_us": "p50, us", "p90_us": "p90, us", "p99_us": "p99, us",
            "p999_us": "p99.9, us", "cpu_us": "server CPU per reply, us"}
