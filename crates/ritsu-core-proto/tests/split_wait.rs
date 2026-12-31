@@ -47,9 +47,8 @@ fn race(fault: Fault, foreign: bool) {
         let scan = thread::spawn(move || {
             let mut d = active.lock().unwrap();
             if d.stopped && fault != Fault::IgnoreStop {
-                return;
+                return None;
             }
-            assert!(!d.stopped, "pop after stop acknowledgement");
             if fault == Fault::SharedBell {
                 d.bell = false;
             }
@@ -57,11 +56,9 @@ fn race(fault: Fault, foreign: bool) {
                 d.ready -= 1;
                 d.detached += 1;
             }
-            assert_eq!(d.detached, 1, "live foreign shard skipped");
             // A second batch must still be visible without another arrival.
             let readable = d.ready > 0 && fault != Fault::EdgeOnly;
-            assert!(readable, "partial drain lost idle readiness");
-            drop(d);
+            Some((d.stopped, d.detached, readable))
         });
         {
             let mut d = driver.lock().unwrap();
@@ -75,7 +72,12 @@ fn race(fault: Fault, foreign: bool) {
             d.detached
         };
         park.join().unwrap();
-        scan.join().unwrap();
+        // Check faults after both joins: a panic in a child can unwind Loom's scheduler.
+        if let Some((stopped, detached, readable)) = scan.join().unwrap() {
+            assert!(!stopped, "pop after stop acknowledgement");
+            assert_eq!(detached, 1, "live foreign shard skipped");
+            assert!(readable, "partial drain lost idle readiness");
+        }
         let d = driver.lock().unwrap();
         assert!(!d.parked || d.bell, "lost retirement bell");
         assert_eq!(d.detached, acknowledged);
