@@ -101,6 +101,20 @@ fn lasting_work(s: &mut State, clock: &mut Cadence, before: &[u32], stable: &[u3
     due + retry_due
 }
 
+// A funded head after a find or rearm and its changed-turn confirmation.
+// This is requested wait time, not the time for the thief to start the child.
+fn held_pair(clock: &mut Cadence, hold: u8) -> (us: u64)
+    requires old(clock).left >= 2, old(clock).saved >= 2, old(clock).held_us == arming::HEAD_US,
+    ensures us == 900, final(clock).left == hold,
+{
+    let first = clock.micros();
+    clock.sampled(false, true, hold);
+    let second = clock.micros();
+    assert(second > 100);
+    clock.sampled(true, false, hold);
+    first + second
+}
+
 // A quiet look can demote the last fast interval but cannot disarm an awake
 // gate. In the all-awake case a repeated observation still collects I/O.
 fn quiet_sample(s: &mut State, clock: &mut Cadence, now: &[u32]) -> (due: u64)

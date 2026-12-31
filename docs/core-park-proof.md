@@ -179,7 +179,9 @@ number of workers in range and any legal next step:
 * With `adaptive-lookout`, a mixed sample with an observed awake owner and
   movable work cannot enter rest. If the turn matches, it requests help and
   refreshes the selected fast budget. A changed turn consumes the current
-  tick; only a slow look can request a fast confirmation. The witness takes
+  tick; only a slow look can add a fast confirmation. With saved credit an
+  existing held tick can come earlier: `held_pair` checks 750 + 150 µs of
+  requested waits for a funded head followed by a retry. The witness takes
   both samples and confirms a persistent observed stall within two fast
   intervals if at least two held ticks remain, or a slow plus a fast interval
   at any cadence. A quiet sample can demote the last fast tick without

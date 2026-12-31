@@ -421,6 +421,7 @@ row itself only when new evidence confirms or refines it.
 | 0387 | 2026-12-31 | Verify locked decisions before modelling the surrounding calls | adopted | Borrow prophecies, effect bounds and bit vectors connect 3 more production decisions in 51 added proof lines without assuming callback delivery or native atomic histories. | [Trials](verus-features.md#four-production-trials) |
 | 0388 | 2026-12-31 | Commit a stock credit only against the checked word | adopted | Two conserved cuts lost 2^31 available units when credit carried into the stop bit. Use one load and strong CAS or keep the credit centrally. This removes the carry without lowering room capacity; contested updates can take the room lock. | [Stock proofs and tests](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check) |
 | 0389 | 2026-12-31 | Lengthen the prototype worker patrol from 1 ms to 4 ms to reduce activations after rest | rejected | In the count trial it removed 53 activations over 100 one-peer bursts but added 173 over 100 eight-peer bursts without reducing lookout returns, and the longer interval spends worker-help latency. | [Cost map and wake counts](cost-map.md#after-rest-what-to-count-before-changing-the-scheduler) |
+| 0390 | 2026-12-31 | Advance the held head and changed-turn confirmation to 750 and 150 µs | open | Two full waits cost 2.15–2.44 ms at series p99; advancing only the second still predicts 1.59 ms on one host, so spend saved credit on both without changing the look budget. | [Trial](lookout-confirmation.md) |
 
 ## Sources that disagree
 

@@ -190,7 +190,8 @@ def check_delivery():
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
             "let mut first = true; let mut cadence = Cadence::new(true); let adaptive = lookout_watches(self.watch); "
             "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
-            "let interval = Duration::from_millis(cadence.millis()); while !gate.stopped { "
+            "let interval = Duration::from_micros(cadence.micros()); if interval < Duration::from_millis(1) { start = Instant::now(); } "
+            "while !gate.stopped { "
             "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
             'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
             "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "

@@ -68,7 +68,11 @@ impl Shared {
         let mut gate = state.lock().unwrap();
         let mut start = Instant::now();
         loop {
-            let interval = Duration::from_millis(cadence.millis());
+            let interval = Duration::from_micros(cadence.micros());
+            if interval < Duration::from_millis(1) {
+                // Do not charge scanning or a callback against the short observation gap.
+                start = Instant::now();
+            }
             while !gate.stopped {
                 // No absolute deadline to overflow. Ignore spurious wakes.
                 let left = interval.saturating_sub(start.elapsed());
