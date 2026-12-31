@@ -8,11 +8,7 @@ on:
         required: true
         type: string
       present:
-        description: Full commit ID of the matched control, an ancestor of the candidate without its cuts
-        required: true
-        type: string
-      main:
-        description: Full commit ID of the current main reference
+        description: Full commit ID of the matched control, an ancestor of the candidate. The same commit checks the screen itself
         required: true
         type: string
       cases:
@@ -31,10 +27,11 @@ jobs:
   measure:
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        host: [1, 2, 3]
+        # Hosts after the tenth measure only the paced cells.
+        host: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
         include:
           - runner: ubuntu-24.04
             arch: x86_64
@@ -48,53 +45,48 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$SCREEN_RUST" --profile minimal
-      - name: Build the candidate, matched control and main with the same fixture
+      - name: Build the candidate and the matched control twice with the same fixture
         env:
           CANDIDATE: ${{ inputs.candidate }}
           PRESENT: ${{ inputs.present }}
-          MAIN: ${{ inputs.main }}
           EXPECTED_ARCH: ${{ matrix.arch }}
+          HOST: ${{ matrix.host }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          for rev in "$CANDIDATE" "$PRESENT" "$MAIN"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
+          for rev in "$CANDIDATE" "$PRESENT"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
           git merge-base --is-ancestor "$PRESENT" "$CANDIDATE"
-          git merge-base --is-ancestor "$MAIN" origin/main
           mkdir -p control results
           {
-            git rev-parse HEAD "$CANDIDATE" "$PRESENT" "$MAIN"
+            git rev-parse HEAD "$CANDIDATE" "$PRESENT"
             rustc "+$SCREEN_RUST" -Vv
             uname -srm
             lscpu
             taskset -pc $$
           } > results/environment.txt
           src=perf/connmem
-          for arm in candidate present main; do
+          # A build at another path has other bits. So the layout differs by arm and by host.
+          for arm in present candidate present2 candidate2; do
             case $arm in
-              candidate) rev=$CANDIDATE ;;
-              present) rev=$PRESENT ;;
-              main) rev=$MAIN ;;
+              candidate*) rev=$CANDIDATE ;;
+              present*) rev=$PRESENT ;;
             esac
-            tree="control/$arm-src"
+            tree="control/$HOST-$arm-src"
             mkdir -p "$tree"
             git archive "$rev" | tar -x -C "$tree"
             mkdir -p "$tree/$src/src/bin"
             cp "$src/src/bin/h1_screen.rs" "$tree/$src/src/bin/"
-            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target/$arm"
-            cp "screen-target/$arm/release/h1_screen" "control/$arm"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target/$HOST-$arm"
+            cp "screen-target/$HOST-$arm/release/h1_screen" "control/$arm"
           done
-          cmp "control/candidate-src/$src/Cargo.lock" "control/present-src/$src/Cargo.lock"
-          sha256sum control/{candidate,present,main} >> results/environment.txt
-          if cmp -s control/present control/candidate; then
-            echo 'Present and candidate unexpectedly produced the same binary' >&2
-            exit 1
-          fi
+          cmp "control/$HOST-candidate-src/$src/Cargo.lock" "control/$HOST-present-src/$src/Cargo.lock"
+          sha256sum control/{present,candidate,present2,candidate2} >> results/environment.txt
       - name: Verify the fixture and rotate within each host
         env:
           HOST: ${{ matrix.host }}
           CASES: ${{ inputs.cases }}
         run: |
           python3 -B perf/test_http1_screen.py
-          args=(control/present control/candidate control/main "$HOST")
+          args=(control/{present,candidate,present2,candidate2} "$HOST")
           python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" --smoke
           python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" > results/samples.csv
       - name: Count server work outside the timing window

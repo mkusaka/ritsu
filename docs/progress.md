@@ -4578,6 +4578,11 @@ Next: which greatest age does HTTP/2 need before its driver becomes public?
 The first HTTP/2 screen has no verdict, because its peers and not the servers were at their
 limit on every host. Both HTTP screens now follow [one method](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2):
 one CPU for the server, a cheap HTTP/2 peer, and a judge that lists every invalid cell. Tests of
-the judge, the wire format and the fixtures pass. There is no new timing yet.
+the judge, the wire format and the fixtures pass. On the runners the peers stayed under their limits in all but a few rounds.
 
-Next: do the peers stay under 80% on the free runners, and does the duplicate stay in its limits?
+Both runs failed, but so would a second build of the control's own commit have. The
+[new rules](http2-measure.md#rules) use two builds of each commit and the median over 25 or 10 hosts. Redrawn from
+the recorded rounds, a screen without a change passes in at least 95% of the cases and a CPU loss of 5% is found
+in at least 95%. No run has used them.
+
+Next: does a screen of the control against itself pass?
