@@ -458,6 +458,24 @@ commit wrote a second copy; the control and pump-only cut write once.
 Keep `Whole::step` within the `flush` wait even if the ready case could
 use less polling.
 
+## Cut 12: reserve masking keys only on the client
+
+Servers never mask outgoing frames. Put the role check before counting
+fragments for the key reservation and before reserving control-frame keys.
+The encoder and `Frames::append` still choose the same fragment boundaries.
+For clients the same verified count and key reservation run before any
+frame is accepted, and load still stops on a reservation error. There is
+no new state or API. The one-byte-stream test already sends and echoes
+empty, text and binary messages on both roles, with fragmentation both
+on and off.
+
+In a Stable 1.101.0 Linux arm64 assembly probe, the server branch from
+`Outbound::queue_checked` entry to the first append instruction visits
+34 → 13 instructions including the old reservation wrapper, which did a
+fragment-count division before learning that it was on the server. This
+predicts a small fixed saving, not new server counts or a change in wire
+bytes or allocation.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -469,11 +487,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-9`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-10`) in addition to the
 original control, candidate and reference. Use the same registry cache but
 separate Cargo target directories for each revision in both jobs. A local
 control/candidate probe once reused the control's binary when both source

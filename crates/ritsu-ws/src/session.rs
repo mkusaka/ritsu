@@ -423,9 +423,11 @@ impl Outbound {
     /// Append immediately after `has_room` succeeded, without an intervening state change.
     pub(crate) fn queue_checked(&mut self, payload: Payload<'_>) -> Result<(), Error> {
         let bytes = payload.as_bytes();
-        let frames = outgoing::needed(bytes.len(), self.fragment_size);
         // The only step that can fail comes before the first change.
-        self.reserve_keys(frames)?;
+        if self.role == Role::Client {
+            self.keys
+                .reserve(outgoing::needed(bytes.len(), self.fragment_size))?;
+        }
         let opcode = match payload {
             Payload::Text(_) => Opcode::Text,
             Payload::Binary(_) => Opcode::Binary,
@@ -434,13 +436,6 @@ impl Outbound {
             .append(&mut self.keys.0, bytes, self.fragment_size, opcode);
         self.accepted += 1;
         Ok(())
-    }
-
-    fn reserve_keys(&mut self, count: usize) -> io::Result<()> {
-        match self.role {
-            Role::Client => self.keys.reserve(count),
-            Role::Server => Ok(()),
-        }
     }
 
     /// Prepare the next frames if the chunk is finished. Return whether there is
@@ -459,9 +454,11 @@ impl Outbound {
             outgoing::Next::Idle => return Ok(false),
             outgoing::Next::Load => {}
         }
-        if let Err(error) = self.reserve_keys(self.frames.pongs.len() + 2) {
-            self.halt(Stop::Io(error.kind()));
-            return Err(error.into());
+        if self.role == Role::Client {
+            if let Err(error) = self.keys.reserve(self.frames.pongs.len() + 2) {
+                self.halt(Stop::Io(error.kind()));
+                return Err(error.into());
+            }
         }
         let mut bytes = chunk.recycle();
         // Do not keep the memory of an unusually large message.
