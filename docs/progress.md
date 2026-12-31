@@ -4533,3 +4533,31 @@ free pages peaked at 32.4 MiB on Tokio, 24.7 on the candidate and 16.5 on the pr
 core. [Cause, limits and reasons](task-core-swap-checks.md#allocator-pages-in-the-overload-check).
 These are tests and observations on one machine. Next: the paired run on x64 and
 ARM64 with allocator readings.
+
+## 2026-12-31 — Rounds 28 and 29 on main, and a candidate for the core
+
+Main is at `4056221c`. [Its full Checks](https://github.com/mkusaka/ritsu/actions/runs/52930703159)
+passed on Linux and macOS. The Windows job was still waiting for a runner
+when this was written.
+
+Merged, each with its own section or page:
+
+- Checks of the production code by tools that do not share Verus's assumptions:
+  [Kani, GenMC, herd7, Flux, Prusti, Creusot and Aeneas](checkers.md), five
+  [system models](system-models.md) and an [inventory of atomic accesses](atomic-accesses.md).
+- Repairs: a [guarded stock credit](core-park-proof.md#stock-and-line-obligations-before-the-weak-memory-check),
+  [idle HTTP/1 probes](#interrupted-http1-idle-probes) that take neither an interruption nor
+  a poll without an answer for silence, and HTTP/2 handlers that
+  [see their flushed reply](http2-output-proof.md#shutdown-and-control-selection) after a clean disconnect.
+- Measurements and jobs: [memory of held HTTPS connections](https-memory.md),
+  the [cost map](cost-map.md) and the [protocol, memory and overload checks](task-core-swap-checks.md)
+  for the replacement.
+
+The present core stays the default. A candidate for the replacement is frozen at
+[`48a3162f`](https://github.com/mkusaka/ritsu/tree/exp/replacement-candidate), with shared
+queues first and owned queues for eight and more workers. Its smoke jobs, the long soak and the paired
+[HTTP/1.1 screen](../.github/workflows/http1-cost.yml) of a separate branch are started and
+have no result yet. Proofs, bounded models, tests and timings are kept apart on the linked pages.
+
+Next: do the smoke jobs and then the screens of exactly this candidate meet the
+[replacement conditions](task-core.md#conditions-for-replacing-the-present-core)?
