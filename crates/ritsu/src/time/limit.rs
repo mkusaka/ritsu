@@ -116,7 +116,8 @@ impl<F: Future> Future for Limited<F> {
         let mut this = self.project();
         let operation = this.operation.as_mut().as_pin_mut();
         let operation = operation.expect("polled after completion");
-        // Without budget an operation yields, whether or not it is ready.
+        // Without budget an operation yields, whether or not it is ready. `attempt`
+        // in ritsu-http and in ritsu-ws repeat more often, see decision 0386.
         let spent = crate::coop::exhausted() && !matches!(this.limit, Limit::Over);
         let result = std::task::ready!(poll_race(operation, this.limit.timer(), cx));
         if spent && result.is_err() {

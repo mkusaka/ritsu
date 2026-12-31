@@ -2,11 +2,13 @@
 //! framing or I/O. Drive one decoder in wire order, including refused streams.
 mod bits;
 pub(crate) mod bounds;
-#[cfg(test)]
+#[cfg(any(test, kani))]
 mod codes;
 mod decode;
 mod encode;
 mod huffman;
+#[cfg(kani)]
+mod kani_hpack;
 mod tables;
 #[cfg(test)]
 mod tests;

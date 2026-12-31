@@ -9,6 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Mutate the production transitions, not the history or its contracts.
 mkdir -p "$tmp/streams/proofs" "$tmp/streams/src/h2/streams"
 cp crates/ritsu-http-proto/proofs/h2_streams.rs "$tmp/streams/proofs/"
+ln -s "$PWD/crates/verus-async" "$tmp/verus-async"
 for rule in burst refill routing progress deadline padding replay retirement epoch ends cut release grant debit adjust \
     exhausted threshold scope force defer remote capacity terminal cleanup second_end \
     lookup unread queued commit writable suffix preserve slots stop forgotten reopen dispatch late body_end cancel_key settings payment probe index peer wire underflow; do

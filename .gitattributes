@@ -4,3 +4,5 @@ docs/proof-gaps.txt merge=union
 docs/decisions.md merge=union
 # Inputs of the fuzz targets are bytes, also where they look like text.
 fuzz/corpus/** -text
+# The replay tests include these paths and split them at empty lines, also on Windows.
+scripts/models/*.trace text eol=lf

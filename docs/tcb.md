@@ -35,6 +35,11 @@ logic or generated code. Inspect safety comments on every change.
   exhaustive coverage of compiled production interleavings.
 
 - [Blocking histories](blocking-proof.md#permit-histories) assume each semaphore has its own authority and its adapter moves the matching guard once. `independent_work_classes` checks routing; `a_failed_thread_start_matters_only_without_any_thread` and `delivery_drop_returns_a_credit_before_exposing_an_owned_permit` exercise refusal and unwind. The clients supply caught results, receiver loss and implicit drops, not compiler cleanup or the interleaving between unlock and release. `it_serves_every_executor_and_returns_panics`, `cancelled_write_retains_capacity_without_side_effects`, `abandoned_response_releases_single_flight_credit` and `repeated_file_drain_closes_all_handles_and_preserves_replies` exercise those paths. [Service cuts](blocking-proof.md#between-unlock-and-notification) trust that each successful start supplies one worker, a selected waiter leaves the parked count, wait registration and unlock are atomic, and callers eventually deliver the notices decided under the lock. The fixed inbox has only blocking readers. `jobs_racing_idle_exits_all_run`, `a_failed_resize_preserves_the_backlog_for_retry` and `abandoned_drain_preserves_admitted_jobs_and_rejects_waiters` exercise these edges. Each claimed `FnOnce` must carry its own unanswered sender through publication or close before worker return; `notification_and_payload_panics_do_not_kill_worker`, `discarded_output_can_unwind_before_drain` and `rejected_jobs_return_with_their_captures` exercise the adapter. Neither the tests nor the history client establish scheduling fairness or compiler unwind cleanup.
+- [Poll and work proofs](proof-kit.md#what-remains-trusted) assume complete
+  per-cut resource inventories and faithful projections of work and grants.
+  `Source` preserves the current waker identity, reports a fresh confirmation
+  on a clean zero read and supplies the current registration or committed
+  self-wake on suspension. A checkpoint interruption is not an empty read.
 - [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
   may remove plaintext, exactly the returned prefix, and return zero only
   on authenticated close for a nonempty destination. `process` and `deferred`
@@ -70,6 +75,21 @@ logic or generated code. Inspect safety comments on every change.
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
+- [Unsplit TLS](tls-proof.md#unsplit-turn) assumes the adapter selects one
+  of the two live sides, holds the right lock during each exchange, and
+  retires and delivers detached wakers after unlocking. Callback progress
+  and unwinding are not verified by the no-unwind locked steps.
+- [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
+  word and strong CAS semantics, with no weak-memory theorem for stock
+  publication. The adapter supplies the matching role owner, the foreign
+  parker's mutex and condvar, real scan observations, and unique returned
+  units. A finite prefix work bound is not a wait bound. The
+  [packed-word proofs](packed-words.md) check field separation, not native
+  publication, full-generation reuse or a simultaneous view of multiple slots.
+  The stock scan additionally needs fewer than 2^32 returns to one part between
+  its observations; the readiness snapshot similarly relies on fewer than 2^27
+  reports. The [running checks](proof-gap-review.md#running-checks-for-the-first-class)
+  do not discharge those assumptions.
 - TLS `fanout::Dispatch` counts direct calls per delivery, excluding reentrant
   calls. The adapter must clone the right task, serialize the pair under the
   same mutex, unlock before handing each detached pair to `deliver` once,
@@ -190,19 +210,28 @@ capture. The loop cannot revoke a retained exchange or an upgraded stream.
 
 ### HTTP idle probe
 
-The [idle decision](http-client-proof.md#one-poll-input-check) trusts `now` to poll
-`fill` once under `unconstrained` and deliver that poll to `once`. The
-mapping from `Poll` to the ready callback result is checked. We trust
-`poll_fn` to return it and `check_idle` to supply that same stream to
-`observe` after its last response. Rust ownership and field privacy keep
-the borrow with the decision across pool checkout. The adapter inside
-`client` must use that borrow immediately in `transact`. The runtime
-installs `with_budget(None, ...)`, so `append_some` cannot defer at its Ritsu
-checkpoint. A budgeted poll would lose this distinction: `Option` carries no
-reason for Pending. Pinning, budget scope and restoration, cancellation-safe
-reads, accurate buffer observations and a stream that does not defer readable
-input for its own reasons are outside Verus. An arbitrary `AsyncRead` can
-violate that last assumption. No probe predicts what arrives after it.
+The [idle decision](http-client-proof.md#one-poll-input-check) trusts `probe` to
+poll one `fill` at most twice, a turn apart, with a waker of its own, to pass each `Poll` and the
+wakes during it to `look`, and to stop at the first answer. The mapping from
+there to the permit is checked. The [last look of the server](http-server-proof.md#wait-and-shutdown-boundaries)
+trusts `attempt` in the same way, with up to 256 turns. `check_idle` must supply that same stream to
+`observe` after its last response. Rust ownership and field privacy keep the
+borrow with the decision across pool checkout. The adapter inside `client` must
+use that borrow immediately in `transact`. Pinning, cancellation-safe reads and
+accurate buffer observations are outside Verus.
+
+The proof takes **a pending poll without a wake for a stream that has no input**.
+That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
+
+| Stream | Why | Checked by |
+| --- | --- | --- |
+| Ritsu sockets | An interrupted read and a checkpoint wake in the poll | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
+| TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
+| `FromTokio` | Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
+| TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
+| `FromFutures`, streams of the user | Nothing. The two cases look the same from outside | The documented rule only |
+
+No probe predicts what arrives after it.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
 pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_does_not_hide_stray_bytes`
 varies body reads. `an_unconstrained_probe_ignores_and_preserves_the_budget`
@@ -764,8 +793,14 @@ these transitions. `counters` tests idle rest and the first socket after
 it. The native `lookout` tests use the real queue, monotone clock and
 scheduler, including a departure with the worker watcher disabled. A
 sample describes the observed relaxed turn words only. Inferring a stall
-requires timely observations and no full wrap between them. Nonblocking
-kernel looks can overlap another nonblocking look, not a worker park.
+requires timely observations and no full wrap between them. Adaptive task
+help also uses a movable hint; the offer may be stale and grants no poll
+right before the ordinary queue-lock recheck. The [cadence and progress proofs](lookout-budget.md)
+use virtual time, matching loop cuts, an advancing clock, eventual lookout
+service, and returning callbacks. Confirming a lasting stall assumes a
+persistent observation and a spare sleeper, not eventual visibility or
+successful theft. Nonblocking kernel looks can overlap another nonblocking
+look, not a worker park.
 `net` tests concurrent delivery. Last exit, and a shutdown that leaves a
 worker behind, must stop collection before closing the driver. `shutdown`
 and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`

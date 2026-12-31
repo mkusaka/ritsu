@@ -8,6 +8,10 @@ use crate::stream::{self, State};
 use crate::{utf8::Utf8, CloseFrame, Message};
 use std::fmt;
 
+#[cfg(kani)]
+#[path = "frame/kani_frame.rs"]
+mod kani_frame;
+
 #[cfg(verus_only)]
 use vstd::{prelude::*, utf8::*};
 #[path = "frame/mask.rs"]

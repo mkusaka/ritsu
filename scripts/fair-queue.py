@@ -961,6 +961,7 @@ if __name__ == "__main__":
         (1, "take_signal(&mutstate.free).then", "true.then"),
         (1, "needs_budget(this.ticket,state.free)&&crate::coop::exhausted()", "false"),
         (1, "needs_budget(this.ticket,*free)", "false"),
+        (1, "ifready{Poll::Ready(commit_lease(&mutdelivery.0))}else{Poll::Pending}", "Poll::Pending"),
         (1, "ifready{crate::coop::spend();}", ""),
         (1, "rejoin(&mutself.pending,ticket,waker)", "rejoin(&mutself.pending,self.next,waker)"),
         (2, "admit_input(state.closed,free,input)", "admit_input(false,free,input)"),

@@ -1,7 +1,7 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
-    coop::{checkpoint, unconstrained},
+    coop::{checkpoint, unconstrained, yield_now},
     io::{append_some, AsyncRead, AsyncWrite},
     time::timeout,
 };
@@ -13,20 +13,21 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Wake, Waker},
     time::{Duration, Instant},
 };
 
 #[path = "transport_steps.rs"]
 mod steps;
-use steps::BUFFER;
+pub(crate) use steps::Look;
+use steps::{look, BUFFER};
 /// Memory that an idle connection keeps for each direction. Enough for most
 /// requests, so that they need no new memory.
 const IDLE: usize = 1024;
 /// Largest body copied behind its head if the stream takes several buffers.
 const SMALL: usize = 512;
 
-/// Notes a wake during a poll of [`Transport::probe`].
+/// Notes a wake during a poll of [`Transport::probe`] or [`attempt`].
 #[derive(Default)]
 struct Woken(AtomicBool);
 
@@ -34,6 +35,38 @@ impl Wake for Woken {
     fn wake(self: Arc<Self>) {
         self.0.store(true, Ordering::Release);
     }
+}
+
+/// Turns of the task that an attempt after its limit gets while it is interrupted.
+const REPEATS: usize = 256;
+
+/// As `timeout`, but a pending poll after the limit counts only if it did not
+/// wake its own task. Otherwise it was interrupted or gave way, and says nothing
+/// about the peer. A caller that was away can start with no time left.
+///
+/// `attempt` in the session of ritsu-ws is the same rule with a state that fits its
+/// futures, and `timeout` of ritsu gives one more turn only (decision 0370). A
+/// change of the rule belongs in all three.
+pub(crate) async fn attempt<F: Future>(
+    limit: Duration,
+    make: impl FnOnce() -> F,
+) -> Option<F::Output> {
+    let mut future = pin!(make());
+    if let Ok(output) = timeout(limit, future.as_mut()).await {
+        return Some(output);
+    }
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    for _ in 0..REPEATS {
+        // Bound first, because the context may not live across the wait.
+        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+        match look(poll, woken.0.swap(false, Ordering::AcqRel)) {
+            Look::Done(output) => return Some(output),
+            Look::Empty => return None,
+            Look::Unknown => yield_now().await,
+        }
+    }
+    None
 }
 
 /// One stream with its over-read input and its unsent output.
@@ -147,22 +180,25 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         append_some(&mut self.stream, &mut self.input, limit).await
     }
 
-    /// Look once for input without waiting. `None` means that the read waits, so
-    /// there is none. An interrupted read wakes its task and is pending without an
-    /// answer, also below TLS. It gets a second poll, and if that has no answer
-    /// either, the probe fails with `Interrupted`.
-    pub async fn probe(&mut self) -> Option<io::Result<usize>> {
+    /// Look once for input without waiting. A read that gave no answer gets a second
+    /// poll in the next turn, because one interruption should not cost a connection.
+    /// A task of Tokio that had no budget left has some again by then.
+    pub async fn probe(&mut self) -> Look<io::Result<usize>> {
         let mut fill = pin!(unconstrained(self.fill()));
         let woken = Arc::new(Woken::default());
         let waker = Waker::from(woken.clone());
+        let mut seen = Look::Unknown;
         for _ in 0..2 {
-            match fill.as_mut().poll(&mut Context::from_waker(&waker)) {
-                Poll::Ready(result) => return Some(result),
-                Poll::Pending if !woken.0.swap(false, Ordering::AcqRel) => return None,
-                Poll::Pending => {}
+            // A wake that came late, after the poll before, says nothing about this one.
+            woken.0.store(false, Ordering::Release);
+            let poll = fill.as_mut().poll(&mut Context::from_waker(&waker));
+            seen = look(poll, woken.0.load(Ordering::Acquire));
+            if !matches!(seen, Look::Unknown) {
+                break;
             }
+            yield_now().await;
         }
-        Some(Err(io::ErrorKind::Interrupted.into()))
+        seen
     }
 
     /// Send the pending output. The limit applies to each partial write.

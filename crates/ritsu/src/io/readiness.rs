@@ -33,6 +33,7 @@ macro_rules! driver_items {
     };
 }
 readiness_steps!(driver_items);
+#[cfg(feature = "retained-readiness")]
 generation_steps!(driver_items);
 #[cfg(any(target_os = "linux", test))]
 drain_steps!(driver_items);
@@ -59,21 +60,14 @@ impl Direction {
         std::mem::forget(wait);
     }
 
+    #[cfg(feature = "retained-readiness")]
     fn generation(&self, enrolled: bool) -> usize {
-        #[cfg(feature = "retained-readiness")]
-        {
-            // Inline overflow is lazy: publish its installation to a later report
-            // even when the notifier has not seen the OnceLock yet.
-            if cfg!(feature = "inline-readiness") && enrolled {
-                return self.reports.fetch_add(0, Ordering::AcqRel);
-            }
-            self.reports.load(Ordering::Acquire)
+        // Inline overflow is lazy: publish its installation to a later report
+        // even when the notifier has not seen the OnceLock yet.
+        if cfg!(feature = "inline-readiness") && enrolled {
+            return self.reports.fetch_add(0, Ordering::AcqRel);
         }
-        #[cfg(not(feature = "retained-readiness"))]
-        {
-            let _ = enrolled;
-            usize::MAX
-        }
+        self.reports.load(Ordering::Acquire)
     }
 
     pub(super) fn notify_guarded(&self) {
@@ -151,10 +145,16 @@ impl<T> Attempt<'_, T> {
     async fn run<R>(self, mut op: impl FnMut(&T, bool) -> io::Result<R>) -> io::Result<R> {
         coop::checkpoint().await;
         let mut listener = None;
+        // The control always rechecks; only the experiment needs a report sample in its future.
+        #[cfg(feature = "retained-readiness")]
         let mut missed = None;
         loop {
+            #[cfg(feature = "retained-readiness")]
             let seen = self.source.generation(listener.is_some());
+            #[cfg(feature = "retained-readiness")]
             let reuse = unchanged(missed.take(), seen);
+            #[cfg(not(feature = "retained-readiness"))]
+            let reuse = false;
             match op(self.fd, reuse) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {
                     retry_interrupted(self.failure.get().copied())?;
@@ -170,7 +170,10 @@ impl<T> Attempt<'_, T> {
                         coop::checkpoint().await;
                     } else {
                         listener = Some(self.source.futures.listen());
-                        missed = Some(seen);
+                        #[cfg(feature = "retained-readiness")]
+                        {
+                            missed = Some(seen);
+                        }
                     }
                 }
                 result => return result,
@@ -1013,6 +1016,54 @@ mod tests {
                     2
                 }
             );
+        }
+    }
+
+    // An idle check of ritsu-http tells the two apart by the wake.
+    #[test]
+    fn unconstrained_reads_wake_in_their_poll_only_if_interrupted() {
+        for polled in [false, true] {
+            // Only the async read retains a miss.
+            let idle = if cfg!(feature = "retained-readiness") && !polled {
+                1
+            } else {
+                2
+            };
+            for (interruptions, ready) in [(0, false), (0, true), (1, true), (2, true), (1, false)]
+            {
+                let (a, mut peer) = UnixStream::pair().unwrap();
+                let a = Async::new(a).unwrap();
+                if ready {
+                    peer.write_all(b"x").unwrap();
+                }
+                let calls = std::cell::Cell::new(0);
+                let read = |fd: &UnixStream| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() <= interruptions {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    byte(fd)
+                };
+                let mut state = PollState::new();
+                let mut read = std::pin::pin!(coop::unconstrained(async {
+                    if polled {
+                        poll_fn(|cx| a.poll_stream_read(&mut state, cx, read)).await
+                    } else {
+                        a.read_with(read).await
+                    }
+                }));
+                let count = Arc::new(Count::default());
+                let waker = Waker::from(count.clone());
+                let mut cx = Context::from_waker(&waker);
+                for done in 1..=interruptions {
+                    assert!(read.as_mut().poll(&mut cx).is_pending());
+                    assert_eq!((calls.get(), count.get()), (done, done));
+                }
+                assert_eq!(read.as_mut().poll(&mut cx).is_ready(), ready);
+                let last = if ready { 1 } else { idle };
+                assert_eq!(calls.get(), interruptions + last);
+                assert_eq!(count.get(), interruptions);
+            }
         }
     }
 

@@ -1,0 +1,51 @@
+name: System models
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  models:
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [Core, Handoff, Http2, Pool, Upgrade]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/bootstrap.sh --models
+      - run: python3 scripts/models/check.py --wide "$MODEL"
+        env:
+          MODEL: ${{ matrix.model }}
+          TLC_WORKERS: auto
+  core-cuts:
+    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        publishers: [2, 3]
+        workers: [2, 3]
+        own: ['true', 'false']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/bootstrap.sh --models
+      - run: python3 scripts/models/check.py --cut "$CUT" Core
+        env:
+          CUT: ${{ matrix.publishers }}-${{ matrix.workers }}-${{ matrix.own }}
+          TLC_WORKERS: auto
+  replay:
+    runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/bootstrap.sh --models
+      - run: cargo +stable test --locked -p ritsu-core-proto -p ritsu-http -p ritsu-ws --lib --test client --test system_model system_model
+      - run: cargo +stable run --locked --manifest-path scripts/models/stream/Cargo.toml --target-dir .tools/models/target
+      - run: bash scripts/models/delivery.sh 1000

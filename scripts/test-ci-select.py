@@ -51,6 +51,7 @@ def selected(edit=(), add=(), remove=(), texts=None):
 VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls",
             "storage-controls", "weak-even", "weak-odd"}
 WEAK = {"weak-even", "weak-odd"}
+COMPILED = {"atomic-cuts", "genmc", "weak-loom"}
 DEMO = {"demo-2", "demo-4"}
 # The files of a suite with watches decide. An unknown file does not start it.
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
@@ -103,30 +104,51 @@ class Table(unittest.TestCase):
             self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
         self.check(WHOLE | {"fuzz", "miri-io"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
         # A proof and a benchmark include this file.
-        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
+        self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        # Control scripts read this file, among them the real lock-to-wake wrapper.
+        self.check(tls | {"models", "library-proofs", "runtime-proofs", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
-        self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
         # Cargo does not compile the tests of a package for those that depend on it.
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
             self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
-        for path in ("crates/ritsu-core-proto/src/task.rs", "crates/ritsu-core-proto/tests/threads.rs"):
-            self.check(WHOLE | {"windows", "miri-proto"}, edit=[path])
-        self.check(RITSU | VERIFIED | {"miri-memory"}, edit=["crates/verus-memory/src/storage.rs"])
-        self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
-        self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
+        proto = WHOLE | {"windows", "miri-proto"}
+        self.check(proto | COMPILED | {"kani", "library-proofs", "runtime-proofs"}, edit=["crates/ritsu-core-proto/src/task.rs"])
+        self.check(proto | {"weak-loom"}, edit=["crates/ritsu-core-proto/tests/threads.rs"])
+        self.check(RITSU | VERIFIED | {"miri-memory", "genmc", "weak-loom", "kani"}, edit=["crates/verus-memory/src/storage.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, add=["crates/ritsu/src/new.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, remove=["crates/ritsu/src/coop.rs"])
+
+    def test_compiled_memory_inputs(self):
+        for path in ("docs/atomic-accesses.md", "scripts/checkers/atomics.py", "scripts/checkers/herd.py"):
+            self.check({"atomic-cuts", "genmc"}, edit=[path])
+        self.check({"atomic-cuts"}, edit=["scripts/checkers/install-herd.sh"])
+        for path in ("scripts/checkers/genmc.rs", "scripts/checkers/genmc_sites.py", ".github/actions/genmc/action.yml"):
+            self.check({"genmc"}, edit=[path])
+        self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/native_sync.rs"])
+        self.check(ALL - WATCHING, edit=["crates/ritsu/loom/Cargo.lock"])
+        self.check(NONE, edit=[".github/workflows/genmc.yml", ".github/workflows/weak-memory.yml"])
+
+    def test_kani_selects_transitive_inputs_and_is_in_full(self):
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        covered = source.inputs('kani')
+        for path in ('crates/ritsu-http-proto/src/h2/hpack/bits.rs', 'crates/ritsu-ws/src/frame/mask.rs',
+                     'crates/ritsu-core-proto/src/task/cell.rs', 'scripts/kani_checks.py'):
+            self.assertIn(path, covered)
+        self.assertNotIn('crates/ritsu-ws/src/session.rs', covered)
+        self.assertEqual([j['needs'] for j in select['pack'](SUITES, True) if j['suites'] == 'kani'], ['kani'])
 
     def test_proofs(self):
         self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
-        self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
+        self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/drain.rs"])
 
     def test_queue_choice_fixture(self):
         self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
@@ -168,7 +190,7 @@ class Table(unittest.TestCase):
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
-        self.check(WEAK | {"models"}, edit=["scripts/memory.sh"])
+        self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
         self.check(DEMO, edit=["scripts/demo.sh"])
         self.check({"deny"}, edit=["scripts/deny.sh"])
@@ -185,10 +207,11 @@ class Table(unittest.TestCase):
         for path in (".github/workflows/ci.yml", "scripts/ci-select.py", "scripts/ci-run.py", "scripts/bootstrap.sh",
                      "scripts/cached-verus.py", "scripts/proof_inputs.py", "Cargo.lock", "Cargo.toml", "perf/Cargo.lock",
                      ".github/workflows/suites.yml", "deny.toml", ".gitignore"):
-            self.check(ALL - WATCHING, edit=[path])
+            extra = {"kani"} if path in ("scripts/bootstrap.sh", "scripts/proof_inputs.py") else set()
+            self.check((ALL - WATCHING) | extra, edit=[path])
         self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
         # What a manifest changes for others is in Cargo.lock.
-        self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
+        self.check(RITSU | {"deny", "ohm", "weak-loom"}, edit=["crates/ritsu/Cargo.toml"])
         self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm", "miri-io"}, edit=["crates/ritsu-http/Cargo.toml"])
         self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
         self.check(ALL - WATCHING, add=["something.unknown"])
@@ -345,6 +368,10 @@ class Jobs(unittest.TestCase):
             for job in jobs:
                 for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
                     members = {s for s in linux if select["SUITES"][s]["group"] == group}
+                    if group == "compiled-memory":
+                        self.assertIn(job["suites"], COMPILED)
+                        self.assertEqual(job["needs"], group)
+                        continue
                     if group == "miri":
                         members -= {"miri-proto"}
                         if "miri-proto" in job["suites"].split():
@@ -443,31 +470,69 @@ class Coverage(unittest.TestCase):
         for name in ('baseline', 'defaults', 'prototype', 'receive', 'multicore'):
             workflow = (select['ROOT'] / f'.github/workflows/{name}.yml').read_text()
             marker = 'cat spread/rehearsal/' if name == 'multicore' else 'tee results/environment.txt'
-            step, = [step for step in workflow.split('\n      - ') if marker in step]
-            self.assertIn('shell: bash', step, name)
+            steps = [step for step in workflow.split('\n      - ') if marker in step]
+            self.assertEqual(len(steps), 2 if name == 'prototype' else 1, name)
+            for step in steps:
+                self.assertIn('shell: bash', step, name)
 
-    def test_tracing_and_measurements_stay_on_github(self):
+    def test_quota_setup_checks_runner_access(self):
+        workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
+        step = next(s for s in workflow.split('\n      - ') if 'sudo mktemp -d "$root/ritsu-swap.XXXXXX"' in s)
+        self.assertIn('shell: bash', step)
+        self.assertIn('grep -qw cpu "$root/cgroup.controllers"', step)
+        self.assertIn('sudo tee "$root/cgroup.subtree_control"', step)
+        self.assertIn('sudo chmod 755 "$group"', step)
+        self.assertIn('for name in cpu.max cpu.stat cgroup.procs', step)
+        self.assertIn('[[ ! -r "$group/$name" ]]', step)
+        self.assertIn("grep -q '^nr_throttled ' ", step)
+
+    def test_connection_census_dispatch(self):
+        workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
+        job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
+        self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('timeout-minutes: 55', job)
+        self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
+        self.assertIn('memory|overload)', job)
+        self.assertIn('perf/gatecensus.py "$PROTOCOL_WORK"', job)
+        self.assertIn('--workers "$WIDTH" --out results', job)
+        self.assertIn('smoke) python3 perf/protocells.py --smoke', job)
+        self.assertIn('^([0-9a-f]{40}|[0-9a-f]{64})$', job)
+        self.assertIn('git rev-parse --verify --end-of-options "$CANDIDATE^{commit}"', job)
+        self.assertIn('results/preflight.log', job)
+        self.assertIn('if: always()', job)
+        self.assertIn('path: results', job)
+
+    def test_checks_counts_uses_short_runner_except_in_audit(self):
         workflows = select["ROOT"] / ".github/workflows"
         suites = (workflows / "suites.yml").read_text()
-        self.assertIn("(contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04'", suites)
+        self.assertIn("runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' "
+                      "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
-        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
+        self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring", "kani"})
 
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.
 
-        Other measurements on ARM use the machine that the variable ARM_RUNNER names."""
+        ARM measurements use ARM_RUNNER unless the prototype explicitly requests GitHub-hosted ARM."""
         root = select["ROOT"]
         paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
         for name in ("prototype", "dissect"):
             workflow = (root / f".github/workflows/{name}.yml").read_text()
-            self.assertIn("type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm]", workflow)
+            free = name == "prototype"
+            extra_choice = ", github-arm64" if free else ""
+            self.assertIn(f"type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm{extra_choice}]", workflow)
             # API dispatch must not pass a label through even if it bypasses the menu.
-            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), [
-                "${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"
-            ])
+            force_free = "inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || " if free else ""
+            expected = ["${{ " + force_free +
+                        "inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"]
+            if name == 'prototype':
+                expected.append("${{ " + force_free +
+                                "inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}")
+                protocols = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
+                self.assertIn('timeout-minutes: 55', protocols)
+            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), expected)
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
         top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))

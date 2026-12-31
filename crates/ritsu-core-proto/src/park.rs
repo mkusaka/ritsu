@@ -1,5 +1,8 @@
 //! The sleep of a thread that is not a worker, with a token that remembers a wake.
 use crate::sys::sync::{Condvar, Mutex};
+#[path = "park_token.rs"]
+mod park_token;
+use park_token::{consume_wake, offer_wake};
 
 #[derive(Default)]
 pub(crate) struct Parker {
@@ -11,16 +14,30 @@ impl Parker {
     /// Sleep until `unpark` was called since the last return.
     pub(crate) fn park(&self) {
         let mut woken = self.woken.lock().unwrap();
-        while !*woken {
+        while !consume_wake(&mut woken) {
             woken = self.bell.wait(woken).unwrap();
         }
-        *woken = false;
     }
 
     pub(crate) fn unpark(&self) {
-        let first = !std::mem::replace(&mut *self.woken.lock().unwrap(), true);
+        let first = offer_wake(&mut self.woken.lock().unwrap());
         if first {
             self.bell.notify_one();
         }
+    }
+}
+
+#[cfg(all(test, not(ritsu_model)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn early_unparks_are_remembered_and_consumed_once() {
+        let parker = Parker::default();
+        parker.unpark();
+        parker.unpark();
+        assert!(*parker.woken.lock().unwrap());
+        parker.park();
+        assert!(!*parker.woken.lock().unwrap());
     }
 }

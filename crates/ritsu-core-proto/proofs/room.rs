@@ -1,6 +1,7 @@
 #![feature(allocator_ext, proc_macro_hygiene)]
 use std::collections::{BTreeMap, BTreeSet};
-use vstd::prelude::*;
+use vstd::{prelude::*, std_specs::btree::btree_set_wf};
+use verus_state_machines_macros::tokenized_state_machine;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
 #[path = "../src/room/line.rs"]
@@ -8,6 +9,56 @@ mod line;
 #[path = "support/handoff.rs"]
 mod handoff;
 fn main() {}
+
+verus! {
+// One served ticket. The room keeps the flag and the caller holds the receipt.
+tokenized_state_machine! { grant {
+    fields {
+        #[sharding(variable)]
+        pub served: bool,
+        #[sharding(option)]
+        pub receipt: Option<u64>,
+    }
+    #[invariant]
+    pub fn outstanding(&self) -> bool { self.served == self.receipt.is_some() }
+    init! {
+        reserve(id: u64) {
+            init served = true;
+            init receipt = Some(id);
+        }
+    }
+    transition! {
+        redeem(id: u64) {
+            remove receipt -= Some(id);
+            assert pre.served;
+            update served = false;
+        }
+    }
+    #[inductive(reserve)]
+    fn reserve_inv(post: Self, id: u64) {}
+    #[inductive(redeem)]
+    fn redeem_inv(pre: Self, post: Self, id: u64) {}
+}}
+
+// No membership premise: a matching outstanding receipt implies membership.
+fn redeem_once(s: &mut BTreeSet<u64>, id: u64, Tracked(instance): Tracked<grant::Instance>,
+    Tracked(flag): Tracked<grant::served>, Tracked(receipt): Tracked<grant::receipt>)
+    requires btree_set_wf(old(s)), flag.value() == old(s)@.contains(id),
+        flag.instance_id() == instance.id(), receipt.instance_id() == instance.id(),
+        receipt.value() == id,
+    ensures final(s)@ == old(s)@.remove(id),
+{
+    let first = line::claim(s, id);
+    proof {
+        let tracked mut flag = flag;
+        instance.redeem(id, &mut flag, receipt);
+        assert(first);
+        assert(flag.value() == s@.contains(id));
+    }
+    let again = line::claim(s, id);
+    assert(!again);
+}
+}
 
 verus! {
 type Cut<W> = (Map<u64,(usize,W)>, Set<u64>, usize);

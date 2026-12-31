@@ -37,7 +37,8 @@ impl Cut {
         };
         let kept = self.words.map(|w| (w & UNITS) as usize);
         let reserved: usize = self.served.iter().map(|&i| REQUEST[i as usize]).sum();
-        let available = self.free + kept[0] + kept[1] + transit;
+        let available =
+            self.free + kept[0] + kept[1] + transit + usize::from(self.settle.is_some());
         assert_eq!(available + self.held + reserved, MOST, "{self:?}");
         if self.guard == Guard::Free {
             // Only the count and the words are inputs to the real sampling loop.
@@ -51,7 +52,10 @@ impl Cut {
                     self.closing || !self.waiting.is_empty()
                 );
             }
-            assert_eq!(room.used(), self.held + reserved);
+            assert_eq!(
+                room.used(),
+                self.held + reserved + usize::from(self.settle.is_some())
+            );
             assert!(!self.closing || self.waiting.is_empty());
         }
         for &i in &self.served {
@@ -64,7 +68,7 @@ impl Cut {
                 // have a settle for that very part, or close is draining it.
                 assert!(
                     (self.closing && matches!(self.guard, Guard::Stop(..)))
-                        || self.settle.is_some_and(|p| self.free + kept[p] >= need),
+                        || self.settle.is_some_and(|p| self.free + kept[p] + 1 >= need),
                     "{self:?}"
                 );
             }
@@ -124,11 +128,13 @@ impl Cut {
             if self.held > 0 {
                 let mut s = self.clone();
                 s.held -= 1;
-                // Project away the return sequence: no empty scans here.
-                if s.words[p] & STOPPED != 0 {
+                let part = Part(AtomicU64::new(s.words[p]));
+                if cache_credit(&mut &part.0, 1, Some(4)) {
+                    // Project away the return sequence: no empty scans here.
+                    s.words[p] = part.look() & (UNITS | STOPPED);
+                } else {
                     s.settle = Some(p);
                 }
-                s.words[p] += 1;
                 todo.push(s);
             }
         }
@@ -140,7 +146,12 @@ impl Cut {
         match self.guard {
             Guard::Refill(p, n) => {
                 s.held += 1;
-                s.words[p] += n as u64 - 1;
+                let part = Part(AtomicU64::new(s.words[p]));
+                if cache_credit(&mut &part.0, n as u64 - 1, None) {
+                    s.words[p] = part.look();
+                } else {
+                    s.free += n - 1;
+                }
                 s.guard = Guard::Free;
             }
             Guard::Stop(p, n) if p < 2 => {
@@ -201,7 +212,7 @@ impl Cut {
                 s = self.clone();
                 s.settle = None;
                 let part = Part(AtomicU64::new(s.words[p]));
-                s.free += part.clear(s.closing || !s.waiting.is_empty());
+                s.free += part.clear(s.closing || !s.waiting.is_empty()) + 1;
                 s.words[p] = part.look();
                 let wake = line::serve(&mut s.waiting, &mut s.served, &mut s.free);
                 s.tell(wake);

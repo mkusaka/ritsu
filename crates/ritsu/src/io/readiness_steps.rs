@@ -22,6 +22,7 @@ macro_rules! readiness_steps {
     }
 }
 
+#[allow(unused_macros)] // The control does not track report generations.
 macro_rules! generation_steps {
     ($emit:ident) => {
         $emit! {

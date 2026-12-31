@@ -1605,6 +1605,204 @@ fn configured_deadlines_apply() {
 }
 
 #[test]
+fn system_model_http2() {
+    // Everything owed has to go out in one drain, in this order.
+    fn drain(d: &mut Driver<Socket>, now: u64, owed: &mut Vec<u8>, away: usize) {
+        let h = Arc::new(hang);
+        d.wire.io.write = PAGE;
+        // One turn writes up to 32 frames, and nothing else is owed here.
+        d.turn(&mut cx(), now, &h).unwrap();
+        assert!(d.wire.controls.is_empty() && d.wire.pending() == 0);
+        let frames = d.wire.io.frames();
+        let sent: Vec<_> = frames
+            .iter()
+            .filter(|f| f.0 == 3 || matches!(f.0, 4 | 6) && f.1 == 1)
+            .map(|f| f.0)
+            .collect();
+        assert_eq!(sent, *owed);
+        assert_eq!(frames.iter().filter(|f| f.0 == 7).count(), away);
+        owed.clear();
+        d.wire.io.out.clear();
+    }
+    for path in include_str!("../../../../scripts/models/Http2.trace")
+        .trim()
+        .split("\n\n")
+    {
+        let (rt, mut d) = setup();
+        let h = Arc::new(hang);
+        let mut now = 0;
+        let mut owed = vec![4]; // The initial SETTINGS acknowledgement.
+        let mut drained = false;
+        // Connection credit sent back, apart from the first enlargement of the window.
+        let mut refunded = 0;
+        let mut expected = 0;
+        let credit = |d: &Driver<Socket>| -> u32 {
+            let frames = d.wire.io.frames();
+            let updates = frames.iter().filter(|f| (f.0, f.2) == (8, 0));
+            updates
+                .map(|f| u32::from_be_bytes(f.3.try_into().unwrap()))
+                .sum()
+        };
+        // The initial SETTINGS paid as well.
+        let (mut pings, mut settings) = (0, 1);
+        let stop = CancellationToken::new();
+        d.wire.io.write = 0;
+        d.turn(&mut cx(), now, &h).unwrap();
+        for line in path.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [op, stream, phase, conn, _, _, refund, replies, away] = fields[..] else {
+                panic!("{line}")
+            };
+            // Expand the model's single token to the native burst at one instant.
+            let mut flood = |spent: usize, limit: usize, ty, flags, id: u32, body: &[u8]| {
+                for i in spent..=limit {
+                    let id = if ty == 1 { id + 2 * i as u32 } else { id };
+                    d.wire.io.frame(ty, flags, id, body);
+                    let turn = d.turn(&mut cx(), now, &h);
+                    if i == limit {
+                        assert_eq!(turn, Err(FULL), "{line}");
+                    } else {
+                        turn.unwrap();
+                    }
+                }
+                assert_eq!(phase, "Closed");
+            };
+            match op {
+                "Ping" | "Settings" => {
+                    let (ty, body): (_, &[u8]) = if op == "Ping" {
+                        pings += 1;
+                        (6, &[0; 8])
+                    } else {
+                        settings += 1;
+                        (4, &[])
+                    };
+                    owed.push(ty);
+                    d.wire.io.frame(ty, 0, 0, body);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    if !drained {
+                        assert_eq!(d.wire.controls.len(), owed.len());
+                    }
+                }
+                "Pong" => {
+                    pings += 1;
+                    d.wire.io.frame(6, 1, 0, &[0; 8]);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                }
+                "Ack" => {
+                    drain(&mut d, now, &mut owed, 0);
+                    drained = true;
+                    assert!(d.wire.codec.awaiting_ack());
+                    d.wire.io.frame(4, 1, 0, &[]);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert!(!d.wire.codec.awaiting_ack());
+                }
+                "Refill" => now += 1000,
+                "Turn" => (),
+                // One production turn can drain both modeled writes.
+                "Write" if replies == "0" => {
+                    drain(&mut d, now, &mut owed, away.parse().unwrap());
+                    drained = true;
+                }
+                "Write" => (),
+                "FloodPing" => flood(pings, 16, 6, 0, 0, &[0; 8]),
+                "FloodSettings" => flood(settings, 8, 4, 0, 0, &[]),
+                "FloodReset" => flood(1, 64, 3, 0, 1, &[0; 4]),
+                "FloodEmpty" => flood(1, 4096, 0, 0, 1, &[]),
+                "FloodRefused" => flood(1, 64, 1, 4, 201, GET),
+                "FloodQueue" => {
+                    // Both kinds at their own rate still fill the 128 places.
+                    let end = 'full: loop {
+                        now += 1000;
+                        for i in 0..20 {
+                            if i < 14 {
+                                d.wire.io.frame(6, 0, 0, &[0; 8]);
+                            } else {
+                                d.wire.io.frame(4, 0, 0, &[]);
+                            }
+                            if let Err(e) = d.turn(&mut cx(), now, &h) {
+                                break 'full e;
+                            }
+                        }
+                    };
+                    assert_eq!((end, d.wire.controls.len()), (FULL, 128));
+                    assert!(now < 10_000, "a deadline ended it");
+                }
+                "Block" => d.wire.io.write = 0,
+                "Expire" => {
+                    // Another crate includes this file, and the type is non-exhaustive.
+                    let mut config = ServeConfig::default();
+                    config.connection.write_timeout = Duration::from_secs(5);
+                    d.configure(&config.connection);
+                    d.turn(&mut cx(), 4999, &h).unwrap();
+                    assert_eq!(d.turn(&mut cx(), 5000, &h), Err(FULL));
+                    assert_eq!(phase, "Closed");
+                }
+                "Open" => d.wire.io.frame(1, 4, 1, GET),
+                "Second" => {
+                    // The other 99 places of the native limit.
+                    for id in (3..200).step_by(2) {
+                        d.wire.io.frame(1, 4, id, GET);
+                    }
+                    pump(&mut d, &h, |d| d.tasks.len() == 100);
+                }
+                "Overflow" => {
+                    d.wire.io.write = 0;
+                    d.wire.io.frame(1, 4, 201, GET);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert_eq!(d.tasks.len(), 100);
+                    owed.push(3);
+                }
+                "Data" => d.wire.io.frame(0, 0, 1, &[42]),
+                "Empty" => d.wire.io.frame(0, 0, 1, &[]),
+                "Reset" => {
+                    d.wire.io.frame(3, 0, 1, &[0; 4]);
+                    d.wire.io.write = PAGE;
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert_eq!(stream, "Reset");
+                    assert!(d.tasks.is_empty());
+                    refunded = credit(&d) - (MIB as u32 - 65535);
+                    d.wire.io.out.clear();
+                }
+                "LateData" => {
+                    d.wire.io.frame(0, 0, 1, &[42]);
+                    expected = refund.parse().unwrap();
+                }
+                "Grant" => {
+                    // Unread bytes of the reset stream come back with the late ones.
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert_eq!((conn, refund), ("2", "0"));
+                    assert_eq!(refunded + credit(&d), expected);
+                }
+                "Refuse" => {
+                    let budget = d.budget.clone();
+                    let _full = budget
+                        .reserve(16 * MIB - budget.used.load(Relaxed), false)
+                        .unwrap();
+                    d.wire.io.frame(1, 5, 1, GET);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    owed.push(3);
+                }
+                "Shutdown" => {
+                    stop.cancel();
+                }
+                "Finish" => {
+                    d.wire.io.write = PAGE;
+                    let run = d.run(Clock::default(), stop, ServeConfig::default(), h.clone());
+                    assert_eq!(
+                        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), run))
+                            .unwrap(),
+                        (Ok(()), 0)
+                    );
+                    assert_eq!(phase, "Closed");
+                    break;
+                }
+                _ => panic!("{line}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn a_stopped_connection_closes_once_it_is_empty() {
     let (rt, mut d) = setup();
     let budget = d.budget.clone();

@@ -132,6 +132,11 @@ polls are pending the scope guard stays armed. Error leaves that guard alone;
 success disarms it and the pair goes to spawn or drop, never both. Six controls
 include offering a refused future, losing a seat and clearing the guard too soon.
 
+`install_alarm` also checks that a late first alarm cannot displace a
+successor. It returns exactly the losing value for disposal, cannot unwind
+and opens no Verus invariant. A control reverses which alarm can replace a
+live one. The lock, clock and actual drop after unlocking are outside the proof.
+
 **Open: conservation across rooms and destruction.** Verus rejected the
 `poll_fn` adapter (`PollFn` and mutable closure captures). The proof takes the
 room answer, end poll and matching scope clone as inputs, not evidence of

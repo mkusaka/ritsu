@@ -16,6 +16,8 @@ doctest = false
 wake-slot = []
 # No wake when the worker in the event queue leaves it.
 lazy-role = []
+# Delegate sleeping workers' default patrols to one adaptive lookout.
+adaptive-lookout = []
 # The tasks of a batch of events go to the shortest queues, or to a home for each task.
 spread-shortest = []
 spread-home = []
@@ -57,7 +59,7 @@ signal-hook = { version = "0.4", default-features = false }
 
 # Verus sets verus_only while it verifies. The models set ritsu_model, see src/sys.rs.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)", "cfg(ritsu_model, values(none(), \"loom\", \"shuttle\"))"] }
 
 [package.metadata.cargo-shear]
 # The model builds are packages of their own.

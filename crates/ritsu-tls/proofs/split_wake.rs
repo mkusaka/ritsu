@@ -2,6 +2,8 @@
 use vstd::prelude::*;
 #[path = "../src/stream/fanout.rs"]
 mod fanout;
+#[path = "../src/stream/turn.rs"]
+mod turn;
 use fanout::*;
 fn main() {}
 

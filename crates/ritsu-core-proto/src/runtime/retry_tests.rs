@@ -14,6 +14,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "model_tests.rs"]
+mod model_tests;
+
 const LIMIT: Duration = Duration::from_secs(30);
 
 fn one() -> (Runtime, Spawner, Seat) {
