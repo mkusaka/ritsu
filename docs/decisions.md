@@ -414,6 +414,7 @@ row itself only when new evidence confirms or refines it.
 | 0380 | 2026-12-31 | Leave an owned park without reading shared watcher state | open | Joined has no worker watcher or limit, and keeping the sleep-bit and delivery order removes 22 exclusive instructions and one acquire load per forced reply. | [Echo counts and screen](echo-cost.md#three-cuts-on-the-joined-arm) |
 | 0381 | 2026-12-31 | Skip the Linux alarm lock for an empty owned event queue | open | The alarm update goes from 56 to zero exclusive instructions and removes its park-time mutex; a remote minimum still rings the queue. | [Echo counts and screen](echo-cost.md#three-cuts-on-the-joined-arm) |
 | 0382 | 2026-12-31 | Pop a single detached waker before calling it | open | Waker drain destruction falls from 16.8 exclusive instructions per forced reply to no positive steady slope; the same callback runs after removal, and larger batches keep their order. | [Echo counts and screen](echo-cost.md#three-cuts-on-the-joined-arm) |
+| 0383 | 2026-12-31 | Fix the three joined misses by event-queue policy alone | rejected | Even free coverage of all sockets leaves the same child service, whose median exceeds twice lazy p99 in 47/48 pairs with either shared or owned queues. | [Replay and bound](own-busy.md) |
 
 ## Sources that disagree
 
