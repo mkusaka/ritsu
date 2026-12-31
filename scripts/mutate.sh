@@ -2,7 +2,9 @@
 # Run cargo-mutants for the night job on Linux with systemd, in a group of processes with a
 # limit of memory. Names each mutation when it starts.
 #
-#     scripts/mutate.sh SOURCES TESTS PART
+#     scripts/mutate.sh SOURCES TESTS PART/PARTS
+#
+# scripts/mutation-gaps.py judges the results in mutants.out.
 #
 # A runner was lost once, probably to a mutation that allocated without end (see
 # docs/checking.md), and left no log at all. So the limit has to protect the runner. A line in
@@ -31,6 +33,20 @@ if ! limited bash -c '
     exit 1
 fi
 
+# cargo-mutants tests only the mutated package without a mutation. A test of another one that always
+# fails would then notice everything. So all of them run first as they will later, in a copy
+# without .git. If they fail, there are no results and scripts/mutation-gaps.py says so.
+packages=()
+for name in ${2//,/ }; do packages+=("--package=$name"); done
+copy=$(mktemp -d)
+git archive HEAD | tar -x -C "$copy"
+if ! (cd "$copy" && limited cargo test --no-run --verbose "${packages[@]}" &&
+    limited timeout 400 cargo test --verbose "${packages[@]}"); then
+    echo "The tests fail without a mutation, so no mutation was tested" >&2
+    exit 1
+fi
+rm -rf "$copy"
+
 # cargo-mutants opens a log for each mutation when it begins, and reports only the end.
 announce() {
     local seen=" " file
@@ -50,8 +66,7 @@ trap 'kill $watcher' EXIT
 
 # All tests need up to 180 seconds. A limit close to that would hide survivors as hangs.
 code=0
-limited cargo mutants --no-shuffle --shard "$3/7" -f "$1.rs" -f "$1/**/*.rs" \
+limited cargo mutants --no-shuffle --shard "$3" -f "$1.rs" -f "$1/**/*.rs" \
     --test-package "$2" --timeout 400 || code=$?
 # 2 and 3 are survivors and hangs, which the list decides about.
 case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac
-python3 scripts/mutation-gaps.py mutants.out

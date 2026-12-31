@@ -4496,23 +4496,6 @@ zero looks or wakes. Visible hints, clock progress, wake delivery, CPU and
 a spare remain assumptions. Next: on each architecture check actual child
 starts, light CPU and counts, and false offers near the shorter interval.
 
-## Moving-core wake and shutdown
-
-2026-12-31 — [Delivery and drainage](core-delivery.md) links the last locked
-look to production queue, seat and token decisions. Verus also checks the
-real slab, cancellation cursor, pinned count, final closer transfer and
-ordinary external shutdown result. A temporal proof derives zero occupied
-slots and no pending closer from fair retirement, pinned reporting and
-ring service. It does not promise that user code returns or that an expired
-shutdown succeeds. No scheduler rule changed.
-
-Reproduce with `bash scripts/check.sh affected`. The production controls
-reject parking over a notification and skipping a live slot, among other
-faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
-`closing_check`, `shutdown`, `shutdown_compat` and library `retirement`
-checks are tests, not proofs. Next: connect the native header and callback
-histories to the checked cuts rather than assuming that mapping.
-
 ## Overload allocator retention
 
 [Three ARM64 reference arms](https://github.com/mkusaka/ritsu/actions/runs/52845601863)
@@ -4703,3 +4686,20 @@ free pages peaked at 32.4 MiB on Tokio, 24.7 on the candidate and 16.5 on the pr
 core. [Cause, limits and reasons](task-core-swap-checks.md#allocator-pages-in-the-overload-check).
 These are tests and observations on one machine. Next: the paired run on x64 and
 ARM64 with allocator readings.
+
+## Moving-core wake and shutdown
+
+2026-12-31 — [Delivery and drainage](core-delivery.md) links the last locked
+look to production queue, seat and token decisions. Verus also checks the
+real slab, cancellation cursor, pinned count, final closer transfer and
+ordinary external shutdown result. A temporal proof derives zero occupied
+slots and no pending closer from fair retirement, pinned reporting and
+ring service. It does not promise that user code returns or that an expired
+shutdown succeeds. No scheduler rule changed.
+
+Reproduce with `bash scripts/check.sh affected`. The production controls
+reject parking over a notification and skipping a live slot, among other
+faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
+`closing_check`, `shutdown`, `shutdown_compat` and library `retirement`
+checks are tests, not proofs. Next: connect the native header and callback
+histories to the checked cuts rather than assuming that mapping.
