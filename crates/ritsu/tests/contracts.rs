@@ -80,6 +80,19 @@ fn ordered_set_skips_a_panicking_child() {
 }
 
 #[test]
+fn default_capacity_bounds_ordinary_submissions() {
+    let rt = Runtime::builder().workers(2).build().unwrap();
+    let tasks: Vec<_> = (0..2 * 1024)
+        .map(|_| rt.spawn(pending::<()>()).unwrap())
+        .collect();
+    assert!(rt.spawn(async {}).unwrap_err().is_full());
+    for task in tasks {
+        task.detach();
+    }
+    rt.shutdown();
+}
+
+#[test]
 fn default_slots_are_per_worker() {
     let rt = Runtime::builder().workers(2).build().unwrap();
     let spawner = rt.spawner();

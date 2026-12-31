@@ -13,6 +13,8 @@ mod shield;
 mod shutdown;
 mod spawn_error;
 mod vacancy;
+#[cfg(test)]
+mod wait_body;
 pub use builder::RuntimeBuilder;
 pub use context::NoRuntime;
 pub use join_error::JoinError;

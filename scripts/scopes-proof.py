@@ -44,6 +44,7 @@ if __name__ == "__main__":
         ("drop all joined results", "std::mem::swap(&mut results.0, &mut out);", ""),
     ])
     refuse(CORE, "src/scope/places.rs", "proofs/scope_places.rs", [
+        ("overwrite a newer alarm", "(false, Some(_)) = (again, &*place)", "(true, Some(_)) = (again, &*place)"),
         ("offer a refused future to the runtime", "Some(_) => Err(future),", "Some(_) => start(future),"),
         ("ignore expiry while waiting", "Poll::Ready(error) => Poll::Ready(Err(error)),", "Poll::Ready(_) => Poll::Pending,"),
         ("lose a granted seat", "ready => ready,", "ready => Poll::Pending,"),

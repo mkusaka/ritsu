@@ -118,6 +118,50 @@ cases!(one, 1);
 cases!(two, 2);
 cases!(eight, 8);
 
+#[cfg(feature = "adaptive-lookout")]
+#[test]
+fn a_sleeper_helps_a_first_blocked_poll_and_a_series() {
+    let runtime = Builder::new(2).build().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let task = runtime.spawn(async {
+        for gap in [0, 1, 3, 6] {
+            if gap != 0 {
+                sleep(Duration::from_millis(gap)).await;
+            }
+            let (done, wait) = mpsc::channel();
+            ritsu_core_proto::runtime::Spawner::current()
+                .unwrap()
+                .spawn(async move { done.send(()).unwrap() })
+                .detach();
+            wait.recv_timeout(LIMIT).expect("the child was not moved");
+        }
+    });
+    runtime.block_on(task).unwrap();
+}
+
+// The worker leaving the event queue blocks before it can return to it.
+#[cfg(all(unix, feature = "adaptive-lookout"))]
+#[test]
+fn a_sleeper_takes_over_an_existing_socket() {
+    let runtime = Builder::new(2).build().unwrap();
+    let (send, wait) = mpsc::channel();
+    let task = runtime.spawn(async move {
+        let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+        send.send(listener.local_addr().unwrap()).unwrap();
+        let _first = listener.accept().await.unwrap();
+        foreign_block_on(listener.accept(), || {
+            send.send(listener.local_addr().unwrap()).unwrap()
+        })
+        .0
+        .unwrap();
+    });
+    let address = wait.recv_timeout(LIMIT).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let _first = TcpStream::connect(address).unwrap();
+    let _second = TcpStream::connect(wait.recv_timeout(LIMIT).unwrap()).unwrap();
+    runtime.block_on(task).unwrap();
+}
+
 /// Shut a runtime down while its only worker waits inside of a poll. The worker is reported and has
 /// to end later.
 fn left_behind(wait: impl FnOnce(mpsc::Sender<()>) + Send + 'static) {

@@ -95,6 +95,10 @@ mod token;
 use token::{EMPTY, PARKED};
 type Word<'a> = &'a AtomicU8;
 type Bits<'a> = &'a AtomicU64;
+type Count<'a> = &'a AtomicUsize;
+#[path = "mark_steps.rs"]
+mod mark_steps;
+use mark_steps::*;
 
 /// The sleep of one worker at a place.
 #[repr(align(128))]
@@ -159,11 +163,11 @@ impl Marks {
         token::arm(&mut &self.asleep, me.worker);
     }
     pub(crate) fn clear_asleep(&self, me: &mut Me) {
-        self.asleep.fetch_and(!(1 << me.worker), SeqCst);
+        mark_clear_bit(&mut &self.asleep, me.worker);
     }
     /// By the worker itself, right after its sleep.
     pub(crate) fn stay_awake(&self, me: &mut Me) {
-        self.asleep.fetch_and(!(1 << me.worker), SeqCst);
+        mark_clear_bit(&mut &self.asleep, me.worker);
     }
     /// By anyone, after a task was added.
     pub(crate) fn tell(&self, queued: Queued) -> Result<Wake, Busy> {
@@ -181,53 +185,50 @@ impl Marks {
     }
 
     pub(crate) fn set_deep(&self, me: &mut Me) {
-        self.deep.fetch_or(1 << me.worker, SeqCst);
+        mark_set_bit(&mut &self.deep, me.worker);
     }
     pub(crate) fn clear_deep(&self, me: &mut Me) {
-        self.deep.fetch_and(!(1 << me.worker), SeqCst);
+        mark_clear_bit(&mut &self.deep, me.worker);
     }
     pub(crate) fn deep(&self, _me: &mut Me) -> u64 {
         self.deep.load(SeqCst)
     }
 
     pub(crate) fn count(&self, _me: &mut Me) {
-        self.limited.fetch_add(1, SeqCst);
+        mark_add(&mut &self.limited);
     }
     pub(crate) fn uncount(&self, _me: &mut Me) {
-        self.limited.fetch_sub(1, SeqCst);
+        mark_sub(&mut &self.limited);
     }
     pub(crate) fn counted(&self, _me: &mut Me) -> usize {
         self.limited.load(SeqCst)
     }
     /// Take one off if the count is still `seen`. Otherwise returns what it is.
     pub(crate) fn try_uncount(&self, seen: usize, _me: &mut Me) -> Result<usize, usize> {
-        self.limited
-            .compare_exchange(seen, seen - 1, SeqCst, SeqCst)
+        mark_try_sub(&mut &self.limited, seen)
     }
 
     pub(crate) fn is_watched(&self, _me: &mut Me) -> bool {
         self.watcher.load(SeqCst) != 0
     }
     pub(crate) fn try_watch(&self, me: &mut Me) -> bool {
-        self.watcher
-            .compare_exchange(0, me.worker + 1, SeqCst, SeqCst)
-            .is_ok()
+        mark_claim(&mut &self.watcher, me.worker)
     }
     pub(crate) fn end_watch(&self, _me: &mut Me) {
-        self.watcher.store(0, SeqCst);
+        mark_clear(&mut &self.watcher);
     }
 
     pub(crate) fn set_resting(&self, me: &mut Me) {
-        self.resting.store(me.worker + 1, SeqCst);
+        mark_rest(&mut &self.resting, me.worker);
     }
     pub(crate) fn clear_resting(&self, _me: &mut Me) {
-        self.resting.store(0, SeqCst);
+        mark_clear(&mut &self.resting);
     }
     pub(crate) fn is_resting(&self, _me: &mut Me) -> bool {
         self.resting.load(SeqCst) != 0
     }
     pub(crate) fn take_resting(&self, _me: &mut Me) -> Option<usize> {
-        self.resting.swap(0, SeqCst).checked_sub(1)
+        mark_take_rest(&mut &self.resting)
     }
 
     // Functions with `by` end it if they show that nobody has to be called for events.
@@ -278,7 +279,7 @@ impl Marks {
         self.offered.0.load(SeqCst) & !(1 << me.worker)
     }
     pub(crate) fn aim(&self, worker: usize) -> Aim {
-        self.searching.fetch_or(1 << worker, SeqCst);
+        mark_set_bit(&mut &self.searching, worker);
         Aim { worker }
     }
     pub(crate) fn hit(&self, aim: Aim, by: &mut Option<Attend>) -> Result<Wake, Missed> {
@@ -287,22 +288,22 @@ impl Marks {
         wake.ok_or(Missed { worker: aim.worker })
     }
     pub(crate) fn stop_search(&self, worker: usize) {
-        self.searching.fetch_and(!(1 << worker), SeqCst);
+        mark_clear_bit(&mut &self.searching, worker);
     }
     /// The worker itself is back.
     pub(crate) fn is_searching(&self, me: &mut Me) -> bool {
         self.searching.load(SeqCst) & (1 << me.worker) != 0
     }
     pub(crate) fn clear_searching(&self, me: &mut Me) {
-        self.searching.fetch_and(!(1 << me.worker), SeqCst);
+        mark_clear_bit(&mut &self.searching, me.worker);
     }
 
     pub(crate) fn add(&self) -> (Use, Attend) {
-        self.used.fetch_add(1, SeqCst);
+        mark_add(&mut &self.used);
         (Use(()), Attend(()))
     }
     pub(crate) fn remove(&self, _one: Use) {
-        self.used.fetch_sub(1, SeqCst);
+        mark_sub(&mut &self.used);
     }
     pub(crate) fn has_use(&self, _me: &mut Me) -> bool {
         self.used.load(SeqCst) != 0
@@ -311,12 +312,10 @@ impl Marks {
         self.role.load(SeqCst) != 0
     }
     pub(crate) fn try_role(&self, me: &mut Me) -> bool {
-        self.role
-            .compare_exchange(0, me.worker + 1, SeqCst, SeqCst)
-            .is_ok()
+        mark_claim(&mut &self.role, me.worker)
     }
     pub(crate) fn end_role(&self, _me: &mut Me) {
-        self.role.store(0, SeqCst);
+        mark_clear(&mut &self.role);
     }
     pub(crate) fn waiter(&self) -> usize {
         self.role.load(SeqCst)

@@ -108,7 +108,8 @@ class Table(unittest.TestCase):
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        # A control script reads this file. Both suites share the command that names it.
+        self.check(tls | {"models", "library-proofs", "runtime-proofs"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
@@ -443,8 +444,37 @@ class Coverage(unittest.TestCase):
         for name in ('baseline', 'defaults', 'prototype', 'receive', 'multicore'):
             workflow = (select['ROOT'] / f'.github/workflows/{name}.yml').read_text()
             marker = 'cat spread/rehearsal/' if name == 'multicore' else 'tee results/environment.txt'
-            step, = [step for step in workflow.split('\n      - ') if marker in step]
-            self.assertIn('shell: bash', step, name)
+            steps = [step for step in workflow.split('\n      - ') if marker in step]
+            self.assertEqual(len(steps), 2 if name == 'prototype' else 1, name)
+            for step in steps:
+                self.assertIn('shell: bash', step, name)
+
+    def test_quota_setup_checks_runner_access(self):
+        workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
+        step = next(s for s in workflow.split('\n      - ') if 'sudo mktemp -d "$root/ritsu-swap.XXXXXX"' in s)
+        self.assertIn('shell: bash', step)
+        self.assertIn('grep -qw cpu "$root/cgroup.controllers"', step)
+        self.assertIn('sudo tee "$root/cgroup.subtree_control"', step)
+        self.assertIn('sudo chmod 755 "$group"', step)
+        self.assertIn('for name in cpu.max cpu.stat cgroup.procs', step)
+        self.assertIn('[[ ! -r "$group/$name" ]]', step)
+        self.assertIn("grep -q '^nr_throttled ' ", step)
+
+    def test_connection_census_dispatch(self):
+        workflow = (select['ROOT'] / '.github/workflows/prototype.yml').read_text()
+        job = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
+        self.assertIn('options: [protocol, memory, overload, smoke]\n        default: protocol', workflow)
+        self.assertIn('timeout-minutes: 55', job)
+        self.assertIn("inputs.protocol_work == 'memory' && '[2,8]'", job)
+        self.assertIn('memory|overload)', job)
+        self.assertIn('perf/gatecensus.py "$PROTOCOL_WORK"', job)
+        self.assertIn('--workers "$WIDTH" --out results', job)
+        self.assertIn('smoke) python3 perf/protocells.py --smoke', job)
+        self.assertIn('^([0-9a-f]{40}|[0-9a-f]{64})$', job)
+        self.assertIn('git rev-parse --verify --end-of-options "$CANDIDATE^{commit}"', job)
+        self.assertIn('results/preflight.log', job)
+        self.assertIn('if: always()', job)
+        self.assertIn('path: results', job)
 
     def test_checks_counts_uses_short_runner_except_in_audit(self):
         workflows = select["ROOT"] / ".github/workflows"
@@ -458,17 +488,25 @@ class Coverage(unittest.TestCase):
     def test_paid_runners(self):
         """Only multicore.yml names the largest runners, only a person can start it, and it cannot run for long.
 
-        Other measurements on ARM use the machine that the variable ARM_RUNNER names."""
+        ARM measurements use ARM_RUNNER unless the prototype explicitly requests GitHub-hosted ARM."""
         root = select["ROOT"]
         paid = [p.name for p in (root / ".github").rglob("*") if p.is_file() and "ubicloud" in p.read_text(errors="replace").lower()]
         self.assertEqual(paid, ["multicore.yml"])
         for name in ("prototype", "dissect"):
             workflow = (root / f".github/workflows/{name}.yml").read_text()
-            self.assertIn("type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm]", workflow)
+            free = name == "prototype"
+            extra_choice = ", github-arm64" if free else ""
+            self.assertIn(f"type: choice\n        options: [ubuntu-24.04, ubuntu-24.04-arm{extra_choice}]", workflow)
             # API dispatch must not pass a label through even if it bypasses the menu.
-            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), [
-                "${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"
-            ])
+            force_free = "inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || " if free else ""
+            expected = ["${{ " + force_free +
+                        "inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}"]
+            if name == 'prototype':
+                expected.append("${{ " + force_free +
+                                "inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}")
+                protocols = workflow.split('\n  protocols:\n')[1].split('\n  protocol-report:')[0]
+                self.assertIn('timeout-minutes: 55', protocols)
+            self.assertEqual(re.findall(r"(?m)^ +runs-on: (.*inputs.*)$", workflow), expected)
         text = (root / ".github/workflows/multicore.yml").read_text()
         code = re.sub(r"(?m)^\s*#.*\n|\s#.*$", "", text)
         top = dict(re.findall(r"(?m)^(\w+):(.*(?:\n .*)*)", code))

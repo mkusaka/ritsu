@@ -14,7 +14,7 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Pending write accepts nothing; resume records in order across halves; one batch at a time | `poll_parts`, `output::{write,records,drain}`, `Sender::{start,poll_idle}`, `perform` | Write, drain and retained slot proved under batch and poll contracts; concrete future open C | Duplicate a request or exhaust memory |
 | One shutdown request after earlier bytes, including retries | `begin_close`, `poll_shutdown`, `poll_close` | Request history proved; wire order tested, open C | Discard the tail of a response |
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
-| No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | Production steps in bounded Loom runs, open E | Stall both directions |
+| No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | [Locked turn](#unsplit-turn) proved, bounded Loom runs, delivery open | Stall both directions |
 
 ## Loopback release checks
 
@@ -75,6 +75,34 @@ a later alert either joins that drain or is driven by the reader. On Pending
 the inner registration and retained send survive loan return. A reader that
 contends after the last collection still gets the return wake. These are
 safety and wake-request arguments, not a proof of executor service.
+
+## Unsplit turn
+
+`Turn::poll` calls [poll_turn](../crates/ritsu-tls/src/stream/turn.rs) under
+the lock. For either side, the borrowed slot's final value determines that
+side's entry and leaves the other side intact. The step takes a present
+stream only when entitled. Otherwise it installs the new waiter and takes
+the holder for notification. Both paths return the displaced waiter. The
+[proof](../crates/ritsu-tls/proofs/split_wake.rs) also checks five locked
+steps in the same production module:
+
+- `Turn::drop` takes its own waiter; only cancelling the entitled turn
+  clears the turn and detaches the opposite waiter for notification.
+- `Loan::drop` returns the exact stream, empties the loan and holder slots,
+  and detaches only the opposite waiter. It reserves that side iff a wake
+  was detached. The prior home slot, normally empty, is retired outside
+  the lock along with the old holder.
+- `next_read` returns Ready iff the sampled read epoch differs, otherwise
+  stores the new paused writer. `wanted` returns Ready iff the opposite
+  waiter is present, otherwise stores the new holder. Both return the
+  unused or displaced waker; no old callback runs inside the exchange.
+- `read_done` advances the epoch modulo 2^64 and detaches exactly the
+  paused writer. Epoch equality does not distinguish 2^64 reads at once.
+
+The five steps cannot unwind or open invariants. The proof does not check
+selection of the side by the caller, taking the right lock, implicit Drop,
+callback order after unlock, poisoning or eventual wake delivery. The
+[controls](../scripts/gapclose-control.py) change the executable steps.
 
 ## Outer sender loan (decision 0267)
 

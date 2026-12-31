@@ -35,6 +35,11 @@ logic or generated code. Inspect safety comments on every change.
   exhaustive coverage of compiled production interleavings.
 
 - [Blocking histories](blocking-proof.md#permit-histories) assume each semaphore has its own authority and its adapter moves the matching guard once. `independent_work_classes` checks routing; `a_failed_thread_start_matters_only_without_any_thread` and `delivery_drop_returns_a_credit_before_exposing_an_owned_permit` exercise refusal and unwind. The clients supply caught results, receiver loss and implicit drops, not compiler cleanup or the interleaving between unlock and release. `it_serves_every_executor_and_returns_panics`, `cancelled_write_retains_capacity_without_side_effects`, `abandoned_response_releases_single_flight_credit` and `repeated_file_drain_closes_all_handles_and_preserves_replies` exercise those paths. [Service cuts](blocking-proof.md#between-unlock-and-notification) trust that each successful start supplies one worker, a selected waiter leaves the parked count, wait registration and unlock are atomic, and callers eventually deliver the notices decided under the lock. The fixed inbox has only blocking readers. `jobs_racing_idle_exits_all_run`, `a_failed_resize_preserves_the_backlog_for_retry` and `abandoned_drain_preserves_admitted_jobs_and_rejects_waiters` exercise these edges. Each claimed `FnOnce` must carry its own unanswered sender through publication or close before worker return; `notification_and_payload_panics_do_not_kill_worker`, `discarded_output_can_unwind_before_drain` and `rejected_jobs_return_with_their_captures` exercise the adapter. Neither the tests nor the history client establish scheduling fairness or compiler unwind cleanup.
+- [Poll and work proofs](proof-kit.md#what-remains-trusted) assume complete
+  per-cut resource inventories and faithful projections of work and grants.
+  `Source` preserves the current waker identity, reports a fresh confirmation
+  on a clean zero read and supplies the current registration or committed
+  self-wake on suspension. A checkpoint interruption is not an empty read.
 - [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
   may remove plaintext, exactly the returned prefix, and return zero only
   on authenticated close for a nonempty destination. `process` and `deferred`
@@ -70,6 +75,15 @@ logic or generated code. Inspect safety comments on every change.
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
+- [Unsplit TLS](tls-proof.md#unsplit-turn) assumes the adapter selects one
+  of the two live sides, holds the right lock during each exchange, and
+  retires and delivers detached wakers after unlocking. Callback progress
+  and unwinding are not verified by the no-unwind locked steps.
+- [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
+  word and strong CAS semantics, with no weak-memory theorem for stock
+  publication. The adapter supplies the matching role owner, the foreign
+  parker's mutex and condvar, real scan observations, and unique returned
+  units. A finite prefix work bound is not a wait bound.
 - TLS `fanout::Dispatch` counts direct calls per delivery, excluding reentrant
   calls. The adapter must clone the right task, serialize the pair under the
   same mutex, unlock before handing each detached pair to `deliver` once,
@@ -764,8 +778,14 @@ these transitions. `counters` tests idle rest and the first socket after
 it. The native `lookout` tests use the real queue, monotone clock and
 scheduler, including a departure with the worker watcher disabled. A
 sample describes the observed relaxed turn words only. Inferring a stall
-requires timely observations and no full wrap between them. Nonblocking
-kernel looks can overlap another nonblocking look, not a worker park.
+requires timely observations and no full wrap between them. Adaptive task
+help also uses a movable hint; the offer may be stale and grants no poll
+right before the ordinary queue-lock recheck. The [cadence and progress proofs](lookout-budget.md)
+use virtual time, matching loop cuts, an advancing clock, eventual lookout
+service, and returning callbacks. Confirming a lasting stall assumes a
+persistent observation and a spare sleeper, not eventual visibility or
+successful theft. Nonblocking kernel looks can overlap another nonblocking
+look, not a worker park.
 `net` tests concurrent delivery. Last exit, and a shutdown that leaves a
 worker behind, must stop collection before closing the driver. `shutdown`
 and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
