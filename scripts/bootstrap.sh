@@ -3,6 +3,9 @@
 # On an arm64 Mac, provide only what scripts/check.sh proofs needs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == --herd ]]; then
+    exec bash scripts/checkers/install-herd.sh
+fi
 if [[ ${1:-} == --kani ]]; then
     case "$(uname -sm)" in
         'Linux x86_64')

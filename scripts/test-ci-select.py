@@ -51,6 +51,7 @@ def selected(edit=(), add=(), remove=(), texts=None):
 VERIFIED = {"runtime-proofs", "library-proofs", "models", "liveness", "runtime-controls", "io-controls",
             "storage-controls", "weak-even", "weak-odd"}
 WEAK = {"weak-even", "weak-odd"}
+COMPILED = {"atomic-cuts", "genmc", "weak-loom"}
 DEMO = {"demo-2", "demo-4"}
 # The files of a suite with watches decide. An unknown file does not start it.
 WATCHING = {s for s in SUITES if "watches" in select["SUITES"][s]}
@@ -108,20 +109,30 @@ class Table(unittest.TestCase):
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        self.check(tls | {"models"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        self.check(tls | {"models", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
-        self.check(RITSU | VERIFIED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
         # Cargo does not compile the tests of a package for those that depend on it.
         for path in ("crates/ritsu/tests/spawn.rs", "crates/ritsu/examples/soak.rs"):
             self.check(RITSU - DEMO - {"fuzz", "miri-proto", "comparison", "counts", "stress-thread", "stress-worker"}, edit=[path])
         # The new core has tests of its own, and the counts do not build it.
-        core = WHOLE | {"windows", "miri-proto"}
-        self.check(core | {"kani"}, edit=["crates/ritsu-core-proto/src/task.rs"])
-        self.check(core, edit=["crates/ritsu-core-proto/tests/threads.rs"])
-        self.check(RITSU | VERIFIED | {"miri-memory", "kani"}, edit=["crates/verus-memory/src/storage.rs"])
-        self.check(RITSU | VERIFIED, add=["crates/ritsu/src/new.rs"])
-        self.check(RITSU | VERIFIED, remove=["crates/ritsu/src/coop.rs"])
+        proto = WHOLE | {"windows", "miri-proto"}
+        self.check(proto | COMPILED | {"kani"}, edit=["crates/ritsu-core-proto/src/task.rs"])
+        self.check(proto | {"weak-loom"}, edit=["crates/ritsu-core-proto/tests/threads.rs"])
+        self.check(RITSU | VERIFIED | {"miri-memory", "genmc", "weak-loom", "kani"}, edit=["crates/verus-memory/src/storage.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, add=["crates/ritsu/src/new.rs"])
+        self.check(RITSU | VERIFIED | COMPILED, remove=["crates/ritsu/src/coop.rs"])
+
+    def test_compiled_memory_inputs(self):
+        for path in ("docs/atomic-accesses.md", "scripts/checkers/atomics.py", "scripts/checkers/herd.py"):
+            self.check({"atomic-cuts", "genmc"}, edit=[path])
+        self.check({"atomic-cuts"}, edit=["scripts/checkers/install-herd.sh"])
+        for path in ("scripts/checkers/genmc.rs", "scripts/checkers/genmc_sites.py", ".github/actions/genmc/action.yml"):
+            self.check({"genmc"}, edit=[path])
+        self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/native_sync.rs"])
+        self.check(ALL - WATCHING, edit=["crates/ritsu/loom/Cargo.lock"])
+        self.check(NONE, edit=[".github/workflows/genmc.yml", ".github/workflows/weak-memory.yml"])
 
     def test_kani_selects_transitive_inputs_and_is_in_full(self):
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
@@ -136,7 +147,7 @@ class Table(unittest.TestCase):
         self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
         self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
         self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
-        self.check({"models"}, edit=["crates/ritsu/loom/tests/drain.rs"])
+        self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/drain.rs"])
 
     def test_queue_choice_fixture(self):
         self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
@@ -178,7 +189,7 @@ class Table(unittest.TestCase):
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
-        self.check(WEAK | {"models"}, edit=["scripts/memory.sh"])
+        self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
         self.check(DEMO, edit=["scripts/demo.sh"])
         self.check({"deny"}, edit=["scripts/deny.sh"])
@@ -199,7 +210,7 @@ class Table(unittest.TestCase):
             self.check((ALL - WATCHING) | extra, edit=[path])
         self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
         # What a manifest changes for others is in Cargo.lock.
-        self.check(RITSU | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
+        self.check(RITSU | {"deny", "ohm", "weak-loom"}, edit=["crates/ritsu/Cargo.toml"])
         self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm", "miri-io"}, edit=["crates/ritsu-http/Cargo.toml"])
         self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
         self.check(ALL - WATCHING, add=["something.unknown"])
@@ -356,6 +367,10 @@ class Jobs(unittest.TestCase):
             for job in jobs:
                 for group in {select["SUITES"][s]["group"] for s in job["suites"].split()}:
                     members = {s for s in linux if select["SUITES"][s]["group"] == group}
+                    if group == "compiled-memory":
+                        self.assertIn(job["suites"], COMPILED)
+                        self.assertEqual(job["needs"], group)
+                        continue
                     if group == "miri":
                         members -= {"miri-proto"}
                         if "miri-proto" in job["suites"].split():

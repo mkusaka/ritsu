@@ -1,12 +1,16 @@
 # Which checker should run next?
 
 **Check the actual calls, including properties another tool already checks.**
-The owner's 2026-12-31 decision makes independent checks complementary, not
-alternatives. The interrupted-read and fragmented-mask tests remain in
-`stable`, the visibility proof in `weak-even`, and Kani runs in normal
-[Checks](../.github/workflows/ci.yml) and in `check.sh affected`. The adaptive
-lookout comparison is manual: it builds two historical revisions and needs
-the full Git history.
+Independent checks complement each other, so overlap excludes none of them. The
+interrupted-read and fragmented-mask tests run in the `stable` suite and the
+visibility proof in `weak-even`. [Checks](../.github/workflows/ci.yml) also
+selects Kani, the [atomic access review](atomic-accesses.md) with its compiled
+herd7 cuts, GenMC and two Loom targets by input hash, and runs all of them on a
+full run. `check.sh affected` runs Kani, and the weak verifier where it is
+installed, but not the compiled memory cuts. The adaptive lookout comparison is
+manual: it builds two historical revisions and needs the full Git history.
+[Weak memory](../.github/workflows/weak-memory.yml) stays manual for native Miri
+samples.
 
 At `952b045c` the [gap list](proof-gaps.txt) has 106 direct, 16 no-proof,
 16 no-production, six model-only and three no-source entries. Those are
@@ -129,8 +133,8 @@ Kani, is **not** a proof beyond the stated domain.
 | [Shuttle 0.9.12](https://github.com/awslabs/shuttle/tree/v0.9.12) (Dec) | Sampled schedules or finite DFS, SC | Seeds, steps, runnable threads, substituted synchronization | Both model builds, hostile and stalled workers. Not a weak-memory check. |
 | [Kani 0.69.0](https://github.com/model-checking/kani/releases/tag/kani-0.69.0) (Dec) | Bounded symbolic Rust/CBMC, machine-width arithmetic and pointer checks; sequential here | Harness inputs, loop unwinding, recursion and allocation; require unwinding checks | Normal and affected Checks; see the [coverage map](#kani-coverage-and-limits). Not arbitrary Rust aliasing or the scheduler. |
 | [Miri](https://github.com/rust-lang/miri/tree/a97354f248) (Dec), rolling nightly | Interpreted executions; data races, provenance, partial weak memory, Stacked or Tree Borrows | Executed MIR, seeds and supported syscalls; borrow rules experimental | Both models on core, Tree elsewhere, strict provenance. Keep; no native kqueue or complete weak exploration. |
-| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of supported LLVM executions, RC11 or selected model | Finite threads/loops, supported IR and primitives | Not installed in checks. Upstream lists LLVM 19–22, local compiler uses 23; revisit for `room::change` retries, not a C rewrite. |
-| [herd7 7.59](https://github.com/herd/herdtools7/releases/tag/7.59) (Dec) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | No Rust source link. Use for a disputed lowering only. |
+| [GenMC 0.20.0](https://github.com/MPI-SWS/genmc/tree/v0.20.0) (Oct) | Stateless exploration of compiled Rust IR under RC11 and IMM | Two threads, one handoff, supported IR and primitives | [LLVM 23 fork and controls](#genmc-on-stable-rust-ir) in Checks; upstream CTest stays manual. No unbounded retry or service claim. |
+| [herd7 7.58](https://github.com/herd/herdtools7/releases/tag/7.58) (pinned) | Enumerates allowed litmus outcomes under chosen CAT model, e.g. AArch64 | Fixed instructions, locations and events | [Release cuts](#compiled-memory-checks) on ARM64 and x86-64, including negative controls. |
 | [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) / [Apalache 0.63.0](https://github.com/apalache-mc/apalache/releases/tag/v0.63.0) (Dec) | Explicit finite TLA+ safety/liveness or symbolic bounded transitions; atomic actions, no Rust memory model | Finite constants, fairness for progress; symbolic depth or separate inductive argument | Existing verus-tla is neither. Consider a cyclic starvation witness before a protocol rewrite, not a parallel production spec. |
 | [P 3.1.0](https://www.nuget.org/packages/P/3.1.0) ([Dec](https://github.com/p-org/P)) | Systematic or sampled asynchronous machine traces; mailbox semantics | Actors, queues, nondeterminism and step cap | No current model; would duplicate driver events without checking Rust. |
 | [Stateright 0.31.0](https://crates.io/crates/stateright/0.31.0) ([Dec](https://github.com/stateright/stateright)) | Exhaustive reachable finite states or simulation, model transitions | State identity, finite actors and message alphabet/queues | No current use. Prefer existing sequential histories until a global cycle matters. |
@@ -194,6 +198,201 @@ thread/cell operations, not another production implementation.
 | [WebSocket](../crates/ritsu-ws/src/frame/kani_frame.rs) | Both extended length widths with arbitrary length octets, both mask roles, one short binary frame, and all cuts of an eight-byte mask. A separate two-block check covers block order and the existing prefix in the `append_blocks` external body. |
 | [Words and layout](../scripts/checkers/runtime_words.rs) | Packed ticket lanes, vacancy identity and retry, sealing at the last revision, room balance and permit credit, arena ownership and reuse. A checked refund contract and an arbitrary-step induction check cover representable sequential counts. The annotated loop itself timed out in Kani even with a four-step unwind limit and explicit modifies set; the check verifies the base, exit and preservation conditions without claiming a loop-contract result. No wheel implementation is present in this revision (`git ls-files '*wheel*'`); current timer stamps are covered, not time, registration races or the kernel alarm. |
 | [Standard-library adapters](../scripts/checkers/std_boundaries.rs) | UTF-8 result and errors, reserve/drain/extend/rotate, minimum entry and retention, guard access, socket address family and ASCII folding. Observe Rust outcomes, not Verus ghost prophecy, allocator failures or contention. Native guard and child-ready checks run only on Linux: macOS Kani reports unsupported `pthread_mutexattr_init` even on the uncontended path. |
+
+## Compiled memory checks
+
+Run `python3 scripts/checkers/atomics.py` for the source inventory. For the
+bounded checks use `bash scripts/bootstrap.sh --herd` then
+`python3 scripts/checkers/herd.py`. Use an arm64 Mac or x86-64 Linux with
+OCaml, make, pkg-config, GMP headers, Python 3.11+ and stable Rust with both
+`aarch64-unknown-linux-gnu` and `x86_64-unknown-linux-gnu` standard libraries.
+The optional installer verifies opam and herdtools archives, uses a private
+switch with checksum-required dependencies and builds only the simulator.
+No device or cross-linker is required.
+
+[The extractor](../scripts/checkers/herd.py) compiles **slices**, not a
+reimplementation of the runtime. It takes Rust atomic calls and fences
+from the working tree, binds two locations, concrete operands and branch
+choices, and compiles straight-line thread bodies with `rustc +stable -O`.
+It reads the emitted instructions, following merged function aliases. ARM
+uses LSE, not the LL/SC fallback. x86 uses AT&T syntax with herd's CMPXCHG
+operand order. Its simulator rejects LOCK OR. Use the same-width LOCK XOR
+only for OR zero on distinct private stack words and OR one on initially zero
+single-writer discovery words. Values and locked events agree on these cuts;
+flags are dead. This is not a general rewrite. Observe raw load registers
+before boolean conversion. Byte/halfword zero-extension is immaterial for
+these initially zero registers. No mixed-size accesses to a location.
+The harness supplies the pairing, not the Rust compiler: no claim about
+caller composition, aliasing, whole-program optimization or ISA conformance.
+
+* **Both miss**: one registration vs one pending return (first or second
+  vacancy queue), idle vs work discovery, earlier timer vs event role claim,
+  watchdog rest vs attendance. Start at zero; publish one. Both reads zero
+  would lose the notification. No concurrent removal, competing claim,
+  duplicate bit or second deadline. The alarm abstracts time to old/new.
+* **Stale payload**: one publisher and one reader. For plain sleep and the
+  core seat, a notifier replacing PARKED must see the chosen bed. For stop,
+  worker failure, driver close, term end, file sharing, test clock wake,
+  owner look, busy count and home selection, the payload is a relaxed witness
+  preceding publication. No wrap, second publication, callback or OS action.
+* **Conditional visibility**: timed wait, root probe, channel occupancy and
+  backoff, driver occupancy, slot, queue estimates, turn, sharing and
+  promotion. Test the actual relaxed accesses with a separate release/acquire
+  flag standing for a completed handoff. Without that premise a stale hint
+  is legal. The cut neither assumes that every probe has such a handoff nor
+  proves that a caller rechecks under lock. Loom covers several rechecks.
+
+For each pair, recompile with fences removed and orderings relaxed (for
+conditional visibility this removes the **assumed** handoff). Require the
+bad outcome `Never` on both real cuts and `Sometimes` on weakened ARM.
+TSO can still forbid a relaxed Rust outcome; do not require an impossible
+x86 witness. Missing observations, compilation or model errors fail the run.
+These are finite CAT checks, not Rust proofs or liveness results.
+
+[Publication](../crates/ritsu-core-proto/tests/publication_loom.rs) races
+one real phase change, term end or readiness edge against an observer. The
+Loom control writes the payload too late. Native Miri swaps in standard
+synchronization and omits that write for deterministic rejection. The
+[one-shot](../crates/ritsu/loom/tests/native_sync.rs) uses the production
+slot, observer and mutex critical sections under Loom, not a fabricated
+atomic flag. One send and one poll must give a value or a detached wake;
+the control drops the wake. Neither checks delivery by the OS. See the
+manual workflow for exact filters, four seeds and both Miri borrow models. The
+counter and completion samples run once per model. Miri is sampled evidence,
+not exhaustive weak-memory exploration.
+
+## GenMC on stable Rust IR
+
+**Bounded evidence alongside other tools, never alone.** One registered
+test (`spin-fmutex`) counts differently with newer Clang IR; details below.
+The [driver](../scripts/checkers/genmc.py)
+compiles the [harness](../scripts/checkers/genmc.rs) with stable Rust 1.101.0,
+`-O -Cpanic=abort --emit=llvm-ir`. It runs the actual operations, then changes
+one ordering or increment in a temporary source tree and recompiles. For each model it
+requires a completed search with at least one complete execution, then exit
+42 with the specified failure. A compile error or an interpreter crash is not
+a rejected control. The counts below are complete executions per memory model
+on LLVM 23.1.8, not counts of all possible thread schedules.
+
+| Name | RC11 / IMM | Cut and observation | Relaxed control |
+| --- | --- | --- | --- |
+| `park` | 3 / 3 | One armed worker, one publisher. `Queued`, `sleep::tell`, set, bed, park CAS, optional ring lookup and take. A park that lost the CAS must see the notification; a ring selects the right bed and a notified take sees the publisher's byte. A timeout can precede the set. | `token::take` swap: `stale token` |
+| `seat` | 2 / 2 | One empty `room::Part`, one `give_back_at` fetch-add and one `Part::take`. Success consumes the unit, preserves the high return count and sees the returner's byte. This tests a visibility edge, not a claim that admission requires that byte. | Return fetch-add: `stale seat` |
+| `oneshot` | 4 / 4 | One `complete(7)` and one `poll_once` on the shared slot with a unit observer. A poll sees empty or 7. The publication edge belongs to the mutex, **not** a separate atomic slot. | Linux std mutex unlock swap: non-atomic race |
+
+`sites` adds [13 cuts](../scripts/checkers/genmc_sites.py) for previously
+unmapped [accesses](atomic-accesses.md). The same selector as herd7 reads
+each operation from Rust. Each case had two complete executions on both
+RC11 and IMM, and both rejected the control. Two threads, no wrap or retry:
+
+* `depart`, `claim`, `closed`, `idle`: a worker stops attending, a worker
+  claims a published bit, a driver closes, or the last busy turn leaves.
+  Observing the change must carry a prior byte; relax the observing load
+  or RMW to expose a stale byte. Not a claim that the caller needs that byte.
+* `cursor`: two visitors to the same zero cursor cannot both get ticket
+  zero. The ordering is already relaxed. Suppress the increment to expose
+  the duplicate. No fairness or distribution claim.
+* `queued`, `pinned`, `report`, `turns`, `count`, `publisher`, `ready`,
+  `promotion`: one sample after a **separate assumed handoff**, no overwrite.
+  Relax the harness release, not a production store already relaxed. A
+  concurrent unguarded sample can be stale and fields need not agree.
+  These checks do not prove the existence of that handoff in callers.
+
+`sites` also checks the 154 test-only accesses as 17 **instrumentation**
+cuts, not additional runtime protocols. The inventory scanner groups source
+operations by method, ordering and reviewed atomic type. One update changes
+zero to one (or the reverse for subtraction and flag swaps). For a load,
+the harness supplies a relaxed store; for an update, a relaxed load. The
+reader must see the new value after an assumed release/acquire handoff.
+The control relaxes the handoff store. No overlap with a second update,
+no claim about callback execution, polling, or RMW return values.
+
+One spawned thread and the main thread use GenMC's 64-bit create/join ABI.
+Storage is static; no allocator, unwinding or Rust thread runtime. Unexpected
+external declarations fail the check. The seat has no competing taker, spare
+unit, wrap or refill. Do not infer anything about spurious retries: GenMC
+can strengthen a weak CAS annotated as a spin loop.
+The park cut starts **after** arming; queue locking, a concurrent last look,
+actual ringing and OS delivery are outside it. The one-shot runs the Linux
+`rust-src` futex mutex's `try_lock` (the same CAS as fast `lock`) and `unlock`,
+even on a non-Linux host. A failed attempt stops that side; a kernel call is
+an error. No poisoning, contention loop, callback or destructor. These are
+LLVM executions, not an aliasing check or a hardware mapping. In particular
+GenMC labels exchange dependency tracking experimental under IMM.
+
+Compare [the token proof](../crates/verus-memory/irc11/core_token.rs):
+iRC11 also loses visibility on a relaxed take, but assumes an adjacent history
+and covers any finite coalesced sequence. The [Loom call test](../crates/ritsu-core-proto/tests/call_loom.rs)
+adds an independent notice and counts rings. [Room Loom](../crates/ritsu-core-proto/tests/room_loom.rs)
+checks a moving unit across two parts; [one-shot Loom](../crates/ritsu-check/tests/oneshot.rs)
+checks histories with the substituted mutex. Neither is an oracle for these
+relaxed controls. No matching iRC11 proof of the concrete seat CAS or std
+mutex is claimed. [Miri-GenMC](https://github.com/rust-lang/miri/blob/a97354f248/doc/genmc.md)
+checks MIR using the library without the LLVM interpreter; it cannot validate
+these IR transformations.
+
+### Reproduce the GenMC checks
+
+Use the external `llvm23` fork at `4cc698df8b2cf497049a5772588f03d663159fcd`
+(based on `fab5bba7d9efaf76990227c2f59d62c11c7ea2a3`). No GenMC code is
+linked into Ritsu. With the fork checked out in `$src`, a C++23 compiler,
+LLVM and Clang 23, libffi, libedit, zlib, CMake, bc and `rust-src` installed:
+
+```sh
+cmake -S "$src" -B "$src/RelWithDebInfo" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(llvm-config-23 --prefix)" -DBUILD_TESTS=ON
+cmake --build "$src/RelWithDebInfo" -j2
+export GENMC="$src/RelWithDebInfo/bin/genmc"
+for model in park seat oneshot sites; do python3 scripts/checkers/genmc.py "$model" || exit 1; done
+ctest --test-dir "$src/RelWithDebInfo" --output-on-failure
+```
+
+The `.ll` input bypasses GenMC's experimental Cargo builder. Checks uses the
+fork at `mkusaka/genmc`. The [manual upstream workflow](../.github/workflows/genmc.yml)
+rebuilds on both LLVM 22 and 23 without the executable cache and runs all
+registered tests. **Not a green upstream
+suite:** the release registers `run-parallel` but does not ship
+`scripts/run-parallel.sh`. Also, `MODELS=rc11 scripts/fast-driver.sh` in the
+fork found no safety violation for `spin-fmutex` but counted 6,189 complete
+and 31,200 blocked executions instead of 1,719 and 8,484. The same checker
+matched the old counts on Clang 17 IR, not Clang 23 IR. This isolates an
+input difference, not its cause or the validity of the extra paths. Restore the missing
+driver and compare that case's transformed IR and spin-loop annotations with
+LLVM 22 before trusting the port. Do not drop the test or change the expected
+counts to fit. No hosted timing yet.
+
+## Compiled memory in Checks
+
+`atomic-cuts`, `genmc` and `weak-loom` are separate jobs on `SHORT_RUNNER`.
+The first two follow the runtime sources and atomic inventory; GenMC also
+follows the sources of its included library operations. Loom follows the
+Cargo inputs for both test targets and their included sources. The full
+run ignores recorded passes but can still restore tools. A cache miss
+builds the tool, and a setup or check failure fails the job.
+
+The herd7 cache holds just the simulator and its CAT models. The key includes
+the runner architecture and the installer hash, which covers the herdtools7
+7.58 source checksum. The GenMC executable key includes the fork commit,
+architecture, installed LLVM version and build recipe. LLVM packages are
+still installed to match the executable. The jobs log builds and checks
+separately. Miri and upstream CTest are not part of these jobs.
+
+One shared arm64 Mac run on stable Rust 1.101.0 (seconds, excluding lock wait):
+
+| Check | Command wall time | Setup or build |
+| --- | ---: | --- |
+| Atomic inventory | 1.72 | No build |
+| herd7, both architectures | 2.55 | Includes optimized Rust slice compilation; restored only the executable and CAT files |
+| GenMC `park`, `seat`, `oneshot`, `sites` | 0.55, 0.56, 0.58, 9.97 | Includes per-cut Rust IR compilation; GenMC and LLVM were already installed |
+| Loom `native_sync` | 11.02 | Cargo build 10.88; tests 0.05 |
+| Loom `publication_loom` | 18.20 | Cargo build 18.14; tests 0.01 |
+
+The resumed cold herd7 bootstrap (after the initial archive downloads) took
+797 s. These samples justify separating the check budgets (5 minutes each for
+`atomic-cuts` and `genmc`, 8 for `weak-loom`) from the job caps (25, 35 and 10
+minutes respectively). Cold caps allow room for package downloads and native
+builds. GenMC's fresh build time and the Linux cache-hit and cache-miss times
+need a hosted proving run; the local samples are not runner benchmarks.
 
 ## What remains worth checking
 

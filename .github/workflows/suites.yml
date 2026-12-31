@@ -45,8 +45,9 @@ jobs:
     if: needs.decide.outputs.jobs != '' && needs.decide.outputs.jobs != '[]'
     name: ${{ matrix.suites }}
     # Keep the audit on GitHub's kernel; counts uses strace and Valgrind only.
-    runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 120
+    runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.needs == 'compiled-memory' && (vars.SHORT_RUNNER || 'ubuntu-24.04') || matrix.suites == 'uring' && vars.SHORT_RUNNER || vars.LONG_RUNNER || 'ubuntu-24.04' }}
+    # Cold builds and package downloads need longer than the checks themselves.
+    timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 25 || matrix.suites == 'genmc' && 35 || matrix.suites == 'weak-loom' && 10 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +95,31 @@ jobs:
           WITH_VERUS: ${{ contains(matrix.needs, 'verus') && '1' || '0' }}
           WITH_OHM: ${{ contains(matrix.needs, 'ohm') && '1' || '0' }}
         run: bash scripts/bootstrap.sh
+      - name: Restore pinned herd7 and architecture models
+        if: matrix.suites == 'atomic-cuts'
+        id: herd
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tools/weak/herdtools7-7.58/_build/default/herd/herd.exe
+            .tools/weak/herdtools7-7.58/herd/libdir
+          key: herd7-noble-${{ runner.arch }}-${{ hashFiles('scripts/checkers/install-herd.sh') }}
+      - name: Build checksum-pinned herd7
+        if: matrix.suites == 'atomic-cuts' && steps.herd.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ocaml libgmp-dev pkg-config
+          time -p bash scripts/bootstrap.sh --herd
+      - if: matrix.suites == 'atomic-cuts'
+        run: |
+          dpkg -s libgmp10 >/dev/null || { sudo apt-get update && sudo apt-get install -y libgmp10; }
+          rustup target add --toolchain stable aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu
+      - if: matrix.suites == 'genmc'
+        uses: ./.github/actions/genmc
+        with:
+          llvm: '23'
+      - if: matrix.suites == 'genmc'
+        run: rustup component add --toolchain stable rust-src rustfmt
       - if: contains(matrix.needs, 'miri')
         run: rustup toolchain install nightly --profile minimal --component miri,rust-src && cargo +nightly miri setup
       - if: contains(matrix.needs, 'weak')
@@ -135,7 +161,7 @@ jobs:
           cache: false
       - if: contains(matrix.needs, 'go')
         run: rustup toolchain install 1.101.0 --profile minimal --component clippy,rustfmt
-      - if: contains(matrix.needs, 'go') || inputs.audit
+      - if: contains(matrix.needs, 'go') || inputs.audit && matrix.needs != 'compiled-memory'
         run: |
           tools=(strace)
           if [[ ${{ contains(matrix.needs, 'go') }} == true ]]; then tools+=(valgrind); fi
@@ -171,6 +197,7 @@ jobs:
           key: fuzz-work-${{ github.run_id }}
           restore-keys: fuzz-work-
       - id: run
+        timeout-minutes: ${{ matrix.suites == 'atomic-cuts' && 5 || matrix.suites == 'genmc' && 5 || matrix.suites == 'weak-loom' && 8 || 120 }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           AUDIT: ${{ inputs.audit }}

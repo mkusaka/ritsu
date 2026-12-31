@@ -4149,3 +4149,34 @@ shrank a reversed WebSocket block order to 32 bytes. These tests do not establis
 Repeat the cell experiment with `bash scripts/check.sh kani --harness
 replace_one_waker_slot` and the other commands on the linked page. Kani now
 runs in normal Checks; hosted cold and warm setup are reported separately.
+
+## Compiled weak-memory cuts
+
+2026-12-31 — [Atomic sites](atomic-accesses.md) and [reproduction](checkers.md#compiled-memory-checks).
+`python3 scripts/checkers/herd.py` with herd7 7.58 and stable 1.101.0:
+28 two-thread cuts, forbidden outcome absent on ARM64 LSE and x86-64.
+Recompiling without the ordering edges admitted it in all 28 ARM cuts
+and four x86 cuts. These are bounded checks of extracted operations;
+caller ordering, the handoff for relaxed hints and OS delivery remain
+premises. The one-shot Loom test rejected a lost callback. Native Miri
+samples are a separate manual job, not a proof. Can a compiled whole caller
+remove the handoff premise for the scheduler slot?
+
+## Stable Rust IR under GenMC
+
+2026-12-31 — [Reproduction and bounds](checkers.md#genmc-on-stable-rust-ir).
+`python3 scripts/checkers/genmc.py park` and the `seat` and `oneshot` variants
+checked 3, 2 and 4 complete executions respectively under each of RC11 and IMM.
+Relaxed take and return exposed stale bytes; relaxed mutex release exposed a
+race. These are two-thread cuts, not proofs of service, std or Rust aliasing.
+The external LLVM 23 port passed 77 unit tests. Can the upstream maintainers
+supply the missing parallel driver so both LLVM versions can run all of CTest?
+
+`python3 scripts/checkers/genmc.py sites` added 13 more two-thread cuts,
+each with two complete executions and a rejected control under each model.
+Eight assume a separate handoff. The [inventory](atomic-accesses.md) maps
+206 runtime operations and 154 test sites to checkers. The same `sites`
+command groups test operations into 17 additional typed visibility checks;
+each had two complete executions and a rejected handoff control under both
+models. This does not verify the surrounding test or every caller. In particular, the registered `spin-fmutex` counts change
+with newer Clang IR; use GenMC alongside independent checks, not alone.
