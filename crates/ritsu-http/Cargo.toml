@@ -26,7 +26,7 @@ ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto" }
 [dev-dependencies]
 # Join the shared timeout thread after the in-memory Miri replay.
 ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
-ritsu-http-replay = { version = "0.1.0", path = "../../perf/h2-server", features = ["scripted-peer"] }
+ritsu-http-replay = { package = "ritsu-http-replay", version = "0.1.0", path = "../../perf/h2-server", features = ["scripted-peer"] }
 # The tests of the HTTP/2 driver, which is not part of the library yet.
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }
 # Generated inputs with shrinking, for tests only.

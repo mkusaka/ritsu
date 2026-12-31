@@ -18,7 +18,11 @@ ritsu = { path = "../crates/ritsu" }
 ritsu-tls = { path = "../crates/ritsu-tls" }
 ritsu-http = { path = "../crates/ritsu-http" }
 ritsu-http-proto = { path = "../crates/ritsu-http-proto", features = ["unstable-h2", "unstable-h3"] }
-ritsu-ws = { path = "../crates/ritsu-ws" }
+ritsu-ws = { path = "../crates/ritsu-ws", features = ["http"] }
+# The second parser of the target http_reference.
+httparse = "1"
+# Certificates of the target tls_stream, as in the tests of ritsu-tls.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 [lints.rust]
 # The target h2_driver includes sources that a proof also reads.
@@ -149,6 +153,34 @@ bench = false
 [[bin]]
 name = "h2_driver"
 path = "fuzz_targets/h2_driver.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_stream"
+path = "fuzz_targets/tls_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws_opened"
+path = "fuzz_targets/ws_opened.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_upload"
+path = "fuzz_targets/http_upload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_reference"
+path = "fuzz_targets/http_reference.rs"
 test = false
 doc = false
 bench = false

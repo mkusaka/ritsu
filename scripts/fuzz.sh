@@ -22,8 +22,8 @@ fuzz() {
         # The HTTP/2 and HTTP/3 targets cap input at 4096 bytes.
         h2_connection|h2_driver|h2_frame|h3_frame|h3_request) limit=4096 ;;
         http_client) limit=16384 memory=16 ;;
-        http_request|http_response|http_body|ws_handshake) limit=16384 ;;
-        http_url|ws_frames|ws_encode|ws_session) limit=4096 ;;
+        http_request|http_response|http_body|http_reference|http_upload|ws_handshake) limit=16384 ;;
+        http_url|tls_stream|ws_frames|ws_encode|ws_opened|ws_session) limit=4096 ;;
         *) echo "Missing input limit for $1" >&2; return 1 ;;
     esac
     mkdir -p "fuzz/work/$1"
