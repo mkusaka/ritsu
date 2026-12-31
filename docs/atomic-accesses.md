@@ -170,13 +170,13 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/primitives/park_atomic.rs:9 | word.load | Acquire | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
 | ritsu/primitives/park_atomic.rs:10 | word.swap | Acquire | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
 | ritsu/primitives/park_atomic.rs:11 | word.swap | Release | iRC11 park; Loom park | Advertise releases preceding writes; consuming RMW acquires the signal. |
-| ritsu/primitives.rs:814 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
-| ritsu/primitives.rs:825 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
-| ritsu/primitives.rs:864 | calls.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/primitives.rs:865 | peer.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/primitives.rs:934 | self.0.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
-| ritsu/primitives.rs:949 | flag.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/primitives.rs:951 | flag.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:838 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/primitives.rs:849 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/primitives.rs:888 | calls.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:889 | peer.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:958 | self.0.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/primitives.rs:973 | flag.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/primitives.rs:975 | flag.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/runtime/reply.rs:379 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/runtime/reply.rs:396 | old.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/runtime/reply.rs:397 | new.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
@@ -222,6 +222,9 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/closing.rs:56 | self.0.fetch_max | SeqCst | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
 | ritsu-core-proto/closing.rs:61 | self.0.load | SeqCst | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
 | ritsu-core-proto/closing.rs:67 | self.0.load | Relaxed | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
+| ritsu-core-proto/closing.rs:473 | self.1.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/closing.rs:488 | unlocked.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/closing.rs:493 | unlocked.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/driver.rs:394 | self.closed.load | SeqCst | herd7 driver | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs:500 | self.closed.load | SeqCst | GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
 | ritsu-core-proto/driver.rs:505 | self.closed.store | SeqCst | herd7 driver; GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
@@ -286,15 +289,15 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/room.rs:626 | self.0.fetch_add | Relaxed | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/room.rs:643 | line.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/room.rs:644 | watch.0.load | Relaxed | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu-core-proto/room.rs:673 | 0.store | Release | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
-| ritsu-core-proto/room.rs:687 | 0.store | Release | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/room.rs:716 | 0.store | Release | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/room.rs:730 | 0.store | Release | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/inspect.rs:39 | worker.queued.load | Relaxed | GenMC queued +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:39 | worker.pinned.load | Relaxed | GenMC pinned +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:104 | worker.turns.load | SeqCst | GenMC report +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:161 | turn.load | SeqCst | GenMC turns +handoff | Diagnostic samples are not a simultaneous snapshot. |
-| ritsu-core-proto/runtime/lookout.rs:84 | worker.turns.load | Relaxed | Loom lookout (model) | Turn changes adjust sampling cadence only, not evidence of service. |
-| ritsu-core-proto/runtime/lookout.rs:122 | worker.movable.load | Relaxed | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime/model_tests.rs:171 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/runtime/lookout.rs:94 | worker.turns.load | Relaxed | Loom lookout (model) | Turn changes adjust sampling cadence only, not evidence of service. |
+| ritsu-core-proto/runtime/lookout.rs:126 | worker.movable.load | Relaxed | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime/model_tests.rs:253 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime/retirement.rs:162 | turn.store | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs:208 | slot.store | SeqCst | GenMC test U32 +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs:219 | worker.queued.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
