@@ -40,7 +40,7 @@ class QuotaTrace(unittest.TestCase):
             self.assertEqual(stats['trace_joined'], 1)
             threads = json.loads((path / 'summary.json').read_text())['threads']
             self.assertEqual(threads['1']['wakes'], 1)
-            self.assertEqual(threads['3']['unknown_off_cpu_intervals'], 1)
+            self.assertEqual(threads['3']['unknown_off_cpu_intervals'], 2)
             with self.assertRaisesRegex(Failure, r'boundaries \(start=1, end=0\)'):
                 (path / 'kernel.txt').write_text(trace.replace('end\n', ''))
                 analyze(path, 1)

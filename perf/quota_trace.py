@@ -132,9 +132,17 @@ def schedule(switches, wakes, tids):
                 slices[tid].append((start, end, state))
             if tid == 0:
                 idle[cpu].append((start, end))
+    lower = max(points[0][0] for points in switches.values())
     for tid, spans in slices.items():
         spans.sort()
         running[tid] = [(start, end) for start, end, _ in spans]
+        first = spans[0][0]
+        if lower < first:
+            at = bisect.bisect_left(wakes[tid], lower)
+            if at < len(wakes[tid]) and wakes[tid][at] <= first:
+                waiting[tid].append((wakes[tid][at], first))
+            else:
+                unknown[tid].append((lower, first))
         for (_, departed, state), (start, _, _) in zip(spans, spans[1:]):
             if departed > start:
                 raise Failure(f'overlapping CPU slices for thread {tid}')
@@ -310,7 +318,10 @@ def analyze(path, expected, *, cpus=None):
     if last_epoll:
         stats['trace_p99_band_ready_to_epoll_exit_us'] = sum(a - r for a, r, _ in last_epoll) / len(last_epoll) / 1000
         stats['trace_p99_band_epoll_exit_to_wake_us'] = sum(w - a for a, _, w in last_epoll) / len(last_epoll) / 1000
-    stats['trace_p99_band_futex_exit'] = sum(last_event(futex[row[8]], row[11], row[12]) is not None for row in tail)
+    for name, events in (('epoll', epoll), ('futex', futex)):
+        stats[f'trace_p99_band_{name}_exit_after_wake'] = sum(
+            last_event(events[row[8]], row[11], row[12]) is not None for row in tail if row[7] is not None)
+    stats['trace_p99_band_remote_polls'] = sum(row[7] is not None and row[7] != row[8] for row in tail)
     stats['trace_local_polls'] = sum(row[7] == row[8] for row in rows.values())
     stats['trace_matched_wakes'] = sum(row[7] is not None for row in rows.values())
     if summary:
