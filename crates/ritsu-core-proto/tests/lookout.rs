@@ -2,7 +2,10 @@
 #![cfg(not(miri))]
 #[cfg(unix)]
 use ritsu_core_proto::net::TcpListener;
-use ritsu_core_proto::{runtime::Builder, source::sleep};
+use ritsu_core_proto::{
+    runtime::Builder,
+    source::{sleep, Sleep},
+};
 #[cfg(unix)]
 use std::net::TcpStream;
 use std::{
@@ -11,48 +14,39 @@ use std::{
     sync::{mpsc, Arc},
     task::{Context, Wake, Waker},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-const BOUND: Duration = Duration::from_millis(20);
 const LIMIT: Duration = Duration::from_secs(5);
 
-struct Flag(mpsc::Sender<()>);
+struct Flag(mpsc::Sender<thread::Thread>);
 impl Wake for Flag {
     fn wake(self: Arc<Self>) {
-        let _ = self.0.send(());
+        let _ = self.0.send(thread::current());
     }
 }
 
-// The longest wait for a wake. A lost wake fails at LIMIT.
-fn foreign_block_on<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, Duration) {
+// A lost wake fails at LIMIT. The caller can check who delivered the wake.
+fn foreign_block_on<F: Future>(future: F, ready: impl FnOnce()) -> (F::Output, thread::Thread) {
     let (send, woken) = mpsc::channel();
     let waker = Waker::from(Arc::new(Flag(send)));
     let mut cx = Context::from_waker(&waker);
     let mut future = pin!(future);
     assert!(future.as_mut().poll(&mut cx).is_pending());
     ready();
-    let mut longest = Duration::ZERO;
     loop {
-        let start = Instant::now();
-        woken.recv_timeout(LIMIT).expect("a wake was lost");
-        longest = longest.max(start.elapsed());
+        let from = woken.recv_timeout(LIMIT).expect("a wake was lost");
         if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) {
-            return (value, longest);
+            return (value, from);
         }
     }
 }
 
-// The lookout needs up to 17 ms, so a busy machine can delay one attempt past the bound.
-fn served(workers: usize, test: fn() -> Duration) {
-    assert!(
-        (0..5).any(|_| blocked(workers, test) <= BOUND),
-        "no service within 20 ms"
-    );
-}
-
-fn blocked(workers: usize, test: fn() -> Duration) -> Duration {
-    let runtime = Builder::new(workers).build().unwrap();
+fn served(workers: usize, test: fn() -> thread::Thread) {
+    let runtime = Builder::new(workers)
+        .thread_name("blocked")
+        .build()
+        .unwrap();
     let mut others = Vec::new();
     for _ in 1..workers {
         let (started, running) = mpsc::channel();
@@ -69,7 +63,7 @@ fn blocked(workers: usize, test: fn() -> Duration) -> Duration {
         release.send(()).unwrap();
         runtime.block_on(task).unwrap();
     }
-    result.unwrap()
+    assert_eq!(result.unwrap().name(), Some("blocked-lookout"));
 }
 
 macro_rules! cases {
@@ -78,9 +72,23 @@ macro_rules! cases {
             use super::*;
 
             #[test]
-            fn a_blocked_worker_delays_a_timer_but_does_not_lose_it() {
+            fn the_lookout_delivers_a_blocked_workers_timer() {
                 served($workers, || {
-                    foreign_block_on(sleep(Duration::from_millis(2)), || {}).1
+                    let mut timer: Option<Sleep> = None;
+                    let timer = std::future::poll_fn(|cx| {
+                        if let Some(timer) = &mut timer {
+                            return std::pin::Pin::new(timer).poll(cx);
+                        }
+                        loop {
+                            let mut next = sleep(Duration::from_millis(20));
+                            if std::pin::Pin::new(&mut next).poll(cx).is_pending() {
+                                timer = Some(next);
+                                return std::task::Poll::Pending;
+                            }
+                            // Preempted before enrollment. No wake was registered yet.
+                        }
+                    });
+                    foreign_block_on(timer, || {}).1
                 });
             }
 

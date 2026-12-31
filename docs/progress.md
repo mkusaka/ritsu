@@ -4272,3 +4272,51 @@ lookout returns three times per rest, which explains about 30 of the 34 to 37
 extra activations per second. A worker patrol of 4 ms did not lower that count
 and was dropped. Can the quiet confirmation share a park transition that is
 already proved, without a lost wake?
+
+## Default readiness future sizes
+
+2026-12-31 — The [last green counts](https://github.com/mkusaka/ritsu/actions/runs/52815705707)
+at `239cda64` and the [failure](https://github.com/mkusaka/ritsu/actions/runs/52835035808)
+at `952b045c` differ by 16 bytes in each of five rows. This starts at
+`b8f36b97`, not at the later fixes for interrupted I/O or exhausted poll
+budgets. `Attempt::run` carried an `Option<usize>` report sample even with
+`retained-readiness` off, when a miss could never be reused. The sample
+increased each of three echo/read futures by 16 bytes, and the boxed HTTP
+handler by the same amount per request through its socket write future.
+The default now omits the sample and always performs the subscribed
+recheck. The opt-in generation checks and interrupt handling still run as
+before. The two projected subscription traces are unchanged.
+
+Build `counts` with `cargo +1.101.0 build --locked --release --manifest-path
+perf/baseline/Cargo.toml --bin counts`, then run `counts size` and
+`counts http` against that binary. On Linux x86_64 in a container, the
+five values in CSV order (1-field and 10-field HTTP bytes, echo,
+echo with timeout, and read with timeout and cancellation) were
+1,387 / 1,841 / 576 / 592 / 432 at `90291259` and
+1,403 / 1,857 / 592 / 608 / 448 at `b8f36b97`. Round 27 (`cc8e1b98`)
+matched `952b045c` in all five; the idle probe can still allocate its waker
+when it runs, which these warm requests do not exercise. These are counts,
+not timing observations. The last counts log also permits tightening
+outsider wake calls from 2.7 to 2.6 and the wake turn from 654.6 to 634.3
+instructions per operation. The next check is the complete counts job on
+the short x64 runner, including the kernel-dependent syscall counts.
+
+## Hosted macOS readiness failures
+
+2026-12-31 — [Run 52835035750](https://github.com/mkusaka/ritsu/actions/runs/52835035750)
+failed the eight-worker lookout test's 20 ms bound, not its lost-wake
+watchdog: each of its five attempts received the wake and completed. The
+old measurement includes scheduling of the receiving thread, so it cannot
+say when the lookout actually delivered the wake. The timer and socket
+tests now require a wake from the lookout while all runtime workers are
+still inside their polls. The timeout is a watchdog for a missing event,
+not a latency limit. `cargo +stable test --locked -p ritsu-core-proto --test
+lookout` exercises this on the local OS.
+
+[Run 52815705822](https://github.com/mkusaka/ritsu/actions/runs/52815705822)
+stopped earlier, in the compatibility TLS setup test: macOS returned a TCP
+reset while the client was still sending a partial hello. Closing with
+unread input can reset the peer instead of sending EOF. The test accepts
+that transport outcome only for the partial hello and still requires the
+setup deadline event, release of the only slot and a successful replacement
+connection. Neither test repair changes the runtime.

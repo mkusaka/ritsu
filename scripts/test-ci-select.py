@@ -476,10 +476,11 @@ class Coverage(unittest.TestCase):
         self.assertIn('if: always()', job)
         self.assertIn('path: results', job)
 
-    def test_tracing_and_measurements_stay_on_github(self):
+    def test_checks_counts_uses_short_runner_except_in_audit(self):
         workflows = select["ROOT"] / ".github/workflows"
         suites = (workflows / "suites.yml").read_text()
-        self.assertIn("(contains(matrix.suites, 'counts') || inputs.audit) && 'ubuntu-24.04'", suites)
+        self.assertIn("runs-on: ${{ inputs.audit && 'ubuntu-24.04' || matrix.suites == 'counts' "
+                      "&& (vars.SHORT_RUNNER || 'ubuntu-24.04') ||", suites)
         prototype = (workflows / "prototype.yml").read_text()
         self.assertRegex(prototype, r"(?m)^  counts:\n    if: inputs.checks\n    runs-on: ubuntu-24.04$")
         self.assertEqual(set(select["AUDITED"]), VERIFIED | MIRI | {"stable", "features", "comparison", "uring"})
