@@ -135,24 +135,20 @@ From the checkout root, run `bash scripts/bootstrap.sh --deductive TOOL`
 for each tool below, then its command. Flux, Prusti, Aeneas and Creusot are
 matrix jobs in scheduled and manually triggered full
 [Checks](../.github/workflows/ci.yml), not prerequisites for `affected`.
-Each has a ten-minute budget including setup. The cold Creusot Deep checks
-[job](https://github.com/mkusaka/ritsu/actions/runs/52871471525) took 4:27
-(219 s setup, 42 s proof and controls) on the eight-core `LONG_RUNNER`, so
-it moved to full Checks on that runner; the others use `SHORT_RUNNER`. Its
+Each has a ten-minute budget including setup. Creusot runs on the eight-core
+`LONG_RUNNER`, the others on `SHORT_RUNNER`. The Creusot
 cache keys the plugin, OCaml switch, Why3, Why3find and proof data to the
 installer pins and runner architecture. It does not cache proof results.
-Compare cold and warm setup and proof steps on the full Checks runner.
 
-| Tool | Prior hosted setup | Prior hosted proof and controls | Total |
+| Tool | Hosted setup | Proof and controls | Job |
 | --- | ---: | ---: | ---: |
-| Flux | 12 s | 11 s | 30 s |
-| Prusti | 23 s | 96 s | 126 s |
-| Aeneas | 18 s | failed at Coq startup | 26 s |
-| Creusot | 219 s | 42 s | 267 s |
+| Flux | 11 s | 86 s | 105 s |
+| Prusti | 12 s | 110 s | 130 s |
+| Aeneas | 15 s | 4 s | 26 s |
+| Creusot, cold | 256 s | 40 s | 317 s |
 
-The first three rows are from [Checks run 52871467161](https://github.com/mkusaka/ritsu/actions/runs/52871467161),
-before widening. The Aeneas failure was a missing Linux findlib config,
-not a failed theorem. None of these is a timing of the widened jobs.
+From [Checks run 52912991575](https://github.com/mkusaka/ritsu/actions/runs/52912991575).
+A run that restores Creusot from the cache has not been timed yet.
 
 The [installer](../scripts/checkers/install.sh) checks release SHA-256s and
 uses a separate rustup home per tool. Use Ubuntu 24.04 x86-64 with rustup,
@@ -549,11 +545,20 @@ One shared arm64 Mac run on stable Rust 1.101.0 (seconds, excluding lock wait):
 | Loom `publication_loom` | 18.20 | Cargo build 18.14; tests 0.01 |
 
 The resumed cold herd7 bootstrap (after the initial archive downloads) took
-797 s. These samples justify separating the check budgets (5 minutes each for
-`atomic-cuts` and `genmc`, 8 for `weak-loom`) from the job caps (25, 35 and 10
-minutes respectively). Cold caps allow room for package downloads and native
-builds. GenMC's fresh build time and the Linux cache-hit and cache-miss times
-need a hosted proving run; the local samples are not runner benchmarks.
+797 s. The local samples are not runner benchmarks.
+
+Hosted jobs, from [a cold run](https://github.com/mkusaka/ritsu/actions/runs/52880995450)
+and [a run with the tool caches](https://github.com/mkusaka/ritsu/actions/runs/52912991575):
+
+| Suite | Cold job | Cached job | Checks alone | Job limit |
+| --- | ---: | ---: | ---: | ---: |
+| `atomic-cuts` | 181 s | 20 s | 5 to 7 s | 10 min |
+| `genmc` | 243 s | 38 s | 9 to 10 s | 15 min |
+| `weak-loom` | 38 s | 50 s | 28 to 40 s | 10 min |
+| `kani` | 439 s | 445 s | 416 to 427 s | 30 min |
+
+An earlier Kani job took 628 s on the same runner type. The step limits stay at five
+minutes for the two compiled cuts and eight for Loom.
 
 ## What remains worth checking
 
