@@ -700,7 +700,7 @@ impl Inbound {
                 }
                 Step::Again => {}
                 Step::NeedInput => {
-                    // As in `advance`, a close has a deadline of its own.
+                    // As in `wait_for_input`, a close has a deadline of its own.
                     let expired = waits::ahead_expired(
                         out.frames.closing,
                         self.unfinished(),
@@ -817,11 +817,17 @@ pub(crate) async fn receive<L: Link>(
             return Ok(Some(message));
         }
         let outcome = match link.with_out(|out| out.shutdown.phase()) {
-            Phase::Open => match advance(link, inbound).await {
-                Progress::Message(message) => return Ok(Some(message)),
-                Progress::Again => continue,
-                Progress::End(outcome) => outcome,
-            },
+            Phase::Open => {
+                match link.with_out(|out| inbound.step(out)) {
+                    Step::Message(message) => return Ok(Some(message)),
+                    Step::Again => continue,
+                    Step::NeedInput => {}
+                }
+                match wait_for_input(link, inbound).await {
+                    Some(outcome) => outcome,
+                    None => continue,
+                }
+            }
             Phase::Over(outcome) => return outcome.report(io::Error::from),
             Phase::Ending(outcome, end) => {
                 // Without this a TLS stream looks truncated.
@@ -859,21 +865,10 @@ impl Drop for Stopwatch<'_> {
     }
 }
 
-enum Progress {
-    Message(Message),
-    Again,
-    End(Outcome),
-}
-
-/// Decode buffered input or wait for more.
-async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
-    match link.with_out(|out| inbound.step(out)) {
-        Step::Message(message) => return Progress::Message(message),
-        Step::Again => return Progress::Again,
-        Step::NeedInput => {}
-    }
+/// Wait when there is nothing left to decode. Return an outcome only if input ended.
+async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<Outcome> {
     if let Some(outcome) = inbound.ended {
-        return Progress::End(outcome);
+        return Some(outcome);
     }
     let now = Instant::now();
     let unfinished = inbound.unfinished();
@@ -892,7 +887,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         )
     });
     if waits::exhausted(&mut inbound.probed, expired) {
-        return Progress::End(expiry);
+        return Some(expiry);
     }
     if expired {
         // The application may have been busy until now, so nothing was sent or
@@ -912,5 +907,5 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         Waited::Expired => inbound.probed = expired,
         Waited::Changed => {}
     }
-    Progress::Again
+    None
 }

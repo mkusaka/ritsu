@@ -4228,3 +4228,14 @@ Linux-target Clippy, 80 targeted WebSocket tests, six TLS tests, and 14 release
 wire-smoke combinations passed. The existing proof contracts and fuzz
 corpus are unchanged. Next: check large-text gains and short-text p99 on
 the matched Linux screen; the four-byte binary target is still unmeasured.
+
+### Receive buffered frames before constructing the wait
+
+2026-12-31 — The session now calls the existing synchronous decoder before
+creating the input wait future. It still checks the inbox and shutdown
+under the original checkpoint and uses the original split lock scopes.
+A regression takes a buffered text frame, drops the next receive at the
+checkpoint, and takes the intact binary suffix. The arm64 Linux-target
+probe visits 53 → 29 instructions for dispatch and packaging in the ready
+buffered branch (excluding its callees), with unchanged macOS fixed layout.
+This is static evidence; verify the train and one-outstanding counts.

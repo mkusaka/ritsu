@@ -412,6 +412,27 @@ short offers and any change in compiler inlining; it does not predict a
 four-byte binary benefit. Measure text (including short offers) and the
 paired p99 screen before adoption.
 
+## Cut 10: enter the receive future for waiting only after buffered decode
+
+A receive already runs a cooperative checkpoint before checking its inbox
+and shutdown. Decode the buffered frames in that same loop; create the input
+wait future only on `NeedInput`. The two `with_out` calls retain their order
+and scope, including on split streams. Decoder steps still record the same
+message boundary or first protocol error. All read, keepalive, close and
+unfinished-message waits use the unchanged slow path. There is no new
+suspension between buffered frames and no skipped checkpoint.
+
+In a Stable 1.101.0 Linux arm64 assembly probe for `WebSocket<TcpStream>`,
+the ready buffered-message path visits 53 → 29 instructions from the
+open-phase branch through result packaging (excluding the `Inbound::step`
+and drop callees and the common epilogue). LLVM already inlined the old
+child poll, but kept its state setup and `Progress` demultiplexing. The
+macOS fixed-layout probe is unchanged: echo 2,016 B, connection 880 B,
+receive 944 B and send 848 B. Expect a small instruction reduction on
+buffered echoes, not a change in syscall count. Check the one-outstanding
+case separately because it normally needs another read. A regression tests
+both buffered replies with a cancellation at the intervening checkpoint.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -423,11 +444,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-7`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-8`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with

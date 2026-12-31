@@ -282,6 +282,23 @@ fn send_checks_admission_again_after_a_flush_reads_close() {
 }
 
 #[test]
+fn buffered_receive_keeps_the_checkpoint_and_unread_suffix() {
+    let (_peer, end) = pipe(SMALL);
+    let binary = b"\x82\x81\0\0\0\0x";
+    let mut socket = WebSocket::new(end, Role::Server, quiet(), [TEXT, binary].concat()).unwrap();
+    run(async {
+        for _ in 1..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        let first = common::poll_times(1, socket.recv()).await.unwrap().unwrap();
+        assert!(is_text(first));
+        assert!(common::poll_times(1, socket.recv()).await.is_none());
+        let second = common::poll_times(1, socket.recv()).await.unwrap().unwrap();
+        assert_eq!(second, Some(Message::Binary(vec![b'x'])));
+    });
+}
+
+#[test]
 fn no_op_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
     #[derive(Default)]
     struct Unbuffered(Vec<u8>);
