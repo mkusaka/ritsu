@@ -439,6 +439,7 @@ row itself only when new evidence confirms or refines it.
 | 0405 | 2026-12-31 | Let a movable FIFO head pass once after a slow poll | rejected | The three-host ARM64 duplicate fell to 0.86 of control, leaving the predicted 10% busy-worker gain unconfirmed, and the one-long-in-200 workload showed no consistent improvement. | [Short-pass screen](mixed-task-sizes.md#arm64-short-pass-screen) |
 | 0406 | 2026-12-31 | Skip standalone test files in callback-order mutations | adopted | Six of the ten swap survivors in run 52893090689 changed only the tests rather than the production callback order. | [Mutation scope](checking.md#mutations-on-a-push), [nightly run](https://github.com/mkusaka/ritsu/actions/runs/52893090689) |
 | 0407 | 2026-12-31 | Trim TLS receive capacity after a quiet interval or a run of small records | rejected | The promoted opt-in can return at most 18,529 adapter bytes in the upload census; rustls's 28,672-byte shrink lacks a trim contract and a live-idle trigger that leaves busy work unchanged. | [Post-bulk screen](https-memory.md#post-bulk-idle-reclamation) |
+| 0390 | 2026-12-31 | Pin TLC 1.7.4 instead of the prebuilt 1.8.0 | adopted | Upstream replaced the 1.8.0 file in place on 2026-12-31, so the pinned hash failed on fresh machines. With 1.7.4 all five models and eight core variants give the same state counts and reject the same wrong lines. | [System models](system-models.md#reproduce) |
 
 ## Sources that disagree
 
