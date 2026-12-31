@@ -84,18 +84,66 @@ fn blocks(phase: [u8; 4], bytes: &mut [u8]) {
     }
 }
 
+#[inline]
+#[cfg_attr(verus_only, verus_spec(
+    requires old(chunk).len() == 64,
+    ensures final(chunk)@ == masked(old(chunk)@, key, 0),
+))]
+fn xor_wide(chunk: &mut [u8], key: [u8; 4]) {
+    // Explicit 16-byte operations keep vector XOR in the wide loop.
+    let (a, rest) = chunk.split_at_mut(16);
+    let (b, rest) = rest.split_at_mut(16);
+    let (c, d) = rest.split_at_mut(16);
+    xor(a, key);
+    xor(b, key);
+    xor(c, key);
+    xor(d, key);
+    #[cfg(verus_only)]
+    proof! { assert(chunk@ =~= masked(old(chunk)@, key, 0)); }
+}
+
 // vstd lacks as_chunks, FlatMap and Vec::extend. Only the iterator is trusted.
 #[cfg_attr(verus_only, verus_verify(external_body))]
+#[cfg_attr(verus_only, verus_spec(
+    requires WIDTH == 16 || WIDTH == 64, bytes.len() % WIDTH == 0,
+    ensures final(out)@ == old(out)@ + masked(bytes@, key, 0),
+))]
+fn append_blocks<const WIDTH: usize>(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
+    let (chunks, _) = bytes.as_chunks::<WIDTH>();
+    out.extend(chunks.iter().copied().flat_map(|mut chunk| {
+        if WIDTH == 64 {
+            xor_wide(&mut chunk, key);
+        } else {
+            xor(&mut chunk, key);
+        }
+        chunk
+    }));
+}
+
+#[inline]
+#[cfg_attr(verus_only, verus_verify(spinoff_prover))]
 #[cfg_attr(verus_only, verus_spec(
     requires bytes.len() % 16 == 0,
     ensures final(out)@ == old(out)@ + masked(bytes@, key, 0),
 ))]
-fn append_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
-    let (chunks, _) = bytes.as_chunks::<16>();
-    out.extend(chunks.iter().copied().flat_map(|mut chunk| {
-        xor(&mut chunk, key);
-        chunk
-    }));
+fn whole_blocks(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
+    let wide = bytes.len() - bytes.len() % 64;
+    if wide != 0 {
+        append_blocks::<64>(out, key, &bytes[..wide]);
+    }
+    #[cfg(verus_only)]
+    proof! {
+        let all = masked(bytes@, key, 0);
+        assert(masked(bytes@.take(wide as int), key, 0) =~= all.take(wide as int));
+        assert(out@ =~= old(out)@ + all.take(wide as int));
+    }
+    if wide != bytes.len() {
+        append_blocks::<16>(out, key, &bytes[wide..]);
+        #[cfg(verus_only)]
+        proof! { assert(masked(bytes@.skip(wide as int), key, 0) =~= masked(bytes@, key, 0).skip(wide as int)); }
+    }
+    #[cfg(verus_only)]
+    proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0)); }
 }
 
 #[cfg_attr(verus_only, verus_verify(spinoff_prover))]
@@ -113,7 +161,7 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
     }
     if start != 0 {
         out.reserve(bytes.len());
-        append_blocks(out, key, &bytes[..start]);
+        whole_blocks(out, key, &bytes[..start]);
     }
     #[cfg(verus_only)]
     proof! { assert(out@ =~= old(out)@ + masked(bytes@, key, 0).take(start as int)); }
@@ -142,6 +190,21 @@ pub(super) fn extend_masked(out: &mut Vec<u8>, key: [u8; 4], bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_append_preserves_unaligned_prefix_and_tail_phase() {
+        let key = [0, 0x80, 0xff, 37];
+        let input: Vec<_> = (0..=255u8).cycle().take(3 + 4096 + 16 + 11).collect();
+        let source = &input[3..];
+        let mut out = Vec::with_capacity(3 + source.len());
+        out.extend_from_slice(b"old");
+        extend_masked(&mut out, turned(key, 3), source);
+        assert_eq!(&out[..3], b"old");
+        assert_eq!(out.len(), 3 + source.len());
+        for (i, byte) in source.iter().enumerate() {
+            assert_eq!(out[3 + i], *byte ^ key[(i + 3) % 4]);
+        }
+    }
 
     #[test]
     fn append_matches_in_place() {

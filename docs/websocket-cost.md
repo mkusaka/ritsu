@@ -293,6 +293,39 @@ removed the duplicate state inspection and pass-through. Refute with matched
 late slopes and inspect the receive caller too, since these calls may inline.
 The existing timeout, cancellation, close and slow-peer paths are unchanged.
 
+## Cut 6: group the fused mask copy in four lanes
+
+The late 64 KiB binary profile had 24,887 Ir in the fused append body.
+Changing to a single 64-byte indexed XOR scalarized in an isolated stable
+assembly trial on both Linux targets. Four explicit 16-byte operations
+keep vector loads, XOR and stores, but need only one loop branch for all
+four lanes on arm64. On x86_64 the old compiler already grouped two lanes.
+This keeps a single copy pass, unlike the earlier two-pass trial. A verified
+split sends complete 64-byte groups to the wide iterator, complete 16-byte
+blocks to the existing narrow path, and leaves the 0–15 byte tail unchanged.
+Neither iterator changes key phase, allocation/reservation, limits or byte
+ownership. The same iterator contract covers both widths; it is not an
+end-to-end memory-traffic proof.
+
+In isolated `rustc +stable -O --target TARGET --edition=2021 --crate-type lib
+--emit asm` builds, wrap the mask module in an exported function calling
+`extend_masked`. Count instructions in the emitted looping lane sequence,
+from the branch target through its back edge. Counts exclude setup, the
+short remainder and code outside this module:
+
+| Linux target | Old loop per 64 B | New loop per 64 B | Fewer Ir at 1 KiB / 64 KiB if the same loop dominates |
+| --- | ---: | ---: | ---: |
+| arm64 | 24 | 12 | 192 / 12,288 |
+| x86_64 | 22 | 16 | 96 / 6,144 |
+
+This is static code shape, not a count or a timing of the server. Refute the
+estimate with the matched 1 KiB and 64 KiB binary cells, and reject adoption
+if extra setup or a compiler change regresses the CPU/p99 gate. No four-byte
+saving is predicted: complete-block code is skipped there. A test crosses
+both width boundaries and the tail with an unaligned input, existing output
+prefix and nonzero phase; the unchanged split and fragment tests cover
+resuming the decoder and leaving unrelated frames alone.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -304,11 +337,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-3`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-4`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with
