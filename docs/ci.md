@@ -45,9 +45,9 @@ only if it takes over five minutes.
 ## The scarce resource
 
 GitHub's pool of 40 jobs (five on macOS) is shared across repositories.
-Instabox jobs don't use those slots. Keep only `counts` on GitHub's Linux
-runner for tracing, except in audit mode. A slow mirror or a queue there
-must not delay the start of stress and duplex tests.
+Ubicloud jobs don't use those slots. Keep `counts` on its own short runner
+and keep audit mode on GitHub's Linux runners. A slow mirror or a queued
+tracing job must not delay the start of stress and duplex tests.
 
 - Groups that share builds or proof answers fill a job up to 4.5 minutes of
   estimated work for affected Checks or seven for full. A group can exceed
@@ -82,9 +82,10 @@ must not delay the start of stress and duplex tests.
   the run before and 44 for a runner (2026-12-27 20:35 to 2026-12-28 16:43 UTC).
   [The next sample](#time-to-a-result) shows more time waiting for runners.
 - Two repository variables name the machines: `SHORT_RUNNER` for the
-  decisions, quick checks and standalone `uring` (`instabox-medium`, 4 CPUs),
-  `LONG_RUNNER` for other Linux suites, fuzzing, deep checks and the demo load
-  (`instabox-large`, 8 CPUs and 16 GiB). The fallback is `ubuntu-24.04`.
+  decisions, quick checks, Checks `counts` and standalone `uring`
+  (Ubicloud Ubuntu 24.04 x64, 2 CPUs), `LONG_RUNNER` for other Linux suites,
+  fuzzing and the demo load (Ubicloud Ubuntu 24.04 x64, 8 CPUs).
+  The fallback is `ubuntu-24.04`.
   If jobs stay queued, delete both, cancel the run and start it again.
   These machines cost money by the second.
 - Measurements on x64, Windows and macOS stay on GitHub's runners, so that results
@@ -104,7 +105,10 @@ must not delay the start of stress and duplex tests.
   perf on GitHub's kernel.
 - In Checks, `counts` installs strace and Valgrind without recommended
   packages, refreshing the image's package lists only on failure. Other
-  Linux matrix jobs in audit mode install only strace.
+  Linux matrix jobs in audit mode install only strace. The pinned compiler,
+  allocation accounting and Callgrind workloads do not change with the
+  runner; confirm the syscall limits too, since kernel behavior and scheduling
+  can change those counts.
 - Measurements run beside each other, at most three jobs each. Their arms
   alternate on one host, so another run elsewhere does not disturb them.
 - Only [multicore.yml](../.github/workflows/multicore.yml) may use the largest
