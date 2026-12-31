@@ -338,6 +338,48 @@ fn no_op_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
 }
 
 #[test]
+fn cancelled_receive_keeps_pumped_bytes_and_retries_the_flush() {
+    #[derive(Default)]
+    struct Buffered {
+        bytes: Vec<u8>,
+        attempts: usize,
+    }
+    impl AsyncRead for Buffered {
+        async fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        async fn flush(&mut self) -> std::io::Result<()> {
+            self.attempts += 1;
+            if self.attempts == 1 {
+                std::future::pending().await
+            } else {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+    }
+    let mut socket = WebSocket::new(Buffered::default(), Role::Server, quiet(), vec![]).unwrap();
+    run(async {
+        socket.queue("one").unwrap();
+        assert!(common::poll_times(1, socket.recv()).await.is_none());
+        assert_eq!(socket.get_ref().attempts, 1);
+        for _ in 0..2 {
+            assert!(
+                matches!(socket.flush().await, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe)
+            );
+        }
+        assert_eq!(socket.get_ref().attempts, 2);
+        assert_eq!(socket.get_ref().bytes, b"\x81\x03one");
+    });
+}
+
+#[test]
 fn admission_counts_the_chunk_that_the_receiver_writes() {
     // L4. Two messages of 94 encoded bytes pass a mark of 100, not three.
     let mut config = quiet();

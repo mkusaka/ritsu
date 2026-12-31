@@ -4239,3 +4239,24 @@ checkpoint, and takes the intact binary suffix. The arm64 Linux-target
 probe visits 53 → 29 instructions for dispatch and packaging in the ready
 buffered branch (excluding its callees), with unchanged macOS fixed layout.
 This is static evidence; verify the train and one-outstanding counts.
+
+### Keep the write commit inside the receive pump
+
+2026-12-31 — The receive pump now polls `Chunk::send` and commits its
+result without the intermediate `Whole::step` future. It still commits
+before its checkpoint and before retiring the outer timer. A regression
+cancels a receive with a pending flush, observes one write and two flush
+attempts, and gets the original I/O error. The macOS echo layout drops
+from 2,016 to 1,984 B and receive from 944 to 912 B, with connection and
+send unchanged. This is not a Linux idle-memory or server count.
+
+A wider trial moved the `flush` commit outside its write wait. A virtual
+clock and a timer waker whose destructor panics showed that resumed
+flushing then replayed a completed frame. The control and pump-only cut
+both wrote once. Keep the original commit under the `flush` wait.
+
+For both coroutine cuts on Stable 1.101.0, the affected check passed 7/7
+roots and the source and consumer checks. Native and x86_64 Linux-target
+Clippy, 82 targeted WebSocket tests, six TLS tests, and 14 release wire-smoke
+cases passed. Next: use the staged counts to identify the remaining write
+and receive dispatch cost, and check Linux idle memory and paired p99.

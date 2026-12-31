@@ -433,6 +433,31 @@ buffered echoes, not a change in syscall count. Check the one-outstanding
 case separately because it normally needs another read. A regression tests
 both buffered replies with a cancellation at the intervening checkpoint.
 
+## Cut 11: poll the write chunk directly inside the receive pump
+
+The receive pump can poll `Chunk::send` and call `Outbound::sent` before
+its existing checkpoint, without a child `Whole::step` future. Both
+operations still run inside the pump's outer wait. Separate stall, close,
+and read-ahead limits and their retry behavior are unchanged. Split
+streams are unchanged. A regression cancels a receive that pumped a write
+and reached a pending transport flush; resuming flush observes exactly one
+write, two flush attempts, and the original error.
+
+A matching Stable 1.101.0 macOS layout probe gives echo 2,016 → 1,984 B
+and receive 944 → 912 B. Connection stays 880 B and send stays 848 B.
+Expect lower retained idle storage, not a material per-message saving in
+an already-buffered train. Confirm on the Linux idle gate.
+
+**Rejected:** do not move `Outbound::sent` from inside the undivided
+`flush` wait to after its return. Dropping the outer timer may destroy a
+previous poll's waker and unwind. With the inner stall timer disabled, a
+virtual-clock probe leaves that waker registered on a pending write,
+repolls with a different waker when the write succeeds, catches the
+previous waker's destructor panic, then resumes flushing. The moved
+commit wrote a second copy; the control and pump-only cut write once.
+Keep `Whole::step` within the `flush` wait even if the ready case could
+use less polling.
+
 ## Deciding screen on free Linux runners
 
 The integrator dispatches once after publishing the candidate ref and making
@@ -444,11 +469,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-8`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-9`) in addition to the
 original control, candidate and reference. The same one-connection server
 exits after each sample so it writes a complete profile. The untraced peer
 checks distinct replies and both opcodes on the default configuration, with

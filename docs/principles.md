@@ -109,6 +109,13 @@ can avoid both a poll and its wait machinery. Keep the cooperative checkpoint
 and commit delivery at the same cut. This does not apply to a buffered flush
 or a turn that might need to service another deadline.
 
+Set up an async wait [after the buffered decode](websocket-cost.md#cut-10-enter-the-receive-future-for-waiting-only-after-buffered-decode).
+Even when LLVM inlines a child coroutine, it can keep state setup and a
+second result dispatch. A [ready write result](websocket-cost.md#cut-11-poll-the-write-chunk-directly-inside-the-receive-pump)
+can be committed without a wrapper coroutine only if the commit still
+precedes timer retirement. An enrolled timer may own a waker whose
+destructor panics; absence of another await is not sufficient.
+
 A buffered parser may skip intermediate decisions only when they cannot
 reject or complete earlier. The [short WebSocket header path](websocket-cost.md#cut-3-admit-an-already-buffered-short-data-header-once)
 checks this against the bytewise rule: valid header prefixes still wait for

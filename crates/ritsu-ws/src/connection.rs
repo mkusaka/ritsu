@@ -436,6 +436,7 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
         self.out.load(&mut self.chunk)
     }
 
+    // Commit inside the outer wait, before dropping its timer can run a waker destructor.
     async fn step(&mut self) -> Result<(), Error> {
         let limit = self.out.send_timeout;
         let result = self.chunk.send(&mut self.stream, limit).await;
@@ -444,7 +445,9 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
 
     async fn pump(&mut self) -> Result<(), Error> {
         while self.load()? {
-            self.step().await?;
+            let limit = self.out.send_timeout;
+            let result = self.chunk.send(&mut self.stream, limit).await;
+            self.out.sent(&mut self.chunk, result)?;
             ritsu::coop::checkpoint().await;
         }
         Ok(())
