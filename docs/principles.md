@@ -127,7 +127,7 @@ on every report.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 
-**Count lookups that return nothing.** In the [HTTP/2 control](http2-request-cost.md#baseline-server-only-instruction-slopes), the coalesced grant function rose from 166 instructions per serial request to 11,547 in the 100-stream replay. A scan for an eligible window can cost more than sending a grant. Count attempted lookups separately from selected updates before replacing the table or changing fairness; the burst slope itself was unstable.
+**Count lookups that return nothing.** In the [HTTP/2 control](http2-request-cost.md#baseline-server-only-instruction-slopes), the coalesced grant function rose from 166 instructions per serial request to 11,547 in the 100-stream replay. A scan for an eligible window can cost more than sending a grant. Count attempted lookups separately from selected updates before replacing the table or changing fairness; the burst slope itself was unstable. In the [indexed replay](http2-shape.md#where-the-gap-remains), the two grant bodies together fell to 72 instructions per burst request, but allocating and handling bytes still left the server above target. Charge index maintenance too: clearing already empty bits during collection cost more than choosing the next ready row.
 
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 

@@ -4104,3 +4104,19 @@ boundary; the HPACK proof checks codec semantics separately. The next
 question is whether the matched [x64/ARM64 screen](http2-request-cost.md#reproduce-and-decide)
 finds a CPU or throughput gain without a p99 regression. Instruction slopes
 and checked wire replays are not timings.
+
+## Native HTTP/2 packed fields and indexed output
+
+The [shape replay](http2-shape.md#server-instruction-results) compares
+`e888620e`, packed fields `1da34914` and indexed output `d7e00b69` with
+Hyper/h2 on Ritsu. Median late ratios in three Linux ARM64 Callgrind runs
+are 1.187, 1.156, 1.133, 1.152, 1.188 and 1.325. The 100-stream case
+misses 1.2 on all three; one upload repeat misses and the early train also
+exceeds the target. The [exclusive profile](http2-shape.md#where-the-gap-remains)
+accounts for the remaining cost. These are not timings or adoption evidence.
+
+`bash scripts/check.sh affected` passed. HPACK span and table refinement,
+stream slot order and credit rules are proved; the ready cursor and HTTP
+projection are tested. The unchanged h2spec expectations matched, including
+seven known differences. Next measure allocation sites and full-turn row
+visits and run the paired two-architecture screen before promotion.

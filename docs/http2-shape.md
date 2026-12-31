@@ -1,5 +1,13 @@
 # Native HTTP/2 field and selection experiments
 
+**Five of six late instruction ratios are below 1.2 in the first replay and
+by the median of three replays.** The 100-stream burst still costs 1.325×
+Hyper/h2 in the first replay. Its excess above target is 2,875 instructions
+per request. The [profile](#where-the-gap-remains) now points to allocation,
+byte handling and driver work rather than grant searches. The train is close
+to the line and one upload repeat misses it. Do not infer CPU or p99 from
+these counts. Run the paired screen before deciding whether to adopt.
+
 ## Criteria before counting
 
 Keep `e888620e` as the control. Use the [same six cases, slope checks and
@@ -132,9 +140,114 @@ not a per-stream allocation.
 The first B build wrote a membership bit on every row during collection,
 even when clearing an already empty bit. Late counts in the table's order
 were 34,798 / 57,217 / 38,790 / 50,302 / 28,089 / 32,392. The last two
-were 1.212× and 1.408× the matched reference. `Ready::set` alone accounted
+were 1.212× and 1.408× the matched reference. The upload and burst slopes
+differed by over 5% between intervals. `Ready::set` alone accounted
 for 351 and 804 instructions in those two cases. During collection the set
 starts empty and a retired row is not entered, so a position cannot have
 been set before it is visited. Try inserting only candidates in that pass;
 expect fewer instructions in `set`, not necessarily in the whole server.
 During writes continue to clear old bits as well as set new ones.
+
+## Server instruction results
+
+Use the [reproduction commands and fixture](http2-request-cost.md#reproduce-and-decide)
+with native control `e888620e`, A `1da34914` and A+B `d7e00b69`. Use the
+control binary in `ritsu` mode for Hyper/h2. One Linux ARM64 Docker guest,
+Rust 1.101.0, Valgrind 3.24.0, locked release build, static relocation and
+unwind tables. A was counted before a proof-only visibility repair; the
+repair has no compiled code. Server-only Callgrind Ir per verified request,
+early → late (128/256/512 requests, or 400/800/1,600 for burst). `*` marks
+over 5% slope disagreement. Ratios use unrounded late slopes.
+
+| Case | Hyper/h2 | Native control | A | A+B | A+B / h2 | vs native control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET 1 | 29,212 → 29,078 | 37,618 → 37,793 | 33,931 → 34,235 | 34,996 → 34,522 | 1.187 | −8.7% |
+| GET 30 | 49,592 → 49,419 | 96,921 → 96,879 | 57,366 → 57,187 | 57,549 → 57,146 | 1.156 | −41.0% |
+| Reply 1 KiB | 33,867 → 34,095 | 41,515 → 41,000 | 38,934 → 38,244 | 38,960 → 38,430 | 1.127 | −6.3% |
+| POST 16 KiB | 43,023 → 43,093 | 50,932 → 53,162 | 48,223 → 48,470 | 48,598 → 49,652 | 1.152 | −6.6% |
+| Train 32 | 22,855 → 23,182 | 37,224 → 38,284 | 31,680 → 34,167* | 28,189 → 27,535 | 1.188 | −28.1% |
+| Burst 100 | 22,925 → 23,001 | 58,995 → 51,816* | 56,945 → 50,937* | 30,577 → 30,477 | **1.325** | −41.2%* |
+
+Two more runs of the same binaries, reference first then candidate first,
+give the following late ratios. These are sensitivity checks on the same
+host, not independent timing hosts. The first run stays in the table above.
+
+| Case | Repeat 2 | Repeat 3 | Median of three | First run early ratio |
+| --- | ---: | ---: | ---: | ---: |
+| GET 1 | 1.190 | 1.181 | 1.187 | 1.198 |
+| GET 30 | 1.158 | 1.156 | 1.156 | 1.160 |
+| Reply 1 KiB | 1.133 | 1.137 | 1.133 | 1.150 |
+| POST 16 KiB | 1.224* | 1.141 | 1.152 | 1.130 |
+| Train 32 | 1.198 | 1.182 | 1.188 | 1.233 |
+| Burst 100 | 1.388 | 1.318 | 1.325 | 1.334 |
+
+The train clears the late threshold by only 39–408 instructions, and its
+early ratios are 1.2334, 1.2228 and 1.2003. GET 1 reaches 1.2012 early in
+repeat 2. The second POST costs 53,204 vs 43,459 late, 1,053 over target;
+its early ratio is 1.146. Compared with the first native POST, `step` rises
+342, `Instant::now` plus `elapsed` 311, `Signal::transition` 152 and
+`read_into` 135. The fixture's `bcmp` is unchanged at 5,454. This suggests
+extra poll and readiness work, not a new body comparison. The count does
+not establish what changed the poll boundaries.
+
+## Where the gap remains
+
+Change in exclusive Ir/request, final native minus Hyper/h2, first late
+slopes. Sum emitted variants after removing a trailing apostrophe and digits.
+Allocator = `malloc`, `_int_malloc`, `free`, `_int_free_chunk`. Memory =
+`__GI_memcpy`, `__GI_memmove`, `__memset_zva64`, `bcmp`. UTF-8 =
+`core::str::converts::from_utf8`. Signal = Ritsu `Signal::transition`.
+Clock = `std::time::Instant::{now,elapsed}`. Other is the signed sum of all
+remaining bodies, including inlined work. Each profile's exclusive counts
+sum to its trace total before rounding.
+
+| Case | Allocator | Memory | UTF-8 | Signal | Clock | Other | Total gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET 1 | 1,896 | 80 | 974 | 458 | 529 | 1,508 | 5,444 |
+| GET 30 | 1,732 | 1,574 | 3,846 | 449 | 534 | −408 | 7,727 |
+| Reply 1 KiB | 1,732 | −60 | 1,309 | 405 | 484 | 464 | 4,335 |
+| POST 16 KiB | 1,619 | −400 | 1,549 | 503 | 641 | 2,647 | 6,559 |
+| Train 32 | 2,110 | 969 | 974 | 280 | 332 | −311 | 4,353 |
+| Burst 100 | 2,405 | 1,095 | 1,094 | 257 | 329 | 2,296 | 7,476 |
+
+- **Fields.** At 30 fields the four native allocator bodies fall from 31,323
+  to 3,184 with A, unchanged with B. The same bodies cost 3,185 on GET 1.
+  Lookup, storing spans, field checks and publishing the compact buffer
+  still cost work: `Arena::store` is 5,817 and `Headers::from_hpack` 7,163
+  on GET 30. Unlike sharing byte slices, this design copies out of reusable
+  storage and exposes checked text. UTF-8 costs increase rather than vanish;
+  URI accessors also check their suffix. The reference uses typed fields,
+  `Bytes` and `HeaderMap` with different limits.
+- **Selection.** In the burst `grant_coalesced` plus `credit::grant` costs
+  10,712 → 13,686 → 72. `Driver::select`, `Ready` and row-deque rotation
+  bodies together cost 4,845 → 5,276 → 348. `memmove` falls 2,747 → 260
+  between control and final. Skipping empty membership writes cuts
+  `Ready::set` from 804 to 39 and `step` from 2,566 to 1,647 vs first B;
+  train `set` falls 351 → 38. Scheduling variation affects these deltas.
+- **Burst residual.** Native uses 30,477 against a 27,602 budget. On the
+  other two passes the excess is 4,308 and 2,712. The four allocator
+  bodies alone account for 2,405 / 2,638 / 2,405 of the respective gaps
+  to parity. The native path still owns a mailbox, commands, compact
+  request and handler lifecycle. The memory and UTF-8 deltas add about
+  2,189 on the first pass. In the 2,296 net other instructions, the native
+  driver still pays 1,647 in `step`, 357 in `tick_with`, 354 in `consume`
+  and 262 in `Mail::take_dirty`, against different reference scheduling
+  and bookkeeping. Both arms use Ritsu, not the same notification and
+  receipt contract. These symbols locate costs, not exact call-site or
+  allocation counts; they are not all removable. Measure allocation sites
+  and row visits next, without changing handler or flush retirement.
+
+## Verification
+
+`bash scripts/check.sh affected` passed with matching cached inputs reused.
+Verus checked HPACK, stream and output roots (127, 145 and 372 verified,
+respectively); the nested QPACK and HTTP/3 roots also passed their gates.
+The initial tree lookup and oversized inline decoder were discarded, not
+excused by weakening the unwind or layout checks. Stable targeted tests
+passed: 70 protocol HTTP/2 units, 2 corpus tests, 15 HTTP/2 clients, 5 shared
+HTTP/3 field tests, 79 HTTP driver units, 1 memory test and 84 compatibility
+tests. `scripts/h2spec.py` separately exercised the ignored listener: 139/146
+passed, all seven documented differences matched, no skips, and the live
+6.3/2 check passed. These are not a clean 146/146 or a general proof of
+interoperability. Clippy with warnings denied and workspace formatting
+passed. Full suites, mutation runs, Miri, soaks and timing remain CI work.
