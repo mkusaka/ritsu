@@ -149,6 +149,16 @@ fn controls(
                     std::hint::black_box(Box::leak(Box::new([0x5a_u8; 16 * 1024])));
                     continue;
                 }
+                #[cfg(feature = "census")]
+                "plant-foreign-leak" => {
+                    census::leak_foreign();
+                    continue;
+                }
+                #[cfg(feature = "census")]
+                "allocator-free" => {
+                    line(census::allocator_free());
+                    continue;
+                }
                 "stats" => {}
                 _ => panic!("unknown controller command"),
             }

@@ -31,12 +31,18 @@ def check_live(first, row):
             raise LiveGrowth(f'{key} grew {growth} bytes since the first full drain')
 
 
-def check_rss(drains):
-    # Two full-load warmups exercise allocation reuse; two late drains distinguish
-    # sustained growth from a single RSS reading. Keep the original 1 MiB limit.
-    warm = max(drains[:2])
-    if min(drains[-2:]) > warm + RSS_BUDGET:
-        raise RuntimeError(f'RSS stayed more than 1 MiB above the warmed drains: {drains}')
+class HeldGrowth(RuntimeError):
+    pass
+
+
+def check_rss(name, rss, free):
+    # Free allocator pages step up whenever an arena has to grow for another body, which can
+    # happen at any drain. Without them the first full drain is the reference. Two late
+    # drains distinguish sustained growth from a single reading.
+    held = [r - f for r, f in zip(rss, free, strict=True)]
+    if min(held[-2:]) > held[0] + RSS_BUDGET:
+        raise HeldGrowth(f'{name} without free allocator pages stayed more than 1 MiB above the first full drain: '
+                         f'{held}, RSS {rss}')
 
 
 def counts(server):
@@ -71,7 +77,7 @@ def os_counts(proc):
     return dict(rss_bytes=rss_bytes(proc), descriptors=len(links), sockets=sum(p.startswith('socket:[') for p in links))
 
 
-def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant_leak=False):
+def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant=None):
     server_cpu, client_cpu, _ = cpus
     cycles = OVERLOAD_CYCLES if kind == 'overload' else MEMORY_CYCLES
     with tempfile.TemporaryDirectory() as tmp:
@@ -85,8 +91,9 @@ def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant_le
                     label, _, heap = client.stdout.readline().strip().partition(',')
                     if label != phase or not heap or int(heap) < 0:
                         raise RuntimeError(f'invalid client census at {phase}: {label},{heap}')
-                    if plant_leak and phase == 'cycle-end' and cycle > 1:
-                        print('plant-census-leak', file=server.stdin, flush=True)
+                    if phase == 'cycle-end' and (plant == 'plant-census-leak' and cycle > 1
+                                                 or plant == 'plant-foreign-leak' and cycle == 4):
+                        print(plant, file=server.stdin, flush=True)
                     row = settle(server, **expected)
                     if pause:
                         time.sleep(pause)
@@ -95,6 +102,9 @@ def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant_le
                     if not smoke:
                         row.update(os_counts(Path('/proc') / str(server.pid)))
                         row['client_rss_bytes'] = rss_bytes(Path('/proc') / str(client.pid))
+                        if phase == 'cycle-end':
+                            print('allocator-free', file=server.stdin, flush=True)
+                            row['free_bytes'] = int(server.stdout.readline())
                     record(dict(phase=phase, cycle=cycle, **row))
                     print('go', file=client.stdin, flush=True)
                     return row
@@ -166,16 +176,24 @@ def sample(built, arm, protocol, workers, n, kind, smoke, cpus, record, plant_le
                 if client.wait():
                     raise RuntimeError('client rejected a reply or close')
                 if kind == 'overload' and not smoke:
-                    for key in ('rss_bytes', 'client_rss_bytes'):
-                        check_rss([row[key] for row in drains])
+                    check_rss('server', [row['rss_bytes'] for row in drains], [row['free_bytes'] for row in drains])
+                    # The client never holds a large buffer, so all of its RSS counts.
+                    check_rss('client', [row['client_rss_bytes'] for row in drains], [0] * len(drains))
 
 
 def summary(path, kind, rounds):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     if kind == 'overload':
-        return [dict(offered=n, arm=arm, recovery_median_s=statistics.median([
-            r['recovery_seconds'] for r in rows if (r['n'], r['arm'], r['phase']) == (n, arm, 'recovery')
-        ])) for n, arm in itertools.product((12, 20, 100), ARMS)]
+        result = []
+        for n, arm in itertools.product((12, 20, 100), ARMS):
+            cell = [r for r in rows if (r['n'], r['arm']) == (n, arm)]
+            free = [max(r['free_bytes'] for r in cell if r['round'] == rnd and r['phase'] == 'cycle-end')
+                    for rnd in range(1, rounds + 1)]
+            result.append(dict(
+                offered=n, arm=arm,
+                recovery_median_s=statistics.median(r['recovery_seconds'] for r in cell if r['phase'] == 'recovery'),
+                free_peak_median_bytes=statistics.median(free), free_peak_max_bytes=max(free)))
+        return result
     # Pair slope endpoints within the same arm, round, and hold cycle. Both
     # controls are reported next to the candidate; slopes can be negative.
     index = {(r['protocol'], r['workers'], r['arm'], r['round'], r['cycle'], r['n'], r['phase']): r
@@ -198,16 +216,25 @@ def summary(path, kind, rounds):
 
 
 def leak_control(built, smoke, cpus, record):
-    try:
-        sample(built, 'present', 'h1', 2, 12, 'overload', smoke, cpus, record, plant_leak=True)
-    except LiveGrowth as failure:
-        result = str(failure)
-        if not result.startswith('heap_bytes '):
-            raise
-        record(dict(expected_failure=result))
-        print(f'overload planted 16 KiB leak rejected: {result}', flush=True)
-    else:
-        raise RuntimeError('overload screen accepted the planted 16 KiB leak')
+    controls = [('plant-census-leak', '16 KiB leak', LiveGrowth, 'heap_bytes ')]
+    if not smoke:
+        # One late step outside the Rust allocator: invisible to live heap, so only the RSS rule can see it.
+        controls.append(('plant-foreign-leak', '8 MiB foreign leak', HeldGrowth, 'server '))
+    for plant, name, expected, prefix in controls:
+        signal.alarm(90)
+        try:
+            sample(built, 'present', 'h1', 2, 12, 'overload', smoke, cpus,
+                   lambda row: record(dict(plant=plant, **row)), plant=plant)
+        except expected as failure:
+            result = str(failure)
+            if not result.startswith(prefix):
+                raise
+            record(dict(plant=plant, expected_failure=result))
+            print(f'overload planted {name} rejected: {result}', flush=True)
+        else:
+            raise RuntimeError(f'overload screen accepted the planted {name}')
+        finally:
+            signal.alarm(0)
 
 
 def timed_out(_signal, _frame):
@@ -262,11 +289,7 @@ def main():
         built = build(candidate, base, target, Path(tmp), args.smoke, census=True, prototype=args.prototype)
         if args.kind == 'overload':
             with (args.out / 'overload-leak-control.jsonl').open('w') as control:
-                signal.alarm(90)
-                try:
-                    leak_control(built, args.smoke, cpus, lambda row: print(json.dumps(row), file=control, flush=True))
-                finally:
-                    signal.alarm(0)
+                leak_control(built, args.smoke, cpus, lambda row: print(json.dumps(row), file=control, flush=True))
         for (protocol, workers, n), rnd in itertools.product(cells, range(1, rounds + 1)):
             order = list(itertools.permutations(ARMS))[(rnd - 1) % 6]
             for arm in order:
