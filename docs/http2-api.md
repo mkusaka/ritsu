@@ -464,8 +464,12 @@ setup, before parsing. It is not shared across separate calls/listeners.
   not individual streams. The driver aborts children on teardown. It cannot
   interrupt blocking user code or join arbitrary tasks started by a handler.
   As on H1, a client that leaves between requests did not fail, nor did an
-  idle connection that times out: it ends with GOAWAY(NO_ERROR). Unlike H1,
-  leaving also cancels a handler that is still busy after its response.
+  idle connection that times out: it ends with GOAWAY(NO_ERROR). If every
+  response was flushed, handlers that are still busy may finish within
+  `ServeConfig::cleanup`, and then they are cancelled. H1 sets no such limit.
+  The socket is closed first, but the seat and the charges stay until then, so
+  short connections can hold them that long if handlers work on after replying.
+  With any response unfinished, leaving cancels all handlers at once.
   `failed` counts a client that leaves a request unanswered or a frame or
   field block unfinished, a missed deadline and a protocol error. These still
   share one coarse error; do not read it as a count of malformed requests.
