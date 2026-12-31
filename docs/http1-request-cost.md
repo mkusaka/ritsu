@@ -273,9 +273,8 @@ at least **158** more instructions removed (8,545 vs a ceiling of 8,387.5).
 The historical raw train would need at least **3,423** removed (8,008 vs
 4,585.9). The latter is not a measured post-cut baseline. These budgets
 make the residual risk explicit: removing one-slice gather bookkeeping,
-ready timer setup, unneeded notifications and the forwarding handler layer
-is not a demonstrated 43% train saving. No extra request is admitted just
-to approach the target.
+ready timer setup and unneeded notifications is not a demonstrated 43%
+train saving. No extra request is admitted just to approach the target.
 
 ### One contiguous socket write
 
@@ -331,16 +330,16 @@ first still has a notification path; cancellation still drops the collector
 without revoking an outstanding loan. No new heap object, idle state or
 retained buffer.
 
-### Pin the handler future, not a forwarding future
+### Rejected: pin the handler without the forwarding future
 
-Construct the handler inside the existing panic guard, before pinning its
-result on the heap. Keep the guard around polling and completed destruction.
-The former boxed forwarding async block held the exchange until its first
-poll and then held the handler future. Calling the factory directly removes
-that extra state and poll layer; it does not promise one fewer allocation
-(the handler is still boxed), and an inlining compiler may already have
-removed part of the overhead. A synchronous constructor panic, including
-one with a panicking payload destructor, still takes the same failure path
-without dispatching the buffered successor. A returned future can still
-own or loan the exchange and can still be cancelled. No handler result or
-future is retained when the connection goes idle.
+The trial moved the handler factory into the panic boundary before boxing
+its result, removing the forwarding async block but retaining one guarded
+box. The synchronous-constructor and poll-panic tests passed. However, the
+stable debug `idle_memory` allocation check on macOS reported **15,728**
+live requested bytes per HTTP/1.1 connection with the trial, versus
+**15,209** with the other lane cuts and **15,224** at the matched control
+(`78540b86`). That is **519 more** than without the trial; the HTTP/2 control
+row stayed at 40,961. The admission ceiling alone would not catch that
+increase. Restore the forwarding block and keep the existing ownership and
+panic boundary. These are allocation counts, not timing or a claim that a
+particular future field accounts for every measured byte.

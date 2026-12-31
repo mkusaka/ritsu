@@ -4135,10 +4135,13 @@ separates the one-request and 32-request shapes. The measured Hyper builder
 has pipeline flush deferral off. Do not adopt that option: a completed reply
 must be flushed before a later handler or input wait. The candidate instead
 uses a scalar socket write for one slice, clocks the write/flush deadlines
-from their existing pacing samples, only signals exchange return after
-collection has armed the wait, and pins the handler itself inside the panic
-boundary. The number of ready writes and flushes is not cut. No parser,
-corpus, reuse gate or output-retention policy changed.
+from their existing pacing samples, and only signals exchange return after
+collection has armed the wait. The number of ready writes and flushes is not
+cut. No parser, corpus, reuse gate or output-retention policy changed. The
+boxed-handler trial was reverted: `cargo +stable test --locked -p ritsu-http
+--test idle_memory -- --nocapture` reported 15,728 live idle bytes per HTTP/1.1
+connection with the trial, 15,209 without it, and 15,224 at the matched control.
+This is an allocation count, not timing.
 
 `python3 -B scripts/run-proofs.py crates/ritsu-http/proofs/http_server.rs
 crates/ritsu-http-proto/proofs/framing.rs` passes (57 and 291 verified,

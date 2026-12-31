@@ -25,14 +25,7 @@ pub(crate) async fn guarded<F: Future>(make: impl FnOnce() -> F) -> Option<F::Ou
 
 /// Setup already has storage in the connection task. Keep large handlers boxed.
 pub(crate) async fn guarded_inline<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
-    let future = match catch_unwind(AssertUnwindSafe(make)) {
-        Ok(future) => future,
-        Err(payload) => {
-            discard(payload);
-            return None;
-        }
-    };
-    let mut slot = pin!(Some(future));
+    let mut slot = pin!(Some(make()));
     let mut future = slot.as_mut().as_pin_mut().unwrap();
     let output = poll_fn(
         |cx| match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
