@@ -7,8 +7,6 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | Ledger key | Why it stays |
 | --- | --- |
 | `direct  crates/ritsu-core-proto/src/closing.rs destroy` | User destructors can reenter or unwind; the retirement count has to cover those exits. |
-| `direct  crates/ritsu-core-proto/src/closing.rs leave` | Exactly one last worker may release the shutdown boundary, after earlier workers have handed back their cleanup. |
-| `direct  crates/ritsu-core-proto/src/closing.rs raise` | Need monotone atomic phase publication connected to concurrent readers, not just a checked transition table. |
 | `direct  crates/ritsu-core-proto/src/driver.rs close` | Connection between reactor close, detached waiters and external callback delivery is open. |
 | `no-proof  crates/ritsu-core-proto/src/marks.rs` | The key SC word transitions are checked separately; the complete native adapter, diagnostics, and initialization are not one checked client. |
 | `direct  crates/ritsu-core-proto/src/room.rs change` | Stronger field arithmetic does not establish weak-memory publication or liveness of a contended CAS loop. |
@@ -17,8 +15,6 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 | `direct  crates/ritsu-core-proto/src/room.rs settle` | Cached and centrally returned units must be handed to the same guarded FIFO state, including close and callback failure. |
 | `direct  crates/ritsu-core-proto/src/room.rs try_take` | A successful or empty multi-part scan needs one valid linearization cut, not just the checked final debit. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs distribute` | A failed placement must carry the same task to the next worker or exactly one cleanup. |
-| `direct  crates/ritsu-core-proto/src/runtime.rs list_pinned` | Need pinned-list membership to agree with each live task and to survive concurrent shutdown scans. |
-| `direct  crates/ritsu-core-proto/src/runtime.rs retire` | Queue, pinned-task, driver and shutdown ownership must be discharged together. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs drop` | `Locked::drop` publishes two relaxed queue hints. Retirement and polling may use stale hints; neither is authority to claim or destroy a task. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs nearest` | Choosing a driver across owner context and fallback needs a driver lifetime and identity argument. |
 | `direct  crates/ritsu-core-proto/src/runtime.rs next_home` | Index arithmetic alone would not prove that concurrent selections yield valid live homes. |
@@ -62,7 +58,7 @@ The [coverage ledger](proof-gaps.txt) records links, not the strength of a theor
 
 ### Running checks for the first class
 
-The rows below are **handed to running checks**, not erased from `proof-gaps.txt`.
+The [moving-core proofs](core-delivery.md) now cover the phase raise, last-exit decision, pinned count and retirement toll. Their four former direct rows are retained below as test references. For the other rows, running checks alone do not remove a gap from `proof-gaps.txt`.
 The checked cut is listed alongside the remaining obligation above. `stable`
 means `Checks / Suites / stable` (`scripts/check.sh stable` runs workspace
 nextest); `library-proofs` is the production-source and controlled Verus gate.

@@ -25,6 +25,27 @@ fn heap_bytes() -> i128 {
     }
 }
 
+/// Free bytes that glibc still holds in all arenas, large and small, Rust and foreign.
+#[cfg(feature = "census")]
+pub(super) fn allocator_free() -> usize {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the call takes no pointer and only reads each arena under its lock.
+    return unsafe { libc::mallinfo2() }.fordblks;
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    panic!("allocator statistics need glibc");
+}
+
+/// Leaks touched memory that the Rust allocator does not count.
+#[cfg(feature = "census")]
+pub(super) fn leak_foreign() {
+    // SAFETY: the block is checked and written only within its size.
+    unsafe {
+        let p = libc::malloc(SLOW_BYTES);
+        assert!(!p.is_null());
+        std::hint::black_box(libc::memset(p, 0x5a, SLOW_BYTES));
+    }
+}
+
 fn census_barrier(phase: &str) -> Result<()> {
     let heap = heap_bytes();
     barrier(format_args!("{phase},{heap}"))
@@ -85,15 +106,21 @@ impl<S: Socket, F: Future<Output = ()>, Sleep: Fn(Duration) -> F + Unpin> TokioW
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if let Poll::Ready(result) = Pin::new(&mut this.io).poll_write(cx, buf) {
-            this.clear_timer();
-            return Poll::Ready(result);
-        }
-        let timer = this.timer.get_or_insert_with(|| {
+        // The deadline comes first. A poll at the deadline tries the socket again on Ritsu, but
+        // not on Tokio, and finds room for bytes that the kernel moved while the peer read nothing.
+        let timer = this.timer.as_mut();
+        if timer.is_none_or(|t| t.as_mut().poll(cx).is_pending()) {
+            if let Poll::Ready(result) = Pin::new(&mut this.io).poll_write(cx, buf) {
+                this.clear_timer();
+                return Poll::Ready(result);
+            }
+            if this.timer.is_some() {
+                return Poll::Pending;
+            }
             this.counts.timers.fetch_add(1, Relaxed);
-            Box::pin((this.sleep)(WRITE_DEADLINE))
-        });
-        ready!(timer.as_mut().poll(cx));
+            let timer = this.timer.insert(Box::pin((this.sleep)(WRITE_DEADLINE)));
+            ready!(timer.as_mut().poll(cx));
+        }
         this.clear_timer();
         this.counts.deadlines.fetch_add(1, Relaxed);
         Poll::Ready(Err(io::ErrorKind::TimedOut.into()))

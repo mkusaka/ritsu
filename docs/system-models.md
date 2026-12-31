@@ -10,6 +10,7 @@ Rust replays sample the connection to production. No timing claims.
 ## Reproduce
 
 Use Python 3.11+, Java 21, the .NET SDK with net8.0 support and stable Rust.
+A complete Core run may use 4 GB of heap.
 The optional bootstrap checks SHA-256 before unpacking the three archives
 under `.tools/models`. Stateright has a separate locked workspace there for
 build output; its sources and lock file live under `scripts/models/stream`.

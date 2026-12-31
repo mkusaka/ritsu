@@ -134,7 +134,7 @@ OWN_TARGETS = ("tests", "benches", "examples")
 # Helpers for a person. No suite and no workflow starts them, which a test checks.
 BY_HAND = ("scripts/same-code.sh",)
 # Read by tests at run time, so no include names them.
-DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "ws")}
+DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "tls", "ws")}
 # Prose and recorded measurements. They matter only where a source includes or a script names them.
 RECORDS = (".md", ".csv", ".png", ".svg")
 # Its table names pages and files only as examples.
@@ -576,10 +576,12 @@ def macos_state(value, found):
 
 
 def failed_daily(runs):
-    """Workflows whose newest finished daily or requested run failed. Newest run first."""
+    """Workflows whose newest finished daily or requested run did not pass. Newest run first.
+
+    A cancelled run gave no verdict, so the pass before it says nothing about that day."""
     latest = {}
     for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
-        if run["name"] in DAILY and run["head_branch"] == "main" and run["conclusion"] in ("success", "failure", "timed_out"):
+        if run["name"] in DAILY and run["head_branch"] == "main" and run["conclusion"] in ("success", "failure", "timed_out", "cancelled"):
             latest.setdefault(run["name"], run)
     return [run for run in latest.values() if run["conclusion"] != "success"]
 
@@ -591,8 +593,9 @@ def status(value):
     print(f"::{'notice' if fine else 'warning'} title=macOS::{text}")
     runs = [r for event in ("schedule", "workflow_dispatch") for r in ask("actions/runs", event=event, branch="main", per_page=50)["workflow_runs"]]
     for run in failed_daily(runs):
-        message = f"The daily run of {run['name']} failed at {run['head_sha'][:8]}: {run['html_url']}"
-        print(f"::error title=Daily run failed::{message}")
+        result = "ended without a verdict" if run["conclusion"] == "cancelled" else "failed"
+        message = f"The daily run of {run['name']} {result} at {run['head_sha'][:8]}: {run['html_url']}"
+        print(f"::error title=Daily run did not pass::{message}")
         lines.append(f"- {message}")
     return "\n".join(lines) + "\n"
 

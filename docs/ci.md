@@ -383,19 +383,25 @@ run, and macOS is not covered. Missing evidence means normal selection.
 ### Current fuzz targets
 
 The 12 targets in the December 29 timing sample were the set at the time.
-Today, when a push selects `fuzz`, it runs all 18 targets, not just those
+Today, when a push selects `fuzz`, it runs every target, not just those
 whose files changed. The daily and manual long runs use [Fuzzing](../.github/workflows/fuzz.yml),
 not `deep-checks.yml`. Both call `scripts/check.sh fuzz` without a target list,
 so [the runner](../scripts/fuzz.sh) takes every `fuzz/fuzz_targets/*.rs` file.
 The last two columns are the default time budgets per target, not measured times.
+The long run is the daily one. On Saturday each target gets another 45 minutes on a
+free runner, which its time limit keeps below six hours a week. Each run leaves its
+inputs as the artifact `fuzz-corpus` for 30 days, and the next one starts with those
+of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its own.
 
 | Parser or state machine | Target | What the target checks | Selected push | Long run |
 | --- | --- | --- | --- | --- |
 | HTTP/1 request pipeline | `http_request` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
 | HTTP/1 response pipeline | `http_response` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
 | HTTP/1 body framing | `http_body` | Split reads agree and decoded bytes fit within the input | 60 s | 20 min |
+| HTTP/1 heads and chunks | `http_reference` | Compare with httparse, the parser of hyper. What is accepted has the same end, start line, fields and body there, and an unfinished message is not complete there. A [stable test](../crates/ritsu-http-proto/tests/fuzz_reference.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes, and any number of interrupted reads; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | HTTP client and pool | `http_client` | Response head and body agree with expected values, also if reads are interrupted any number of times; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
+| HTTP client upload | `http_upload` | A streamed request body while a hostile server answers early, late or badly. Response, body and end agree with the parser; an answered request arrives whole, a refused one never looks complete with another body, and bytes after the answer prevent reuse. A [stable test](../crates/ritsu-http/tests/fuzz_upload.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
 | HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
 | HTTP/2 codec and stream state | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
@@ -405,10 +411,30 @@ The last two columns are the default time budgets per target, not measured times
 | HTTP/3 request stream | `h3_request` | Field validation, body length and stream completion agree | 60 s | 20 min |
 | QPACK | `qpack` | Field bounds and round-trip; split instructions yield the same state | 60 s | 20 min |
 | TLS ClientHello acceptance | `tls_accept` | Whole and 127-byte reads agree on acceptance | 60 s | 20 min |
+| TLS streams, both roles | `tls_stream` | A rustls peer sends whole, changed, foreign and cut records over a scripted transport with late polls, interrupted calls, short writes and dropped reads. Only whole records before the damage become plaintext, a missing close is an error, and an undamaged stream echoes everything and closes. A [stable test](../crates/ritsu-tls/tests/fuzz_records.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | WebSocket handshake | `ws_handshake` | Split reads agree for both roles; accepted headers meet upgrade constraints | 60 s | 20 min |
 | WebSocket session | `ws_session` | An echoing connection over split reads and short writes delivers the messages of the reference decoder. Its output is legal, echoes and pongs keep their order, and the close frame and the result match who closed first or what was wrong. A [stable test](../crates/ritsu-ws/tests/fuzz_session.rs) runs it on stored and changed inputs | 60 s | 20 min |
+| WebSocket connection | `ws_opened` | The same echo after an opening handshake by `accept`, `connect` or over an HTTP connection, or with early bytes. Frames arrive with the handshake, polls are late or interrupted, waits are dropped and repeated, and the two halves work apart. A [stable test](../crates/ritsu-ws/tests/fuzz_opened.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |
 | WebSocket frame encoder | `ws_encode` | Rejection preserves output length; reference decoding checks message count | 60 s | 20 min |
+
+**What has no target of its own.** The adapters of `ritsu-compat` move bytes and
+interpret none; their tests cover short, late and vectored calls. HPACK is also
+compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
+HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
+is no HTTP/2 client. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
+before any byte is read. `HttpsStream` in `ritsu-tls/src/http.rs` only forwards calls.
+
+**What the stored inputs reach.** On 2026-12-31 the 22 targets ran only their inputs
+from `fuzz/corpus`, built with `-Cinstrument-coverage`. They reached every module that
+interprets bytes of a peer. `upgrade.rs`, which hands early bytes to the next protocol,
+is reached thinly with 17%. Lines covered: 97% in `body.rs`, 90% in `scan.rs` and 88% in
+`parse.rs` of the HTTP/1 parser, 79% in `h2/frame.rs`, 81% in `h2/streams/input.rs`,
+92% in the HTTP/2 driver, 96% in the HPACK decoder, 87% in `h3/streams.rs`, 71% in
+`wire.rs` and 59% in `stream.rs` of TLS, 93% in `frame/rules.rs` and 80% in
+`session.rs` of WebSocket. Most of the rest are refusals, which changed inputs reach,
+and formatting. This counts lines, not states, and says nothing about the larger
+corpus that the daily runs keep.
 
 ## Before a branch lands
 
@@ -474,12 +500,12 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | --- | --- |
 | Checks | Every suite, without earlier passes and stored answers. If one fails although its inputs had passed, the report says that selection would have skipped it. Then an input is missing in the script or the check is unstable |
 | macOS readiness | The macOS suite |
-| [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one |
+| [Fuzzing](../.github/workflows/fuzz.yml) | 20 minutes for each target. A push takes one. On Saturday also 45 minutes for each on a free runner |
 | [TLS duplex progress](../.github/workflows/duplex.yml) | 6 minutes for each case. A push takes one |
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
-If the last daily run of one of them failed, the quick job of every push shows
+If the last daily run of one of them failed or was cancelled, the quick job of every push shows
 an error with a link until a later run passes. Endurance runs and measurements
 start only by hand.
 

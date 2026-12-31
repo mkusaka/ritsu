@@ -16,6 +16,8 @@ jobs:
         with:
           persist-credentials: false
       - run: bash scripts/bootstrap.sh --models
+      # Apalache needs Java 21. The default of the image is 17.
+      - run: echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
       - run: python3 scripts/models/check.py --wide "$MODEL"
         env:
           MODEL: ${{ matrix.model }}

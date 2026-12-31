@@ -1009,6 +1009,38 @@ fn a_reader_that_trickles_loses_its_response() {
 }
 
 #[test]
+fn one_byte_before_each_write_deadline_does_not_hold_a_response() {
+    use ritsu::io::{AsyncRead, AsyncWrite};
+    let mut config = config();
+    config.write_timeout = Duration::from_millis(100);
+    let mut rate = BodyRate::default();
+    rate.grace = 3 * config.write_timeout;
+    config.min_response_rate = Some(rate);
+    let (mut near, far) = common::pipe(1);
+    let handler = |mut exchange: Exchange<common::End>| async move {
+        exchange.respond(Response::new(Status::OK).body("ok")).await
+    };
+    let client = async {
+        for byte in b"GET / HTTP/1.1\r\nHost: a\r\n\r\n" {
+            assert_eq!(near.write(&[*byte]).await.unwrap(), 1);
+        }
+        let mut total = 0;
+        loop {
+            ritsu::time::sleep(Duration::from_millis(80)).await;
+            match near.read(&mut [0]).await {
+                Ok(0) | Err(_) => return total,
+                Ok(n) => total += n,
+            }
+        }
+    };
+    let server = ServerConnection::new(far, config);
+    let (result, total) = within(ritsu::future::join(server.run(&handler), client));
+    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+    // The grace covers three waits. Without the rate the peer gets all of it.
+    assert!(total < 8, "{total}");
+}
+
+#[test]
 fn a_body_limit_applies_to_reads_in_pieces() {
     let handler = |mut exchange: Exchange<Script>| async move {
         exchange.limit_body(4);
