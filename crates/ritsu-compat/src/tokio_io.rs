@@ -1,13 +1,26 @@
-//! `tokio::io` traits in both directions. No Tokio runtime is involved.
+//! `tokio::io` traits in both directions. No Tokio runtime is needed.
 use crate::Compat;
 use ritsu::io::{PollRead, PollWrite};
 use std::{
-    future::poll_fn,
+    future::{poll_fn, Future},
     io::{self, IoSlice},
     pin::Pin,
     task::{ready, Context, Poll},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+// Without budget a Tokio stream is pending before it looks, and Tokio wakes the
+// task only after the poll. Ritsu takes a pending poll without a wake for a stream
+// that has nothing, so wake here as well.
+fn polled<T>(mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>) -> impl Future<Output = T> {
+    poll_fn(move |cx| {
+        let result = poll(cx);
+        if result.is_pending() && !tokio::task::coop::has_budget_remaining() {
+            cx.waker().wake_by_ref();
+        }
+        result
+    })
+}
 
 impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
     fn poll_read(
@@ -85,26 +98,26 @@ impl<T> FromTokio<T> {
 impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromTokio<T> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         let mut dst = ReadBuf::new(dst);
-        poll_fn(|cx| Pin::new(&mut self.0).poll_read(cx, &mut dst)).await?;
+        polled(|cx| Pin::new(&mut self.0).poll_read(cx, &mut dst)).await?;
         Ok(dst.filled().len())
     }
 }
 
 impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromTokio<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
+        polled(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
     }
     async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_write_vectored(cx, parts)).await
+        polled(|cx| Pin::new(&mut self.0).poll_write_vectored(cx, parts)).await
     }
     fn is_write_vectored(&self) -> bool {
         self.0.is_write_vectored()
     }
     async fn flush(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
+        polled(|cx| Pin::new(&mut self.0).poll_flush(cx)).await
     }
     /// Calls `poll_shutdown`.
     async fn close_write(&mut self) -> io::Result<()> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_shutdown(cx)).await
+        polled(|cx| Pin::new(&mut self.0).poll_shutdown(cx)).await
     }
 }

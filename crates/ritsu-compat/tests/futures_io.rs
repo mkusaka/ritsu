@@ -27,6 +27,35 @@ async fn pair() -> (TcpStream, TcpStream) {
 }
 
 #[test]
+fn an_idle_connection_is_reused() {
+    use ritsu_http::{
+        proto::{Headers, Method},
+        ClientConnection, ConnectionConfig,
+    };
+    within(async {
+        let (near, mut far) = pair().await;
+        let stream = FromFutures::new(Compat::new(near));
+        let mut client = ClientConnection::new(stream, ConnectionConfig::default());
+        let mut host = Headers::new();
+        host.append("Host", "a").unwrap();
+        for _ in 0..3 {
+            let answer = async {
+                let mut request = [0; 256];
+                assert!(far.read(&mut request).await.unwrap() > 0);
+                far.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await
+                    .unwrap();
+            };
+            let ask = async {
+                client.send(&Method::Get, "/", &host, b"").await.unwrap();
+                assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
+            };
+            ritsu::future::join(answer, ask).await;
+        }
+    });
+}
+
+#[test]
 fn transient_read_errors_schedule_a_retry() {
     use ritsu::io::{PollRead, PollState};
     use std::task::{Context, Poll};

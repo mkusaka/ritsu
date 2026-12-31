@@ -1,10 +1,19 @@
+#[path = "../../ritsu-tls/tests/common/mod.rs"]
+mod certificates;
+use certificates::{name, Authority};
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
+    future::{race, try_join},
+    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream, Transfer},
     time::timeout,
     LocalExecutor,
 };
 use ritsu_compat::{Compat, FromTokio};
-use std::time::Duration;
+use ritsu_http::{
+    proto::{Headers, Method},
+    ClientConnection, ConnectionConfig,
+};
+use ritsu_tls::{Acceptor, Connector, Unsplit};
+use std::{future::pending, sync::Arc, time::Duration};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[test]
@@ -110,4 +119,82 @@ fn a_borrowed_stream_can_be_wrapped() {
         assert_eq!(&bytes, b"abc");
     }))
     .unwrap();
+}
+
+/// Whether a second request may use the connection. Before it the server can send
+/// surplus bytes, and the Tokio task can spend its budget.
+async fn reuse(
+    near: impl AsyncRead + AsyncWrite,
+    mut far: impl AsyncRead + AsyncWrite,
+    surplus: bool,
+    spend: bool,
+) -> bool {
+    const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let mut client = ClientConnection::new(near, ConnectionConfig::default());
+    let mut host = Headers::new();
+    host.append("Host", "localhost").unwrap();
+    Transfer::new(OK).write_all(&mut far).await.unwrap();
+    far.flush().await.unwrap();
+    client.send(&Method::Get, "/1", &host, b"").await.unwrap();
+    assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
+    assert!(client.is_reusable());
+    if surplus {
+        Transfer::new(OK).write_all(&mut far).await.unwrap();
+        far.flush().await.unwrap();
+    }
+    while spend && tokio::task::coop::has_budget_remaining() {
+        tokio::task::coop::consume_budget().await;
+    }
+    let answer = async {
+        let mut request = [0; 256];
+        assert!(far.read(&mut request).await.unwrap() > 0);
+        if !surplus {
+            Transfer::new(OK).write_all(&mut far).await.unwrap();
+            far.flush().await.unwrap();
+        }
+        pending().await
+    };
+    let ask = client.send(&Method::Get, "/2", &host, b"");
+    race(async { ask.await.is_ok() }, answer).await
+}
+
+async fn reuse_plain_and_tls(surplus: bool, spend: bool) -> [bool; 2] {
+    let pair = || {
+        let (near, far) = tokio::io::duplex(1 << 16);
+        (FromTokio::new(near), FromTokio::new(far))
+    };
+    let (near, far) = pair();
+    let plain = reuse(near, far, surplus, spend).await;
+    let ca = Authority::new();
+    let (near, far) = pair();
+    let (near, far) = try_join(
+        Connector::new(Arc::new(ca.client())).connect(name("localhost"), Unsplit(near)),
+        Acceptor::new(Arc::new(ca.server("localhost"))).accept(Unsplit(far)),
+    )
+    .await
+    .unwrap();
+    [plain, reuse(near, far, surplus, spend).await]
+}
+
+/// Tokio wakes a task without budget only after its poll. That must not pass for
+/// an idle connection, and an idle connection must stay usable.
+#[test]
+fn an_idle_connection_is_reused_unless_input_may_be_waiting() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    for (surplus, spend, expected) in [
+        (false, false, true),
+        (true, false, false),
+        (true, true, false),
+        // The check looks again in the next turn, which has budget.
+        (false, true, true),
+    ] {
+        let seen = runtime.block_on(reuse_plain_and_tls(surplus, spend));
+        assert_eq!(seen, [expected; 2], "surplus {surplus}, spend {spend}");
+    }
+    for surplus in [false, true] {
+        let seen = LocalExecutor::new().run_until(reuse_plain_and_tls(surplus, false));
+        assert_eq!(seen, [!surplus; 2], "on Ritsu, surplus {surplus}");
+    }
 }
