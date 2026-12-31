@@ -435,6 +435,7 @@ row itself only when new evidence confirms or refines it.
 | 0401 | 2026-12-31 | Pair bounded work with useful progress | adopted | Doing nothing meets a work bound and retrying without limit can meet a progress example, so neither property is enough alone. | [Proof author rules](proof-guide.md#before-you-start) |
 | 0402 | 2026-12-31 | Test hostile peers and callbacks first | adopted | Six of ten recently reviewed defects needed hostile peer or callback behavior to expose the failure. | [Test priority](proof-guide.md#using-independent-tools) |
 | 0403 | 2026-12-31 | Let a movable FIFO head pass once after a slow poll | rejected | The three-host ARM64 duplicate fell to 0.86 of control, leaving the predicted 10% busy-worker gain unconfirmed, and the one-long-in-200 workload showed no consistent improvement. | [Short-pass screen](mixed-task-sizes.md#arm64-short-pass-screen) |
+| 0404 | 2026-12-31 | Share each night's HTTP mutations among four jobs, and fail a mutation run that ended early as no verdict | adopted | One job ran 284 of 347 mutations in its 240 minutes and counted them as 100% noticed, while a quarter of any part took at most 90 minutes the day before. | [Times](record/checking.md#mutations-on-a-push) |
 
 ## Sources that disagree
 

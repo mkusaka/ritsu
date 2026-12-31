@@ -552,6 +552,36 @@ once, and GitHub kept no log. In the next run of the same mutations, `==` instea
 `listening` reached the limit, so that was probably the cause. To make up for one area, start the workflow with
 `area` and `part`.
 
+**The HTTP part outgrew its job.** On 2026-12-31 it reached the limit of 240 minutes with 284 of
+347 mutations tested, and [its log](https://github.com/mkusaka/ritsu/actions/runs/52893090689)
+ended without a verdict. The time went to:
+
+| Step | Runs | Minutes |
+| --- | ---: | ---: |
+| Tests of noticed mutations | 266 | 151 |
+| Of these, the unit tests of `ritsu-http`, 23 seconds in front of all others | 218 | 82 |
+| Hangs up to the limit of 400 seconds | 7 | 47 |
+| Builds | 284 | 42 |
+
+The unit tests had taken 0.4 seconds the day before. A new test explains it:
+`scripted_peers_see_only_legal_output` replays 3,000 inputs without optimization, before most of
+the tests that notice a mutation.
+
+All seven parts of the day before had 2,413 mutations and took 149 to 229 minutes, 1,306 together.
+Cut into four, the longest piece of any part is 90 minutes, or about 120 at the pace of the
+31st. So four jobs share the HTTP part of each night. A week still covers every mutation, with
+the same tests and limits. The other areas took 12 to 131 minutes and stay in one job.
+
+Two other ways were left out. Tests chosen by file could change what counts as noticed: 185
+of the 266 fell to tests of `ritsu-http`, which run first, and nothing shows that the parser's own
+would notice them too. A first pass with the tests of the parser alone could save time, but `--iterate` of cargo-mutants 27.1.0 removes the noticed ones before it cuts
+the shard, so the second pass would test other mutations.
+
+[mutation-gaps.py](../../scripts/mutation-gaps.py) called the unfinished part "273 of 273
+mutations noticed, 100%". It now compares the results with the list of planned mutations, runs
+also after the limit of time, and fails with `NO VERDICT`. A cancelled daily run also
+no longer leaves the pass of the day before in place on the summary of a push.
+
 **A hang can hide a survivor.** All tests take up to 150 seconds, and the limit was 180. On a
 slow runner eight mutations that no test notices ran into it and counted as noticed. The
 limit is 400 seconds now, and a hang counts only if the log shows a test that did not end.

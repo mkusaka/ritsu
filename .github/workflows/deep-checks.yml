@@ -86,8 +86,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install nightly --profile minimal --component rust-src
       - run: cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu --locked -p ritsu-check --test channel --test locks --test oneshot -- threads
-  # About 1,700 changed lines and those of time, one seventh of them each night. A mutation that no
-  # test notices fails the job unless docs/mutation-gaps.txt explains it.
+  # One seventh of the mutations of each area every night. The 2,400 of http need about 22 hours in
+  # a week, so four jobs share its part of the day. A mutation that no test notices fails the job
+  # unless docs/mutation-gaps.txt explains it, and so does one that did not run.
   mutations:
     if: inputs.area != 'seeds'
     strategy:
@@ -107,6 +108,23 @@ jobs:
             sources: crates/ritsu/src/time
             tests: ritsu,ritsu-check
           - area: http
+            slice: 0
+            slices: 4
+            sources: crates/ritsu-http-proto/src
+            tests: ritsu-http-proto,ritsu-http,ritsu-ws
+          - area: http
+            slice: 1
+            slices: 4
+            sources: crates/ritsu-http-proto/src
+            tests: ritsu-http-proto,ritsu-http,ritsu-ws
+          - area: http
+            slice: 2
+            slices: 4
+            sources: crates/ritsu-http-proto/src
+            tests: ritsu-http-proto,ritsu-http,ritsu-ws
+          - area: http
+            slice: 3
+            slices: 4
             sources: crates/ritsu-http-proto/src
             tests: ritsu-http-proto,ritsu-http,ritsu-ws
     runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
@@ -118,6 +136,8 @@ jobs:
       SOURCES: ${{ matrix.sources }}
       TESTS: ${{ matrix.tests }}
       PART: ${{ inputs.part }}
+      SLICE: ${{ matrix.slice || 0 }}
+      SLICES: ${{ matrix.slices || 1 }}
     steps:
       - if: env.WANTED == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,11 +154,16 @@ jobs:
       - if: env.WANTED == 'true' && steps.tool.outputs.cache-hit != 'true'
         run: cargo install cargo-mutants --version "$VERSION" --locked
       - if: env.WANTED == 'true'
-        run: scripts/mutate.sh "$SOURCES" "$TESTS" "${PART:-$(($(date +%s) / 86400 % 7))}"
+        run: |
+          part=${PART:-$(($(date +%s) / 86400 % 7))}
+          scripts/mutate.sh "$SOURCES" "$TESTS" "$((part * SLICES + SLICE))/$((7 * SLICES))"
+      # Also after the limit of time, to say that there is no verdict.
+      - if: always() && env.WANTED == 'true'
+        run: python3 scripts/mutation-gaps.py mutants.out
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutations-${{ matrix.area }}
+          name: mutations-${{ matrix.area }}${{ matrix.slice }}
           path: mutants.out
           if-no-files-found: ignore
           retention-days: 30
@@ -172,7 +197,8 @@ jobs:
           # Both lists hold several words.
           # shellcheck disable=SC2086
           python3 scripts/swap-calls.py run "${PART:-$(($(date +%s) / 86400 % 7))}/7" $SOURCES -- --locked $TESTS
-          python3 scripts/mutation-gaps.py swaps.out
+      - if: always()
+        run: python3 scripts/mutation-gaps.py swaps.out
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

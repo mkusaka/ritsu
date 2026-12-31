@@ -1,7 +1,11 @@
 """Checks of mutation-gaps.py."""
 from importlib import util
 from pathlib import Path
+from unittest import mock
+import contextlib
+import io
 import json
+import os
 import tempfile
 import unittest
 
@@ -57,6 +61,20 @@ class Gaps(unittest.TestCase):
     def test_a_hang_counts_as_noticed(self):
         self.hang("     Running b\ntest c ... ok\ntest a has been running for over 60 seconds\n")
         self.assertIn("2 of 2 mutations noticed, 100%, 1 of them by a hang", self.judge("")[0][0])
+
+    def test_a_run_that_ended_early_has_no_verdict(self):
+        self.results([])
+        self.assertIsNone(gaps.unfinished(self.out))
+        (self.out / "unviable.txt").write_text("")
+        (self.out / "mutants.json").write_text("[{}]")
+        self.assertIsNone(gaps.unfinished(self.out))
+        (self.out / "mutants.json").write_text("[{}, {}]")
+        self.assertIn("only 1 of 2 mutations", gaps.unfinished(self.out))
+        # Without the page of a real job.
+        with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=""), contextlib.redirect_stdout(io.StringIO()):
+            for output in (self.out, self.root / "nothing"):
+                with self.assertRaisesRegex(SystemExit, "No verdict"):
+                    gaps.main([output])
 
     def test_the_form_of_the_list(self):
         for line in ("open  a.rs  m  x  r", "same  a.rs  m  x", "sure  a.rs  m  x  r"):

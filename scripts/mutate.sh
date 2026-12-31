@@ -2,7 +2,9 @@
 # Run cargo-mutants for the night job on Linux with systemd, in a group of processes with a
 # limit of memory. Names each mutation when it starts.
 #
-#     scripts/mutate.sh SOURCES TESTS PART
+#     scripts/mutate.sh SOURCES TESTS PART/PARTS
+#
+# scripts/mutation-gaps.py judges the results in mutants.out.
 #
 # A runner was lost once, probably to a mutation that allocated without end (see
 # docs/checking.md), and left no log at all. So the limit has to protect the runner. A line in
@@ -50,8 +52,7 @@ trap 'kill $watcher' EXIT
 
 # All tests need up to 180 seconds. A limit close to that would hide survivors as hangs.
 code=0
-limited cargo mutants --no-shuffle --shard "$3/7" -f "$1.rs" -f "$1/**/*.rs" \
+limited cargo mutants --no-shuffle --shard "$3" -f "$1.rs" -f "$1/**/*.rs" \
     --test-package "$2" --timeout 400 || code=$?
 # 2 and 3 are survivors and hangs, which the list decides about.
 case $code in 0 | 2 | 3) ;; *) exit "$code" ;; esac
-python3 scripts/mutation-gaps.py mutants.out

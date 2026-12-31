@@ -253,6 +253,19 @@ class Reports(unittest.TestCase):
         runs = [run("Fuzzing", "failure", "1"), run("Fuzzing", "success", "2"), run("Deep checks", "failure", "3"),
                 run("Deep checks", "cancelled", "4"), run("Checks", "failure", "5", "other"), run("Unknown", "failure", "6")]
         self.assertEqual([r["name"] for r in select["failed_daily"](runs)], ["Deep checks"])
+        # The pass of the day before says nothing about a day without a verdict.
+        runs = [run("Deep checks", "success", "1"), run("Deep checks", "cancelled", "2")]
+        self.assertEqual([r["created_at"] for r in select["failed_daily"](runs)], ["2"])
+
+    def test_a_week_covers_every_mutation_of_each_area_once(self):
+        workflow = (select["ROOT"] / ".github/workflows/deep-checks.yml").read_text()
+        areas = {}
+        for area, slice_, slices in re.findall(r"- area: (\w+)\n(?: +slice: (\d+)\n +slices: (\d+)\n)?", workflow):
+            areas.setdefault(area, []).append((int(slice_ or 0), int(slices or 1)))
+        self.assertEqual(len(areas), 5)
+        for area, jobs in areas.items():
+            parts = sorted((day * slices + slice_, 7 * slices) for day in range(7) for slice_, slices in jobs)
+            self.assertEqual(parts, [(n, 7 * len(jobs)) for n in range(7 * len(jobs))], area)
 
     def test_daily_workflows_exist(self):
         names = {}
