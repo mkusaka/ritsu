@@ -270,7 +270,7 @@ impl World {
                         // An empty frame may end a stream whose window a new value has made
                         // negative, see RFC 9113 sections 6.9.1 and 6.9.2.
                         let fits = s.body.len() as i64 <= initial + s.credit;
-                        assert!(f.data.is_empty() || fits, "stream window");
+                        assert!(fits || ends && f.data.is_empty(), "stream window");
                         self.credit -= f.data.len() as i64;
                         assert!(self.credit >= 0, "connection window");
                     } else {
