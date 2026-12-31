@@ -267,7 +267,10 @@ impl World {
                         s.body.extend(&f.data);
                         // Nobody knows before the ACK whether a new value was used.
                         let initial = self.initial[self.acked..].iter().max().unwrap();
-                        assert!(s.body.len() as i64 <= initial + s.credit, "stream window");
+                        // An empty frame may end a stream whose window a new value has made
+                        // negative, see RFC 9113 sections 6.9.1 and 6.9.2.
+                        let fits = s.body.len() as i64 <= initial + s.credit;
+                        assert!(f.data.is_empty() || fits, "stream window");
                         self.credit -= f.data.len() as i64;
                         assert!(self.credit >= 0, "connection window");
                     } else {
