@@ -4073,3 +4073,20 @@ skipped worker has to be available while all visited workers refuse. It is
 not a practical 64-bit load case. This is an arithmetic bound, not a time
 measurement. Next: check the native stop/refill/restart history and the
 retirement/callback composition without weakening their contracts.
+
+## Moving-core wake and shutdown
+
+2026-12-31 — [Delivery and drainage](core-delivery.md) links the last locked
+look to production queue, seat and token decisions. Verus also checks the
+real slab, cancellation cursor, pinned count, final closer transfer and
+ordinary external shutdown result. A temporal proof derives zero occupied
+slots and no pending closer from fair retirement, pinned reporting and
+ring service. It does not promise that user code returns or that an expired
+shutdown succeeds. No scheduler rule changed.
+
+Reproduce with `bash scripts/check.sh affected`. The production controls
+reject parking over a notification and skipping a live slot, among other
+faults. The targeted `call_loom`, `offer_shuttle`, `closing_links`,
+`closing_check`, `shutdown`, `shutdown_compat` and library `retirement`
+checks are tests, not proofs. Next: connect the native header and callback
+histories to the checked cuts rather than assuming that mapping.
