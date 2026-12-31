@@ -9,6 +9,7 @@ Everything but the arms, the cells and the rule comes from measure.py.
 import argparse
 import csv
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -141,7 +142,8 @@ def run(options):
     places = measure.Set(options)
     if not options.shared and (reasons := measure.doubts(places.machine)):
         raise SystemExit(f"Not measured, because {' and '.join(reasons)}.")
-    info = measure.describe() | {"commit": options.commit, "arms": [*ARMS, ONE], "shared": options.shared,
+    info = measure.describe() | {"commit": options.commit, "arm": CORE, "toolchain": baseline.RUST,
+                                 "arch": os.uname().machine, "arms": [*ARMS, ONE], "shared": options.shared,
                                  "placement": {w: dict(zip(("server", "client"), places.place(w))) for w in WORKERS}}
     (options.out / "machine.json").write_text(json.dumps(info, indent=1))
     measure.build(False)

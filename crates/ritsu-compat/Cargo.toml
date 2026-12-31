@@ -11,7 +11,7 @@ categories = ["asynchronous", "network-programming"]
 keywords = ["async", "io", "ritsu", "compatibility"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", 'cfg(feature, values("scripted-peer"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(ritsu_candidate_soak)", 'cfg(feature, values("scripted-peer"))'] }
 
 [features]
 futures-io = ["dep:futures-io", "dep:ritsu"]

@@ -33,7 +33,7 @@ CLIENT = baseline.RELEASE / "multicore_client"
 
 # ---- Fixed before the first run. Do not adjust it to a result. ----
 
-CORE = "proto-lazy"
+CORE = baseline.CANDIDATE if os.getenv("RITSU_MULTICORE_CANDIDATE") == "true" else "proto-lazy"
 RUNTIMES = ("ritsu", CORE, "tokio", "go")
 # Only Ritsu can put every connection on one worker. For the others that load is the plain one.
 ONE = "ritsu, all on worker 0"

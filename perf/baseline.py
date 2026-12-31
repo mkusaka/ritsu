@@ -543,16 +543,21 @@ def load_client(cpus, address, conns, payload, load, window, trace=None):
     return defaults.Child(cpus, *command, f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus, *, trace=None, settings=()):
+def socket_sample(case, runtime, cpus, quota=None, *, trace=None, settings=()):
+    from swap_checks import quota_command, quota_stats, rates, snapshot
+
     _, conns, payload, load, mode = case
     # At 5,000 requests/s, p99.9 of 2 s would rest on ten requests.
     window = WINDOW if load == "closed" else PACED_WINDOW
     children = []
     own, workers = placed(runtime, cpus[0])
     try:
-        command = program("server", runtime, counters=trace is not None, trace=trace is not None)
+        counted = trace is not None and is_prototype(runtime)
+        command = program("server", runtime, counters=counted, trace=trace is not None or bool(settings))
         if trace is not None:
-            command = ["env", f"QUOTA_TRACE_DIR={trace.path}", *command]
+            settings = (*settings, f"QUOTA_TRACE_DIR={trace.path}")
+        if settings:
+            command = ["env", *settings, *command]
         if quota is not None:
             command = quota_command(command, quota)
         server = defaults.Child(own, *command, workers, payload, mode)
@@ -815,7 +820,17 @@ def measure(options):
     hold_cases = [case[0] for case in cases if case[0] in HOLD_CELLS]
     if group in ("swap", "quota", "quota-trace") and not cases:
         raise SystemExit("no swap or quota scenario selected")
+    options.out.mkdir(parents=True, exist_ok=True)
     cpus = processors()
+    if LINUX and all(cpus):
+        server = cpus[0][:1] if group in ("quota", "quota-trace") else cpus[0]
+        def physical(cpus):
+            paths = [Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") for cpu in cpus]
+            return {p.read_text().strip() for p in paths if p.is_file()}
+        a, b = physical(server), physical(cpus[1])
+        (options.out / "placement.json").write_text(json.dumps(dict(
+            server=server, client=cpus[1], physical_disjoint=bool(a and b and a.isdisjoint(b)),
+        )) + "\n")
     if group == "quota":
         from swap_checks import burst, quota_command
         for runtime in options.runtimes:
@@ -823,7 +838,6 @@ def measure(options):
                         (cpus[0][:1], cpus[1]), WORKERS, True, quota=path)
             print(f"quota native smoke {runtime}: server membership, cpu.stat and {row['replies']} replies", flush=True)
     print(f"server CPUs {cpus[0]}, client CPUs {cpus[1]}", flush=True)
-    options.out.mkdir(parents=True, exist_ok=True)
     start, failures = time.monotonic(), 0
     with open(options.out / f"{group}.csv", "w", newline="") as file:
         writer = csv.writer(file)
@@ -924,9 +938,7 @@ def verdict(values, scene, metric, other, hosts):
 def prototype_counts(options):
     """Counts of the prototype beside those of Ritsu and Tokio. They have no limits yet."""
     build()
-    # The allocation binary has no builder switch; prototype-work counts the join.
-    names = [name for name in options.runtimes if is_prototype(name)
-             and name.partition("@")[0].partition("+")[0] not in (SHARDS, FEW_SHARDS)]
+    names = [name for name in options.runtimes if is_prototype(name)]
     build_prototypes(names)
     build_prototypes(names, counters=True)
     rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]
@@ -946,8 +958,8 @@ def prototype_counts(options):
                 calls = sum(twice.values()) - sum(once.values())
                 rows.append((f"system_calls/{metric}", name, calls / n))
     for name in names:
-        if name.partition("@")[0] in HOLD_ARMS:
-            # The split cases qualify attribution on the same host as the samples.
+        if name.partition("@")[0] in (*HOLD_ARMS, SHARDS, FEW_SHARDS, CANDIDATE):
+            # These arms use the lookout, not the worker-patrol mechanism checked here.
             continue
         # A round can wait until the next patrol, so a rare patrol gets fewer rounds.
         look = next((int(part) for part in name.partition("@")[2].split(":") if part.isdigit()), 1000)
@@ -976,6 +988,13 @@ def prototype_counts(options):
     print("\n| System calls per operation | Runtime | Three rounds | Medians |\n| --- | --- | --- | --- |")
     for line in details:
         print("| " + " | ".join(line) + " |")
+
+
+    options.out.mkdir(parents=True, exist_ok=True)
+    with (options.out / "prototype-counts.csv").open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(("metric", "runtime", "value"))
+        writer.writerows(rows)
 
 
 # Waits for events, how many each returned, and how long a request lay in its socket until

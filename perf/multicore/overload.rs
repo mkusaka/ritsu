@@ -140,7 +140,7 @@ fn main() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     match arm.as_str() {
         "new" => {
-            let rt = proto::runtime::Builder::new(workers)
+            let rt = baseline::prototype_builder(workers)
                 .limit(limit)
                 .build()
                 .unwrap();

@@ -202,12 +202,13 @@ fn a_stopped_socket_owner_gets_help_while_the_other_worker_keeps_polling() {
     let (release, hold) = mpsc::channel();
     let owner = runtime.spawn(async move {
         let listener = TcpListener::bind(([127, 0, 0, 1], 0).into()).unwrap();
-        let (socket, waited) = foreign_block_on(listener.accept(), || {
+        let start = Instant::now();
+        let (socket, _) = foreign_block_on(listener.accept(), || {
             address.send(listener.local_addr().unwrap()).unwrap();
             hold.recv_timeout(LIMIT).unwrap();
         });
         socket.unwrap();
-        waited
+        start.elapsed()
     });
     let connect = connect.recv_timeout(LIMIT).unwrap();
     let polls = Arc::new(AtomicUsize::new(0));

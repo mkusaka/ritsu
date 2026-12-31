@@ -300,7 +300,8 @@ def report(row):
 def rehearse(options, rust):
     if options.rounds != 1:
         raise ValueError('free rehearsal: set rounds=1')
-    subprocess.run(['cargo', '+' + rust, 'build', '--locked', '--release', '--features', 'proto',
+    features = 'proto-candidate' if 'proto-candidate' in options.runtimes else 'proto'
+    subprocess.run(['cargo', '+' + rust, 'build', '--locked', '--release', '--features', features,
                     '--manifest-path', 'perf/baseline/Cargo.toml', '--bin', 'overload'],
                    env=dict(os.environ, CARGO_BUILD_JOBS='2', CARGO_INCREMENTAL='0'), check=True)
     options.binary = 'perf/baseline/target/release/overload'

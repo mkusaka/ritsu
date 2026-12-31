@@ -17,7 +17,8 @@ import time
 from h2 import ROOT, delta, process, snapshot
 
 ARMS = ('present', 'candidate', 'tokio')
-PROTOCOLS = ('h1', 'h1-tls', 'ws', 'ws-tls', 'h2', 'h2-tls', 'h2-native', 'h2-native-tls')
+SHIPPED = ('h1', 'h1-tls', 'ws', 'ws-tls', 'h2', 'h2-tls')
+PROTOCOLS = SHIPPED + ('h2-native', 'h2-native-tls')
 CELLS = {
     '64': (64, 64, 2000), '16k': (16384, 16384, 500),
     'upload': (1 << 20, 64, 100), 'download': (64, 1 << 20, 100),
@@ -49,30 +50,32 @@ def archive(where, rev, dest, *paths):
             raise RuntimeError('git archive failed')
 
 
-def build(candidate, base, target, binaries, smoke, census=False):
-    # Like the rehearsal, use path packages from an archive, not Cargo's Git backend.
-    # Keep the protocol sources, manifests and lockfile identical for the two Ritsu arms.
-    source = binaries / 'source'
-    source.mkdir()
-    archive(ROOT, base, source)
-    for path in RUNTIME:
-        shutil.rmtree(source / path)
-    archive(*candidate, source, *RUNTIME)
-    for relative in ('Cargo.toml', 'Cargo.lock', 'src'):
-        current = ROOT / 'perf/receive' / relative
-        other = source / 'perf/receive' / relative
-        if current.is_dir():
-            shutil.rmtree(other)
-            shutil.copytree(current, other)
-        else:
-            shutil.copy2(current, other)
+def build(candidate, base, target, binaries, smoke, census=False, prototype=False):
+    source = ROOT
+    if not prototype:
+        # Replace only the core's path packages, not the protocol or peer sources.
+        source = binaries / 'source'
+        source.mkdir()
+        archive(ROOT, base, source)
+        for path in RUNTIME:
+            shutil.rmtree(source / path)
+        archive(*candidate, source, *RUNTIME)
+        for relative in ('Cargo.toml', 'Cargo.lock', 'src'):
+            current = ROOT / 'perf/receive' / relative
+            other = source / 'perf/receive' / relative
+            if current.is_dir():
+                shutil.rmtree(other)
+                shutil.copytree(current, other)
+            else:
+                shutil.copy2(current, other)
     built = {}
     toolchain = os.environ.get('BASELINE_RUST', 'stable')
     for arm in ARMS:
         manifest = (source if arm == 'candidate' else ROOT) / 'perf/receive/Cargo.toml'
+        features = (['census'] if census else []) + (['replacement-candidate'] if prototype and arm == 'candidate' else [])
         print(f'build {arm}', file=sys.stderr, flush=True)
         subprocess.run(['cargo', '+' + toolchain, 'build', '--locked', '--manifest-path', manifest,
-                        '--target-dir', target, '--bin', 'protocells', *(['--features', 'census'] if census else []),
+                        '--target-dir', target, '--bin', 'protocells', *(['--features', ','.join(features)] if features else []),
                         *([] if smoke else ['--release'])],
                        env={**os.environ, 'PROTOCELLS_ARM': arm}, check=True)
         binary = binaries / arm
@@ -174,24 +177,26 @@ def measure(args):
     if git(ROOT, 'status', '--porcelain', '--untracked-files=no', *paths):
         raise ValueError('protocol and runtime source packages must be committed (timing also requires the harness committed)')
     candidate = revision(args.candidate)
-    if candidate[1] == base:
-        raise ValueError('candidate and present are the same commit')
+    if (candidate[1] == base) != args.prototype:
+        raise ValueError('--prototype uses this exact commit; the public replacement must be a different commit')
+    protocols = SHIPPED if args.prototype else PROTOCOLS
     cpus = placement(args.smoke)
     target = args.target_dir.resolve()
     target.mkdir(parents=True, exist_ok=True)
     metadata = dict(present=base, candidate=candidate[1], toolchain=os.environ.get('BASELINE_RUST', 'stable'),
                     server_cpus=cpus[0], client_cpu=cpus[1], workers=cpus[2], host=args.host, seconds=args.seconds,
-                    rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine())
+                    rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
+                    mode='prototype' if args.prototype else 'public')
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
-        built = build(candidate, base, target, Path(folder), args.smoke)
+        built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype)
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / 'protocol-build.json').write_text(json.dumps(metadata, indent=2) + '\n')
         with (args.out / 'protocol-cells.csv').open('w', newline='') as out:
             writer = csv.DictWriter(out, FIELDS)
             writer.writeheader()
             orders = list(itertools.permutations(ARMS))
-            for protocol, cell, load in itertools.product(PROTOCOLS, CELLS, ('closed', 'paced')):
+            for protocol, cell, load in itertools.product(protocols, CELLS, ('closed', 'paced')):
                 for r in range(1, (1 if args.smoke else args.rounds) + 1):
                     for arm in orders[(r - 1) % len(orders)]:
                         offered = 4 if args.smoke else CELLS[cell][2] * args.seconds
@@ -209,7 +214,7 @@ def measure(args):
                         if args.smoke:
                             print(f"{protocol}/{cell}/{load} {arm}: {row['requests']} checked replies", flush=True)
     if args.smoke:
-        cells = len(PROTOCOLS) * len(CELLS) * 2
+        cells = len(protocols) * len(CELLS) * 2
         print(f'Protocol smoke passed: {cells} cells, three arms, {cells * len(ARMS) * 4} checked replies (no timing).')
 
 
@@ -222,7 +227,7 @@ def summarize(root):
         build = json.loads(path.with_name('protocol-build.json').read_text())
         if build['smoke']:
             raise ValueError('smoke results cannot be summarized as timings')
-        builds.add(tuple(build[k] for k in ('present', 'candidate', 'toolchain', 'seconds', 'workers', 'arch')))
+        builds.add(tuple(build[k] for k in ('present', 'candidate', 'toolchain', 'seconds', 'workers', 'arch')) + (build.get('mode', 'public'),))
         with path.open() as f:
             for row in csv.DictReader(f):
                 key = (row['protocol'], row['cell'], row['load'])
@@ -235,7 +240,8 @@ def summarize(root):
     print('Absolute medians are present/candidate/Tokio; ratios are candidate/present and candidate/Tokio.')
     print('Protocol | Cell | Load | Result | Host | ' + ' | '.join(metrics))
     print('---|' * (4 + len(metrics)) + '---')
-    for key in itertools.product(PROTOCOLS, CELLS, ('closed', 'paced')):
+    protocols = SHIPPED if next(iter(builds))[-1] == 'prototype' else PROTOCOLS
+    for key in itertools.product(protocols, CELLS, ('closed', 'paced')):
         protocol, cell, load = key
         label = ' | '.join(key)
         hosts = cells.get(key, {})
@@ -286,6 +292,7 @@ def timeout(*_):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate', help='committed replacement, by path or Git revision')
+    parser.add_argument('--prototype', action='store_true', help='screen the opt-in candidate on this exact checkout')
     parser.add_argument('--smoke', action='store_true', help='debug build and all cells, without timing output')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target/protocols')
     parser.add_argument('--out', type=Path, default=ROOT / 'target/protocol-results')

@@ -169,6 +169,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('kind', choices=('memory', 'overload'))
     p.add_argument('--candidate', required=True)
+    p.add_argument('--prototype', action='store_true', help='screen the opt-in candidate on this exact checkout')
     p.add_argument('--smoke', action='store_true')
     p.add_argument('--host', default='local')
     p.add_argument('--rounds', type=int, default=5)
@@ -185,8 +186,8 @@ def main():
     if git(ROOT, 'status', '--porcelain', '--untracked-files=no', *paths):
         p.error('runtime and protocol packages must be committed (measurements also require the harness committed)')
     candidate = revision(args.candidate)
-    if base == candidate[1]:
-        p.error('candidate must differ from present')
+    if (base == candidate[1]) != args.prototype:
+        p.error('--prototype uses this exact commit; the public replacement must be a different commit')
     if (args.kind == 'memory' and not args.smoke and args.workers is None
             or args.kind == 'overload' and args.workers not in (None, 2)):
         p.error('select --workers 2 or 8 for memory jobs; overload uses two')
@@ -198,7 +199,7 @@ def main():
     metadata = dict(present=base, candidate=candidate[1], arch=platform.machine(),
                     toolchain=os.getenv('BASELINE_RUST', 'stable'), host=args.host, kind=args.kind,
                     smoke=args.smoke, rounds=rounds, workers=args.workers,
-                    server_cpus=cpus[0], client_cpu=cpus[1])
+                    server_cpus=cpus[0], client_cpu=cpus[1], mode='prototype' if args.prototype else 'public')
     print(json.dumps(metadata), flush=True)
     target = args.target_dir.resolve()
     target.mkdir(parents=True, exist_ok=True)
@@ -206,7 +207,7 @@ def main():
     (args.out / 'census-build.json').write_text(json.dumps(metadata, indent=2) + '\n')
     checked = 0
     with tempfile.TemporaryDirectory(dir=target) as tmp, (args.out / f'{args.kind}.jsonl').open('w') as out:
-        built = build(candidate, base, target, Path(tmp), args.smoke, census=True)
+        built = build(candidate, base, target, Path(tmp), args.smoke, census=True, prototype=args.prototype)
         for (protocol, workers, n), rnd in itertools.product(cells, range(1, rounds + 1)):
             order = list(itertools.permutations(ARMS))[(rnd - 1) % 6]
             for arm in order:

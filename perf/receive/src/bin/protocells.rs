@@ -216,11 +216,53 @@ async fn reference(s: impl Socket, cell: Cell, counts: Arc<Counts>) -> Result<()
     }
     Ok(())
 }
+#[derive(Clone)]
+enum CellExecutor {
+    Present(HyperExecutor),
+    #[cfg(feature = "replacement-candidate")]
+    Candidate(ritsu_core_proto::runtime::Spawner),
+}
+
+impl<F> hyper::rt::Executor<F> for CellExecutor
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send,
+{
+    fn execute(&self, future: F) {
+        match self {
+            Self::Present(exec) => exec.execute(future),
+            #[cfg(feature = "replacement-candidate")]
+            Self::Candidate(spawner) => spawner.spawn(async move { drop(future.await) }).detach(),
+        }
+    }
+}
+
+async fn ritsu_connection<S, T>(
+    s: S,
+    split: impl FnOnce(S) -> T,
+    cfg: Option<Arc<rustls::ServerConfig>>,
+    cell: Cell,
+    counts: Arc<Counts>,
+    exec: CellExecutor,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + PollRead + PollWrite + Unpin + 'static,
+    T: ritsu_tls::Transport,
+    ritsu_tls::TlsStream<T>: PollRead + PollWrite + Unpin,
+{
+    if let Some(cfg) = cfg {
+        let io = ritsu_tls::Acceptor::new(cfg).accept(split(s)).await?;
+        ritsu_peer(io, cell, counts, exec).await
+    } else {
+        ritsu_peer(s, cell, counts, exec).await
+    }
+}
+
 async fn ritsu_peer(
     s: impl AsyncRead + AsyncWrite + PollRead + PollWrite + Unpin + 'static,
     cell: Cell,
     counts: Arc<Counts>,
-    exec: HyperExecutor,
+    exec: CellExecutor,
 ) -> Result<()> {
     if cell.h2 {
         counts.protocol_ready();
@@ -369,6 +411,52 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
             });
         }
     }
+    #[cfg(feature = "replacement-candidate")]
+    if ARM == "candidate" {
+        use ritsu_core_proto::{net::TcpStream, runtime::Builder, source::sleep};
+        assert!(!cell.native, "native H2 requires the public replacement");
+        let rt = Builder::new(workers)
+            .replacement_candidate()
+            .limit(workers * 16384)
+            .build()?;
+        let sp = rt.spawner();
+        let meter = sp.clone();
+        controls(counts.clone(), monitor, false, move || {
+            meter.inventory().tasks
+        });
+        let exec = CellExecutor::Candidate(sp.clone());
+        line(port);
+        loop {
+            let (s, cfg, counts) = accept()?;
+            if overload {
+                sp.spawn(census::serve_overload(
+                    move || TcpStream::from_std(s).map(Compat::new),
+                    cell,
+                    counts,
+                    sleep,
+                ))
+                .detach();
+            } else {
+                let exec = exec.clone();
+                sp.spawn(async move {
+                    let result = async {
+                        ritsu_connection(
+                            TcpStream::from_std(s)?,
+                            TcpStream::into_split,
+                            cfg,
+                            cell,
+                            counts.clone(),
+                            exec,
+                        )
+                        .await
+                    }
+                    .await;
+                    finished(&counts, result);
+                })
+                .detach();
+            }
+        }
+    }
     let rt = ritsu::Runtime::new(workers, 16384)?;
     let sp = rt.spawner();
     let meter = sp.clone();
@@ -414,7 +502,7 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
         }
         return Err("native server stopped".into());
     }
-    let exec = HyperExecutor::new(sp.clone());
+    let exec = CellExecutor::Present(HyperExecutor::new(sp.clone()));
     line(port);
     loop {
         let (s, cfg, counts) = accept()?;
@@ -432,13 +520,15 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
         let exec = exec.clone();
         sp.spawn(async move {
             let result = async {
-                let s = ritsu::io::TcpStream::from_std(s)?;
-                if let Some(cfg) = cfg {
-                    let io = ritsu_tls::Acceptor::new(cfg).accept(s).await?;
-                    ritsu_peer(io, cell, counts.clone(), exec).await
-                } else {
-                    ritsu_peer(s, cell, counts.clone(), exec).await
-                }
+                ritsu_connection(
+                    ritsu::io::TcpStream::from_std(s)?,
+                    ritsu::io::TcpStream::into_split,
+                    cfg,
+                    cell,
+                    counts.clone(),
+                    exec,
+                )
+                .await
             }
             .await;
             finished(&counts, result);

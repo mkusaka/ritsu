@@ -17,11 +17,17 @@ on:
       commit:
         description: Full hash of the commit to measure, or nothing for the newest one. The scripts are always the newest
         default: ''
+      candidate:
+        description: Use the replacement prototype arm (rehearse, spread, early or set)
+        type: boolean
+        default: false
 # One at a time, whatever it does.
 concurrency:
   group: multicore
 permissions:
   contents: read
+env:
+  RITSU_MULTICORE_CANDIDATE: ${{ inputs.candidate }}
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -31,8 +37,15 @@ jobs:
         with:
           persist-credentials: false
       - name: State the rules before a paid machine starts
+        env:
+          WORK: ${{ inputs.work }}
+          COMMIT: ${{ inputs.commit }}
         run: |
           set -o pipefail
+          if [[ $RITSU_MULTICORE_CANDIDATE == true ]]; then
+            case "$WORK" in rehearse|spread|early|set) ;; *) exit 2 ;; esac
+            [[ $COMMIT == "$GITHUB_SHA" ]] || { echo 'candidate needs the exact workflow checkout'; exit 2; }
+          fi
           python3 perf/multicore/test_measure.py
           python3 perf/multicore/measure.py plan | tee -a "$GITHUB_STEP_SUMMARY"
           python3 perf/multicore/second.py plan | tee -a "$GITHUB_STEP_SUMMARY"
@@ -64,8 +77,8 @@ jobs:
       - run: perf/multicore/setup.sh
       - run: python3 perf/multicore/measure.py probe
       # Not second.py: its arms are commits whose server differs from that of today, so it refuses them.
-      - run: python3 perf/multicore/spread.py run --shared --rounds 1 --out spread/rehearsal
-      - run: python3 perf/multicore/measure.py run --shared --early --rounds 1 --out results/rehearsal
+      - run: python3 perf/multicore/spread.py run --shared --rounds 1 --commit "$(git rev-parse HEAD)" --out spread/rehearsal
+      - run: python3 perf/multicore/measure.py run --shared --early --rounds 1 --commit "$(git rev-parse HEAD)" --out results/rehearsal
         if: always()
       - shell: bash
         run: cat spread/rehearsal/report.md results/rehearsal/report.md | tee -a "$GITHUB_STEP_SUMMARY"
