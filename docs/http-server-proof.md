@@ -92,7 +92,7 @@ then destroys precisely these locals.
 
 | Pending operation | State and gate on resumption | Wait |
 | --- | --- | --- |
-| `next_head`: first fill vs shutdown | `Head` borrowed. `arrival` distinguishes positive input, EOF/error and a lost race. `now` probes once and cannot itself suspend the connection. | Idle; none for the probe |
+| `next_head`: first fill vs shutdown | `Head` borrowed. `arrival` distinguishes positive input, EOF/error and a lost race. A lost race gets a last look, repeated in the next turn while it is interrupted, at most 256 times. | Idle; none for the last look |
 | Scan, including every header refill | `Scanning` cannot dispatch. A successful scan returns `Parsed` with the head or `Head` after a skipped line. Errors and expiry return neither. | One header timeout |
 | `guarded` handler; `collect` waiting for settlement | `Handler` and the monitor request guard stay with the loop. No `Clean` on panic, error or transfer. An external borrower may still hold the core. | No handler or settlement timer |
 | Interim `resume`, body `read_body` and refills | Permission already consumed; a cancelled inner read can resume unsent bytes. `charge` adds elapsed body time on stopwatch drop. | Paced write and flush, then piece capped by total and rate |
@@ -219,8 +219,15 @@ response short. It is not an idle timer. There is no request-count limit
 in `ServerConfig`. The return gate also samples shutdown after drain. A
 shutdown observed there prevents another admission even for a streamed
 response. In contrast, shutdown during an idle wait deliberately permits
-one already-arrived request, using a single nonblocking probe. That probe
+one already-arrived request, found by a last look that does not wait. That look
 does not establish a physical arrival time relative to cancellation.
+
+`last_look` runs the production decisions over any sequence of answers. The
+first poll that was not interrupted decides, so a request that arrived before
+it is answered. The server closes on a confirmed empty stream, EOF or an error.
+**Closing after 256 interruptions is a bound, not evidence of silence.** That
+the adapter stops at this poll and at this count is not proved. The proof uses
+the [rule for a pending read](tcb.md#http-idle-probe) as the client does.
 
 The remaining proof boundary includes the concrete request-line, Host,
 Expect and Upgrade adapters, response serialization around the verified
