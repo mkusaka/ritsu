@@ -1561,6 +1561,37 @@ fn configured_deadlines_apply() {
 }
 
 #[test]
+fn one_byte_before_each_write_deadline_does_not_hold_a_connection() {
+    for bounded in [true, false] {
+        let (_rt, mut d) = setup();
+        let mut config = crate::ServerConfig::default();
+        if !bounded {
+            config.min_response_rate = None;
+        }
+        d.configure(&config);
+        let h = Arc::new(reply);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.wire.io.frame(1, 5, 1, GET);
+        d.wire.io.write = 0;
+        pump(&mut d, &h, |d| d.wire.pending() != 0);
+        d.wire.io.write = 1;
+        let before = d.wire.pending();
+        d.turn(&mut cx(), 29_000, &h).unwrap();
+        assert_eq!(d.wire.pending(), before - 1);
+        d.wire.io.write = 0;
+        d.turn(&mut cx(), 29_999, &h).unwrap();
+        // The byte renews only the limit for each write, not the rate.
+        if bounded {
+            assert_eq!(d.turn(&mut cx(), 30_000, &h), Err(FULL));
+        } else {
+            d.turn(&mut cx(), 58_999, &h).unwrap();
+            assert_eq!(d.turn(&mut cx(), 59_000, &h), Err(FULL));
+        }
+    }
+}
+
+#[test]
 fn system_model_http2() {
     // Everything owed has to go out in one drain, in this order.
     fn drain(d: &mut Driver<Socket>, now: u64, owed: &mut Vec<u8>, away: usize) {

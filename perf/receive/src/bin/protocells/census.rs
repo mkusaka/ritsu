@@ -106,15 +106,21 @@ impl<S: Socket, F: Future<Output = ()>, Sleep: Fn(Duration) -> F + Unpin> TokioW
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if let Poll::Ready(result) = Pin::new(&mut this.io).poll_write(cx, buf) {
-            this.clear_timer();
-            return Poll::Ready(result);
-        }
-        let timer = this.timer.get_or_insert_with(|| {
+        // The deadline comes first. A poll at the deadline tries the socket again on Ritsu, but
+        // not on Tokio, and finds room for bytes that the kernel moved while the peer read nothing.
+        let timer = this.timer.as_mut();
+        if timer.is_none_or(|t| t.as_mut().poll(cx).is_pending()) {
+            if let Poll::Ready(result) = Pin::new(&mut this.io).poll_write(cx, buf) {
+                this.clear_timer();
+                return Poll::Ready(result);
+            }
+            if this.timer.is_some() {
+                return Poll::Pending;
+            }
             this.counts.timers.fetch_add(1, Relaxed);
-            Box::pin((this.sleep)(WRITE_DEADLINE))
-        });
-        ready!(timer.as_mut().poll(cx));
+            let timer = this.timer.insert(Box::pin((this.sleep)(WRITE_DEADLINE)));
+            ready!(timer.as_mut().poll(cx));
+        }
         this.clear_timer();
         this.counts.deadlines.fetch_add(1, Relaxed);
         Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
