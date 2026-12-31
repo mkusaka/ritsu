@@ -4037,6 +4037,8 @@ the server had closed. `Transport::probe` now polls with a waker of its own.
 Pending without a wake means that the read waits, so there is no input. After a
 wake it polls once more, and if that ends the same way the probe fails with
 `Interrupted`. The client then refuses the connection and the server closes it.
+`unconstrained_reads_wake_in_their_poll_only_if_interrupted` holds the reads of
+real sockets to this rule.
 So no number of interruptions counts as no input, also below TLS, where the
 session passes the wake on.
 
