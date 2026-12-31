@@ -7,7 +7,7 @@
 //! | With a [`Spread`], the tasks of a batch of events then move to short queues of workers that are awake | `Shared::place` |
 //! | Work is spare if two or more movable tasks wait, or one behind a turn that has begun. Only spare work wakes a sleeper | `Pile` |
 //! | A worker without work takes half of the movable tasks of another one | `Shared::steal` |
-//! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one helps a worker that is in the same turn as at the last look | `Shared::patrol` |
+//! | A worker that sleeps or wakes up looks at the others once in a millisecond and takes any waiting task. A busy one, and one that wakes up while the lookout watches, helps a worker that is in the same turn as at the last look | `Shared::patrol` |
 //! | No thread holds two queue locks, and none runs code of a user | everywhere |
 //!
 //! A worker that ends hands everything over first. See `Shared::retire`. The end of the whole runtime
@@ -111,7 +111,8 @@ pub enum Count {
     Handovers,
     /// A worker went to sleep.
     Sleeps,
-    /// A worker looked at the others because the time had come.
+    /// A worker looked at the others because the time had come. Not after a sleep that the lookout
+    /// watches, see `Reads`.
     Looks,
     /// A worker left its sleep when nobody else had a limit, and woke another sleeper.
     Relieved,
@@ -686,6 +687,7 @@ impl<const SWEEP: bool> Sleeper for Asleep<'_, SWEEP> {
 
     fn patrol(&mut self, _: &mut Me) {
         count(Count::Limits, 1);
+        count(Count::Looks, 1);
         self.shared.patrol(self.own, sys::time::now(), true);
     }
 
@@ -1131,7 +1133,6 @@ impl Shared {
             return false;
         };
         own.patrol = later(now, watch);
-        count(Count::Looks, 1);
         for peer in self.others(own.me) {
             if self.driver.duty.is_asleep(peer) {
                 continue;
@@ -1258,6 +1259,7 @@ impl Shared {
                     }
                 }
                 if !owned && now >= own.patrol {
+                    count(Count::Looks, usize::from(self.watch.is_some()));
                     self.patrol(own, now, false);
                 }
                 #[cfg(all(feature = "one-cpu-yield", target_os = "linux", not(ritsu_model)))]
@@ -1316,11 +1318,12 @@ impl Shared {
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
                     if !owned && looked >= own.patrol {
-                        if lookout_watches(self.watch) {
-                            own.patrol = later(looked, WATCH);
-                        } else {
-                            self.patrol(own, looked, true);
-                        }
+                        // The lookout sees no sleeper if each nap falls between two of its looks. So the
+                        // end of a nap is one of the two looks at a turn that does not end. It is not in
+                        // `Count::Looks`: whoever the lookout calls ends a sleep, and the call has helped.
+                        let idle = !lookout_watches(self.watch);
+                        count(Count::Looks, usize::from(idle && self.watch.is_some()));
+                        self.patrol(own, looked, idle);
                     }
                 }
                 continue;
