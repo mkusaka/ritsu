@@ -4101,3 +4101,19 @@ only about 6 KiB of its initial 24 KiB saving remains. Keep it opt-in and keep
 the current bounds. These are heap observations and source attribution, not
 CPU or p99 results or new proofs. Next: the paired Linux screen and a separate
 check of the first-use and real socket costs before any default change.
+
+## Post-bulk HTTPS idle reclamation
+
+2026-12-31 — Keep the existing opt-in unchanged. The [post-bulk
+screen](https-memory.md#post-bulk-idle-reclamation) bounds the two adapter
+buffers at 18,529 reclaimable bytes in the promoted upload census, short of
+20 KiB. Rustls 0.23.49 can return another 28,672 bytes when its deframer is
+empty, but only as a side effect of preparing a read. Pending is not an idle
+notification, a small-record counter cannot run in silence, and adding a
+quiet timer costs work on busy waits. A direct TLS 1.2/1.3 probe moved the
+shrink without adding allocations through a second bulk record, but grew
+4,096 → 8,192 bytes when called after one byte of that record. This checks
+the pinned dependency, not a new end-to-end trim or its timing. Stream
+contracts and proofs are unchanged. Reopen if a non-reading, non-growing
+upstream trim can be paired with a pre-close idle notification without
+adding work to active waits.
