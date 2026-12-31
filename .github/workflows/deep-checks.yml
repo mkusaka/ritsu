@@ -13,7 +13,7 @@ on:
         description: Run all checks, seeds only, swaps only, or mutations for one area
         type: choice
         default: all
-        options: [all, seeds, channel, sync, primitives, time, http, swaps, kani, creusot]
+        options: [all, seeds, channel, sync, primitives, time, http, swaps, kani]
   schedule:
     - cron: '17 3 * * *'
 # A run by hand waits for nobody
@@ -25,7 +25,7 @@ permissions:
 jobs:
   first:
     timeout-minutes: 360
-    if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds' || inputs.area == 'kani' || inputs.area == 'creusot'
+    if: inputs.area == '' || inputs.area == 'all' || inputs.area == 'seeds' || inputs.area == 'kani'
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       seed: ${{ steps.day.outputs.seed }}
@@ -57,23 +57,9 @@ jobs:
           ln -s kani-driver kani/bin/kani
           echo "$RUNNER_TEMP/kani/bin" >> "$GITHUB_PATH"
       - run: bash scripts/checkers/task-cell.sh
-  creusot:
-    needs: first
-    if: inputs.area == 'creusot' || inputs.area == 'all' || (inputs.area == '' && needs.first.outputs.weekday == '7')
-    runs-on: ${{ vars.LONG_RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: bash scripts/bootstrap.sh --deductive creusot
-      - run: python3 scripts/checkers/creusot.py
   seeds:
     needs: first
-    if: inputs.area != 'kani' && inputs.area != 'creusot'
+    if: inputs.area != 'kani'
     strategy:
       fail-fast: false
       matrix:
@@ -129,7 +115,7 @@ jobs:
   # About 1,700 changed lines and those of time, one seventh of them each night. A mutation that no
   # test notices fails the job unless docs/mutation-gaps.txt explains it.
   mutations:
-    if: inputs.area != 'seeds' && inputs.area != 'kani' && inputs.area != 'creusot'
+    if: inputs.area != 'seeds' && inputs.area != 'kani'
     strategy:
       fail-fast: false
       matrix:

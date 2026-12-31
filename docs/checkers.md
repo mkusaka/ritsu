@@ -2,8 +2,8 @@
 
 **Check production code with independent methods, even when the claims overlap.**
 The 31 December policy supersedes the cost ranking below as a reason to
-exclude tools. Run the [deductive jobs](#independent-rust-contracts) in full
-Checks and the source-built Creusot job on Sundays. Keep the interrupted-read
+exclude tools. Run all four [deductive jobs](#independent-rust-contracts) in
+full Checks. Keep the interrupted-read
 schedule and fragmented WebSocket comparison in the existing `stable` suite,
 the notification proof and its negative control in `weak-even`, and Kani on
 Sundays in [Deep checks](../.github/workflows/deep-checks.yml). The adaptive
@@ -118,13 +118,27 @@ the linked scripts or the test itself.
 ## Independent Rust contracts
 
 From the checkout root, run `bash scripts/bootstrap.sh --deductive TOOL`
-for each tool below, then its command. Flux, Prusti and Aeneas are matrix
-jobs in [Checks](../.github/workflows/ci.yml), not prerequisites for `affected`.
-Each has a ten-minute budget including setup. Creusot needs source builds
-of the compiler plugin, OCaml, Why3 and Why3find rather than one binary
-archive. Budget an hour in Sunday [Deep checks](../.github/workflows/deep-checks.yml)
-(`area=creusot` for manual runs). These are placement estimates. Compare
-setup and proof steps on the same hosted runner; no hosted timing yet.
+for each tool below, then its command. Flux, Prusti, Aeneas and Creusot are
+matrix jobs in scheduled and manually triggered full
+[Checks](../.github/workflows/ci.yml), not prerequisites for `affected`.
+Each has a ten-minute budget including setup. The cold Creusot Deep checks
+[job](https://github.com/mkusaka/ritsu/actions/runs/52871471525) took 4:27
+(219 s setup, 42 s proof and controls), so it moved to full Checks. Its
+cache keys the plugin, OCaml switch, Why3, Why3find and proof data to the
+installer pins and runner architecture. It does not cache proof results.
+Compare cold and warm setup and proof steps on the full Checks runner.
+
+| Tool | Prior hosted setup | Prior hosted proof and controls | Total |
+| --- | ---: | ---: | ---: |
+| Flux | 12 s | 11 s | 30 s |
+| Prusti | 23 s | 96 s | 126 s |
+| Aeneas | 18 s | failed at Coq startup | 26 s |
+| Creusot | 219 s | 42 s | 267 s |
+
+The first three rows are from [Checks run 52871467161](https://github.com/mkusaka/ritsu/actions/runs/52871467161),
+before widening. The Aeneas failure was a missing Linux findlib config,
+not a failed theorem. None of these is a timing of the widened jobs.
+
 The [installer](../scripts/checkers/install.sh) checks release SHA-256s and
 uses a separate rustup home per tool. Use Ubuntu 24.04 x86-64 with rustup,
 Python 3.11+, Java and the normal bootstrap prerequisites, or an arm64 Mac
