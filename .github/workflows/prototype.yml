@@ -99,6 +99,14 @@ jobs:
           cargo "+$BASELINE_RUST" nextest list --locked --all-features "${packages[@]}" --message-format json | tee results/test-list.json
           cargo "+$BASELINE_RUST" nextest run --config-file results/nextest.toml --locked --all-features "${packages[@]}" \
             --no-fail-fast --test-threads 8 --status-level all --failure-output immediate-final 2>&1 | tee results/suite.log
+      - name: Replay the exact HTTP descriptor and task census
+        if: ${{ !cancelled() && matrix.check == 'suite' }}
+        run: |
+          for replay in 1 2 3; do
+            echo "HTTP resource census replay $replay"
+            cargo "+$BASELINE_RUST" test --locked --all-features -p ritsu-http --test soak \
+              descriptors_and_tasks_return_to_the_start -- --exact --nocapture
+          done 2>&1 | tee results/resource-replay.log
       - name: Strict native ring and resource return
         if: matrix.check == 'ring'
         run: |
@@ -128,8 +136,33 @@ jobs:
         run: |
           cargo "+$BASELINE_RUST" test --locked --all-features -p ritsu-compat --test h2_driver \
             native::tests::scripted_peers_see_only_legal_output -- --exact --nocapture 2>&1 | tee results/compat-peer.log
-      - name: Public crate on Windows and macOS
+      - name: Portable public contracts on Windows and macOS
         if: matrix.check == 'public'
+        run: |
+          tests=(
+            thread_name_and_capacity_apply_to_the_runtime
+            default_capacity_bounds_ordinary_submissions
+            a_full_runtime_services_a_remote_wake_and_readmits_work
+            every_rejection_returns_the_unstarted_future
+            a_release_during_waker_replacement_reaches_both_submitters
+            dropping_selected_group_admission_releases_the_body_and_services_the_next_waiter
+            panicking_observers_cannot_strand_the_next_waiter
+            stale_wakes_and_abort_handles_cannot_reclaim_a_reused_seat
+            an_abandoned_worker_is_reported_and_its_task_ends_after_its_poll
+            pinned_storage_keeps_its_address_until_drop
+            loopback_and_deadlines
+            datagrams_preserve_packet_boundaries_and_peer
+            wrappers_store_their_futures_once
+          )
+          cargo "+$BASELINE_RUST" test --locked --all-features -p ritsu --no-fail-fast \
+            --test builder --test contracts --test runtime --test spawn --test shutdown \
+            --test worker_cleanup --test io --test combinators -- --exact "${tests[@]}" \
+            2>&1 | tee results/portable.log
+          for name in "${tests[@]}"; do
+            grep -Eq "^test $name \\.\\.\\. ok[[:space:]]*$" results/portable.log
+          done
+      - name: Unfiltered public crate on Windows and macOS
+        if: ${{ !cancelled() && matrix.check == 'public' }}
         run: cargo "+$BASELINE_RUST" test --locked --all-features -p ritsu --no-fail-fast 2>&1 | tee results/public.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

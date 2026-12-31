@@ -4042,3 +4042,27 @@ kernel delivery or shutdown of the finished system. Do not merge the trial.
 Can the real candidate retain the portable assertions, retire the fixed-only
 ones, and repeat the socket and timer progress checks on both Linux
 architectures without opening any security or shutdown obligations?
+
+## Linux and Windows public core rehearsal
+
+2026-12-31 — Run `52843564602` compiled the trial at `cd8a5dda`. The full
+Linux suites passed 1,646 tests on ARM64 and 1,644 on x64. The 40 failures
+on ARM64 were fixed-core assumptions or public contract changes. x64 added
+one fixed-thief placement failure and a descriptor census failure. Windows
+passed 880 unit and integration tests and 71 doctests; all 37 failures
+were in the same old-core set. No failure showed a Windows build error.
+Strict ring, both public blocked-worker regressions and both isolated
+scripted-peer replays passed on each Linux architecture.
+
+The short HTTP resource fixture reproduced the descriptor mismatch on Linux
+ARM64. Inspecting the descriptors showed one temporary epoll, eventfd and
+timerfd trio, not retained client sockets. A remote wake can still hold a
+short-lived executor's queue when its caller counts descriptors. The fixture
+keeps one executor across rounds, retains exact census and saturation checks,
+and checks the idle census again after shutdown. The rehearsal replays that
+fixture separately on both Linux architectures and reports portable cases
+separately on Windows and macOS without filtering the full suite.
+
+These are tests, not a proof of kernel delivery or worker exit. The remaining
+questions are whether both native suites reproduce exact resource return and
+whether the owner accepts reserved admission and retirement of worker affinity.
