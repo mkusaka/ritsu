@@ -120,6 +120,11 @@ A buffered parser may skip intermediate decisions only when they cannot
 reject or complete earlier. The [short WebSocket header path](websocket-cost.md#cut-3-admit-an-already-buffered-short-data-header-once)
 checks this against the bytewise rule: valid header prefixes still wait for
 the whole key, while invalid lengths still fail before it arrives.
+Move [role-specific setup](websocket-cost.md#cut-12-reserve-masking-keys-only-on-the-client)
+under the role check: even computing the arguments to a no-op helper can
+leave a division and call on the ready path. Inlining [both decoder boundaries](websocket-cost.md#cut-13-inline-the-short-binary-dispatch-into-buffered-receive)
+removes packaging on the eligible path but can grow the frame for fallback.
+Inspect both paths rather than assuming the annotation helps them equally.
 
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.

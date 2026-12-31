@@ -4267,3 +4267,24 @@ Linux measurement jobs now isolate build outputs by revision, retain each
 binary hash with its source ID, and discard intermediate instruction-arm
 outputs. `actionlint` and a three-arm shell self-check verified copy,
 checksums and cleanup; the hosted workflow still needs a run.
+
+### Short echo dispatch and key admission
+
+2026-12-31 — `6ef55abb` removes the outgoing masking-key count and
+reservation wrapper on the server. The measured path shape in stable
+Linux-target assembly visits 34 → 13 arm64 and 48 → 13 x86_64 instructions
+before queue append with default fragmentation. Clients still reserve the
+same keys before encoding, and the fragment encoder is unchanged.
+
+The short binary dispatch now inlines through the buffered session step.
+The eligible branch visits 112 → 94 arm64 and 130 → 103 x86_64 instructions,
+excluding the shared mask callee. Arm64's split or non-binary fallback
+keeps the same decoder but has 64 B more caller stack. No parser rule or
+specification changed. These are static counts, not server measurements.
+
+With Stable 1.101.0, the affected check passed 7/7 roots; fresh codec 144
+and session 187 verified with zero errors. Native and x86_64 Linux-target
+Clippy, 82 targeted WebSocket tests, six TLS tests and 14 release wire-smoke
+combinations passed. Both Python harness suites and workflow lint passed.
+Next: measure these stages and check the streaming fallback before adopting
+any inlining based on the ready branch.

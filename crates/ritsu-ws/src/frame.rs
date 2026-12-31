@@ -265,6 +265,7 @@ impl Decoder {
     /// Payload bytes may be unmasked in place, so pass each byte only once. Input
     /// after a close frame is discarded. An error is final: every later call
     /// returns it again.
+    #[inline]
     #[cfg_attr(verus_only, verus_spec(r =>
         requires old(self).failed().is_some() || old(self).wf(),
         ensures final(self).bounds() == old(self).bounds(),
@@ -402,6 +403,7 @@ impl Decoder {
     }
 
     // Leave resumable frame state to the paths that may need more bytes.
+    #[inline]
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(), ensures
         final(self).limits == old(self).limits, final(self).failure == old(self).failure,
         final(self).closed == old(self).closed,

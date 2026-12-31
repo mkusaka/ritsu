@@ -472,9 +472,28 @@ on and off.
 In a Stable 1.101.0 Linux arm64 assembly probe, the server branch from
 `Outbound::queue_checked` entry to the first append instruction visits
 34 → 13 instructions including the old reservation wrapper, which did a
-fragment-count division before learning that it was on the server. This
-predicts a small fixed saving, not new server counts or a change in wire
-bytes or allocation.
+fragment-count division before learning that it was on the server. The
+same default-fragment-size branch on x86_64 visits 48 → 13 instructions.
+This predicts a small fixed saving, not new server counts or a change in
+wire bytes or allocation.
+
+## Cut 13: inline the short binary dispatch into buffered receive
+
+The complete short binary decoder already proves admission, payload,
+first event and unread suffix. Inline its wrapper and short path, not the
+streaming fallback. This lets the receive step package the message
+without a separate decoder return. No parser checks or contracts change.
+
+In Stable 1.101.0 Linux arm64 library assembly the eligible buffered
+binary branch visits 112 → 94 instructions for decode and session
+packaging (excluding the shared mask callee); x86_64 visits 130 → 103.
+On arm64, inlining only `decode`
+left a separate `short_binary` call and visited 110. With both hints the
+stack live before the mask call is 192 B instead of 240 B across the two
+old frames, but the fallback calls `advance` from a 192 B frame instead
+of 128 B after the old wrapper tail-call. These are static path counts,
+not server counts. Check text and fragmented workloads and remove the
+hints if the fallback regresses in the paired screen.
 
 ## Deciding screen on free Linux runners
 
@@ -487,11 +506,11 @@ same changes; do not attribute unrelated changes to the pair.
 ```sh
 gh workflow run websocket-cost.yml --ref "$REF" \
   -f present="$(git rev-parse cc8e1b98)" \
-  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c)"
+  -f before="$(git rev-parse 27336747) $(git rev-parse 9e300aaa) $(git rev-parse ed158ecb) $(git rev-parse aa6c4f99) $(git rev-parse 53abc069) $(git rev-parse f905eebe) $(git rev-parse 88d73161) $(git rev-parse 6a300ca5) $(git rev-parse 0cdcbe69) $(git rev-parse 9fd74c2c) $(git rev-parse 6ef55abb)"
 ```
 
 `before` is optional. When present, the arm64 instruction job counts each
-listed commit in ancestry order (`stage-1` through `stage-10`) in addition to the
+listed commit in ancestry order (`stage-1` through `stage-11`) in addition to the
 original control, candidate and reference. Use the same registry cache but
 separate Cargo target directories for each revision in both jobs. A local
 control/candidate probe once reused the control's binary when both source
