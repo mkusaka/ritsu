@@ -391,7 +391,8 @@ def main():
         print(f'\n| {title} | Result |\n| --- | --- |')
         for name, value in rows:
             print(f'| {name} | {value} |')
-    return int(any(value == MISS for _, value in conditions + screens))
+    result = combine(value for _, value in conditions + screens)
+    return {PASS: 0, MISS: 1, OPEN: 2}[result]
 
 
 if __name__ == '__main__':

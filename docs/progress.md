@@ -4403,6 +4403,7 @@ skipped worker has to be available while all visited workers refuse. It is
 not a practical 64-bit load case. This is an arithmetic bound, not a time
 measurement. Next: check the native stop/refill/restart history and the
 retirement/callback composition without weakening their contracts.
+
 ## 2026-12-31 — Two-CPU busy-worker attribution screen
 
 [Archived comparison and dispatch](busy-worker-arm.md). Across three ARM64
@@ -4415,3 +4416,23 @@ lanes. Synthetic reducer checks verify accounting and reject broken joins;
 they do not verify kernel timestamps or establish a timing result. No
 production scheduler code changed. Which request stage accounts for the
 ARM64 excess when the client, compute polls and CPU placement qualify?
+
+## 2026-12-31 — Opt-in replacement candidate
+
+One [candidate arm](task-core-swap-checks.md#opt-in-candidate) combines the
+repaired adaptive lookout with worker-owned queues, the echo path cuts and
+Linux active event collection when workers outnumber CPUs. The stock credit
+and wrapped placement fixes carry over. The public runtime is unchanged.
+
+On stable 1.101.0, the targeted candidate nextest selection (`--lib`, the
+lookout/park/split-wait tests, socket/shutdown and scheduler-model tests)
+passed 223 cases on macOS. The native Linux ARM64 run exercised the private
+bell and reader with one CPU and checked ordinary turns with two CPUs;
+1,000 ready turns still record 1,000 polls and queue locks on two CPUs, with
+no sweep. These are tests and operation counts, not latency observations.
+Fresh Verus checks passed for the adaptive budget, park, split wait, packed
+words, stock, the temporal lookout and watch. The duty source control
+rejected 44 wrong rules. Kernel isolation, clock and delivery assumptions
+remain; neither those checks nor the old comparison artifacts pass a
+replacement condition. The next question is whether the exact combined arm
+meets the hosted tail, CPU and help screens before spending on whole cores.

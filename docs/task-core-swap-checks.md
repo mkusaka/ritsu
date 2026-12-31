@@ -45,8 +45,8 @@ screens. A qualified miss rejects the opt-in candidate; a pass on this branch
 is not approval of a public replacement. The judge records provenance and
 rejects smokes, old revisions, mismatched control builds, traces as timing
 samples, and insufficient or invalid pairs. `no verdict` is blocking for any
-required row. The process exit code is nonzero for a miss and does not encode
-readiness to replace the core. Keep the raw artifacts and runner logs.
+required row. The judge exits 1 for a miss, 2 for an open row without a miss,
+and 0 only if all rows pass. Keep the raw artifacts and runner logs.
 
 The prototype protocol and census jobs run exact same-revision fixed and
 prototype builds with common protocol code. Both Ritsu TLS arms use the socket's
