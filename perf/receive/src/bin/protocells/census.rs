@@ -25,6 +25,27 @@ fn heap_bytes() -> i128 {
     }
 }
 
+/// Free bytes that glibc still holds in all arenas, large and small, Rust and foreign.
+#[cfg(feature = "census")]
+pub(super) fn allocator_free() -> usize {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the call takes no pointer and only reads each arena under its lock.
+    return unsafe { libc::mallinfo2() }.fordblks;
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    panic!("allocator statistics need glibc");
+}
+
+/// Leaks touched memory that the Rust allocator does not count.
+#[cfg(feature = "census")]
+pub(super) fn leak_foreign() {
+    // SAFETY: the block is checked and written only within its size.
+    unsafe {
+        let p = libc::malloc(SLOW_BYTES);
+        assert!(!p.is_null());
+        std::hint::black_box(libc::memset(p, 0x5a, SLOW_BYTES));
+    }
+}
+
 fn census_barrier(phase: &str) -> Result<()> {
     let heap = heap_bytes();
     barrier(format_args!("{phase},{heap}"))
