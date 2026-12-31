@@ -366,8 +366,9 @@ flush. For native sockets the transport's flush is immediate success
 without effects. The default-false `AsyncWrite::FLUSH_IS_NOOP` lets the
 transport declare this explicitly instead of assuming that an arbitrary
 `flush` can be dropped. TCP and Unix streams opt in; buffered and TLS
-writers do not. This small public capability needs API review before
-adoption. A forwarding `&mut` uses the underlying declaration.
+writers do not. The constant is hidden from the documentation and not part of
+the contract of `AsyncWrite`, since a wrong `true` in a stream of a user would
+silently lose a flush. `Upgraded` does not forward it. A forwarding `&mut` uses the underlying declaration.
 
 When an undivided send is at the final flush of a fully written chunk,
 has no outstanding turn, is not closing, and has no unfinished input,
@@ -391,6 +392,11 @@ behavior or the generated async state machine. An isolated Stable 1.101.0
 arm64 Linux-target `WebSocket<TcpStream>` instantiation emits the ready
 branch before the clock sample and nested timeout polls. This confirms the
 intended code shape, not server instruction counts.
+
+The branch `measure/websocket-flush` sets the constant to false for native
+sockets and must never be merged. A screen with the commit before it as `present`
+prices this cut alone, with the sides swapped: a gain of the cut shows as a loss
+of the measured branch. Without a clear gain in CPU/message or p99 the cut goes.
 
 ## Cut 9: reuse the wide XOR lanes for in-place text masking
 

@@ -442,9 +442,9 @@ pub trait AsyncRead: Send {
 /// that call write more than once, such as write_all, can leave a written
 /// prefix. [Transfer] records its length.
 pub trait AsyncWrite: Send {
-    /// Whether [`flush`](Self::flush) is always immediately successful and has no effect.
-    /// A caller may omit it if this is true. Buffered writers and adapters that
-    /// do work in `flush` must leave this false.
+    // For the sockets of this crate, whose flush always succeeds at once without effect.
+    /// Not part of the contract of this trait: do not set or read it.
+    #[doc(hidden)]
     const FLUSH_IS_NOOP: bool = false;
 
     /// Wait for room and write some bytes from the front. Returns their number, which
