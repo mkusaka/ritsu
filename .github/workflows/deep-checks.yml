@@ -29,6 +29,7 @@ jobs:
     runs-on: ${{ vars.SHORT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       seed: ${{ steps.day.outputs.seed }}
+      weekday: ${{ steps.day.outputs.weekday }}
     steps:
       - id: day
         run: |
