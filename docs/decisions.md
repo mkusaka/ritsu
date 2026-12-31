@@ -412,6 +412,7 @@ row itself only when new evidence confirms or refines it.
 | 0378 | 2026-12-31 | Send neighbours to the shortest peer before a predicted long poll | rejected | At eight workers a repeatable mix moved 25,738 tasks instead of 5,407 for a modeled short p99 of 1,970 instead of 1,985 µs, and the 8,000-task tail grew 3.5%. | [Replay](mixed-task-sizes.md#what-the-replay-shows) |
 | 0379 | 2026-12-31 | Run Checks counts on the short x64 runner outside audit | open | Counts waited 116 minutes after selection in run 52835035808, and strace and Callgrind do not use the bpftrace or perf facilities that failed on the other runner, but the unchanged limits still need a hosted pass. | [Runner policy](ci.md#the-scarce-resource), [queued run](https://github.com/mkusaka/ritsu/actions/runs/52835035808) |
 | 0380 | 2026-12-31 | Keep the async readiness sample out of default builds | adopted | The 16-byte saved report sample is only used with `retained-readiness`, so the default can always recheck without storing it or changing interrupted I/O and timeout semantics. | [Size checks](progress.md#default-readiness-future-sizes) |
+| 0381 | 2026-12-31 | Skip standalone test files in callback-order mutations | adopted | Six of the ten swap survivors in run 52893090689 changed only the tests rather than the production callback order. | [Mutation scope](checking.md#mutations-on-a-push), [nightly run](https://github.com/mkusaka/ritsu/actions/runs/52893090689) |
 
 ## Sources that disagree
 
