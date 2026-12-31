@@ -4765,8 +4765,17 @@ uses a plain `TcpStream` and says nothing about that case.
 The affected checks passed 13/13, including Kani with its planted defects. Stable
 1.101.0 compiles the echo task of `counts websocket` for x86_64 Linux to 1,984 bytes
 on main and 1,968 here; the connection stays at 864. That is a layout, not the
-allocator total that the 2,509-byte limit applies to, so the `counts` suite still
-has to pass on Linux. No speed was measured. Next: the
+allocator total that the 2,509-byte limit applies to; the `counts` suite passed
+on Linux. No speed was measured.
+
+The first full run on Linux found three faults in the checks, none in the code.
+The proof of the masked append used up the solver limit there, while on macOS it
+took 5 to 22 of 30 million units over four seeds. The four-lane XOR took up to
+27 million over eight. A lemma that cuts a payload at a whole word brings them to at most
+6.9 million and 61 thousand over eight seeds. One planted mask fault failed with
+a message that its control does not accept, and one planted fault in the write
+chunk did not compile. Both are planted differently, and both control scripts now
+run to the end. Next: the
 [paired screen](websocket-cost.md#deciding-screen-on-free-linux-runners).
 
 ## Moving-core wake and shutdown

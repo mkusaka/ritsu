@@ -34,7 +34,7 @@ control port chunk 'self.sent += count' 'self.sent += 0'
 control port chunk 'self.sent == self.bytes.len() && !self.unflushed' 'self.sent == self.bytes.len() || !self.unflushed'
 control port chunk 'self.sent..]' '0..]'
 control port chunk '*closed |= self.closes' '*closed = self.closes'
-control ws_session chunk 'self.deadline = None;' 'self.deadline = self.deadline;' commit_noop_flush
+control ws_session chunk 'self.deadline = None;' '' commit_noop_flush
 control port port_steps 'deadline_changed || before != after' 'deadline_changed' stale
 control port port_steps '        s.changed();' '        let _ = s;' signal_change
 control port port_steps 'slot.take()' 'None' take_port
