@@ -253,6 +253,16 @@ These are not unconditional end-to-end guarantees:
   No such guarantees are assumed. The full-slot grace and drain-timeout tests
   exercise particular schedules only.
 
+A settled disconnect can occur after the driver has published the terminal
+flush but before the handler has polled its receipt. Dropping the row at that
+cut used to abort the handler, even though the client had the full reply and
+connection teardown reported success. The driver now drops the transport
+and lets those handlers finish within the existing cleanup limit or until
+explicit abort. It still cancels immediately on a disconnect with unfinished
+replies. `peer_close_after_terminal_write_preserves_only_flushed_reply`
+checks those cuts with a single worker; the proofs of receipt publication
+and row teardown do not prove handler resumption.
+
 ## Paired ownership
 
 `held` counts the full allocation of each command on this stream, not the

@@ -296,6 +296,72 @@ fn driver_poll_counts() {
 }
 
 #[test]
+fn peer_close_after_terminal_write_preserves_only_flushed_reply() {
+    let rt = Runtime::new(1, 16).unwrap();
+    let spawn = rt.spawner();
+    let task = rt
+        .spawn(async move {
+            for (flush, abort_after_reply) in [(false, false), (true, false), (true, true)] {
+                let counted = Arc::new(AtomicUsize::new(0));
+                let replies = counted.clone();
+                let config = ServeConfig::default();
+                let abort = config.abort.clone();
+                let handler = Arc::new(move |mut x: Endpoint| {
+                    let replies = replies.clone();
+                    let abort = abort.clone();
+                    async move {
+                        x.respond(
+                            Response::new(Status::OK).body(b"reply".to_vec()),
+                            Headers::new(),
+                        )
+                        .await?;
+                        replies.fetch_add(1, Relaxed);
+                        if abort_after_reply {
+                            abort.cancel();
+                            std::future::pending::<()>().await;
+                        }
+                        Ok(())
+                    }
+                });
+                let mut io = Socket::default();
+                io.frame(4, 0, 0, &[]);
+                io.frame(1, 5, 1, GET);
+                let mut d =
+                    Driver::new(&mut io, spawn.clone(), Arc::new(Server::default()), 1).unwrap();
+                d.turn(&mut cx(), 0, &handler).unwrap();
+                d.wire.io.flush = flush;
+                let terminal_data = (0, 1, 1, &b"reply"[..]);
+                for _ in 0..32 {
+                    yield_now().await;
+                    d.turn(&mut cx(), 0, &handler).unwrap();
+                    if d.wire.io.frames().last() == Some(&terminal_data) {
+                        break;
+                    }
+                }
+                assert_eq!(d.wire.io.frames().last(), Some(&terminal_data));
+                assert_eq!(d.wire.io.flushed_bytes == d.wire.io.out.len(), flush);
+                assert_eq!(counted.load(Relaxed), 0);
+
+                // One worker: let EOF reach the driver before the notified handler can repoll.
+                d.wire.io.ended = true;
+                let result = d
+                    .run(Clock::default(), CancellationToken::new(), config, handler)
+                    .await;
+                assert_eq!(result, (if flush { Ok(()) } else { Err(Error::Cancel) }, 0));
+                let replies = counted.load(Relaxed);
+                eprintln!(
+                    "terminal DATA written, flushed={flush}, peer EOF, handler replies={replies}, abort={abort_after_reply}"
+                );
+                assert_eq!(replies, usize::from(flush), "published terminal receipt");
+            }
+        })
+        .unwrap();
+    rt.block_on(ritsu::time::timeout(Duration::from_secs(5), task))
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
 fn seeded_driver_schedules() {
     let rt = Runtime::new(1, 64).unwrap();
     for seed in 1..=48 {
