@@ -637,7 +637,10 @@ macro_rules! byte_stream {
             /// Like `write` from several buffers, one after the other.
             pub async fn write_vectored(&mut self, src: &[io::IoSlice<'_>]) -> io::Result<usize> {
                 self.0
-                    .write_with(|mut socket| socket.write_vectored(src))
+                    .write_with(|mut socket| match src {
+                        [part] if !part.is_empty() => socket.write(part),
+                        _ => socket.write_vectored(src),
+                    })
                     .await
             }
         }

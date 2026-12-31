@@ -125,6 +125,13 @@ fn connected_udp_and_partial_stream_shutdown() {
         let slices = [std::io::IoSlice::new(b"te"), std::io::IoSlice::new(b"st")];
         let n = client.write_vectored(&slices).await.unwrap();
         client.write_all(&b"test"[n..]).await.unwrap();
+        assert_eq!(
+            client
+                .write_vectored(&[std::io::IoSlice::new(b"!")])
+                .await
+                .unwrap(),
+            1
+        );
         client.shutdown(Shutdown::Write).unwrap();
         let mut total = 0;
         while total < bytes.len() {
@@ -133,6 +140,8 @@ fn connected_udp_and_partial_stream_shutdown() {
             total += count;
         }
         assert_eq!(&bytes, b"test");
+        assert_eq!(peer.read(&mut bytes).await.unwrap(), 1);
+        assert_eq!(bytes[0], b'!');
         assert_eq!(peer.read(&mut bytes).await.unwrap(), 0);
     }))
     .unwrap()

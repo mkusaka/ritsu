@@ -179,12 +179,10 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         }
         // Small data costs less to copy than to pass separately. Without a
         // vectored write, a separate part also costs another call.
-        let most = if self.stream.is_write_vectored() {
-            SMALL
-        } else {
-            BUFFER
-        };
-        let rest = if data.len() <= most {
+        let rest = if data.is_empty() {
+            data
+        } else if data.len() <= SMALL || (data.len() <= BUFFER && !self.stream.is_write_vectored())
+        {
             self.out.extend_from_slice(data);
             &[]
         } else {

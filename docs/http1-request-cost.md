@@ -247,3 +247,45 @@ count native writes including `writev` and socket sends, not `poll_flush`
 invocations. Do not attribute inlined costs or count a poll as a wake. The
 summary marks both ratios independently and withholds a verdict on slope
 drift. It does not replace the paired adoption gate.
+
+### Where the train difference comes from
+
+The older same-fixture train reduces Hyper's late total by **3,456** relative
+to serial, but Ritsu's by only **1,771** (`27336747` on both Ritsu rows).
+This widens the observed gap by **1,685**; it does not prove that a specific
+number of wakes or writes accounts for the change. The train function ranks
+below are from the separate [WebSocket-cost run](websocket-cost.md#http11-where-to-look-next),
+whose totals were 8,041/3,946 rather than 8,008/4,169. Serial self counts are
+from the one-field row above. These are rankings, not additive subsystem
+budgets.
+
+| Cost | Serial evidence | Train evidence and what remains |
+| --- | --- | --- |
+| Polls/wakes | Ritsu `Submitted::poll` 548 (includes inline work); Hyper worker `Context::run` 287 and `Registration::poll_ready` 164 | A buffered head skips `Core::next_head`'s idle read/race. Hyper `Connection::poll` 216 and `Dispatcher::poll_write` 135; it loops on `wants_read_again`. A ready write doesn't enqueue a fresh connection poll on either arm. Ritsu `Desk::settle` did call `Notify::notify_one` even for a same-task return; that leaves a permit, not a scheduler wake. Arc/lock work and kernel readiness calls are distinct. |
+| Writes/flush | Hyper `Buffered::poll_flush` 223; Ritsu `Transport::resume` enters `write_once` and then bounded `flush_stream` | Hyper `Buffered::poll_flush` 191. Neither default skips flush just because the next request is buffered; successful small Ritsu replies still take a write and flush call each. Native TCP's stream flush is a no-op, not a second syscall. |
+| Timers | Ritsu `Limit::timer` 358 before the first three cuts, 213 after cut 1 | Ritsu `Limit::timer` 238 and `Instant::now` 233 in the older train. No per-head idle timer for most buffered requests, but age/date checks, response write/rate limits and flush remain. Hyper's fixture installs no idle/header timer. Ready construction isn't the same as enrollment. |
+| Head/body/response objects | `head_line` 450, `RequestParser::parse` 436 and `commit_field` 295; Hyper `Server::parse` 405, `Server::encode` 304 and `httparse::parse_headers_iter_uninit` 219 | The same three native parser bodies rank 468/436/295, Hyper 405/304/213. Fixed empty `BodyDecoder` and `Response::new` have no payload allocation; the body ownership gap is visible on 1 KiB, not the empty reply. Strict framing, quotas and Host validation still apply at depth 32. |
+| Allocations/copies | Ritsu `memcpy` 471, `free` 287, `memset` 605 (unstable); Hyper `free` 433 and `malloc` 284 | Ritsu `memcpy` 492 and `free` 282, Hyper `free` 288 and `malloc` 165. Ritsu moves a validated owned request from parser to exchange, and boxes each guarded handler; Hyper shares slices of the input and keeps its service future in the dispatcher. The shared allocator and copy symbols cannot distinguish the callers without call edges. |
+| Handler future | Native `guarded` pins a boxed future; its poll includes inlined response work and its drop has a panic boundary | Boxing once per handler and loan settlement remain per-request even if several handlers run in one connection poll. Moving large handlers into the connection frame would inflate idle storage; moving a future after an opportunistic first poll would violate pinning. Hyper's `poll_write` includes its service/body path, not a standalone handler measurement. |
+
+At the 1.10× target the historical serial row after the three cuts needs
+at least **158** more instructions removed (8,545 vs a ceiling of 8,387.5).
+The historical raw train would need at least **3,423** removed (8,008 vs
+4,585.9). The latter is not a measured post-cut baseline. These budgets
+make the residual risk explicit: removing one-slice gather bookkeeping,
+ready timer setup and unneeded notifications is not a demonstrated 43%
+train saving. No extra request is admitted just to approach the target.
+
+### One contiguous socket write
+
+An empty body doesn't need appending or querying `is_write_vectored`.
+`Transport::resume` still offers the same one slice; `TcpStream` and
+`UnixStream` use a scalar write in that case, inside the same `write_with`
+readiness operation with the same cancellation behavior. Two actual slices
+still use the gather path. Predict a syscall substitution, not fewer
+syscalls: 32 `send`-family calls replace 32 `writev` calls on a ready native
+train (and one per serial reply); other userspace transports need no change.
+Putting separate scalar/vectored async state in HTTP instead would carry more
+suspension state and duplicate the transport selection. No new socket,
+connection or async state fields; the same sender cursor proof applies to
+the reported prefix. The socket test checks both paths before a half close.
