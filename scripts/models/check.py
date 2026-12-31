@@ -105,8 +105,11 @@ def run(cmd, marker, expected=0):
 
 
 def tlc(name, config, *extra, marker='No error has been found', code=0):
+    # The liveness check of 168,780 Core states peaked at 3.2 GB of heap with 6 GB allowed, 2.0 GB
+    # of it live after a collection. It ran out of memory with 768 MB. Free runners have 16 GB.
+    heap = '4g' if name == 'Core' else '768m'
     Path(name + '.cfg').write_text(config + '\nCHECK_DEADLOCK FALSE\n')
-    log = run(['java', '-Xmx768m', '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
+    log = run(['java', '-Xmx' + heap, '-XX:+UseParallelGC', '-cp', TOOLS / 'tla2tools.jar',
                'tlc2.TLC', '-workers', WORKERS, '-cleanup', *extra, name], marker, code)
     print('TLC', name, marker, next(line for line in log.splitlines() if 'states generated,' in line), flush=True)
     return log
@@ -217,6 +220,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.cut and (args.models != ['Core'] or args.export or args.wide):
         parser.error('--cut requires Core alone')
+    if not args.cut:
+        java = subprocess.run(['java', '--version'], stdout=subprocess.PIPE, text=True).stdout
+        if int(re.match(r'\S+ (\d+)', java)[1]) < 21:
+            raise SystemExit(f'Apalache 0.63.0 needs Java 21 or later, found {java}')
     os.environ.setdefault('JVM_ARGS', '-Xmx1536m')
     for name in args.models or PATHS:
         if name not in PATHS:
