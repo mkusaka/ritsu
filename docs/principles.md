@@ -131,6 +131,8 @@ on every report.
 
 **A nonblocking wait can still consume someone else's wake.** Before letting another worker scan a kernel queue, separate transferable readiness from private park and retirement bells. A bounded drain also needs a way to observe the remainder without another arrival. The [Linux trial](few-cpus.md) uses level readiness of an inner epoll set; it assumes kernel progress and does not protect against a blocking poll.
 
+**Identify what is waiting before moving a queue.** A peer can steal a runnable, not an unread socket edge. Conversely, waiting on every socket cannot reveal a lone child hidden behind its parent's poll. In the [joined replay](own-busy.md), even the median child wait exceeded the p99 budget in 47 of 48 pairs. Check that floor before tuning rare outliers.
+
 **Balance is not a tail budget.** In the [shard replay](shard-lookout.md), independent queues at the archived shard CPU cost looked fast enough until the two-worker dispersion not explained by the queue model was carried forward. Report that residual and an idealized bound separately; do not transfer a p99 advantage from a saturated client or transfer a watch saving from a different reactor.
 
 **Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.

@@ -4473,3 +4473,14 @@ that each layout keeps its own verdict and that a late client or invalid host
 cannot produce a pass. These fixtures say nothing about the new layouts'
 timing. Keep the public default and retain both arms for the next exact-ref
 screen; the separate owned-queue repair is still open.
+
+## 2026-12-31 — Limit of a queue-only fix
+
+[Three misses, controls and commands](own-busy.md). `python3 -B perf/own_busy.py x64 arm64`
+replays 52845460970 and 52845447895. The busy, series and mixed ratio
+predictions pass the 10% architecture and 20% host error checks. Both
+counts jobs were x64; the ARM64 CPU estimate transfers a look rate. With
+unchanged child service, even an ideal parent waiter misses series. This is
+an aggregate model and an order-statistic bound, not new timing, an SMT
+experiment or a proof of joined service. Neither depth qualifies. Can an
+earlier singleton offer avoid two ticks without paying for false wakes?
