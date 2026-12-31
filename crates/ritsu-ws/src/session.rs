@@ -56,18 +56,25 @@ impl Wake for Alarm {
     }
 }
 
-/// As `timeout_at`, but a pending poll after the limit counts only if nothing
-/// has woken the task since. An interrupted call or a spent budget wakes it, and
-/// says nothing about the peer. Such polls repeat, at most [`REPEATS`] times.
-/// Made here, because an async function would store an argument twice.
+/// As `timeout_at`, but a pending poll after the limit counts only if it did not
+/// wake the task. See [`again`].
 pub(crate) async fn attempt<F: Future>(
     end: Option<Instant>,
     make: impl FnOnce() -> F,
 ) -> Option<F::Output> {
     let mut future = pin!(make());
-    if let Ok(output) = timeout_at(end, future.as_mut()).await {
-        return Some(output);
+    match timeout_at(end, future.as_mut()).await {
+        Ok(output) => Some(output),
+        Err(_) => again(|| future).await,
     }
+}
+
+/// Look once more after a limit. Pending counts only if nothing has woken the task
+/// since. An interrupted call or a spent budget wakes it, and says nothing about the
+/// peer. Such polls repeat, at most [`REPEATS`] times.
+/// Made here, because an async function would store an argument twice.
+async fn again<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
+    let mut future = pin!(make());
     let mut left = REPEATS;
     poll_fn(|cx| {
         let alarm = Arc::new(Alarm {
@@ -242,7 +249,12 @@ impl Chunk {
         };
         waits::arm(&mut self.deadline, limit, Instant::now);
         loop {
-            let result = attempt(self.deadline, || self.step(writer)).await;
+            // Each connection keeps room for this. Two steps one after the other share
+            // their memory, which `attempt` cannot do.
+            let mut result = timeout_at(self.deadline, self.step(writer)).await.ok();
+            if result.is_none() {
+                result = again(|| self.step(writer)).await;
+            }
             // A caller that was away until now gives the peer one more chance.
             if !waits::retry_write(
                 &mut self.deadline,
