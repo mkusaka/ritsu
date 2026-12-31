@@ -4372,3 +4372,16 @@ and separately rejects more than 8 KiB of new live heap. Run
 requires rejection of an actual 16 KiB retained allocation in a separate
 control process. Next: check the paired Linux artifacts, including the control
 and all six drains, before drawing a replacement conclusion.
+
+## Held HTTPS memory by allocation site
+
+2026-12-31 — The [loopback allocation census](https-memory.md) separates the
+HTTPS connection task, rustls state and deframer, adapter record buffers and
+HTTP buffers on both cores and Tokio. Current Ritsu parked at 36,209 requested
+bytes before HTTP and 65,249 after alternating small and 16 KiB uploads; Proto
+at 34,865 and 63,905. The short private window trial still takes 345 calls
+(90 reallocations) on the last 15 request pairs on both cores; after promotion
+only about 6 KiB of its initial 24 KiB saving remains. Keep it opt-in and keep
+the current bounds. These are heap observations and source attribution, not
+CPU or p99 results or new proofs. Next: the paired Linux screen and a separate
+check of the first-use and real socket costs before any default change.

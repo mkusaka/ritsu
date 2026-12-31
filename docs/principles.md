@@ -162,7 +162,9 @@ per-connection reservations; see the [idle connection counts](connection-memory.
 Check the largest suspended phase too: setup can determine the size of the
 whole future long after it finishes. A temporary box helps only if another
 phase does not need the same space, and costs an allocation at setup
-([TLS example](tls-idle.md#counts)).
+([TLS example](tls-idle.md#counts)). Sample after both small and bulk traffic:
+a peer can force a private window to grow, and a library may leave its own
+buffer large until the next receive ([HTTPS example](https-memory.md#allocation-census)).
 
 ## 6. Count who can run, not who exists
 
