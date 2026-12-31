@@ -15,8 +15,11 @@ class CutTests(unittest.TestCase):
         moved = OLD.replace('(reads(), 1 + n, "again")', '(\n reads(),\n 1 + n,\n "again",\n)')
         self.assertEqual(cuts([(path, OLD, ''), ('crates/x/tests/b.rs', '', moved)], ()), [])
         self.assertEqual(cuts([(path, OLD, OLD.replace('fn a', 'fn b'))], ()), ['test a'])
-        weaker = cuts([(path, OLD, OLD.replace('1 + n', '(1 + n).min(2)'))], ())
-        self.assertEqual(weaker, ['assertion assert_eq!(reads(),1+n,"again");'])
+        # A changed expected value is not seen. A dropped assertion is, also beside new ones elsewhere.
+        self.assertEqual(cuts([(path, OLD, OLD.replace('1 + n', '(1 + n).min(2)'))], ()), [])
+        dropped = OLD.replace('    assert_eq!(reads(), 1 + n, "again");\n', '')
+        other = ('crates/x/tests/b.rs', '', '#[test]\nfn b() { assert!(x); }')
+        self.assertEqual(cuts([(path, OLD, dropped), other], ()), [f'1 fewer assertions in {path}'])
         # A model can hide a defect by an added line as well.
         self.assertEqual(cuts([(path, OLD, OLD + 'fn c() {}')], (path,)), [f'fuzz model {path}'])
         self.assertEqual(cuts([(path, OLD, OLD + '// c')], (path,)), [])

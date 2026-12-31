@@ -1,7 +1,7 @@
 //! Two requests of a client against connections with hostile bytes.
 //!
 //! The first byte of an input chooses the methods, the scheme, whether the requests use a
-//! pool or one connection, whether reads are interrupted, and whether flushes stay blocked.
+//! pool or one connection, whether the stream is interrupted, and whether flushes stay blocked.
 //! The rest is what the servers send, one connection after the other.
 //! Four bytes have a meaning of their own, so a response cannot contain them.
 use super::within;
@@ -114,6 +114,8 @@ struct World {
     blocked: bool,
     /// Reads fail this often before the next one looks for bytes, if at all.
     interrupts: Option<usize>,
+    /// The same for writes and flushes.
+    output_interrupts: Option<usize>,
     log: Vec<Exchange>,
 }
 
@@ -142,12 +144,31 @@ struct Stream {
     origin: Origin,
     world: Arc<Mutex<World>>,
 }
+impl World {
+    fn interrupt_output(&mut self) -> io::Result<()> {
+        match &mut self.output_interrupts {
+            Some(left @ 1..) => {
+                *left -= 1;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Some(left) => *left = [1, 2, 0, 100, 3][self.reads % 5],
+            None => (),
+        }
+        Ok(())
+    }
+}
 impl AsyncRead for Stream {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         // An interruption says nothing about the input, however many come in a row.
         if let Some(left @ 1..) = &mut self.world.lock().unwrap().interrupts {
             *left -= 1;
             return Err(io::ErrorKind::Interrupted.into());
+        }
+        // A client looks for an early answer while its first write is interrupted. No
+        // server answers before a request.
+        let asked = |world: &World| world.log.iter().any(|e| e.connection == self.number);
+        if !asked(&self.world.lock().unwrap()) {
+            pending::<()>().await;
         }
         if let Some(Step::Request) = self.steps.front() {
             let idle = {
@@ -197,6 +218,7 @@ impl AsyncRead for Stream {
 impl AsyncWrite for Stream {
     /// Takes one whole request. They are small, so the client passes them in one piece.
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+        self.world.lock().unwrap().interrupt_output()?;
         let limits = ConnectionConfig::default().limits;
         let (used, request) = RequestParser::new(limits).parse(src).unwrap();
         let request = request.expect("a request in one piece");
@@ -235,7 +257,7 @@ impl AsyncWrite for Stream {
         if self.world.lock().unwrap().blocked {
             pending::<()>().await;
         }
-        Ok(())
+        self.world.lock().unwrap().interrupt_output()
     }
 }
 
@@ -346,6 +368,7 @@ pub fn raw(data: &[u8]) -> Vec<Exchange> {
     let world = &network.0;
     world.lock().unwrap().blocked = choice & 128 != 0;
     world.lock().unwrap().interrupts = (choice & 64 == 0).then_some(0);
+    world.lock().unwrap().output_interrupts = (choice & 64 == 0).then_some(1);
     world.lock().unwrap().ready = data.split(|byte| *byte == NEXT).map(script).collect();
 
     within(async {

@@ -19,6 +19,14 @@ HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
 response loses its stream, a stuck transport the connection. Deadlines are
 checked at least once per second.
 
+**The deadlines of a frame and of an idle connection are checked before input
+is read.** If the worker was blocked past one, input that has arrived meanwhile
+is not read, and the connection ends. After `idle_timeout` GOAWAY names the
+last stream that was admitted, so a client can safely repeat a later request
+(RFC 9113, section 6.8). HTTP/1.1 has no such message and therefore looks once
+more. One more look here needs a state that keeps a peer from extending the
+limit with PING frames.
+
 These values are **fixed**. No field changes them:
 
 | Limit | Value | At the limit |

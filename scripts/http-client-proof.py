@@ -5,11 +5,12 @@ OBSERVATION = "ritsu-http/src/transport/observation.rs"
 STEPS = "ritsu-http/src/client_steps.rs"
 TRANSPORT = "ritsu-http/src/transport_steps.rs"
 POLL = "verus-async/proofs/shared/poll.rs"
+LOOK = "ritsu-http/proofs/support/look.rs"
 
 
 def client(production, changes, *options):
     refuse("crates", production, "ritsu-http/proofs/client.rs", changes, *options,
-           also=tuple(s for s in (OBSERVATION, STEPS, TRANSPORT, POLL) if s != production))
+           also=tuple(s for s in (OBSERVATION, STEPS, TRANSPORT, POLL, LOOK) if s != production))
 
 
 WRONG = [
