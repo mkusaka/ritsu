@@ -100,6 +100,10 @@ in `MUTANTS` of the runner. The states below come from complete searches.
 | Pool | 718 | 11 | 8 / 34 | take an interruption for silence |
 | Upgrade | 50 | 11 | 5 / 40 | return the seat at the 101; drop bytes read with the 101 |
 
+With own event queues the same three lines are rejected, and two more that leave
+no bad state but a fair cycle: help only when every worker is stopped, and look at
+events only when every worker is stopped.
+
 Core in all eight variants, as publishers-workers, shared queue / own queues: 2-2
 24,264 / 23,736, 2-3 53,628 / 52,044, 3-2 76,032 / 74,784, 3-3 168,780 / 165,036 states.
 There is no fair cycle in which queued work waits for ever unless every worker is

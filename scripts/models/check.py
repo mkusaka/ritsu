@@ -87,6 +87,13 @@ MUTANTS = {
 }
 
 
+# Wrong lines of the lookout with one event queue per worker. They strand work or an
+# event without a bad state, so TLC must find a fair cycle.
+OWN_MUTANTS = [
+    ('help only when every worker is stopped', 'IF Own THEN a = "Stop" ELSE ~bit', 'IF Own THEN Stalled ELSE ~bit'),
+    ('look at events only when every worker is stopped', 'event\' = IF (IF Own THEN a = "Stop" ELSE Stalled)', 'event\' = IF Stalled'),
+]
+
 WORKERS = os.environ.get('TLC_WORKERS', '1')
 
 
@@ -169,17 +176,22 @@ def check(name, args):
     Path(name + '.tla').write_text(source)
     log = tlc(name, 'SPECIFICATION Spec\nINVARIANT Safe\nPROPERTY Progress', '-coverage', '999')
     coverage(name, source, log)
-    if args.cut:
-        return
     tlc(name, 'INIT Defect\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
     tlc(name, 'SPECIFICATION Spec\nCONSTANT Init <- Defect\nPROPERTY Progress',
         marker='Temporal property Progress was violated', code=13)
-    for what, old, new in MUTANTS[name]:
+    own = OWN_MUTANTS if args.cut and args.cut.endswith('true') else []
+    for what, old, new in MUTANTS[name] + own:
         if source.count(old) != 1:
             raise SystemExit(f'{name} mutant does not apply: {what}')
         Path(name + '.tla').write_text(source.replace(old, new))
-        tlc(name, 'INIT Init\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
+        if (what, old, new) in own:
+            tlc(name, 'SPECIFICATION Spec\nPROPERTY Progress',
+                marker='Temporal property Progress was violated', code=13)
+        else:
+            tlc(name, 'INIT Init\nNEXT Next\nINVARIANT Safe', marker='Invariant Safe is violated', code=12)
         print(name, 'rejected:', what, flush=True)
+    if args.cut:
+        return
     Path(name + '.tla').write_text(source)
     if name == 'Pool':
         tlc(name, 'INIT Init\nNEXT Next\nINVARIANT NoUnsolicited',
