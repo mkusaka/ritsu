@@ -23,13 +23,15 @@ Before the switch use `ritsu` (present), `tokio` and the prototype configuration
 
 ## Opt-in candidate
 
-`ritsu-core-proto/replacement-candidate` and `Builder::replacement_candidate()`
-select per-worker event queues, the repaired adaptive lookout (100 fast looks
-of hold after a confirmed find), and active event collection when Linux workers
-outnumber available CPUs. `proto-candidate` is the arm in the baseline. The
-public `ritsu` runtime is still the present core. Keep the shared, adaptive,
-owned and CPU-shortage controls for attribution; historical measurements do not
-qualify this combination.
+The single `ritsu-core-proto/replacement-candidate` feature builds both
+layouts. `Builder::replacement_candidate(false)` selects the shared event
+queue (`proto-candidate`); `true` selects per-worker queues
+(`proto-candidate-owned`). Both use the repaired adaptive lookout (100 fast
+looks after a confirmed find) and Linux active event collection when workers
+outnumber available CPUs. The unchanged public `ritsu` and Tokio remain the
+controls. Keep the historical trials for attribution, not verdicts. The
+[prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU and
+series help; do not adopt owned queues or book the paid run on that evidence.
 
 On an immutable published opt-in ref, `python3 perf/replacement_dispatch.py
 "$REF" "$SHA"` prints the run order. Use `--stage correctness` first, inspect
@@ -41,12 +43,14 @@ public-path replays that still exercise the present runtime on this branch.
 Download each run into its own directory and pass them to
 `python3 perf/replacement_judge.py --revision "$SHA" artifacts/*`. The first
 six rows implement the owner conditions; the next twelve are the companion
-screens. A qualified miss rejects the opt-in candidate; a pass on this branch
-is not approval of a public replacement. The judge records provenance and
-rejects smokes, old revisions, mismatched control builds, traces as timing
-samples, and insufficient or invalid pairs. `no verdict` is blocking for any
-required row. The judge exits 1 for a miss, 2 for an open row without a miss,
-and 0 only if all rows pass. Keep the raw artifacts and runner logs.
+screens. Each row shows a verdict per layout. Do not mix passing rows from
+different layouts. Most free jobs rotate both layouts with both controls;
+protocol/census, arrival overload and paid spread run a separate matched set
+per layout to fit the job budget. The judge rejects smokes, old revisions,
+wrong-layout evidence, mismatched controls, trace timings and invalid pairs.
+It exits 0 only if one layout passes every row, 1 if both layouts have a miss,
+and 2 otherwise. A pass here is not public replacement approval. Keep raw
+artifacts and runner logs.
 
 The prototype protocol and census jobs run exact same-revision fixed and
 prototype builds with common protocol code. Both Ritsu TLS arms use the socket's
@@ -62,9 +66,10 @@ request attribution on a qualified miss. The historical traces and the replay
 do not qualify this scheduler or establish a cause for its ARM tail.
 
 For gates that cannot be read from numbers, add a reviewed
-`replacement-review.json` beside the downloaded artifacts. Use the full
-`revision` and a `gates` object whose entries contain `status` (`pass` or
-`miss`) and an `evidence` reference to the exact job, proof or reviewed ledger.
+`replacement-review.json` in each layout's artifact directory. Use the full
+`revision`, `layout` (`shared` or `owned`), and a `gates` object whose entries
+contain `status` (`pass` or `miss`) and an `evidence` reference to the exact
+job, proof or reviewed ledger.
 Omit unresolved gates. The keys are `shutdown-proof`, `public-endurance`,
 `runtime-audit`, `protocol-audit`, `security-replay`, `miri`, `protocol-replay`,
 `quota-help`, `primitive-correctness`, `overload-replay`, `local-replay`,

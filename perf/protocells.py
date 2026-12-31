@@ -30,6 +30,15 @@ FIELDS = ('host protocol cell load round arm offered requests accepted replied_c
           'rps upload_Bps download_Bps accepted_per_s replied_connections_per_s valid failure').split()
 
 
+def candidate_layout(prototype):
+    if not prototype:
+        return None
+    layout = os.environ.get('PROTO_CANDIDATE_LAYOUT', 'shared')
+    if layout not in ('shared', 'owned'):
+        raise ValueError('PROTO_CANDIDATE_LAYOUT must be shared or owned')
+    return layout
+
+
 def git(where, *args):
     return subprocess.check_output(['git', '-C', where, *args], text=True).strip()
 
@@ -186,7 +195,7 @@ def measure(args):
     metadata = dict(present=base, candidate=candidate[1], toolchain=os.environ.get('BASELINE_RUST', 'stable'),
                     server_cpus=cpus[0], client_cpu=cpus[1], workers=cpus[2], host=args.host, seconds=args.seconds,
                     rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
-                    mode='prototype' if args.prototype else 'public')
+                    layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public')
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
         built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype)

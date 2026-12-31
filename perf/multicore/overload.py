@@ -298,9 +298,16 @@ def report(row):
 
 
 def rehearse(options, rust):
+    from baseline import CANDIDATE, CANDIDATES
+
     if options.rounds != 1:
         raise ValueError('free rehearsal: set rounds=1')
-    features = 'proto-candidate' if 'proto-candidate' in options.runtimes else 'proto'
+    layouts = [layout for arm, layout in CANDIDATES.items() if arm in options.runtimes]
+    if len(layouts) > 1:
+        raise ValueError('arrival overload takes one candidate layout per job')
+    features = CANDIDATE if layouts else 'proto'
+    if layouts:
+        os.environ['PROTO_CANDIDATE_LAYOUT'] = layouts[0]
     subprocess.run(['cargo', '+' + rust, 'build', '--locked', '--release', '--features', features,
                     '--manifest-path', 'perf/baseline/Cargo.toml', '--bin', 'overload'],
                    env=dict(os.environ, CARGO_BUILD_JOBS='2', CARGO_INCREMENTAL='0'), check=True)

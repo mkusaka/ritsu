@@ -3,9 +3,10 @@ import argparse
 import re
 import shlex
 
-from baseline import CANDIDATE, TAILS
+from baseline import CANDIDATES, TAILS
 
-ARMS = f'ritsu,tokio,{CANDIDATE}'
+ARMS = ','.join(('ritsu', 'tokio', *CANDIDATES))
+SOAK_ARMS = '["candidate","candidate-owned"]'
 RUNNERS = ('ubuntu-24.04', 'github-arm64')  # Unconditionally free hosted runners.
 STAGES = ('correctness', 'smoke', 'screens', 'diagnostics', 'paid', 'endurance')
 TAIL = '|'.join(case[0] for case in TAILS)
@@ -22,7 +23,9 @@ def plan(ref, sha, stage):
         job('prototype', **(inputs | kwargs))
 
     def protocol(runner, work, **kwargs):
-        screen(runner, '[]', protocol_candidate=sha, protocol_prototype='true', protocol_work=work, **kwargs)
+        for layout in CANDIDATES.values():
+            screen(runner, '[]', protocol_candidate=sha, protocol_prototype='true', protocol_work=work,
+                   candidate_layout=layout, **kwargs)
 
     if stage == 'correctness':
         print('# First: verify the workflow checkout SHA, API, admission/shutdown, and the rollback prerequisite.')
@@ -41,8 +44,9 @@ def plan(ref, sha, stage):
         for runner in RUNNERS:
             screen(runner, '["swap","quota"]', hosts='[1]', rounds=1, window=1000)
             protocol(runner, 'smoke', hosts='[1]', rounds=1)
-        job('multicore', work='rehearse', candidate='true', commit=sha)
-        job('core-soak', arms='["candidate"]', seconds=60)
+        for layout in CANDIDATES.values():
+            job('multicore', work='rehearse', candidate='true', candidate_layout=layout, commit=sha)
+        job('core-soak', arms=SOAK_ARMS, seconds=60)
     elif stage == 'screens':
         print('# Only after the smokes; finish and review x64 before starting ARM64. Stop at a blocking miss.')
         for runner, overload_workers in zip(RUNNERS, (1, 2), strict=True):
@@ -50,8 +54,10 @@ def plan(ref, sha, stage):
             screen(runner, '["swap","quota"]')
             screen(runner, '["swap"]', workers=8, only='idle-.*|lifecycle')
             screen(runner, '["micro"]', only='memory-.*|spawn-.*|ping-pong-.*|channel-.*')
-            screen(runner, '["any"]', only=f'{TAIL}|{SMALL}|blocked-worker-(first|series)|closed-(64|5000)-64')
-            screen(runner, '["overload"]', hosts='[1]', rounds=1, workers=overload_workers)
+            screen(runner, '["any"]', only=f'{TAIL}|{SMALL}|blocked-worker(-first|-series)?|closed-(64|5000)-64')
+            for arm in CANDIDATES:
+                screen(runner, '["overload"]', hosts='[1]', rounds=1, workers=overload_workers,
+                       runtimes=f'ritsu,tokio,{arm}')
             for work in ('protocol', 'memory', 'overload'):
                 protocol(runner, work)
         print('# Also replay native H2 smoke, protocol regressions, duplex write deadline, WS handoff and local executor tests.')
@@ -63,11 +69,12 @@ def plan(ref, sha, stage):
         print('# Reserve separate artifact directories for the one-CPU and ARM tail follow-ups.')
     elif stage == 'paid':
         print('# Cost: only after the free screens give a credible route, and with integrator approval.')
-        job('multicore', work='spread', machines='arm64', candidate='true', commit=sha)
-        job('multicore', work='set', machines='both', candidate='true', commit=sha)
+        for layout in CANDIDATES.values():
+            job('multicore', work='spread', machines='arm64', candidate='true', candidate_layout=layout, commit=sha)
+            job('multicore', work='set', machines='both', candidate='true', candidate_layout=layout, commit=sha)
     elif stage == 'endurance':
         print('# After earlier gates; restart from correctness if scheduler or driver source changes.')
-        job('core-soak', arms='["candidate"]', seconds=9000)
+        job('core-soak', arms=SOAK_ARMS, seconds=9000)
         print('# Following commands are public-path replays; the opt-in ref exercises the present runtime here.')
         job('duplex', seconds=360)
         job('demo', seconds=300, clients=4, restarts=10)

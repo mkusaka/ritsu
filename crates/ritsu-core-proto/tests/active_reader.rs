@@ -65,7 +65,11 @@ fn active_worker_wakes_and_polls_each_reader() {
         return;
     }
     let builder = Builder::new(2);
-    #[cfg(feature = "own-event-queues")]
+    #[cfg(feature = "replacement-candidate")]
+    let builder = builder.replacement_candidate(
+        std::env::var("RITSU_TEST_CANDIDATE_LAYOUT").as_deref() != Ok("shared"),
+    );
+    #[cfg(all(feature = "own-event-queues", not(feature = "replacement-candidate")))]
     let builder = builder.own_event_queues();
     let rt = builder.build().unwrap();
     let limit = Duration::from_secs(10);

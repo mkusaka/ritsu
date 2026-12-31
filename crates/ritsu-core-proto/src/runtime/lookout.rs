@@ -8,7 +8,13 @@ use crate::sys::sync::{atomic::AtomicU64, Condvar};
 
 // Only the baseline builder sets this at compile time; no runtime knob.
 const FAST_LOOKS: u8 = match option_env!("RITSU_TRIAL_LOOKOUT_HOLD") {
-    None => 8,
+    None => {
+        if cfg!(feature = "replacement-candidate") {
+            100
+        } else {
+            8
+        }
+    }
     Some(value) => match value.as_bytes() {
         b"8" => 8,
         b"16" => 16,

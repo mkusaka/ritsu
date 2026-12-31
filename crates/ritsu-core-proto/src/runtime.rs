@@ -1937,11 +1937,13 @@ impl Builder {
         self
     }
 
-    /// Select the replacement screen: owned event queues, the adaptive lookout, and
-    /// active event collection on Linux when workers outnumber available CPUs.
+    /// Select shared (`false`) or worker-owned (`true`) event queues for the
+    /// replacement screen. Both use the adaptive lookout and Linux active
+    /// event collection when workers outnumber available CPUs.
     #[cfg(all(feature = "replacement-candidate", not(ritsu_model)))]
-    pub fn replacement_candidate(self) -> Self {
-        self.own_event_queues()
+    pub fn replacement_candidate(mut self, owned: bool) -> Self {
+        self.own_event_queues = owned;
+        self
     }
 
     /// The most tasks that move at once and the most events of one look at the kernel. For

@@ -4462,3 +4462,14 @@ Actions observations, not proofs or a replacement decision. Trust the named
 runner/harness revisions and the client's workload checks only within their
 measured cells. Next: can the series miss be reproduced independently, and
 can an unsaturated two-client setup qualify without changing the depths?
+
+## 2026-12-31 — Compare both layouts on the replacement revision
+
+The [fixed-criteria readout](screen-reading.md) rejects the old joined screen
+on x64 busy p99 and series help. The replacement feature now exposes a shared
+and an owned arm with the same repaired 100-look policy and Linux CPU-shortage
+path. `python3 -B -m unittest discover -s perf -p test_replacement.py` checks
+that each layout keeps its own verdict and that a late client or invalid host
+cannot produce a pass. These fixtures say nothing about the new layouts'
+timing. Keep the public default and retain both arms for the next exact-ref
+screen; the separate owned-queue repair is still open.

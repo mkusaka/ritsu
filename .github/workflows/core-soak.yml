@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       arms:
-        description: What to run, a JSON list with one job for each entry (candidate selects the replacement prototype)
+        description: What to run, a JSON list (candidate and candidate-owned select the two replacement layouts)
         default: '["spread=own", "spread=shortest"]'
       seconds:
         description: How long each runs, at most 18000
@@ -33,7 +33,9 @@ jobs:
           { git rev-parse HEAD; rustc +stable -vV; printf 'arm=%s\nseconds=%s\n' "$ARM" "$SECONDS_EACH"; } > evidence/environment.txt
           features=ritsu-core-proto/diagnostics
           argument=$ARM
-          if [[ $ARM == candidate ]]; then
+          if [[ $ARM == candidate || $ARM == candidate-owned ]]; then
+            export PROTO_CANDIDATE_LAYOUT=shared
+            if [[ $ARM == candidate-owned ]]; then export PROTO_CANDIDATE_LAYOUT=owned; fi
             export RUSTFLAGS="${RUSTFLAGS:-} --cfg ritsu_candidate_soak"
             features+=,ritsu-core-proto/replacement-candidate
             argument=spread=own

@@ -44,6 +44,11 @@ on:
         description: Use the opt-in candidate on this exact checkout instead of a public replacement archive
         type: boolean
         default: false
+      candidate_layout:
+        description: Event queues when protocol_prototype selects the opt-in candidate
+        type: choice
+        options: [shared, owned]
+        default: shared
 permissions:
   contents: read
 env:
@@ -138,11 +143,15 @@ jobs:
           mkdir -p evidence
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
           python3 -B -m unittest discover -s perf -p test_replacement.py
-          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role --test lookout --test lookout_park --test split_wait --test sockets --test counters --test runtime_loom --test call_loom --test runtime_shuttle --test offer_shuttle -- --test-threads 1 --nocapture | tee evidence/candidate-tests.txt
-          echo 'replacement-candidate tests passed' >> evidence/candidate-tests.txt
-          for cpus in 1 2; do
-            set=$(python3 -c 'import os,sys; n=int(sys.argv[1]); cpus=sorted(os.sched_getaffinity(0)); assert len(cpus)>=n; print(",".join(map(str, cpus[:n])))' "$cpus")
-            taskset -c "$set" cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters --test active_reader --test turn_counts --test shutdown -- --test-threads 1 --nocapture | tee "evidence/candidate-$cpus-cpu.txt"
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role --test lookout_park --test split_wait --test sockets --test counters --test runtime_loom --test call_loom --test runtime_shuttle --test offer_shuttle -- --test-threads 1 --nocapture | tee evidence/candidate-models.txt
+          for layout in shared owned; do
+            export RITSU_TEST_CANDIDATE_LAYOUT=$layout
+            cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test lookout -- --test-threads 1 --nocapture | tee "evidence/candidate-tests-$layout.txt"
+            echo 'replacement-candidate tests passed' >> "evidence/candidate-tests-$layout.txt"
+            for cpus in 1 2; do
+              set=$(python3 -c 'import os,sys; n=int(sys.argv[1]); cpus=sorted(os.sched_getaffinity(0)); assert len(cpus)>=n; print(",".join(map(str, cpus[:n])))' "$cpus")
+              taskset -c "$set" cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters --test active_reader --test turn_counts --test shutdown -- --test-threads 1 --nocapture | tee "evidence/candidate-$layout-$cpus-cpu.txt"
+            done
           done
       - name: Exercise candidate fallback on macOS and Windows
         if: runner.os != 'Linux'
@@ -150,7 +159,9 @@ jobs:
         run: |
           mkdir -p evidence
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
-          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test lookout --test shutdown --test sockets -- --test-threads 1 | tee evidence/platform-tests.txt
+          for layout in shared owned; do
+            RITSU_TEST_CANDIDATE_LAYOUT=$layout cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test lookout --test shutdown --test sockets -- --test-threads 1 | tee "evidence/platform-tests-$layout.txt"
+          done
       - name: Protocol, worker primitives and strict native Linux ring
         if: runner.os == 'Linux'
         shell: bash
@@ -348,6 +359,7 @@ jobs:
       CANDIDATE: ${{ inputs.protocol_candidate }}
       PROTOCOL_WORK: ${{ inputs.protocol_work }}
       PROTOCOL_PROTOTYPE: ${{ inputs.protocol_prototype }}
+      PROTO_CANDIDATE_LAYOUT: ${{ inputs.candidate_layout }}
       WIDTH: ${{ matrix.width }}
       HOST: ${{ matrix.host }}
       ROUNDS: ${{ inputs.rounds }}

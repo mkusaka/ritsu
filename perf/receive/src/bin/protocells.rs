@@ -416,7 +416,9 @@ fn server(cell: Cell, certificate: &str, workers: usize, limit: u64, overload: b
         use ritsu_core_proto::{net::TcpStream, runtime::Builder, source::sleep};
         assert!(!cell.native, "native H2 requires the public replacement");
         let rt = Builder::new(workers)
-            .replacement_candidate()
+            .replacement_candidate(
+                std::env::var("PROTO_CANDIDATE_LAYOUT").as_deref() == Ok("owned"),
+            )
             .limit(workers * 16384)
             .build()?;
         let sp = rt.spawner();

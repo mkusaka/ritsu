@@ -9,12 +9,13 @@ from pathlib import Path
 import re
 from statistics import median, quantiles
 
-from baseline import CANDIDATE, MICRO, TAILS
+from baseline import CANDIDATE, CANDIDATES, MICRO, TAILS
 from protocells import CELLS, SHIPPED
 
 PASS, MISS, OPEN = 'pass', 'miss', 'no verdict'
 ARCHES = ('x86_64', 'aarch64')
-ARMS = ('ritsu', 'tokio', CANDIDATE)
+CONTROLS = ('ritsu', 'tokio')
+ARMS = (*CONTROLS, *CANDIDATES)
 SERVICE_ARMS = ('present', 'tokio', 'candidate')
 
 
@@ -86,8 +87,11 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None):
 
 
 class Evidence:
-    def __init__(self, roots, revision):
+    def __init__(self, roots, revision, candidate=CANDIDATE):
         self.revision = revision
+        self.candidate = candidate
+        self.layout = CANDIDATES[candidate]
+        self.arms = (*CONTROLS, self.candidate)
         self.samples = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
         self.census = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: defaultdict(list))))
         self.counts, self.wakes, self.soaks, self.arrival, self.review, self.notes = [], defaultdict(list), [], {}, {}, []
@@ -155,7 +159,7 @@ class Evidence:
                     sha, arch = self.environment(path)
                     build = json_file(path.with_name('baseline-build.json'))
                     if (self.provenance(path, sha, f'{len(rows)} arrival-rate rows') and arch and
-                            CANDIDATE in build.get('runtimes', '').split(',')):
+                            set(build.get('runtimes', '').split(',')) == set(self.arms)):
                         by_arm = {r['arm']: r for r in rows}
                         if set(by_arm) == {'new', 'present', 'tokio'} and len(rows) == 3:
                             self.arrival[arch] = arrival_screen(by_arm)
@@ -163,7 +167,8 @@ class Evidence:
             rows = list(csv_rows(path)) if protocol else [json.loads(line) for line in path.read_text().splitlines()]
             if not self.provenance(path, meta.get('candidate'), f'{len(rows)} service rows, {meta.get("arch")}'):
                 return
-            if (meta.get('mode') != 'prototype' or meta.get('present') != self.revision or meta.get('smoke')
+            if (meta.get('mode') != 'prototype' or meta.get('layout') != self.layout
+                    or meta.get('present') != self.revision or meta.get('smoke')
                     or meta.get('arch') not in ARCHES or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5
                     or not meta.get('server_cpus') or not meta.get('client_cpu')
                     or meta['client_cpu'] in meta['server_cpus'].split(',')):
@@ -185,7 +190,7 @@ class Evidence:
         elif name == 'samples.csv' and path.with_name('machine.json').is_file():
             meta = json_file(path.with_name('machine.json'))
             rows = list(csv_rows(path))
-            if not rows or 'cell' not in rows[0] or meta.get('arm') != CANDIDATE:
+            if not rows or 'cell' not in rows[0] or meta.get('arm') != self.candidate:
                 return
             arch = {'aarch64': 'arm64', 'x86_64': 'x64'}.get(meta.get('arch'))
             if (not self.provenance(path, meta.get('commit'), f'{len(rows)} busy rows, {arch}') or not arch
@@ -199,23 +204,25 @@ class Evidence:
                     if metric in data:
                         data['duplicate'] = True
                     data[metric] = row['value']
-        elif name in ('candidate-tests.txt', 'prototype-counts.csv', 'core-soak.txt'):
+        elif name in (f'candidate-tests-{self.layout}.txt', 'prototype-counts.csv', 'core-soak.txt'):
             text = path.read_text()
             sha, arch = self.environment(path)
             if not self.provenance(path, sha, f'{len(text.splitlines())} lines, {arch or "unknown arch"}'):
                 return
-            if name == 'candidate-tests.txt' and arch and text.endswith('replacement-candidate tests passed\n'):
+            if name == f'candidate-tests-{self.layout}.txt' and arch and text.endswith('replacement-candidate tests passed\n'):
                 for width, kind, lo, hi in re.findall(r'lookout-delivery (1|2|8) (timer|socket) (\d+) (\d+)', text):
                     self.wakes[arch, width, kind].append((int(lo), int(hi)))
             elif name == 'core-soak.txt':
-                if 'arm=candidate\n' in path.with_name('environment.txt').read_text():
-                    self.soaks.append((text, path.with_name('environment.txt').read_text()))
+                env = path.with_name('environment.txt').read_text()
+                arm = self.candidate.removeprefix('proto-')
+                if f'arm={arm}' in env.splitlines():
+                    self.soaks.append((text, env))
             elif name == 'prototype-counts.csv':
                 self.counts += [num(row['value']) for row in csv_rows(path)
-                                if row['runtime'] == CANDIDATE and row['metric'] == 'sleeping_task/worker/trivial/bytes']
+                                if row['runtime'] == self.candidate and row['metric'] == 'sleeping_task/worker/trivial/bytes']
         elif name == 'replacement-review.json':
             review = json_file(path)
-            if self.provenance(path, review.get('revision'), 'reviewed evidence'):
+            if review.get('layout') == self.layout and self.provenance(path, review.get('revision'), 'reviewed evidence'):
                 for gate, item in review.get('gates', {}).items():
                     if item.get('status') in (PASS, MISS) and item.get('evidence'):
                         value = item['status'] if gate not in self.review else combine((self.review[gate], item['status']))
@@ -224,8 +231,8 @@ class Evidence:
     def get_review(self, *names):
         return combine(self.review.get(n, OPEN) for n in names)
 
-    def cell(self, key, metrics, valid, *, arms=ARMS, **kwargs):
-        status, medians, hosts = paired(self.samples.get(key, {}), arms, metrics, valid, **kwargs)
+    def cell(self, key, metrics, valid, *, arms=None, **kwargs):
+        status, medians, hosts = paired(self.samples.get(key, {}), arms or self.arms, metrics, valid, **kwargs)
         if medians:
             print(f'# {key}: {status}, {len(hosts)} qualified hosts; medians present/Tokio/candidate:')
             for label, columns in [*hosts.items(), ('all', medians)]:
@@ -309,11 +316,11 @@ def judge(e):
                         num(row['fewest_of_a_connection']) > 0)
     cases = [('spread', 'arm64', w, 'closed, 1,000') for w in (8, 12)]
     conditions = [
-        ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{CANDIDATE}@h32') for k in cases)),
+        ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{e.candidate}@h32') for k in cases)),
         ('2 CPU/reply, bursts and single arrivals', combine(e.cell(
             ('any', a, 2, case), best_cpu, lambda row: small_load_ok(row, case.startswith('burst')), best=True)
             for a in ARCHES for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'))),
-        ('3 busy throughput, including one accept task', combine(e.cell(k, best_rate, busy, best=b, again=f'{CANDIDATE}@h32')
+        ('3 busy throughput, including one accept task', combine(e.cell(k, best_rate, busy, best=b, again=f'{e.candidate}@h32')
                                                                  for k in cases for b in (True, 'tokio'))),
     ]
     wakes = [e.wakes.get(k, []) for k in itertools.product(ARCHES, ('1', '2', '8'), ('socket', 'timer'))]
@@ -372,6 +379,20 @@ def judge(e):
     lifecycle = combine(e.cell(('swap', a, w, 'lifecycle'), {}, lambda r: has(r, 'cycles', 'start_p99_us', 'start_max_us',
                                                                               'shutdown_p99_us', 'shutdown_max_us')
                               and num(r['cycles']) == 100) for a, w in itertools.product(ARCHES, (2, 8)))
+    print('# Diagnostic only: ordinary busy/mixed traffic and blocked-worker help, not comparative quota help.')
+    for a, scene in itertools.product(ARCHES, ('busy-worker', 'busy-worker-paced', 'blocked-worker')):
+        paced = scene == 'busy-worker-paced'
+        e.cell(('any', a, 2, scene), dict(p99_us=slower, cpu_us=slower),
+               lambda row: load_ok(row, spinning=paced, paced=paced))
+    for a, scene in itertools.product(ARCHES, ('blocked-worker-first', 'blocked-worker-series')):
+        for host, rounds in sorted(e.samples.get(('any', a, 2, scene), {}).items()):
+            rows = [rnd.get(e.candidate, {}) for rnd in rounds.values()]
+            p99s = [num(r['p99_us']) for r in rows if not r.get('duplicate') and has(r, 'p99_us')]
+            attributed = [num(r['call_fraction']) for r in rows if has(r, 'call_fraction', 'patrol_fraction')
+                          and num(r['patrol_fraction']) <= .02 and .98 <= num(r['call_fraction']) <= 1]
+            observed = (f'{median(p99s):.4g} us p99, {attributed[0]:.0%} call attribution'
+                        if len(p99s) >= 5 and len(attributed) == 1 and all(r.get('isolated') for r in rows) else OPEN)
+            print(f'#   {a} host {host} {scene}: {observed}')
     for a, (case, *_) in itertools.product(ARCHES, MICRO):
         if case.startswith(('spawn-', 'ping-pong-', 'channel-')):
             e.cell(('micro', a, 2, case), {'ns': slower}, lambda r: True)  # Report-only timings.
@@ -400,19 +421,20 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', args.revision) or any(not p.is_dir() for p in args.roots):
         parser.error('use a full checkout revision and existing artifact directories')
-    e = Evidence(args.roots, args.revision)
-    for note in e.notes:
-        print(f'# {note}')
-    if not e.notes:
-        print('# No evidence files found.')
     print(f'# Opt-in screen at {args.revision}; not a public-core adoption verdict.')
-    conditions, screens = judge(e)
-    for title, rows in (('Condition (task-core.md)', conditions), ('Screen (task-core-swap-checks.md)', screens)):
-        print(f'\n| {title} | Result |\n| --- | --- |')
-        for name, value in rows:
-            print(f'| {name} | {value} |')
-    result = combine(value for _, value in conditions + screens)
-    return {PASS: 0, MISS: 1, OPEN: 2}[result]
+    results = []
+    for candidate in CANDIDATES:
+        print(f'\n# {candidate}')
+        e = Evidence(args.roots, args.revision, candidate)
+        for note in e.notes or ['No evidence files found.']:
+            print(f'# {note}')
+        results.append(judge(e))
+    for title, shared, owned in zip(('Condition (task-core.md)', 'Screen (task-core-swap-checks.md)'), *results, strict=True):
+        print(f'\n| {title} | Shared queues | Own queues |\n| --- | --- | --- |')
+        for (name, s), (_, o) in zip(shared, owned, strict=True):
+            print(f'| {name} | {s} | {o} |')
+    dispositions = [combine(value for _, value in conditions + screens) for conditions, screens in results]
+    return 0 if PASS in dispositions else 1 if all(v == MISS for v in dispositions) else 2
 
 
 if __name__ == '__main__':

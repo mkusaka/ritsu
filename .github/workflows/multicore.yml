@@ -21,6 +21,11 @@ on:
         description: Use the replacement prototype arm (rehearse, spread, early or set)
         type: boolean
         default: false
+      candidate_layout:
+        description: Event queues for the replacement prototype
+        type: choice
+        options: [shared, owned]
+        default: shared
 # One at a time, whatever it does.
 concurrency:
   group: multicore
@@ -28,6 +33,7 @@ permissions:
   contents: read
 env:
   RITSU_MULTICORE_CANDIDATE: ${{ inputs.candidate }}
+  PROTO_CANDIDATE_LAYOUT: ${{ inputs.candidate_layout }}
 jobs:
   plan:
     runs-on: ubuntu-24.04

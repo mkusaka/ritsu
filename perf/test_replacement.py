@@ -17,7 +17,7 @@ SHA = 'a' * 64
 
 
 class Replacement(unittest.TestCase):
-    def test_dispatch_preserves_order_and_one_literal_arm(self):
+    def test_dispatch_preserves_order_and_covers_both_layouts(self):
         output = io.StringIO()
         with redirect_stdout(output):
             for stage in STAGES:
@@ -25,7 +25,11 @@ class Replacement(unittest.TestCase):
         commands = [shlex.split(line) for line in output.getvalue().splitlines() if line.startswith('gh ')]
         self.assertTrue(all(c[:3] == ['gh', 'workflow', 'run'] and c[4:6] == ['--ref', 'candidate-ref'] for c in commands))
         self.assertEqual(commands[0][3], 'ci.yml')
-        self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in commands if c[3] == 'prototype.yml'))
+        both = [c for c in commands if c[3] == 'prototype.yml' and 'groups=["overload"]' not in c]
+        self.assertTrue(all('runtimes=' + DISPATCH_ARMS in c for c in both))
+        for kind in ('protocol_work=protocol', 'work=spread'):
+            for layout in baseline.CANDIDATES.values():
+                self.assertTrue(any(kind in c and f'candidate_layout={layout}' in c for c in commands))
         smoke = next(i for i, c in enumerate(commands) if 'protocol_work=smoke' in c)
         protocol = next(i for i, c in enumerate(commands) if 'protocol_work=protocol' in c)
         paid = next(i for i, c in enumerate(commands) if 'work=spread' in c)
@@ -40,7 +44,10 @@ class Replacement(unittest.TestCase):
             baseline.build_prototypes((*ARMS, baseline.SHARDS))
             features = [c.args[c.args.index('--features') + 1] for c in run.call_args_list]
         self.assertEqual(features, ['proto-candidate', 'proto-shards'])
-        self.assertNotIn('PROTO_OWN_EVENT_QUEUES=1', baseline.program('server', baseline.CANDIDATE))
+        for arm, layout in baseline.CANDIDATES.items():
+            self.assertEqual(baseline.built(arm), baseline.built(baseline.CANDIDATE))
+            self.assertIn(f'PROTO_CANDIDATE_LAYOUT={layout}', baseline.program('server', arm))
+            self.assertNotIn('PROTO_OWN_EVENT_QUEUES=1', baseline.program('server', arm))
         with patch.object(baseline, 'run') as run:
             baseline.build_prototypes((baseline.CANDIDATE,), counters=True, trace=True)
         self.assertIn('proto-candidate,proto-counters,quota-trace', run.call_args.args)
@@ -48,9 +55,10 @@ class Replacement(unittest.TestCase):
 
     def test_medians_use_common_rounds_and_choose_controls_only(self):
         limits = dict(p99_us=('<', 1.03, 0))
-        hosts = {host: {n: {a: {'p99_us': v} for a, v in zip(ARMS, (100 + host, 200, 102), strict=True)}
+        arms = ARMS[:3]
+        hosts = {host: {n: {a: {'p99_us': v} for a, v in zip(arms, (100 + host, 200, 102), strict=True)}
                         for n in range(5)} for host in (1, 2, 3)}
-        judge = lambda: paired(hosts, ARMS, limits, lambda _: True, best=True)
+        judge = lambda: paired(hosts, arms, limits, lambda _: True, best=True)
         verdict, medians, host_medians = judge()
         self.assertEqual((verdict, medians, len(host_medians)), (PASS, {'p99_us': (102, 200, 102)}, 3))
         self.assertEqual(host_medians[1]['p99_us'], (101, 200, 102))
@@ -95,40 +103,41 @@ class Replacement(unittest.TestCase):
                     for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'):
                         for rnd in range(5):
                             for arm in ARMS:
-                                row = dict(cpu_us=cpu if arm == ARMS[2] else 10, replies=50000, per_second=5000,
-                                           max_us=900, client_lag_us=lag if arm == ARMS[2] else 8,
+                                row = dict(cpu_us=cpu if arm == ARMS[3] else 10, replies=50000, per_second=5000,
+                                           max_us=900, client_lag_us=lag if arm == ARMS[3] else 8,
                                            near=.8 if case.startswith('burst') else .02)
                                 w.writerows((case, arm, rnd, k, v) for k, v in row.items())
 
-            def verdict(status):
+            def verdict(shared, owned):
                 output = io.StringIO()
                 with patch('sys.argv', ['replacement_judge.py', '--revision', SHA, folder]), redirect_stdout(output):
-                    self.assertEqual(main(), 1 if status == MISS else 2)
+                    self.assertEqual(main(), 2)  # Other screens are missing on both layouts.
                 rows = [line for line in output.getvalue().splitlines() if line.startswith('| ') and line[2].isdigit()]
                 self.assertEqual(len(rows), 18)
-                self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {status} |')
+                self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {shared} | {owned} |')
 
             for arch in ('x86_64', 'aarch64'):
                 for host in (1, 2, 3):
                     artifact(arch, host)
-            verdict(PASS)  # Values from DictReader are strings, including the IQR inputs.
+            verdict(PASS, PASS)  # Values from DictReader are strings, including the IQR inputs.
             artifact('aarch64', 1, cpu=11)
-            verdict(MISS)
+            verdict(PASS, MISS)
             artifact('aarch64', 1, cpu=11, lag=101)
-            verdict(OPEN)
+            verdict(PASS, OPEN)
             artifact('aarch64', 1, cpu=1, isolated=False)
-            verdict(OPEN)
+            verdict(OPEN, OPEN)
 
     def test_partial_native_test_log_cannot_pass_delivery(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             (root / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: aarch64-unknown-linux-gnu\n')
-            log = root / 'candidate-tests.txt'
+            log = root / 'candidate-tests-shared.txt'
             partial = 'lookout-delivery 2 timer 900 1000\ntest result: ok.\n'
             log.write_text(partial)
             self.assertFalse(Evidence([root], SHA).wakes)
             log.write_text(partial + 'replacement-candidate tests passed\n')
             self.assertEqual(Evidence([root], SHA).wakes['aarch64', '2', 'timer'], [(900, 1000)])
+            self.assertFalse(Evidence([root], SHA, ARMS[3]).wakes)
 
     def test_small_cpu_loads_require_distinct_arrivals_and_measured_lag(self):
         sample = dict(isolated=True, replies=50000, max_us=200, client_lag_us=8, per_second=5000, near=.8)

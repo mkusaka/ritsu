@@ -22,7 +22,9 @@ const LIMIT: Duration = Duration::from_secs(5);
 fn builder(workers: usize) -> Builder {
     let builder = Builder::new(workers);
     #[cfg(feature = "replacement-candidate")]
-    let builder = builder.replacement_candidate();
+    let builder = builder.replacement_candidate(
+        std::env::var("RITSU_TEST_CANDIDATE_LAYOUT").as_deref() != Ok("shared"),
+    );
     #[cfg(all(feature = "own-event-queues", not(feature = "replacement-candidate")))]
     let builder = builder.own_event_queues();
     builder

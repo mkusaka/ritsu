@@ -11,7 +11,7 @@ import statistics
 import tempfile
 import time
 
-from protocells import ARMS, ROOT, build, git, placement, process, revision
+from protocells import ARMS, ROOT, build, candidate_layout, git, placement, process, revision
 
 KEYS = 'accepted closed ready replies errors refused timers charged deadlines tasks heap_bytes'.split()
 
@@ -199,7 +199,8 @@ def main():
     metadata = dict(present=base, candidate=candidate[1], arch=platform.machine(),
                     toolchain=os.getenv('BASELINE_RUST', 'stable'), host=args.host, kind=args.kind,
                     smoke=args.smoke, rounds=rounds, workers=args.workers,
-                    server_cpus=cpus[0], client_cpu=cpus[1], mode='prototype' if args.prototype else 'public')
+                    server_cpus=cpus[0], client_cpu=cpus[1], layout=candidate_layout(args.prototype),
+                    mode='prototype' if args.prototype else 'public')
     print(json.dumps(metadata), flush=True)
     target = args.target_dir.resolve()
     target.mkdir(parents=True, exist_ok=True)
