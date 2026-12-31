@@ -43,6 +43,10 @@ const REPEATS: usize = 256;
 /// As `timeout`, but a pending poll after the limit counts only if it did not
 /// wake its own task. Otherwise it was interrupted or gave way, and says nothing
 /// about the peer. A caller that was away can start with no time left.
+///
+/// `attempt` in the session of ritsu-ws is the same rule with a state that fits its
+/// futures, and `timeout` of ritsu gives one more turn only (decision 0370). A
+/// change of the rule belongs in all three.
 pub(crate) async fn attempt<F: Future>(
     limit: Duration,
     make: impl FnOnce() -> F,
