@@ -140,7 +140,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/io/readiness.rs:665 | pause.returned.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/io/readiness.rs:696 | self.completed.store | SeqCst | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/io/readiness.rs:715 | nested.completed.load | SeqCst | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/io/readiness.rs:1055 | source.reports.store | Release | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/io/readiness.rs:1103 | source.reports.store | Release | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/io/readiness_steps.rs:69 | flag.store | Release | iRC11 driver_stop; herd7 stop | Publish shutdown before stop is observed; not delivery. |
 | ritsu/io/readiness_steps.rs:70 | flag.load | Acquire | iRC11 driver_stop; herd7 stop | Publish shutdown before stop is observed; not delivery. |
 | ritsu/io/test_clock.rs:217 | self.woken.store | Release | herd7 clock | Exchange consumes published root wake; assumes clock driver service. |
