@@ -1,5 +1,7 @@
 """Dry-run both quota cells and the help, light and two-CPU guards."""
 from collections import Counter
+from contextlib import redirect_stdout
+from io import StringIO
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -58,6 +60,19 @@ class Trial(unittest.TestCase):
                              Counter({(c, a): 5 for c in ('tail-busy', 'tail-block', 'single-5000', 'single-5000-64') for a in opts.runtimes}))
             self.assertEqual(Counter((c.args[0], c.args[1]) for c in help_probe.call_args_list),
                              Counter({(c, a): 6 for c in bench.BLOCKED_HELP for a in opts.runtimes if a.startswith('proto')}))
+
+    def test_compare_uses_the_same_placement_and_layout(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()) as output:
+            root = Path(folder)
+            host = root / 'baseline-any-1'
+            host.mkdir()
+            arms = tuple(a + '@c1' for a in ARMS)
+            (host / 'any.csv').write_text('scenario,runtime,round,metric,value\n' + ''.join(
+                f'tail-busy,{arm},0,p99_us,{value}\n' for arm, value in zip(arms, [1, 2, 4, 8, 1, 1])))
+            bench.compare(SimpleNamespace(root=root, runtimes=arms))
+            self.assertIn('(control 0.25-0.25)', output.getvalue())
+            self.assertIn('(control 0.12-0.12)', output.getvalue())
+            self.assertEqual(output.getvalue().count('(t 0.50-0.50)'), 2)
 
     def test_replay_retains_residuals_and_unmatched_waits(self):
         rows = {1: (100, 50, 10, 20, 15, 0, 5, 1, 2, 40),

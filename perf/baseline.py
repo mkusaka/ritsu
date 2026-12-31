@@ -918,7 +918,7 @@ def prototype_counts(options):
     build()
     # The allocation binary has no builder switch; prototype-work counts the join.
     names = [name for name in options.runtimes if is_prototype(name)
-             and name.partition("@")[0].partition("+")[0] != SHARDS]
+             and name.partition("@")[0].partition("+")[0] not in (SHARDS, FEW_SHARDS)]
     build_prototypes(names)
     build_prototypes(names, counters=True)
     rows = [row for row in allocations() if row[1] in ("ritsu", "tokio")]
@@ -1382,7 +1382,11 @@ def compare(options):
                        if (rounds := values.get((*key, name, host)))]
             text = show(statistics.median(medians)) if medians else ""
             others = ("ritsu", "tokio") if is_prototype(name) else ()
-            if name == ADAPTIVE:
+            arm, sep, placement = name.partition("@")
+            if arm in (FEW, FEW_SHARDS):
+                control = SHARDS if arm == FEW_SHARDS else "proto-lazy"
+                others = tuple(ref + sep + placement for ref in ("ritsu", "tokio", control))
+            elif name == ADAPTIVE:
                 others += ("proto-lazy",)
             elif name.partition("@")[0] in HOLD_ARMS:
                 others += (ADAPTIVE,)
@@ -1396,6 +1400,8 @@ def compare(options):
                     ratios += [statistics.median(pairs)] if pairs else []
                 label = ({"proto-lazy": "control", ADAPTIVE: "hold 8"}.get(other, other[0])
                          if other not in prior_shards else other.partition("+")[2])
+                if arm in (FEW, FEW_SHARDS) and other.startswith("proto-"):
+                    label = "control"
                 text += f" ({label} {min(ratios):.2f}-{max(ratios):.2f})" if ratios else ""
             cells.append(text)
         print(f"| {key[0]} | {(METRICS | DIAGNOSTIC).get(key[1], key[1])} | " + " | ".join(cells) + " |")

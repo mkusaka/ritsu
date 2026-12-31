@@ -139,6 +139,7 @@ def main():
     parser.add_argument("--sizes", nargs="+", type=int, default=[256, 512, 1024])
     parser.add_argument("--target-dir", type=Path, help="optional reusable Cargo target directory")
     parser.add_argument("--ref", help="build an archive of this revision instead of the worktree")
+    parser.add_argument("--few-cpus", action="store_true", help="enable the prototype's startup CPU check in both builds")
     args = parser.parse_args()
     if sorted(set(args.sizes)) != args.sizes or min(args.sizes) <= 0:
         parser.error("sizes must be positive and increasing")
@@ -150,11 +151,15 @@ def main():
         rev = (cost.archived(args.ref, root, legacy=False) if args.ref else
                cost.run("git", "-C", root, "rev-parse", "HEAD", capture_output=True).stdout.strip() + "+worktree")
         print("#", rev, cost.run("rustc", "+" + cost.toolchain(), "-vV", capture_output=True).stdout.replace("\n", " ").strip())
+        if args.few_cpus:
+            print("# few-cpus enabled; affinity", sorted(os.sched_getaffinity(0)))
         print("core\top\tmode\tn\tkind\tname\tcount", flush=True)
         for feature, selected in (("cost-map", CORES[:3]), ("echo-cost", CORES[3:])):
             group = [core for core in cores if core in selected]
             if not group:
                 continue
+            if args.few_cpus:
+                feature += ",ritsu-core-proto/few-cpus"
             binary = cost.build(root, target, feature=feature)
             asm = cost.run("objdump", "-dw", "--no-show-raw-insn", "--demangle=rust", binary, capture_output=True).stdout
             code = cost.disassemble(asm.splitlines())
