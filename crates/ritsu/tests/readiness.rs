@@ -254,6 +254,24 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
 }
 
 #[test]
+fn a_relative_limit_counts_the_first_poll() {
+    // Without test-clock only this limit starts its timer before the operation.
+    let mut limited = std::pin::pin!(time::timeout(
+        Duration::from_millis(5),
+        std::future::poll_fn(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            std::task::Poll::<()>::Pending
+        })
+    ));
+    assert_eq!(
+        limited
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        std::task::Poll::Ready(Err(time::Elapsed))
+    );
+}
+
+#[test]
 fn an_unlimited_operation_can_suspend_and_resume() {
     let future = async {
         ritsu::coop::yield_now().await;
