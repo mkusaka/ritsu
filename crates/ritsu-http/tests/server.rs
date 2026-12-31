@@ -729,6 +729,36 @@ fn dropping_the_connection_drops_the_handler() {
 }
 
 #[test]
+fn an_exchange_that_ends_on_another_thread_always_returns() {
+    // The end races with the wait that asks for its signal.
+    const COUNT: usize = 300;
+    let (lend, lent) = std::sync::mpsc::channel::<Exchange<Script>>();
+    let worker = std::thread::spawn(move || {
+        for mut exchange in lent {
+            within(exchange.respond(Response::new(Status::OK).body("a"))).unwrap();
+        }
+    });
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (text, result) = run(Script::text(&input.repeat(COUNT)), config(), |exchange| {
+        lend.send(exchange).unwrap();
+        std::future::ready(Ok(()))
+    });
+    result.unwrap();
+    assert_eq!(text, ok("a").repeat(COUNT));
+    drop(lend);
+    worker.join().unwrap();
+
+    let (text, _) = run(Script::text(input), config(), |exchange| {
+        std::thread::spawn(move || {
+            let _exchange = exchange;
+            panic!("away from its handler");
+        });
+        std::future::ready(Ok(()))
+    });
+    assert!(text.starts_with("HTTP/1.1 500 "), "{text}");
+}
+
+#[test]
 fn a_connection_future_can_move_between_threads() {
     fn assert_send<T: Send>(_: &T) {}
     let (script, _) = Script::text("");

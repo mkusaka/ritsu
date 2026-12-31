@@ -139,18 +139,27 @@ fn interrupted_writes_do_not_restart_the_progress_timeout() {
             self.0.write(src).await
         }
     }
-    let (script, output) = Script::text(&GET.repeat(2));
-    let mut config = ServerConfig::default();
-    config.write_timeout = Duration::from_secs(5);
-    config.min_response_rate = None;
-    let connection = ServerConnection::new(Interrupted(script, true), config);
-    let result = TestClock::new().run_until(&LocalExecutor::new(), async {
-        connection
-            .run(&|mut exchange| async move { exchange.respond(Response::new(Status::OK)).await })
-            .await
-    });
-    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
-    assert_eq!(output.writes(), 0);
+    // Two attempts take eight seconds. A retry has all that is left, and no more.
+    for (limit, writes) in [(5, 0), (10, 2)] {
+        let (script, output) = Script::text(&GET.repeat(2));
+        let mut config = ServerConfig::default();
+        config.write_timeout = Duration::from_secs(limit);
+        config.min_response_rate = None;
+        let connection = ServerConnection::new(Interrupted(script, true), config);
+        let result = TestClock::new().run_until(&LocalExecutor::new(), async {
+            connection
+                .run(&|mut exchange| async move {
+                    exchange.respond(Response::new(Status::OK)).await
+                })
+                .await
+        });
+        if writes == 0 {
+            assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(output.writes(), writes);
+    }
 }
 
 #[test]

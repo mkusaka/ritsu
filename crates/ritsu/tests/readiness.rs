@@ -262,6 +262,24 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
     });
 }
 
+// Without test-clock an absolute limit has no timer yet when the operation runs.
+#[test]
+fn both_limits_count_the_time_inside_the_first_poll() {
+    let limit = Duration::from_millis(5);
+    let slow = || {
+        std::future::poll_fn(move |_| {
+            std::thread::sleep(limit * 2);
+            std::task::Poll::<()>::Pending
+        })
+    };
+    let expired = std::task::Poll::Ready(Err(time::Elapsed));
+    let mut cx = Context::from_waker(Waker::noop());
+    let relative = std::pin::pin!(time::timeout(limit, slow()));
+    assert_eq!(relative.poll(&mut cx), expired);
+    let absolute = std::pin::pin!(time::timeout_at(Instant::now() + limit, slow()));
+    assert_eq!(absolute.poll(&mut cx), expired);
+}
+
 #[test]
 fn an_unlimited_operation_can_suspend_and_resume() {
     let future = async {

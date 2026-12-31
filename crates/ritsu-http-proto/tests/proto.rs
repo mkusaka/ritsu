@@ -611,7 +611,20 @@ fn dated_response_supplies_only_a_missing_date() {
         assert_eq!(actual.len(), date.len());
         if supplied {
             assert_eq!(actual, date);
+            // The prepared line of 200 replaces no other status.
+            for status in (100..=599).filter_map(Status::new) {
+                let (mut dated, mut plain) = (Vec::new(), Vec::new());
+                encode_dated_response(&mut dated, status, &headers, BodyLength::Fixed(0), None)
+                    .unwrap();
+                encode_response(&mut plain, status, &headers, BodyLength::Fixed(0), None).unwrap();
+                assert_eq!(dated, plain);
+            }
         }
+        let before = wire.clone();
+        headers.append("Content-Length", "1").unwrap();
+        encode_dated_response(&mut wire, Status::OK, &headers, BodyLength::Fixed(0), None)
+            .unwrap_err();
+        assert_eq!(wire, before);
     }
 }
 
