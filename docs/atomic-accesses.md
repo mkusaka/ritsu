@@ -13,7 +13,8 @@ The sequential Kani harnesses (`kani_*.rs`) are not part of any build and are le
 
 Tools name the narrowest relevant evidence, not complete path coverage.
 iRC11 names a history client; Loom names a bounded test or model family, not
-an SC proof. Miri means sampled test scope (CI), not systematic exploration.
+an SC proof. `Loom follow-up` labels native-only evidence where a bounded
+schedule check still needs to be added. Miri means sampled test scope (CI), not systematic exploration.
 herd7 names a [compiled cut](checkers.md#compiled-memory-checks). GenMC
 followed by a case name means a [bounded IR cut](checkers.md#genmc-on-stable-rust-ir)
 under RC11 and IMM. Its `seat` is room stock, not herd7's sleeping seat.
@@ -219,14 +220,14 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/uring_transition.rs:49 | self.state.compare_exchange | AcqRel/Acquire | Loom uring | CAS arbitrates dispatch and cancellation; retry uses observed phase. |
 | ritsu/worker_error_steps.rs:6 | flag.store | Release | iRC11 worker_error; herd7 failure | Publish failure before finishing; observer acquires it. |
 | ritsu/worker_error_steps.rs:10 | flag.load | Acquire | iRC11 worker_error; herd7 failure | Publish failure before finishing; observer acquires it. |
-| ritsu-core-proto/closing.rs:56 | self.0.fetch_max | SeqCst | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
-| ritsu-core-proto/closing.rs:61 | self.0.load | SeqCst | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
-| ritsu-core-proto/closing.rs:67 | self.0.load | Relaxed | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
-| ritsu-core-proto/driver.rs:394 | self.closed.load | SeqCst | herd7 driver | Closing flag publishes earlier state, not descriptor lifetime. |
-| ritsu-core-proto/driver.rs:500 | self.closed.load | SeqCst | GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
-| ritsu-core-proto/driver.rs:505 | self.closed.store | SeqCst | herd7 driver; GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
-| ritsu-core-proto/driver.rs:568 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
-| ritsu-core-proto/driver.rs:582 | waiter.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu-core-proto/closing.rs:62 | self.0.load | SeqCst | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
+| ritsu-core-proto/closing.rs:68 | self.0.load | Relaxed | Loom publication_loom; Miri | Monotone phase; only now acquires, stale seems_open cannot grant admission. |
+| ritsu-core-proto/closing_steps.rs:36 | word.fetch_max | SeqCst | Loom closing_links; Verus closing | Monotone phase through the production step; callback delivery is separate. |
+| ritsu-core-proto/driver.rs:446 | self.closed.load | SeqCst | herd7 driver | Closing flag publishes earlier state, not descriptor lifetime. |
+| ritsu-core-proto/driver.rs:583 | self.closed.load | SeqCst | GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
+| ritsu-core-proto/driver.rs:588 | self.closed.store | SeqCst | herd7 driver; GenMC closed | Closing flag publishes earlier state, not descriptor lifetime. |
+| ritsu-core-proto/driver.rs:651 | self.0.fetch_add | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/driver.rs:665 | waiter.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/mark_steps.rs:12 | word.compare_exchange | SeqCst/SeqCst | Loom call_loom; herd7 alarm | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/mark_steps.rs:17 | word.store | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/mark_steps.rs:25 | word.store | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
@@ -236,40 +237,39 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/mark_steps.rs:59 | word.compare_exchange | SeqCst/SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/mark_steps.rs:67 | bits.fetch_or | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/mark_steps.rs:75 | bits.fetch_and | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:177 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:184 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:194 | self.deep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:204 | self.limited.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:212 | self.watcher.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:228 | self.resting.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:237 | self.used.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:242 | self.role.load | SeqCst | Loom call_loom; → GenMC | Exclusive event role; order claim and release against registration and scan. |
-| ritsu-core-proto/marks.rs:247 | self.searching.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:252 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:258 | self.offered.0.load | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
-| ritsu-core-proto/marks.rs:264 | self.offered.0.fetch_or | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
+| ritsu-core-proto/marks.rs:168 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:175 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:185 | self.deep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:195 | self.limited.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:203 | self.watcher.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:219 | self.resting.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:228 | self.used.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:233 | self.role.load | SeqCst | Loom call_loom; → GenMC | Exclusive event role; order claim and release against registration and scan. |
+| ritsu-core-proto/marks.rs:238 | self.searching.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:243 | self.asleep.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:249 | self.offered.0.load | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
+| ritsu-core-proto/marks.rs:255 | self.offered.0.fetch_or | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
+| ritsu-core-proto/marks.rs:261 | self.offered.0.load | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
+| ritsu-core-proto/marks.rs:264 | self.offered.0.fetch_and | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
 | ritsu-core-proto/marks.rs:270 | self.offered.0.load | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
-| ritsu-core-proto/marks.rs:273 | self.offered.0.fetch_and | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
-| ritsu-core-proto/marks.rs:279 | self.offered.0.load | SeqCst | Loom call_loom; → GenMC | Offer spare work before checking searchers; clear under queue lock. |
-| ritsu-core-proto/marks.rs:295 | self.searching.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:309 | self.used.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/marks.rs:312 | self.role.load | SeqCst | Loom call_loom; → GenMC | Exclusive event role; order claim and release against registration and scan. |
-| ritsu-core-proto/marks.rs:321 | self.role.load | SeqCst | Loom call_loom; → GenMC; herd7 alarm | Exclusive event role; order claim and release against registration and scan. |
-| ritsu-core-proto/marks.rs:335 | token.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
-| ritsu-core-proto/metrics.rs:96 | slot.store | Relaxed | Miri metrics::observations; GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:96 | slot.load | Relaxed | Miri metrics::observations; GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:100 | slot.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:181 | block.0[i].load | Relaxed | GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:310 | self.previous.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:317 | self.previous.store | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:365 | self.publisher.store | Relaxed | GenMC publisher +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:370 | self.ready.store | Relaxed | GenMC ready +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:373 | self.ready.load | Relaxed | Miri metrics::observations; GenMC ready +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:378 | self.publisher.load | Relaxed | Miri metrics::observations; GenMC publisher +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:392 | block.2[at].store | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:405 | slot.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
-| ritsu-core-proto/metrics.rs:420 | stamp.ready.store | Relaxed | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
-| ritsu-core-proto/metrics.rs:421 | stamp.publisher.store | Relaxed | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/marks.rs:286 | self.searching.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:300 | self.used.load | SeqCst | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
+| ritsu-core-proto/marks.rs:303 | self.role.load | SeqCst | Loom call_loom; → GenMC | Exclusive event role; order claim and release against registration and scan. |
+| ritsu-core-proto/marks.rs:312 | self.role.load | SeqCst | Loom call_loom; → GenMC; herd7 alarm | Exclusive event role; order claim and release against registration and scan. |
+| ritsu-core-proto/metrics.rs:98 | slot.store | Relaxed | Miri metrics::observations; GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:98 | slot.load | Relaxed | Miri metrics::observations; GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:102 | slot.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:183 | block.0[i].load | Relaxed | GenMC count +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:312 | self.previous.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:319 | self.previous.store | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:367 | self.publisher.store | Relaxed | GenMC publisher +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:372 | self.ready.store | Relaxed | GenMC ready +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:375 | self.ready.load | Relaxed | Miri metrics::observations; GenMC ready +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:380 | self.publisher.load | Relaxed | Miri metrics::observations; GenMC publisher +handoff | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:394 | block.2[at].store | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:407 | slot.load | Relaxed | Miri metrics::observations | Lossy instrumentation; samples need not agree or publish tasks. |
+| ritsu-core-proto/metrics.rs:422 | stamp.ready.store | Relaxed | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu-core-proto/metrics.rs:423 | stamp.publisher.store | Relaxed | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/probe.rs:67 | self.turns.busy.fetch_add | SeqCst | herd7 busy | Busy count orders last departure against idle observation; callbacks require lock. |
 | ritsu-core-proto/probe.rs:79 | self.turns.busy.fetch_sub | SeqCst | GenMC idle | Busy count orders last departure against idle observation; callbacks require lock. |
 | ritsu-core-proto/probe.rs:95 | self.turns.busy.load | SeqCst | herd7 busy; GenMC idle | Busy count orders last departure against idle observation; callbacks require lock. |
@@ -290,10 +290,16 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/room.rs:687 | 0.store | Release | GenMC test U64 +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/inspect.rs:39 | worker.queued.load | Relaxed | GenMC queued +handoff | Diagnostic samples are not a simultaneous snapshot. |
 | ritsu-core-proto/runtime/inspect.rs:39 | worker.pinned.load | Relaxed | GenMC pinned +handoff | Diagnostic samples are not a simultaneous snapshot. |
-| ritsu-core-proto/runtime/inspect.rs:104 | worker.turns.load | SeqCst | GenMC report +handoff | Diagnostic samples are not a simultaneous snapshot. |
-| ritsu-core-proto/runtime/inspect.rs:161 | turn.load | SeqCst | GenMC turns +handoff | Diagnostic samples are not a simultaneous snapshot. |
-| ritsu-core-proto/runtime/lookout.rs:84 | worker.turns.load | Relaxed | Loom lookout (model) | Turn changes adjust sampling cadence only, not evidence of service. |
-| ritsu-core-proto/runtime/lookout.rs:122 | worker.movable.load | Relaxed | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime/inspect.rs:110 | worker.turns.load | SeqCst | GenMC report +handoff | Diagnostic samples are not a simultaneous snapshot. |
+| ritsu-core-proto/runtime/inspect.rs:177 | turn.load | SeqCst | GenMC turns +handoff | Diagnostic samples are not a simultaneous snapshot. |
+| ritsu-core-proto/runtime/lookout.rs:62 | self.parked_owners.store | Relaxed | Loom follow-up | Owned parked-bit updates are serialized by the lookout state mutex; the bit does not publish socket data. |
+| ritsu-core-proto/runtime/lookout.rs:62 | self.parked_owners.load | Relaxed | Loom follow-up | Read-modify-store uses the state mutex; native lookout tests exercise this path, not all interleavings. |
+| ritsu-core-proto/runtime/lookout.rs:74 | self.parked_owners.store | Relaxed | Loom follow-up | Owned parked-bit updates are serialized by the lookout state mutex; the bit does not publish socket data. |
+| ritsu-core-proto/runtime/lookout.rs:74 | self.parked_owners.load | Relaxed | Loom follow-up | Read-modify-store uses the state mutex; native lookout tests exercise this path, not all interleavings. |
+| ritsu-core-proto/runtime/lookout.rs:177 | worker.turns.load | Relaxed | Loom lookout (model) | Turn changes adjust sampling cadence only, not evidence of service. |
+| ritsu-core-proto/runtime/lookout.rs:212 | parked_owners.load | Relaxed | Loom follow-up | Snapshot under the lookout state mutex; a parked owner can service its own queue. |
+| ritsu-core-proto/runtime/lookout.rs:219 | movable.load | Relaxed | Loom follow-up | Only a scheduling hint; a thief still rechecks work under the owner queue lock. |
+| ritsu-core-proto/runtime/lookout.rs:253 | worker.movable.load | Relaxed | herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
 | ritsu-core-proto/runtime/model_tests.rs:171 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime/retirement.rs:162 | turn.store | SeqCst | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/runtime/retirement.rs:208 | slot.store | SeqCst | GenMC test U32 +handoff | Test update visible after transfer; no concurrent overwrite. |
@@ -317,35 +323,37 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/runtime/retry_tests.rs:559 | disposed.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime/retry_tests.rs:721 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/runtime/retry_tests.rs:739 | replacement.0.load | SeqCst | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu-core-proto/runtime.rs:341 | shared.turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
-| ritsu-core-proto/runtime.rs:354 | slot.store | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
-| ritsu-core-proto/runtime.rs:369 | count.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC pinned +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:376 | count.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC pinned +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:440 | self.worker.movable.store | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:441 | self.worker.queued.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC queued +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:478 | self.slot.load | Relaxed | Loom runtime_loom; → GenMC | Index set before task transfer; retirement requires ownership, not a hint. |
-| ritsu-core-proto/runtime.rs:508 | self.slot.load | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
-| ritsu-core-proto/runtime.rs:601 | queued.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:709 | self.turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
-| ritsu-core-proto/runtime.rs:764 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:764 | worker.pinned.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:788 | slot.load | Relaxed | Loom runtime_loom; → GenMC | Index set before task transfer; retirement requires ownership, not a hint. |
-| ritsu-core-proto/runtime.rs:816 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:816 | worker.pinned.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:875 | worker.turns.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:898 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:898 | worker.pinned.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1000 | turns.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1019 | movable.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1020 | movable.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1035 | worker.pinned.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1053 | worker.turns.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC turns, report +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1093 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1097 | worker.movable.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1187 | turns.store | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1187 | worker.turns.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
-| ritsu-core-proto/runtime.rs:1396 | turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
-| ritsu-core-proto/runtime.rs:1574 | slot.store | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/runtime.rs:362 | shared.turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
+| ritsu-core-proto/runtime.rs:380 | slot.store | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/runtime.rs:399 | count.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC pinned +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:406 | count.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC pinned +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:470 | self.worker.movable.store | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:471 | self.worker.queued.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC queued +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:508 | self.slot.load | Relaxed | Loom runtime_loom; → GenMC | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/runtime.rs:538 | self.slot.load | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/runtime.rs:645 | queued.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:731 | self.next_source.fetch_add | Relaxed | Loom follow-up | Native foreign-shard registration exercises the cursor. Relaxed rotation does not publish a registration or grant ownership. |
+| ritsu-core-proto/runtime.rs:813 | self.turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
+| ritsu-core-proto/runtime.rs:868 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:868 | worker.pinned.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:892 | slot.load | Relaxed | Loom runtime_loom; → GenMC | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/runtime.rs:920 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:920 | worker.pinned.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:979 | worker.turns.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1002 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1002 | worker.pinned.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1104 | turns.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1123 | movable.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1124 | movable.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1139 | worker.pinned.load | Relaxed | Loom runtime_loom; herd7 +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1159 | worker.turns.store | Relaxed | Loom runtime_loom; herd7 +handoff; GenMC turns, report +handoff | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1229 | worker.queued.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1233 | worker.movable.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1327 | turns.store | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1327 | worker.turns.load | Relaxed | Loom runtime_loom | Scheduling estimate only; locked queue or owner decides, not snapshot. |
+| ritsu-core-proto/runtime.rs:1546 | turn.fetch_add | Relaxed | Loom runtime_loom | Rotation selects a starting worker only. |
+| ritsu-core-proto/runtime.rs:1724 | slot.store | Relaxed | Loom runtime_loom; → GenMC; herd7 +handoff | Index set before task transfer; retirement requires ownership, not a hint. |
+| ritsu-core-proto/seat.rs:33 | token.load | SeqCst | Loom call_loom; → GenMC | Moved parked-token test; the snapshot alone cannot deliver a ring. |
 | ritsu-core-proto/sleep.rs:60 | bed.store | SeqCst | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
 | ritsu-core-proto/sleep.rs:67 | bed.load | SeqCst | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
 | ritsu-core-proto/source/attempt_tests.rs:17 | self.0.store | Relaxed | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
@@ -367,11 +375,11 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/source/attempt_tests.rs:241 | old.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/source/attempt_tests.rs:241 | cancelled.0.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/source.rs:93 | socket.shared.load | Relaxed | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu-core-proto/source.rs:204 | self.shared.store | Relaxed | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
-| ritsu-core-proto/source.rs:280 | self.promoted.store | Relaxed | herd7 +handoff; GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
-| ritsu-core-proto/source.rs:286 | self.shared.load | Relaxed | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
-| ritsu-core-proto/source.rs:473 | self.promoted.load | Relaxed | herd7 +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
-| ritsu-core-proto/source.rs:529 | self.promoted.load | Relaxed | GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
+| ritsu-core-proto/source.rs:218 | self.shared.store | Relaxed | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
+| ritsu-core-proto/source.rs:294 | self.promoted.store | Relaxed | herd7 +handoff; GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
+| ritsu-core-proto/source.rs:300 | self.shared.load | Relaxed | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
+| ritsu-core-proto/source.rs:488 | self.promoted.load | Relaxed | herd7 +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
+| ritsu-core-proto/source.rs:544 | self.promoted.load | Relaxed | GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu-core-proto/task/word.rs:26 | self.bits.load | SeqCst | Loom task_loom; Miri; → GenMC | RMW passes cell ownership and visibility; retry uses actual word. |
 | ritsu-core-proto/task/word.rs:33 | self.bits.fetch_or | SeqCst | Loom task_loom; Miri; → GenMC | RMW passes cell ownership and visibility; retry uses actual word. |
 | ritsu-core-proto/task/word.rs:34 | self.bits.fetch_and | SeqCst | Loom task_loom; Miri; → GenMC | RMW passes cell ownership and visibility; retry uses actual word. |
