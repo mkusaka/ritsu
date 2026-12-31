@@ -416,7 +416,7 @@ row itself only when new evidence confirms or refines it.
 | 0382 | 2026-12-31 | Pop a single detached waker before calling it | open | Waker drain destruction falls from 16.8 exclusive instructions per forced reply to no positive steady slope; the same callback runs after removal, and larger batches keep their order. | [Echo counts and screen](echo-cost.md#three-cuts-on-the-joined-arm) |
 | 0383 | 2026-12-31 | Try yielding to the OS after an oversubscribed shared driver's role miss | rejected | On the qualified ARM64 host the trial reduced p99 from 838 to 288 µs but increased p99.9 from 977 to 2,236 µs, missing the present-core limit at both percentiles. | [One-CPU tail](one-cpu-tail.md) |
 | 0384 | 2026-12-31 | Cap task takers at startup parallelism, alone or with active event scans | rejected | A 1 ms spare check cannot cover a blocked sole permit within the 216 µs tail limit, and the cap can outlive a quota change. | [Alternatives](few-cpus.md) |
-| 0385 | 2026-12-31 | Try active collection from every live event queue with a separate Linux park set | open | Spending one extra descriptor per driver only above CPU count targets 777–792 µs of runnable wait without exposing a parked worker's bell. | [Few CPUs](few-cpus.md) |
+| 0385 | 2026-12-31 | Try active collection from every live event queue with a separate Linux park set | rejected | With two workers on one CPU p99 was 21.0–22.6 times the present core's on the shared queue and 7.6–8.1 times on own queues, against a limit of 1.10 on six valid hosts, and the shared trial was 3.2–3.4 times slower than its control. | [Few CPUs](few-cpus.md#screen-result) |
 
 ## Sources that disagree
 

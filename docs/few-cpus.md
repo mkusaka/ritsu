@@ -1,5 +1,7 @@
 # Serve events on the CPU already running a worker
 
+**Rejected by its screen.** At two workers on one CPU no arm of the prototype meets the limit, and on the shared queue the trial is about 3.3 times slower than its own control. See [the result](#screen-result). The text up to there is the plan from before the runs.
+
 Try B on Linux, not a new default. The [one-CPU traces](one-cpu-tail.md) put 777–792 µs of the shared lazy p99 band before the waking worker got CPU. Shards also paid after the wake. A successful look alone is not success: measure which worker polls the reader and when.
 
 ## Choice before screening
@@ -36,6 +38,36 @@ These fixed residuals still miss the limit. This is neither a latency prediction
 ## Screen matrix
 
 Use `prototype.yml` on `ubuntu-24.04` and `github-arm64`, three hosts each, two workers, five complete rotating rounds of 10 s. The arms are `ritsu,tokio,proto-lazy,proto-lazy-shards,proto-lazy-few,proto-lazy-few-shards`. The last two add only `few-cpus` to the corresponding control build. Use `quota` for one and half a CPU; require nonzero throttling on the latter. In `any`, repeat all six arms with `@c1` and `@c2` for `tail-busy|tail-block|single-5000(-64)?|blocked-worker-(first|series)`. The blocked socket and light cells compare all six; the separate first/series movable-child probes apply only to prototypes. Keep the [help, launch and rate limits](shard-lookout.md), including 12 ms first and twice lazy series; flag any degradation for repeat, not adoption. Report each host's median of same-round ratios to present and to its layout control. Reference IQR above 10%, launch p99 over 100 µs, invalid placement, missing samples or wrong replies disqualify a cell. Use `quota-trace` separately (one 2 s round per host); check calibration and joins as for the [original trace](one-cpu-tail.md), then compare `trace_local_polls / trace_matched_wakes`, actual `sweeps`, readiness-to-wake and wake-to-poll residuals. No counters in the timing arms.
+
+## Screen result
+
+Runs [52873941893](https://github.com/mkusaka/ritsu/actions/runs/52873941893) (x64) and [52873952933](https://github.com/mkusaka/ritsu/actions/runs/52873952933) (ARM64) at `1a9d974e`: three hosts each, five complete rounds, all six arms. Every host qualifies: reference p99 IQR at most 2.5%, launch p99 at most 53 µs, about 20,000 replies/s, 100 throttled periods in each half-CPU sample. The cells show the median of same-round ratios to present Ritsu, hosts 1 / 2 / 3. Its own p99 on one CPU was 131–140 µs on x64 and 132–135 µs on ARM64.
+
+| One CPU, limit 1.10 | x64 p99 | x64 p99.9 | ARM64 p99 | ARM64 p99.9 | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Tokio (for reference) | 1.34 / 1.39 / 1.34 | 0.61 / 1.54 / 1.40 | 1.38 / 1.38 / 1.38 | 1.57 / 1.61 / 1.61 | – |
+| Shared, control | 6.31 / 6.94 / 6.23 | 2.59 / 6.87 / 6.07 | 6.72 / 6.77 / 6.73 | 7.11 / 7.26 / 7.03 | miss |
+| Shared, trial | 21.19 / 22.48 / 21.04 | 8.04 / 21.62 / 19.73 | 22.30 / 22.57 / 21.95 | 22.47 / 22.68 / 22.47 | miss |
+| Own, control | 8.41 / 8.36 / 17.76 | 4.73 / 18.46 / 19.21 | 8.62 / 8.58 / 8.67 | 14.77 / 14.20 / 15.12 | miss |
+| Own, trial | 7.64 / 8.05 / 7.58 | 5.83 / 15.41 / 14.24 | 8.00 / 8.06 / 7.88 | 16.12 / 16.24 / 16.24 | miss |
+
+The present p99.9 of x64 host 1 was 382 µs against 140 and 158 µs on the other two, which makes its p99.9 ratios small. At half a CPU all prototype arms pass on every host, with p99 at 0.94–1.00 and p99.9 at 0.93–1.00 of present.
+
+The replay above gave 326 µs for the shared trial. Measured were 2,941–2,974 µs, against 866–907 µs for the control. With own queues the trial changed p99 to 0.90–0.95 of the control, and to 0.43 on x64 host 3, where the control was twice as slow as elsewhere.
+
+Trace [52873966956](https://github.com/mkusaka/ritsu/actions/runs/52873966956), ARM64, one round on each of three hosts, all at least 99.8% joined. Only rows whose traced p99 is within 15% of the untraced sample are split.
+
+| Arm | Traced / untraced p99 | p99 band, µs | CPU wait before the wake, µs | Local first polls |
+| --- | ---: | ---: | ---: | ---: |
+| Shared, control | 0.96–0.99 | 880–908 | 839–866 | 100% |
+| Shared, trial | 0.99–1.01 | 2,960–2,964 | 2,848–2,865 | 99.3–99.6% |
+| Own, control | 0.99–1.09 | 1,148–1,612 | 419–1,209 | 84–94% |
+| Own, trial | 2.03 / 1.87 / 1.12 | host 3 only: 1,813 | 1,459 | 97.9% |
+| Present | 1.36–1.42 | no split | no split | no split |
+
+The trial did run: its workers made about 21,000 sweeps in 2 s, and reads were polled where they were woken. But a request in the shared tail still waits for its worker to get the CPU, now three times as long. The p99 of a worker's uninterrupted run on the CPU rose with it, from 0.96–0.98 ms to 2.94–3.00 ms. Why a worker that holds the CPU and sweeps does not take these sockets is not established. The replay assumed that it does, so its 326 µs is refuted.
+
+The cells for blocked sockets and light load at one and two CPUs were not dispatched. They could only have rejected the trial again.
 
 ## Enough CPUs: count the selected path
 
