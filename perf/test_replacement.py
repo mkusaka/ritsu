@@ -1,5 +1,6 @@
 """Untimed fixtures for the replacement dispatcher, provenance, pairing and soft failures."""
 from contextlib import redirect_stdout
+import csv
 import io
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 import baseline
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
-from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, paired, small_load_ok
+from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, main, paired, small_load_ok
 
 SHA = 'a' * 64
 
@@ -50,8 +51,9 @@ class Replacement(unittest.TestCase):
         hosts = {host: {n: {a: {'p99_us': v} for a, v in zip(ARMS, (100 + host, 200, 102), strict=True)}
                         for n in range(5)} for host in (1, 2, 3)}
         judge = lambda: paired(hosts, ARMS, limits, lambda _: True, best=True)
-        verdict, medians, n = judge()
-        self.assertEqual((verdict, medians, n), (PASS, {'p99_us': (102, 200, 102)}, 3))
+        verdict, medians, host_medians = judge()
+        self.assertEqual((verdict, medians, len(host_medians)), (PASS, {'p99_us': (102, 200, 102)}, 3))
+        self.assertEqual(host_medians[1]['p99_us'], (101, 200, 102))
         for row in hosts[1].values():
             row[ARMS[2]]['p99_us'] = 106
         self.assertEqual(judge()[0], MISS)
@@ -75,6 +77,58 @@ class Replacement(unittest.TestCase):
         self.assertIn('one: no artifact files', evidence.notes)
         self.assertTrue(any('not this revision' in line for line in evidence.notes))
         self.assertTrue(any('exact revision' in line for line in evidence.notes))
+
+    def test_csv_to_cli_validates_cpu_on_each_host(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def artifact(arch, host, *, cpu=10, lag=8, isolated=True):
+                out = root / f'{arch}-{host}'
+                out.mkdir(exist_ok=True)
+                (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: {arch}-unknown-linux-gnu\n')
+                meta = dict(group='any', host=str(host), workers='2', rounds='5', window='10000', runtimes=','.join(ARMS))
+                (out / 'baseline-build.json').write_text(json.dumps(meta))
+                (out / 'placement.json').write_text(json.dumps(dict(physical_disjoint=isolated)))
+                with (out / 'any.csv').open('w', newline='') as f:
+                    w = csv.writer(f)
+                    w.writerow(('scenario', 'runtime', 'round', 'metric', 'value'))
+                    for case in ('burst-5000', 'burst-5000-64', 'single-5000', 'single-5000-64'):
+                        for rnd in range(5):
+                            for arm in ARMS:
+                                row = dict(cpu_us=cpu if arm == ARMS[2] else 10, replies=50000, per_second=5000,
+                                           max_us=900, client_lag_us=lag if arm == ARMS[2] else 8,
+                                           near=.8 if case.startswith('burst') else .02)
+                                w.writerows((case, arm, rnd, k, v) for k, v in row.items())
+
+            def verdict(status):
+                output = io.StringIO()
+                with patch('sys.argv', ['replacement_judge.py', '--revision', SHA, folder]), redirect_stdout(output):
+                    self.assertEqual(main(), 1 if status == MISS else 2)
+                rows = [line for line in output.getvalue().splitlines() if line.startswith('| ') and line[2].isdigit()]
+                self.assertEqual(len(rows), 18)
+                self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {status} |')
+
+            for arch in ('x86_64', 'aarch64'):
+                for host in (1, 2, 3):
+                    artifact(arch, host)
+            verdict(PASS)  # Values from DictReader are strings, including the IQR inputs.
+            artifact('aarch64', 1, cpu=11)
+            verdict(MISS)
+            artifact('aarch64', 1, cpu=11, lag=101)
+            verdict(OPEN)
+            artifact('aarch64', 1, cpu=1, isolated=False)
+            verdict(OPEN)
+
+    def test_partial_native_test_log_cannot_pass_delivery(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: aarch64-unknown-linux-gnu\n')
+            log = root / 'candidate-tests.txt'
+            partial = 'lookout-delivery 2 timer 900 1000\ntest result: ok.\n'
+            log.write_text(partial)
+            self.assertFalse(Evidence([root], SHA).wakes)
+            log.write_text(partial + 'replacement-candidate tests passed\n')
+            self.assertEqual(Evidence([root], SHA).wakes['aarch64', '2', 'timer'], [(900, 1000)])
 
     def test_small_cpu_loads_require_distinct_arrivals_and_measured_lag(self):
         sample = dict(isolated=True, replies=50000, max_us=200, client_lag_us=8, per_second=5000, near=.8)

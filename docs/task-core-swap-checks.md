@@ -55,8 +55,11 @@ The native HTTP/2 smoke is a regression of the unshipped stack, not a candidate
 measurement. The draft public compatibility contracts, comparative help under
 quota, and the unmatched primitive timings listed above still require reviews
 or their named follow-up workloads. Do not substitute the request trace for
-comparative help under throttling. Keep the one-CPU and ARM tail follow-up
-artifacts separate until their checkout and workload are qualified.
+comparative help under throttling. Keep the [one-CPU replay](one-cpu-handoff.md)
+and the [two-CPU ARM tail diagnosis](busy-worker-arm.md#what-would-distinguish-the-causes)
+separate. The next ARM step is the same-revision untraced screen, followed by
+request attribution on a qualified miss. The historical traces and the replay
+do not qualify this scheduler or establish a cause for its ARM tail.
 
 For gates that cannot be read from numbers, add a reviewed
 `replacement-review.json` beside the downloaded artifacts. Use the full

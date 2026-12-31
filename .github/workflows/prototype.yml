@@ -137,7 +137,9 @@ jobs:
         run: |
           mkdir -p evidence
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
+          python3 -B -m unittest discover -s perf -p test_replacement.py
           cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role --test lookout --test lookout_park --test split_wait --test sockets --test counters --test runtime_loom --test call_loom --test runtime_shuttle --test offer_shuttle -- --test-threads 1 --nocapture | tee evidence/candidate-tests.txt
+          echo 'replacement-candidate tests passed' >> evidence/candidate-tests.txt
           for cpus in 1 2; do
             set=$(python3 -c 'import os,sys; n=int(sys.argv[1]); cpus=sorted(os.sched_getaffinity(0)); assert len(cpus)>=n; print(",".join(map(str, cpus[:n])))' "$cpus")
             taskset -c "$set" cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters --test active_reader --test turn_counts --test shutdown -- --test-threads 1 --nocapture | tee "evidence/candidate-$cpus-cpu.txt"

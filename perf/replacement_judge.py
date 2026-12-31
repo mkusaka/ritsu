@@ -45,35 +45,36 @@ def has(row, *keys):
 
 
 def quiet(values):
-    lo, middle, hi = quantiles(values, n=4, method='inclusive')
+    lo, middle, hi = quantiles(map(float, values), n=4, method='inclusive')
     return hi - lo <= .1 * middle
 
 
 def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None):
     """Keep common rounds, select a reference from controls only, then read our arm."""
-    summary = []
-    for rounds in hosts.values():
-        matches = [row for row in rounds.values()
-                   if all(a in row and valid(row[a]) and has(row[a], *metrics) for a in arms)]
+    summary = {}
+    for host, rounds in sorted(hosts.items()):
+        matches = [row for row in rounds.values() if all(
+            a in row and not row[a].get('duplicate') and valid(row[a]) and has(row[a], *metrics)
+            for a in (*arms, again) if a)]
         if len(matches) < 5:
             continue
         if not hard and any(not quiet([r[a][m] for r in matches]) for a in arms[:2] for m in metrics):
             continue
         if again and any(
-            any(again not in r or not valid(r[again]) or not num(r[arms[2]].get(m)) or not has(r[again], m) for r in matches)
+            any(not num(r[arms[2]][m]) for r in matches)
             or abs(median(num(r[again][m]) / num(r[arms[2]][m]) for r in matches) - 1) > .03 for m in metrics
         ):
             continue
         columns = {m: tuple(median(num(r[a][m]) for r in matches) for a in arms) for m in metrics}
-        summary.append((columns, matches))
-    medians = {m: tuple(median(c[m][a] for c, _ in summary) for a in range(3)) for m in metrics} if summary else {}
+        summary[host] = columns, matches
+    medians = {m: tuple(median(c[m][a] for c, _ in summary.values()) for a in range(3)) for m in metrics} if summary else {}
     # An architecture needs at least three hosts and no supplied host that silently vanished.
     enough = len(summary) >= 3 and len(summary) == len(hosts)
     failed = False
     for metric, (direction, fraction, floor) in metrics.items():
-        if best and not enough:
+        if not (enough or hard):
             continue
-        for columns, matches in summary:
+        for columns, matches in summary.values():
             p, t, c = columns[metric]
             if best:
                 p, t, _ = medians[metric]
@@ -81,7 +82,7 @@ def paired(hosts, arms, metrics, valid, *, best=False, hard=False, again=None):
             bound = max(floor, fraction * ref)
             values = [num(r[arms[2]][metric]) for r in matches] if hard else [c]
             failed |= any(v > bound if direction == '<' else v < bound for v in values)
-    return MISS if failed else PASS if enough else OPEN, medians, len(summary)
+    return MISS if failed else PASS if enough else OPEN, medians, {h: cols for h, (cols, _) in summary.items()}
 
 
 class Evidence:
@@ -108,7 +109,7 @@ class Evidence:
             return None, None
         text = env.read_text()
         arch = next((a for a in ARCHES if re.search(rf'(?m)^host: {a}-unknown-linux-gnu$', text)), None)
-        return text.splitlines()[0] if text and 'release: 1.101.0' in text else None, arch
+        return text.splitlines()[0] if 'release: 1.101.0' in text.splitlines() else None, arch
 
     def provenance(self, path, revision, detail):
         self.notes.append(f'{path.parent.name}/{path.name}: {detail}; '
@@ -127,7 +128,9 @@ class Evidence:
             if not self.provenance(path, sha, f'{len(rows)} baseline rows, {arch or "unknown arch"}') or not arch or not meta:
                 return
             group = path.stem
-            if group in ('busy-trace', 'quota-trace') or meta['group'] != group or int(meta['rounds']) < 5:
+            rounds = int(meta['rounds'])
+            if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
+                    or set(meta['runtimes'].split(',')) != set(ARMS)):
                 return  # Never use traced or smoke timing as uninstrumented evidence.
             width, host = int(meta['workers']), int(meta['host'])
             if group != 'micro' and int(meta['window']) != 10000:
@@ -135,9 +138,13 @@ class Evidence:
             placement = json_file(path.with_name('placement.json'))
             isolated = placement.get('physical_disjoint') is True
             for row in rows:
-                data = self.series((group, arch, width, row['scenario']), host, int(row['round']), row['runtime'])
-                metric = row['metric']
-                data[metric] = None if metric in data else row['value']
+                rnd, arm, metric = int(row['round']), row['runtime'], row['metric']
+                if not 0 <= rnd < rounds or arm not in ARMS:
+                    continue
+                data = self.series((group, arch, width, row['scenario']), host, rnd, arm)
+                if metric in data:
+                    data['duplicate'] = True
+                data[metric] = row['value']
                 data['isolated'] = isolated
         elif name in ('protocol-cells.csv', 'memory.jsonl', 'overload.jsonl'):
             protocol = name.endswith('.csv')
@@ -157,18 +164,19 @@ class Evidence:
             if not self.provenance(path, meta.get('candidate'), f'{len(rows)} service rows, {meta.get("arch")}'):
                 return
             if (meta.get('mode') != 'prototype' or meta.get('present') != self.revision or meta.get('smoke')
-                    or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5 or not meta.get('server_cpus')
-                    or meta.get('client_cpu') in meta['server_cpus'].split(',')):
+                    or meta.get('arch') not in ARCHES or meta.get('toolchain') != '1.101.0' or int(meta['rounds']) < 5
+                    or not meta.get('server_cpus') or not meta.get('client_cpu')
+                    or meta['client_cpu'] in meta['server_cpus'].split(',')):
                 return
             for row in rows:
                 host, rnd, arm = int(meta['host']), int(row['round']), row['arm']
-                if int(row['host']) != host:
-                    raise ValueError('host metadata differs from row')
+                if int(row['host']) != host or not 1 <= rnd <= int(meta['rounds']) or arm not in SERVICE_ARMS:
+                    raise ValueError('row does not match its service job')
                 if protocol:
                     key = ('protocol', meta['arch'], int(meta['workers']), (row['protocol'], row['cell'], row['load']))
                     data = self.series(key, host, rnd, arm)
                     if data:
-                        data['valid'] = '0'
+                        data['duplicate'] = True
                     else:
                         data.update(row)
                 else:
@@ -188,13 +196,15 @@ class Evidence:
                     data = self.series(('spread', arch, int(row['workers']), row['cell']), path.parent.name,
                                        int(row['round']), row['runtime'])
                     metric = row['metric']
-                    data[metric] = None if metric in data else row['value']
+                    if metric in data:
+                        data['duplicate'] = True
+                    data[metric] = row['value']
         elif name in ('candidate-tests.txt', 'prototype-counts.csv', 'core-soak.txt'):
             text = path.read_text()
             sha, arch = self.environment(path)
             if not self.provenance(path, sha, f'{len(text.splitlines())} lines, {arch or "unknown arch"}'):
                 return
-            if name == 'candidate-tests.txt' and arch and 'test result: ok.' in text:
+            if name == 'candidate-tests.txt' and arch and text.endswith('replacement-candidate tests passed\n'):
                 for width, kind, lo, hi in re.findall(r'lookout-delivery (1|2|8) (timer|socket) (\d+) (\d+)', text):
                     self.wakes[arch, width, kind].append((int(lo), int(hi)))
             elif name == 'core-soak.txt':
@@ -215,10 +225,12 @@ class Evidence:
         return combine(self.review.get(n, OPEN) for n in names)
 
     def cell(self, key, metrics, valid, *, arms=ARMS, **kwargs):
-        status, medians, n = paired(self.samples.get(key, {}), arms, metrics, valid, **kwargs)
+        status, medians, hosts = paired(self.samples.get(key, {}), arms, metrics, valid, **kwargs)
         if medians:
-            values = ', '.join(f'{m} ' + '/'.join(f'{v:.4g}' for v in vals) for m, vals in medians.items())
-            print(f'# {key}: {status}, {n} qualified hosts; medians present/Tokio/candidate: {values}')
+            print(f'# {key}: {status}, {len(hosts)} qualified hosts; medians present/Tokio/candidate:')
+            for label, columns in [*hosts.items(), ('all', medians)]:
+                values = ', '.join(f'{m} ' + '/'.join(f'{v:.4g}' for v in vals) for m, vals in columns.items())
+                print(f'#   {label}: {values}')
         return status
 
     def census_cell(self, key, phases, valid):
@@ -291,7 +303,10 @@ def judge(e):
     best_p99 = {'p99_us': ('<', 1.03, 0)}
     best_cpu = {'cpu_us': ('<', 1.03, 0)}
     best_rate = {'per_second': ('>', .97, 0)}
-    busy = lambda row: row.get('counts') == '1' and has(row, 'client_busiest') and num(row['client_busiest']) <= .9
+    busy = lambda row: (num(row.get('counts')) == 1 and
+                        has(row, 'client_busiest', 'client_lag_us', 'max_us', 'fewest_of_a_connection') and
+                        num(row['client_busiest']) <= .9 and num(row['client_lag_us']) <= 100 and
+                        num(row['fewest_of_a_connection']) > 0)
     cases = [('spread', 'arm64', w, 'closed, 1,000') for w in (8, 12)]
     conditions = [
         ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{CANDIDATE}@h32') for k in cases)),
