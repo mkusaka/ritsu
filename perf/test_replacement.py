@@ -262,6 +262,15 @@ class Replacement(unittest.TestCase):
                 artifact('aarch64', host, cpu=1, isolated=False)
             verdict(OPEN, OPEN, OPEN)
 
+    def test_shutdown_has_an_absolute_limit(self):
+        key = ('swap', 'aarch64', 8, 'lifecycle')
+        for ours, rounds, expected in ((1000, 5, PASS), (1001, 5, MISS), (1001, 4, OPEN)):
+            row = lambda us: dict(cycles='100', start_p99_us='90', start_max_us='99', shutdown_p99_us=str(us), shutdown_max_us='5000')
+            e = Evidence([], SHA)
+            e.samples[key] = {h: {n: {a: row(ours if a == ARMS[2] else 40) for a in ARMS} for n in range(rounds)} for h in '123'}
+            with self.subTest(ours=ours, rounds=rounds), redirect_stdout(io.StringIO()):
+                self.assertEqual(e.lifecycle(key), expected)
+
     def test_confirmation_uses_exact_controls_and_both_series_limits(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
