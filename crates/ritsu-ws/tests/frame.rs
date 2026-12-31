@@ -136,6 +136,30 @@ fn complete_short_binary_keeps_the_next_error_and_fragment_state() {
 }
 
 #[test]
+fn a_complete_short_binary_frame_cannot_follow_a_close_or_an_error() {
+    let binary = b"\x82\x81\0\0\0\0x";
+    let mut decoder = Decoder::new(Role::Server, limits());
+    assert_eq!(
+        decoder.decode(&mut b"\x88\x80\0\0\0\0".to_vec()),
+        Ok((6, Some(Event::Close(None))))
+    );
+    assert!(matches!(
+        decoder.decode(&mut binary.to_vec()),
+        Ok((_, None))
+    ));
+    // One error from the header and one from the payload.
+    for (bytes, error) in [
+        (&b"\x89\x00"[..], E::Unmasked),
+        (b"\x81\x81\0\0\0\0\xff", E::InvalidUtf8),
+    ] {
+        let mut decoder = Decoder::new(Role::Server, limits());
+        for bytes in [bytes, binary] {
+            assert_eq!(decoder.decode(&mut bytes.to_vec()), Err(error));
+        }
+    }
+}
+
+#[test]
 fn control_frames_interleave_with_fragments_at_every_split() {
     for (from, to) in [(Role::Client, Role::Server), (Role::Server, Role::Client)] {
         let text = "a\u{20ac}\u{1f600}".as_bytes();
