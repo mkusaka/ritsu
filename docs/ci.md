@@ -479,7 +479,7 @@ stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
 | [Deep checks](../.github/workflows/deep-checks.yml) | More seeds in [five parts](../scripts/nightly-seeds.sh) that share the first seed, the thread sanitizer and mutations, see [checking](checking.md) |
 | [Long soak](../.github/workflows/core-soak.yml) | By hand only: the [task core](core-soak.md) under mixed load for hours |
 
-If the last daily run of one of them failed, the quick job of every push shows
+If the last daily run of one of them failed or was cancelled, the quick job of every push shows
 an error with a link until a later run passes. Endurance runs and measurements
 start only by hand.
 

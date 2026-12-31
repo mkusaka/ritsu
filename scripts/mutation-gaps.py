@@ -12,7 +12,8 @@ source line and a reason. The line stands in for its number, which changes too o
 
 A survivor that is not in the list fails. A mutation that makes the tests hang counts as
 noticed, if the log shows a test that did not end. Otherwise the run was only too slow, and
-the mutation counts as a survivor. See docs/checking.md.
+the mutation counts as a survivor. A run that ended early gives no verdict and fails. See
+docs/checking.md.
 """
 from pathlib import Path
 import json
@@ -70,6 +71,18 @@ def cut_off(output):
     return cut
 
 
+def unfinished(output):
+    """Say what a verdict lacks, or return None. swap-calls.py writes all results at its end."""
+    output = Path(output)
+    if not (output / "caught.txt").exists():
+        return f"{output.name} has no results"
+    if not (output / "mutants.json").exists():
+        return None
+    planned = len(json.loads((output / "mutants.json").read_text()))
+    done = sum(len((output / f"{kind}.txt").read_text().splitlines()) for kind in ("caught", "timeout", "missed", "unviable"))
+    return None if done == planned else f"only {done} of {planned} mutations in {output.name} have a result"
+
+
 def judge(outputs, known, root=ROOT):
     """Return the report and the survivors that are not in the list."""
     count, missed = {}, []
@@ -101,8 +114,10 @@ def main(outputs):
         raise SystemExit("\n".join(wrong))
     waiting = sum(verdict.startswith("open") for verdict in known.values())
     report = [f"{len(known)} accepted survivors in the list, {waiting} not looked at yet"]
+    lacks = [reason for out in outputs if (reason := unfinished(out))]
+    report += [f"NO VERDICT: {reason}" for reason in lacks]
     new = []
-    if outputs:
+    if outputs := [out for out in outputs if (Path(out) / "caught.txt").exists()]:
         results, new = judge(outputs, known)
         report += results
     # For the list, once each is understood.
@@ -111,6 +126,8 @@ def main(outputs):
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as page:
             page.write("\n".join(f"- {line}" for line in report) + "\n")
+    if lacks:
+        raise SystemExit("No verdict, the run ended early")
     if new:
         raise SystemExit("Write a test for each new survivor, or add it to docs/mutation-gaps.txt")
 
