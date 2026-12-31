@@ -261,7 +261,7 @@ budgets.
 
 | Cost | Serial evidence | Train evidence and what remains |
 | --- | --- | --- |
-| Polls/wakes | Ritsu `Submitted::poll` 548 (includes inline work); Hyper worker `Context::run` 287 and `Registration::poll_ready` 164 | A buffered head skips `Core::next_head`'s idle read/race. Hyper `Connection::poll` 216 and `Dispatcher::poll_write` 135; it loops on `wants_read_again`. A ready write doesn't enqueue a fresh connection poll on either arm. Ritsu `Desk::settle` did call `Notify::notify_one` even for a same-task return; that leaves a permit, not a scheduler wake. Arc/lock work and kernel readiness calls are distinct. |
+| Polls/wakes | Ritsu `Submitted::poll` 548 (includes inline work); Hyper worker `Context::run` 287 and `Registration::poll_ready` 164 | Native harness poll 481 (also includes inline work); a buffered head skips `Core::next_head`'s idle read/race. Hyper `Connection::poll` 216 and `Dispatcher::poll_write` 135; it loops on `wants_read_again`. A ready write doesn't enqueue a fresh connection poll on either arm. Ritsu `Desk::settle` did call `Notify::notify_one` even for a same-task return; that leaves a permit, not a scheduler wake. Arc/lock work and kernel readiness calls are distinct. |
 | Writes/flush | Hyper `Buffered::poll_flush` 223; Ritsu `Transport::resume` enters `write_once` and then bounded `flush_stream` | Hyper `Buffered::poll_flush` 191. Neither default skips flush just because the next request is buffered; successful small Ritsu replies still take a write and flush call each. Native TCP's stream flush is a no-op, not a second syscall. |
 | Timers | Ritsu `Limit::timer` 358 before the first three cuts, 213 after cut 1 | Ritsu `Limit::timer` 238 and `Instant::now` 233 in the older train. No per-head idle timer for most buffered requests, but age/date checks, response write/rate limits and flush remain. Hyper's fixture installs no idle/header timer. Ready construction isn't the same as enrollment. |
 | Head/body/response objects | `head_line` 450, `RequestParser::parse` 436 and `commit_field` 295; Hyper `Server::parse` 405, `Server::encode` 304 and `httparse::parse_headers_iter_uninit` 219 | The same three native parser bodies rank 468/436/295, Hyper 405/304/213. Fixed empty `BodyDecoder` and `Response::new` have no payload allocation; the body ownership gap is visible on 1 KiB, not the empty reply. Strict framing, quotas and Host validation still apply at depth 32. |
@@ -273,8 +273,9 @@ at least **158** more instructions removed (8,545 vs a ceiling of 8,387.5).
 The historical raw train would need at least **3,423** removed (8,008 vs
 4,585.9). The latter is not a measured post-cut baseline. These budgets
 make the residual risk explicit: removing one-slice gather bookkeeping,
-ready timer setup and unneeded notifications is not a demonstrated 43%
-train saving. No extra request is admitted just to approach the target.
+ready timer setup, unneeded notifications and the forwarding handler layer
+is not a demonstrated 43% train saving. No extra request is admitted just
+to approach the target.
 
 ### One contiguous socket write
 
@@ -329,3 +330,17 @@ train this saves 32 calls. A handler that moves the exchange and returns
 first still has a notification path; cancellation still drops the collector
 without revoking an outstanding loan. No new heap object, idle state or
 retained buffer.
+
+### Pin the handler future, not a forwarding future
+
+Construct the handler inside the existing panic guard, before pinning its
+result on the heap. Keep the guard around polling and completed destruction.
+The former boxed forwarding async block held the exchange until its first
+poll and then held the handler future. Calling the factory directly removes
+that extra state and poll layer; it does not promise one fewer allocation
+(the handler is still boxed), and an inlining compiler may already have
+removed part of the overhead. A synchronous constructor panic, including
+one with a panicking payload destructor, still takes the same failure path
+without dispatching the buffered successor. A returned future can still
+own or loan the exchange and can still be cancelled. No handler result or
+future is retained when the connection goes idle.

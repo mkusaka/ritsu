@@ -542,12 +542,13 @@ fn failing_and_panicking_handlers_only_end_their_connection() {
     });
     error(&text);
     assert!(matches!(result, Err(Error::HandlerPanicked)));
-    let (text, _) = run(
+    let (text, result) = run(
         Script::text(&input),
         config(),
-        |_| -> std::future::Ready<Result<(), Error>> { panic!("before the future") },
+        |_| -> std::future::Ready<Result<(), Error>> { std::panic::panic_any(Bomb) },
     );
     error(&text);
+    assert!(matches!(result, Err(Error::HandlerPanicked)));
     // A started response stays visibly incomplete.
     let (text, _) = run(Script::text(&input), config(), |mut exchange| async move {
         exchange.start(Status::OK, Headers::new(), None).await?;
