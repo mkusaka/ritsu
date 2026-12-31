@@ -37,7 +37,7 @@ pem = "4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 ritsu-core-proto = { version = "0.1.0", path = "../ritsu-core-proto" }
 ritsu-http = { version = "0.1.0", path = "../ritsu-http" }
-ritsu-http-replay = { version = "0.1.0", path = "../../perf/h2-server", features = ["unstable-h2"] }
+ritsu-http-replay = { package = "ritsu-http-replay", version = "0.1.0", path = "../../perf/h2-server", features = ["unstable-h2"] }
 ritsu-http-proto = { version = "0.1.0", path = "../ritsu-http-proto", features = ["unstable-h2"] }
 ritsu-tls = { version = "0.1.0", path = "../ritsu-tls", features = ["platform-verifier"] }
 ritsu-ws = { version = "0.1.0", path = "../ritsu-ws" }

@@ -9,6 +9,8 @@ edition = "2021"
 publish = false
 
 [lib]
+# Rustdoc compiles the shared examples against this library, not the public package.
+name = "ritsu_http"
 path = "../../crates/ritsu-http/src/lib.rs"
 
 [features]
