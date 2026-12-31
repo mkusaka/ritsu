@@ -1,4 +1,4 @@
-"""Judge exact-revision replacement evidence; missing or unqualified evidence stays open."""
+"""Judge exact-revision replacement evidence; missing or unqualified evidence stays open. Needs Python 3.10 or newer."""
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -27,6 +27,7 @@ UNSEEN = ('# A smaller loss can pass. Found in 90% of the screens of recorded x6
           '# Unknown on ARM64: read replacement_power.py on its own rounds before a verdict.')
 SLOWER, FEWER = ('<', 1.10, 0), ('>', .90, 0)  # Against the present core.
 HELD_P99_US, PLANT_HELD_US = 3_000, 25_000  # Help under a CPU shortage, and its planted loss.
+SHUTDOWN_P99_US = 1_000  # Absolute, because a few tens of microseconds matter to nobody.
 OVERLOAD_MEMORY = ('heap_bytes', 'client_heap_bytes', 'rss_bytes', 'client_rss_bytes', 'free_bytes')
 
 
@@ -338,6 +339,16 @@ class Evidence:
         print(f'#   held p99 {median(held):.0f} us ({min(held):.0f}-{max(held):.0f}), limit < {HELD_P99_US}')
         return combine((compared, MISS if median(held) > HELD_P99_US else PASS))
 
+    def lifecycle(self, key):
+        status = self.cell(key, {}, lambda r: has(r, 'cycles', 'start_p99_us', 'start_max_us', 'shutdown_p99_us', 'shutdown_max_us')
+                           and num(r['cycles']) == 100)
+        if status != PASS:
+            return status
+        hosts = [median(num(r[self.candidate]['shutdown_p99_us']) for r in rounds.values()
+                        if has(r.get(self.candidate, {}), 'shutdown_p99_us')) for rounds in self.samples[key].values()]
+        print(f'# {key}: shutdown p99 {median(hosts):.0f} us ({min(hosts):.0f}-{max(hosts):.0f}), limit {SHUTDOWN_P99_US}')
+        return MISS if median(hosts) > SHUTDOWN_P99_US else PASS
+
     def census_cell(self, key, phases, valid):
         hosts = self.census.get(key, {})
         complete, failed = 0, False
@@ -535,9 +546,7 @@ def judge(e):
                      for arm in SERVICE_ARMS}
             print(f'#   {a} host {host} offered {n}: ' + ', '.join(
                 f'{arm} {median(v):.1f}/{max(v):.1f}' for arm, v in peaks.items() if v))
-    lifecycle = combine(e.cell(('swap', a, w, 'lifecycle'), {}, lambda r: has(r, 'cycles', 'start_p99_us', 'start_max_us',
-                                                                              'shutdown_p99_us', 'shutdown_max_us')
-                              and num(r['cycles']) == 100) for a, w in itertools.product(ARCHES, (2, 8)))
+    lifecycle = combine(e.lifecycle(('swap', a, w, 'lifecycle')) for a, w in itertools.product(ARCHES, (2, 8)))
     print('# Diagnostic only: ordinary busy/mixed traffic and blocked-worker help on two free CPUs.')
     for a, scene in itertools.product(ARCHES, ('busy-worker', 'busy-worker-paced', 'blocked-worker')):
         paced = scene == 'busy-worker-paced'
@@ -566,9 +575,9 @@ def judge(e):
                                      arms=(f'{e.candidate}+{CONFIRMATION_BASE}', CONFIRMATION_FIXED, e.candidate),
                                      again=f'{e.candidate}@h32')
                                for a, case in itertools.product(ARCHES, ('single-5000', 'single-5000-64')))
-    # The container left a p99 loss of up to 39% open for the single call after a delivery. A miss takes it out.
-    single_p99 = combine(e.screen(('any', a, 2, 'single-5000-64'), dict(p99_us=slower), lambda r: small_load_ok(r, burst=False),
-                                  count=STAGE1_HOSTS) for a in ARCHES)
+    # The container left a p99 loss of up to 39% open for the single call after a delivery, decision 0436.
+    single_p99 = combine(e.screen(('any', a, 2, case), dict(p99_us=slower), lambda r: small_load_ok(r, burst=False),
+                                  count=STAGE1_HOSTS) for a in ARCHES for case in ('single-5000', 'single-5000-64'))
     screens = [
         ('1 shipped protocols', combine((protocols, e.get_review('protocol-replay')))),
         ('2 sustained and after-rest tail', combine((tail, bursts))),
@@ -587,7 +596,7 @@ def judge(e):
         ('Earlier confirmation guardrails', combine((confirmation_help(e, 'blocked-worker-first'), confirmation_cpu,
                                                        e.get_review('confirmation-counts')))),
         ('Depth calibration before paid runs', depth),
-        ('Stage 1 p99 of single-5000-64, decision 0436', single_p99),
+        ('Stage 1 p99 of single arrivals, decision 0436', single_p99),
     ]
     return conditions, screens
 
