@@ -1,7 +1,7 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
-    coop::{checkpoint, unconstrained},
+    coop::{checkpoint, unconstrained, yield_now},
     io::{append_some, AsyncRead, AsyncWrite},
     time::timeout,
 };
@@ -26,7 +26,7 @@ const IDLE: usize = 1024;
 /// Largest body copied behind its head if the stream takes several buffers.
 const SMALL: usize = 512;
 
-/// Notes a wake during a poll of [`Transport::probe`].
+/// Notes a wake during a poll of [`Transport::probe`] or [`attempt`].
 #[derive(Default)]
 struct Woken(AtomicBool);
 
@@ -34,6 +34,34 @@ impl Wake for Woken {
     fn wake(self: Arc<Self>) {
         self.0.store(true, Ordering::Release);
     }
+}
+
+/// Turns of the task that an attempt after its limit gets while it is interrupted.
+const REPEATS: usize = 256;
+
+/// As `timeout`, but a pending poll after the limit counts only if it did not
+/// wake its own task. Otherwise it was interrupted or gave way, and says nothing
+/// about the peer. A caller that was away can start with no time left.
+pub(crate) async fn attempt<F: Future>(
+    limit: Duration,
+    make: impl FnOnce() -> F,
+) -> Option<F::Output> {
+    let mut future = pin!(make());
+    if let Ok(output) = timeout(limit, future.as_mut()).await {
+        return Some(output);
+    }
+    let woken = Arc::new(Woken::default());
+    let waker = Waker::from(woken.clone());
+    for _ in 0..REPEATS {
+        // Bound first, because the context may not live across the wait.
+        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+        match poll {
+            Poll::Ready(output) => return Some(output),
+            Poll::Pending if !woken.0.swap(false, Ordering::AcqRel) => return None,
+            Poll::Pending => yield_now().await,
+        }
+    }
+    None
 }
 
 /// One stream with its over-read input and its unsent output.

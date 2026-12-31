@@ -1,7 +1,8 @@
 //! Two requests of a client against connections with hostile bytes.
 //!
 //! The first byte of an input chooses the methods, the scheme, whether the requests use a
-//! pool or one connection, and whether flushes stay blocked. The rest is what the servers send, one connection after the other.
+//! pool or one connection, whether reads are interrupted, and whether flushes stay blocked.
+//! The rest is what the servers send, one connection after the other.
 //! Four bytes have a meaning of their own, so a response cannot contain them.
 use super::within;
 use ritsu::io::{AsyncRead, AsyncWrite};
@@ -111,6 +112,8 @@ struct World {
     reads: usize,
     /// No flush ends, although the server answers.
     blocked: bool,
+    /// Reads fail this often before the next one looks for bytes, if at all.
+    interrupts: Option<usize>,
     log: Vec<Exchange>,
 }
 
@@ -141,6 +144,11 @@ struct Stream {
 }
 impl AsyncRead for Stream {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+        // An interruption says nothing about the input, however many come in a row.
+        if let Some(left @ 1..) = &mut self.world.lock().unwrap().interrupts {
+            *left -= 1;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         if let Some(Step::Request) = self.steps.front() {
             let idle = {
                 let world = self.world.lock().unwrap();
@@ -161,6 +169,9 @@ impl AsyncRead for Stream {
         }
         let mut world = self.world.lock().unwrap();
         world.reads += 1;
+        let reads = world.reads;
+        // More than a task may repeat in one turn, among others.
+        world.interrupts = world.interrupts.map(|_| [1, 2, 0, 100, 3][reads % 5]);
         let mut log = world.log.iter_mut().rev();
         let exchange = log.find(|exchange| exchange.connection == self.number);
         let exchange = exchange.expect("read before a request");
@@ -334,6 +345,7 @@ pub fn raw(data: &[u8]) -> Vec<Exchange> {
     let network = Network::default();
     let world = &network.0;
     world.lock().unwrap().blocked = choice & 128 != 0;
+    world.lock().unwrap().interrupts = (choice & 64 == 0).then_some(0);
     world.lock().unwrap().ready = data.split(|byte| *byte == NEXT).map(script).collect();
 
     within(async {

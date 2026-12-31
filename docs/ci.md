@@ -390,8 +390,8 @@ The last two columns are the default time budgets per target, not measured times
 | HTTP/1 request pipeline | `http_request` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
 | HTTP/1 response pipeline | `http_response` | Whole and split reads agree; complete messages round-trip | 60 s | 20 min |
 | HTTP/1 body framing | `http_body` | Split reads agree and decoded bytes fit within the input | 60 s | 20 min |
-| HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
-| HTTP client and pool | `http_client` | Response head and body agree with expected values; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
+| HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes, and any number of interrupted reads; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
+| HTTP client and pool | `http_client` | Response head and body agree with expected values, also if reads are interrupted any number of times; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
 | URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
 | HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
 | HTTP/2 codec and stream state | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
