@@ -4347,3 +4347,28 @@ skipped worker has to be available while all visited workers refuse. It is
 not a practical 64-bit load case. This is an arithmetic bound, not a time
 measurement. Next: check the native stop/refill/restart history and the
 retirement/callback composition without weakening their contracts.
+
+## Overload allocator retention
+
+[Three ARM64 reference arms](https://github.com/mkusaka/ritsu/actions/runs/52845601863)
+returned to 27,496 live Rust-requested bytes at both complete drains, but
+RSS rose by about 16 MiB on the second drain. In an ARM64 Linux container,
+two threads each allocating and freeing 8 MiB with glibc 2.41 moved from
+`mmap` in cycle one to allocator arenas in cycle two; free arena space
+increased by 16,515,072 bytes with no live response buffers. Fixing the
+`mmap` threshold at 128 KiB for that diagnostic kept both chunks mmapped
+on every cycle. This is an allocator observation, not a runtime proof or
+a reason to change allocator settings in the measured job. The matching
+present/H1 release fixture also held 27,496 live server bytes and 38,063
+live client bytes at all six full drains. On defaults the server gained
+16,756,736 anonymous resident bytes on the second drain and only another
+8,192 bytes through drain six. With the fixed threshold applied to just the
+server, the step disappeared without changing either live-byte count.
+
+The overload gate now retains six full-cycle snapshots, including the client
+heap and RSS. It keeps the 1 MiB RSS budget over multiple fully warmed drains
+and separately rejects more than 8 KiB of new live heap. Run
+`python3 perf/test_gatecensus.py -v` for the rule tests; the overload job also
+requires rejection of an actual 16 KiB retained allocation in a separate
+control process. Next: check the paired Linux artifacts, including the control
+and all six drains, before drawing a replacement conclusion.
