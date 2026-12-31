@@ -1,5 +1,11 @@
 # Native HTTP/2 request cost
 
+The five cuts lower late serial instruction counts by 3.6–7.9% relative to
+native control; Hyper/h2 still has lower counts in all six cases. At 100
+streams the native early and late slopes disagree even on the direction of
+the combined change. Use the paired free screen before making an adoption
+or latency decision.
+
 ## Criteria before counting
 
 Compare cleartext native HTTP/2 with Hyper 1.13.1 / h2 0.4.21 over the
@@ -55,8 +61,8 @@ greater than 5% drift between early and late Ir/request slopes.
 | One field, train of 32 | 41,170 → 40,062 | 22,958 → 23,116 | +16,946 (+73%) |
 | One field, burst of 100 | 63,250 → 58,625* | 22,989 → 22,962 | +35,664 (+155%)* |
 
-The 30-field gap is mostly a different representation of decoded fields,
-not the cost of a different HPACK limit. The 100-stream run makes repeated
+The 30-field profile points to representation and allocation for decoded
+fields; it does not isolate the cost of each HPACK bound. The 100-stream run makes repeated
 window/stream searches and driver row rotation visible; that native total
 is unstable. A 100-stream burst is one connection with 100 submissions per
 batch, not a guarantee of 100 simultaneously live handler tasks.
@@ -167,3 +173,72 @@ same representation proof checks the emitted index or literal. The wire
 assertions for indexed Date and literal (including never-indexed) length
 would fail if the offsets were wrong. Other headers start where they did
 before.
+
+## Counts after each cut
+
+Late server Ir per verified reply (`*` marks an early/late difference over
+5%). The four serial cells improve end to end between control and cut 5.
+The individual cuts need not move whole-server counts in the same direction.
+
+| Case | Control | 1: borrow | 2: no throwaway wire | 3: stop static scan | 4: one text check | 5: static starts | 5 vs control |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET 1 | 41,170 | 40,795 | 38,751 | 38,616 | 39,603 | 37,908 | −7.9% |
+| GET 30 | 103,298 | 103,052 | 102,000 | 102,455 | 98,128 | 97,140 | −6.0% |
+| Reply 1 KiB | 43,836 | 44,313 | 43,522 | 43,716 | 42,104 | 42,269 | −3.6% |
+| POST 16 KiB | 56,066 | 55,620 | 54,733 | 52,226* | 53,239 | 52,236 | −6.8% |
+| Train 32 | 40,062 | 39,979 | 38,343 | 39,062 | 37,057 | 37,355 | −6.8% |
+| Burst 100 | 58,625* | 59,331* | 60,933 | 60,940* | 58,705* | 62,333* | +6.3%* |
+
+| Cut | Local evidence before → after, late Ir/request | How to read it |
+| --- | --- | --- |
+| 1 (`d58e33d9`) | `Streams::receive` summed bodies **226 → 203** in the serial GETs; libc `memcpy` **1,229 → 1,214** on GET 1. | The pointer/bytes test identifies the removed assembly copy; the aggregate libc delta is not a caller-attributed byte count. |
+| 2 (`f0d0e9b2`) | `encode_response` + `encode_last_chunk` **166 → 0** for whole replies, **95 → 0** for the streaming reply. GET 1 total **40,795 → 38,751**. | This also removes their temporary buffers and callees; the two emitted bodies alone do not explain all of the total. |
+| 3 (`3d9cd4e4`) | HPACK encoder bodies **1,417 → 1,518** and libc `bcmp` **255 → 195** on GET 1. | Fewer probes do not alone imply fewer instructions; outlining moved work and the named bodies plus `bcmp` did not save Ir on their own. The early exit is also what ends the indexed-start search in cut 5. |
+| 4 (`339adcf3`) | `fields::decode` **5,909 → 2,464** on GET 30 and **828 → 718** on GET 1. `Headers::append_bytes` stays **7,173** and **258**, respectively. | The packed writer still validates exactly what it did before; the second scan is absent, not moved to the callee. |
+| 5 (`a5d18578`) | HPACK encoder bodies **1,518 → 565** on both GETs, and **1,501 → 548** for the 1 KiB reply. | These are summed exclusive encoder bodies, not a total including allocators or copies. `bcmp` also falls **195 → 184** on GET 1. |
+
+The early burst slope falls from **63,250 to 56,463** but the late slope
+rises **58,625 to 62,333**. `grant_coalesced` varies from **11,547 to
+17,212** late instructions. The cuts do not change that function or the
+window rules; the split between eligible rows and poll/selection turns may
+move with interleaving. Do not interpret the burst delta as a demonstrated
+regression or win; inspect the paired screen and count selection attempts.
+
+## Reproduce and decide
+
+In a Linux ARM64 Docker guest with `valgrind`, Python 3.11+ and official
+Rust 1.101.0, build the same fixture at each revision in a separate source
+snapshot. The fixture and lockfile were unchanged across the measured arms.
+Builds use release code and no allocator instrumentation:
+
+```sh
+RUSTFLAGS='-C relocation-model=static -C force-unwind-tables=yes' \
+  cargo +1.101.0 build --release --locked --manifest-path perf/receive/Cargo.toml \
+  --bin h2bench --target-dir target/h2cost
+python3 -B perf/h2_count.py target/h2cost/release/h2bench --arm native > native.csv
+# At the matched control, use the same binary with the other server mode:
+python3 -B perf/h2_count.py target/h2cost/release/h2bench --arm ritsu > hyper-on-ritsu.csv
+```
+
+Each CSV has `TOTAL` and every observed function, with signed slopes.
+The runner checks that exclusive bodies sum to the raw trace total for every
+input count. Inlined bodies move between symbols, and Linux scheduling,
+allocation placement and poll boundaries vary even under Callgrind.
+
+Use the [dispatchable screen](../.github/workflows/http2-cost.yml), with
+separate full commit IDs for matched `present` (before the cuts) and `main`.
+It reuses `perf/http1_screen.py`; the HTTP/2 mode replaces only the fixture
+and cases. Each of six host jobs builds the same fixture for the candidate,
+control and main, verifies both separate peers, then rotates native present,
+candidate, Hyper/h2 on Ritsu, main and the byte-identical duplicate control
+for ten rounds per cell. It reports server process CPU/request, verified
+throughput and the worse of the two peer p99s. The paced cell offers 1,000
+requests per second per peer (100 at once per 100 ms for the burst); the
+windowed cell starts each next batch as replies complete. The first pass
+is a wire-only smoke and takes no timings. The timing and adoption verdict
+are deliberately left to Actions.
+
+The first follow-up is to count credit eligibility attempts and selected
+updates per row at equal burst depth. Do not infer the win from a serial
+benchmark, replace the stream table without a proof, or change handler and
+reply retirement to make the benchmark cheaper.

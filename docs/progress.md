@@ -4088,3 +4088,19 @@ returned 16 replies. Fixture files do not validate kernel throttling. The next q
 are whether the [capacity handoff](#capacity-handoff-during-waker-replacement)
 closes the public retry gap in a new rehearsal, and the matched protocol/CPU
 rows on the actual replacement.
+
+## Native HTTP/2 request cost
+
+The [server-only count](http2-request-cost.md#baseline-server-only-instruction-slopes)
+compares the native driver and Hyper/h2 over the same Ritsu runtime. On
+Linux ARM64 with Callgrind, the native control spent 103,298 instructions
+per late serial 30-field GET vs 49,491 for Hyper/h2. In the native 100-stream
+burst, the coalesced grant routine accounted for 11,547 late instructions per
+request, including searches that did not select credit; the burst slope was
+unstable. The candidate removes redundant assembly, serialization, field
+validation and HPACK table probes without changing request bounds or reply
+retirement. Stream refinement checks the same input bytes at the decoder
+boundary; the HPACK proof checks codec semantics separately. The next
+question is whether the matched [x64/ARM64 screen](http2-request-cost.md#reproduce-and-decide)
+finds a CPU or throughput gain without a p99 regression. Instruction slopes
+and checked wire replays are not timings.

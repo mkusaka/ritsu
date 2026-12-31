@@ -87,7 +87,7 @@ def main():
                 writer.writerow((args.arm, case, name, (b - a) / (n * depth),
                                  (c - b) / (2 * n * depth)))
             write('TOTAL', *[sum(row.values()) for row in (one, two, four)])
-            for name in one.keys() | two.keys() | four.keys():
+            for name in sorted(one.keys() | two.keys() | four.keys()):
                 write(name, one[name], two[name], four[name])
             sys.stdout.flush()
 
