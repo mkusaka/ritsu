@@ -109,7 +109,7 @@ async fn replay(
             let polls = polls.clone();
             async move {
                 let mut reply = pin!(async {
-                    let size = if x.request.target == "/bulk" { MIB } else { 64 };
+                    let size = if x.request.target() == "/bulk" { MIB } else { 64 };
                     assert_eq!(x.read(&mut [0]).await?, 0);
                     x.started = true;
                     let head = block(Some((Status::OK, Some(size as u64))), &Headers::new())?;

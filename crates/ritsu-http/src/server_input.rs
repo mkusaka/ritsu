@@ -57,6 +57,8 @@ pub(super) fn take(
 #[cfg_attr(verus_only, verus_spec(out =>
     requires old(body).wf(), *old(start) <= input.len(),
     ensures final(body).wf(), *old(start) <= *final(start) <= input.len(), *final(left) <= *old(left),
+        old(body).left() == Some(0) ==> out == Ok(Some(true)) && *final(start) == *old(start)
+            && *final(left) == *old(left) && *final(body) == *old(body),
         out == Ok(None) ==> *final(start) == input.len(),
         out == Ok(Some(true)) ==> final(body).done(),
         out == Ok(None) || out == Ok(Some(true)) ==> old(body).consumed(*final(body),
@@ -75,6 +77,7 @@ pub(super) fn drain_buffer(
     }
     #[cfg_attr(verus_only, verus_spec(invariant
         body.wf(), *old(start) <= *start <= input.len(), *left <= *old(left),
+        old(body).left() == Some(0) ==> *body == *old(body) && *start == *old(start) && *left == *old(left),
         old(body).consumed(*body, input@.subrange(*old(start) as int, *start as int), *old(left) - *left),
         decreases input.len() - *start,
     ))]

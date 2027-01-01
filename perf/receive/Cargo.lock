@@ -741,6 +741,7 @@ dependencies = [
  "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",
+ "rustix",
  "stats_alloc",
  "tokio",
  "tokio-rustls",

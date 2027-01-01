@@ -183,6 +183,39 @@ fn coding(state: Coding, item: &[u8]) -> Coding {
     coding_step(state, chunked || is_token(item), chunked)
 }
 
+// The common unframed head needs only one traversal of its packed fields.
+// Leave both ordered folds unchanged from the first length or coding field.
+#[cfg_attr(verus_only, verus_spec(out =>
+    requires valid(entries.0@),
+    ensures valid(out.0@), cl(out.0@) == cl(entries.0@), te(out.0@) == te(entries.0@),
+))]
+fn framing_suffix(entries: Entries<'_>) -> Entries<'_> {
+    let mut rest = entries;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant valid(rest.0@), cl(rest.0@) == cl(entries.0@), te(rest.0@) == te(entries.0@),
+        decreases rest.0.len(),
+    ))]
+    loop {
+        let before = rest;
+        let Some((_, name, _value)) = rest.split() else {
+            return rest;
+        };
+        if matches_name(name, "content-length".as_bytes())
+            || matches_name(name, "transfer-encoding".as_bytes())
+        {
+            return before;
+        }
+        #[cfg(verus_only)]
+        proof! {
+            let fs = fields(before.0@);
+            assert(fs[0] == (name@, _value@));
+            assert(fs.skip(1) =~= fields(rest.0@));
+            assert(cl(before.0@) == cl(rest.0@));
+            assert(te(before.0@) == te(rest.0@));
+        }
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(out =>
     requires valid(entries.0@),
     ensures (out == Ok(None)) == (cl(entries.0@).len() == 0 && te(entries.0@).len() == 0),
@@ -191,9 +224,10 @@ fn coding(state: Coding, item: &[u8]) -> Coding {
         out != Ok(Some(Framing::UntilClose)),
 ))]
 pub(super) fn declared(entries: Entries<'_>, legacy: bool) -> Result<Option<Framing>, ParseError> {
-    let length = content_length(entries)?;
+    let suffix = framing_suffix(entries);
+    let length = content_length(suffix)?;
     let mut items = Items {
-        entries,
+        entries: suffix,
         pending: None,
     };
     #[cfg(verus_only)]

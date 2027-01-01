@@ -39,6 +39,76 @@ fn millis(duration: Duration) -> u64 {
 }
 
 type Stream = routes::Row<Arc<Mail>, Request, AbortHandle, Command>;
+
+// Indices are stable from collection to receipts. A driver row can outlive
+// its protocol slot, so the 100-stream limit is not a bound on indices.
+#[derive(Default)]
+struct Ready {
+    bits: u128,
+    extra: std::collections::BTreeSet<usize>,
+    cursor: usize,
+}
+
+impl Ready {
+    fn set(&mut self, i: usize, present: bool) {
+        if i < 128 {
+            if present {
+                self.bits |= 1 << i;
+            } else {
+                self.bits &= !(1 << i);
+            }
+        } else if present {
+            self.extra.insert(i);
+        } else {
+            self.extra.remove(&i);
+        }
+    }
+
+    fn from(&self, i: usize) -> Option<usize> {
+        if i < 128 {
+            let bits = self.bits & (u128::MAX << i);
+            if bits != 0 {
+                return Some(bits.trailing_zeros() as usize);
+            }
+        }
+        if self.extra.is_empty() {
+            return None;
+        }
+        self.extra.range(i..).next().copied()
+    }
+
+    // One lap, starting just after the previous winner, including it last.
+    fn next(&self, last: Option<usize>) -> Option<usize> {
+        if let Some(i) = last.filter(|&i| i <= self.cursor) {
+            return self.from(i + 1).filter(|&j| j <= self.cursor);
+        }
+        self.from(last.unwrap_or(self.cursor) + 1)
+            .or_else(|| self.from(0).filter(|&j| j <= self.cursor))
+    }
+}
+
+#[test]
+fn ready_lap_matches_rotation_across_sparse_and_retiring_rows() {
+    for n in [1, 2, 100, 128, 129, 301] {
+        let mut ready = Ready::default();
+        for i in 0..n {
+            ready.set(i, true);
+        }
+        for i in (0..n).step_by(3) {
+            ready.set(i, false);
+        }
+        for cursor in 0..n {
+            ready.cursor = cursor;
+            let mut last = None;
+            for i in (cursor + 1..n).chain(0..=cursor).filter(|i| i % 3 != 0) {
+                assert_eq!(ready.next(last), Some(i));
+                last = Some(i);
+            }
+            assert_eq!(ready.next(last), None);
+        }
+    }
+}
+
 impl Stream {
     fn select<S>(
         &mut self,
@@ -205,13 +275,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 Action::Pong(b) => self.wire.controls.push_back(Action::Pong(b)),
                 Action::Ack => self.wire.controls.push_back(Action::Ack),
                 Action::Open(key, _) | Action::NotImplemented(key) => {
-                    let mut request = match fields {
+                    let request = match fields {
                         Some(Fields::Head(r)) => Some(r),
                         _ => None,
                     };
                     let mail = Mail::new(
                         charge.take().unwrap(),
-                        request.as_mut(),
+                        request.as_ref(),
                         matches!(action, Action::Open(_, true)),
                     );
                     let command = request.is_none().then(|| Command::fixed(b"\x08\x03501"));
@@ -228,6 +298,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     if let Action::Data(_, b, end) = action {
                         // After a stall, flush both releases until the peer resumes (D14).
                         s.draining = self.streams.grant_due(Some(key));
+                        s.check_grant |= s.draining;
                         let len = b.len();
                         let stored = if direct && state.needs_page() {
                             state.install(&self.budget, &mut self.wire.buf, len, end)
@@ -316,19 +387,24 @@ impl<S: PollRead + PollWrite> Driver<S> {
         }
     }
     // Consumption and close remain visible even with a full response queue.
-    fn collect(&mut self, now: u64) -> Result<(), Error> {
+    fn collect(&mut self, now: u64) -> Result<Ready, Error> {
+        let mut ready = Ready::default();
         self.budget.begin_collect();
         let mut i = 0;
         while i < self.live.len() {
             let s = &mut self.live[i];
             if now < s.expires && !s.mail.take_dirty() {
+                if s.check_grant || s.command.is_some() {
+                    ready.set(i, true);
+                }
                 i += 1;
                 continue;
             }
             let key = s.key;
             let mut state = s.mail.lock();
-            if self.streams.consume(key, state.through) != 0 && s.draining {
-                self.return_credit = true;
+            if self.streams.consume(key, state.through) != 0 {
+                s.check_grant = true;
+                self.return_credit |= s.draining;
             }
             let plan = routes::collect(s, &state.slot, now, state.returned, state.started);
             if plan.fallback {
@@ -348,12 +424,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 routes::cancel(&mut self.streams, &mut self.wire.controls, key, false)?;
                 routes::retire_row(&mut self.live, i);
             } else {
+                if s.check_grant || s.command.is_some() {
+                    ready.set(i, true);
+                }
                 i += 1;
             }
         }
-        Ok(())
+        Ok(ready)
     }
-    fn select(&mut self, remaining: &mut usize) -> Result<bool, Error> {
+    fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error> {
         *remaining -= 1;
         match routes::first(
             &mut self.goaway,
@@ -379,21 +458,29 @@ impl<S: PollRead + PollWrite> Driver<S> {
         ) {
             return Ok(true);
         }
-        for _ in 0..self.live.len() {
-            self.live.rotate_left(1);
+        let mut last = None;
+        while let Some(i) = ready.next(last) {
+            last = Some(i);
             let siblings = self.live.len() > 1;
-            let s = self.live.front_mut().unwrap();
+            let s = &mut self.live[i];
             let key = s.key;
-            if credit::grant(
-                &mut self.wire.codec,
-                &mut self.wire.selected,
-                &mut self.streams,
-                Some(key),
-                s.draining,
-            ) {
+            if std::mem::take(&mut s.check_grant)
+                && credit::grant(
+                    &mut self.wire.codec,
+                    &mut self.wire.selected,
+                    &mut self.streams,
+                    Some(key),
+                    s.draining,
+                )
+            {
+                ready.cursor = i;
+                ready.set(i, s.command.is_some());
                 return Ok(true);
             }
-            let Some(cmd) = &s.command else { continue };
+            let Some(cmd) = &s.command else {
+                ready.set(i, false);
+                continue;
+            };
             // End the small-frame batch before the next stream's bulk turn.
             if siblings
                 && !cmd.headers
@@ -401,10 +488,16 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 && !self.wire.codec.pending().is_empty()
                 && self.streams.writable(key) >= 256
             {
-                self.live.rotate_right(1);
+                ready.cursor = if i == 0 { self.live.len() - 1 } else { i - 1 };
                 return Ok(false);
             }
             let Some(mut terminal) = s.select(&mut self.wire, &mut self.streams, false) else {
+                // Windows cannot reopen before the next input turn. A full
+                // batch, in contrast, can drain before the next selection.
+                let cmd = s.command.as_ref().unwrap();
+                if !cmd.headers && !cmd.bytes.is_empty() && self.streams.writable(key) == 0 {
+                    ready.set(i, false);
+                }
                 continue;
             };
             if s.command.is_none() && s.offset == 0 {
@@ -432,29 +525,33 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     *remaining -= 1;
                 }
             }
+            ready.cursor = i;
+            ready.set(i, s.command.is_some());
             return Ok(true);
         }
         Ok(self.wire.control(&mut self.streams))
     }
     // Give the next ready stream the second frame, including a second lap
     // of the same stream. Do not bypass a smaller frame to make a pair.
-    fn pair(&mut self, remaining: &mut usize) {
-        let n = self.live.len();
-        for step in 1..=n {
-            let s = &mut self.live[step % n];
+    fn pair(&mut self, remaining: &mut usize, ready: &mut Ready) {
+        let mut last = None;
+        while let Some(i) = ready.next(last) {
+            last = Some(i);
+            let s = &mut self.live[i];
             let Some(cmd) = &s.command else { continue };
             if !cmd.headers && !cmd.bytes.is_empty() && self.streams.writable(s.key) == 0 {
                 continue;
             }
             if s.select(&mut self.wire, &mut self.streams, false).is_some() {
                 *remaining -= 1;
-                self.live.rotate_left(step);
+                ready.cursor = i;
+                ready.set(i, s.check_grant || s.command.is_some());
             }
             break;
         }
     }
 
-    fn written(&mut self, done: output::Chain<Command>) -> Result<(), Error> {
+    fn written(&mut self, done: output::Chain<Command>, ready: &mut Ready) -> Result<(), Error> {
         let mut first = output::finish(done.first);
         let mut second = output::finish(done.second);
         // Both pages completed in one call: return their space under one lock.
@@ -477,6 +574,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     s.mail.changed.notify_one();
                 }
             }
+            let s = &self.live[i];
+            ready.set(i, s.check_grant || s.command.is_some());
         }
         Ok(())
     }
@@ -536,13 +635,13 @@ impl<S: PollRead + PollWrite> Driver<S> {
         if self.wire.pos == self.wire.end {
             self.launch(handler)?;
         }
-        self.collect(now)?;
+        let mut ready = self.collect(now)?;
         let mut again = false;
         let mut bytes = 0;
         let mut remaining = 32;
         while remaining != 0 {
             if output::begin(&self.wire.codec, &self.wire.payload) {
-                if !self.select(&mut remaining)? {
+                if !self.select(&mut remaining, &mut ready)? {
                     break;
                 }
                 // Leave space for a head; select checks each DATA size before debit.
@@ -551,7 +650,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     && self.wire.controls.is_empty()
                     && output::gather(&self.wire.codec, &self.wire.payload, PAGE - CHUNK)
                 {
-                    if !self.select(&mut remaining)? {
+                    if !self.select(&mut remaining, &mut ready)? {
                         break;
                     }
                 }
@@ -559,7 +658,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     && self.wire.controls.is_empty()
                     && self.wire.payload.first.is_some()
                 {
-                    self.pair(&mut remaining);
+                    self.pair(&mut remaining, &mut ready);
                 }
             } else {
                 remaining -= 1;
@@ -568,13 +667,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let Some(done) = self.wire.write(cx, &mut self.streams)? else {
                 break;
             };
-            self.written(done)?;
+            self.written(done, &mut ready)?;
             // Leave room for a full codec prefix and two pages in the 96 KiB turn.
             if bytes > 96 * 1024 - 3 * (PAGE + 9) || remaining == 0 || self.wire.pending() != 0 {
                 again = true;
                 break;
             }
         }
+        // Commit the cyclic order once, before any row can be retired.
+        self.live.rotate_left(ready.cursor);
         let more = (again || self.wire.end != 0) && self.live.iter().any(|s| s.command.is_some());
         self.wire.flush(cx, &mut self.streams, more)?;
         let controls = self.wire.controls.len();

@@ -182,7 +182,7 @@ fn d11_validate_before_commit_and_keep_trailers_separate() {
             assert_eq!(x.read(&mut b).await?, 4);
             assert_eq!(&b, b"body");
             assert_eq!(x.read(&mut b).await?, 0);
-            assert!(!x.request.headers.contains("x"));
+            assert!(!x.request.headers().contains("x"));
             assert_eq!(x.trailers().unwrap().get_str("x"), Some("y"));
             assert!(Response::new(Status::OK).header("x", "a\r\nb").is_err());
             for name in ["connection", "Upgrade", "content-length", "te"] {
@@ -312,7 +312,7 @@ fn shutdown_with_every_response_slot_full_aborts_and_reaps_at_grace() {
 fn panic_before_response_gets_500_and_sibling_completes() {
     let (rt, mut d) = setup();
     let h = Arc::new(|x: Endpoint| async move {
-        if x.request.target == "/" {
+        if x.request.target() == "/" {
             panic!("handler failed")
         }
         ok(x).await
@@ -347,7 +347,7 @@ fn cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream() {
         let release = release.clone();
         let tx = tx.clone();
         async move {
-            if x.request.target != "/" {
+            if x.request.target() != "/" {
                 return ok(x).await;
             }
             let mut b = [0; 1];
@@ -976,7 +976,7 @@ fn shared_page_pressure_resets_only_the_upload() {
     join(&rt, &mut d);
     join(&rt, &mut d);
     let (mut upload, mut sibling) = (rx.try_recv().unwrap(), rx.try_recv().unwrap());
-    if upload.request.target != "/" {
+    if upload.request.target() != "/" {
         std::mem::swap(&mut upload, &mut sibling);
     }
     let before = server.0.load(Relaxed);
@@ -1292,6 +1292,26 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
     assert_eq!(rt.block_on(x.read(&mut [0])), Ok(0));
 }
 
+// Nothing is left to consume, so only the arrival can make the grant due.
+#[test]
+fn a_window_spent_on_padding_opens_again_without_a_read() {
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let mut room = 65_535;
+    for _ in 0..3 * 256 {
+        d.wire.io.out.clear();
+        d.wire.io.frame(0, 8, 1, &[&[255][..], &[0; 255]].concat());
+        d.turn(&mut cx(), 0, &h).unwrap();
+        room -= 256;
+        for f in d.wire.io.frames().iter().filter(|f| (f.0, f.2) == (8, 1)) {
+            room += i64::from(u32::from_be_bytes(f.3.try_into().unwrap()));
+        }
+        assert!((32_000..=65_535).contains(&room), "{room}");
+    }
+}
+
 #[test]
 fn d14_consumption_alone_flushes_both_grants_or_stall_cancels() {
     for consume in [true, false] {
@@ -1535,6 +1555,30 @@ fn a_parked_driver_wakes_at_the_stream_deadline() {
 }
 
 #[test]
+fn empty_response_fields_still_encode_managed_fields() {
+    use ritsu_http_proto::h2::hpack::{Block, Decoder};
+    let empty = Headers::new();
+    let head = Some((Status::OK, Some(0)));
+    let fields = Decoder::default()
+        .decode(Block::Head, &block(head, &empty).unwrap())
+        .unwrap();
+    assert_eq!(
+        (&fields[0].name[..], &fields[0].value[..]),
+        (&b":status"[..], &b"200"[..])
+    );
+    assert_eq!(
+        (&fields[1].name[..], &fields[1].value[..]),
+        (&b"content-length"[..], &b"0"[..])
+    );
+    assert_eq!(fields[2].name, b"date");
+    assert_eq!(fields.len(), 3);
+    assert!(block(None, &empty).unwrap().is_empty());
+    let forbidden = Headers::from_pairs([("connection", "close")]).unwrap();
+    assert!(block(head, &forbidden).is_err());
+    assert!(block(None, &forbidden).is_err());
+}
+
+#[test]
 fn configured_deadlines_apply() {
     let h = Arc::new(hang);
     let start = |set: &dyn Fn(&mut crate::ServerConfig)| {
@@ -1560,6 +1604,8 @@ fn configured_deadlines_apply() {
     d.turn(&mut cx(), 0, &h).unwrap();
     d.turn(&mut cx(), 4999, &h).unwrap();
     assert!(!reset(&d));
+    // Even a final DATA frame already waiting in the transport cannot renew the stall.
+    d.wire.io.frame(0, 1, 1, b"x");
     d.turn(&mut cx(), 5000, &h).unwrap();
     assert!(reset(&d));
     let (_rt, mut d) = start(&|c| {

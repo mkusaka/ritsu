@@ -28,6 +28,7 @@ pub(super) struct Row<M: Shutdown<H>, R, H, C> {
     pub receipt: Option<u64>,
     pub finished: bool,
     pub draining: bool,
+    pub check_grant: bool,
     pub expires: u64,
 }
 
@@ -35,7 +36,7 @@ type Rows<M, R, H, C> = VecDeque<Row<M, R, H, C>>;
 
 #[cfg_attr(verus_only, verus_spec(r => ensures
     r == (Row { key, mail, request, command, expires, child: None, receipt: None,
-        finished: false, offset: 0, draining: false }),
+        finished: false, offset: 0, draining: false, check_grant: false }),
 ))]
 pub(super) fn open<M: Shutdown<H>, R, H, C>(
     key: Key,
@@ -55,6 +56,7 @@ pub(super) fn open<M: Shutdown<H>, R, H, C>(
         finished: false,
         offset: 0,
         draining: false,
+        check_grant: false,
     }
 }
 

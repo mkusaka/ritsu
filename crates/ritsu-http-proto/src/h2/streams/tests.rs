@@ -57,6 +57,29 @@ fn layout() {
 }
 
 #[test]
+fn sparse_ids_survive_swap_removal_and_slot_reuse() {
+    let mut s = Streams::new(91);
+    let keys: Vec<_> = (0..100).map(|n| s.open(1 + 200_000 * n, false)).collect();
+    for n in 0..100 {
+        let key = keys[(n * 37) % 100];
+        assert!(s.queue(key, 1));
+        assert_eq!(s.writable(key), 1);
+        assert!(matches!(s.cancel(key), Ok(Action::Reset(..))));
+        s.control_sent();
+        assert_eq!(s.writable(key), 0);
+        assert!(!s.queue(key, 1));
+        if n % 2 == 0 {
+            let replacement = s.open(20_000_001 + n as u32 * 2, false);
+            assert!(s.queue(replacement, 2));
+            assert_eq!(s.writable(replacement), 2);
+            assert_eq!(s.grant(Some(key)), 0);
+        }
+        // Local reset credit refills with the simulated clock.
+        assert_eq!(s.tick((n + 1) as u64 * 20), Ok(Action::None));
+    }
+}
+
+#[test]
 fn server_states_and_late_frames() {
     for id in [1, 2, 3] {
         for p in [
@@ -97,6 +120,42 @@ fn server_states_and_late_frames() {
     assert_eq!(s.cancel(last), Ok(Action::Reset(LAST, Error::NoError)));
     assert_eq!(s.feed(LAST, 4, Payload::Headers(&[])), Ok(Action::None));
     assert!(s.live.is_empty());
+}
+
+#[test]
+fn complete_headers_borrow_only_the_current_frame() {
+    let mut s = Streams::new(1);
+    let process = |s: &mut Streams, id, flags, payload, expected: &[u8]| {
+        let complete = matches!(payload, Payload::Headers(_));
+        s.process(event(id, flags, payload), true, &mut None, |_, block, _| {
+            assert_eq!(block, expected);
+            if complete {
+                assert_eq!(block.as_ptr(), expected.as_ptr());
+            }
+            Ok((None, None))
+        })
+        .unwrap()
+    };
+    let first = [1, 2, 3];
+    assert!(matches!(
+        process(&mut s, 1, 5, Payload::Headers(&first), &first),
+        Action::Open(..)
+    ));
+    assert_eq!(s.block.bytes.capacity(), 0);
+    assert_eq!(
+        process(&mut s, 3, 1, Payload::Headers(b"a"), b""),
+        Action::None
+    );
+    assert!(matches!(
+        process(&mut s, 3, 4, Payload::Continuation(b"b"), b"ab"),
+        Action::Open(..)
+    ));
+    let next = [4, 5];
+    assert!(matches!(
+        process(&mut s, 5, 5, Payload::Headers(&next), &next),
+        Action::Open(..)
+    ));
+    assert!(s.block.bytes.is_empty());
 }
 
 #[test]

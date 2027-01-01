@@ -122,7 +122,12 @@ impl<F: Future> Future for Limited<F> {
         // Without budget an operation yields, whether or not it is ready. `attempt`
         // in ritsu-http and in ritsu-ws repeat more often, see decision 0386.
         let spent = crate::coop::exhausted() && !matches!(this.limit, Limit::Over);
-        let result = std::task::ready!(poll_race(operation, this.limit.timer(), cx));
+        // Relative waits sample the start, and virtual waits capture their
+        // clock, before the operation runs. System absolute waits need neither.
+        if matches!(this.limit, Limit::After(_)) || cfg!(feature = "test-clock") {
+            this.limit.timer();
+        }
+        let result = std::task::ready!(poll_race(operation, this.limit, cx));
         if spent && result.is_err() {
             *this.limit = Limit::Over;
             return crate::coop::defer(cx);
@@ -143,14 +148,16 @@ race_steps!(race_item);
 
 fn poll_race<F: Future>(
     operation: std::pin::Pin<&mut F>,
-    timer: &mut Timer,
+    limit: &mut Limit,
     cx: &mut std::task::Context<'_>,
 ) -> Poll<Result<F::Output, Elapsed>> {
     let value = match operation.poll(cx) {
         Poll::Ready(v) => Some(v),
         Poll::Pending => None,
     };
-    let expired = value.is_none() && std::pin::Pin::new(timer).poll(cx).is_ready();
+    let expired = value.is_none()
+        && !matches!(limit, Limit::At(None))
+        && std::pin::Pin::new(limit.timer()).poll(cx).is_ready();
     match resolve(value, expired, Elapsed) {
         Some(v) => Poll::Ready(v),
         None => Poll::Pending,

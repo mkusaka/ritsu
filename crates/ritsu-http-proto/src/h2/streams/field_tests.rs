@@ -53,11 +53,15 @@ fn decoded_head_and_trailers() {
         panic!()
     };
     assert_eq!(head.method, Method::Post);
-    assert_eq!(head.authority, "example.org");
-    assert_eq!(head.target, "/a%20b?q");
+    assert_eq!(head.authority(), "example.org");
+    assert_eq!(head.target(), "/a%20b?q");
     assert_eq!(head.content_length, Some(2));
-    assert_eq!(head.headers.get_str("cookie"), Some("a=1; b=2"));
-    assert!(!format!("{:?}", head.headers).contains("secret"));
+    assert_eq!(head.headers().get_str("cookie"), Some("a=1; b=2"));
+    assert!(!format!("{:?}", head.headers()).contains("secret"));
+    let mut copy = head.headers().clone();
+    copy.append("tail", "ok").unwrap();
+    assert_eq!(copy.get_str("tail"), Some("ok"));
+    assert!(!format!("{copy:?}").contains("secret"));
     let data = Frame {
         stream: 1,
         flags: 8,
@@ -75,6 +79,19 @@ fn decoded_head_and_trailers() {
         panic!()
     };
     assert_eq!(h.get_str("x-tail"), Some("yes"));
+}
+
+#[test]
+fn empty_last_crumb_keeps_the_checked_writer_trim_and_order() {
+    let mut s = Streams::new(0);
+    let bytes = pack(&[HEAD, &[("cookie", ""), ("x", "v"), ("cookie", "")]].concat());
+    let (_, Some(Fields::Head(head))) = s.receive(frame(1, 5, &bytes), true).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        head.headers().iter().collect::<Vec<_>>(),
+        [("x", &b"v"[..]), ("cookie", b";")]
+    );
 }
 
 #[test]
@@ -159,6 +176,31 @@ fn malformed_fields_are_stream_errors() {
 }
 
 #[test]
+fn regular_and_cookie_fields_keep_the_same_text_boundary() {
+    for middle in 0..=255 {
+        let value = [b'a', middle, b'b'];
+        for name in ["x", "cookie"] {
+            let mut bytes = pack(HEAD);
+            bytes.extend([0, name.len() as u8]);
+            bytes.extend(name.as_bytes());
+            bytes.push(value.len() as u8);
+            bytes.extend(value);
+            let mut s = Streams::new(0);
+            let (action, fields) = s.receive(frame(1, 5, &bytes), true).unwrap();
+            if middle == b'\t' || (32..=126).contains(&middle) || middle >= 128 {
+                let Some(Fields::Head(head)) = fields else {
+                    panic!("{name} {middle}")
+                };
+                assert_eq!(head.headers().get(name), Some(value.as_slice()));
+            } else {
+                assert_eq!(action, Action::Reset(1, Error::Protocol));
+                assert!(fields.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn content_length_checked_at_each_possible_end() {
     for n in [0, 1, 3] {
         let mut s = Streams::new(0);
@@ -228,7 +270,7 @@ fn refused_and_late_heads_still_update_hpack() {
         let Some(Fields::Head(h)) = fields else {
             panic!()
         };
-        assert_eq!(h.authority, expected);
+        assert_eq!(h.authority(), expected);
     }
     assert!(matches!(
         s.receive(frame(1, 4, &[0x80]), false),

@@ -197,6 +197,7 @@ fn ready_pipeline_wins_even_with_no_wait_budget() {
     limits.header_timeout = Duration::ZERO;
     limits.body_total_timeout = Duration::ZERO;
     limits.body_timeout = Duration::ZERO;
+    limits.drain_timeout = Duration::ZERO;
     let input = "POST /a HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nxGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
     let (text, result) = run(Script::text(input), limits, echo);
     result.unwrap();
@@ -341,6 +342,8 @@ fn continue_is_sent_only_when_the_body_is_wanted() {
     assert_eq!(run(old, config(), echo).0, last("/a:hi"));
     let other = Script::text(&head.replace("100-continue", "magic"));
     assert!(run(other, config(), echo).0.starts_with("HTTP/1.1 417 "));
+    let empty = Script::text(&head.replace("100-continue", "magic").replace(": 2", ": 0"));
+    assert_eq!(run(empty, config(), echo).0, ok("/a:"));
 }
 
 #[test]
@@ -759,6 +762,36 @@ fn dropping_the_connection_drops_the_handler() {
 }
 
 #[test]
+fn an_exchange_that_ends_on_another_thread_always_returns() {
+    // The end races with the wait that asks for its signal.
+    const COUNT: usize = 300;
+    let (lend, lent) = std::sync::mpsc::channel::<Exchange<Script>>();
+    let worker = std::thread::spawn(move || {
+        for mut exchange in lent {
+            within(exchange.respond(Response::new(Status::OK).body("a"))).unwrap();
+        }
+    });
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (text, result) = run(Script::text(&input.repeat(COUNT)), config(), |exchange| {
+        lend.send(exchange).unwrap();
+        std::future::ready(Ok(()))
+    });
+    result.unwrap();
+    assert_eq!(text, ok("a").repeat(COUNT));
+    drop(lend);
+    worker.join().unwrap();
+
+    let (text, _) = run(Script::text(input), config(), |exchange| {
+        std::thread::spawn(move || {
+            let _exchange = exchange;
+            panic!("away from its handler");
+        });
+        std::future::ready(Ok(()))
+    });
+    assert!(text.starts_with("HTTP/1.1 500 "), "{text}");
+}
+
+#[test]
 fn a_connection_future_can_move_between_threads() {
     fn assert_send<T: Send>(_: &T) {}
     let (script, _) = Script::text("");
@@ -876,6 +909,32 @@ fn a_dropped_read_keeps_the_pending_permission_intact() {
             .run_until(ritsu::time::timeout(Duration::from_secs(30), client))
             .expect("test timed out");
     }
+}
+
+#[test]
+fn ready_fragments_do_not_extend_head_or_drain_deadlines() {
+    let split = |text: String| text.into_bytes().into_iter().map(|b| Step::Data(vec![b]));
+    let mut limits = config();
+    limits.header_timeout = Duration::ZERO;
+    let head = format!(
+        "GET / HTTP/1.1\r\nHost: a\r\nX: {}\r\n\r\n",
+        "x".repeat(256)
+    );
+    let (text, result) = run(Script::new(split(head)), limits, echo);
+    assert!(matches!(result, Err(Error::Timeout("request head"))));
+    assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
+
+    let mut limits = config();
+    limits.drain_timeout = Duration::ZERO;
+    let first = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let rest = format!(
+        "0\r\nX: {}\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        "x".repeat(256)
+    );
+    let input = [Step::Data(first.into())].into_iter().chain(split(rest));
+    let (text, result) = run(Script::new(input), limits, ignore);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(text, ok("ok"));
 }
 
 #[test]

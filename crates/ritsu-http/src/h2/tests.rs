@@ -21,6 +21,7 @@ pub(super) struct Socket {
     /// The peer closes once it has seen the end of the output.
     ended: bool,
     pause_read: bool,
+    read_over: bool,
     reads: usize,
     writes: usize,
     vectors: usize,
@@ -42,6 +43,7 @@ impl Default for Socket {
             flushed_bytes: 0,
             ended: false,
             pause_read: false,
+            read_over: false,
             reads: 0,
             writes: 0,
             vectors: 0,
@@ -90,6 +92,9 @@ impl PollRead for Socket {
         }
         if std::mem::take(&mut self.pause_read) {
             return Poll::Pending;
+        }
+        if self.read_over {
+            return Poll::Ready(Ok(dst.len() + 1));
         }
         let n = self.read.min(dst.len()).min(self.input.len());
         if self.ended && self.input.is_empty() {
@@ -193,6 +198,26 @@ fn connection_limit_applies_at_admission_and_on_growth() {
     limits.start_line += 1;
     assert!(Budget::http1(server.clone(), limits).is_none());
     assert_eq!(server.0.load(Relaxed), 16 * MIB);
+}
+
+#[test]
+fn an_oversized_read_count_does_not_advance_the_wire_cursor() {
+    let mut wire = Wire::new(Socket {
+        read_over: true,
+        ..Socket::default()
+    });
+    wire.next_header = true;
+    assert_eq!(wire.read(&mut cx(), 0), Err(Error::Cancel));
+    assert_eq!((wire.pos, wire.end), (0, 0));
+
+    wire.incoming = Some((1, 0, 16, 8));
+    let mut header = [0; 9];
+    assert_eq!(
+        wire.read_into(&mut cx(), 0, &mut header),
+        Err(Error::Cancel)
+    );
+    assert_eq!((wire.pos, wire.end), (0, 0));
+    assert_eq!(header, [0; 9]);
 }
 
 #[test]

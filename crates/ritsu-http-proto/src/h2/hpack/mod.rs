@@ -44,6 +44,21 @@ impl Decoder {
     /// have taken effect; all further calls return the same error. Synchronous:
     /// there is no partial result to cancel or resume.
     pub fn decode(&mut self, block: Block, input: &[u8]) -> Result<Vec<Field>, Error> {
-        self.block(block, input, &STATIC, &huffman::TREE)
+        let list = self.packed(block, input)?;
+        Ok((0..list.len())
+            .map(|i| {
+                let (name, value, sensitive) = list.get(i);
+                Field {
+                    name: name.to_vec(),
+                    value: value.to_vec(),
+                    sensitive,
+                }
+            })
+            .collect())
+    }
+
+    pub(super) fn packed(&mut self, block: Block, input: &[u8]) -> Result<&bounds::Arena, Error> {
+        self.scratch = self.block(block, input, &STATIC, &huffman::TREE)?;
+        Ok(&self.scratch)
     }
 }

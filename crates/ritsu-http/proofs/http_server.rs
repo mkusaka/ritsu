@@ -142,19 +142,22 @@ fn output(mut head: Vec<u8>, mut sent: usize, tail: &[u8], counts: &[usize], flu
 // Each Exchange owns one settlement. Any number of checks can precede
 // it; after collection even a late notification cannot duplicate a core.
 fn handoff<T>(value: Slot<T>, mut checks: usize) -> (out: Slot<T>)
-    requires value != Slot::Lent,
+    requires !matches!(value, Slot::Lent | Slot::Waiting),
     ensures out == value,
 {
+    let ghost initial = checks;
     let mut slot = Slot::Lent;
     while checks != 0
-        invariant slot == Slot::Lent,
+        invariant matches!(slot, Slot::Lent | Slot::Waiting), checks <= initial,
+            (slot == Slot::Waiting) == (checks != initial),
         decreases checks,
     {
         let early = slot.collect();
-        assert(early == Slot::Lent);
+        assert(matches!(early, Slot::Lent | Slot::Waiting));
         checks -= 1;
     }
-    slot.settle(value);
+    let wake = slot.settle(value);
+    assert(wake == (initial != 0));
     let result = slot.collect();
     let late = slot.collect();
     assert(late == Slot::Lent);
