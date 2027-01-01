@@ -215,6 +215,55 @@ fn expired_body_does_not_fetch_missing_terminal_framing() {
     assert!(matches!(result, Err(Error::Timeout("body"))));
 }
 
+/// Read one body byte from a read that starts before the total deadline and is
+/// woken by chunk framing at it. The byte follows this long after the framing.
+fn framing_at_expiry(gap: Duration) -> (Result<usize, Error>, usize) {
+    let limit = Duration::from_secs(5);
+    let (script, output) = Script::new([
+        data("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        Step::Pause(limit),
+        data("1\r\n"),
+        Step::Pause(gap),
+        data("x\r\n0\r\n\r\n"),
+    ]);
+    let mut config = ServerConfig::default();
+    config.body_total_timeout = limit;
+    config.min_body_rate = None;
+    let seen = std::cell::Cell::new(None);
+    let handler = |mut exchange: Exchange<Script>| {
+        let (output, seen) = (output.clone(), &seen);
+        async move {
+            let before = output.reads();
+            let start = now();
+            let result = exchange.read(&mut [0]).await;
+            assert_eq!(now() - start, limit);
+            seen.set(Some((result, output.reads() - before)));
+            Ok(())
+        }
+    };
+    let _ = TestClock::new().run_until(
+        &LocalExecutor::new(),
+        ServerConnection::new(script, config).run(&handler),
+    );
+    seen.take().expect("the handler read the body")
+}
+
+#[test]
+fn framing_at_expiry_does_not_wait_for_later_data() {
+    let (result, _) = framing_at_expiry(Duration::from_nanos(1));
+    assert!(matches!(result, Err(Error::Timeout("body"))), "{result:?}");
+}
+
+// `body_total_timeout` documents that expiry prevents another transport read.
+// A read already in flight breaks this: its expiry poll refills again.
+#[test]
+#[ignore = "known counterexample: the expiry poll can start another body refill"]
+fn expired_body_does_not_start_another_refill_in_the_same_read() {
+    let (result, reads) = framing_at_expiry(Duration::ZERO);
+    assert_eq!(reads, 1, "a refill started at expiry and gave {result:?}");
+    assert!(matches!(result, Err(Error::Timeout("body"))), "{result:?}");
+}
+
 #[test]
 fn client_timeout_is_per_response_piece_and_does_not_age_the_upload() {
     let piece = Duration::from_secs(5);
