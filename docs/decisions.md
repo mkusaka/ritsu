@@ -497,6 +497,9 @@ row itself only when new evidence confirms or refines it.
 | 0463 | 2027-01-01 | Repeat the failed WebSocket pair or waive its worst-host cap | rejected | Three 7763 hosts missed the predefined 1.20 cap, while relabeling unchanged builds could cross it in 5 of 24 comparisons on that CPU; the miss stands and a confirmation rule needs its own future calibration. | [Miss and power](websocket-cost.md#fragment-tail-miss-and-next-pilot) |
 | 0464 | 2027-01-01 | Integrate the screened WebSocket repair after the main merge | adopted | The repaired code passed 15/15 under the unchanged rules and the main merge preserved ready I/O and polls, with a stable ARM64 fragment slope 0.27% higher and small-train counts within the observed noise. | [Screen and merge check](websocket-cost.md#passing-screen-and-integration) |
 
+| 0465 | 2027-01-02 | Reuse a steal buffer reserved outside the victim lock on the unfrozen shared branch | open | `881d4b47` moves reservation out of the critical section and checks FIFO and reuse; the three-host ARM64 attribution control missed burst CPU at 1.076–1.179× present, and this integration alone does not establish a repair. | [Attribution](task-core-swap-checks.md#why-the-light-load-cells-missed) |
+| 0466 | 2027-01-02 | Let a committed shared event wait cover the alarm without a second lookout wait | open | Prior deadline-aware counts were 6.350 / 5.328 per 1 ms sleep; test against 2.7 per sleep, 6.8 per HTTP request and 3 ms held p99. Keep rearm and hand back any future deadline before leaving the role. | [Screen](task-core-swap-checks.md#event-waiter-alarm-cover-pilot) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

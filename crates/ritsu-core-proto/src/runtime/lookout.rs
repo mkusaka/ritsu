@@ -126,15 +126,43 @@ impl Lookout {
         }
     }
 
-    pub(crate) fn enroll_alarm(&self, due: Instant) -> bool {
+    pub(crate) fn enroll_alarm(&self, due: Instant, attend: impl FnOnce()) {
         let mut gate = self.state.lock().unwrap();
+        if gate.alarm.covers(due) {
+            return;
+        }
         match gate.alarm.enroll(due) {
-            Enroll::Direct => false,
-            Enroll::Waiting => true,
+            Enroll::Waiting => {}
             Enroll::Shorten => {
+                attend();
                 self.bell.notify_one();
-                true
             }
+            Enroll::Direct => {
+                attend();
+                self.cover_alarm(&mut gate, due);
+            }
+        }
+    }
+
+    fn cover_alarm(&self, gate: &mut Gate, due: Instant) {
+        let was_resting = std::mem::take(&mut gate.clock.resting);
+        if gate.alarm.cover(due) || was_resting {
+            self.bell.notify_one();
+        }
+        gate.clock.quiet = false;
+    }
+
+    pub(crate) fn begin_event_wait(&self) {
+        self.state.lock().unwrap().alarm.begin_event_wait();
+    }
+
+    pub(crate) fn end_event_wait(&self, detach: impl FnOnce() -> Option<Instant>) {
+        let mut gate = self.state.lock().unwrap();
+        // Detach now and hand off the next deadline before returning to possible user code.
+        let next = detach();
+        gate.alarm.end_event_wait();
+        if let Some(due) = next {
+            self.cover_alarm(&mut gate, due);
         }
     }
 
@@ -230,11 +258,11 @@ impl Shared {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
                     let next = self.driver.rescue_alarms(batch);
                     gate.alarm.follow(next);
-                    drop(gate);
                     // An earlier callback can block; do not leave a later alarm to it alone.
                     if next.is_some() {
                         self.driver.attend(None);
                     }
+                    drop(gate);
                     task::deliver(batch.pending_wakers());
                     gate = state.lock().unwrap();
                     continue;
@@ -348,8 +376,10 @@ impl Shared {
                         // A sampled singleton is enough to call; theft rechecks under the queue lock.
                         self.offer(Pile::behind(worker, 1));
                     }
-                    self.driver.attend(None);
                     gate = state.lock().unwrap();
+                    if !gate.alarm.event_waiting() {
+                        self.driver.attend(None);
+                    }
                 }
                 Action::Collect if !first && self.driver.duty.is_used() => {
                     let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
@@ -380,6 +410,29 @@ impl Shared {
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_wait_covers_alarms_and_hands_them_back_before_leaving() {
+        let lookout = Lookout::new();
+        let due = later(watch_now(), Duration::from_millis(1));
+        lookout.begin_event_wait();
+        lookout.enroll_alarm(due, || panic!("already covered by the event wait"));
+        {
+            let mut gate = lookout.state.lock().unwrap();
+            assert!(!gate.alarm.pending());
+            gate.clock.resting = true;
+        }
+        lookout.end_event_wait(|| Some(due));
+        let mut gate = lookout.state.lock().unwrap();
+        assert!(
+            !gate.clock.resting,
+            "the replacement cover cannot stay at rest"
+        );
+        assert_eq!(
+            gate.alarm.wait_until(later(due, Duration::from_millis(10))),
+            due
+        );
+    }
 
     /// A stall right after a rest needs a baseline and one more look within 20 ms.
     #[test]

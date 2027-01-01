@@ -4,6 +4,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -15,11 +16,12 @@ from replacement_pilot import CELLS, STOCK, WINDOW, count_sample
 from swap_checks import help_sample
 
 ARMS = ('ritsu', 'tokio', 'before', 'after')
+DEADLINE_AWARE = '971ccad222be7efaa4b882f7f76b5a7d3da1201c6db10ee89d4051845b355af7'
 
 
-def built_pair(scratch, *, with_counts=True):
+def built_pair(scratch, *, with_counts=True, alarm_screen=False):
     def build(arm):
-        for counter in (False, True) if with_counts else (False,):
+        for counter in (False, True) if with_counts and arm != 'ring' else (False,):
             b.build_prototypes((b.CANDIDATE,), counters=counter)
             root = b.built(b.CANDIDATE, counter) / 'release'
             if counter:
@@ -30,6 +32,23 @@ def built_pair(scratch, *, with_counts=True):
 
     build('after')
     src = 'crates/ritsu-core-proto/src'
+    if alarm_screen:
+        paths = [Path(src) / name for name in ('driver.rs', 'runtime/lookout.rs', 'runtime/alarm_look.rs')]
+        saved = [path.read_bytes() for path in paths]
+        try:
+            for path in paths:
+                path.write_bytes(subprocess.check_output(['git', 'show', f'{DEADLINE_AWARE}:{path}']))
+            build('before')
+            driver = paths[0].read_text()
+            start = driver.index('        #[cfg(', driver.index('        if let Some(waiter) = crate::timers::deadline::hasten'))
+            end = driver.index('        if by.is_some() {', start)
+            paths[0].write_text(driver[:start] + driver[end:])
+            build('ring')
+        finally:
+            for path, original in zip(paths, saved, strict=True):
+                path.write_bytes(original)
+        subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
+        return
     patch = subprocess.check_output(['git', 'diff', '--binary', STOCK, 'HEAD', '--', src])
     if not patch:
         raise SystemExit('need a changed prototype')
@@ -41,9 +60,9 @@ def built_pair(scratch, *, with_counts=True):
     subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
 
 
-def report(out, scratch, cpus, host, *, half_only=False):
+def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
     def cmd(arm, binary):
-        if arm in ('before', 'after'):
+        if arm in ('before', 'after', 'ring'):
             return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / f'{arm}-{binary}', 'proto']
         return b.program(binary, arm)
 
@@ -75,6 +94,13 @@ def report(out, scratch, cpus, host, *, half_only=False):
                     raw = out / f'{cell}-{arm}-{tool}.log'
                     command = cmd(arm, 'counters' if tool == 'scheduler' else 'server')
                     run(cell, arm, 0, tool, lambda: count_sample(case, arm, cpus, scratch, tool, raw, command=command))
+            if alarm_screen:
+                for n in (1, 2):
+                    b.WARM = 0
+                    for arm in rotate(('before', 'after'), n):
+                        raw = out / f'{cell}-{arm}-strace-{n}.log'
+                        command = cmd(arm, 'server')
+                        run(cell, arm, n, 'strace', lambda: count_sample(case, arm, cpus, scratch, 'strace', raw, command=command))
             if cell == 'single-5000-64':
                 b.WARM = 500
                 for n in range(5):
@@ -88,7 +114,10 @@ def report(out, scratch, cpus, host, *, half_only=False):
 
         for work in () if half_only else ('sleep', 'http'):
             for n in range(3):
-                for arm in rotate(('ritsu', 'before', 'after'), n):
+                arms = ('ritsu', 'before', 'after')
+                if alarm_screen:
+                    arms = (*ARMS, 'ring') if work == 'sleep' else (*arms, 'ring')
+                for arm in rotate(arms, n):
                     exe = [scratch / f'http-{arm}', 'ritsu'] if work == 'http' and arm != 'ritsu' else cmd(arm, 'probe')
 
                     def calls():
@@ -97,6 +126,32 @@ def report(out, scratch, cpus, host, *, half_only=False):
                         return 500, {'syscalls': sum(value.values()), **value}
 
                     run(work, arm, n, 'strace-residual', calls)
+
+        if alarm_screen:
+            cpu_list = ','.join(map(str, cpus[0]))
+            for n in range(3):
+                for arm in rotate((*ARMS, 'ring'), n):
+                    command = ['taskset', '-c', cpu_list, *cmd(arm, 'probe')]
+
+                    def cpu_sample():
+                        elapsed = []
+                        for count in (500, 3000):
+                            before = resource.getrusage(resource.RUSAGE_CHILDREN)
+                            subprocess.run([*command, 'sleep', str(count)], check=True, timeout=60)
+                            after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                            cpu = after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime
+                            elapsed.append(round(cpu * 1e9))
+                        short, long = elapsed
+                        if long <= short:
+                            raise b.defaults.Failure('no positive CPU slope')
+                        return 2500, {'cpu_ns': long - short, 'cpu_500_ns': short, 'cpu_3000_ns': long}
+
+                    def lateness():
+                        output = subprocess.check_output([*command, 'sleep-lateness', '1000'], text=True, timeout=60)
+                        return 1000, {'latest_lateness_ns': int(output.strip())}
+
+                    run('sleep', arm, n, 'cpu', cpu_sample)
+                    run('sleep', arm, n, 'lateness', lateness)
 
         quota = Path(os.environ['BASELINE_SERVER_CGROUP'])
         cells = (('help-half-cpu', quota),) if half_only else (('help-one-cpu', None), ('help-half-cpu', quota))
@@ -129,6 +184,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--half-only', action='store_true', help='retry only the half-CPU hold diagnostic')
     mode.add_argument('--sleep-trace', action='store_true', help='trace thread roles in the original sleep probe')
+    mode.add_argument('--alarm-screen', action='store_true', help='compare event-cover alarm arms, with serial sleep CPU and lateness')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     cpus = b.processors()
@@ -144,10 +200,10 @@ def main():
         b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory)
-        built_pair(scratch, with_counts=not args.half_only)
+        built_pair(scratch, with_counts=not args.half_only, alarm_screen=args.alarm_screen)
         if not args.half_only:
-            attempt2_http.build_pair(scratch)
-        return report(args.out, scratch, cpus, args.host, half_only=args.half_only)
+            attempt2_http.build_pair(scratch, deadline_aware=DEADLINE_AWARE if args.alarm_screen else None)
+        return report(args.out, scratch, cpus, args.host, half_only=args.half_only, alarm_screen=args.alarm_screen)
 
 
 if __name__ == '__main__':

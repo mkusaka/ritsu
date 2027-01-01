@@ -49,8 +49,27 @@ def port(public, prototype):
     text = replace(text, '    pub(crate) fn new(workers:', moved(method) + '    pub(crate) fn new(workers:')
     first = '        let end = |one| self.duty.remove(one);'
     text = replace(text, first, moved(span(latest, '        self.collect_timers(scratch);\n    }', first)) + first)
+    event_cover = '    fn begin_event_wait(&self)' in latest
+    alarm = latest[latest.index('    pub(crate) fn alarm('):]
+    enroll = '        if let Some(lookout) = &self.alarm_lookout' if event_cover else '        if first\n            && current.is_some()'
     text = replace(text, '        // Only the first timer of a store can be the first thing that needs a waiter.\n',
-                   moved(span(latest, '        if first\n            && current.is_some()', '        if by.is_some() {')))
+                   moved(span(alarm, enroll, '        if by.is_some() {')))
+    if event_cover:
+        text = replace(text, '    events: Vec<Event>,', '    events: Vec<Event>,\n    returned_events: bool,')
+        text = replace(text, '            events: Vec::new(),', '            events: Vec::new(),\n            returned_events: false,')
+        text = replace(text, '    pub(crate) fn collect(&self, scratch: &mut Scratch) {\n',
+                       '    pub(crate) fn collect(&self, scratch: &mut Scratch) {\n        scratch.returned_events = false;\n')
+        event = '        } else if !scratch.events.is_empty() {'
+        text = replace(text, event, event.replace('!scratch.events', 'scratch.returned_events || !scratch.events'))
+        signal = '        !scratch.events.is_empty()\n            || self'
+        text = replace(text, signal, '        scratch.returned_events\n            || !scratch.events.is_empty()\n            || !scratch.wakers.is_empty()\n            || self')
+        wait = '            self.queue.wait(raw, events, false, first, limit);'
+        native = moved(span(latest, '    fn begin_event_wait(&self)', '    pub(crate) fn split_wait'))
+        native = native[:native.rindex('    #[cfg(')]
+        text = replace(text, '    /// Wait in the queue, or for the bell', native + '    /// Wait in the queue, or for the bell')
+        text = replace(text, wait, '            self.begin_event_wait();\n' + wait)
+        fetched = '            crate::moving_core::metrics::fetched(events.len(), scratch.capacity);'
+        text = replace(text, fetched, fetched + '\n            self.end_event_wait(scratch);')
     file.write_text(text)
 
     file = public / 'runtime/lookout.rs'
@@ -69,10 +88,13 @@ def port(public, prototype):
     text = replace(text, span(text, '            while !gate.stopped', '            #[cfg(feature = "counters")]\n            if action'),
                    moved(span(latest, '            let regular = later(start, interval);', '            #[cfg(feature = "counters")]\n            if action')))
     text = replace(text, 'while gate.resting', 'while gate.clock.resting').replace('gate.sleepers', 'gate.clock.sleepers')
+    if event_cover:
+        text = replace(text, '                    self.driver.attend(None);\n                    gate = state.lock().unwrap();',
+                       '                    gate = state.lock().unwrap();\n                    if !gate.alarm.event_waiting() {\n                        self.driver.attend(None);\n                    }')
     file.write_text(text)
 
 
-def build_pair(scratch):
+def build_pair(scratch, *, deadline_aware=None):
     tree = scratch / 'public'
     tree.mkdir()
     tar = subprocess.check_output(['git', 'archive', PUBLIC])
@@ -81,7 +103,21 @@ def build_pair(scratch):
     cwd = tree / 'perf/baseline'
     exe = cwd / 'target/release/probe'
     subprocess.run(args, cwd=cwd, check=True)
-    shutil.copy2(exe, scratch / 'http-before')
-    port(tree / 'crates/ritsu/src/core', b.ROOT.parent / 'crates/ritsu-core-proto/src')
+    public = tree / 'crates/ritsu/src/core'
+    shutil.copy2(exe, scratch / ('http-ring' if deadline_aware else 'http-before'))
+    if deadline_aware:
+        paths = [Path(name) for name in ('driver.rs', 'runtime/lookout.rs', 'runtime.rs')]
+        saved = [(public / path).read_bytes() for path in paths]
+        prior = scratch / 'deadline-aware'
+        (prior / 'runtime').mkdir(parents=True)
+        for path in (*paths, Path('runtime/alarm_look.rs')):
+            data = subprocess.check_output(['git', 'show', f'{deadline_aware}:crates/ritsu-core-proto/src/{path}'])
+            (prior / path).write_bytes(data)
+        port(public, prior)
+        subprocess.run(args, cwd=cwd, check=True)
+        shutil.copy2(exe, scratch / 'http-before')
+        for path, data in zip(paths, saved, strict=True):
+            (public / path).write_bytes(data)
+    port(public, b.ROOT.parent / 'crates/ritsu-core-proto/src')
     subprocess.run(args, cwd=cwd, check=True)
     shutil.copy2(exe, scratch / 'http-after')

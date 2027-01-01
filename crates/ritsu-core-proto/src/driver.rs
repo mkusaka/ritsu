@@ -151,6 +151,7 @@ pub(crate) struct Scratch {
     capacity: usize,
     raw: Buffer,
     events: Vec<Event>,
+    returned_events: bool,
     wakers: Vec<Waker>,
 }
 impl Scratch {
@@ -160,6 +161,7 @@ impl Scratch {
             capacity: events,
             raw: Queue::buffer(events),
             events: Vec::new(),
+            returned_events: false,
             wakers: Vec::new(),
         }
     }
@@ -239,6 +241,7 @@ impl Driver {
     }
 
     pub(crate) fn collect(&self, scratch: &mut Scratch) {
+        scratch.returned_events = false;
         if !scratch.events.is_empty() {
             #[cfg(feature = "counters")]
             crate::metrics::useful();
@@ -309,6 +312,30 @@ impl Driver {
         }
     }
 
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    fn begin_event_wait(&self) {
+        if let Some(lookout) = &self.alarm_lookout {
+            lookout.begin_event_wait();
+        }
+    }
+
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    fn end_event_wait(&self, scratch: &mut Scratch) {
+        if let Some(lookout) = &self.alarm_lookout {
+            lookout.end_event_wait(|| {
+                let first = self.timers.first();
+                if first.is_some_and(|due| due <= sys::time::now()) {
+                    let had_events = !scratch.events.is_empty();
+                    self.collect(scratch);
+                    scratch.returned_events = had_events;
+                    self.timers.first()
+                } else {
+                    first
+                }
+            });
+        }
+    }
+
     #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
     pub(crate) fn split_wait(&self) -> io::Result<std::os::fd::OwnedFd> {
         self.queue.split_wait()
@@ -321,6 +348,7 @@ impl Driver {
         limit: Option<Instant>,
         scratch: &mut Scratch,
     ) {
+        self.begin_event_wait();
         self.queue.wait_private(
             park,
             &mut scratch.raw,
@@ -329,6 +357,7 @@ impl Driver {
             self.descriptors.is_some(),
         );
         self.look_owned(scratch);
+        self.end_event_wait(scratch);
     }
 
     /// Wait in the queue, or for the bell of this worker, until it is rung, an event comes or a
@@ -351,9 +380,13 @@ impl Driver {
                 crate::metrics::fetched(events.len(), scratch.capacity);
                 return;
             }
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+            self.begin_event_wait();
             self.queue.wait(raw, events, false, first, limit);
             #[cfg(feature = "counters")]
             crate::metrics::fetched(events.len(), scratch.capacity);
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+            self.end_event_wait(scratch);
         } else {
             let is_parked = || self.duty.is_parked(worker);
             self.bells[worker].0.wait(is_parked, limit, scratch);
@@ -381,7 +414,7 @@ impl Driver {
         use crate::metrics::{wake, Wake};
         wake(if stopping {
             Wake::Stop
-        } else if !scratch.events.is_empty() {
+        } else if scratch.returned_events || !scratch.events.is_empty() {
             Wake::Event
         } else if self.has_events(scratch) {
             Wake::Timer
@@ -396,7 +429,9 @@ impl Driver {
 
     /// Whether the last wait has brought an event, or a timer is due.
     pub(crate) fn has_events(&self, scratch: &Scratch) -> bool {
-        !scratch.events.is_empty()
+        scratch.returned_events
+            || !scratch.events.is_empty()
+            || !scratch.wakers.is_empty()
             || self
                 .timers
                 .first()
@@ -562,13 +597,10 @@ impl Driver {
             }
         }
         #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
-        if first
-            && current.is_some()
-            && self
-                .alarm_lookout
-                .as_ref()
-                .is_some_and(|lookout| self.duty.waiter().is_none() && lookout.enroll_alarm(due))
-        {
+        if let Some(lookout) = &self.alarm_lookout {
+            if first {
+                lookout.enroll_alarm(due, || self.attend(by));
+            }
             return alarm;
         }
         // Without a lookout deadline, keep the original route to a worker.

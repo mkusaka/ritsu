@@ -259,6 +259,46 @@ for earlier uncovered alarms when a peer can take it. That avoids a
 second wake path in that case but is not yet a claim that sleep reaches
 the present core's count. No Xeon or ARM64 burst work is included here.
 
+### Event-waiter alarm cover pilot
+
+A role bit alone does not promise a wait: an ordinary nonblocking look also
+holds it. The shared driver instead commits at the blocking wait, including
+the split Linux wait, before arming the queue. Registrations retain queue
+rearm (or the existing interrupt for a queue that cannot be rearmed). Under
+the lookout gate, a committed event wait supersedes the lookout deadline. A
+wait already entered for an earlier uncovered alarm may finish normally;
+no second wait or worker bell is requested for it once covered. For an
+earlier uncovered alarm, the existing attendance call can select a sleeper.
+That request is not itself a committed wait, so the lookout still records
+coverage until the queue takes over. A genuinely later alarm can use an
+already committed lookout wait without ringing a peer.
+
+On return, while still holding the role, detach due events and alarms in the
+existing order and put the next future deadline back under the lookout gate.
+If the lookout is resting, publishing the deadline must also break rest.
+Only the normal worker path invokes the detached wakers, after releasing the
+gate and role. An unrelated wake does not justify dropping the next deadline.
+The [boundary model](../scripts/models/local_alarm_cover.py) and existing
+[Loom controls](../crates/ritsu-core-proto/tests/lookout_park.rs) treat
+committed service as immediate. The missing rest handoff can add at least
+8,999 µs in that model; neither it nor the source guards prove native
+scheduling, callback completion or a platform timing bound.
+
+**Before measurement:** compare three free Linux hosts per architecture,
+with present, Tokio, registration attendance and the previous deadline-aware
+arm on each host. The latter two use the same integrated build except for
+the alarm overlay; the private timed bell was never built and has no timing.
+Use three rotated sleep pairs per host: trace 500 and 1,000 sleeps for calls,
+measure untraced process user plus system CPU at 500 and 3,000 sleeps, and
+observe the latest resumption after the requested deadline in a separate
+1,000-sleep sample. Use paired in-host medians, report the host range and keep
+the worst observed lateness separate from a guarantee. Rehearse actual
+HTTP/1.1 with only the alarm path moved into the fixed public overlay. The
+screen requires ≤2.7 calls per 1 ms sleep and ≤6.8 per request; 2.1 and 6.2 are
+stretch goals. In both echo cells require zero timer arms and no increase
+outside the same-host before arm's three-repeat spread. Require every held
+probe p99 ≤3 ms with no lost work and actual half-CPU throttling. A missing arm or control gives no verdict. This is not stage 1.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

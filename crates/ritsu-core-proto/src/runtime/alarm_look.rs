@@ -10,6 +10,7 @@ pub(super) enum Enroll {
 pub(super) struct AlarmLook<T> {
     next: Option<T>,
     due: Option<T>,
+    event_waiting: bool,
 }
 
 impl<T: Copy + Ord> AlarmLook<T> {
@@ -17,6 +18,38 @@ impl<T: Copy + Ord> AlarmLook<T> {
         Self {
             next: None,
             due: None,
+            event_waiting: false,
+        }
+    }
+
+    pub(super) fn begin_event_wait(&mut self) {
+        debug_assert!(!self.event_waiting);
+        self.event_waiting = true;
+        self.due = None;
+    }
+
+    pub(super) fn end_event_wait(&mut self) {
+        debug_assert!(self.event_waiting);
+        self.event_waiting = false;
+    }
+
+    pub(super) fn event_waiting(&self) -> bool {
+        self.event_waiting
+    }
+
+    pub(super) fn covers(&self, due: T) -> bool {
+        self.event_waiting || self.due.is_some_and(|old| old <= due)
+    }
+
+    /// Remember an uncovered alarm even if the lookout has not entered a timed wait.
+    pub(super) fn cover(&mut self, due: T) -> bool {
+        debug_assert!(!self.event_waiting);
+        self.due = Some(self.due.map_or(due, |old| old.min(due)));
+        if self.next.is_some_and(|next| due < next) {
+            self.next = Some(due);
+            true
+        } else {
+            false
         }
     }
 
@@ -28,12 +61,9 @@ impl<T: Copy + Ord> AlarmLook<T> {
     }
 
     pub(super) fn enroll(&mut self, due: T) -> Enroll {
-        let Some(next) = self.next else {
-            return Enroll::Direct;
-        };
-        self.due = Some(self.due.map_or(due, |old| old.min(due)));
-        if due < next {
-            self.next = Some(due);
+        if self.next.is_none() {
+            Enroll::Direct
+        } else if self.cover(due) {
             Enroll::Shorten
         } else {
             Enroll::Waiting

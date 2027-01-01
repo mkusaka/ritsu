@@ -44,13 +44,14 @@ jobs:
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu; strace -V; perf version; } > results/environment.txt
           if [[ "$GROUP" == sleep-trace ]]; then
             python3 perf/attempt2_base.py --host "$HOST" --out results --sleep-trace
-          elif [[ "$GROUP" == base || "$GROUP" == base-half ]]; then
+          elif [[ "$GROUP" == base || "$GROUP" == base-half || "$GROUP" == alarm-screen ]]; then
             group=$(sudo mktemp -d /sys/fs/cgroup/ritsu-base.XXXXXX)
             trap 'sudo rmdir "$group"' EXIT
             sudo chmod 0755 "$group"
             printf '50000 100000\n' | sudo tee "$group/cpu.max" >/dev/null
             extra=()
             if [[ "$GROUP" == base-half ]]; then extra+=(--half-only); fi
+            if [[ "$GROUP" == alarm-screen ]]; then extra+=(--alarm-screen); fi
             BASELINE_SERVER_CGROUP="$group" python3 perf/attempt2_base.py --host "$HOST" --out results "${extra[@]}"
           else
             python3 perf/replacement_pilot.py "$GROUP" --host "$HOST" --out results

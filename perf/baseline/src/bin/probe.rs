@@ -31,6 +31,17 @@ fn any_port() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 0))
 }
 
+async fn sleep_lateness<F: Future<Output = ()>>(count: usize, sleep: impl Fn(Duration) -> F) {
+    let delay = Duration::from_millis(1);
+    let mut latest = Duration::ZERO;
+    for _ in 0..count {
+        let due = std::time::Instant::now() + delay;
+        sleep(delay).await;
+        latest = latest.max(std::time::Instant::now().saturating_duration_since(due));
+    }
+    println!("{}", latest.as_nanos());
+}
+
 fn until_closed() {
     std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
 }
@@ -147,6 +158,10 @@ mod on_ritsu {
                 runtime.spawn(server).ok().unwrap().detach();
                 until_closed();
             }
+            "sleep-lateness" => {
+                let task = runtime.spawn(sleep_lateness(count, sleep));
+                runtime.block_on(task.ok().unwrap()).unwrap();
+            }
             "sleep" => {
                 let task = runtime.spawn(async move {
                     for _ in 0..count {
@@ -215,6 +230,10 @@ mod on_tokio {
             "echo" | "accept" => {
                 runtime.spawn(accept());
                 until_closed();
+            }
+            "sleep-lateness" => {
+                let task = runtime.spawn(sleep_lateness(count, sleep));
+                runtime.block_on(task).unwrap();
             }
             "sleep" => {
                 let task = runtime.spawn(async move {
@@ -626,6 +645,10 @@ mod on_proto {
             "echo" | "accept" => {
                 runtime.spawn(accept()).detach();
                 until_closed();
+            }
+            "sleep-lateness" => {
+                let task = runtime.spawn(sleep_lateness(count, sleep));
+                runtime.block_on(task).unwrap();
             }
             "sleep" => {
                 let task = runtime.spawn(async move {

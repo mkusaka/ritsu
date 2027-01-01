@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boundary model for handing one 1 ms alarm to a private bell.
+"""Boundary model for handing off one 1 ms alarm.
 
 A cover is a committed alarm or request, not a worker's role bit. Service
 is instantaneous when a committed deadline is reached. This checks the
@@ -16,26 +16,32 @@ class Cover:
     event: bool = False
     bell: bool = False
     lookout: int = SLOW
+    resting: bool = False
 
     def service(self):
-        return min(self.lookout, DUE if self.event or self.bell else SLOW)
+        # Even granting a 10 ms rescue to a lookout that was left resting.
+        return min(SLOW if self.resting else self.lookout, DUE if self.event or self.bell else SLOW)
 
 
 def transfers(state, fault):
     if not state.event:
         yield 'event waiter commits the timer', replace(state, event=True)
     else:
-        uncovered = not state.bell and state.lookout > DUE
+        uncovered = not state.bell and (state.resting or state.lookout > DUE)
         look = DUE if uncovered and fault != 'event leaves without a handoff' else state.lookout
-        yield 'event waiter leaves', replace(state, event=False, lookout=look)
+        rest = state.resting and (not uncovered or fault == 'event leaves while lookout rests')
+        yield 'event waiter leaves', replace(state, event=False, lookout=look, resting=rest)
+        if not state.resting:
+            yield 'lookout rests under event coverage', replace(state, lookout=SLOW, resting=True)
     if not state.bell:
         # A private nap need not install a duplicate timer if the event waiter covers it.
         if not state.event:
             yield 'owner commits a private deadline', replace(state, bell=True)
     else:
-        uncovered = not state.event and state.lookout > DUE
+        uncovered = not state.event and (state.resting or state.lookout > DUE)
         look = DUE if uncovered and fault != 'owner wakes without a handoff' else state.lookout
-        yield 'unrelated wake ends the private deadline', replace(state, bell=False, lookout=look)
+        yield 'unrelated wake ends the private deadline', replace(state, bell=False, lookout=look,
+                                                                 resting=state.resting and not uncovered)
     if state.event or state.bell:
         yield 'lookout releases its duplicate cover', replace(state, lookout=SLOW)
 
@@ -60,7 +66,8 @@ def main():
     assert witness(start) is None
     for fault, initial in [('wait for the registering worker to park', Cover()),
                            ('event leaves without a handoff', Cover(event=True)),
-                           ('owner wakes without a handoff', Cover(bell=True))]:
+                           ('owner wakes without a handoff', Cover(bell=True)),
+                           ('event leaves while lookout rests', Cover(event=True, resting=True))]:
         waits, late = witness(initial, fault)
         assert late == 8_999, (fault, waits, late)
         print(f'Rejected {fault}: {"; ".join(waits) or "owner can still be in its poll"}; {late} us late')
