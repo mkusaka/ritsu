@@ -265,17 +265,18 @@ Tokio only. The better of these two is the measure for that value in that cell, 
   fast control's series p99. These are sampling and screen targets, not bounds
   under arbitrary scheduling. CPU is not bought with a worse ordinary p99.
 - **Shared only.** Worker-owned queues cannot qualify until their [help path is repaired](task-core-swap-checks.md#opt-in-candidate).
-  **Proved:** with `watched=false`, the nearest turning predecessor with `d` stable intervening rows attempts within `d + 2` due looks.
-  Only an actual observation confirms the owner's unchanged turn. A due nap return enters patrol; the busy clock stride is 1 with a source or timer, otherwise 32.
-  With `m` stability cuts, at most `(m + 1)(d + 1)` responsible due looks can miss, for `d` the maximum across intervals.
-  The [temporal lemma](../crates/verus-async/temporal/patrol_service.rs) gives eventual service in a stable busy suffix under weak fairness of due looks.
-  A continuously mixed lookout confirms in at most two eligible samples; ordinary parking is entered only after a search.
-  **Searched:** the [two-worker clock search](core-park-proof.md#one-task-behind-a-blocked-turn) and selected-helper wake/park orderings are finite models.
-  A confirmation is not a ring: the full link through pending claims, native wake delivery and service of that offer remains open.
-  **Assumed:** `T` bounds a helper turn, `S` runnable-thread resumption, and `W` each foreign callback on the lookout, with fair locks and visible marks.
-  With a bound `G = 1 ms + cT + S` on every responsible due-look gap, the finite-cut patrol estimate is `((m + 1)(d + 1) + 1)G`; that gap premise is not proved across parks and handoffs.
-  **No collective wall-time bound in these parameters:** a [shared test](../crates/ritsu-core-proto/src/runtime/lookout.rs) leaves the child queued through 128 serial timer callbacks.
-  The time between looks must budget the entire batch, not just `W`. See the [proof and counterexample record](progress.md#2027-01-01--shared-patrol-proofs-and-the-lookout-batch-budget).
+  **Proved:** with `watched=false`, the stable busy predecessor with `d` intervening rows attempts within `d + 2` due looks; a due nap return patrols.
+  Across `m` stability cuts the failed-look budget is `(m+1)(d+1)` for maximum `d`; [weak fairness gives progress in a stable busy suffix](../crates/verus-async/temporal/patrol_service.rs).
+  A continuously mixed lookout confirms within two eligible samples. A selected `Wake` is forwarded to its seat; ordinary repark is preceded by search.
+  [iRC11 `core_token::coalesced`](../crates/verus-memory/irc11/core_token.rs) supplies single-seat park/notification order, not scheduling or task service.
+  **Searched:** finite two- and three-thread wake/park cases preserve the queue offer and reject dropping the selected wake.
+  The handoff is **not unique or durable**: concurrent callers can select two helpers, and a helper can clear its claim on local work without a search.
+  The offer stays queued for later service; retirement clears the search mark, and stopping the runtime does not promise another steal.
+  **Assumed:** `T` bounds a helper turn, `S` runnable resumption, `W` one callback, with visible marks and fair locks; a time estimate also needs bounded native step/lock cost `L`.
+  Conditional patrol estimate: `[(m+1)(d+1)+1](1 ms+cT+S)` if each responsible due-look gap is bounded; `c=1` with a source/timer, else `32`.
+  One uninterrupted mixed episode with immediate search would cost at most `2(10 ms+S+L+BW)+S+T`, with `B` callbacks per lookout iteration.
+  **No combined wall-time guarantee:** neither socket waiter fanout nor due timer detachment has a fixed `B`; a ring does not promise that search.
+  See [callback paths, an unbuilt cap, and claim counterexamples](progress.md#2027-01-01--lookout-batch-and-claim-closure).
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.

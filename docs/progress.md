@@ -4949,3 +4949,63 @@ runtime::lookout::tests::a_due_timer_batch_delays_shared_help_beyond_one_callbac
 -- --exact --nocapture`. These timings are from a controlled schedule, not a
 performance benchmark. The [public callback rule](runtime.md#a-waker-must-not-block)
 links the locked Tokio 1.55.0 driver call chain for comparison.
+
+## 2027-01-01 — Lookout batch and claim closure
+
+**There is no fixed callback limit `B`.** The shared normal-return `Rest`,
+`Stop` and mixed `Wait` branches of `Shared::keep_watch` do not dispatch
+callback batches; `Collect` calls `Driver::rescue` once. The experimental
+owned branch of `Wait`/`Collect` can collect several drivers into one
+vector. In either layout a kernel event buffer only bounds event records
+(default 128, configurable), not the callbacks they produce:
+
+| Work | Production cut | Callback count |
+| --- | --- | --- |
+| Timers | `Driver::collect` → `Timers::take_due` → `Waiting::fire` | One per due timer, draining all stores. The 128-timer test needs only one owner turn; the store credit and a worker count are not timer limits. |
+| Sockets | `Driver::collect` → `Readiness::report` → `edge` → `Table::take_all` → `Woken::append` | One per waiter on every reported side. The `Few` table has one slot per side, but `Many` moves the whole row; even one event can contribute many wakers. |
+| Both | `Driver::rescue` → `task::deliver` | Every detached socket and timer waker; the counts add. Normal delivery is sequential and does not return to the lookout between callbacks. |
+
+The smallest unbuilt cap is to retain the detached FIFO tail and run at
+most `B` callbacks after each help decision, checking for help again
+before the next slice. Transfer the tail to shutdown ownership rather
+than dropping it or invoking it inline at lookout stop. The cost is a
+pending queue retaining `O(Q)` wakers, one dequeue and isolated waker
+call per item, and about `ceil(Q/B)` decision rounds for a backlog of `Q`
+with no arrivals. This moves notification latency to the tail. An
+illustrative `B=32` gives at most 32 ordinary wake calls per slice (not a
+nanosecond estimate), or 32 ms of callbacks for `W=1 ms`. This does not
+bound detachment, allocation, locking or OS service; a full deadline also
+needs a bound on those costs, possibly by slicing the producers too.
+The candidate has not been changed or benchmarked for this proposal.
+
+**A selected park notification is not a victim-specific search claim.**
+`python3 scripts/premise-links.py help-claim` links the confirmed queue to
+`Shared::offer`, checks that `Shared::call` forwards a `Wake`, and checks
+that `Shared::wake` rings only the returned seat. The token premise is
+[iRC11 `core_token::coalesced`](../crates/verus-memory/irc11/core_token.rs):
+that proof gives the order and visibility for a single seat. No actual
+bell delivery follows from it. `Duty::found` clears the selected search
+mark without changing the offer bit, including before polling unrelated
+local work and on entry to `retire`. A panic from the unrelated poll is
+caught after that clear; an unexpected worker unwind aborts the process.
+Retirement follows runtime stopping and does not service the victim.
+The offer remains published until the locked queue is empty, but no
+one-to-one search obligation is transferred. A later mixed sample can
+retry the call; a distinct live helper can also steal.
+
+`a_called_helper_can_run_local_work_without_searching_the_offer` runs real
+workers: the first claimed seat runs pinned work, the spare stays parked,
+and the victim still holds the child. Driving the next confirmation
+lets the spare take it. `call_loom` also finds two concurrent calls for
+the same offered queue choosing two distinct parked seats; one token is
+not rung twice. `offer_shuttle` exhausts the two-thread confirmation and the three-thread
+independent-notice cuts using production arming, Duty, marks and token
+code. It rejects the control that discards the selected `Wake`. Loom's
+weaker cross-word `SeqCst` modeling admits a double miss in the publish/enter
+cut; the positive search uses Shuttle. The two-thread case explores 1,980
+schedules. The full three-thread cut explored 1,565,678 schedules; it is
+opt-in (`--test offer_shuttle confirmation_notice_and_park_all_race --
+--ignored --exact --nocapture`) so ordinary checks use the smaller race
+between notices after the park. These are finite cuts, not a search of
+all scheduler histories or proof of victim-specific handoff. Both earlier
+callback tests stay.

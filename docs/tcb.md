@@ -824,9 +824,12 @@ exercise exit and detached callback lifetime. A timely wake additionally
 requires scheduling, returning callbacks and available resources; none of
 those are verifier contracts. The maximum time `W` of one user waker or
 waker destructor is not the cost of a lookout iteration. The timer store
-can detach every due timer into one batch, and the lookout invokes that
-batch serially before its next sample. A wall-time guarantee also needs a
-bound on the whole batch and on native operation service.
+can detach every due timer, and one socket event can detach every waiter
+on a reported side. The lookout invokes the batch serially before its next
+sample. A wall-time guarantee needs a bound on the whole batch and on
+native operation service. The [claim cut](core-skipped-wakes.md#open-the-muted-call-for-spare-work)
+checks routing of a selected wake with the iRC11 seat premise, not a unique
+helper or a durable obligation to search a particular queue.
 
 ### Recent ownership and service boundaries
 

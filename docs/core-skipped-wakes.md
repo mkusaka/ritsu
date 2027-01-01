@@ -59,15 +59,23 @@ the first still searches. That worker finds work, stops searching and calls nobo
 permits this: whoever offers has "found that one searches already".
 
 `an_offer_during_a_search_is_not_forgotten` has two such turns that wait for each other's children.
-With the watcher every schedule it tries ends. Without the watcher the first seed is stuck, with work
-in the queues of two blocked workers and one worker asleep. A runtime without a watcher exists only for
-tests, so no work is lost, but the second offer can wait for the next look of the watcher. A call when
+With the watcher every schedule it tries ends. The control without either periodic rescue path gets
+stuck on its first seed, with work in the queues of two blocked workers and one worker asleep. The
+shared candidate has `watched=false` but still has an adaptive lookout. Its second offer can wait
+for a later mixed sample. A call when
 a searcher finds work and other offers remain would close that gap for the price of a wake.
 The opt-in trial at `2b4d9fb1` does that before the searcher polls. In a
 single-thread replay of paired offers it added half a wake and one queue lock
 per reply; when the offer was stale it also added a futile search. No native
 latency or CPU result is available. Keep the watcher and the default; compare
 the slower of the two child starts, not just the first offer.
+
+The [shared claim check](progress.md#2027-01-01--lookout-batch-and-claim-closure)
+connects confirmation to the seat token, using [iRC11 `core_token::coalesced`](../crates/verus-memory/irc11/core_token.rs).
+It does not prove a durable search right. The real search mark can be
+cleared on local work or retirement while the victim's offer remains.
+Two concurrent callers can also select distinct sleepers for the same
+queue; the single-ring guarantee concerns one park token, not one offer.
 
 ## Repeat
 
