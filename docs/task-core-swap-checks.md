@@ -186,7 +186,7 @@ counterexample means simply omitting its signal is not a repair. The
 x86-64 Xeon 6975P-C still had a tail on the new base (5.090× → 4.613×
 present); the other two hosts were at 0.895× and 1.042× after. Do not use
 the three-host median to close B. No attempt 2 freeze follows from these
-results.
+results. See the [per-host distributions and Xeon diagnostic](single-tail.md).
 
 ### Private-bell timer handoff review
 

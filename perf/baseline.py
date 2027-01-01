@@ -1546,7 +1546,7 @@ def main():
     global WORKERS, PACED_WINDOW
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("group", choices=["counts", "micro", "overload", "capacity", "swap", "quota", "quota-trace", *SOCKETS, "plan", "report", "tighten",
-                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost", "busy-trace"])
+                                          "prototype-counts", "prototype-work", "prototype-scaling", "threads", "instructions", "profile", "alarm", "any", "dissect", "compare", "h1cost", "busy-trace", "single-trace"])
     parser.add_argument("root", nargs="?", type=Path, help="artifacts to report, or counts.csv")
     parser.add_argument("--out", type=Path, default=Path("baseline-results"))
     parser.add_argument("--rounds", type=int, default=5)
@@ -1633,6 +1633,9 @@ def main():
         return tighten(options.root)
     if options.rounds < 1:
         parser.error("rounds must be positive")
+    if options.group == "single-trace":
+        import single_trace
+        return single_trace.measure(sys.modules[__name__], options)
     if options.group == "busy-trace":
         import busy_worker
         return busy_worker.measure(sys.modules[__name__], options)

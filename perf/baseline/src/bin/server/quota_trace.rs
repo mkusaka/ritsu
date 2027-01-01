@@ -26,7 +26,8 @@ thread_local! {
     static LOG: (i32, Log) = {
         let tid = gettid().as_raw_pid();
         let path = directory().unwrap().join(format!("server-{tid}.bin"));
-        let log = Arc::new(Mutex::new(BufWriter::with_capacity(64 * 1024, File::create(path).unwrap())));
+        // Keep the whole single-arrival trace (12,500 exchanges plus setup) off disk until quit.
+        let log = Arc::new(Mutex::new(BufWriter::with_capacity(2 << 20, File::create(path).unwrap())));
         LOGS.lock().unwrap().push(log.clone());
         (tid, log)
     };

@@ -528,6 +528,8 @@ onto `main` by this record.
 | `exp/replacement-candidate-2` | `0445` | adopted: Allow a single HTTP mutation slice on dispatch, mark ambiguous operators in mutation keys, and enable retained readiness when swapping that file | The fifth nightly failed six gates with 28 new survivors, including a swap hidden by a feature and a separate caught operator sharing a survivor key, so a narrow rerun and a precise exception are preferable to four HTTP shards and a whole-line exception. [Triage](checking.md#nightly-mutation-triage-2027-01-01) |
 | `exp/replacement-candidate-2` | `0446` | adopted: Wait for the HTTP/2 transport to close in protocol cells | A Tokio reference smoke checked all six replies but recorded one broken pipe on teardown, so the harness waits for the connection driver as well as the dispatcher without suppressing server errors. [Teardown](progress.md#2027-01-01--observe-complete-http2-teardown-in-protocol-cells) |
 | `exp/replacement-candidate-2` | `0453` | rejected: Carry the registrar's own alarm on its private bell instead of keeping the shared wait | The serial traces used a blocking event-queue wait and one timerfd arm per sleep on both architectures, so making the private wait help would require a new role bypass and deadline handoffs before callbacks, and delaying the first signal until the owner parks allows the 8,999 µs late schedule. [Private-bell review](task-core-swap-checks.md#private-bell-timer-handoff-review) |
+| `exp/xeon-tail` | `0453` | Rejected | [Wake-path trace](single-tail.md#where-the-time-went): in 1,552 of 1,721 slow replies the already waiting worker spent over half the reply in the kernel wake path. Present with one worker reached 251–254 µs without a handoff. |
+| `exp/xeon-tail` | `0454` | Rejected | [Placement controls](single-tail.md#change-the-waiter-not-the-binary): idle-priority loops raised shared p99 to 821–961 µs, and one CPU brought it below 32 µs but raised CPU per reply by 15–16%. |
 | `exp/task-cell-review` | `0452` | Rejected | Boxing just the future added an allocation and 11.9% resident bytes. |
 | `exp/task-cell-review` | `0453` | Rejected | The erased proof cell skipped last-release destruction. |
 | `exp/task-cell-review` | `0454` | Rejected | The safe mutex handoff added four turn RMW and 25% resident bytes. |
@@ -542,7 +544,6 @@ The cost and correctness comparisons for `0452`–`0456` are on the
 [task-cell page](task-core-prototype.md#six-native-send-task-cells) at
 `d13c00e3`; the public repairs and remaining work are in the
 [public switch summary](task-core-swap-checks.md#public-switch-counts-and-coverage).
-
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.

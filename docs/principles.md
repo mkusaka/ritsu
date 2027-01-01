@@ -188,6 +188,8 @@ halved the loop when compiled as one unit, but went through the stack in the lib
 
 **Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.
 
+**Time the wake itself.** On [Xeon guests](single-tail.md#where-the-time-went) the interval from `sched_waking` to `sched_wakeup` averaged 159 µs on slow replies, before the worker was reported runnable. A trace starting at `sched_wakeup` misses it. Compare the same executable with itself and count consecutive uses of the same waiter: a shared driver and two fixed owners can expose different wake costs at the same arrival rate.
+
 **Separate waking from running.** An epoll waiter can be awake in the kernel while the runtime still counts it as parked. In the [handoff traces](one-cpu-handoff.md), two waiters slept about 10 µs at median but then waited 87 versus 678 µs to run. Count compute boundaries crossed after the wake, and switches without a sleep, before changing who rings a bell. An earlier switch alone need not drain the old backlog.
 
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).

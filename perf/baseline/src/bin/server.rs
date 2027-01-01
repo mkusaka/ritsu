@@ -79,10 +79,7 @@ fn answer() {
     word ^= word >> 31;
     if word.is_multiple_of(every) {
         let long = Duration::from_micros(1000 + (word >> 32) % 4000);
-        let start = Instant::now();
-        while start.elapsed() < long {
-            std::hint::spin_loop();
-        }
+        compute(long);
     }
 }
 
