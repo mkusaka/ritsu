@@ -379,6 +379,127 @@ fn migrated_task_delivers_hostile_callbacks_on_its_new_worker() {
 }
 
 #[test]
+#[cfg(not(miri))]
+fn half_queue_steal_keeps_abort_drop_and_panic_on_one_right() {
+    struct PanicWake(mpsc::Sender<usize>);
+    impl Wake for PanicWake {
+        fn wake(self: Arc<Self>) {
+            self.0.send(current().unwrap().home.worker).unwrap();
+            panic!("join callback on the thief");
+        }
+    }
+    within(|| {
+        let runtime = runtime();
+        let spawner = runtime.spawner();
+        let (owners, owner) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let victim = runtime.spawn(async move {
+            owners.send(current().unwrap().home.worker).unwrap();
+            wait.recv_timeout(LONG).unwrap();
+        });
+        let home = owner.recv_timeout(LONG).unwrap();
+        let other = 1 - home;
+        let (ready, inside) = mpsc::channel();
+        let (go, wait_for_work) = mpsc::channel();
+        let (moved, half) = mpsc::channel();
+        let (let_thief_poll, thief_can_poll) = mpsc::channel();
+        let shared = spawner.clone();
+        let thief = spawner.start(
+            async move {
+                assert_eq!(current().unwrap().home.worker, other);
+                ready.send(()).unwrap();
+                wait_for_work.recv_timeout(LONG).unwrap();
+                let shared = shared.shared();
+                assert!(shared.steal(other, home));
+                let sizes = (
+                    shared.workers[home].lock().queue.movable(),
+                    shared.workers[other].lock().queue.movable(),
+                );
+                moved.send(sizes).unwrap();
+                thief_can_poll.recv_timeout(LONG).unwrap();
+            },
+            &spawner.0[other],
+            false,
+            None,
+            false,
+            Kind::Task,
+        );
+        inside.recv_timeout(LONG).unwrap();
+        let (dropped, drops) = mpsc::channel();
+        let (nested, ran_nested) = mpsc::channel();
+        let mut tasks: Vec<_> = (0..4)
+            .map(|id| {
+                let (dropped, nested, submit) = (dropped.clone(), nested.clone(), spawner.clone());
+                let guard = OnDrop(Some(move || {
+                    let worker = current().unwrap().home.worker;
+                    dropped.send((id, worker)).unwrap();
+                    if id == 0 {
+                        submit
+                            .spawn(async move { nested.send(()).unwrap() })
+                            .detach();
+                    }
+                    if id == 1 {
+                        panic!("secondary destructor");
+                    }
+                }));
+                spawner.start(
+                    poll_fn(move |_| {
+                        let _ = &guard;
+                        assert_ne!(id, 0, "aborted stolen task was polled");
+                        assert_ne!(id, 2, "task with dropped handle was polled");
+                        if id == 1 {
+                            panic!("primary stolen poll");
+                        }
+                        Poll::Ready(id)
+                    }),
+                    &spawner.0[home],
+                    false,
+                    None,
+                    false,
+                    Kind::Task,
+                )
+            })
+            .collect();
+        drop(dropped);
+        let keep = tasks.pop().unwrap();
+        let discard = tasks.pop().unwrap();
+        let mut panics = tasks.pop().unwrap();
+        let abort = tasks.pop().unwrap();
+        let (wakes, woken) = mpsc::channel();
+        let waker = Waker::from(Arc::new(PanicWake(wakes)));
+        assert!(Pin::new(&mut panics)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        // Abort before extraction; drop the unclaimed handle after extraction.
+        abort.abort();
+        go.send(()).unwrap();
+        assert_eq!(half.recv_timeout(LONG).unwrap(), (2, 2));
+        drop(discard);
+        let_thief_poll.send(()).unwrap();
+        assert_eq!(woken.recv_timeout(LONG).unwrap(), other);
+        assert_eq!(block_on(abort), Err(JoinError::Cancelled));
+        assert_eq!(
+            block_on(panics)
+                .unwrap_err()
+                .into_panic()
+                .downcast_ref::<&str>(),
+            Some(&"primary stolen poll")
+        );
+        ran_nested.recv_timeout(LONG).unwrap();
+        release.send(()).unwrap();
+        block_on(victim).unwrap();
+        block_on(thief).unwrap();
+        assert_eq!(block_on(keep), Ok(3));
+        runtime.shutdown(LONG).unwrap();
+        let mut seen: Vec<_> = drops.try_iter().collect();
+        seen.sort_unstable();
+        assert_eq!(seen.len(), 4);
+        assert_eq!(&seen[..2], &[(0, other), (1, other)]);
+        assert_eq!((seen[2].0, seen[3].0), (2, 3));
+    });
+}
+
+#[test]
 fn shutdown_joins_worker_after_cleanup_and_join_publication() {
     struct WakeGate(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
     impl Wake for WakeGate {

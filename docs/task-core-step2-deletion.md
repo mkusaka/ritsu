@@ -28,6 +28,11 @@ before removing the old input. A missing successor is a coverage gap, not a pass
   the second worker. It checks join before and after cleanup and worker
   survival. This is a wake-driven migration, not a proof of every steal or
   the retired fixed driver's lookup and affinity contract.
+- `half_queue_steal_keeps_abort_drop_and_panic_on_one_right` drives the native
+  half-queue transfer with both workers gated. It aborts one stolen task before
+  the cut, drops a remaining handle after it, and checks that a stolen poll's
+  panic wins over a later destructor panic. It also checks a re-entrant spawn,
+  a panicking join callback, the executing worker, and all four drops.
 - `shutdown_joins_worker_after_cleanup_and_join_publication` checks one
   real sealed roll: it keeps the task listed and the join pending during
   destruction, observes cancellation while the join waker is held, and
