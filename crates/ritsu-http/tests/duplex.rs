@@ -453,10 +453,10 @@ async fn late<T>(call: impl std::future::Future<Output = T>, away: Duration) -> 
 }
 
 #[test]
-fn an_interrupted_read_after_the_limit_does_not_lose_a_response() {
+fn a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn() {
     let mut config = ConnectionConfig::default();
     config.response_timeout = Duration::from_millis(10);
-    for count in [0, 1, 2, 64, 1000] {
+    for count in [0, 1, 2, 1000] {
         let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(count);
         let steps = [Step::Pause(Duration::from_millis(2))]
             .into_iter()
@@ -467,16 +467,23 @@ fn an_interrupted_read_after_the_limit_does_not_lose_a_response() {
             let host = host();
             let send = c.send(&Method::Get, "/", &host, Body::empty());
             let head = late(send, Duration::from_millis(30)).await;
-            assert!(
-                matches!(head, Ok(ref h) if h.status == Status::OK),
-                "{count}: {head:?}"
-            );
+            if count == 1000 {
+                assert!(
+                    matches!(head, Err(Error::Timeout("response head"))),
+                    "{head:?}"
+                );
+            } else {
+                assert!(
+                    matches!(head, Ok(ref h) if h.status == Status::OK),
+                    "{count}: {head:?}"
+                );
+            }
         });
     }
 }
 
 #[test]
-fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
+fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
     use ritsu::io::AsyncWrite;
     use std::{io, time::Instant};
 
@@ -509,7 +516,7 @@ fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
 
     let mut config = ConnectionConfig::default();
     config.write_timeout = Duration::from_millis(10);
-    for interrupts in [0, 1, 2, 3, 50] {
+    for interrupts in [0, 1, 2, 3, 50, 1000] {
         within(async {
             let stream = Opens {
                 at: Instant::now() + Duration::from_millis(15),
@@ -521,10 +528,14 @@ fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
             let host = host();
             let send = c.send(&Method::Get, "/", &host, Body::empty());
             let head = late(send, Duration::from_millis(30)).await;
-            assert!(
-                matches!(head, Ok(ref h) if h.status == Status::OK),
-                "{interrupts}: {head:?}"
-            );
+            if interrupts == 1000 {
+                assert!(matches!(head, Err(Error::Timeout("write"))), "{head:?}");
+            } else {
+                assert!(
+                    matches!(head, Ok(ref h) if h.status == Status::OK),
+                    "{interrupts}: {head:?}"
+                );
+            }
         });
     }
 }

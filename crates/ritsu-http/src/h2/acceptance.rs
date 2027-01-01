@@ -1504,6 +1504,37 @@ fn a_response_head_has_one_date_and_trailers_have_none() {
 }
 
 #[test]
+fn a_parked_driver_wakes_at_the_stream_deadline() {
+    use std::task::{Context, Wake, Waker};
+    struct Wakes(AtomicUsize);
+    impl Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Relaxed);
+        }
+    }
+
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let clock = Clock::default();
+    let mut config = ServeConfig::default();
+    config.connection.body_timeout = Duration::from_millis(50);
+    let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
+    let wakes = Arc::new(Wakes(AtomicUsize::new(0)));
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    let before = wakes.0.load(Relaxed);
+    clock.advance(49);
+    assert_eq!(wakes.0.load(Relaxed), before);
+    clock.advance(1);
+    assert_eq!(wakes.0.load(Relaxed), before + 1);
+}
+
+#[test]
 fn configured_deadlines_apply() {
     let h = Arc::new(hang);
     let start = |set: &dyn Fn(&mut crate::ServerConfig)| {

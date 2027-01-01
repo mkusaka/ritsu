@@ -293,13 +293,14 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 let shutdown = self.shutdown.clone();
                 let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
                 let input = match either(first, shutdown.cancelled()).await {
-                    Either::Left(result) => result.ok(),
+                    Either::Left(Ok(input)) => Some(input),
+                    Either::Left(Err(_)) => return Ok(None),
                     Either::Right(()) => None,
                 };
                 match wait::arrival(input) {
                     wait::Arrival::Scan => (),
                     wait::Arrival::Close => return Ok(None),
-                    // About to close. Answer a request that has already arrived.
+                    // On shutdown, answer a request that has already arrived.
                     wait::Arrival::Probe => {
                         let last = attempt(Duration::ZERO, || self.io.fill()).await;
                         if !matches!(wait::arrival(last), wait::Arrival::Scan) {
@@ -390,8 +391,18 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if self.sending == Sending::NotStarted {
             self.io.resume(wait::write(&self.config)).await?;
         }
-        let limit = self.body_limit();
-        let result = {
+        let rate = self
+            .config
+            .min_body_rate
+            .map_or(Duration::MAX, |rate| rate.allowance(self.received));
+        // A piece can win the expiry poll, but cannot renew a spent allowance.
+        let spent = self.waited >= self.config.body_total_timeout.min(rate)
+            && (self.received != 0 || !self.waited.is_zero())
+            && !self.body.is_done();
+        let result = if spent {
+            Err(Error::Timeout("body"))
+        } else {
+            let limit = wait::body(&self.config, rate, self.waited);
             let _clock = Stopwatch::start(&mut self.waited);
             self.io.read_body(&mut self.body, dst, limit).await
         };
@@ -420,16 +431,6 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             return Err(Error::BodyTooLarge);
         }
         Ok(())
-    }
-
-    /// Longest wait for the next piece under every configured limit.
-    fn body_limit(&self) -> Duration {
-        let config = &self.config;
-        let rate = match config.min_body_rate {
-            Some(rate) => rate.allowance(self.received),
-            None => Duration::MAX,
-        };
-        wait::body(config, rate, self.waited)
     }
 
     /// Choose the response in case the handler gives up on this request.

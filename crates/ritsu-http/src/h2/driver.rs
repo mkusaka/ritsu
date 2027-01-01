@@ -34,6 +34,10 @@ impl Millis for ritsu::sim::Clock {
     }
 }
 
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 type Stream = routes::Row<Arc<Mail>, Request, AbortHandle, Command>;
 impl Stream {
     fn select<S>(
@@ -120,7 +124,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
     /// Take the limits that mean the same as on HTTP/1.1. The others are fixed.
     pub(super) fn configure(&mut self, config: &ServerConfig) {
         // Less than one tick would expire before the first poll.
-        let ticks = |d: Duration| d.as_millis().clamp(1, u64::MAX as u128) as u64;
+        let ticks = |d| millis(d).max(1);
         let pace = |stall, rate: Option<BodyRate>| Pace {
             stall: ticks(stall),
             grace: rate.map_or(0, |r| ticks(r.grace)),
@@ -620,7 +624,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 let now = clock.ticks();
                 if stop.is_cancelled() && grace.is_none() {
                     self.stop();
-                    grace = Some(now.saturating_add(config.grace.as_millis() as u64));
+                    grace = Some(now.saturating_add(millis(config.grace)));
                 }
                 if routes::expired(now, grace, config.abort.is_cancelled()) {
                     break Err(Error::Cancel);
@@ -668,14 +672,18 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     ritsu::coop::yield_now().await;
                     continue;
                 }
-                let due = (now + 1000)
-                    .min(self.wire.deadline())
-                    .min(grace.unwrap_or(u64::MAX));
-                // Keep an earlier alarm: every wake rechecks the actual deadlines.
-                if now >= alarm || due < alarm {
-                    timer.set(Some(clock.until(due)));
-                    alarm = due;
-                    listener = None;
+                if !again {
+                    let due = now
+                        .saturating_add(1000)
+                        .min(self.wire.deadline())
+                        .min(self.streams.deadline(self.pace.0, self.pace.1))
+                        .min(grace.unwrap_or(u64::MAX));
+                    // Keep an earlier alarm: every wake rechecks the actual deadlines.
+                    if now >= alarm || due < alarm {
+                        timer.set(Some(clock.until(due)));
+                        alarm = due;
+                        listener = None;
+                    }
                 }
                 let (joined, resumed) = {
                     let mut ready = pin!(self.budget.ready.notified());
@@ -748,7 +756,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
         routes::teardown(&mut self.live);
         self.tasks.abort_all();
         if let Some(wire) = &mut wire {
-            let limit = config.connection.drain_timeout.as_millis() as u64;
+            let limit = millis(config.connection.drain_timeout);
             let mut timer = pin!(clock.until(clock.ticks().saturating_add(limit)));
             let mut abort = pin!(config.abort.cancelled());
             let mut linger = pin!(wire.linger());

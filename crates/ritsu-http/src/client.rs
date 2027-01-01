@@ -3,7 +3,7 @@
 mod steps;
 use crate::{
     body::{Body, Content},
-    duplex::{receive, Upload, Wait},
+    duplex::{receive, Upload},
     proto::{
         encode_request, response_framing, BodyDecoder, BodyLength, Framing, Headers, Limits,
         Method, ResponseHead, ResponseParser, Status,
@@ -12,7 +12,10 @@ use crate::{
     upgrade::{Upgrade, Upgraded},
     Error,
 };
-use ritsu::io::{AsyncRead, AsyncWrite};
+use ritsu::{
+    io::{AsyncRead, AsyncWrite},
+    time::{now, timeout_at},
+};
 use std::{
     io,
     time::{Duration, Instant},
@@ -302,35 +305,71 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     ) -> Result<ResponseHead, Error> {
         let mut parser = ResponseParser::new(self.config.limits);
         let mut interim = 0;
-        loop {
-            let (used, head) = parser.parse(self.io.buffered())?;
-            self.io.consume(used);
-            match head {
-                Some(head) if !head.status.is_informational() => return Ok(head),
-                Some(head)
-                    if purpose == Purpose::Upgrade
-                        && head.status == Status::SWITCHING_PROTOCOLS =>
-                {
-                    return Ok(head);
-                }
-                Some(head) => {
+        self.read_message(
+            None,
+            self.config.response_timeout,
+            "response head",
+            |this, _| {
+                *received |= !this.io.buffered().is_empty();
+                loop {
+                    let (used, head) = parser.parse(this.io.buffered())?;
+                    this.io.consume(used);
+                    let Some(head) = head else { return Ok(None) };
+                    if !head.status.is_informational()
+                        || (purpose == Purpose::Upgrade
+                            && head.status == Status::SWITCHING_PROTOCOLS)
+                    {
+                        return Ok(Some(head));
+                    }
                     interim += 1;
                     if head.status == Status::SWITCHING_PROTOCOLS || interim > MAX_INTERIM {
                         return Err(Error::UnexpectedInterim);
                     }
                 }
-                None => {
-                    let wait = Wait::Head(self.config.response_timeout);
-                    if self.receive(wait).await? == Some(0) {
-                        return Err(Error::UnexpectedEof);
-                    }
-                    *received = true;
-                }
-            }
-        }
+            },
+        )
+        .await
     }
 
-    async fn receive(&mut self, wait: Wait) -> Result<Option<usize>, Error> {
+    /// Use one deadline for the whole head or body piece once the upload ends.
+    async fn read_message<T>(
+        &mut self,
+        start: Option<Instant>,
+        limit: Duration,
+        what: &'static str,
+        mut parse: impl FnMut(&mut Self, bool) -> Result<Option<T>, Error>,
+    ) -> Result<T, Error> {
+        loop {
+            if let Some(value) = parse(self, false)? {
+                return Ok(value);
+            }
+            if self.upload.ended().is_some() && !self.io.is_unflushed() {
+                break;
+            }
+            match self.receive(true).await? {
+                None => break,
+                Some(0) => return parse(self, true)?.ok_or(Error::UnexpectedEof),
+                Some(_) => (),
+            }
+        }
+        let end = self.upload.ended().unwrap_or_else(now);
+        let deadline = start.map_or(end, |start| start.max(end)).checked_add(limit);
+        timeout_at(deadline, async {
+            loop {
+                let eof = self.io.fill().await? == 0;
+                if let Some(value) = parse(self, eof)? {
+                    return Ok(value);
+                }
+                if eof {
+                    return Err(Error::UnexpectedEof);
+                }
+            }
+        })
+        .await
+        .unwrap_or(Err(Error::Timeout(what)))
+    }
+
+    async fn receive(&mut self, read: bool) -> Result<Option<usize>, Error> {
         let limit = self.config.write_timeout;
         let Self {
             io,
@@ -338,7 +377,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             reading,
             ..
         } = self;
-        receive(io, upload, reading, wait, limit).await
+        receive(io, upload, reading, read, limit).await
     }
 
     /// Read a piece of the response body. Zero means the end, or an empty
@@ -359,20 +398,23 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         if self.lost {
             return Err(Error::InvalidState("the response body is not complete"));
         }
-        // Input that completes no piece must not extend the limit.
-        let start = Instant::now();
-        loop {
-            if let Some(count) = self.io.take_body(&mut self.body, dst)? {
-                if count == 0 {
-                    self.upload.check_end().await?;
-                }
-                return Ok(count);
-            }
-            let wait = Wait::Body(self.config.body_timeout, start);
-            if self.receive(wait).await? == Some(0) && !self.body.end_input() {
-                return Err(Error::UnexpectedEof);
-            }
+        let count = self
+            .read_message(
+                Some(now()),
+                self.config.body_timeout,
+                "body",
+                |this, eof| {
+                    if eof && !this.body.end_input() {
+                        return Err(Error::UnexpectedEof);
+                    }
+                    this.io.take_body(&mut this.body, dst)
+                },
+            )
+            .await?;
+        if count == 0 {
+            self.upload.check_end().await?;
         }
+        Ok(count)
     }
 
     /// Send the rest of the request after the response has ended early. The
@@ -392,7 +434,8 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     async fn send_rest(&mut self) -> Result<(), Error> {
-        self.receive(Wait::Sent).await?;
+        // A peer can finish its output while it continues to read our request.
+        self.receive(false).await?;
         match self.upload.take_failure() {
             None => Ok(()),
             Some(error) => Err(error.into()),

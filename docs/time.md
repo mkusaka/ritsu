@@ -5,6 +5,14 @@ as `deadline`) and `Interval`. All deadlines are `std::time::Instant` values.
 Compute absolute deadlines from `time::now()` so that the same code works with
 the real clock and with a test clock.
 
+`timeout` and `timeout_at` let completion win in the poll that observes expiry.
+If that poll entered without a cooperative budget, the operation gets one
+final turn. A cooperative operation can do at most one budget of work after
+expiry; the timeout cannot interrupt an unbounded poll or a descheduled task.
+The timer is checked when the operation returns `Pending`, not after every
+read. Put one timeout around all the work that shares a deadline, rather than
+racing every partial result against a fresh timer. See [HTTP deadlines](http-deadlines.md).
+
 ## Who fires a timer
 
 | Polled on | Waits with | Fired by |

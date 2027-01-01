@@ -16,16 +16,16 @@ no change. It does not establish the [performance or adoption gate](http2-design
 HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
 `max_body_bytes`, `body_timeout`, `min_body_rate`, `write_timeout`,
 `min_response_rate`, `idle_timeout` and `drain_timeout`. A slow body or
-response loses its stream, a stuck transport the connection. Deadlines are
-checked at least once per second.
+response loses its stream, a stuck transport the connection. The driver checks
+before each bounded I/O turn and arms its timer for the earliest deadline when
+it parks, with millisecond resolution.
 
 **The deadlines of a frame and of an idle connection are checked before input
 is read.** If the worker was blocked past one, input that has arrived meanwhile
 is not read, and the connection ends. After `idle_timeout` GOAWAY names the
 last stream that was admitted, so a client can safely repeat a later request
-(RFC 9113, section 6.8). HTTP/1.1 has no such message and therefore looks once
-more. One more look here needs a state that keeps a peer from extending the
-limit with PING frames.
+(RFC 9113, section 6.8). HTTP/1.1 instead lets a ready first-byte read win the
+poll that observes idle expiry. No extra look follows an elapsed idle timer.
 
 These values are **fixed**. No field changes them:
 

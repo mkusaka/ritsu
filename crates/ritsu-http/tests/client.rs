@@ -994,7 +994,38 @@ fn ready_response_reads_yield_between_polls() {
         let mut body = std::pin::pin!(client.read_to_end(count));
         assert!(poll(body.as_mut()).await.is_none());
         assert!((1..=ritsu::coop::DEFAULT_BUDGET as usize).contains(&(output.reads() - reads)));
+        ritsu::coop::yield_now().await;
         assert_eq!(body.await.unwrap(), vec![b'x'; count]);
+    });
+}
+
+#[test]
+fn ready_framing_cannot_outlive_the_response_deadline() {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nX: {}\r\nContent-Length: 0\r\n\r\n",
+        "x".repeat(256)
+    );
+    let trailer = format!("0\r\nX: {}\r\n\r\n", "x".repeat(256));
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = Duration::ZERO;
+    config.body_timeout = Duration::ZERO;
+    let split = |text: String| text.into_bytes().into_iter().map(|b| Step::Data(vec![b]));
+    within(async {
+        let mut client = ClientConnection::new(Script::new(split(head)).0, config.clone());
+        let head = client.send(&Method::Get, "/", &host(), b"").await;
+
+        let input = [Step::Data(chunked.into())]
+            .into_iter()
+            .chain(split(trailer));
+        let mut client = ClientConnection::new(Script::new(input).0, config);
+        client.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        let body = client.read(&mut [0]).await;
+        assert!(
+            matches!(head, Err(Error::Timeout("response head")))
+                && matches!(body, Err(Error::Timeout("body"))),
+            "head: {head:?}, body: {body:?}"
+        );
     });
 }
 

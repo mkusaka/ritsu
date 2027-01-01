@@ -4590,3 +4590,18 @@ implementations. Existing bytes in an append buffer remain the responsibility
 of the source. No instruction counts were measured.
 
 Next: run full Checks on the integrated revision.
+
+## 2027-01-01 — HTTP deadlines under ready I/O
+
+[HTTP deadlines](http-deadlines.md) records the call-site inventory, conditions
+for a completion to win at expiry, the loopback observation and paired
+instruction counts. Ready HTTP/1.1 head and trailer fragments and a ready
+upload reproduced the bug in scripted tests. An HTTP/2 virtual clock exposed a
+50 ms upload waiting for the one-second patrol. The unchanged shared timeout
+checks on `Pending`, so the fix keeps it around the complete operation instead
+of renewing a zero-duration race. HTTP/2 now arms the next deadline when it parks.
+
+The tests and counts are not a real-time proof. The bounds assume cooperative
+polls, eventual scheduler service and a progressing clock. Next: repeat the
+socket observation on an independent Linux host if the size of the old overrun
+matters for deployment.

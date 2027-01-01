@@ -44,9 +44,8 @@ const REPEATS: usize = 256;
 /// wake its own task. Otherwise it was interrupted or gave way, and says nothing
 /// about the peer. A caller that was away can start with no time left.
 ///
-/// `attempt` in the session of ritsu-ws is the same rule with a state that fits its
-/// futures, and `timeout` of ritsu gives one more turn only (decision 0370). A
-/// change of the rule belongs in all three.
+/// Used for the HTTP/1.1 shutdown look, not to extend a time limit. WebSocket
+/// session probes use the same rule; `timeout` gives at most one more turn.
 pub(crate) async fn attempt<F: Future>(
     limit: Duration,
     make: impl FnOnce() -> F,
@@ -394,7 +393,11 @@ async fn write_once<S: AsyncWrite>(
     loop {
         // The result must be gone before the wait below, for the same reason.
         {
-            let left = pace.limit(limit.saturating_sub(pace.blocked));
+            let allowance = pace.limit(Duration::MAX);
+            if allowance.is_zero() && !pace.blocked.is_zero() {
+                return Err(Error::Timeout("write"));
+            }
+            let left = allowance.min(limit.saturating_sub(pace.blocked));
             let written = {
                 let _clock = Stopwatch::start(&mut pace.blocked);
                 timeout(left, stream.write_vectored(parts)).await
@@ -465,6 +468,20 @@ fn rate_credit_does_not_wrap_after_a_long_stream() {
         ))
         .unwrap();
     assert_eq!(pace.sent, u64::MAX);
+
+    pace.rate = Some(BodyRate {
+        bytes_per_second: 1,
+        grace: Duration::from_secs(1),
+    });
+    pace.sent = 0;
+    pace.blocked = Duration::from_secs(2);
+    let result = ritsu::LocalExecutor::new().run_until(write_once(
+        &mut Sink,
+        &mut pace,
+        &[IoSlice::new(b"a")],
+        Duration::from_secs(1),
+    ));
+    assert!(matches!(result, Err(Error::Timeout("write"))));
 }
 
 mod futures;
