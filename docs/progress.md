@@ -4721,6 +4721,23 @@ regression test fail. These are executable tests, not proofs of stream
 implementations. Existing bytes in an append buffer remain the responsibility
 of the source. No instruction counts were measured.
 
+Next: run full Checks on the integrated revision.
+
+## 2027-01-01 — HTTP deadlines under ready I/O
+
+[HTTP deadlines](http-deadlines.md) records the call-site inventory, conditions
+for a completion to win at expiry, the loopback observation and paired
+instruction counts. Ready HTTP/1.1 head and trailer fragments and a ready
+upload reproduced the bug in scripted tests. An HTTP/2 virtual clock exposed a
+50 ms upload waiting for the one-second patrol. The unchanged shared timeout
+checks on `Pending`, so the fix keeps it around the complete operation instead
+of renewing a zero-duration race. HTTP/2 now arms the next deadline when it parks.
+
+The tests and counts are not a real-time proof. The bounds assume cooperative
+polls, eventual scheduler service and a progressing clock. Next: repeat the
+socket observation on an independent Linux host if the size of the old overrun
+matters for deployment.
+
 ## 2027-01-01 — Round 28 integration review
 
 The HTTP/1.1 and HTTP/2 changes share the stream count checks. HTTP/1.1
@@ -4746,6 +4763,24 @@ feeds ciphertext around the record meter. A TLS `Pending` with no plaintext
 leaves no new input to parse and retains the adapter's wake obligation.
 HTTP/2's maximum connection age and independent progress beside unread bodies
 remain open; neither is introduced by these cuts.
+
+Next: full Checks on the integrated revision. The [paired screens](http2-measure.md#final-paired-screen-verdicts)
+did not time this tree.
+
+## 2027-01-01 — Deadline repair on round 28
+
+Merged `b92c78ea` and audited [every ready-I/O loop and its deadline](http-deadlines.md#ready-io-loop-audit-after-round-28).
+Incomplete heads and chunked drains still use whole-operation watchdogs;
+HTTP/2's new rearm, selection and receipt paths return to the same bounded
+turn. Search for an earlier H2 alarm only when actually parking and skip
+rate division when grace is already beyond the alarm.
+
+Nine guard-removal controls compiled and failed the intended tests on the
+merged sources. The [paired ARM64 Linux instruction counts](http-deadlines.md#round-28-instruction-counts)
+put the largest fixture median increase at 0.68% against `b92c78ea`. These are
+request instruction counts and executable tests, not a latency or scheduling
+proof. Next: reproduce on a separate Linux host if a deployment needs a
+CPU or wall-clock verdict.
 
 All eight stream count controls failed their expected test assertions on
 this tree (each test command exited 101, control driver exited 0). Focused
@@ -4817,3 +4852,70 @@ rejection branch. Rustls observations, the physical progress of a
 suspended lower write, native mutexes, implicit Drop and delivery remain
 premises. No production or dependency input changed. Next: link physical
 foreign progress only where the transport's contract can supply it.
+
+## 2027-01-01 — Independent HTTP deadline review
+
+The [review](http-deadlines.md#independent-deadline-review) records the timeout
+contracts, two HTTP/1 completion regressions and an HTTP/2 handler-seat alarm
+omission. Stable Rust passed 201 native HTTP tests, 101 compatibility tests
+and nine prototype test-clock cases on macOS. The three opt-in counterexamples
+fail on `318ce63d`; both HTTP/1 cases pass on `893a3e00` and the handler-seat
+alarm fails there too. The new checks cover registration-time expiry, rearming
+at different stream deadlines, credit and seat return, and HTTP/1 reuse on the
+prototype socket. They depend on the scripted transport and sampled clock,
+not an end-to-end scheduling proof or a CPU measurement. No product code
+changed in the review.
+
+Next: preserve buffered and interrupted completions within the stated work
+budget, and decide whether retained handler seats need an exact alarm or a
+separately documented patrol bound.
+
+## 2027-01-01 — Deadline review follow-up
+
+The three review reproducers exited 101 before the fix and now pass as normal
+cases. Expiry prevents a refill, not consumption of buffered body data or
+terminal fields; a blocked upload gets one nonblocking read retry before its
+last write attempt. An already decoded HTTP/2 END_STREAM still allows the
+handler to read buffered DATA and trailers after the stall deadline.
+
+The retained-seat test checks cancellation by the documented patrol bound.
+The exact-alarm scan raised the one-header H2 GET count by 0.28% median and was
+not kept. [Counts and checks](http-deadlines.md#review-follow-up) are
+userspace instruction measurements and executable replays, not a proof of
+OS scheduling or timer delivery. Next: revisit exact seat alarms only if their
+bookkeeping can be shared without charging the request path.
+
+## 2027-01-01 — HTTP deadline and idle probe integration
+
+The [HTTP/1.1 idle check](tcb.md#http-idle-probe) now asks known Tokio streams
+for current input and refuses reuse for other adapted streams. `FromFutures`
+keeps the checked transfer count from round 28 as well as the wake that marks
+an inconclusive idle check. The [deadline and reuse rules](http-deadlines.md#interaction-with-http11-connection-reuse)
+remain separate. HTTP/2 routes frames to live streams and does not require an
+empty wire before opening another stream.
+
+Stable `cargo test --locked -p ritsu-http --features test-clock` and
+`cargo test --locked -p ritsu-compat --all-features` passed on macOS, as did
+`cargo test --locked -p ritsu-compat --all-features --test tokio_idle` in an
+ARM64 Linux container. Merged-source controls each exited 101 when they let
+stale readiness or unknown adapters stand for emptiness, omitted the Unix
+socket check, or removed a deadline guard. The untimed write control alone
+still passed because the explicit retry budget held; disabling both guards
+failed the expected test. These are replay and real-socket tests, not proofs
+of reactor or timer delivery. Next: full Checks on the integration branch.
+
+The [first full Checks](https://github.com/mkusaka/ritsu/actions/runs/53139004745)
+passed the new Windows build but found three stale lockfiles, a duplicated
+pending-read condition, two Clippy errors in shared HTTP/2 fixtures and two
+HTTP/1 allocation byte limits exceeded. A struct literal fixed Clippy in the
+native fixture but could not construct the non-exhaustive type in the compat
+fixture; both now set the same fields through the enclosing `ServeConfig`.
+The adapters share the pending-look condition without sharing their reads.
+
+With Rust 1.101.0 in x86-64 Linux Docker, the `counts http` fixture reproduced
+1,403 and 1,857 allocated bytes per request for one and ten fields. Removing
+the spent-rate check recovered 16 bytes but failed its regression. Keeping the
+check and ending the allowance's scope before the write await gave the same
+1,387 and 1,841 bytes, below the unchanged 1,395 and 1,851 limits. Both still
+used five allocations per request. These are allocation counts, not timings;
+the full counters and remaining suites are checked by CI.

@@ -1,6 +1,6 @@
 //! `futures_io` traits in both directions.
 use crate::{
-    compat::{bounded, offered},
+    compat::{bounded, offered, on_pending_look},
     Compat,
 };
 use futures_io::{AsyncRead, AsyncWrite};
@@ -74,10 +74,14 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
 /// The inner stream keeps its own requirements. If it needs a particular
 /// reactor or runtime, that must be running. Dropping a pending read or write
 /// transfers nothing, provided the inner stream follows the `futures_io` rule
-/// that a pending poll has transferred nothing. It must also follow the rule of
-/// [ritsu::io::AsyncRead](ritsu::io::AsyncRead#pending) for a poll that gives way.
-/// A Tokio stream behind `futures_io` does not, in a Tokio task without budget. Wrap
-/// that one in `FromTokio`.
+/// that a pending poll has transferred nothing. A pending poll may also come from a
+/// record of earlier events, and this adapter cannot tell. **An HTTP client of Ritsu
+/// therefore never reuses a connection over it**: a second send on a `ClientConnection`
+/// fails, and a pool opens a connection for each request. A stream that reads its source
+/// in every poll can keep reuse by implementing
+/// [ritsu::io::AsyncRead](ritsu::io::AsyncRead#pending) for a type of your own.
+/// A Tokio stream behind `futures_io` can be pending without a wake in a Tokio task
+/// without budget. Wrap that one in `FromTokio`.
 #[derive(Debug)]
 pub struct FromFutures<T>(T);
 
@@ -102,7 +106,15 @@ impl<T> FromFutures<T> {
 
 impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromFutures<T> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
-        poll_fn(|cx| bounded(Pin::new(&mut self.0).poll_read(cx, dst), || dst.len())).await
+        poll_fn(|cx| {
+            let result = bounded(Pin::new(&mut self.0).poll_read(cx, dst), || dst.len());
+            // Nothing says that this stream has looked, so its pending look is interrupted.
+            on_pending_look(result, || {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            })
+        })
+        .await
     }
 }
 

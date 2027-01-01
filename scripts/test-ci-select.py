@@ -85,16 +85,17 @@ class Table(unittest.TestCase):
     def test_records_that_code_reads(self):
         # These pages are included in the crate documentation, so they hold doc tests.
         # The counts measure the HTTP and WebSocket crates.
-        both = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
+        both = WHOLE | STRESS | DEMO | {"counts", "fuzz", "windows"}
         self.check(both | {"miri-io"}, edit=["crates/ritsu-http/README.md"])
         self.check(both, edit=["crates/ritsu-ws/README.md"])
-        self.check(WHOLE | STRESS | DEMO | {"fuzz"}, edit=["crates/ritsu-tls/README.md"])
+        self.check(WHOLE | STRESS | DEMO | {"fuzz", "windows"}, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
 
     def test_one_crate(self):
-        # Nothing below the HTTP crate depends on it.
-        http = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
+        # The Windows build tracks ritsu-compat's Cargo dependency closure, including dev dependencies.
+        http = WHOLE | STRESS | DEMO | {"counts", "fuzz", "windows"}
+        self.check(WHOLE | {"fuzz", "windows"}, edit=["crates/ritsu-compat/src/tokio_io.rs"])
         self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
         self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
         self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
@@ -102,11 +103,11 @@ class Table(unittest.TestCase):
         # The in-memory transport is shared by tests and fuzz targets.
         for name in ("mod", "client"):
             self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
-        self.check(WHOLE | {"fuzz", "miri-io"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
+        self.check(WHOLE | {"fuzz", "miri-io", "windows"}, edit=["fuzz/corpus/compat_budget/closed"])
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
-        tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
+        tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz", "windows"}
         self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
         # Control scripts read this file, among them the real lock-to-wake wrapper.

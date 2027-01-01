@@ -7,7 +7,7 @@ use crate::{
     CloseFrame, Error, Message, Payload,
 };
 use ritsu::{
-    coop::unconstrained,
+    coop::{self, unconstrained},
     io::{append_some, AsyncRead, AsyncWrite},
     time::timeout_at,
 };
@@ -86,7 +86,7 @@ async fn again<F: Future>(make: impl FnOnce() -> F) -> Option<F::Output> {
             task: cx.waker().clone(),
         });
         let waker = Waker::from(alarm.clone());
-        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+        let poll = coop::look(|| future.as_mut().poll(&mut Context::from_waker(&waker)));
         waits::settle(
             waits::look(poll, alarm.rung.load(Ordering::Acquire)),
             &mut left,

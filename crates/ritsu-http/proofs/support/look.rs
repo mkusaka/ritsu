@@ -5,8 +5,8 @@ use std::task::Poll;
 use vstd::prelude::*;
 
 verus! {
-// The source: a pending poll that did not wake the probe has looked and found
-// nothing. This is the rule of AsyncRead. A wake during the poll is already committed.
+// The source: a pending poll in coop::look that did not wake the probe has looked
+// and found nothing. This is the rule of AsyncRead. A wake during the poll is already committed.
 pub(crate) open spec fn sample<E>(p: (Poll<Result<usize,E>>, bool)) -> Sample<()> {
     match p.0 {
         Poll::Ready(Ok(_)) => Sample::Input,

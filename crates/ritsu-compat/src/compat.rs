@@ -15,6 +15,16 @@ pub(crate) fn bounded(
     }
 }
 
+/// A pending foreign read is not necessarily an observation of an idle stream.
+#[cfg(any(feature = "futures-io", feature = "tokio-io"))]
+pub(crate) fn on_pending_look<T>(result: Poll<T>, look: impl FnOnce() -> Poll<T>) -> Poll<T> {
+    if result.is_pending() && ritsu::coop::looks() {
+        look()
+    } else {
+        result
+    }
+}
+
 pub(crate) fn offered(parts: &[IoSlice<'_>]) -> usize {
     parts
         .iter()

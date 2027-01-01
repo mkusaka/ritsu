@@ -696,15 +696,14 @@ fn shutdown_closes_idle_connections_and_finishes_active_ones() {
 }
 
 #[test]
-fn an_arrived_request_is_answered_after_any_interruptions() {
+fn an_arrived_request_has_only_the_idle_expiry_poll_to_finish_its_read() {
     let mut limits = config();
     limits.idle_timeout = Duration::ZERO;
     for interruptions in [0, 1, 2, 3, 100] {
         let (script, output) = Script::new(
-            [
-                Step::Data(b"GET /first HTTP/1.1\r\nHost: a\r\n\r\n".to_vec()),
-                Step::Miss,
-            ]
+            [Step::Data(
+                b"GET /first HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+            )]
             .into_iter()
             .chain(std::iter::repeat_with(|| Step::Interrupt).take(interruptions))
             .chain([Step::Data(
@@ -712,8 +711,14 @@ fn an_arrived_request_is_answered_after_any_interruptions() {
             )]),
         );
         within(ServerConnection::new(script, limits.clone()).run(&echo)).unwrap();
-        assert_eq!(output.text(), ok("/first:") + &last("/last:"));
-        assert_eq!(output.reads(), 3 + interruptions);
+        let first = ok("/first:");
+        if interruptions == 100 {
+            assert_eq!(output.text(), first);
+            assert!(output.reads() <= 1 + ritsu::coop::DEFAULT_BUDGET as usize);
+        } else {
+            assert_eq!(output.text(), first + &last("/last:"));
+            assert_eq!(output.reads(), 2 + interruptions);
+        }
     }
 }
 
@@ -904,6 +909,110 @@ fn a_dropped_read_keeps_the_pending_permission_intact() {
             .run_until(ritsu::time::timeout(Duration::from_secs(30), client))
             .expect("test timed out");
     }
+}
+
+#[test]
+fn ready_fragments_do_not_extend_head_or_drain_deadlines() {
+    let split = |text: String| text.into_bytes().into_iter().map(|b| Step::Data(vec![b]));
+    let mut limits = config();
+    limits.header_timeout = Duration::ZERO;
+    let head = format!(
+        "GET / HTTP/1.1\r\nHost: a\r\nX: {}\r\n\r\n",
+        "x".repeat(256)
+    );
+    let (text, result) = run(Script::new(split(head)), limits, echo);
+    assert!(matches!(result, Err(Error::Timeout("request head"))));
+    assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
+
+    let mut limits = config();
+    limits.drain_timeout = Duration::ZERO;
+    let first = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let rest = format!(
+        "0\r\nX: {}\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        "x".repeat(256)
+    );
+    let input = [Step::Data(first.into())].into_iter().chain(split(rest));
+    let (text, result) = run(Script::new(input), limits, ignore);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(text, ok("ok"));
+}
+
+#[test]
+fn ready_pieces_do_not_renew_the_body_total_timeout() {
+    let mut limits = config();
+    limits.body_total_timeout = Duration::ZERO;
+    let input = Script::new([
+        Step::Data("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\na".into()),
+        Step::Data(b"b".into()),
+    ]);
+    let (text, result) = run(input, limits, echo);
+    assert!(matches!(result, Err(Error::Timeout("body"))));
+    assert!(text.starts_with("HTTP/1.1 408 "), "{text}");
+}
+
+#[test]
+#[ignore = "loopback measurement with a 512 MiB upload"]
+fn loopback_ready_upload_hits_the_body_total_timeout() {
+    use std::{io::Write, net, time::Instant};
+
+    const SIZE: usize = 512 << 20;
+    let socket = ritsu::io::TcpListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap();
+    let sender = std::thread::spawn(move || {
+        let mut stream = net::TcpStream::connect(address).unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {SIZE}\r\n\r\n"
+        )
+        .unwrap();
+        let page = vec![b'x'; 64 << 10];
+        for _ in 0..SIZE / page.len() {
+            if stream.write_all(&page).is_err() {
+                break;
+            }
+        }
+    });
+    let bytes = AtomicUsize::new(0);
+    let elapsed = AtomicUsize::new(0);
+    let mut limits = config();
+    limits.body_total_timeout = Duration::from_millis(50);
+    limits.max_body_bytes = Some(SIZE as u64);
+    limits.min_body_rate = None;
+    let result = within(async {
+        let (stream, _) = socket.accept().await.unwrap();
+        ServerConnection::new(stream, limits)
+            .run(&|mut exchange| {
+                let (bytes, elapsed) = (&bytes, &elapsed);
+                async move {
+                    let start = Instant::now();
+                    let mut dst = [0; 1];
+                    // Keep the receiver slower than the sender without adding waits.
+                    let read = async {
+                        loop {
+                            let n = exchange.read(&mut dst).await?;
+                            if n == 0 {
+                                return Ok(());
+                            }
+                            bytes.fetch_add(n, Ordering::Relaxed);
+                        }
+                    };
+                    let result = ritsu::time::timeout(Duration::from_millis(500), read)
+                        .await
+                        .unwrap_or(Err(Error::Timeout("measurement watchdog")));
+                    elapsed.store(start.elapsed().as_micros() as usize, Ordering::Relaxed);
+                    result
+                }
+            })
+            .await
+    });
+    sender.join().unwrap();
+    let (bytes, micros) = (bytes.into_inner(), elapsed.into_inner());
+    eprintln!("{bytes} bytes in {micros} us; {result:?}");
+    assert!(matches!(result, Err(Error::Timeout("body"))));
+    assert!(bytes < SIZE);
 }
 
 #[test]

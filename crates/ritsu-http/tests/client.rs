@@ -994,7 +994,47 @@ fn ready_response_reads_yield_between_polls() {
         let mut body = std::pin::pin!(client.read_to_end(count));
         assert!(poll(body.as_mut()).await.is_none());
         assert!((1..=ritsu::coop::DEFAULT_BUDGET as usize).contains(&(output.reads() - reads)));
+        ritsu::coop::yield_now().await;
         assert_eq!(body.await.unwrap(), vec![b'x'; count]);
+    });
+}
+
+#[test]
+fn ready_framing_cannot_outlive_the_response_deadline() {
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nX: {}\r\nContent-Length: 0\r\n\r\n",
+        "x".repeat(256)
+    );
+    let trailer = format!("0\r\nX: {}\r\n\r\n", "x".repeat(256));
+    let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = Duration::ZERO;
+    config.body_timeout = Duration::ZERO;
+    let split = |text: String| text.into_bytes().into_iter().map(|b| Step::Data(vec![b]));
+    within(async {
+        let budget = ritsu::coop::DEFAULT_BUDGET as usize;
+        let (script, output) = Script::new(split(head));
+        let mut client = ClientConnection::new(script, config.clone());
+        let head = client.send(&Method::Get, "/", &host(), b"").await;
+        assert!(
+            matches!(head, Err(Error::Timeout("response head"))),
+            "{head:?}"
+        );
+        assert!((1..=budget).contains(&output.reads()));
+        assert!(!client.is_reusable());
+
+        let input = [Step::Data(chunked.into())]
+            .into_iter()
+            .chain(split(trailer));
+        let (script, output) = Script::new(input);
+        let mut client = ClientConnection::new(script, config);
+        client.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        ritsu::coop::yield_now().await;
+        let before = output.reads();
+        let body = client.read(&mut [0]).await;
+        assert!(matches!(body, Err(Error::Timeout("body"))), "{body:?}");
+        assert_eq!(output.reads() - before, budget);
+        assert!(!client.is_reusable());
     });
 }
 

@@ -1,4 +1,4 @@
-"""Server-only Callgrind slopes for the HTTP/2 request-cost lane."""
+"""Process-isolated Callgrind slopes for the HTTP/2 request-cost lane."""
 import argparse
 from collections import Counter
 from contextlib import ExitStack
@@ -41,28 +41,29 @@ def exclusive(lines):
     return result
 
 
-def sample(binary, arm, case, rounds, path):
+def sample(binary, arm, case, rounds, path, side='server'):
     with ExitStack() as stack:
         def start(*cmd):
             child = stack.enter_context(subprocess.Popen(cmd, stdin=subprocess.PIPE,
                                                           stdout=subprocess.PIPE, text=True))
             stack.callback(stop, child)
             return child
-        server = start('valgrind', '-q', '--tool=callgrind', '--compress-strings=no',
-                       '--compress-pos=no', f'--callgrind-out-file={path}',
-                       binary, 'cost-server', arm)
+        counter = ('valgrind', '-q', '--tool=callgrind', '--compress-strings=no',
+                   '--compress-pos=no', f'--callgrind-out-file={path}')
+        server = start(*(counter if side == 'server' else ()), binary, 'cost-server', arm)
         tag, pid, port = announcement(server).split(',')
         if tag != 'listen' or int(pid) != server.pid:
             raise ValueError('wrong counted process')
-        peer = start(binary, 'cost-peer', port, case, 'count')
+        peer = start(*(counter if side == 'client' else ()), binary, 'cost-peer', port, case, 'count')
         if announcement(peer) != 'ready':
             raise ValueError('no warmup')
         print(rounds, file=peer.stdin, flush=True)
         if announcement(peer) != f'done,{rounds * CASES[case]}':
             raise ValueError('replies not verified')
-        server.terminate()  # Valgrind finalizes the trace on SIGTERM.
-        if server.wait(timeout=15) != -signal.SIGTERM:
-            raise ValueError('unexpected server exit')
+        measured = server if side == 'server' else peer
+        measured.terminate()  # Valgrind finalizes the trace on SIGTERM.
+        if measured.wait(timeout=15) != -signal.SIGTERM:
+            raise ValueError('unexpected counted process exit')
         with path.open() as stream:
             return exclusive(stream)
 
@@ -72,6 +73,7 @@ def main():
     cli.add_argument('binary', type=Path)
     cli.add_argument('--arm', choices=['native', 'ritsu'], required=True)
     cli.add_argument('--case', choices=CASES, action='append')
+    cli.add_argument('--side', choices=['server', 'client'], default='server')
     args = cli.parse_args()
     if (platform.system(), platform.machine()) != ('Linux', 'aarch64'):
         cli.error('collect these counts on Linux ARM64')
@@ -82,7 +84,7 @@ def main():
             depth = CASES[case]
             n = 4 if depth == 100 else 128 // depth
             one, two, four = [sample(args.binary.resolve(), args.arm, case, n * k,
-                                     Path(tmp) / 'callgrind.out') for k in (1, 2, 4)]
+                                     Path(tmp) / 'callgrind.out', args.side) for k in (1, 2, 4)]
             def write(name, a, b, c):
                 writer.writerow((args.arm, case, name, (b - a) / (n * depth),
                                  (c - b) / (2 * n * depth)))

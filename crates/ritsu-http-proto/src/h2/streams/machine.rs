@@ -89,6 +89,34 @@ struct Block {
     bytes: Vec<u8>,
 }
 
+impl Streams {
+    /// Shorten an existing alarm if [`Self::tick_with`] can expire a limit earlier.
+    pub fn deadline(&self, incoming: Pace, outgoing: Pace, mut due: u64) -> u64 {
+        if let Some(at) = self.awaiting {
+            due = due.min(at.saturating_add(10_000));
+        }
+        if self.block.id != 0 {
+            due = due.min(self.block.start.saturating_add(10_000));
+        }
+        if let Some(progress) = &self.transport {
+            due = progress.deadline(outgoing, due);
+        }
+        if self.queued != 0 && self.send == 0 {
+            due = self.download.deadline(outgoing, due);
+        }
+        for stream in &self.live {
+            due = due.min(stream.opened.saturating_add(300_000));
+            if !stream.ends.remote {
+                due = stream.upload.deadline(incoming, due);
+            }
+            if stream.queued != 0 {
+                due = stream.download.deadline(outgoing, due);
+            }
+        }
+        due
+    }
+}
+
 /// One bounded stream table per connection. Dropping it cancels all protocol
 /// state; the owner still has to stop children and release their storage.
 #[cfg_attr(verus_only, verus_verify)]

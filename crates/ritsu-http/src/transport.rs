@@ -1,7 +1,7 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
-    coop::{checkpoint, unconstrained, yield_now},
+    coop::{self, checkpoint, unconstrained, yield_now},
     io::{append_some, AsyncRead, AsyncWrite},
     time::{timeout, timeout_at},
 };
@@ -44,9 +44,8 @@ const REPEATS: usize = 256;
 /// wake its own task. Otherwise it was interrupted or gave way, and says nothing
 /// about the peer. A caller that was away can start with no time left.
 ///
-/// `attempt` in the session of ritsu-ws is the same rule with a state that fits its
-/// futures, and `timeout` of ritsu gives one more turn only (decision 0370). A
-/// change of the rule belongs in all three.
+/// Used for the HTTP/1.1 shutdown look, not to extend a time limit. WebSocket
+/// session probes use the same rule; `timeout` gives at most one more turn.
 pub(crate) async fn attempt<F: Future>(
     limit: Duration,
     make: impl FnOnce() -> F,
@@ -59,7 +58,7 @@ pub(crate) async fn attempt<F: Future>(
     let waker = Waker::from(woken.clone());
     for _ in 0..REPEATS {
         // Bound first, because the context may not live across the wait.
-        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+        let poll = coop::look(|| future.as_mut().poll(&mut Context::from_waker(&waker)));
         match look(poll, woken.0.swap(false, Ordering::AcqRel)) {
             Look::Done(output) => return Some(output),
             Look::Empty => return None,
@@ -191,7 +190,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         for _ in 0..2 {
             // A wake that came late, after the poll before, says nothing about this one.
             woken.0.store(false, Ordering::Release);
-            let poll = fill.as_mut().poll(&mut Context::from_waker(&waker));
+            let poll = coop::look(|| fill.as_mut().poll(&mut Context::from_waker(&waker)));
             seen = look(poll, woken.0.load(Ordering::Acquire));
             if !matches!(seen, Look::Unknown) {
                 break;
@@ -392,7 +391,14 @@ async fn write_once<S: AsyncWrite>(
     loop {
         // The result must be gone before the wait below, for the same reason.
         {
-            let left = pace.limit(limit.saturating_sub(pace.blocked));
+            // Do not retain the remaining rate allowance across the write poll.
+            let left = {
+                let allowance = pace.limit(Duration::MAX);
+                if allowance.is_zero() && !pace.blocked.is_zero() {
+                    return Err(Error::Timeout("write"));
+                }
+                allowance.min(limit.saturating_sub(pace.blocked))
+            };
             let written = {
                 let clock = Stopwatch::start(&mut pace.blocked);
                 // Use the same start for the deadline and for the blocked-time charge.
@@ -464,6 +470,20 @@ fn rate_credit_does_not_wrap_after_a_long_stream() {
         ))
         .unwrap();
     assert_eq!(pace.sent, u64::MAX);
+
+    pace.rate = Some(BodyRate {
+        bytes_per_second: 1,
+        grace: Duration::from_secs(1),
+    });
+    pace.sent = 0;
+    pace.blocked = Duration::from_secs(2);
+    let result = ritsu::LocalExecutor::new().run_until(write_once(
+        &mut Sink,
+        &mut pace,
+        &[IoSlice::new(b"a")],
+        Duration::from_secs(1),
+    ));
+    assert!(matches!(result, Err(Error::Timeout("write"))));
 }
 
 mod futures;

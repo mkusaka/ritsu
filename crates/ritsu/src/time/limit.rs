@@ -44,9 +44,12 @@ impl std::error::Error for Elapsed {}
 /// Limit the time of an operation. Fails with [`Elapsed`] when the time is up and
 /// drops the operation before it returns.
 ///
-/// The time counts from the first poll. The operation is polled first, so it wins
-/// if both are and it gets one poll even with a limit of zero. If the task has no
-/// [budget](crate::coop) left for that poll, the operation gets one more in the next turn.
+/// The time counts from the first poll. The operation is polled first, even with
+/// a limit of zero. Completion wins in the poll that observes expiry; a pending
+/// operation loses. If the task had no [budget](crate::coop) at poll entry, the
+/// operation gets one final poll in the next turn before it can lose.
+/// For operations that yield at cooperative checkpoints, this allows at most
+/// one budget of work after expiry.
 ///
 /// What a drop means depends on the operation. Bytes that were written stay
 /// written, and a blocking job that has started runs on. An operation that never

@@ -96,6 +96,12 @@ A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct fa
 
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 
+**Time the result, not each step toward it.** A timeout that lets a ready
+operation win will never stop a loop of individually timed, ready reads.
+Wrap the whole operation and let its existing cooperative yield expose the
+clock. A cumulative allowance needs a separate check before another
+operation can enter a zero-duration race. [HTTP deadlines](http-deadlines.md)
+
 No alarm is needed for a ready operation with a known absolute system deadline.
 [Deferring its construction](websocket-cost.md#cut-2-a-ready-absolute-timeout-does-not-need-a-timer)
 removed about 260 timer instructions from a short WebSocket echo, not 260

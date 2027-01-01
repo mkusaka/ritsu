@@ -119,7 +119,8 @@ matches the library's trait bounds:
 
 - `tokio-io`: pass `ritsu_compat::Compat::new(stream)` to a library expecting
   Tokio `AsyncRead` and `AsyncWrite`. For the reverse direction wrap a `Send +
-  Unpin` Tokio stream in `ritsu_compat::FromTokio::new(stream)`.
+  Unpin + 'static` Tokio stream in `ritsu_compat::FromTokio::new(stream)`. The HTTP
+  client of Ritsu reuses connections only over [some of these streams](../crates/ritsu-compat/README.md#behavior-to-know).
 - `hyper`: pass `Compat::new(stream)` for hyper `Read` and `Write`. Supply
   `HyperTimer` and `HyperExecutor::new(runtime.spawner())` where required.
   Monitor `rejected()` on the executor: a rejected future is dropped.

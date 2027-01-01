@@ -1523,6 +1523,38 @@ fn a_response_head_has_one_date_and_trailers_have_none() {
     assert!(dates(Block::Trailers, block(None, &end).unwrap()).is_empty());
 }
 
+#[derive(Default)]
+struct DeadlineWakes(AtomicUsize);
+impl std::task::Wake for DeadlineWakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn a_parked_driver_wakes_at_the_stream_deadline() {
+    use std::task::{Context, Waker};
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let clock = Clock::default();
+    let mut config = ServeConfig::default();
+    config.connection.body_timeout = Duration::from_millis(50);
+    let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
+    let wakes = Arc::new(DeadlineWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    let before = wakes.0.load(Relaxed);
+    clock.advance(49);
+    assert_eq!(wakes.0.load(Relaxed), before);
+    clock.advance(1);
+    assert_eq!(wakes.0.load(Relaxed), before + 1);
+}
+
 #[test]
 fn empty_response_fields_still_encode_managed_fields() {
     use ritsu_http_proto::h2::hpack::{Block, Decoder};
@@ -1545,6 +1577,254 @@ fn empty_response_fields_still_encode_managed_fields() {
     let forbidden = Headers::from_pairs([("connection", "close")]).unwrap();
     assert!(block(head, &forbidden).is_err());
     assert!(block(None, &forbidden).is_err());
+}
+
+#[test]
+fn staggered_stream_alarms_rearm_even_when_the_first_expires_during_registration() {
+    use std::{
+        sync::atomic::AtomicBool,
+        task::{Context, Waker},
+    };
+    struct DuringArm {
+        clock: Clock,
+        expire: AtomicBool,
+        samples: Arc<AtomicUsize>,
+    }
+    impl super::driver::Millis for DuringArm {
+        fn ticks(&self) -> u64 {
+            self.samples.fetch_add(1, Relaxed);
+            self.clock.now()
+        }
+        fn until(&self, due: u64) -> impl Future + Send {
+            if self.expire.swap(false, Relaxed) {
+                self.clock.advance(due - self.clock.now());
+            }
+            self.clock.sleep_until(due)
+        }
+    }
+
+    let rt = test_runtime(8);
+    let spawner = rt.spawner();
+    rt.block_on(
+        rt.spawn(async move {
+            for during_arm in [false, true] {
+                let mut io = Socket::default();
+                io.frame(4, 0, 0, &[]);
+                let mut d = Driver::new(&mut io, spawner.clone(), Arc::default(), 1).unwrap();
+                let handler = Arc::new(hang);
+                d.turn(&mut cx(), 0, &handler).unwrap();
+                d.wire.io.frame(4, 1, 0, &[]);
+                d.wire.io.frame(1, 4, 1, GET);
+                d.turn(&mut cx(), 0, &handler).unwrap();
+                d.wire.io.frame(1, 4, 3, GET);
+                d.turn(&mut cx(), 20, &handler).unwrap();
+
+                let clock = Clock::default();
+                clock.advance(20);
+                let mut config = ServeConfig::default();
+                config.connection.body_timeout = Duration::from_millis(50);
+                config.connection.min_body_rate = None;
+                let samples = Arc::new(AtomicUsize::new(0));
+                let mut run = Box::pin(d.run(
+                    DuringArm {
+                        clock: clock.clone(),
+                        expire: AtomicBool::new(during_arm),
+                        samples: samples.clone(),
+                    },
+                    CancellationToken::new(),
+                    config,
+                    handler,
+                ));
+                let wakes = Arc::new(DeadlineWakes::default());
+                let waker = Waker::from(wakes.clone());
+                let mut cx = Context::from_waker(&waker);
+                assert!(run.as_mut().poll(&mut cx).is_pending());
+                if !during_arm {
+                    assert_eq!(wakes.0.load(Relaxed), 0);
+                    clock.advance(29);
+                    assert_eq!(wakes.0.load(Relaxed), 0);
+                    clock.advance(1);
+                }
+                assert_eq!(clock.now(), 50);
+                assert_eq!(wakes.0.load(Relaxed), 1);
+                assert!(run.as_mut().poll(&mut cx).is_pending());
+                // The same waker must be enrolled for the sibling's later alarm.
+                let before = wakes.0.load(Relaxed);
+                clock.advance(19);
+                assert_eq!(wakes.0.load(Relaxed), before);
+                clock.advance(1);
+                assert_eq!(wakes.0.load(Relaxed), before + 1);
+                assert!(run.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(samples.load(Relaxed), 3);
+                drop(run);
+                assert_eq!(
+                    io.frames()
+                        .into_iter()
+                        .filter(|f| f.0 == 3 || f.0 == 7)
+                        .collect::<Vec<_>>(),
+                    [
+                        (3, 0, 1, &8u32.to_be_bytes()[..]),
+                        (3, 0, 3, &8u32.to_be_bytes()[..])
+                    ]
+                );
+            }
+        })
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn expired_upload_returns_credit_and_the_connection_serves_another_request() {
+    let (rt, mut d) = setup();
+    let mut config = ServeConfig::default();
+    config.connection.body_timeout = Duration::from_millis(50);
+    config.connection.min_body_rate = None;
+    d.configure(&config.connection);
+    let h = Arc::new(hang);
+    let base = d.budget.used.load(Relaxed);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.wire.io.frame(0, 0, 1, b"unread");
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.tasks.len(), 1);
+    assert!(d.budget.used.load(Relaxed) >= base + PAGE);
+    d.wire.io.out.clear();
+
+    d.turn(&mut cx(), 49, &h).unwrap();
+    assert!(d.wire.io.frames().is_empty());
+    d.turn(&mut cx(), 50, &h).unwrap();
+    // An aborted handler's seat stays in the join set until reaped.
+    assert_eq!(d.tasks.len(), 1);
+    join(&rt, &mut d);
+    assert!(d.tasks.is_empty());
+    assert_eq!(d.budget.used.load(Relaxed), base);
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert_eq!(d.wire.io.frames(), [(3, 0, 1, &8u32.to_be_bytes()[..])]);
+
+    // Closed-stream DATA forces the coalesced refund on the connection only.
+    d.wire.io.frame(0, 1, 1, b"!");
+    d.turn(&mut cx(), 51, &h).unwrap();
+    assert_eq!(
+        d.wire.io.frames(),
+        [
+            (3, 0, 1, &8u32.to_be_bytes()[..]),
+            (8, 0, 0, &7u32.to_be_bytes()[..])
+        ]
+    );
+    d.wire.io.frame(1, 5, 3, b"\x02\x07CONNECT\x01\x05x:443");
+    d.turn(&mut cx(), 52, &h).unwrap();
+    assert_eq!(
+        d.wire.io.frames().last(),
+        Some(&(1, 5, 3, &b"\x08\x03501"[..]))
+    );
+    assert_eq!(d.budget.used.load(Relaxed), base);
+}
+
+#[test]
+fn decoded_body_end_remains_available_at_the_upload_deadline() {
+    for trailers in [false, true] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |endpoint: Endpoint| {
+            tx.send(endpoint).unwrap();
+            async { Ok(()) }
+        });
+        let mut config = ServeConfig::default();
+        config.connection.body_timeout = Duration::from_millis(50);
+        d.configure(&config.connection);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.wire.io.frame(1, 4, 1, GET);
+        d.wire.io.frame(0, u8::from(!trailers), 1, b"x");
+        if trailers {
+            let fields = Headers::from_pairs([("x-last", "yes")]).unwrap();
+            d.wire.io.frame(1, 5, 1, &block(None, &fields).unwrap());
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.turn(&mut cx(), 1, &h).unwrap();
+        let mut endpoint = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        d.turn(&mut cx(), 51, &h).unwrap();
+        assert!(!d.wire.io.frames().iter().any(|frame| frame.0 == 3));
+        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(endpoint.read_chunk().await.unwrap(), b"x");
+            assert!(endpoint.read_chunk().await.unwrap().is_empty());
+        }))
+        .unwrap();
+        let fields = endpoint.trailers();
+        assert_eq!(
+            fields.as_ref().and_then(|h| h.get_str("x-last")),
+            trailers.then_some("yes")
+        );
+    }
+}
+
+#[test]
+fn age_alarm_includes_a_flushed_stream_with_a_live_handler() {
+    use std::{
+        sync::mpsc,
+        task::{Context, Waker},
+    };
+    struct Ended(mpsc::Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (_rt, mut d) = setup();
+    let (ended, closed) = mpsc::channel();
+    let replied = Arc::new(AtomicUsize::new(0));
+    let observed = replied.clone();
+    let h = Arc::new(move |x: Endpoint| {
+        let observed = observed.clone();
+        let ended = ended.clone();
+        async move {
+            let _ended = Ended(ended);
+            x.send(true, true, b"\x89").await?;
+            observed.fetch_add(1, Relaxed);
+            pending().await
+        }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |_| replied.load(Relaxed) == 1);
+    assert_eq!(d.tasks.len(), 1);
+
+    let clock = Clock::default();
+    clock.advance(299_500);
+    let budget = d.budget.clone();
+    let mut run = std::pin::pin!(d.run(
+        clock.clone(),
+        CancellationToken::new(),
+        ServeConfig::default(),
+        h
+    ));
+    let wakes = Arc::new(DeadlineWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    // Drain the handler's earlier publication wake before judging the alarm.
+    for _ in 0..3 {
+        assert!(run.as_mut().poll(&mut cx).is_pending());
+        if budget.cancel_checks.load(Relaxed) != 0 {
+            break;
+        }
+    }
+    assert_eq!(budget.cancel_checks.load(Relaxed), 1, "driver did not park");
+    let before = wakes.0.load(Relaxed);
+    clock.advance(499);
+    assert_eq!(wakes.0.load(Relaxed), before);
+    clock.advance(1);
+    if wakes.0.load(Relaxed) == before {
+        // The protocol row is gone. This park began at 299,500, so its
+        // one-second patrol reaches the retained handler by tick 300,500.
+        clock.advance(500);
+    }
+    assert_eq!(wakes.0.load(Relaxed), before + 1, "missed the patrol bound");
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    closed.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
 #[test]
@@ -1573,6 +1853,8 @@ fn configured_deadlines_apply() {
     d.turn(&mut cx(), 0, &h).unwrap();
     d.turn(&mut cx(), 4999, &h).unwrap();
     assert!(!reset(&d));
+    // Even a final DATA frame already waiting in the transport cannot renew the stall.
+    d.wire.io.frame(0, 1, 1, b"x");
     d.turn(&mut cx(), 5000, &h).unwrap();
     assert!(reset(&d));
     let (_rt, mut d) = start(&|c| {
@@ -1592,11 +1874,14 @@ fn configured_deadlines_apply() {
     let h = Arc::new(reply);
     d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
     d.wire.io.frame(1, 5, 1, GET);
-    pump(&mut d, &h, |d| d.queued_data() != 0);
+    pump(&mut d, &h, |d| d.queued_data() == CHUNK);
     d.turn(&mut cx(), 4999, &h).unwrap();
     assert!(!reset(&d));
+    assert_eq!(d.budget.output.load(Relaxed), CHUNK);
     d.turn(&mut cx(), 5000, &h).unwrap();
     assert!(reset(&d));
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert!(d.wire.io.frames().iter().all(|f| f.0 != 0));
     d.wire.io.write = 0;
     d.wire.io.frame(6, 0, 0, &[0; 8]);
     d.turn(&mut cx(), 5000, &h).unwrap();

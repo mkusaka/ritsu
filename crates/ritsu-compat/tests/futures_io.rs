@@ -26,11 +26,12 @@ async fn pair() -> (TcpStream, TcpStream) {
     (client, listener.accept().await.unwrap().0)
 }
 
+// The peer has sent nothing more, but nothing says that a futures_io stream has looked.
 #[test]
-fn an_idle_connection_is_reused() {
+fn an_idle_connection_is_not_reused() {
     use ritsu_http::{
         proto::{Headers, Method},
-        ClientConnection, ConnectionConfig,
+        ClientConnection, ConnectionConfig, Error,
     };
     within(async {
         let (near, mut far) = pair().await;
@@ -38,20 +39,20 @@ fn an_idle_connection_is_reused() {
         let mut client = ClientConnection::new(stream, ConnectionConfig::default());
         let mut host = Headers::new();
         host.append("Host", "a").unwrap();
-        for _ in 0..3 {
-            let answer = async {
-                let mut request = [0; 256];
-                assert!(far.read(&mut request).await.unwrap() > 0);
-                far.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                    .await
-                    .unwrap();
-            };
-            let ask = async {
-                client.send(&Method::Get, "/", &host, b"").await.unwrap();
-                assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
-            };
-            ritsu::future::join(answer, ask).await;
-        }
+        let answer = async {
+            let mut request = [0; 256];
+            assert!(far.read(&mut request).await.unwrap() > 0);
+            far.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+        let ask = async {
+            client.send(&Method::Get, "/", &host, b"").await.unwrap();
+            assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
+        };
+        ritsu::future::join(answer, ask).await;
+        let second = client.send(&Method::Get, "/", &host, b"").await;
+        assert!(matches!(second, Err(Error::InvalidState(_))));
     });
 }
 
