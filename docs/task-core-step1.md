@@ -102,3 +102,26 @@ cost before changing the candidate or declaring the replacement ready.
 | Local sleeping task, timer (bytes) | 319.452 | 314 |
 | System calls per HTTP request | 7.200 | 6.8 |
 | System calls per 1 ms sleep | 4.102 | 2.7 |
+
+### Local alarm attendance: counts-only experiment
+
+The base is `43cf6c08`. On the same four Linux ARM64 VM CPUs, compare
+independent release builds with Rust 1.101.0. The baseline `probe` drives
+500 and 1,000 serial 1 ms sleeps or confirmed HTTP requests in three rounds
+with alternate arm order; subtract startup and teardown and take the
+median. `strace -ff -qq -ttt -yy` separates worker bell, event queue,
+timerfd and lookout calls.
+
+| Cell | Base calls/op | Trial calls/op | Base → trial worker futex calls/op |
+| --- | ---: | ---: | ---: |
+| 1 ms sleep | 4.594 | 2.208 | 1.994 → under 0.01 |
+| HTTP/1 request | 6.692 | 5.352 | 1.948 → 0.042 |
+
+When the adaptive lookout runs, a local worker no longer wakes its peer
+just to give it the event role for a new timer. Outside timer enrollment,
+expiry, delivery and rearming an already-waiting queue still use the old
+paths. The current worker can take the event role when it parks; a long
+poll relies on the next lookout observation. No claim about CPU, timer
+lateness or bounded progress follows from the syscall counts. Replay
+blocked-worker help, CPU and protocol tails before adopting it; keep this
+branch out of the measured scheduler on `exp/core-switch`.

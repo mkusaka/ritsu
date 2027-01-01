@@ -137,6 +137,7 @@ pub(crate) struct Driver {
     pub(crate) kind: Kind,
     /// Who sleeps, and who waits in the queue.
     pub(crate) duty: Duty,
+    pub(super) defer_local_alarm_attendance: bool,
     queue: Queue,
     sources: Mutex<Sources>,
     timers: Timers<Use>,
@@ -184,6 +185,7 @@ impl Driver {
         Ok(Self {
             kind,
             duty,
+            defer_local_alarm_attendance: false,
             queue: Queue::new()?,
             sources: Mutex::new(Sources {
                 live: Slab::default(),
@@ -476,8 +478,8 @@ impl Driver {
                 self.unpark(waiter);
             }
         }
-        // Only the first timer of a store can be the first thing that needs a waiter.
-        if by.is_some() {
+        // A local worker can take the role at its next park; the lookout covers a long turn.
+        if by.is_some() && !(self.defer_local_alarm_attendance && current.is_some()) {
             self.attend(by);
         }
         alarm

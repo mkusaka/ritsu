@@ -530,6 +530,7 @@ row itself only when new evidence confirms or refines it.
 | 0496 | 2027-01-01 | Public moving-core rehearsal uses only the shared queue | open | Keep the measured shared scheduler and its 100-look hold, with reserved seats and no default accept scope, while the public gates are reviewed. | [stage 2](task-core-stage2.md), [checks](task-core-swap-checks.md) |
 | 0497 | 2027-01-01 | Select the outside submission's home once | adopted | Two cursor advances on two workers listed all four immediate submissions on one roll instead of two on each, so debit the stock and submit at the same selected home. | [Public handoff and replay](task-core-step1.md#production-text-to-remeasure) |
 | 0498 | 2027-01-01 | Run the HTTP/1 chunk round-trip harness separately on macOS | adopted | It passed in 35.08 seconds alone and retained its negative control after timing out twice at 90 seconds in the batch. | [Proof boundaries](task-core-step1.md#proof-boundaries) |
+| 0499 | 2027-01-01 | Defer attendance for local alarms to the local park or lookout | open | Calls per sleep fall from 4.594 to 2.208 and per HTTP request from 6.692 to 5.352, but the handoff now relies on the next lookout observation if a poll stays busy. | [Counts-only trial](task-core-step1.md#local-alarm-attendance-counts-only-experiment) |
 
 ## Sources that disagree
 

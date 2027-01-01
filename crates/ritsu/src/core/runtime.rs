@@ -2003,7 +2003,9 @@ impl Builder {
             self.workers,
             self.watch.is_some() && !lookout_watches(self.watch),
         );
-        let driver = Arc::new(Driver::new(self.workers, duty)?);
+        let mut driver = Driver::new(self.workers, duty)?;
+        driver.defer_local_alarm_attendance = lookout_watches(self.watch);
+        let driver = Arc::new(driver);
         let shared = Arc::new(Shared {
             workers: (0..self.workers).map(Worker::new).collect(),
             driver,
