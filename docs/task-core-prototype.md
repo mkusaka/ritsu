@@ -225,6 +225,7 @@ and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Typed rights | 3 | 112.8 | 129.3 (129.1–129.3) | 1 | 32 / 7 | 2,130 / 394 |
 | Concrete box | 2 | 120.8 | 144.7 (144.6–144.7) | 2 | 32 / 7 | 2,337 / 395 |
+| Proof PCell (missed drop) | 1 | 112.8 | 128.7 (128.6–132.3) | 1 | 32 / 7 | 2,121 / 394 |
 
 **0452 — Box only the future.** `git apply perf/task-cell/boxed.patch`. Expected a
 second allocation, ≥16 B more resident, unchanged RMW and ≤10% extra turn instructions.
@@ -234,6 +235,25 @@ cell sites stay. Pin creation moves to std (`alloc/src/boxed.rs:2121`), not a ne
 `task_cost` rejected two allocations (73 B versus 72 B requested); the other five tests,
 23 runtime tests, two original histories, 11 rights tests and eight Loom tests passed.
 No claim that boxing alone costs the three extra RMW of 0165.
+
+**0453 — Compile the proof cell.** In the archive run `python3 perf/task-cell/pcell.py`,
+then `cargo +1.101.0 fetch` both at the root and with `--manifest-path perf/baseline/Cargo.toml`
+to resolve the experiment-only vstd dependency. This compiles the actual cell module
+from `proofs/task_rights.rs:124–246`, retaining the real address comparison. Expected
+erasure to leave the same work but not close the trust boundary. The first extraction
+lacked the ghost `View` and replacing the model cell broke model builds. Keeping that
+view and the instrumented model cells compiled on stable with unused ghost warnings.
+Native counts were close, **not a demonstration of identical code**. The baseline lock
+gained 15 packages. No production dependency changed.
+
+The 23 runtime and six cost tests passed, but the last-waker test saw **zero drops
+instead of one**. In [vstd at fb52791](https://github.com/verus-lang/verus/blob/fb52791/source/vstd/cell/pcell.rs#L44-L51),
+`ManuallyDrop` suppresses implicit destruction. Four relevant unsafe sites are now in
+vstd: unconditional Send and Sync, borrow and borrow_mut (lines 92–94, 163, 179).
+Permissions are erased; ordinary Cargo does not check that the caller has one. The proof
+transfers permissions, but does not recover one at final Arc release. `into_inner` would
+also move a live pinned future. Require a verified in-place finalizer including abandoned
+and unwind paths, not an assumed token. Reject even if timing were free.
 
 ### Pins in Verus
 
