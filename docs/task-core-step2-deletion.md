@@ -358,7 +358,10 @@ predecessor, and runs the same public probe against both cores. It does not
 revert the historical merge range, push, or tag. The local tree-only trial
 on `93d4c2dc` reproduced the fixed tree
 `8ccd2b5602a1f4e1b687ed4a68ec6af28fc887a5a6b68c33e47b17b3d80f06a9`;
-the build and paired executions are CI checks.
+[CI reproduced the predecessor tree](https://github.com/mkusaka/ritsu/actions/runs/53213787130/job/164788454638)
+and passed all 56 fixed spawn/shutdown tests and both lifecycle probes. The
+job failed afterward because it had not staged the log for artifact upload;
+the workflow now puts both public arm logs in its evidence directory.
 
 The CI rehearsal exposed fixtures that assumed the old topology or a stoppable
 process driver. `worker-tcp` keeps the original topology checks on the fixed

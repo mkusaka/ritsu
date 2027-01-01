@@ -173,9 +173,17 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 | CPU and p99 | No worse than now where the [conditions](#conditions) look. Other loads can be, see the [report](task-core-report.md) |
 
 The fixed and switched builds run the same [public lifecycle probe](../crates/ritsu/tests/public_rehearsal.rs).
-It reports the join and capacity wake order for one gated cancellation, the
-result of a competing submission, panic cause, handle drop and shutdown.
-It does not generalize that wake order to independent I/O or to every user
+In [the paired run](https://github.com/mkusaka/ritsu/actions/runs/53213787130/job/164788454638),
+the fixed and shared builds both notified join before capacity in that
+schedule and passed panic-cause, cancelled-join, handle-drop and external
+shutdown assertions. Two differences were observed:
+
+| Difference | Migration advice |
+| --- | --- |
+| After notifying the waiter, the fixed core accepted an immediate submit; the shared core returned `Full`. | Await the queued submission or handle backpressure; a vacancy wake now carries a reservation. |
+| The `Full` message changed from worker capacity to occupied or reserved seats. | Downcast or match `SpawnErrorKind::Full`; do not parse the message. |
+
+The probe does not generalize wake order to independent I/O or to every
 callback. The workload check also runs the demo, file and process work, and
 both Mini-Redis backends in CI; a soak is not a timing comparison.
 

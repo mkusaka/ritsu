@@ -5803,3 +5803,21 @@ The boxed rejection test also passes: it keeps the typed cause without
 requiring the submitted future to be `Sync`. These are loopback and API
 checks, not fairness or scheduling proofs. Sustained-load latency and the
 replacement core remain unmeasured.
+
+## 2027-01-02 — Shared-core application replay and rollback
+
+The [first application Checks](https://github.com/mkusaka/ritsu/actions/runs/53210605135)
+passed both Mini-Redis variants, both demo jobs and all stress jobs. The
+local affected gate ran all 23 packaged examples. Windows and stable/Ohm
+caught a test hard-coding the fixed `Full` message, not a typed error
+regression. Keep the boxed kind assertion and compare its rendering to the
+kind on the active core.
+
+The disposable clone restored the exact fixed predecessor tree, built it,
+and passed 56 spawn/shutdown tests. Both builds passed the public lifecycle
+probe. The differences were the `Full` wording and the inability to take an
+already-reserved seat; see the [migration guide](task-core-stage2.md#what-changes-for-a-program).
+The rollback job lost artifact upload, not the tests. The [mixed hour run](https://github.com/mkusaka/ritsu/actions/runs/53213787130)
+uses the public demo, real loopback Redis, checked file traffic and the
+demo's subprocess hooks, with a worker held periodically in the file load.
+The exact final scheduler still needs its candidate performance replay.
