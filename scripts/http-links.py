@@ -269,6 +269,110 @@ def exchange():
     ])
 
 
+def server():
+    source = "server.rs"
+    prepare = body(source, "fn prepare(&mut self, head: &RequestHead)")
+    for old, new in [
+        ("BodyDecoder::new(head.framing, self.config.limits)", "Decoder::new(head)"),
+        ("self.io.pace.restart()", "self.restart_pace()"), ("Duration::ZERO", "0"),
+        ("self.version = head.version; self.head_only = head.method == Method::Head;", ""),
+        ("head.wants_keep_alive()", "head.keep"),
+        ('head.version == Version::Http11 && !self.body.is_done() && head.headers.contains("expect")',
+         "head.expect && !self.body.done"),
+    ]:
+        prepare = replace(prepare, old, new)
+
+    drain = body(source, "fn drain( &mut self, drain: wait::Drain, mut left: u64, ) -> Result<Option<wait::Head>, Error>")
+    short = drain[:drain.index("let drained =")]
+    loop = group(drain, "loop {")
+    end = drain[drain.index("let done ="):]
+    for old, new in [("self.shutdown.is_cancelled()", "self.shutdown")]:
+        short = replace(short, old, new)
+    for old, new in [("self.io.drain_body(&mut self.body, &mut left)?", "self.drain_body(&mut left)?"),
+                     ("self.io.fill().await?", "self.fill()?"), ("Ok::<_, Error>(false)", "Ok(false)")]:
+        loop = replace(loop, old, new)
+    for old, new in [("wait::drained(drained.await)?", "wait::drained(drained)?"),
+                     ("self.shutdown.is_cancelled()", "self.shutdown")]:
+        end = replace(end, old, new)
+
+    conclude = body(source, "fn conclude( &mut self, clean: Option<wait::Clean>, ) -> Result<Option<wait::Head>, (Stage, Error)>")
+    failed = group(conclude, "if let Err(error) = self.finish(&Headers::new()).await {")
+    conclude = replace(conclude, failed, "return Err(error);")
+    for old, new in [
+        ("Status::INTERNAL_SERVER_ERROR", "500"), ("self.refuse(status).await", "self.refuse(status)"),
+        ("self.finish(&Headers::new()).await", "self.finish()"),
+        ("self.io.is_broken(), self.io.is_unflushed()", "self.broken, self.unflushed"),
+        ("self.answered = Some(Instant::now());", ""),
+        ("self.drain(drain, left).await", "self.drain(drain, left, expired)"),
+        ("Err(error @ Error::Parse(_)) => { self.lost = true; result = Err((Stage::Body, error)); }",
+         "Err(error) if expired => { self.lost = true; result = Err(error); }"),
+        ("self.close(wait::linger(&self.config, Some(Duration::ZERO))) .await;", "self.close();"),
+    ]:
+        conclude = replace(conclude, old, new)
+
+    piece = body(source, "fn read_piece(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    spent = piece[piece.index("let spent ="):piece.index("let result = if spent {")]
+    spent = replace(spent, "self.waited >= self.config.body_total_timeout.min(rate)",
+                    "self.waited >= (if self.config.body_total_timeout < rate { self.config.body_total_timeout } else { rate })")
+    spent = replace(spent, "!self.waited.is_zero()", "self.waited != 0")
+    result = piece[piece.index("let result = if spent {"):piece.index("if let Err(error) = &result {")]
+    for old, new in [
+        ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout("body")))',
+         "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error) }"),
+        ("let _clock = Stopwatch::start(&mut self.waited);", ""),
+        ("self.io.read_body(&mut self.body, dst, limit).await", "self.read_body(limit)"),
+    ]:
+        result = replace(result, old, new)
+    failed = piece[piece.index("if let Err(error) = &result {"):piece.rindex("result")]
+    failed = replace(failed, failed[failed.index("match error {"):failed.index("self.keep_alive = false;")],
+                     "self.failed(error); ")
+
+    # The counters of a request are reset here and nowhere else.
+    text = flat((HTTP / "src" / source).read_text().split("#[test]")[0])
+    for name in ["self.received = ", "self.waited = "]:
+        cut(text, name, (name, name.replace("self", "other")), f"one reset of {name.split()[0]}")
+    run = body(source, "fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)> "
+               "where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
+    cut(run, "core.prepare(&head);", ("&head", "&previous"), "every request is prepared")
+    cut(run, "let Some(next) = core.conclude(Some(clean)).await? else { return Ok(()); }; permit = next;",
+        ("permit = next;", "permit = wait::first();"), "the next head needs the permit of conclude")
+    transport = body("transport.rs", "fn drain_body( &mut self, body: &mut BodyDecoder, left: &mut u64, ) "
+                     "-> Result<Option<bool>, Error>")
+    cut(transport, "server_input::drain_buffer( body, &self.input, &mut self.start, left, )?",
+        ("&mut self.start", "&mut 0"), "the drain consumes the connection's input")
+
+    # Places and byte charges are returned by ownership. Pin who owns them.
+    serve = body("serve.rs", "fn accept_loop<A: Accept, C, F>( listener: A, spawner: Spawner, config: ServeConfig, "
+                 "shutdown: CancellationToken, connect: C, ) -> io::Result<ServeReport> where "
+                 "C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static, "
+                 "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
+    cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
+        "a failed accept returns its place")
+    cut(serve, "ended: false, _permit: permit, };", ("_permit: permit", "_permit: other"),
+        "the seat of a connection owns its place")
+    cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); });",
+        ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
+    dropped = body("h2/charges.rs", "fn drop(&mut self)")
+    cut(dropped, "settlement::refund( &mut Tally(&self.budget.server.0), &mut Tally(&self.budget.used), "
+        "&mut Tally(&self.budget.output), &mut self.amount, );", ("&mut self.amount", "&mut other"),
+        "a dropped charge refunds the counters that it charged")
+
+    verify("server", {"PREPARE": prepare, "DRAIN_SHORT": short, "DRAIN_LOOP": loop, "DRAIN_END": end,
+                      "CONCLUDE": conclude, "SPENT": spent, "RESULT": result, "FAILED": failed}, [
+        ("keep the body charge of the last request", "self.received = 0;", ""),
+        ("keep the waiting time of the last request", "self.waited = 0;", ""),
+        ("keep the last request's body", "self.body = Decoder::new(head);", ""),
+        ("reuse with an unread body", "self.body.remaining() == Some(0)", "true"),
+        ("reuse after an unfinished drain", "let done = wait::drained(drained)?;", "let done = true;"),
+        ("await another head without a drain", "self.drain(drain, left, expired)", "Ok(Some(wait::first()))"),
+        ("drop a buffered end at the deadline", "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error) }",
+         "Err(Error)"),
+        ("read again after the allowance", "let result = if spent {", "let result = if false {"),
+        ("keep a connection after a failed read", "self.keep_alive = false; } ", "} "),
+    ])
+
+
 if __name__ == "__main__":
     checkout()
     exchange()
+    server()
