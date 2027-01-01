@@ -4911,3 +4911,16 @@ regression needed a parked-worker precondition and read-only descriptors
 to distinguish the two orders on Linux. The TLS fuzz harness is inherited
 from main. The regression trials are tests of exact mutations, not proofs;
 next, run Full Checks on the integrated branch.
+
+## 2027-01-01 — Publish the work before counting naps in Shuttle
+
+[Deep checks](https://github.com/mkusaka/ritsu/actions/runs/53146450170) failed
+on seed `20819000142` when the scheduler stalled the parent before it had
+published its child. A diagnostic replay confirmed that the publication flag
+was still false after all ten naps. The test now waits for publication before
+advancing simulated time. The exact seed and the 400-seed nap workload at
+`RITSU_CHECK_FIRST=20819000000 RITSU_CHECK_SCALE=20 RITSU_CHECK_STALLS=1`
+passed locally with both `lazy-role` and `replacement-candidate` selected on
+the runtime and Shuttle crates. This is a test setup repair, not a scheduler
+repair or a native timing result. Next: reconcile the remaining survivor
+artifacts with the repaired scanner and its inventory.

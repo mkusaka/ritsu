@@ -697,7 +697,7 @@ fn open(door: &Door) {
 fn lone_task(
     runtime: &Runtime,
     mut turn: impl FnMut(&mut std::task::Context<'_>, bool) -> Poll<()> + Send + 'static,
-) -> (Handle<()>, Arc<AtomicBool>, Door) {
+) -> (Handle<()>, Arc<AtomicBool>, Door, Arc<AtomicBool>) {
     let waits = Arc::new(AtomicBool::new(false));
     let (blocked, go, ran) = (door(false), door(false), Arc::new(AtomicBool::new(false)));
     let done = door(false);
@@ -717,11 +717,12 @@ fn lone_task(
     });
     block_until(&blocked);
     // One worker is in its turn, so this runs on the other one.
-    let turns = poll_fn(move |context| turn(context, waits.load(SeqCst) && !finished.load(SeqCst)));
+    let ready = waits.clone();
+    let turns = poll_fn(move |context| turn(context, ready.load(SeqCst) && !finished.load(SeqCst)));
     let start = runtime.spawn(async move { spawn_local(turns).detach() });
     block_on(start).unwrap();
     open(&go);
-    (parent, ran, done)
+    (parent, ran, done, waits)
 }
 
 // No worker sleeps, so no lookout and no watcher helps. The busy worker has to look by itself.
@@ -733,7 +734,7 @@ simulate!(
         let runtime = Builder::new(2).build().unwrap();
         // Two looks, each 1 ms and up to 32 turns after the last one, and some turns for the rest.
         let mut turns = 0;
-        let (parent, ran, _) = lone_task(&runtime, move |context, waits| {
+        let (parent, ran, _, _) = lone_task(&runtime, move |context, waits| {
             turns += usize::from(waits);
             assert!(turns <= 2 * (10 + 32) + 4, "busy turns and no help");
             world.advance(Duration::from_micros(100));
@@ -760,12 +761,16 @@ simulate!(
         let (closed, waker) = (gate.clone(), Arc::new(Mutex::new(None::<Waker>)));
         let (inside, own) = (Arc::new(AtomicUsize::new(0)), waker.clone());
         let turns = inside.clone();
-        let (parent, ran, release) = lone_task(&runtime, move |context, _| {
+        let (parent, ran, release, published) = lone_task(&runtime, move |context, _| {
             turns.fetch_add(1, SeqCst);
             block_until(&closed);
             *own.lock().unwrap() = Some(context.waker().clone());
             Poll::Pending
         });
+        // Do not count naps while the stalled parent has yet to publish its child.
+        while !published.load(SeqCst) {
+            thread::yield_now();
+        }
         // Two turns for each nap, so the clock is read at most once for its 32nd turn.
         for _ in 0..10 {
             while !ran.load(SeqCst) && spawner.state().starts_with("asleep 0 ") {
