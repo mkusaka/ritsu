@@ -74,16 +74,16 @@ foreign calls replaced by models, and requires each listed wrong edit to fail.
 | --- | --- |
 | [wire](../crates/ritsu-http/proofs/support/link_h2_wire.rs) | The write adapter accepts a prefix of the five slices, relying on a precondition of `Transport::write`, which `attempt` proves: no head is offered without its body. A DATA frame that spans reads holds exactly its own bytes, and what follows it leaves the page. End of stream and read errors are errors. A pending write or flush reports no progress. `fail` sends at most one GOAWAY and never inside a committed frame |
 | [mailbox](../crates/ritsu-http/proofs/support/link_h2_mail.rs) | A command owns one charge for its bytes. Queued, slotted and active response bytes stay within 32 KiB, and a written command returns its bytes once. A stored DATA frame extends the unread bytes exactly; a refused store leaves no page and no read offset |
-| [delivery](../crates/ritsu-http/proofs/support/link_h2_delivery.rs) | DATA reaches only the row of its key. A refused store sets the credit and resets at most that stream; that a live stream is reset rests on `discard_data`. Written pages return their bytes to their own streams, also when two writes merge |
+| [delivery](../crates/ritsu-http/proofs/support/link_h2_delivery.rs) | DATA reaches only the row of its key. A refused store sets the credit and resets at most that stream; that a live stream is reset rests on `discard_data`. Written pages return their bytes to their own streams, also when two writes merge. The returned credit is handed to one grant and cleared; a joined task releases the seat of its own row only |
 
 The models take one thing each from their foreign side: the stream accepts the
 prefix it reports, a mailbox lock gives exclusive access, and `routes` and
 `output` keep the contracts of the output root. Pinned as text only, not
 verified: the gather loop and vectored call, the order of the collected frame in
 `next`, new-mailbox and endpoint identity, receipts, window consumption, the
-admission gate, the clean-end conditions and two refunds. Not linked: how a seat
-returns (join and row retirement) and the hand-over of `return_credit` to the
-grant.
+admission gate, the clean-end conditions, two refunds, the other places that
+owe the connection credit, both callers of `joined` and the arm of `collect`
+that retires a row.
 
 ## Terminal command
 

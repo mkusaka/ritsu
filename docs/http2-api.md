@@ -434,7 +434,8 @@ and REFUSED_STREAM, with the existing pre-ACK GOAWAY rule. Advertised credit
 is unchanged. Every retained DATA page, even one byte in a new page, needs
 16 KiB **before** allocation. If that fails, reset the upload with CANCEL,
 close its mailbox (a read fails rather than returning EOF) and return unread
-credit to the connection only. Siblings can continue, but still need budget
+credit to the connection only. A stream that this DATA frame has already closed
+has nothing to reset; the next flush ends the read with the error. Siblings can continue, but still need budget
 for new allocations. Discards and resets [have limits](http2-design.md#proposed-defaults-and-boundary-tests);
 exceeding them ends the connection with best-effort ENHANCE_YOUR_CALM GOAWAY.
 A read that empties a page, discard or cancellation drops its charge. A stalled body still times

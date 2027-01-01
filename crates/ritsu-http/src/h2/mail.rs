@@ -221,7 +221,7 @@ impl State {
             budget.reserve(PAGE, false)
         });
         if stored.is_err() {
-            // The pages are gone, and a reader can still come before the reset.
+            // The pages are gone, and a reader can still come before the stream ends.
             self.offset = 0;
         }
         stored?;
