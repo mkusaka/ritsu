@@ -173,6 +173,12 @@ thread takes it.
 
 #### Task cell comparison, 2027-01-02
 
+**Keep typed rights.** Three sites are not a Rust minimum. Two compiled in one allocation
+at the same rounded counts, but only by moving the Sync implementation. Neither safe
+handoff passed the cost screen. The other single-allocation shortcut lost a destructor.
+None went to server timing. These are independent, rejected experiments, not supported
+build modes; do not apply their patches to a release or infer proof coverage for them.
+
 **Control:** `24c3defc`, ordinary Send tasks. The three sites are not the whole safety
 argument. `task/cell.rs:39–61` allows `Send` but not necessarily `Sync` payloads: it is
 only the container that can be shared. `Owned::new` does not check uniqueness itself.
@@ -196,6 +202,13 @@ in place, possibly on another thread. See `the_last_waker_drops_an_unregistered_
 in [task_history.rs](../crates/ritsu-core-proto/tests/task_history.rs). This review and
 that test do not prove unwinding, provenance, Arc lifetime or eventual reclamation.
 
+`a_mutable_self_borrow_survives_a_wake_and_worker_change` also keeps a real `&mut`
+into a Send but non-Sync async state across a self-wake and resumes on another thread.
+Both tests passed on the control under strict-provenance Miri with Stacked and Tree
+Borrows. A rustc 1.101 `-O --emit=llvm-ir` probe incrementing field zero through
+`&mut (u32, PhantomPinned)` lacked the `noalias` parameter attribute seen with
+`&mut (u32, ())`. This is compiler evidence, not a guarantee for every `!Unpin` type.
+
 **Screen fixed before running:** keep the public API, one ordinary allocation and the
 existing correctness checks. Compare small sleeper bytes and task work with a 10% budget;
 only a viable reduction in trusted code goes to free-host timing (10% task, 3% server).
@@ -209,7 +222,8 @@ git archive HEAD | tar -x -C "$out"
 cd "$out"
 # Apply one trial here, or none for the control.
 CARGO_INCREMENTAL=0 RUSTUP_TOOLCHAIN=1.101.0 python3 perf/task-cell/count.py
-cargo +1.101.0 test --locked -p ritsu-core-proto --test task_history --test runtime --test task_cost -- --test-threads 1 --nocapture
+cargo +1.101.0 test --locked -p ritsu-core-proto --no-fail-fast \
+  --test task_history --test runtime --test task_cost -- --test-threads 1 --nocapture
 ```
 
 [Counts](../perf/task-cell/count.py): live allocator bytes per trivial sleeper from
@@ -303,6 +317,31 @@ history tests passed. Compared with 0454, the turn saved two RMW but the dedicat
 added eight live bytes. Compared with control, turn instructions rose only 6% but spawn
 instructions rose 22% and RSS 26%. This beats 0165 on **turn RMW alone** (9 vs 10);
 there is no claim of a cross-architecture speedup.
+
+**What would remove the remaining trust?** A shared address, an exclusive borrow and
+pinning through destruction are three different requirements. With today's layout the
+future shares an Arc with arbitrary wakers and the handle. `Pin<Arc<dyn …>>` preserves
+an address but does not yield `Pin<&mut …>`; `Arc::get_mut` needs uniqueness even
+against weak references. `pin-project-lite` 0.2.19 can project an already exclusive pin
+(`src/lib.rs:1152–1160`), not create it from a shared Arc. `pin!` on a poll-local value
+ends too early. Requiring `F: Unpin` would exclude ordinary async blocks.
+
+Rust 1.101 compile probes: `SyncView` (formerly Exclusive) is stable and projects a
+mutable pin, but needs one first; `&SyncView<T>` cannot yield `&mut T` (E0596).
+`Pin<Arc<T>>::as_mut` failed (E0599). `UnsafePinned`, `SyncUnsafeCell`, `Mutex::data_ptr`
+and `ThinBox` are unstable (E0658). Even `UnsafePinned` exposes raw access, not a checked
+poll permit. A thin box still has to live somewhere. A small audited crate could hide
+these sites, but must own the right constructors, handoff and final release too or it
+merely exports the same assumptions.
+
+The best case for paying for the safe box is that a future mistake in the word protocol
+need not create aliased mutable references, and a forgotten waker retains less memory
+after completion. That matters more than CPU. Yet 0165 was one design, not a lower
+bound: the box alone did not increase turn RMW, and changing the handoff changed them
+again. Reopen for a safe, pinned shared slot that checks or proves unique access and
+in-place cleanup on **every** exit, or storage that amortizes the second allocation
+without reusing an address still held by a waker. There is no evidence here that Rust
+forbids such a design, or that stabilizing a raw pointer API alone would provide it.
 
 ### Pins in Verus
 

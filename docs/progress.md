@@ -4938,3 +4938,13 @@ order, with the same panic boundary. The old held-credit lemma remains
 checkable but does not describe the new executable path. A model rejects
 a delivery that loses the call. This change does not solve the ARM64 burst
 miss or authorize attempt 2. Next: qualify deadline-aware timer attendance.
+
+## 2027-01-02 — Compare five task-cell alternatives
+
+[Decisions 0452–0456](task-core-prototype.md#unsafe-code-and-its-alternatives) keep the
+native task path unchanged. On Linux ARM64, `python3 perf/task-cell/count.py` gave
+32 / 7 RMW for spawn-join / self-wake with typed rights and 45 / 9 for a safe atomic
+box handoff. These are counts, not a timing verdict. The erased Verus cell missed the
+implicit drop at last release. The four control `task_history` tests passed under
+strict-provenance Miri with both borrow models; they do not prove pinning. Can a shared
+pinned slot carry exclusive access and in-place cleanup all the way to last release?

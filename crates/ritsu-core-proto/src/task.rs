@@ -507,8 +507,8 @@ impl<H: Schedule> Drop for Runnable<H> {
 
 /// Keeps the memory of a task and can cancel it. It has no other right.
 ///
-/// Dropping the last one runs no code of a user. The contracts in `rights` say who gets the future,
-/// the output and the waker, so the cells are empty by then.
+/// After normal retirement the cells are empty by the last Arc release. A custom scheduler
+/// that does not keep a task registered can instead drop a pending future on that release.
 pub struct Reference<H: Schedule>(Arc<dyn Run<H>>);
 
 impl<H: Schedule> Clone for Reference<H> {

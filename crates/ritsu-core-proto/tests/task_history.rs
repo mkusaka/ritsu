@@ -1,5 +1,5 @@
-//! Random histories of one task against a simple model, in one thread. Every step can
-//! also happen inside a poll or a destructor. Miri runs the same file.
+//! Random single-thread histories and focused handoffs of one task. Every model step
+//! can also happen inside a poll or a destructor. Miri runs the same file.
 use ritsu_core_proto::task::{
     self, Handle, JoinError, Later, Reference, Retired, Runnable, Schedule,
 };
@@ -97,15 +97,48 @@ impl Wake for Bell {
     }
 }
 
+struct Unlisted;
+impl Schedule for Unlisted {
+    fn schedule(_: Runnable<Self>) {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_mutable_self_borrow_survives_a_wake_and_worker_change() {
+    let (task, mut handle) = task::new(
+        async {
+            let mut value = std::cell::Cell::new(0);
+            let borrowed = value.get_mut();
+            std::future::poll_fn(|cx| {
+                if *borrowed == 0 {
+                    *borrowed = 41;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
+            *borrowed += 1;
+            value
+        },
+        Unlisted,
+    );
+    let next = task.run().unwrap();
+    std::thread::spawn(move || assert!(next.run().is_none()))
+        .join()
+        .unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    assert_eq!(
+        Pin::new(&mut handle).poll(&mut cx),
+        Poll::Ready(Ok(std::cell::Cell::new(42)))
+    );
+}
+
 #[test]
 fn the_last_waker_drops_an_unregistered_future_in_place() {
     // No runtime roll keeps this detached task alive after its first pending poll.
-    struct Unlisted;
-    impl Schedule for Unlisted {
-        fn schedule(_: Runnable<Self>) {
-            unreachable!()
-        }
-    }
     struct Pending {
         address: std::cell::Cell<usize>,
         waker: Arc<Mutex<Option<Waker>>>,
