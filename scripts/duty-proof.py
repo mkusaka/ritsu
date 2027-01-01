@@ -333,7 +333,9 @@ def check_delivery():
     if runtime.count("own.patrol =") != 1:
         raise SystemExit("review all writes to the patrol deadline")
     for file, paths in cuts.items():
-        lines = (CRATE / "src" / file).read_text().splitlines()
+        shared = {"marks.rs", "timers.rs"}
+        src = ROOT / "crates/ritsu/src/core" if file in shared else CRATE / "src"
+        lines = (src / file).read_text().splitlines()
         source = " ".join(" ".join(line.partition("//")[0] for line in lines).split())
         for path in paths:
             if source.count(path) != 1:

@@ -13,6 +13,7 @@ RUNTIME = CRATE / 'src/runtime'
 QUEUE = (RUNTIME / 'vacancy.rs').read_text()
 ERROR = (RUNTIME / 'spawn_error.rs').read_text()
 SPAWN = RUNTIME.with_suffix('.rs').read_text()
+EXECUTOR = (CRATE / 'proofs/support/fixed/executor.rs').read_text()
 TEMPLATE = (CRATE / 'proofs/vacancy.rs').read_text()
 MAP_PATH = RUNTIME / 'vacancy_map.rs'
 MAP_MODULE = f'#[path = "{MAP_PATH}"] mod vacancy_map;'
@@ -117,8 +118,7 @@ def steal_entry():
 
 
 def callback_stop():
-    executor = (CRATE / 'src/executor.rs').read_text()
-    loop = body(executor, 'fn run_until_stopped<F: Future>(', '\n    }')
+    loop = body(EXECUTOR, 'fn run_until_stopped<F: Future>(', '\n    }')
     check(loop, 'let mut look = || poller.as_mut().is_some_and(|poller| poller.turn());')
     guard = body(loop, 'return value;', 'self.step(||')
     guard = re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', guard))
@@ -139,7 +139,7 @@ def callback_stop():
 
 
 def root_publish():
-    executor = (CRATE / 'src/executor.rs').read_text()
+    executor = EXECUTOR
     wake = body(executor, 'impl Wake for Queue {', '\n}')
     check(wake, 'fn wake(self: Arc<Self>) { self.wake_by_ref(); }')
     check(executor,
@@ -215,8 +215,7 @@ def fleet_bridge():
     client = change(client, '// ROOT_PUBLISH', root_publish())
     client = change(client, '// CALLBACK_STOP', callback_stop())
     client = change(client, '// LIFECYCLE_CLIENT', lifecycle_client(proofs))
-    signal = (CRATE / 'src/executor.rs').read_text()
-    transition = body(signal, 'fn transition(self: &Arc<Self>, event: Event)', '\n    }')
+    transition = body(EXECUTOR, 'fn transition(self: &Arc<Self>, event: Event)', '\n    }')
     cut = body(transition, 'let mut state = self.state.lock().unwrap();', 'if let Some(owner)')
     cut = change(cut, 'apply(*state, event)', 'lifecycle::apply(*state, event)')
     enqueue = body(transition, 'if owner.update(|q| ', ') {')
@@ -394,7 +393,7 @@ def with_links(code, wrong_serial=False):
 
 
 def recycler_client():
-    executor = (CRATE / 'src/executor.rs').read_text()
+    executor = EXECUTOR
     code = (CRATE / 'proofs/support/recycler.rs').read_text()
     release = body(executor, "fn release<T: 'static>(&self, mut parts: Parts<T>) {", '\n    }')
     # The width and exclusivity answers are parameters. The exact

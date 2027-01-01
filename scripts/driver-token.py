@@ -92,7 +92,7 @@ def root_edges(executor, runtime):
 
 
 def check_root_edges():
-    executor = compact((ROOT / "crates/ritsu/src/executor.rs").read_text())
+    executor = compact((ROOT / "crates/ritsu/proofs/support/fixed/executor.rs").read_text())
     runtime = compact((ROOT / "crates/ritsu/src/runtime.rs").read_text())
     root_edges(executor, runtime)
     for case in (

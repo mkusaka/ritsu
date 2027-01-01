@@ -48,6 +48,17 @@ its scheduler loop does not establish public per-operation costs.
 | Callback `a_release_during_registration_forwards_the_selected_retry`, `a_release_callback_can_refill_the_lane_after_the_old_join_settled`, `busy_abort_and_stale_wakes_preserve_the_result_and_refilled_inbox` | The public test now checks that the younger waiter hears of retirement, not a wake for an unavailable seat. Reentrant refills poll the selected submission rather than starting an unrelated one. Preserve result-before-capacity-callback, no stale wake or abort affecting the refill, and exact result/disposal assertions. |
 | `busy_abort_and_stale_wakes_during_failed_cleanup` | The old assertion that neither secondary value was disposed by the capacity callback fails on the moving core. The public contract is cleanup of the original future before join, the first panic as the join cause, and exactly-once disposal, not delayed disposal of a secondary panic payload or a superseded ready value. The successor asserts the earlier retirement at the callback and keeps the cause, result, wake and exact lifetime checks. A hostile secondary destructor can delay publication in the replacement; this ordering difference is not a source-equivalent port. |
 
+## Proof boundaries
+
+The fixed executor and JoinSet receipt projections and the borrowed-event
+cut still run their original positive and negative checks. Their retained
+inputs are under `crates/ritsu/proofs/support/fixed/`. They do not prove the
+moving-core adapters. The arena checker also checks the new adapter's
+admission and join call sites; the generic `ReadySet` proof and moving task
+checks cover separate parts of completion, not a combined public receipt
+theorem. Retargeting the token and duty checks uses the source for the
+prototype control they already check.
+
 ## Production text to remeasure
 
 | Boundary | Public path compared with the measured prototype | Repeat through public `ritsu` |

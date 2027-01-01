@@ -27,7 +27,7 @@ if __name__ == "__main__":
     src = "ritsu/src/core/"
     proofs = "ritsu-core-proto/proofs/"
     client = proofs + "support/delivery.rs"
-    common = (src + "runtime/queue.rs", "verus-memory/proofs/support/std_specs.rs",
+    common = ("ritsu-core-proto/src/runtime/queue.rs", "verus-memory/proofs/support/std_specs.rs",
               proofs + "task_state.rs", src + "state.rs", proofs + "closing.rs", src + "closing_steps.rs",
               proofs + "slab.rs", src + "slab.rs")
     root = proofs + "token.rs"
