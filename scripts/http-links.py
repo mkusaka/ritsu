@@ -381,7 +381,108 @@ def server():
     ])
 
 
+def h2_wire():
+    source = "h2/mod.rs"
+    writer = body(source, "fn write(&mut self, v: [&[u8]; 5]) -> Result<Option<usize>, ()>")
+    gather = writer[writer.index("let mut parts ="):writer.index("}; match result {")]
+    writer = replace(writer, gather, "self.0.poll_write_vectored(v) ")
+    for old, new in [("use std::io::IoSlice;", ""), ("self.0.poll_write(self.1, self.2, v[0])", "io.poll_write(v[0])"),
+                     ("self.0.poll_write_vectored(v)", "io.poll_write_vectored(v)"), ("Poll::Pending", "Polled::Pending"),
+                     ("Poll::Ready(Ok(n))", "Polled::Ready(Ok(n))"), ("Poll::Ready(_)", "Polled::Ready(_)")]:
+        writer = replace(writer, old, new)
+    for expected, wrong, label in [
+        ("let mut parts = [IoSlice::new(&[]); 5]; let mut n = 0; for bytes in v { if !bytes.is_empty() "
+         "{ parts[n] = IoSlice::new(bytes); n += 1; } }", ("parts[n] =", "parts[0] ="),
+         "the nonempty slices are gathered in order"),
+        ("( self.0.poll_write_vectored(self.1, self.2, &parts[..n]), v.iter().map(|part| part.len()).sum(), )",
+         ("&parts[..n]", "&parts[..]"), "the count is checked against what was offered"),
+    ]:
+        cut(gather, expected, wrong, label)
+    flush_adapter = body(source, "fn flush(&mut self) -> Result<bool, ()>")
+    cut(flush_adapter, "match self.0.poll_flush(self.1, self.2) { Poll::Pending => Ok(false), "
+        "Poll::Ready(r) => r.map(|()| true).map_err(|_| ()), }", ("Pending => Ok(false)", "Pending => Ok(true)"),
+        "a pending flush covers nothing")
+    cut(flat((HTTP / "src/h2/output.rs").read_text()),
+        "requires v[2]@.len() == 0 ==> v[1]@.len() == 0, v[4]@.len() == 0 ==> v[3]@.len() == 0,",
+        ("v[1]@.len() == 0", "true"), "the output offers no head without its body")
+
+    write = body(source, "fn write( &mut self, cx: &mut Context<'_>, streams: &mut Streams, ) "
+                 "-> Result<Option<output::Chain<mail::Command>>, Error>")
+    write = replace(write, "self.attempt(cx)", "self.attempt()")
+    flush = body(source, "fn flush( &mut self, cx: &mut Context<'_>, streams: &mut Streams, more: bool, ) "
+                 "-> Result<(), Error>")
+    call = flush[flush.index("!output::flush("):flush.index(".map_err(|()| Error::Cancel)?")]
+    cut(call, "!output::flush( &mut Writer(&mut self.io, &mut self.state, cx), self.selected, pending, "
+        "&mut self.flushed, &mut self.dirty, )", ("self.selected", "self.flushed"), "a flush covers what was written")
+    flush = replace(flush, call + ".map_err(|()| Error::Cancel)?",
+                    "!(match self.flush_transport(pending) { Ok(v) => v, Err(_) => return Err(Error::Cancel) })")
+    flush = replace(flush, "!self.controls.is_empty()", "self.controls")
+
+    reading = body(source, "fn read_into( &mut self, cx: &mut Context<'_>, now: u64, header: &mut [u8], ) "
+                   "-> Result<usize, Error>")
+    first = reading.index("if self.pos == self.end {")
+    for expected, wrong, label in [
+        ("if self.terminal || self.controls.len() >= 128 { return Err(FULL); }", (">= 128", "> 128"),
+         "a terminal connection reads nothing"),
+    ]:
+        cut(reading[:first], expected, wrong, label)
+    reading = reading[first:]
+    for old, new in [
+        ("let dst = match self.incoming {", "let (from, to) = match self.incoming {"),
+        ("&mut self.buf[filled..len + header.len()]", "(filled, len + header.len())"),
+        ("&mut self.buf[filled..len]", "(filled, len)"),
+        ("None if self.next_header => &mut self.buf[..9],", "None if self.next_header => (0, 9),"),
+        ("None => &mut self.buf[..],", "None => (0, self.buf.len()),"),
+        ("poll_read_some(&mut self.io, &mut self.state, cx, dst)", "self.read_range(from, to)"),
+        ("Poll::Ready(Ok(0) | Err(_))", "Polled::Ready(Ok(0) | Err(_))"),
+        ("Poll::Ready(Ok(n))", "Polled::Ready(Ok(n))"), ("Poll::Pending", "Polled::Pending"),
+        ("ledger::split_header( dst, &mut self.end, len - filled, header, )", "self.split(from, to, len - filled, header)"),
+    ]:
+        reading = replace(reading, old, new)
+
+    frames = body(source, "fn next(&mut self, now: u64) -> Result<Option<Frame<'_>>, Error>")
+    incoming = group(frames, "if let Some((stream, flags, len, filled)) = self.incoming {")
+    for old, new in [
+        ("return Ok(None);", "return None;"),
+        ("return Ok(Some(Frame {", "return Some(Frame {"),
+        ("payload: frame::Payload::Data(&self.buf[..len]), }));",
+         "payload: vstd::slice::slice_to_vec(vstd::slice::slice_subrange(self.buf.as_slice(), 0, len)), });"),
+    ]:
+        incoming = replace(incoming, old, new)
+    incoming = "if let Some((stream, flags, len, filled)) = self.incoming { " + incoming + " }"
+    shortcut = group(frames, "if (len >= PAGE / 2 || input.len() == 9) && input.len() < len + 9 {")
+    for old, new in [("self.buf.copy_within(self.pos + 9..self.end, 0);", "self.shift(self.pos + 9, self.end);"),
+                     ("return Ok(None);", "")]:
+        shortcut = replace(shortcut, old, new)
+
+    verify("h2_wire", {"WRITER": writer, "WRITE": write, "FLUSH": flush, "READ_INTO": reading,
+                       "INCOMING": incoming, "BEGIN": shortcut}, [
+        ("report a count beyond the offer", "Polled::Ready(Ok(n)) if n <= total =>", "Polled::Ready(Ok(n)) =>"),
+        ("report a pending write as the end of the offer", "Polled::Pending => Ok(None),",
+         "Polled::Pending => Ok(Some(total)),"),
+        ("check a scalar write against a longer offer", "io.poll_write(v[0]), v[0].len()",
+         "io.poll_write(v[0]), v[0].len() + 1"),
+        ("count a failed write as progress", "Ok(Some(0)) | Err(()) => Err(Error::Cancel),",
+         "Ok(Some(0)) | Err(()) => Ok(None),"),
+        ("arm the SETTINGS deadline with bytes left", "if self.initial && self.pending() == 0 {", "if self.initial {"),
+        ("report a pending write as progress", "Ok(None) => Ok(None),",
+         "Ok(None) => { streams.written(1, true); Ok(None) }"),
+        ("call an unflushed write idle", "{ return Ok(()); } streams.written(", "{ } streams.written("),
+        ("read over what the frame holds", "(filled, len + header.len())", "(0, len + header.len())"),
+        ("leave the next header in the page", "if n > len - filled {", "if false {"),
+        ("keep stale input after a pending read", "self.pos = 0; self.end = 0; } } } Ok(0)", "} } } Ok(0)"),
+        ("accept the end of the stream", "Polled::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),",
+         "Polled::Ready(Err(_)) => return Err(Error::Cancel),"),
+        ("deliver a frame before it is whole", "if filled + self.end < len {", "if filled + self.end + 1 < len {"),
+        ("forget what the frame already holds", "self.incoming = Some((stream, flags, len, filled + self.end));",
+         "self.incoming = Some((stream, flags, len, self.end));"),
+        ("keep the header in front of the payload", "self.shift(self.pos + 9, self.end);",
+         "self.shift(self.pos, self.end);"),
+    ])
+
+
 if __name__ == "__main__":
     checkout()
     exchange()
     server()
+    h2_wire()
