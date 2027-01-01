@@ -628,7 +628,33 @@ def h2_delivery():
     ]:
         cut(whole, expected, wrong, label)
 
-    verify("h2_delivery", {"DELIVER": arm, "ONE": one, "MERGE": merge}, [
+    # The connection's returned credit and the reaping of a handler's seat.
+    select = body(source, "fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error>")
+    hand_over = select[select.index("if credit::grant("):select.index("let mut last = None;")]
+    hand_over = replace(hand_over, "std::mem::take(&mut self.return_credit)", "take(&mut self.return_credit)")
+    joined = body(source, "fn joined(&mut self, key: Key)")
+    joined = replace(joined, "s.mail.revisit();", "s.mail.revisit(Ghost(()));")
+    for expected, wrong, label in [
+        ("Action::None if data => self.return_credit = true,", ("= true", "= false"),
+         "DATA for a closed stream owes the connection its credit"),
+        ("self.return_credit |= s.draining;", ("|=", "&="), "a draining reader's progress owes it too"),
+        ("if let Ok(key) = result { self.joined(key); }", ("self.joined(key);", ""),
+         "a joined handler releases its seat"),
+        ("if let Poll::Ready(Some((_, Ok(key)))) = next { self.joined(key); }", ("self.joined(key);", ""),
+         "so does a second one of the same turn"),
+        ("let plan = routes::collect(s, &state.slot, now, state.returned, state.started);",
+         ("state.returned", "true"), "a row retires on its own endpoint and task"),
+        ("routes::cancel(&mut self.streams, &mut self.wire.controls, key, false)?; "
+         "routes::retire_row(&mut self.live, i);", ("retire_row(&mut self.live, i);", "retire_row(&mut self.live, 0);"),
+         "a closed row is the one removed"),
+    ]:
+        cut(whole, expected, wrong, label)
+
+    verify("h2_delivery", {"DELIVER": arm, "ONE": one, "MERGE": merge, "HAND_OVER": hand_over, "JOINED": joined}, [
+        ("drop the returned credit", "take(&mut self.return_credit),", "false,"),
+        ("return the same credit twice", "take(&mut self.return_credit),", "self.return_credit,"),
+        ("keep the seat of a joined task", "routes::joined(s);", ""),
+        ("overlook the departure of a task", "s.mail.revisit(Ghost(()));", ""),
         ("store the bytes in another stream", "keyed(&self.live, key).unwrap();",
          "keyed(&self.live, key).unwrap(); let i = 0usize;"),
         ("move the buffer of a frame that came in one read", "if direct && state.needs_page()",

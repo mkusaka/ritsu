@@ -36,8 +36,14 @@ impl State {
 }
 struct Notify;
 impl Notify { fn notify_one(&self) {} }
-struct Mail { state: State, changed: Notify }
-struct Row { key: Key, mail: Mail, draining: bool, check_grant: bool, receipt: Option<u64>, command: Option<Command> }
+struct Mail { state: State, changed: Notify, revisit: Ghost<nat> }
+impl Mail {
+    #[verifier::external_body]
+    fn revisit(&mut self, _g: Ghost<()>)
+        ensures final(self).revisit@ == old(self).revisit@ + 1, final(self).state == old(self).state,
+    { unimplemented!() }
+}
+struct Row { key: Key, mail: Mail, draining: bool, check_grant: bool, receipt: Option<u64>, command: Option<Command>, child: Option<u64> }
 impl Row {
     #[verifier::external_body]
     fn load(&mut self, streams: &mut Streams, next: (Option<Command>, bool)) -> (r: Result<(), ()>)
@@ -45,7 +51,25 @@ impl Row {
     { unimplemented!() }
 }
 enum Action { Reset(u32, u32), Other }
-struct Streams;
+struct Streams { grants: Ghost<Seq<bool>> }
+struct Codec;
+mod credit {
+    use super::*;
+    // credit::grant with no key sends what the connection owes; force sends
+    // all of it. proofs/h2_output.rs proves it.
+    #[verifier::external_body]
+    pub(super) fn grant(c: &mut Codec, selected: &mut u64, streams: &mut Streams, key: Option<Key>, force: bool) -> (sent: bool)
+        requires key is None,
+        ensures final(streams).grants@ == old(streams).grants@.push(force),
+    { unimplemented!() }
+}
+fn take(flag: &mut bool) -> (r: bool)
+    ensures r == *old(flag), !*final(flag),
+{
+    let r = *flag;
+    *flag = false;
+    r
+}
 impl Streams {
     #[verifier::external_body]
     fn grant_due(&self, key: Option<Key>) -> bool { unimplemented!() }
@@ -63,8 +87,16 @@ mod routes {
     // routes::keyed and routes::written are proved in proofs/h2_output.rs.
     #[verifier::external_body]
     pub(super) fn keyed(live: &Vec<Row>, key: Key) -> (r: Option<usize>)
-        requires exists|j: int| 0 <= j < live@.len() && live@[j].key == key,
-        ensures r is Some && r->0 < live@.len() && live@[r->0 as int].key == key,
+        requires distinct(live@),
+        ensures r is Some ==> r->0 < live@.len() && live@[r->0 as int].key == key,
+            forall|j: int| 0 <= j < live@.len() && #[trigger] live@[j].key == key ==> r == Some(j as usize),
+    { unimplemented!() }
+    // routes::joined is proved in proofs/h2_output.rs.
+    #[verifier::external_body]
+    pub(super) fn joined(row: &mut Row)
+        ensures final(row).child is None, final(row).key == old(row).key, final(row).mail == old(row).mail,
+            final(row).draining == old(row).draining, final(row).check_grant == old(row).check_grant,
+            final(row).receipt == old(row).receipt, final(row).command == old(row).command,
     { unimplemented!() }
     #[verifier::external_body]
     pub(super) fn written(live: &mut Vec<Row>, id: u32, cmd: Option<Command>) -> (r: Option<usize>)
@@ -81,7 +113,7 @@ mod routes {
 
 struct Ready;
 impl Ready { fn set(&mut self, i: usize, present: bool) {} }
-struct Wire { buf: Vec<u8> }
+struct Wire { buf: Vec<u8>, codec: Codec, selected: u64 }
 struct Driver {
     live: Vec<Row>, streams: Streams, wire: Wire, budget: Budget, return_credit: bool,
     resets: Ghost<Seq<u32>>,
@@ -97,7 +129,8 @@ impl Driver {
     // wire collected across reads may move with its buffer; no other may.
     fn deliver(&mut self, key: Key, data: Option<(&[u8], bool)>, trailers: Option<Trailers>, direct: bool)
         -> (r: Result<(), ()>)
-        requires exists|j: int| 0 <= j < old(self).live@.len() && old(self).live@[j].key == key,
+        requires distinct(old(self).live@),
+            exists|j: int| 0 <= j < old(self).live@.len() && old(self).live@[j].key == key,
             direct && data is Some ==> (data->0).0@.len() <= old(self).wire.buf@.len()
                 && (data->0).0@ == old(self).wire.buf@.take((data->0).0@.len() as int),
         ensures final(self).live@.len() == old(self).live@.len(),
@@ -120,6 +153,31 @@ impl Driver {
     {
         /* DELIVER */
         Ok(())
+    }
+
+    // The connection's credit is handed on once, and is not lost before that.
+    fn hand_over(&mut self) -> (r: Result<bool, ()>)
+        ensures !final(self).return_credit,
+            final(self).streams.grants@ == old(self).streams.grants@.push(old(self).return_credit),
+            final(self).live == old(self).live,
+    {
+        /* HAND_OVER */
+        Ok(false)
+    }
+
+    // A joined task releases the seat of its own row, and of no other.
+    fn joined(&mut self, key: Key)
+        requires distinct(old(self).live@),
+        ensures final(self).live@.len() == old(self).live@.len(),
+            forall|j: int| 0 <= j < old(self).live@.len() && old(self).live@[j].key != key
+                ==> #[trigger] final(self).live@[j] == old(self).live@[j],
+            forall|j: int| 0 <= j < old(self).live@.len() && #[trigger] old(self).live@[j].key == key ==> {
+                &&& final(self).live@[j].child is None && final(self).live@[j].key == key
+                &&& final(self).live@[j].mail.state == old(self).live@[j].mail.state
+                &&& final(self).live@[j].mail.revisit@ == old(self).live@[j].mail.revisit@ + 1
+            },
+    {
+        /* JOINED */
     }
 
     spec fn owed(w: Option<(u32, usize, Option<Command>)>, id: u32) -> int {
