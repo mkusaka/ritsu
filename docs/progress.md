@@ -4899,3 +4899,17 @@ check and ending the allowance's scope before the write await gave the same
 1,387 and 1,841 bytes, below the unchanged 1,395 and 1,851 limits. Both still
 used five allocations per request. These are allocation counts, not timings;
 the full counters and remaining suites are checked by CI.
+
+## 2027-01-01 — HTTP/1 adapter links
+
+`python3 scripts/http-links.py` checks production text of the
+[pool checkout and client exchange](http-client-proof.md#production-adapter-links)
+and of [server keep-alive](http-server-proof.md#production-adapter-links) with
+Verus and rejects 25 wrong edits. No production code changed. The
+[body deadline](http-deadlines.md#review-follow-up) is now stated as one
+cooperative budget after expiry and tested as that bound.
+
+Trusted: streams, parser, connector, kernel `WouldBlock`, Rust ownership and
+destructors, and the source cuts, which only compare text. Not linked: HTTP/2,
+WebSocket, TLS and the lowering of `async`. Next: a fixed row for the
+observation assumptions once that page is merged.
