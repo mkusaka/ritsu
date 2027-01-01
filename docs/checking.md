@@ -291,7 +291,12 @@ Verus controls rejected their exact mutants with exit 1. The shared Shuttle
 blocked-waker test did **not** distinguish the candidate's earlier delivery
 before offering spare work. The existing source cut in `gapclose-control.py`
 was updated to the new call signature; it rejects that additional restored
-swap. These controls are not exhaustive scheduler or native queue proofs.
+swap. The repaired scan [part 2](https://github.com/mkusaka/ritsu/actions/runs/53169385116)
+also exposed a swap of the optional call counter and internal wake. The
+counter is a no-op in that build; with counters enabled the changed order
+only affects intermediate samples. The delivery source guard rejects that
+exact swap (exit 1). These controls are not exhaustive scheduler or native
+queue proofs.
 
 ### Callback order results
 

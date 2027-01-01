@@ -5320,5 +5320,10 @@ failed before applying new-core swaps: the owned-sleep test was included in
 `call_loom` and `offer_shuttle` without entering an execution model. Move it
 into `call_loom` and reuse its existing sleeper fixture. Both model suites
 passed locally; the exact reversed order now fails inside Loom (101) and
-the restored test passes (0). Next: repeat the Linux swap parts with this
-fixture, keeping the original no-verdict artifacts.
+the restored test passes (0). The repeat finished all 348 swaps: 88 test
+failures, 15 hangs, 110 unviable, and 135 survivors. The only unlisted survivor
+was the optional call counter moving past the internal wake; its source
+control rejects the exact swap, and the inventory now explains the difference.
+Rejudging all 14 swap artifacts with that entry reports no new survivors.
+The hosted stalls job and selected expression mutation jobs passed. Next:
+repeat swap part 2 with the updated inventory on the branch.
