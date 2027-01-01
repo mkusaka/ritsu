@@ -928,6 +928,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "the idle threads of the shared pool outlive the test")]
     fn shutdown_drains_tasks_but_not_the_bytes_of_a_queued_job() {
         let runtime = Builder::new(1).build().unwrap();
         let pool = blocking::Pool::new(1, 1).unwrap();

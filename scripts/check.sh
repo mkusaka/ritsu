@@ -84,21 +84,42 @@ case "${1:-all}" in
     for suite in miri-memory miri-tasks miri-sync miri-io miri-proto; do bash "$0" "$suite"; done
     ;;
   miri-proto)
-    # Give each half its own Cargo lock. Split the longer history and shutdown tests.
-    pids=()
-    for model in '' -Zmiri-tree-borrows; do
-      for part in room rest; do
-        tests=(--test room_check --test blocking_wakers --test shutdown --test shutdown_compat --test threads)
-        if [[ $part == rest ]]; then
-          tests=(--test task_history --test runtime --test groups --test group_check --test scopes --test term_check --test closing_check --test closing_links)
-        fi
-        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/${model:-stacked}-$part" \
-          MIRIFLAGS="$model -Zmiri-strict-provenance" timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto "${tests[@]}" &
-        pids+=("$!")
-      done
-    done
+    # Give each part its own Cargo lock. Split the longer history and shutdown tests. Two parts
+    # of each model run at a time. docs/security-runtime.md lists what is left out and why.
     result=0
-    for pid in "${pids[@]}"; do wait "$pid" || result=$?; done
+    for wave in 'room rest' 'unit more'; do
+      pids=()
+      for model in '' -Zmiri-tree-borrows; do
+        for part in $wave; do
+          flags="$model -Zmiri-strict-provenance"
+          filter=()
+          case $part in
+            room) tests=(--test room_check --test blocking_wakers --test shutdown --test shutdown_compat --test threads) ;;
+            rest) tests=(--test task_history --test runtime --test groups --test group_check --test scopes --test term_check --test closing_check --test closing_links) ;;
+            unit)
+              # Miri lacks calls that these need.
+              tests=(--lib)
+              filter=(--skip process::tests --skip source::polling::attempt_tests --skip unix::receiver_pressure --skip io::socket_builder)
+              ;;
+            more) tests=(--test limit --test readiness) ;;
+          esac
+          (
+            export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/${model:-stacked}-$part" MIRIFLAGS="$flags"
+            run=(timeout 900 cargo +nightly miri test --locked -p ritsu-core-proto)
+            "${run[@]}" "${tests[@]}" -- ${filter[@]+"${filter[@]}"}
+            [[ $part == more ]] || exit 0
+            # Of the files with sockets, these open none.
+            "${run[@]}" --test net --test ritsu_sockets --test hostile_wakers --test inspect -- --exact many_timers_fire_in_time timers_never_fire_early_and_none_is_forgotten \
+              a_timer_waker_that_panics_does_not_stop_the_runtime a_report_names_the_stuck_worker_and_what_waits
+            # The only tests that open a socket and that Miri can run. It needs the real system.
+            MIRIFLAGS="$flags -Zmiri-disable-isolation" "${run[@]}" --test sockets -- --exact \
+              a_source_that_cannot_be_watched_is_an_error an_unreachable_peer_is_an_error_and_the_socket_goes_on
+          ) &
+          pids+=("$!")
+        done
+      done
+      for pid in "${pids[@]}"; do wait "$pid" || result=$?; done
+    done
     exit "$result"
     ;;
   miri-memory)

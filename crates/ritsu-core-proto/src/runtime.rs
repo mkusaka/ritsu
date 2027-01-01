@@ -713,7 +713,7 @@ fn distribution(start: usize, count: usize) -> impl Iterator<Item = usize> {
 
 #[test]
 fn distribution_visits_each_worker_at_cursor_wrap() {
-    for count in 1..=MOST_WORKERS {
+    for count in (1..=MOST_WORKERS).step_by(if cfg!(miri) { 21 } else { 1 }) {
         for start in (usize::MAX - count)..=usize::MAX {
             let scan: Vec<_> = distribution(start, count).collect();
             let mut sorted = scan.clone();
