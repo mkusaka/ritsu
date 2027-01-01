@@ -1,6 +1,6 @@
 //! How much input one turn of the task takes, and how much may arrive without data.
-//! The records without data are session tickets. rustls does not send this many, so
-//! the server here seals its own.
+//! The records without data are session tickets, key updates and empty records.
+//! rustls does not send this many, so the server here seals its own.
 mod common;
 use common::*;
 use ritsu::{
@@ -36,6 +36,8 @@ impl KeyLog for Secrets {
 
 /// Seals records with the keys that one side of a connection sends with.
 struct Forger {
+    suite: &'static Tls13CipherSuite,
+    secret: OkmBlock,
     keys: Box<dyn MessageEncrypter>,
     sequence: u64,
 }
@@ -48,7 +50,10 @@ impl Forger {
             .expand_slice(&[&label(32, "key")], &mut key)
             .unwrap();
         expander.expand_slice(&[&label(12, "iv")], &mut iv).unwrap();
+        drop(expander);
         Self {
+            suite,
+            secret,
             keys: suite.aead_alg.encrypter(AeadKey::from(key), Iv::new(iv)),
             sequence: 0,
         }
@@ -63,6 +68,15 @@ impl Forger {
         let record = self.keys.encrypt(message, self.sequence).unwrap();
         self.sequence += 1;
         record.encode()
+    }
+
+    /// A KeyUpdate record without a request, after which the next keys apply.
+    fn update(&mut self) -> Vec<u8> {
+        let record = self.seal(ContentType::Handshake, &[24, 0, 0, 1, 0]);
+        let expander = self.suite.hkdf_provider.expander_for_okm(&self.secret);
+        let next = expander.expand_block(&[&label(48, "traffic upd")]);
+        *self = Self::new(self.suite, next);
+        record
     }
 }
 
@@ -184,6 +198,36 @@ fn records_without_data_are_limited_by_the_data() {
             assert!(error.to_string().contains("too little data"), "{error}");
         }
         assert!(stream.write(b"b").await.is_err());
+    });
+}
+
+/// rustls takes 32 key updates without data and 32 empty records in a row, but
+/// each kind restarts the count of the other. Only the allowance ends this.
+#[test]
+fn key_updates_between_empty_records_are_limited() {
+    run(async {
+        // About 2,900 key updates use up the allowance.
+        for (rounds, enough) in [(80, true), (100, false)] {
+            let (mut stream, _reader, mut peer, mut forger) = forged().await;
+            for _ in 0..rounds {
+                for _ in 0..32 {
+                    peer.write(&forger.update()).await.unwrap();
+                }
+                let empty = forger.seal(ContentType::ApplicationData, b"");
+                peer.write(&empty).await.unwrap();
+            }
+            let byte = forger.seal(ContentType::ApplicationData, b"a");
+            peer.write(&byte).await.unwrap();
+            let (result, turns) = polls(stream.read(&mut [0; 9])).await;
+            assert!(turns > 5, "{turns}");
+            match result {
+                Ok(count) => assert!(enough && count == 1),
+                Err(error) => {
+                    assert!(!enough, "{error}");
+                    assert!(error.to_string().contains("too little data"), "{error}");
+                }
+            }
+        }
     });
 }
 
