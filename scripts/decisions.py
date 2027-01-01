@@ -5,7 +5,7 @@
 Every row of docs/decisions.md needs the next number, a date, a topic, a known
 status, a reason and a link. A replaced decision names its successor. Every
 detail page is linked by the row with its number. Links to files and headings have to resolve.
-Links to the web are not opened.
+Relative links in tracked Markdown pages are checked too. Links to the web are not opened.
 
     python3 scripts/decisions.py --number origin/main
 
@@ -32,8 +32,9 @@ FENCE = re.compile(r"^```.*?^```$", re.M | re.S)
 
 def anchors(text):
     """Return the anchors that GitHub gives to the headings of a page."""
+    text = FENCE.sub("", text)
     found = set()
-    for heading in re.findall(r"^#+ +(.+?) *$", FENCE.sub("", text), re.M):
+    for heading in re.findall(r"^#+ +(.+?) *$", text, re.M):
         heading = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading)
         base = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
         name, copies = base, 0
@@ -41,7 +42,7 @@ def anchors(text):
             copies += 1
             name = f"{base}-{copies}"
         found.add(name)
-    return found
+    return found | set(re.findall(r'<a (?:id|name)="([^"]+)">', text))
 
 
 def check_links(page, text):
@@ -51,9 +52,22 @@ def check_links(page, text):
         path, _, anchor = link.partition("#")
         target = page.parent / path if path else page
         if not target.exists():
-            yield f"{page.name}: no such file: {link}"
-        elif anchor and anchor not in anchors(target.read_text()):
-            yield f"{page.name}: no such heading: {link}"
+            yield f"{page}: no such file: {link}"
+        elif anchor and target.suffix == ".md" and anchor not in anchors(target.read_text()):
+            yield f"{page}: no such heading: {link}"
+        elif anchor and (lines := re.fullmatch(r"L(\d+)(?:-L(\d+))?", anchor)):
+            first, last = int(lines[1]), int(lines[2] or lines[1])
+            if not 1 <= first <= last <= len(target.read_text().splitlines()):
+                yield f"{page}: no such line range: {link}"
+
+
+def check_pages(root):
+    # shortcut: inline Markdown links and local anchors; extend if local reference links are used.
+    pages = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=root, text=True)
+    for name in filter(None, pages.split("\0")):
+        page = Path(name)
+        if page != INDEX and page.parent != PAGES and (root / page).is_file():
+            yield from check_links(root / page, (root / page).read_text())
 
 
 def check(root):
@@ -233,6 +247,8 @@ def main(arguments):
     elif arguments:
         raise SystemExit(__doc__)
     problems = list(check(root))
+    if not arguments:
+        problems.extend(check_pages(root))
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:

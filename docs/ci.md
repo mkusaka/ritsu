@@ -7,7 +7,7 @@ decides which suites a commit can affect and groups them by setup and duration.
 | Job | What it does |
 | --- | --- |
 | `first` | [Decides](../scripts/ci-select.py) which checks to start |
-| `quick` | Selection tests, proof coverage, the decision log, unused dependencies, copied functions, and advisories if a manifest changed |
+| `quick` | Selection tests, proof coverage, the decision log and local Markdown links, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
