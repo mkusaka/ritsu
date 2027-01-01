@@ -9,13 +9,12 @@ existing defaults still require approval. The earlier plan, both cores
 behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
-On the step 1 rehearsal branch, the public runtime now names the shared
-candidate and `LocalExecutor` drives its own lazy queue. This is not an
-adoption decision. Fixed sources and checks remain available for the
-[coverage review](task-core-swap-checks.md#coverage-to-carry-over). Only the
-shared arm is wired; the prototype stays available as a measurement and
-model control until that review. The descriptions of earlier rehearsals
-below are historical.
+On `main` the public runtime has not switched. On the step 1 rehearsal
+branch it selects the shared candidate, and `LocalExecutor` drives its own
+lazy queue. The [public switch rehearsal](task-core-swap-checks.md#public-switch-counts-and-coverage)
+at `912316a0` documents misses, partial repairs and successors; it does not
+qualify the replacement. Fixed sources and the prototype remain available
+for the [coverage review](task-core-swap-checks.md#coverage-to-carry-over).
 
 ## Conditions
 

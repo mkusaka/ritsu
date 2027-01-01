@@ -85,6 +85,48 @@ The inherited-descriptor row is still open: source review of
 non-Linux socket and kqueue set `CLOEXEC` after allocation. The Windows
 pass does not exercise that Unix fork/exec window.
 
+The [original prototype audit](https://github.com/mkusaka/ritsu/blob/bd583d05786533377bc9c1cb0219226a22c8854c8ef778ba21fc88c07e740e3c/docs/security-runtime.md)
+and the following limits still apply. `main` does not select this core.
+
+- **Code review and verification:** no memory safety defect was found in
+  the reviewed task path. Its `Sync`, mutable access and pin projection
+  still depend on exclusive rights, allocation lifetime and in-place drop.
+  Verus checks the rights under sequential consistency with a cell/atomic
+  model; the Kani pin case covers one owner, two polls and one drop, not
+  cross-worker transfer or unwind. Local routing is tested, not proved.
+  A listed-task index also assumes fewer than `u32::MAX` entries per worker.
+- **Executable tests:** Both Miri borrow models passed the selected task,
+  readiness and limit cases including a self-borrow across workers. The
+  expanded audit selection skips unsupported native calls (including urgent
+  event registration, process operations and parts of socket setup), tests
+  that depend on real time, and cases with process-wide threads still live.
+  One deliberate-forget case disables leak checking. These runs do not
+  establish native kernel delivery or universal pin safety.
+- **Protocol and design:** at `bd583d05`, two compatibility cases for HTTP
+  reuse and WebSocket over TLS passed on prototype tasks and streams; neither
+  reaches a limit. Of the 14 protocol rows sensitive to the runtime, three
+  were already open. See the [public limit replay](security-protocols.md#the-new-core)
+  for the other eleven. The prototype's opt-in scope tests do not establish
+  public defaults.
+- **Deep checks follow-up:** `25ac8038` rejudged the seven `a7e91fa6` parts.
+  Of 64 unlisted outcomes, the scanner import accounted for 28; the other
+  36 had 22 behavioral rejections, four source guards, four executable
+  Verus controls and six equivalence arguments. The first Linux swap replay
+  did not reach the swaps because the owned-sleep test lacked a model
+  context; moved into Loom, the reversed order failed and the original
+  passed. The fixed replay completed 348 swaps; the sole unlisted result
+  moved the optional counter across an internal wake. With its disposition,
+  the 14 archived artifacts had no new unlisted survivors. The shared
+  Shuttle test still did not distinguish offer-before-delivery; a source
+  guard did. These tests and guards are not a native queue proof.
+- **Stalls seed `20819000142`:** at `a7e91fa6`, the lazy-role workload
+  consumed all ten simulated naps before the parent queued its child.
+  The assertion measured publication delay, not failure to rescue queued
+  work. `25ac8038` records the repaired test: wait for publication, then
+  count naps. The seed and 400-seed workload passed under both layouts
+  tested; a separate late-publication control failed with watching disabled.
+  No production scheduler repair follows from this seed.
+
 ## Entries
 
 Paths are relative to `crates/`. A test in the column "In Ritsu" exercises the

@@ -5739,7 +5739,38 @@ The [deletion ledger](task-core-step2-deletion.md#successor-checks-on-the-shared
 records the limits of the replacement evidence. The linked Verus check
 verified 38 obligations and rejected delivering a batch before collecting
 it. The 14 native retirement tests passed, including both gated schedules.
-The one-entry GenMC projection and both weakened versions compile on stable
-LLVM 23; CI must still check execution and reject both negative controls.
+The one-entry GenMC projection passed with nine complete executions each
+under RC11 and IMM; both weakened controls reported stale values in
+[Checks 53195578453](https://github.com/mkusaka/ritsu/actions/runs/53195578453).
 The original fixed inputs remain. The next open question is how the final
 wake policy guarantees the fair visits assumed by the driver cut.
+
+## 2027-01-02 — Record the core replacement trials
+
+Keep the fixed runtime. [Stage 1](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
+rejected `a7e91fa6`; `0e77171c` calibrated ARM64 depth with controls only
+(`perf/replacement_power.py --depth-controls`). The immediate-wake pilot
+helped one x86-64 host, not ARM64 burst CPU. The `5a0120bd` alarm model
+refuted unconditional ring suppression under ideal scheduling; native
+clock, OS service and the `e07db46b` production-to-model link remain open.
+`aa19860e` rehearsed planning only. None qualifies the next revision.
+
+The [public replay](task-core-swap-checks.md#public-switch-counts-and-coverage)
+at `912316a0` and the [task-cell count trial](task-core-prototype.md#six-native-send-task-cells)
+at `d13c00e3` are branch evidence, not timings of `main`. The [audit and
+mutation replay](security-runtime.md#rows-checked-again-on-the-new-core) at
+`bd583d05` and `25ac8038` separate tests, source controls and executable
+proofs; they do not prove native wake delivery or all pin/drop paths.
+Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
+freeze a revision only for a fresh stage 1 run under the same limits.
+
+## 2027-01-02 — Audit replay and retirement composition
+
+The public switch reuses ten passing protocol rows from the exact
+shared-core CI replay; the TLS row adds a missing feature-enabled test to
+CI. Inherited descriptors on macOS remain open. The native half-queue
+steal test passed locally. The linked retirement/join projection verifies
+eight obligations and rejects both early publication and returning the
+output without clearing its cell. Its boundary is runtime ownership and
+logical departure, with an OS join only on the no-deadline path. Fair user
+callbacks and polling remain premises, as does native wake delivery.
