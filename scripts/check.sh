@@ -101,7 +101,7 @@ case "${1:-all}" in
               tests=(--lib)
               filter=(--skip process::tests --skip source::polling::attempt_tests --skip unix::receiver_pressure --skip io::socket_builder)
               ;;
-            more) tests=(--test limit --test readiness) ;;
+            more) tests=(--test limit --test readiness --test readiness_check) ;;
           esac
           (
             export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/${model:-stacked}-$part" MIRIFLAGS="$flags"
@@ -111,6 +111,9 @@ case "${1:-all}" in
             # Of the files with sockets, these open none.
             "${run[@]}" --test net --test ritsu_sockets --test hostile_wakers --test inspect -- --exact many_timers_fire_in_time timers_never_fire_early_and_none_is_forgotten \
               a_timer_waker_that_panics_does_not_stop_the_runtime a_report_names_the_stuck_worker_and_what_waits
+            # This test forgets two futures on purpose.
+            MIRIFLAGS="$flags -Zmiri-ignore-leaks" "${run[@]}" --test sockets -- --exact \
+              a_waker_that_panics_at_a_refused_source_harms_nobody_else
             # The only tests that open a socket and that Miri can run. It needs the real system.
             MIRIFLAGS="$flags -Zmiri-disable-isolation" "${run[@]}" --test sockets -- --exact \
               a_source_that_cannot_be_watched_is_an_error an_unreachable_peer_is_an_error_and_the_socket_goes_on
