@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).parent / "checkers"))
 import atomics  # noqa: E402
+import herd  # noqa: E402
 
 SOURCE = """fn wake(&self) {
     self.0.fetch_add(1, Relaxed); // .load(Relaxed)
@@ -55,6 +56,11 @@ class Inventory(unittest.TestCase):
                 self.check(SOURCE.replace(before, after))
         with self.assertRaisesRegex(SystemExit, "Malformed"):
             self.check(rows=ROWS.replace("| 2 |", "| |"))
+
+
+class HerdExtraction(unittest.TestCase):
+    def test_production_sites_resolve(self):
+        self.assertIn("promoted", {case[0] for case in herd.cases()})
 
 
 if __name__ == "__main__":

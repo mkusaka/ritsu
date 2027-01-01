@@ -4869,3 +4869,10 @@ stopped before the Windows tests. Its toolchain install used Bash variable
 syntax under the runner's default PowerShell, passing an empty toolchain
 name. Run the install under Bash, like the tests it prepares. The failed
 run does not qualify; repeat the full gate on the new revision.
+
+On the restart, both prototype correctness runs and the smokes passed, but
+[full Checks](https://github.com/mkusaka/ritsu/actions/runs/53136814779)
+stopped in the Herd source extractor. The promotion flag's load moved into
+`source/attempt.rs`; its store stayed in `source.rs`. Resolve the two sites
+where they now live and check extraction locally. Keep the operations, the
+memory-order controls, and their expected outcomes unchanged.
