@@ -99,12 +99,14 @@ pub struct Streams {
     cut: Option<u32>,
     peer_cut: u32,
     live: Vec<Stream>,
+    // Slots in increasing wire-ID order. Removal shifts at most 99 bytes.
+    order: Vec<u8>,
     idle: Vec<u32>,
     receive: Credit,
     send: i64,
     initial: u32,
     block: Block,
-    decoder: hpack::Decoder,
+    decoder: Decoder,
     rates: Rates,
     now: u64,
     awaiting: Option<u64>,
@@ -129,6 +131,7 @@ impl Streams {
             cut: None,
             peer_cut: LAST,
             live: Vec::new(),
+            order: Vec::new(),
             idle: Vec::new(),
             receive: Credit {
                 free: INITIAL,
@@ -145,7 +148,7 @@ impl Streams {
                 trailers: false,
                 bytes: Vec::new(),
             },
-            decoder: hpack::Decoder::default(),
+            decoder: Decoder::default(),
             rates: Rates::new(),
             now: 0,
             awaiting: None,
@@ -165,25 +168,54 @@ impl Streams {
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(r => ensures
+    #[cfg_attr(verus_only, verus_spec(r => requires indexed(self.live@, self.order@),
+        ensures r.is_some() == present(self.live@, id),
+            r.is_some() ==> r.unwrap() < self.order.len() && self.live@[self.order@[r.unwrap() as int] as int].id == id,
+        no_unwind
+    ))]
+    fn rank(&self, id: u32) -> Option<usize> {
+        let mut lo = 0;
+        let mut hi = self.order.len();
+        #[cfg_attr(verus_only, verus_spec(
+            invariant lo <= hi <= self.order.len(), indexed(self.live@, self.order@),
+                forall|j: int| 0 <= j < self.order.len() && (j < lo || j >= hi) ==>
+                    self.live@[self.order@[j] as int].id != id,
+            decreases hi - lo,
+        ))]
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let current = self.live[self.order[mid] as usize].id;
+            if current < id {
+                lo = mid + 1;
+            } else if current > id {
+                hi = mid;
+            } else {
+                return Some(mid);
+            }
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert forall |i:int| 0 <= i < self.live.len() implies self.live@[i].id != id by {
+                assert(covered_slot(self.order@, i));
+                let j = choose |j:int| 0 <= j < self.order.len() && self.order@[j] == i;
+                assert(self.live@[self.order@[j] as int].id != id);
+            }
+        }
+        None
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires indexed(self.live@, self.order@), ensures
         r.is_some() == (self.connection == key.connection && present(self.live@, key.id)),
         r.is_some() ==> r.unwrap() < self.live.len() && self.live@[r.unwrap() as int].id == key.id,
         no_unwind
     ))]
     fn find(&self, key: Key) -> Option<usize> {
-        let mut i = 0;
-        #[cfg_attr(verus_only, verus_spec(
-            invariant i <= self.live.len(),
-                forall|j: int| 0 <= j < i ==> self.connection != key.connection || self.live@[j].id != key.id,
-            decreases self.live.len() - i,
-        ))]
-        while i < self.live.len() {
-            if rules::matches(self.connection, self.live[i].id, key.connection, key.id) {
-                return Some(i);
-            }
-            i += 1;
+        let i = self.order[self.rank(key.id)?] as usize;
+        if rules::matches(self.connection, self.live[i].id, key.connection, key.id) {
+            Some(i)
+        } else {
+            None
         }
-        None
     }
 
     /// Stop admission. Repeated GOAWAYs cannot increase the retry boundary.
@@ -310,10 +342,16 @@ impl Streams {
         ensures valid(*final(self)), deletion(*old(self), *final(self), i as int),
     ))]
     fn remove(&mut self, i: usize) {
+        let last = self.live.len() - 1;
+        let at = self.rank(self.live[i].id).unwrap();
+        let moved = if i == last { at } else { self.rank(self.live[last].id).unwrap() };
+        self.order[moved] = i as u8;
+        self.order.remove(at);
         let s = self.live.swap_remove(i);
         #[cfg(verus_only)]
         proof! {
             swapped(*old(self), *self, i as int);
+            removed_index(*old(self), *self, i as int, at as int, moved as int);
             summand(old(self).live@, i as int, true);
             summand(old(self).live@, i as int, false);
         }

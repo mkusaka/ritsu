@@ -60,6 +60,7 @@ ritsu-core-proto/group.rs:shield ~ ritsu/runtime/shield.rs:shield
 ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 
 # Constructors that list the empty value of each field. The types share nothing else.
+ritsu-http-proto/h2/hpack/decode.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
 ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 
 # One rule for a poll without an answer, in two private modules with their own proofs. Sharing

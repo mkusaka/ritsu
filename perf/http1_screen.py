@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired HTTP/1.1 runner; only Actions takes timings."""
+"""Paired HTTP request-cost runner; only Actions takes timings."""
 import argparse
 from contextlib import ExitStack
 import csv
@@ -18,6 +18,8 @@ import time
 ARMS = ('present', 'candidate', 'hyper', 'main', 'duplicate')
 SHAPES = ('get1', 'get10', 'get30', 'post1k', 'reply1k')
 CASES = tuple(f'{shape}-{mode}' for shape in SHAPES for mode in ('window', 'paced')) + ('get1-serial', 'get1-train')
+H2_CASES = tuple(f'{shape}-{mode}' for shape in ('get1', 'get30', 'post16k', 'reply1k', 'burst100')
+                 for mode in ('window', 'paced'))
 DEPTH = {'paced': 1, 'window': 16, 'serial': 1, 'train': 32}
 ROUNDS = 10
 WINDOW = 3_000_000_000
@@ -116,15 +118,20 @@ def peer(port, case, smoke):
               p99(latencies), p99(launches), flush=True)
 
 
-def sample(bins, arm, case, cpus, smoke):
+def sample(bins, arm, case, cpus, smoke, h2=False):
+    if h2:
+        server_args = ('cost-server', 'ritsu' if arm == 'hyper' else 'native')
+        peer_command = (bins['candidate'], 'cost-peer')
+    else:
+        server_args = ('tokio' if arm == 'hyper' else 'ritsu',)
+        peer_command = (sys.executable, '-B', __file__, 'peer')
     with ExitStack() as stack:
-        server = start_process(stack, ','.join(map(str, cpus[:2])), bins[arm],
-                               'tokio' if arm == 'hyper' else 'ritsu')
+        server = start_process(stack, ','.join(map(str, cpus[:2])), bins[arm], *server_args)
         tag, pid, port = announcement(server).split(',')
         if tag != 'listen' or int(pid) != server.pid:
             raise ValueError('wrong server announcement')
-        peers = [start_process(stack, str(cpu), sys.executable, '-B', __file__, 'peer', port, case,
-                               *(['--smoke'] if smoke else [])) for cpu in cpus[2:]]
+        mode = [('smoke' if smoke else 'screen')] if h2 else (['--smoke'] if smoke else [])
+        peers = [start_process(stack, str(cpu), *peer_command, port, case, *mode) for cpu in cpus[2:]]
         if any(announcement(p) != 'ready' for p in peers):
             raise ValueError('peer did not verify warmup')
         if smoke:
@@ -136,7 +143,7 @@ def sample(bins, arm, case, cpus, smoke):
         clock = (~server.pid << 3) | 2
         start = time.monotonic_ns() + 100_000_000
         for p in peers:
-            p.stdin.write(f'{start}\n')
+            p.stdin.write(f'{start} {WINDOW} {INTERVAL}\n' if h2 else f'{start}\n')
             p.stdin.flush()
         wait_until(start - 5_000_000)
         before = time.clock_gettime_ns(clock)
@@ -167,17 +174,18 @@ def measure(args):
     output = csv.writer(sys.stdout)
     if not args.smoke:
         output.writerow(FIELDS)
-    for case, turn in itertools.product(CASES, range(1 if args.smoke else ROUNDS)):
+    cases = H2_CASES if args.h2 else CASES
+    for case, turn in itertools.product(cases, range(1 if args.smoke else ROUNDS)):
         arms = ARMS if turn < len(ARMS) else ARMS[::-1]
         offset = turn % len(ARMS)
         for arm in arms[offset:] + arms[:offset]:
-            row = sample(bins, arm, case, cpus, args.smoke)
+            row = sample(bins, arm, case, cpus, args.smoke, args.h2)
             if row:
                 output.writerow((platform.machine(), args.host, case, turn, arm, *row))
                 sys.stdout.flush()
 
 
-def judge(paths):
+def judge(paths, cases=CASES):
     rows = {}
     for path in paths:
         with path.open() as stream:
@@ -195,10 +203,10 @@ def judge(paths):
                     raise ValueError(f'peer could not drive {key}')
                 rows[key] = values
     arches, hosts, rounds = ('x86_64', 'aarch64'), ('1', '2', '3'), tuple(map(str, range(ROUNDS)))
-    if rows.keys() != set(itertools.product(arches, hosts, CASES, rounds, ARMS)):
+    if rows.keys() != set(itertools.product(arches, hosts, cases, rounds, ARMS)):
         raise ValueError('incomplete or unexpected sample matrix')
     missed, benefits = False, set()
-    for arch, case, metric in itertools.product(arches, CASES, METRICS):
+    for arch, case, metric in itertools.product(arches, cases, METRICS):
         lo, hi = METRICS[metric]
         ratios = {arm: [statistics.median(rows[arch, host, case, rnd, arm][metric] /
                                           rows[arch, host, case, rnd, 'present'][metric]
@@ -229,12 +237,14 @@ def main():
         m.add_argument(arm, type=Path)
     m.add_argument('host', type=int, choices=(1, 2, 3))
     m.add_argument('--smoke', action='store_true')
+    m.add_argument('--h2', action='store_true')
     p = commands.add_parser('peer')
     p.add_argument('port', type=int)
     p.add_argument('case', choices=CASES)
     p.add_argument('--smoke', action='store_true')
     j = commands.add_parser('judge')
     j.add_argument('samples', type=Path, nargs='+')
+    j.add_argument('--h2', action='store_true')
     args = cli.parse_args()
     if args.command == 'measure':
         measure(args)
@@ -242,7 +252,7 @@ def main():
         peer(args.port, args.case, args.smoke)
     else:
         try:
-            return judge(args.samples)
+            return judge(args.samples, H2_CASES if args.h2 else CASES)
         except (ValueError, OSError, KeyError, TypeError) as error:
             print(f'no verdict: {error}', file=sys.stderr)
             return 2

@@ -18,20 +18,53 @@ pub enum Fields {
 pub struct Request {
     /// Case-sensitive HTTP method, never CONNECT.
     pub method: Method,
-    /// Original URI scheme.
-    pub scheme: String,
-    /// Authority, falling back to Host when the pseudo-field is absent.
-    pub authority: String,
-    /// Undecoded path and query or OPTIONS asterisk.
-    pub target: String,
-    /// Regular fields, with Cookie crumbs joined and sensitivity preserved.
-    pub headers: Headers,
+    headers: Headers,
+    scheme_end: usize,
+    authority_end: usize,
     /// Declared number of unpadded content octets, if present.
     pub content_length: Option<u64>,
 }
 
+impl Request {
+    pub(crate) fn new(
+        method: Method,
+        uri: [&str; 3],
+        mut headers: Headers,
+        content_length: Option<u64>,
+    ) -> Self {
+        headers.store_uri(uri);
+        Self {
+            method,
+            headers,
+            scheme_end: uri[0].len(),
+            authority_end: uri[0].len() + uri[1].len(),
+            content_length,
+        }
+    }
+
+    /// Regular fields, with Cookie crumbs joined and sensitivity preserved.
+    pub fn headers(&self) -> &Headers {
+        &self.headers
+    }
+
+    /// Original URI scheme.
+    pub fn scheme(&self) -> &str {
+        &self.headers.uri()[..self.scheme_end]
+    }
+
+    /// Authority, falling back to Host when the pseudo-field is absent.
+    pub fn authority(&self) -> &str {
+        &self.headers.uri()[self.scheme_end..self.authority_end]
+    }
+
+    /// Undecoded path and query or OPTIONS asterisk.
+    pub fn target(&self) -> &str {
+        &self.headers.uri()[self.authority_end..]
+    }
+}
+
 pub(super) fn decode(
-    decoder: &mut hpack::Decoder,
+    decoder: &mut super::Decoder,
     bytes: &[u8],
     trailers: bool,
 ) -> Result<(Option<Fields>, Option<u64>), Error> {
@@ -40,7 +73,8 @@ pub(super) fn decode(
     } else {
         hpack::Block::Head
     };
-    let list = decoder.decode(kind, bytes).map_err(|e| match e {
+    let decoder = decoder.get_or_insert_with(Box::default);
+    let list = decoder.packed(kind, bytes).map_err(|e| match e {
         hpack::Error::Compression => Error::Compression,
         hpack::Error::Limit => Error::EnhanceYourCalm,
     })?;
@@ -51,22 +85,19 @@ pub(super) fn decode(
     let mut path = None;
     let mut host = None;
     let mut length = None;
-    let mut headers = Headers::new();
-    let mut cookie: Option<Vec<u8>> = None;
-    let mut regular = trailers;
-    for f in list {
-        let name = std::str::from_utf8(&f.name).map_err(|_| Protocol)?;
-        let value = f.value;
-        if name.bytes().any(|b| b.is_ascii_uppercase())
-            || trim(&value) != value
-            || !value.iter().copied().all(framing::is_text)
-        {
+    let mut cookies = 0;
+    let mut first = 0;
+    for i in 0..list.len() {
+        let (raw, value, _) = list.get(i);
+        let name = std::str::from_utf8(raw).map_err(|_| Protocol)?;
+        if name.bytes().any(|b| b.is_ascii_uppercase()) || trim(value) != value {
             return Err(Protocol);
         }
         if name.starts_with(':') {
-            if regular {
+            if trailers || i != first || !value.iter().copied().all(framing::is_text) {
                 return Err(Protocol);
             }
+            first += 1;
             let slot = match name {
                 ":method" => &mut method,
                 ":scheme" => &mut scheme,
@@ -75,14 +106,13 @@ pub(super) fn decode(
                 _ => return Err(Protocol),
             };
             if slot
-                .replace(String::from_utf8(value).map_err(|_| Protocol)?)
+                .replace(std::str::from_utf8(value).map_err(|_| Protocol)?)
                 .is_some()
             {
                 return Err(Protocol);
             }
             continue;
         }
-        regular = true;
         match name {
             "connection" | "proxy-connection" | "keep-alive" | "transfer-encoding" | "upgrade" => {
                 return Err(Protocol)
@@ -90,8 +120,8 @@ pub(super) fn decode(
             _ if trailers && is_forbidden_trailer(name.as_bytes()) => return Err(Protocol),
             "te" if !value.eq_ignore_ascii_case(b"trailers") => return Err(Protocol),
             "host" => {
-                let text = std::str::from_utf8(&value).map_err(|_| Protocol)?;
-                if host.replace(text.to_owned()).is_some() {
+                let text = std::str::from_utf8(value).map_err(|_| Protocol)?;
+                if host.replace(text).is_some() {
                     return Err(Protocol);
                 }
             }
@@ -104,30 +134,22 @@ pub(super) fn decode(
                     length = Some(n);
                 }
             }
-            "cookie" => {
-                if let Some(crumbs) = &mut cookie {
-                    crumbs.extend_from_slice(b"; ");
-                    crumbs.extend_from_slice(&value);
-                } else {
-                    cookie = Some(value);
-                }
-                continue;
-            }
+            "cookie" => cookies += 1,
             _ => (),
         }
-        headers.append(name, value).map_err(|_| Protocol)?;
-        if f.sensitive {
-            headers.mark_sensitive(name);
-        }
     }
-    if let Some(value) = cookie {
-        headers.append("cookie", value).map_err(|_| Protocol)?;
-    }
+    let uri = [
+        scheme.unwrap_or_default(),
+        authority.or(host).unwrap_or_default(),
+        path.unwrap_or_default(),
+    ];
+    let headers = Headers::from_hpack(list, first, cookies, uri.iter().map(|s| s.len()).sum())
+        .map_err(|_| Protocol)?;
     if trailers {
         return Ok((Some(Fields::Trailers(headers)), None));
     }
-    let method = Method::parse(&method.ok_or(Protocol)?).ok_or(Protocol)?;
-    if let (Some(a), Some(h)) = (&authority, &host) {
+    let method = Method::parse(method.ok_or(Protocol)?).ok_or(Protocol)?;
+    if let (Some(a), Some(h)) = (authority, host) {
         if !a.eq_ignore_ascii_case(h) {
             return Err(Protocol);
         }
@@ -136,7 +158,7 @@ pub(super) fn decode(
         let target = authority.ok_or(Protocol)?;
         if scheme.is_some()
             || path.is_some()
-            || !valid_target(&method, &target)
+            || !valid_target(&method, target)
             || !target.as_bytes().last().is_some_and(u8::is_ascii_digit)
         {
             return Err(Protocol);
@@ -157,17 +179,10 @@ pub(super) fn decode(
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
         || !(target.starts_with('/') || target == "*")
-        || !valid_target(&method, &target)
+        || !valid_target(&method, target)
     {
         return Err(Protocol);
     }
-    let request = Request {
-        method,
-        scheme,
-        authority,
-        target,
-        headers,
-        content_length: length,
-    };
+    let request = Request::new(method, uri, headers, length);
     Ok((Some(Fields::Head(request)), length))
 }

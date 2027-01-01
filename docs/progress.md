@@ -4572,3 +4572,43 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## Native HTTP/2 request cost
+
+The [server-only count](http2-request-cost.md#baseline-server-only-instruction-slopes)
+compares the native driver and Hyper/h2 over the same Ritsu runtime. On
+Linux ARM64 with Callgrind, the native control spent 103,298 instructions
+per late serial 30-field GET vs 49,491 for Hyper/h2. In the native 100-stream
+burst, the coalesced grant routine accounted for 11,547 late instructions per
+request, including searches that did not select credit; the burst slope was
+unstable. The candidate removes redundant assembly, serialization, field
+validation and HPACK table probes without changing request bounds or reply
+retirement. Stream refinement checks the same input bytes at the decoder
+boundary; the HPACK proof checks codec semantics separately. The next
+question is whether the matched [x64/ARM64 screen](http2-request-cost.md#reproduce-and-decide)
+finds a CPU or throughput gain without a p99 regression. Instruction slopes
+and checked wire replays are not timings.
+
+## Native HTTP/2 packed fields and indexed output
+
+The [shape replay](http2-shape.md#server-instruction-results) compares
+`e888620e`, packed fields `1da34914` and indexed output `d7e00b69` with
+Hyper/h2 on Ritsu. Median late ratios in three Linux ARM64 Callgrind runs
+are 1.187, 1.156, 1.133, 1.152, 1.188 and 1.325. The 100-stream case
+misses 1.2 on all three; one upload repeat misses and the early train also
+exceeds the target. The [exclusive profile](http2-shape.md#where-the-gap-remains)
+accounts for the remaining cost. These are not timings or adoption evidence.
+
+`bash scripts/check.sh affected` passed. HPACK span and table refinement,
+stream slot order and credit rules are proved; the ready cursor and HTTP
+projection are tested. The unchanged h2spec expectations matched, including
+seven known differences. Next measure allocation sites and full-turn row
+visits and run the paired two-architecture screen before promotion.
+
+## HTTP/2 integration and screen history
+
+The [verification review](http2-shape.md#verification) restored a lookup
+negative control and traced a fuzz timeout to the scripted peer. The first
+[screen under the revised rule](http2-shape.md) passed 27 cells and left
+all three burst100-paced metrics undecided. The repeat must be judged with
+that run; neither times the merge with newer main.
