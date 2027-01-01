@@ -4864,3 +4864,41 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## 2027-01-01 — Retire the December handoff
+
+- **Scheduler (`handoff/20261229-shard`):** The old screen and its misses are
+  recorded in the [shard report](task-core-shards.md). The follow-up tried fixed
+  and adaptive lookout cadences; the fixed 10 ms trial missed the help limit
+  and four ARM64 scenarios were inconclusive. The [remaining light-load and
+  paid-run gates](status.md#the-new-task-core) belong to the replacement candidate.
+- **Callback order:** The [Linux recount](checking.md#callback-order-results)
+  recorded the two configurations separately. Its new survivor got a regression
+  test; the recount totals were not changed.
+- **Nightly seeds (`handoff/20261229-seeds`):** [Deep checks](../.github/workflows/deep-checks.yml)
+  use the five-part runner. The [original run above](#2026-12-29--security-audits-and-split-nightly-seeds)
+  records the shared seed, scale, coverage and timings.
+- **Diagnostics (`handoff/20261229-diagnostics`):** The shard report links to the
+  archived comparison script. The pipe-delay patch stays a timing reproducer,
+  not a test change to land: it adds a fixed blocking sleep rather than checking
+  an ordering. **Admission (`handoff/20261229-fair`):** the branch landed; the
+  policy question is still in [status](status.md#for-the-owner-to-decide).
+- **HPACK:** The separate review ended without a report and is not counted as a
+  pass. The current [known-attack checks](security-protocols.md#http2-and-hpack)
+  and [proof boundaries](hpack-proof.md) own the remaining questions. Neither
+  is a substitute for a new independent review.
+
+These dispositions come from repository history and the integrator's status,
+not new measurements or a rerun of the design screens. Next: finish the
+request-cost integrations and start the replacement screens.
+
+## 2027-01-01 — Nightly mutation triage
+
+[Run 53081618274](checking.md#nightly-mutation-triage-2027-01-01) exposed six
+regression-test gaps among 28 new survivors. The other cases were equivalent,
+acceptable differences, or outside the nightly build or test scope. Tests
+cover channel observer behavior, rate-limit diagnostics and readiness under
+its opt-in feature; the existing Verus control covers the large HTTP header
+estimate. Neither the sampled shards nor their tests constitute a proof of
+the whole system. Next: rerun the six workloads on Linux and check the swap
+generator's early stop at external test modules before repartitioning.

@@ -81,6 +81,11 @@ own `CryptoProvider`.
   unreported progress, except for `Unsplit`. It costs one allocation per batch.
 - A dropped read loses no plaintext. The inner read must not consume bytes and
   then suspend. The streams in `ritsu::io` satisfy this.
+- Reads yield after a bounded amount of record work. After the handshake,
+  chargeable records without application data cost their size plus 64 bytes
+  from a 256 KiB allowance. Exhaustion reports `InvalidData`; every 16 bytes
+  of application data restore one byte, up to the initial allowance. rustls
+  also enforces a separate limit on consecutive TLS 1.3 key updates.
 - At most one batch of about 64 KiB is pending. The next write waits for it.
 - The end of input is clean only after `close_notify`. Otherwise reads return
   `UnexpectedEof`, after all plaintext that arrived intact.
