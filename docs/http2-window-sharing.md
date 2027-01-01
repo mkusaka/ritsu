@@ -10,17 +10,25 @@ adoption gate below needs a timing run. See the [proposal](#proposal).
 
 ## What ends a stall today
 
-A stream with an unfinished upload and no DATA for 30 s is cancelled
+It depends on whether the holders' uploads have arrived whole.
+
+**Unfinished uploads** are paced: a stream with no DATA for 30 s is cancelled
 (`body_timeout`), whether its handler does not read or the connection has no
-credit left for it. So the stall is not permanent. The streams that stopped
-first are cancelled first and their bytes become credit again. A sibling that
-last sent later survives. One that has sent nothing since the same instant, as a
-request opened at the same time as the holders, is cancelled with them
-([test](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
-`stalled_holders_are_reset_first_and_a_later_sibling_survives`, limit exactly
-at 30 s). The refund also has to reach the peer before the sibling's own
-deadline; that is not tested. With a longer `body_timeout` the stall lasts as
-long.
+credit left for it. The streams that stopped first are cancelled first and their
+bytes become credit again. A sibling that last sent later survives. One that has
+sent nothing since the same instant, as a request opened together with the
+holders, is cancelled with them. The refund also has to reach the peer before
+the sibling's own deadline; that is not tested.
+
+**Whole uploads** are not paced: END_STREAM ends the stall rule, so unread
+bodies keep their credit until the handler reads or answers, or until the 300 s
+stream age. The sibling that waits for the credit is unfinished and is cancelled
+at 30 s instead. This is the worse case.
+
+Both are [tested](../crates/ritsu-http-proto/src/h2/streams/tests.rs):
+`stalled_holders_are_reset_first_and_a_later_sibling_survives` and
+`unread_whole_uploads_keep_their_credit_and_the_sibling_is_cancelled`.
+A longer `body_timeout` lengthens the first case only.
 
 ## Proposal
 
@@ -85,7 +93,7 @@ exhaustion; it does not reserve credit for an individual stream.
 | Receiver and version | When credit returns | Implication for an unread body |
 | --- | --- | --- |
 | [nginx 1.26.3](https://github.com/nginx/nginx/blob/release-1.26.3/src/http/v2/ngx_http_v2.c#L962-L1029) | Refills the connection to the protocol maximum below one quarter on DATA receipt. [Stream buffering](https://github.com/nginx/nginx/blob/release-1.26.3/src/http/v2/ngx_http_v2.c#L3880-L3926) has its own policy. | Reads need not release connection credit. Storage must be bounded elsewhere. |
-| [Rust h2, 2026-12-14](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/proto/streams/recv.rs#L506-L560) | `release_capacity` restores both; closing recovers outstanding connection credit. The [server's connection window](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/server.rs#L722-L734) defaults to 65,535, one stream window. | A retained body pins shared capacity; at the default one unread stream can take all of it. No share per stream. |
+| [Rust h2, 2026-12-14](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/proto/streams/recv.rs#L506-L560) | `release_capacity` restores both; closing recovers outstanding connection credit. The [server's connection window](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/server.rs#L700-L735) defaults to 65,535, one stream window. | A retained body pins shared capacity; at the default one unread stream can take all of it. No share per stream. |
 | [hyper 1.6.0](https://github.com/hyperium/hyper/blob/v1.6.0/src/proto/h2/server.rs#L37-L68) | Server starts with 1 MiB at each scope. [Polling Incoming](https://github.com/hyperium/hyper/blob/v1.6.0/src/body/incoming.rs#L235-L250) releases to h2 when yielding data. | One unpolled upload can fill the default pool; holding bytes after polling is different. |
 | Go [x/net/http2, 2026-12-31](https://github.com/golang/net/blob/7da33bd95475ae6783a81c3e37e5f08ec81efd6f/http2/server.go#L2419-L2427) (the file used before Go 1.27) | `noteBodyRead` refunds the connection and a still-receiving stream; [server defaults](https://github.com/golang/net/blob/7da33bd95475ae6783a81c3e37e5f08ec81efd6f/http2/config.go#L104-L111) are 1 MiB for the connection and 1 MiB for each stream. | The same coupling, and one unread stream can take the whole connection window. |
 | [nghttp2, 2026-12-29](https://github.com/nghttp2/nghttp2/blob/4d0725b62fd4c1b9d950340a5e469a8ffb44a671/lib/nghttp2_session.c#L5361-L5385) | Automatic connection updates follow receipt. In manual mode [`nghttp2_session_consume`](https://github.com/nghttp2/nghttp2/blob/4d0725b62fd4c1b9d950340a5e469a8ffb44a671/lib/nghttp2_session.c#L8300-L8332) covers both scopes, and each can be consumed alone. | The embedding can return connection credit on receipt; nghttp2 reserves no share. |

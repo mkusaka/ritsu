@@ -473,12 +473,14 @@ trip later the connection is cut, whatever the peer had sent, and the last
 GOAWAY names the last admitted stream. The [history](http2-proof.md) of that
 machine opens no stream above the cut.
 
-[Source links](../scripts/http-links.py) bind the driver to it: the age counts
+[Source links](../scripts/http-links.py) are not part of that proof. They pin the
+text of the driver: the age counts
 from the first turn and is set once, only a PING acknowledgement with the
 driver's payload is reported as the reply, every turn passes its own tick, the
 PING follows the notice, a parked connection wakes for either deadline and an
-empty retired connection gets `drain_timeout`. The negative controls refuse a
-deadline that waits for the peer, that moves, or that is one tick late.
+empty retired connection gets `drain_timeout`. The negative controls of the
+proof refuse a final cut that waits for the reply, a deadline one tick longer or
+later, and an age that never reaches its last state.
 Not proved: that the driver task is scheduled, that the clock advances, and the
 end of the connection after the cut, which also needs the stream ages, the joins
 and the transport.

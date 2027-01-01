@@ -400,6 +400,30 @@ fn stalled_holders_are_reset_first_and_a_later_sibling_survives() {
     }
 }
 
+// An upload that has arrived whole is not paced. Its unread bytes stay until the stream
+// ends, so the 30 s stall falls on the sibling that waits for their credit.
+#[test]
+fn unread_whole_uploads_keep_their_credit_and_the_sibling_is_cancelled() {
+    let body = vec![0; INITIAL as usize];
+    let mut s = upload_connection(MIB);
+    for i in 0..17 {
+        let id = 2 * i + 1;
+        s.open(id, false);
+        let n = INITIAL.min(s.receive.free);
+        let mut chunks = body[..n as usize].chunks(16_384).peekable();
+        while let Some(data) = chunks.next() {
+            let end = u8::from(chunks.peek().is_none());
+            s.feed(id, end, Payload::Data(data)).unwrap();
+        }
+    }
+    let reader = s.open(35, false);
+    assert_eq!(s.tick(30_000), Ok(Action::Reset(reader.id, Error::Cancel)));
+    s.control_sent();
+    assert_eq!(s.tick(299_999), Ok(Action::None));
+    assert_eq!(s.receive.held, MIB);
+    assert_eq!(s.tick(300_000), Ok(Action::Reset(1, Error::Cancel)));
+}
+
 #[test]
 fn upload_window_update_counts() {
     let chunk = [0; 16_384];

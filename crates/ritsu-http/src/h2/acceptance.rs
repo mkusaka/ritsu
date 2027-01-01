@@ -2303,11 +2303,10 @@ fn a_client_cannot_postpone_the_end_of_an_old_connection() {
         aged(),
         Arc::new(hang),
     ));
-    let (mut now, mut next, mut last, mut done) = (0, 3u32, None, None);
-    // The age, the longest round trip, the stream age, one patrol and the drain timeout.
-    let bound = AGE + 10_000 + 300_000 + 1_000 + 1_000;
-    while done.is_none() {
-        assert!(now <= bound, "the connection outlived its bound");
+    let (mut now, mut next, mut last) = (0, 3u32, None);
+    // The age, the longest round trip and the stream age of what crossed the notice.
+    let end = AGE + 10_000 + 300_000;
+    while now < end {
         if now == 1_000 {
             peer.send(4, 1, 0, &[]);
         }
@@ -2321,15 +2320,7 @@ fn a_client_cannot_postpone_the_end_of_an_old_connection() {
         peer.send(8, 0, 0, &1000u32.to_be_bytes());
         peer.send(8, 0, 1, &1000u32.to_be_bytes());
         for _ in 0..16 {
-            if let std::task::Poll::Ready(result) = run.as_mut().poll(&mut cx()) {
-                done = Some(result);
-                break;
-            }
-            // The aborted handlers are joined on the worker.
-            std::thread::sleep(Duration::from_micros(200));
-        }
-        if done.is_some() {
-            break;
+            assert!(run.as_mut().poll(&mut cx()).is_pending(), "closed at {now}");
         }
         let cuts = peer.cuts();
         if now < AGE {
@@ -2342,14 +2333,14 @@ fn a_client_cannot_postpone_the_end_of_an_old_connection() {
             assert_eq!(*last.get_or_insert(cuts[1]), cuts[1]);
         }
         // Few enough streams to stay under the limit of 100 while they are young.
-        let young = !(AGE + 10_000..300_000).contains(&now);
-        let step = if young { 1_000 } else { 50_000 };
+        let step = if now < AGE + 10_000 { 1_000 } else { 50_000 };
         now += step;
         clock.advance(step);
     }
-    // Not a refusal for abuse: the admitted streams ran to their own age.
-    assert_eq!(done.unwrap(), (Ok(()), 0));
-    assert!(now >= 300_000, "closed at {now}");
+    assert_eq!(now, end);
+    // Every admitted stream has reached its age. The joins need the worker, not the clock.
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).unwrap(), (Ok(()), 0));
     let last = last.unwrap();
     assert!(peer.got(1).iter().all(|f| f.0 <= last));
     assert!(peer.got(3).iter().all(|f| f.0 <= last));

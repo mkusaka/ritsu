@@ -51,7 +51,8 @@ These values are **fixed**. No field changes them:
 
 `max_connection_age` (one hour by default) means what it means on HTTP/1.1:
 the connection takes no new work after that age, and no running exchange is cut
-for it. It counts from the start of the connection, and no second setting exists.
+for it. It counts from the driver's first turn, which starts with the connection, and no
+second setting exists.
 The driver follows the graceful shutdown of
 [RFC 9113, section 6.8](https://www.rfc-editor.org/rfc/rfc9113#section-6.8):
 
@@ -62,9 +63,11 @@ The driver follows the graceful shutdown of
    last admitted stream. Later streams are ignored. The client may repeat them,
    as they reached no handler.
 3. Admitted streams finish under their own limits, the 300 s stream age among
-   them. With no stream left the connection closes. From then on it waits at most
-   `drain_timeout` for what it still owes the peer, which is only control frames,
-   and then discards input for at most `drain_timeout` as every close does.
+   them. With no stream left the connection closes. It waits at most
+   `drain_timeout` to write what it still owes the peer, which is only control
+   frames, and then discards input for at most `drain_timeout` as every close
+   does. A peer that does not take those bytes in that time loses the socket at
+   once, without that discard.
 
 No frame of the peer moves either deadline: a request, reset, PING, SETTINGS or
 WINDOW_UPDATE can only reach the one fact that the PING was answered, which
