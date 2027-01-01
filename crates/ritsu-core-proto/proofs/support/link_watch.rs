@@ -122,6 +122,47 @@ fn mixed_sample(worker: &Worker, asleep: u64, before: &[u32], now: &[u32]) -> (o
     (help, retry)
 }
 
+// A continuously mixed gate gets one or two observations of the same visible
+// owner. This ends at a confirmed offer, before Duty arbitrates a caller.
+fn shared_confirmation(worker: &Worker, gate: &mut arming::State, asleep: u64,
+                       before: &[u32], stable: &[u32]) -> (out: (u8, u64))
+    requires !old(gate).stopped, !old(gate).resting,
+        0 < old(gate).sleepers < stable.len(), before.len() == stable.len(),
+        worker.number < 64, worker.number < stable.len(),
+        awake(asleep, worker.number), worker.movable.value > 0,
+    ensures !final(gate).resting, final(gate).sleepers == old(gate).sleepers,
+        out.0 == if before@[worker.number as int] == stable@[worker.number as int] { 1u8 } else { 2u8 },
+        out.1 == bit(worker.number),
+{
+    let w = worker.number;
+    assert(bit(w) != 0) by(bit_vector) requires w < 64, {};
+    let action = gate.look(before, stable);
+    assert(action is Wait);
+    let (help, _) = mixed_sample(worker, asleep, before, stable);
+    if help != 0 { return (1, help); }
+    let action = gate.look(stable, stable);
+    assert(action is Wait);
+    (2, mixed_sample(worker, asleep, stable, stable).0)
+}
+
+fn search(checked: &mut bool, found: bool) -> (out: bool)
+    ensures *final(checked), out == found,
+{
+    *checked = true;
+    found
+}
+
+// An ordinary shared park is reached only through the empty-work branch.
+// Search may serve a different offer; this does not promise a target steal.
+fn before_ordinary_park(found: bool) -> (out: (bool, bool))
+    ensures out.1 == !found, out.1 ==> out.0,
+{
+    let mut checked = false;
+    let mut park = false;
+    /* BEFORE_PARK */
+    (checked, park)
+}
+
 impl Shared {
     fn owned_sample(&self, w: usize, asleep: u64, first: bool, before: &[u32], now: &[u32],
                     driver: &mut Driver) -> (out: (u64, bool, bool))

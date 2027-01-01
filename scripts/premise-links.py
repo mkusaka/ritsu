@@ -98,6 +98,14 @@ def watch():
             "                            driver.rescue(batch);", "driver.rescue();"),
             "let bit = 1 << w;", "let bit = 1 << w; assert(0u64 | bit == bit) by(bit_vector);"),
     }
+    work = block("runtime.rs", "fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
+    no_task = group_after(work, "let Some(task) = next else {")
+    search_head = "if !self.search(place) {"
+    before_park = group_after(no_task, search_head)
+    park_call = "self.driver.duty.sleep(place, &mut sleeper);"
+    if before_park.count(park_call) != 1 or work.count(park_call) != 1:
+        raise ValueError("review the ordinary shared park after search")
+    parts["BEFORE_PARK"] = search_head.replace("self.search(place)", "search(&mut checked, found)") + " park = true; }"
     if owned.count("let asleep = parked_owners.load(Relaxed);") != 1:
         raise ValueError("review the owner mask observation")
     sample = "for (turn, worker) in now.iter_mut().zip(&self.workers) { *turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now);"
@@ -119,6 +127,9 @@ def watch():
         ("skip the eligible singleton", "if movable {\n                            help |= bit;", "if false {\n                            help |= bit;"),
         ("forget rescue of a used queue", "driver.rescue();", "let _ = &driver;"),
         ("help a sleeper in the mixed shared sample", "let available = asleep & bit == 0 &&", "let available ="),
+        ("park without a search", "if !search(&mut checked, found) {", "if !found {"),
+        ("treat the first changed shared sample as a confirming look",
+         "if help != 0 { return (1, help); }", "if true { return (1, help); }"),
     ])
 
 
