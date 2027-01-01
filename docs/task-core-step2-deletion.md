@@ -9,6 +9,19 @@ before removing the old input. A missing successor is a coverage gap, not a pass
 
 ### Successor checks on the shared core
 
+- `core-service-links.py` connects a positive locked refund on the unit-seat
+  line to a decreasing ticket rank and weak-fair service. A live ticket is
+  reserved after at most one such refund per predecessor plus its own.
+  This assumes the room stays open and holders give seats back; it proves
+  reservation, not callback return or the caller's next poll.
+- The same check links a matching live report or due timer to the actual
+  `Driver::deliver` collect-then-call cut. Its store selection, sample, and
+  publication bodies match `aade39b8` and `e4db31f5` byte for byte. The
+  readiness and timer roots supply the receipt contracts; the native
+  collection cut pins generation lookup and batch routing. Fair visits and
+  return of earlier callbacks are premises. Kernel report delivery and the
+  alarm/attendance/lookout path are not linked; re-link those and check
+  rescue dispatch when the candidate's wake policy settles.
 - `migrated_task_delivers_hostile_callbacks_on_its_new_worker` runs a future
   on two native workers, with its first worker held in a pinned poll. Its
   destructor and join waker re-enter the runtime, spawn, block, and panic on
@@ -89,7 +102,7 @@ Successors and changed assertions are named in the [step 1 ledger](task-core-ste
 
 ### Fixed queue, admission and shutdown projections — 2,783 whole-file lines
 
-Successors: `room`, `queue`, `place`, `term`, `closing`, `task_rights`, `closing-proof.py`. **No successor** for temporal vacancy service, transfer/publication history, or the combined actual-slot retirement and final worker join proof.
+Successors: `room`, `queue`, `place`, `term`, `closing`, `task_rights`, `closing-proof.py`, and the shared-core conditional vacancy proof above. **No equivalent proof** for transfer/publication history or the universal actual-slot retirement and final worker join claim; see the bounded and native successors above.
 
 - `crates/ritsu/proofs/return_handshake.rs` — 289
 - `crates/ritsu/proofs/returns.rs` — 60
@@ -103,7 +116,7 @@ Successors: `room`, `queue`, `place`, `term`, `closing`, `task_rights`, `closing
 
 ### Fixed driver projections and model roots — 3,577 whole-file lines
 
-Successors: `readiness`, `source_attempt`, `slab`, `timers`, `watch`, `lookout_park`, `readiness-proof.py`, `timer-control.sh`, `readiness_check`, `alarm_loom`. **No successor** for end-to-end temporal driver service and native migration/lookup with hostile callback delivery.
+Successors: `readiness`, `source_attempt`, `slab`, `timers`, `watch`, `lookout_park`, `readiness-proof.py`, `timer-control.sh`, `readiness_check`, `alarm_loom`, and the conditional driver and native migration checks above. **No equivalent successor** for the full system-to-callback temporal chain or the fixed lookup contract.
 
 - `crates/ritsu/loom/tests/io_driver.rs` — 725
 - `crates/ritsu/loom/tests/readiness.rs` — 338

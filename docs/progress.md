@@ -5723,3 +5723,23 @@ Late instructions per request, medians before and after: `post16k-serial`
 then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
 the first run the charge and page functions counted the same on both sides: no
 difference is established beyond the scheduling noise.
+
+## 2027-01-02 — Shared-core successor cuts
+
+Full Checks `53190570073` failed on the two unchanged syscall limits (sleep
+4.744/2.7, HTTP 7.166/6.8), fixed-affinity assertions in Windows and stable,
+a variadic descriptor call under Miri, and 8,192 rejection allocations in
+the single-worker retirement probe. The native successor tests preserve
+blocked-peer polling and require exactly-once destruction, not a specific
+worker's destruction of a movable task. The Linux-target transfer test
+passes strict Miri with the `fcntl` configuration path; the release probe
+now reports zero rejection allocations. Neither syscall limit changed.
+
+The [deletion ledger](task-core-step2-deletion.md#successor-checks-on-the-shared-core)
+records the limits of the replacement evidence. The linked Verus check
+verified 38 obligations and rejected delivering a batch before collecting
+it. The 14 native retirement tests passed, including both gated schedules.
+The one-entry GenMC projection and both weakened versions compile on stable
+LLVM 23; CI must still check execution and reject both negative controls.
+The original fixed inputs remain. The next open question is how the final
+wake policy guarantees the fair visits assumed by the driver cut.

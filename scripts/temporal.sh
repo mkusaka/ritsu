@@ -283,6 +283,7 @@ echo 'Rejected releasing a raw write one CQ window before its witness.'
 
 "$verus" "${tla_args[@]}" "$root/temporal/blocking.rs"
 "$verus" "${tla_args[@]}" "$root/temporal/driver.rs"
+python3 scripts/core-service-links.py "${tla_args[@]}"
 delivery="$root/temporal/core_delivery.rs"
 "$verus" "${tla_args[@]}" "$delivery"
 for control in skip_turn:delivery skip_release:shutdown; do
