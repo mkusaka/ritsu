@@ -5001,4 +5001,8 @@ The common launcher initially ran the HTTP script without reporting inputs
 because its trigger-reporting option was unknown. The option now goes into the
 verifier key like other value options. A fresh check stored the projected HTTP
 inputs and the unchanged repeat reused its pass. The 15 HTTP age tests and
-Clippy for that target passed locally.
+Clippy for that target passed locally. The first `affected` run stopped at
+three old selector expectations: the HTTP links now depend on Tokio I/O and
+HTTP serving code, and suite selection conservatively matches the demo's
+`server.rs` by basename as well. The targeted selector tests passed with
+the corrected expectations.
