@@ -4,6 +4,32 @@ These are the links to examine after the [idle-probe miss](http-client-proof.md#
 
 **Can link?** Yes means a bounded or inductive contract could be checked on our implementation, possibly by extracting a synchronous cut or passing a ghost receipt. It does not mean the link has been proved. No means the claim as stated needs foreign behavior, platform semantics, or unsupported async lowering, unwind or implicit destruction. Split those from their local, checkable decisions. An event recorded under a lock certifies that observation, not that it remains true after unlock.
 
+## Priority for linking
+
+Rank by consequence first (wrong data or a permanently lost wake before
+mere delay), then by how many independent adapters can drift, then by peer
+reachability. The first pass is the three candidate-core rows in order;
+TLS records and turns follow that report. The older runtime and its drivers,
+and HTTP/1.1 and HTTP/2 during redesign, are out of scope. The historical
+inventory below remains useful as a record; shared primitives, channels and
+timers that survive the swap are still in scope.
+
+| Order | Link | Consequence if false | Drift and peer reach |
+| --- | --- | --- | --- |
+| 1 | Candidate duty, queue observations and lookout | A runnable or I/O delivery can be stranded; a wake request does not by itself move a task. | High: shared and owned layouts use different decisions, and the watched-duty result is vacuous for the adaptive candidate. Peer-driven bursts and returning callbacks can reach both the queue and event paths. |
+| 2 | Stock, admission parts and park seats | The wrong predecessor or destination can lose a unit or wake indefinitely, or admit work beyond its reservation. | High: fast CAS, locked fallback and owner selection must agree; remote load can force failed CAS and repeated handoffs. |
+| 3 | Timer minimum, waiter and alarm recheck | A pending deadline can pass without a wake, not just incur timer jitter. | High: add, cancel and wait run on separate paths; peer traffic creates and cancels timeouts even though it does not choose the OS schedule. |
+| 4 | TLS records and turns | Wrong prefix/owner can lose bytes or report false completion; a missed handoff strands either half. | High: short records, cancellation and split/unsplit adapters meet here. Peer-driven, so this is the first protocol follow-up. |
+| 5 | Readiness and surviving channels, permits and waker delivery | Wrong payload or observer, lost wake, or unbounded retention. | Medium to high: several production cuts are already linked, but ownership across await/Drop and driver projection remain. Socket readiness is peer-driven; primitive use depends on the application. |
+| 6 | Remaining scope, blocking and WebSocket adapters | Invalid terminal result, premature release, or delay; promote any demonstrated wrong-data or lost-wake case. | Mixed: application cancellation, stop or shutdown takes different paths; a peer can trigger some protocol exits and workload pressure. |
+
+Before measuring: accept no behavior changes and no growth in emitted
+instructions. Prefer projecting exact existing bodies with no production
+edits when native atomics, locks or iterator glue prevent a direct import.
+Each link needs a semantic rejection on a wrong body and a separate statement
+of what the native adapter still owes. A source-shape check alone never counts
+as a proof of a missing effect.
+
 ## Runtime, I/O and primitives
 
 | Premise giving meaning to a result or event | Can link? | Where to look |
