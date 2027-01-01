@@ -284,6 +284,12 @@ alarm behavior changed in this follow-up.
 | H2 client | `get1-train` | 35,987 | 36,002 | +0.52% |
 | H2 client | `burst100-window` | 36,611 | 36,378 | −0.47% |
 
+A second direct comparison to the original round 28 control `b92c78ea`
+put the highest increases at +0.03% for H1 (pipeline) and +0.35% for H2
+(one-header serial server GET); H1 client GET fell 1.99%. The later round 28
+adapter cleanup does not change the native socket paths or the Tokio peer
+used here. See the [round 28 H2 pairs](../perf/http-deadline-review-round28.csv).
+
 ## Evidence from the original change
 
 The control is `0186303c`. The regressions require already-ready head and
