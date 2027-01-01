@@ -480,9 +480,80 @@ def h2_wire():
          "self.shift(self.pos, self.end);"),
     ])
 
+def h2_mail():
+    source = "h2/mail.rs"
+    piece = body(source, "fn piece( b: &Arc<Budget>, headers: bool, end: bool, data: &mut Piece<'_>, ) -> Result<Option<Self>, ()>")
+    kept = piece[piece.index("bytes: match"):piece.index("_charge: charge,")]
+    cut(kept, "bytes: match std::mem::replace(data, Piece::Copy(&[])) { Piece::Copy(b) => Cow::Owned(b.to_vec()), "
+        "Piece::Keep(b) => b, },", ("Cow::Owned(b.to_vec())", "Cow::Borrowed(&[])"), "a command keeps the bytes it was charged for")
+    piece = replace(piece, kept, "data: take_bytes(data), ")
+    for old, new in [("(*data).as_ref().len()", "data.len()"), ("_charge: charge,", "charge,"), ("Self {", "Command {")]:
+        piece = replace(piece, old, new)
+
+    take = replace(body(source, "fn take_command(&mut self, held: usize) -> (Option<Command>, bool)"),
+                   "std::mem::take(&mut self.waiting)", "take_flag(&mut self.waiting)")
+    written = replace(body(source, "fn written(&mut self, len: usize, terminal: bool) -> (Option<Command>, bool)"),
+                      "std::mem::take(&mut self.waiting)", "take_flag(&mut self.waiting)")
+
+    send = body(source, "fn send_piece(&self, headers: bool, end: bool, mut data: Piece<'_>) -> Result<(), ()>")
+    locked_part = group(send, "let starved = {")
+    locked_part = replace(locked_part, "let mut state = pending.0.lock(); ", "").replace("state.", "self.")
+    for old, new in [("data.as_ref().len()", "data.len()"),
+                     ("Command::piece(&self.mail.budget, headers, end, &mut data)?", "Command::piece(b, headers, end, data)?"),
+                     ("self.started |= self.started;", "self.started = self.started || own_started;"),
+                     ("let State { queue, slot, .. } = &mut *state; break locked::enqueue(pending.0, queue, slot, command, end) .map_err(|_| ())?;",
+                      "proof { command_bytes(command); } let terminal = match locked::enqueue(&(), &mut self.queue, &mut self.slot, command, end) "
+                      "{ Ok(t) => t.is_some(), Err(_) => return Err(()) }; return Ok(if terminal { Sent::Terminal } else { Sent::Queued });"),
+                     ("self.waiting = true; fits", "self.waiting = true; Ok(Sent::Wait(fits))")]:
+        locked_part = replace(locked_part, old, new)
+    # The lock covers the checks and the append, and the pieces fit a page.
+    cut(send, "let mut state = pending.0.lock(); if !matches!(state.slot, Slot::Empty) {",
+        ("pending.0.lock()", "self.mail.lock()"), "room and enqueue see one locked mailbox")
+    whole = flat((HTTP / "src" / source).read_text())
+    cut(whole, "for (i, chunk) in bytes.chunks(PAGE).enumerate()", ("chunks(PAGE)", "chunks(2 * PAGE)"),
+        "a static body goes out in pages")
+    cut(whole, "for (i, chunk) in data.as_ref().chunks(PAGE).enumerate()", ("chunks(PAGE)", "chunks(2 * PAGE)"),
+        "a long body goes out in pages")
+    cut(whole, "if bytes.len() > CHUNK { return Err(()); }", ("> CHUNK", "> 4 * CHUNK"), "a field block fits a page")
+    cut(whole, "pub(crate) const CHUNK: usize = 8192;", ("8192", "32768"), "a field block is at most 8 KiB")
+
+    discard = body(source, "fn discard(&mut self)")
+    needs = replace(body(source, "fn needs_page(&self) -> bool"),
+                    "self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)",
+                    "match self.pages.back() { None => true, Some(page) => page.0.len() == PAGE }")
+    install = body(source, "fn install( &mut self, budget: &Arc<Budget>, buf: &mut Vec<u8>, len: usize, end: bool, ) -> Result<(), ()>")
+    install = replace(install, "vec![0; PAGE]", "Vec::new()")
+    cut(body(source, "fn install( &mut self, budget: &Arc<Budget>, buf: &mut Vec<u8>, len: usize, end: bool, ) -> Result<(), ()>"),
+        "ledger::install(&mut self.pages, buf, vec![0; PAGE], len, charge);", ("vec![0; PAGE]", "Vec::new()"),
+        "the wire buffer is replaced by a whole page")
+    push = body(source, "fn push(&mut self, budget: &Arc<Budget>, bytes: &[u8], end: bool) -> Result<(), ()>")
+    for old, new in [("|| { budget.reserve(PAGE, false) }", "|| -> (r: Option<Charge>) { budget.reserve(PAGE, false) }"),
+                     (" bytes,", " data,")]:
+        push = replace(push, old, new)
+    read = body(source, "fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()>")
+
+    verify("h2_mail", {"PIECE": piece, "TAKE": take, "WRITTEN": written, "SEND": locked_part, "DISCARD": discard,
+                       "NEEDS": needs, "INSTALL": install, "PUSH": push, "READ": read}, [
+        ("charge a command for less than its bytes", "b.queue(len)?", "b.queue(len / 2)?"),
+        ("consume the data before the queue has room", "let len = data.len();", "let len = take_bytes(data).len();"),
+        ("take the next command while bytes are on the wire", "if self.active == 0 && !terminal {", "if !terminal {"),
+        ("keep the written bytes on the wire", "self.active -= len;", "self.active -= 0;"),
+        ("forget the held bytes of a merged write", "&mut self.active, held)", "&mut self.active, 0)"),
+        ("append without a look at the room", "if fits {", "if true {"),
+        ("count the pieces on the wire as free", "locked::room(&self.queue, self.active,",
+         "locked::room(&self.queue, 0,"),
+        ("keep the pages of a discarded body", "self.lost = request_pages::discard(&mut self.pages, self.eof);",
+         "self.lost = self.eof;"),
+        ("append to a full page", "Some(page) => page.0.len() == PAGE", "Some(page) => page.0.len() > PAGE"),
+        ("keep the pages when the budget is full", "self.pages.clear(); return Err(());", "return Err(());"),
+        ("claim less than the page that is installed", "budget.reserve(PAGE, false) else",
+         "budget.reserve(len, false) else"),
+    ])
+
 
 if __name__ == "__main__":
     checkout()
     exchange()
     server()
     h2_wire()
+    h2_mail()
