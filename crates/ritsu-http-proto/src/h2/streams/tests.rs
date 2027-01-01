@@ -403,26 +403,42 @@ fn stalled_holders_are_reset_first_and_a_later_sibling_survives() {
 
 // An upload that has arrived whole is not paced. Its unread bytes stay until the stream
 // ends, so the 30 s stall falls on the sibling that waits for their credit.
+// 1 MiB of whole uploads that nobody reads stays until the stream age, as it did
+// with a 1 MiB window. What the larger grant adds is paced like an unfinished one.
 #[test]
-fn unread_whole_uploads_keep_their_credit_and_the_sibling_is_cancelled() {
+fn unread_whole_uploads_past_1_mib_are_cancelled_unless_they_are_read() {
     let body = vec![0; INITIAL as usize];
-    let mut s = upload_connection(MIB);
-    for i in 0..17 {
+    let mut s = Streams::new(0);
+    assert_eq!(s.grant(None), RECEIVE - INITIAL);
+    let mut keys = Vec::new();
+    for i in 0..40 {
         let id = 2 * i + 1;
-        s.open(id, false);
-        let n = INITIAL.min(s.receive.free);
-        let mut chunks = body[..n as usize].chunks(16_384).peekable();
+        keys.push(s.open(id, false));
+        let mut chunks = body.chunks(16_384).peekable();
         while let Some(data) = chunks.next() {
             let end = u8::from(chunks.peek().is_none());
             s.feed(id, end, Payload::Data(data)).unwrap();
         }
     }
-    let reader = s.open(35, false);
-    assert_eq!(s.tick(30_000), Ok(Action::Reset(reader.id, Error::Cancel)));
-    s.control_sent();
+    assert_eq!(s.deadline(PACE, PACE, u64::MAX), 30_000);
+    assert_eq!(s.tick(20_000), Ok(Action::None));
+    let read = keys[0];
+    assert_eq!(s.consume(read, 1), 1);
+    let mut reset = Vec::new();
+    loop {
+        match s.tick(30_000).unwrap() {
+            Action::None => break,
+            Action::Reset(id, Error::Cancel) => {
+                reset.push(id);
+                s.control_sent();
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // Only as many as it takes to be back within 1 MiB, and not the one being read.
+    assert_eq!((reset.len(), s.receive.held), (24, 16 * INITIAL - 1));
+    assert!(!reset.contains(&read.id));
     assert_eq!(s.tick(299_999), Ok(Action::None));
-    assert_eq!(s.receive.held, MIB);
-    assert_eq!(s.tick(300_000), Ok(Action::Reset(1, Error::Cancel)));
 }
 
 #[test]

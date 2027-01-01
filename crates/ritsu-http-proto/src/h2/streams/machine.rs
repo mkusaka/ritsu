@@ -113,6 +113,9 @@ impl Streams {
             if !stream.ends.remote {
                 due = stream.upload.deadline(incoming, due);
             }
+            if stream.ends.remote && stream.receive.held != 0 && self.receive.held > MIB {
+                due = due.min(stream.upload.last.saturating_add(incoming.stall));
+            }
             if stream.queued != 0 {
                 due = stream.download.deadline(outgoing, due);
             }
@@ -361,6 +364,12 @@ impl Streams {
             if now - s.opened >= 300_000
                 || (!s.ends.remote && s.upload.slow(now, incoming))
                 || (s.queued != 0 && s.download.slow(now, outgoing))
+                // A whole upload that nobody reads. Past 1 MiB of unread bytes
+                // on the connection it is paced like an unfinished one.
+                || (s.ends.remote
+                    && s.receive.held != 0
+                    && self.receive.held > MIB
+                    && now - s.upload.last >= incoming.stall)
             {
                 return self.reject(s.id, Error::Cancel);
             }
@@ -496,6 +505,10 @@ impl Streams {
         let s = &mut self.live[i];
         let n = rules::release_count(s.received, s.receive.held, through);
         rules::release(&mut s.receive, n);
+        // Reading restarts the clock of a whole upload.
+        if n != 0 && s.ends.remote {
+            s.upload.last = self.now;
+        }
         rules::release(&mut self.receive, n);
         #[cfg(verus_only)]
         proof! { changed(*old(self), *self, i as int); }
