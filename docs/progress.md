@@ -4599,3 +4599,14 @@ Next: which greatest age does HTTP/2 need before its driver becomes public?
 These dispositions come from repository history and the integrator's status,
 not new measurements or a rerun of the design screens. Next: finish the
 request-cost integrations and start the replacement screens.
+
+## 2027-01-01 — Nightly mutation triage
+
+[Run 53081618274](checking.md#nightly-mutation-triage-2027-01-01) exposed six
+regression-test gaps among 28 new survivors. The other cases were equivalent,
+acceptable differences, or outside the nightly build or test scope. Tests
+cover channel observer behavior, rate-limit diagnostics and readiness under
+its opt-in feature; the existing Verus control covers the large HTTP header
+estimate. Neither the sampled shards nor their tests constitute a proof of
+the whole system. Next: rerun the six workloads on Linux and check the swap
+generator's early stop at external test modules before repartitioning.

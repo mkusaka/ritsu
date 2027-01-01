@@ -43,6 +43,10 @@ fn limited_preserves_the_retry_reason_as_an_error() {
         Limited::ExceedsCapacity.to_string(),
         ExceedsCapacity.to_string()
     );
+    assert_eq!(
+        ExceedsCapacity.to_string(),
+        "request exceeds the rate limiter capacity"
+    );
     assert_ne!(Limited::Queued.to_string(), error.to_string());
 }
 
