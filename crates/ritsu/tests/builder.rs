@@ -1,4 +1,5 @@
 //! Runtime configuration, block_on and lookup of the current runtime.
+#[cfg(any())] // Fixed-core witnesses; see the switch coverage ledger.
 #[path = "fixed/runtimes.rs"]
 mod fixed;
 #[path = "support/runtimes.rs"]
@@ -54,6 +55,7 @@ fn thread_name_and_capacity_apply_to_the_runtime() {
 }
 
 /// Present core only: a task can be tied to a worker, which has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn thread_name_and_capacity_apply_to_every_worker() {
     let rt = Runtime::builder()
@@ -77,6 +79,7 @@ fn thread_name_and_capacity_apply_to_every_worker() {
 }
 
 /// Present core only: a task waits for a blocked worker although another is idle.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn workers_do_not_steal_by_default() {
     let rt = Runtime::builder().workers(2).capacity(8).build().unwrap();

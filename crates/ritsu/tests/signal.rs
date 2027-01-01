@@ -1,16 +1,13 @@
 #![cfg(all(unix, feature = "signal"))]
 include!("cases/signal.rs");
-use ritsu::internal::shutdown_idle_reactor;
 
-// The new core has no such thread, so this stays here.
 #[test]
-fn dropped_listeners_let_the_reactor_stop() {
+fn a_new_listener_receives_after_the_previous_owner_exits() {
     let _guard = exclusive();
-    let signal = Signal::new(SignalKind::USER_DEFINED1).unwrap();
-    assert!(!shutdown_idle_reactor().unwrap());
+    let mut signal = Signal::new(SignalKind::USER_DEFINED1).unwrap();
+    assert!(poll_once(signal.recv()).is_pending());
     drop(signal);
-    assert!(shutdown_idle_reactor().unwrap());
-    // Later listeners start a fresh driver.
+    // poll_once drops its driver; the next listener has a new registration.
     let mut signal = Signal::new(SignalKind::USER_DEFINED1).unwrap();
     raise(SignalKind::USER_DEFINED1);
     within(signal.recv()).unwrap();

@@ -109,6 +109,9 @@ no-production  crates/ritsu/src/runtime/return_handshake.rs return_atomic!
 no-production  crates/ritsu/src/runtime/return_handshake.rs scan_returns!
 no-production  crates/ritsu/src/runtime/return_steps.rs return_steps!
 no-production  crates/ritsu/src/runtime/returns.rs
+no-production  crates/ritsu/src/runtime/vacancy.rs
+no-production  crates/ritsu/src/runtime/vacancy_map.rs
+no-production  crates/ritsu/src/runtime/vacancy_ticket.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-http/src/h2/charges.rs
 no-proof  crates/ritsu-http/src/h2/mod.rs

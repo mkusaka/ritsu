@@ -25,13 +25,12 @@ that task, not a new admission.
 
 ### Waiting for capacity
 
-`spawn_wait` retries rather than returning `Full`. First attempts can
-pass queued callers. Within a line, waiters get retries in order, not
-reserved places. A failed retry keeps its position. Poll or drop a woken
-waiter: leaving it suspended can delay successors. Dropping a pending
-wait forwards its wake and drops the unsubmitted future unpolled.
-If every slot is held by a task waiting for another, none may come free.
-See the [proof limits](vacancy-proof.md) and [cost discussion](record/runtime.md#waiting-for-capacity).
+`spawn_wait` waits rather than returning `Full`. When a seat is assigned,
+an immediate `spawn` cannot take it. Other free seats remain available.
+Poll or drop a notified waiter: an unpolled waiter can hold its reservation
+indefinitely. Dropping a wait returns or forwards the seat and drops the
+unsubmitted future unpolled. If every admitted task waits for another seat,
+none may come free. See the [FIFO handoff and proof limits](core-park-proof.md#retry-admission).
 
 ## Shared remote ownership
 

@@ -5337,3 +5337,21 @@ passed `scripts/test-atomics.py`; all 28 extracted cases match the pre-switch
 inputs byte for byte. This is an extraction check, not a Herd run. Next:
 finish the affected and public regression gates and review coverage before
 any deletion or adoption.
+
+## 2027-01-01 — Public seats, driver fixtures and replay cuts
+
+The rehearsal now uses the settled reserved-seat rule with no advisory
+release bypass. HTTP accept and detached work still have independent
+lifetimes. Indexed submission retains validation and does not choose a
+worker. The [step 1 ledger](task-core-step1.md) names each replaced or kept
+fixed-only case, the observable secondary-disposal difference, and the
+public submit, join and completion paths requiring a paired replay.
+
+The normalized shared scheduler comparison against `a7e91fa6` still
+matches 39 selected bodies and seven supporting source files. The earlier
+adapter advanced the home cursor twice per immediate submission from
+outside; the replacement uses one home for the stock debit and roll.
+That code check does not measure the public queue lock, task allocation or
+observer overhead. The exact descriptor census and new admission cases
+are tests, not proofs of cleanup during arbitrary shutdown. Native and
+CI gates are separate from the test dispositions in the ledger.

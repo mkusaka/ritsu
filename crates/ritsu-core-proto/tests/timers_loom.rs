@@ -17,6 +17,9 @@ use std::{
 mod timers;
 use ritsu_core_proto::task;
 // What it takes from the crate.
+mod moving_core {
+    pub(crate) use super::{sys, task};
+}
 mod sys {
     pub use loom::sync;
     pub mod time {

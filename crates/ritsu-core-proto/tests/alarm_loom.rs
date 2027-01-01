@@ -16,6 +16,9 @@ mod alarm;
 #[allow(dead_code)]
 mod timers;
 use ritsu_core_proto::task;
+mod moving_core {
+    pub(crate) use super::{sys, task};
+}
 mod sys {
     pub(super) use super::{sync, time};
 }

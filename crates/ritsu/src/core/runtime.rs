@@ -230,7 +230,6 @@ pub(crate) struct Shared {
     probe: Probe,
     /// The places for tasks, if the runtime has a limit. Each worker keeps some.
     seats: Option<std::sync::Arc<Room>>,
-    public_admission: crate::runtime::RetryAdmission,
 }
 
 /// All workers of a runtime, in any order. Loom has no `Arc` of a slice.
@@ -561,11 +560,7 @@ impl Home {
     #[inline]
     pub(crate) fn leave_seat(&self) -> Later {
         let seats = self.shared.seats.as_ref();
-        seats.map_or_else(Later::default, |seats| {
-            seats
-                .give_back_at(self.worker)
-                .and(self.shared.public_admission.released())
-        })
+        seats.map_or_else(Later::default, |seats| seats.give_back_at(self.worker))
     }
 
     /// Take a task off the list. The caller drops the result without a lock.
@@ -1356,8 +1351,7 @@ impl Shared {
         closing::refuse(self, &self.bell);
         // R3. Whoever waits for a place gets an error.
         if let Some(seats) = &self.seats {
-            self.exits
-                .announce(seats.close().and(self.public_admission.closed()));
+            self.exits.announce(seats.close());
         }
     }
 
@@ -1545,7 +1539,6 @@ impl Spawner {
     }
 
     /// Public adapter: share the scope line, but return the permit on shutdown.
-    #[allow(dead_code, reason = "the public adapter is wired at core replacement")]
     pub(crate) async fn retry_seat(&self) -> Result<Seat, NoRoom> {
         crate::moving_core::base::checkpoint().await;
         if !self.is_open() {
@@ -1567,10 +1560,6 @@ impl Spawner {
         let current = current();
         let (home, _) = self.home_near(current.as_deref());
         home.take_seat().then(|| self.taken_seat())
-    }
-
-    pub(crate) fn public_admission(&self) -> &crate::runtime::RetryAdmission {
-        &self.shared().public_admission
     }
 
     /// The same in the hands of the caller, who gets a [`Self::taken_seat`] at the end. None without a
@@ -1694,17 +1683,34 @@ impl Spawner {
 )]
 impl Spawner {
     /// Unlike the scope API, public submission must return the original future on refusal.
-    pub(crate) fn submit<F>(&self, future: F, seat: Seat) -> Result<Handle<F::Output>, F>
+    pub(crate) fn submit<F>(
+        &self,
+        future: F,
+        reserved: Option<Seat>,
+    ) -> Result<Handle<F::Output>, crate::runtime::SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
         let current = current();
         let (home, here) = self.home_near(current.as_deref());
+        use crate::runtime::{SpawnError, SpawnErrorKind};
+        if reserved.is_none() && !home.take_seat() {
+            let kind = if self.is_open() {
+                SpawnErrorKind::Full
+            } else {
+                SpawnErrorKind::Closed
+            };
+            return Err(SpawnError::new(kind, future));
+        }
         let mut locked = self.shared().workers[home.worker].lock();
         // R2 holds this lock after raising the phase. Linearize before pinning F.
         if !self.is_open() {
-            return Err(future);
+            drop(locked);
+            if reserved.is_none() {
+                home.leave_seat().run();
+            }
+            return Err(SpawnError::new(SpawnErrorKind::Closed, future));
         }
         let header = Header {
             home: home.clone(),
@@ -1715,7 +1721,9 @@ impl Spawner {
             #[cfg(feature = "counters")]
             stamp: Default::default(),
         };
-        seat.keep();
+        if let Some(seat) = reserved {
+            seat.keep();
+        }
         let (task, handle) = task::new(future, header);
         let Ok(slot) = locked.queue.roll.admit(task.reference(), Kind::Task) else {
             unreachable!("open roll")
@@ -2016,7 +2024,6 @@ impl Builder {
             seats: self
                 .limit
                 .map(|most| std::sync::Arc::new(Room::with_stock(most, self.workers))),
-            public_admission: Default::default(),
         });
         let homes: Vec<_> = (0..self.workers)
             .map(|worker| {

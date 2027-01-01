@@ -35,7 +35,8 @@ def public_types(root):
                 continue
             # Test modules come last. The attribute alone can belong to one item.
             text = re.split(r"#\[cfg\(test\)\]\s*mod \w+ \{", path.read_text())[0]
-            if SHARES.search(text) or name.startswith(("channel", "sync", "group")):
+            # Public task handles share the moving core through private fields.
+            if SHARES.search(text) or name.startswith(("channel", "sync", "group")) or name == "runtime/public.rs":
                 for kind in re.findall(r"(?m)^\s*pub struct (\w+)", text):
                     yield prefix + name, kind
 

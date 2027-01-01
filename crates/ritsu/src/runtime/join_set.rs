@@ -2,6 +2,7 @@ use super::{
     children::{Completion, Member, ReadySet},
     *,
 };
+use std::{sync::Arc, task::Waker};
 use verus_memory::Key;
 
 impl<T> Member for RemoteTask<T> {

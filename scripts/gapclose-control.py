@@ -12,7 +12,7 @@ def check(path, *cuts):
 
 
 def adapters(core, tls):
-    check(core + "src/closing.rs",
+    check("ritsu/src/core/closing.rs",
           "raise_phase(&mut &self.0, to);", "decode(self.0.load(SeqCst))",
           "let mut waiting = this.bell.0.lock().unwrap(); if !advance(this.rolls, &mut this.passed) { let old = waiting.register(&mut this.number, waker); drop(waiting); discard(old); return Poll::Pending; } Poll::Ready(())",
           "let old = self.bell.0.lock().unwrap().withdraw(number); discard(old);",
@@ -35,7 +35,7 @@ def adapters(core, tls):
           "self.exits.leave(me, self.workers.len(), || { #[cfg(any(not(ritsu_model), feature = \"adaptive-lookout\"))] self.lookout.stop(); self.exits.announce(self.close_events()); });",
           "let drivers = if self.owns_events() { &self.shards } else { std::slice::from_ref(&self.driver) }; drivers.iter().map(Arc::as_ref)",
           "self.event_drivers().fold(Later::default(), |later, driver| later.and(driver.close()))",
-           "if let Some(left) = current.ended.take() { drop(current.home.forget(left)); }",
+          "if let Some(left) = current.ended.take() { drop(current.home.forget(left)); }",
           "self.phase.raise(Stage::Refusing); closing::refuse(self, &self.bell); if let Some(seats) = &self.seats { self.exits.announce(seats.close()); }",
           "self.worker.movable.store(self.queue.movable(), Relaxed); self.worker.queued.store(self.queue.len(), Relaxed);",
           "if !self.threads.is_empty() { self.spawner.shared().close(); self.finish(None); }",
@@ -49,22 +49,22 @@ def adapters(core, tls):
           "live.into_iter().for_each(Reference::abort);", "let (next, done) = locked.queue.retire_one(current.pop_pinned(), current.pinned_count.get());",
           "Some(task) => { budget::reset(); drop(task); } None if done => break,",
           "budget::reset(); drop(again);",
-          "let left = locked.queue.movable(); drop(locked); self.offer(Pile::behind(me, left)); self.deliver(own);",
+          "let left = locked.queue.movable(); drop(locked); self.offer(Pile::behind(me, left)); self.deliver(current, own);",
           "let is_inside = self.own_worker().is_some() || self.spawner.shared().exits.destroys_here(); let workers = self.finish(deadline); let shared = self.spawner.shared(); if workers.is_empty() { if is_inside { return Ok(()); } closing::wait(shared, &shared.bell, deadline); } closing::account(shared, &workers).map_err(|tasks| Stuck::new(workers, tasks, shared))",
           "let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own); let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);",
           "if !stuck.is_empty() { shared.lookout.stop(); shared.exits.announce(shared.close_events()); }",
           "let next = self.shared().turn.fetch_add(1, Relaxed) % self.0.len(); &self.0[next]",
           "own.stuck &= !(1 << peer);", "own.stuck |= 1 << peer;")
-    check(core + "src/marks.rs",
+    check("ritsu/src/core/marks.rs",
           "self.offered.0.fetch_or(1 << pile.worker, SeqCst);",
           "self.offered.0.fetch_and(!(1 << empty.worker), SeqCst);")
     check(core + "src/source.rs", "self.shared.store(true, Relaxed); self.get_ref()")
-    check(core + "src/task/word.rs",
+    check("ritsu/src/core/task/word.rs",
           "Change::Set(bits) => self.bits.fetch_or(bits, SeqCst)",
           "Change::Clear(bits) => self.bits.fetch_and(!bits, SeqCst)",
           "Change::Add(bits) => self.bits.fetch_add(bits, SeqCst)",
           "let new = state::word_after(state::word_change(op), old); self.bits.compare_exchange_weak(old, new, SeqCst, SeqCst)")
-    check(core + "src/task.rs", "match self.cells.wait(side, same, clone)",
+    check("ritsu/src/core/task.rs", "match self.cells.wait(side, same, clone)",
           "fn wake(self: Arc<Self>) { if self.cells.wake() { H::schedule(Runnable(Some(self))); } }",
           "if self.cells.wake() { H::schedule(Runnable(Some(self.clone()))); }",
           "if self.cells.abort() { H::schedule(Runnable(Some(self))); }",
@@ -77,10 +77,10 @@ def adapters(core, tls):
           "let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));",
           "let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));",
           "let result = self.0.lock().unwrap().take(); Poll::Ready(result.unwrap_or(Err(JoinError::Cancelled)))")
-    check(core + "src/term.rs",
+    check("ritsu/src/core/term.rs",
           "let mut state = self.state.lock().unwrap(); self.over.store(true, SeqCst); state.detach()",
           "let state = self.state.lock().unwrap(); let behind = last.map_or(Unbounded, Excluded); let members = state.members.range((behind, Unbounded)).take(most);")
-    check(core + "src/timers.rs", "self.slot.store(value, SeqCst);", "let first = store.read_first();")
+    check("ritsu/src/core/timers.rs", "self.slot.store(value, SeqCst);", "let first = store.read_first();")
     check(core + "src/sys/alarm.rs",
           "let mut current = self.0.lock().unwrap(); let Some(due) = first() else { return; }; arm::update(&mut current, due, time::now(), set);")
     check(core + "src/metrics.rs",
@@ -108,10 +108,10 @@ def main():
           "turn::await_read(home.reads, seen, &mut home.paused, waker); drop(home); drop(old);",
           "turn::await_peer(waiting, holder, side, waker); drop(home); drop(old);",
           "let paused = turn::finish_read(reads, paused); drop(home); wake(paused);")
-    check(core + "src/park.rs",
+    check("ritsu/src/core/park.rs",
           "while !consume_wake(&mut woken) { woken = self.bell.wait(woken).unwrap(); }",
           "let first = offer_wake(&mut self.woken.lock().unwrap()); if first { self.bell.notify_one(); }")
-    check(core + "src/room.rs",
+    check("ritsu/src/core/room.rs",
           "self.0.fetch_or(0, AcqRel)",
           "stock_word::debit(self.change(stock_word::debit)).is_some()",
           "self.change(|word| Some(stock_word::clear(word, stopped)))",
@@ -149,7 +149,7 @@ def main():
         ("skip the first ring", "    !was\n", "    was\n"),
         ("reuse a consumed wake", "*woken = false;", "*woken = true;"),
     ], "--verify-only-module", "park_token", also=("verus-async/proofs/shared/work.rs",), expected=post)
-    refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+    refuse("crates", "ritsu/src/core/room/stock_word.rs", core + "proofs/stock_credit.rs", [
         ("drop the low field credit", "word.compare_exchange(seen, next, AcqRel, Acquire)",
          "word.compare_exchange(seen, seen, AcqRel, Acquire)"),
         ("drop the return stamp", "Some(_) => prior_stamp + 1", "Some(_) => prior_stamp"),
@@ -161,7 +161,7 @@ def main():
     # Moving a field can fail the local bit-vector assertion's supplied premises
     # before the verifier reaches the exported postcondition.
     field_failure = (*post, "requires not satisfied", "assertion failed")
-    refuse("crates", core + "src/room/stock_word.rs", core + "proofs/stock_credit.rs", [
+    refuse("crates", "ritsu/src/core/room/stock_word.rs", core + "proofs/stock_credit.rs", [
         ("borrow from the return stamp on debit", "Some(word - 1)", "Some(word.wrapping_sub(2))"),
         ("drop the return stamp on clear", "let new = (word & !0xffff_ffffu64) | mark;", "let new = mark;"),
         ("clear the stamp on restart", "const RESTART: u64 = !STOPPED;", "const RESTART: u64 = UNITS;"),

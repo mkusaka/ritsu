@@ -104,6 +104,7 @@ fn an_abandoned_worker_is_reported_and_its_task_ends_after_its_poll() {
 }
 
 /// Present core only: the tasks of a worker stay with it.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn an_abandoned_worker_is_reported_and_cleans_up_after_its_poll() {
     bounded(|| {

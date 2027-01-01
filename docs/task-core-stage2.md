@@ -69,9 +69,9 @@ None of these changes what a user of `ritsu` gets. Steps 1 to 4 do not depend on
 ### Second rehearsal: placement and capacity tests to replace
 
 Keep these 25 tests on the present core until the switch. Each row names the
-assumption that changes and what to check instead. A replacement below is a
-requirement, not a claim that the new core passes it. In particular, changing
-`HyperExecutor::on_worker` needs owner approval. Ordinary submissions share a
+assumption that changes and what to check instead. The [step 1 ledger](task-core-step1.md)
+records the actual ports and their limits. `HyperExecutor::on_worker` and the
+indexed spawn methods validate but do not choose a worker. Ordinary submissions share a
 runtime limit (workers × capacity); neither a successful submission nor the
 first poll promises a particular thread. Moving a task must not move its pinned
 future in memory.

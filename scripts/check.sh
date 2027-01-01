@@ -106,7 +106,7 @@ case "${1:-all}" in
     ;;
   miri-tasks)
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test spawn -- \
-        withdrawal_during_transfer busy_abort_and_stale_wakes pinned_reentry_can_cancel \
+        an_immediate_spawn_cannot_take_a_reserved_seat busy_abort_and_stale_wakes pinned_reentry_can_cancel \
         stale_wakes_and_abort_handles shutdown_retires_sparse graceful_close_attempts \
         failed_release_observes
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test remote_task --test stealing --test cancellation --test reset --test drain --test future --test join_set --test alignment --test groups --test initialization --test worker_cleanup --test join --test poll_cleanup --test teardown
@@ -122,7 +122,7 @@ case "${1:-all}" in
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib committed_poll_survives_panicking_observer_retirement
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib deferred_observer_
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness deferred_observer_
-    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib --features inline-readiness attempt_tests
+    MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib moving_core::source::polling::attempt_tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib files::tests
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --lib repeated_immediate_edges
     MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-strict-provenance" cargo +nightly miri test --locked -p ritsu --test readiness expiration_drops_pending_once

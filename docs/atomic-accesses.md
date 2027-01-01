@@ -469,4 +469,3 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/core/token.rs | set | `word.swap(NOTIFIED, SeqCst)` | SeqCst | 1 | Loom call_loom; iRC11 core_token; herd7 seat; GenMC park | One seat RMW order links park, notification and consumption. |
 | ritsu/core/token.rs | take | `word.swap(EMPTY, SeqCst)` | SeqCst | 1 | Loom call_loom; iRC11 core_token; GenMC park | One seat RMW order links park, notification and consumption. |
 | ritsu/core/token.rs | try_park | `word.compare_exchange(EMPTY, PARKED, SeqCst, SeqCst)` | SeqCst/SeqCst | 1 | Loom call_loom; herd7 seat; GenMC park | One seat RMW order links park, notification and consumption. |
-| ritsu/runtime/public.rs | released | `fence(Ordering::SeqCst)` | SeqCst | 1 | Loom +handoff | Advisory vacancy handshake with registration before retry; the composition with shared room stock is not modeled. |

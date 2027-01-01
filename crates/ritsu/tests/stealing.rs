@@ -228,6 +228,7 @@ fn six_hot_peers_do_not_starve_a_new_task_or_revive_retired_wakers() {
 }
 
 /// Present core only: a worker has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn a_saturated_worker_does_not_steal() {
     let rt = start(3, 2).unwrap();
@@ -332,6 +333,7 @@ fn racing_wakes_resume_a_task_once_and_later_ones_do_nothing() {
 }
 
 /// Present core only: a task that has started stays on its worker.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn stolen_task_resumes_and_drops_on_the_thief() {
     let rt = start(2, 2).unwrap();

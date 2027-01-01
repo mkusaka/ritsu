@@ -7,6 +7,11 @@
 #![allow(dead_code)]
 use shuttle::thread::JoinHandle;
 
+mod moving_core {
+    #[cfg(feature = "counters")]
+    pub(crate) use super::metrics;
+    pub(crate) use super::sys;
+}
 mod sys {
     pub(crate) use shuttle::sync;
 }

@@ -689,14 +689,15 @@ fn cohort(ends: usize) {
     assert_eq!(server.0.load(Relaxed), 0);
 }
 
-// One invocation owns the process-wide timer used by the join deadlines.
+// The manually driven HTTP/2 turns borrow a private timer driver under Miri.
 #[cfg(miri)]
 #[test]
 fn miri_driver() {
-    reset_middle_or_fail_flush_preserves_first_receipt();
-    cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream();
-    shutdown_stops_admission_and_joins();
-    ritsu::internal::shutdown_idle_timer().unwrap();
+    ritsu::LocalExecutor::new().run_until(async {
+        reset_middle_or_fail_flush_preserves_first_receipt();
+        cancelled_read_preserves_bytes_and_cancelled_write_resets_only_its_stream();
+        shutdown_stops_admission_and_joins();
+    });
 }
 
 #[test]

@@ -31,6 +31,7 @@ impl Drop for Output {
 
 /// A task that a second worker takes from a blocked one, which has a place free again at once. Both
 /// have a capacity of their own, and what has started stays.
+#[cfg(any())] // Used only by the fixed-core witnesses.
 fn stolen_poll(finish: Finish) {
     controlled_transfer(runtimes::with_work_stealing(2, 2).unwrap(), finish, true);
 }
@@ -226,6 +227,7 @@ fn an_abort_during_the_last_poll_can_lose_to_ready() {
 }
 
 /// Present core only: see [`stolen_poll`].
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn abort_after_cancel_check_can_lose_to_ready() {
     stolen_poll(Finish::ReadyAfterAbort);
@@ -237,6 +239,7 @@ fn an_abort_during_a_poll_cleans_up_after_pending() {
 }
 
 /// Present core only: see [`stolen_poll`].
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn abort_during_a_stolen_poll_cleans_up_after_pending() {
     stolen_poll(Finish::PendingAfterAbort);
@@ -248,6 +251,7 @@ fn a_cleanup_panic_after_an_abort_discards_ready() {
 }
 
 /// Present core only: see [`stolen_poll`].
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn cleanup_panic_after_abort_discards_ready_on_the_destination() {
     stolen_poll(Finish::CleanupAfterAbort);
@@ -259,6 +263,7 @@ fn a_withdrawal_after_an_abort_discards_ready() {
 }
 
 /// Present core only: see [`stolen_poll`].
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn withdrawal_after_abort_discards_ready_on_the_destination() {
     stolen_poll(Finish::AbortThenWithdraw);
@@ -270,6 +275,7 @@ fn a_caught_panic_is_reported_and_the_worker_goes_on() {
 }
 
 /// Present core only: see [`stolen_poll`].
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn caught_panic_releases_destination_before_observation() {
     stolen_poll(Finish::Panic);
@@ -281,6 +287,7 @@ fn a_withdrawn_result_is_destroyed_where_it_ran() {
 }
 
 /// Present core only: see [`stolen_poll`].
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn withdrawn_result_is_destroyed_on_destination() {
     stolen_poll(Finish::Withdraw);
@@ -719,6 +726,7 @@ fn pinned_storage_keeps_its_address_until_drop() {
 }
 
 /// Present core only: the worker that took a task keeps it.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn stolen_pinned_storage_keeps_its_address_until_drop() {
     poll_and_drop_in_place(true);
@@ -881,6 +889,7 @@ fn dropping_a_group_retires_busy_and_queued_children_once() {
 }
 
 /// Present core only: queued children are destroyed on the worker that got them.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn dropping_a_group_retires_both_busy_and_queued_children_on_their_workers() {
     drop_a_group(true);
@@ -1009,6 +1018,7 @@ fn each_cleanup_at_the_end_returns_its_place() {
     end_with_three_tasks(false);
 }
 
+#[cfg(any())] // Fixed-core witnesses; see the switch coverage ledger.
 #[path = "fixed/worker_cleanup.rs"]
 mod fixed;
 

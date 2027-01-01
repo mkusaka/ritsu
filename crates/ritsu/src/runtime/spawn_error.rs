@@ -3,7 +3,7 @@ use std::fmt;
 /// Why a submission was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnErrorKind {
-    /// The shared task limit has been reached. A later attempt may succeed.
+    /// Every seat is occupied or reserved. A later attempt may succeed.
     Full,
     /// The runtime is shutting down. Later attempts fail as well.
     Closed,
@@ -34,7 +34,7 @@ pub struct SpawnError<F> {
 }
 
 impl<F> SpawnError<F> {
-    pub(super) fn new(kind: SpawnErrorKind, future: F) -> Self {
+    pub(crate) fn new(kind: SpawnErrorKind, future: F) -> Self {
         Self { kind, future }
     }
 
@@ -70,7 +70,7 @@ impl<F> fmt::Debug for SpawnError<F> {
 impl<F> fmt::Display for SpawnError<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
-            SpawnErrorKind::Full => "every eligible worker is at capacity",
+            SpawnErrorKind::Full => "every task seat is occupied or reserved",
             SpawnErrorKind::Closed => "the runtime is shut down",
             SpawnErrorKind::InvalidWorker => "no worker has this index",
         })

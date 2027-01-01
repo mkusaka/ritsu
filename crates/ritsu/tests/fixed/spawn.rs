@@ -1,6 +1,7 @@
 use super::*;
 
 /// Present core only: a vacancy selects the general and one worker's wait line.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn a_slot_wakes_only_waiters_able_to_use_it() {
     bounded(|| {

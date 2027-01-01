@@ -4,6 +4,11 @@
 #![allow(dead_code)]
 use loom::thread::JoinHandle;
 
+mod moving_core {
+    #[cfg(feature = "counters")]
+    pub(crate) use super::metrics;
+    pub(crate) use super::sys;
+}
 mod sys {
     pub(crate) use loom::sync;
 }

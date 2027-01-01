@@ -1,8 +1,13 @@
+#[cfg(ritsu_model = "loom")]
 pub(crate) use super::chosen::thread::*;
 use crate::moving_core::{
     runtime::{block_on, Builder as RuntimeBuilder},
     task::JoinError,
 };
+#[cfg(ritsu_model = "shuttle")]
+pub(crate) use crate::sys::native::thread::*;
+#[cfg(not(ritsu_model))]
+pub(crate) use crate::sys::thread::*;
 use std::{
     cell::Cell,
     future::{pending, Future},

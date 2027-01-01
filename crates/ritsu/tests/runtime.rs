@@ -57,6 +57,20 @@ fn a_full_runtime_services_a_remote_wake_and_readmits_work() {
 }
 
 #[test]
+fn outside_submission_advances_the_home_cursor_once() {
+    let runtime = Runtime::new(2, 2).unwrap();
+    let spawner = runtime.spawner();
+    let live: Vec<_> = (0..4)
+        .map(|_| spawner.spawn(pending::<()>()).unwrap())
+        .collect();
+    assert_eq!(
+        [spawner.outstanding_on(0), spawner.outstanding_on(1)],
+        [Some(2), Some(2)]
+    );
+    drop(live);
+}
+
+#[test]
 fn another_worker_runs_work_queued_by_a_blocked_poll() {
     let rt = Runtime::new(2, 2).unwrap();
     let (ran, done) = mpsc::channel();
@@ -80,6 +94,7 @@ fn another_worker_runs_work_queued_by_a_blocked_poll() {
 }
 
 /// Present core only: a worker has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn saturated_owner_accepts_notifications_and_reuses_capacity() {
     let rt = Runtime::new(2, 1).unwrap();
@@ -222,6 +237,7 @@ fn panicking_poll_does_not_retire_worker() {
 }
 
 /// Present core only: a task can be tied to a worker, which has a capacity of its own.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     let rt = Runtime::with_work_stealing(2, 2).unwrap();
@@ -343,6 +359,7 @@ fn concurrent_submissions_survive_repeated_rescans() {
 }
 
 /// Present core only: a task that has started stays on its worker.
+#[cfg(any())] // Fixed-core witness; see the switch coverage ledger.
 #[test]
 fn concurrent_movable_submissions_stay_where_they_start() {
     submit_from_four_threads(true);

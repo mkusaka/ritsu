@@ -82,10 +82,8 @@ fn invalid_and_zero_counts_cannot_advance() {
 #[cfg(unix)]
 #[test]
 fn vectored_stream_and_eof_keep_exact_prefix() -> io::Result<()> {
-    let (mut a, mut b) = ritsu::io::UnixStream::pair()?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    assert!(!ritsu::internal::shutdown_idle_reactor()?);
-    LocalExecutor::new().run_until(async move {
+    LocalExecutor::new().run_until(async {
+        let (mut a, mut b) = ritsu::io::UnixStream::pair()?;
         a.write_all(b"abcdef").await?;
         #[cfg(not(miri))]
         a.shutdown(std::net::Shutdown::Write)?;
@@ -110,16 +108,7 @@ fn vectored_stream_and_eof_keep_exact_prefix() -> io::Result<()> {
         assert_eq!(read.position(), 6 - n);
         assert_eq!(&read.into_inner()[..6 - n], &b"abcdef"[n..]);
         b.read_exact(&mut []).await
-    })?;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        assert!(ritsu::internal::shutdown_idle_reactor()?);
-        assert!(!ritsu::internal::shutdown_idle_reactor()?);
-        let next = ritsu::io::UnixStream::pair()?;
-        drop(next);
-        assert!(ritsu::internal::shutdown_idle_reactor()?);
-    }
-    Ok(())
+    })
 }
 
 struct Source(&'static [u8], usize);

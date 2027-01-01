@@ -93,17 +93,16 @@ fn default_capacity_bounds_ordinary_submissions() {
 }
 
 #[test]
-fn default_slots_are_per_worker() {
+fn default_slots_are_shared_across_workers() {
     let rt = Runtime::builder().workers(2).build().unwrap();
     let spawner = rt.spawner();
+    for _ in 0..2048 {
+        spawner.spawn_on(0, pending::<()>()).unwrap().detach();
+    }
     for worker in 0..2 {
-        for _ in 0..1024 {
-            spawner.spawn_on(worker, pending::<()>()).unwrap().detach();
-        }
         assert!(spawner
             .spawn_on(worker, pending::<()>())
-            .err()
-            .unwrap()
+            .unwrap_err()
             .is_full());
     }
     rt.shutdown();

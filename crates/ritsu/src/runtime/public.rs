@@ -9,11 +9,7 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    sync::{
-        atomic::{fence, AtomicUsize, Ordering},
-        Arc, Mutex,
-    },
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll},
     time::Duration,
 };
 mod builder;
@@ -21,7 +17,6 @@ pub(crate) mod children;
 mod join_error;
 mod shield;
 mod spawn_error;
-mod vacancy;
 mod wait_body;
 pub use builder::RuntimeBuilder;
 pub use join_error::JoinError;
@@ -179,51 +174,6 @@ fn discard<T>(value: T) {
     let _ = isolated(|| drop(value));
 }
 
-// Public waits are notified to retry, not promised a seat. The candidate's
-// reserving alternative is Spawner::retry_seat; adopting it changes this adapter.
-#[derive(Default)]
-pub(crate) struct RetryAdmission(Arc<vacancy::Vacancy>);
-
-impl RetryAdmission {
-    async fn wait(&self, spawner: &engine::Spawner) -> Result<engine::Seat, SpawnErrorKind> {
-        crate::coop::checkpoint().await;
-        if let Some(seat) = spawner.try_seat() {
-            return Ok(seat);
-        }
-        let mut ticket = vacancy::Ticket::new(self.0.clone());
-        std::future::poll_fn(|cx| {
-            ticket.register(cx.waker().clone());
-            if let Some(seat) = spawner.try_seat() {
-                Poll::Ready(Ok(seat))
-            } else if !spawner.is_open() {
-                Poll::Ready(Err(SpawnErrorKind::Closed))
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
-
-    pub(crate) fn released(&self) -> task::Later {
-        // Pairs with registration before the scan, even on the per-part stock path.
-        fence(Ordering::SeqCst);
-        (!self.0.is_empty())
-            .then(|| Waker::from(self.0.clone()))
-            .into_iter()
-            .collect()
-    }
-
-    pub(crate) fn closed(&self) -> task::Later {
-        self.0.closed_wakers().collect()
-    }
-}
-
-impl Wake for vacancy::Vacancy {
-    fn wake(self: Arc<Self>) {
-        self.offered();
-    }
-}
-
 /// A clonable reference to the runtime's queues.
 #[derive(Clone)]
 pub struct Spawner(engine::Spawner);
@@ -256,27 +206,16 @@ impl Spawner {
     }
 
     /// Submit or recover the unpolled future. Capacity is shared across workers.
+    /// Returns `Full` when every seat is occupied or reserved for a waiter.
     pub fn spawn<F>(&self, future: F) -> Result<RemoteTask<F::Output>, SpawnError<F>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let Some(seat) = self.0.try_seat() else {
-            return Err(SpawnError::new(
-                if self.0.is_open() {
-                    SpawnErrorKind::Full
-                } else {
-                    SpawnErrorKind::Closed
-                },
-                future,
-            ));
-        };
-        self.0
-            .submit(future, seat)
-            .map(RemoteTask)
-            .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
+        self.0.submit(future, None).map(RemoteTask)
     }
-    /// Wait for room. The caller keeps its own place while waiting.
+    /// Wait for room. A seat assigned to this submission remains reserved
+    /// until it is claimed or the waiting future is dropped.
     pub fn spawn_wait<F>(
         &self,
         future: F,
@@ -300,16 +239,16 @@ impl Spawner {
             if worker.is_some_and(|i| i >= self.0.workers()) {
                 return Err(SpawnErrorKind::InvalidWorker);
             }
-            self.0.public_admission().wait(&self.0).await
+            self.0
+                .retry_seat()
+                .await
+                .map_err(|_| SpawnErrorKind::Closed)
         };
         wait_body::wait_with_body(seat, future, move |seat, body| {
-            self.0
-                .submit(body, seat)
-                .map(RemoteTask)
-                .map_err(|f| SpawnError::new(SpawnErrorKind::Closed, f))
+            self.0.submit(body, Some(seat)).map(RemoteTask)
         })
     }
-    /// Validate the index, without pinning the task to that worker.
+    /// Validate the index, then submit without choosing a worker.
     pub fn spawn_on<F>(
         &self,
         worker: usize,
@@ -324,7 +263,7 @@ impl Spawner {
         }
         self.spawn(future)
     }
-    /// Validate the index, without pinning the task to that worker.
+    /// Validate the index, then submit without choosing a worker.
     pub fn spawn_preferred<F>(
         &self,
         worker: usize,
@@ -339,7 +278,7 @@ impl Spawner {
         }
         self.spawn(future)
     }
-    /// Validate the index, without pinning the task to that worker.
+    /// Validate the index, then submit without choosing a worker.
     pub fn spawn_on_wait<F>(
         &self,
         worker: usize,
@@ -351,7 +290,7 @@ impl Spawner {
     {
         self.wait(Some(worker), future)
     }
-    /// Validate the index, without pinning the task to that worker.
+    /// Validate the index, then submit without choosing a worker.
     pub fn spawn_preferred_wait<F>(
         &self,
         worker: usize,

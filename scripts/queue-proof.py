@@ -28,7 +28,7 @@ COLLECT = [("lose the slot in transit", "taken.push(task);", "let _ = task;")]
 def check(changes, *options, **kwargs):
     refuse("crates", "ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/proofs/queue.rs",
            changes, "--cfg", 'feature="wake-slot"', *options,
-           also=("ritsu-core-proto/src/publication.rs", "verus-memory/proofs/support/std_specs.rs"), **kwargs)
+           also=("ritsu/src/core/publication.rs", "verus-memory/proofs/support/std_specs.rs"), **kwargs)
 
 
 if __name__ == "__main__":
