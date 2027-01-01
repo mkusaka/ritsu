@@ -178,6 +178,10 @@ priority and timer delivery are not verified. `each_wait_has_its_own_timeout`,
 `ready_pipeline_wins_even_with_no_wait_budget` and
 `slow_but_steady_bodies_hit_the_total_and_rate_limits` test that boundary.
 
+The [keep-alive link](http-server-proof.md#production-adapter-links) checks how
+`prepare`, `conclude`, `drain` and `read_piece` use these decisions, over
+models of the decoder, the stream and the response writes.
+
 The adapter must call `first` only at connection start, advance permits
 on the same connection, report a caught poll panic as `None`, return the core
 once, preserve send order and pass the actual flush result and retained
@@ -220,6 +224,9 @@ borrow with the decision across pool checkout. The adapter inside `client` must
 use that borrow immediately in `transact`. Pinning, cancellation-safe reads and
 accurate buffer observations are outside Verus.
 
+The [checkout link](http-client-proof.md#production-adapter-links) also checks
+`on_pending_look` and the branches of `look_at`, over a modeled receive.
+
 The proof takes **a pending poll in `coop::look` without a wake for a stream that has no input**.
 An ordinary poll says less: it may answer from a record of earlier events. That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
 
@@ -250,6 +257,11 @@ checks the runtime boundary itself.
 ### HTTP pool adapters
 
 The [queue proof](http-client-proof.md#idle-checkout) assumes a single locked queue for the requested key, distinct stream ownership, an accurate opening key carried by the response URL, monotone insertion times and exact elapsed nanoseconds. `Instant`, `duration_since`, `as_nanos` and mutable map lookup have no usable contracts here. `the_pool_reuses_only_finished_connections_of_the_same_origin`, `idle_limits_and_expiry_hold` and `an_idle_connection_makes_room_for_another_origin` sample these boundaries. The connector must resolve the supplied host and port, authenticate HTTPS for that host and keep its TLS identity policy stable across reuse. Scripted connectors do not prove peer authentication.
+
+The [checkout link](http-client-proof.md#production-adapter-links) checks that
+`exchange` and the drop of a response use the key of the request. That the map
+lookups use that key, that only a return inserts and that equality of a key
+covers scheme, host and port are compared as source text only.
 
 The indexed proof treats entries as stable connection identities, with one immutable opening key each. The locked adapter must provide the matching queue and leave the others unchanged at the checkout or insertion step. Expiry and global eviction must only remove entries. The loan set must include every borrower, and fresh streams must not alias any live identity. `limits_hold_under_concurrent_and_cancelled_requests` and the reuse tests above sample these obligations.
 

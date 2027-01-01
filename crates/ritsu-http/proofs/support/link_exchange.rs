@@ -129,6 +129,9 @@ impl Connection {
             r.is_ok() && old(self).phase == Phase::Answered && old(self).reusable() ==>
                 final(self).reusable(),
             r.is_err() ==> !final(self).reusable(),
+            // What the checkout proof takes from an idle answer.
+            r.is_ok() && r.unwrap().idle.is_some() ==> old(self).phase == Phase::Answered
+                && old(self).reusable() && final(self).reusable(),
     {
         /* CHECK_IDLE */
     }

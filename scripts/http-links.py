@@ -61,6 +61,10 @@ def cut(text, expected, wrong, label):
 
 def verify(name, parts, controls):
     layout = (HTTP / "proofs/support" / f"link_{name}.rs").read_text()
+    # run-proofs reuses a pass by the files that this process opens, and only
+    # Verus would open the production modules that a template includes.
+    for path in re.findall(r'#\[path = "([^"]+)"\]', layout):
+        (ROOT / path).read_text()
     for key, part in parts.items():
         layout = replace(layout, "/* " + key + " */", part)
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
@@ -132,6 +136,15 @@ def checkout():
     cut(update, "let mut idle = self.idle.lock().unwrap(); let now = Instant::now(); "
         "for queue in idle.values_mut() { idle_steps::expire(",
         ("idle_steps::expire(", "drop(("), "expired entries leave under the lock of every change")
+    pool = flat((HTTP / "src/pool.rs").read_text().split("#[cfg(test)]")[0])
+    if pool.count("idle.entry(") != 1 or "idle.insert(" in pool:
+        raise ValueError("review who inserts into the idle map")
+    cut(pool, "let queue = idle.entry(origin).or_default();", ("entry(origin)", "entry(other)"),
+        "only a return inserts a connection")
+    key = flat((HTTP / "src/origin_steps.rs").read_text())
+    cut(key, "#[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(verus_only, verus_verify)] pub struct Origin { "
+        "pub(super) scheme: Scheme, pub(super) host: String, pub(super) port: u16, }",
+        ("PartialEq, Eq, Hash", "Default"), "a key is equal by scheme, host and port together")
     new = body("pool.rs", "fn new(connector: C, config: ClientConfig) -> Self")
     cut(new, "Self(Arc::new(Shared { connector, config, pool, }))",
         ("pool, }", "pool: other, }"), "a pool has one connector and so one TLS setting")
@@ -305,7 +318,7 @@ def server():
         ("self.answered = Some(Instant::now());", ""),
         ("self.drain(drain, left).await", "self.drain(drain, left, expired)"),
         ("Err(error @ Error::Parse(_)) => { self.lost = true; result = Err((Stage::Body, error)); }",
-         "Err(error) if expired => { self.lost = true; result = Err(error); }"),
+         "Err(error @ Error::Parse) => { self.lost = true; result = Err(error); }"),
         ("self.close(wait::linger(&self.config, Some(Duration::ZERO))) .await;", "self.close();"),
     ]:
         conclude = replace(conclude, old, new)
@@ -318,7 +331,7 @@ def server():
     result = piece[piece.index("let result = if spent {"):piece.index("if let Err(error) = &result {")]
     for old, new in [
         ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout("body")))',
-         "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error) }"),
+         "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }"),
         ("let _clock = Stopwatch::start(&mut self.waited);", ""),
         ("self.io.read_body(&mut self.body, dst, limit).await", "self.read_body(limit)"),
     ]:
@@ -365,8 +378,8 @@ def server():
         ("reuse with an unread body", "self.body.remaining() == Some(0)", "true"),
         ("reuse after an unfinished drain", "let done = wait::drained(drained)?;", "let done = true;"),
         ("await another head without a drain", "self.drain(drain, left, expired)", "Ok(Some(wait::first()))"),
-        ("drop a buffered end at the deadline", "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error) }",
-         "Err(Error)"),
+        ("drop a buffered end at the deadline", "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }",
+         "Err(Error::Other)"),
         ("read again after the allowance", "let result = if spent {", "let result = if false {"),
         ("keep a connection after a failed read", "self.keep_alive = false; } ", "} "),
     ])

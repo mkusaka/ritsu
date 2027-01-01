@@ -20,7 +20,7 @@ struct ServerConfig {
     max_drain_bytes: u64, max_body_bytes: Option<u64>,
 }
 #[derive(Debug)]
-struct Error;
+enum Error { Parse, Other }
 struct Head { request: Ghost<nat>, keep: bool, expect: bool }
 struct Decoder { of: Ghost<nat>, done: bool, length: Option<u64> }
 impl Decoder {
