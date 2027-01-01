@@ -75,9 +75,10 @@ and official Rust 1.101.0, run:
 python3 perf/replacement_pilot.py burst-cost --host "$HOST" --out "$EMPTY_RESULTS_DIR"
 ```
 
-Use `HOST=1`, `2`, and `3`; record the checkout, Rust, kernel, topology,
-`perf`, `strace` and Valgrind versions beside `samples.csv`. Install Linux
-profiling tools on the runner, not the development Mac. The collector rotates
+The free Prototype workflow's `replacement_pilot=burst-cost` dispatch
+runs `HOST=1`, `2`, and `3` on each architecture. For manual runs record
+the checkout, Rust, kernel, topology, `perf`, `strace` and Valgrind versions
+beside `samples.csv`. Install profiling tools on Linux, not the development Mac. The collector rotates
 present, Tokio and candidate in three 10 s untraced rounds before the
 counter runs, then rotates those arms separately for each available tool. Require 50,000
 checked replies, at least 75% close sends and launch p99 ≤100 µs. Keep
@@ -170,6 +171,5 @@ and at least four valid common rounds per host. Include both burst and
 both single cells plus held help. A candidate is worth a full screen only
 if the predicted count changes hold and the paired host medians reach the
 existing 1.03 CPU and 1.10 single-p99 bounds without a held miss. The pilot
-cannot qualify the replacement. No new native count run or pilot was
-started: the development host is macOS and the lane has no authorized
-Linux dispatch or push. The collector has local tests, not hosted receipts.
+cannot qualify the replacement. The pre-dispatch collector check was
+local; it is not a hosted measurement.
