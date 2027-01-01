@@ -37,7 +37,7 @@ the cost of a mistake first, then repeated caller code. See the
 
 ## Owner choices
 
-These are recommendations, not accepted changes. Costs are inferred from callers and signatures.
+These are recommendations, not accepted changes. Costs come from callers and signatures.
 The [Mini-Redis port](mini-redis-port.md#original-findings-ranked-by-caller-risk-and-repeated-work)
 adds a real caller for submission errors and scoped clocks. `SpawnErrorKind`
 now implements `Display` and `Error` (decision 0467); this does not change the accepted
@@ -45,7 +45,7 @@ future-recovery contract or the scheduled admission changes.
 
 | Question | Recommendation | Cost |
 | --- | --- | --- |
-| What key can a user store for `JoinSet`? | Wrap `verus_memory::Key` in an opaque `runtime::JoinKey` at the public boundary during migration. The five current methods infer the helper type, but `future::Key` is different and the helper re-export requires `internals`. | Update both cores and explicit key annotations; helper-specific operations stop compiling. |
+| What key can a user store for `JoinSet`? | Yes to `runtime::JoinKey`: `let key: verus_memory::Key = jobs.spawn(work())?;` → `let key: ritsu::runtime::JoinKey = jobs.spawn(work())?;`. Both cores hide the arena type without changing its stale-key rules. | Inferred key uses are unchanged. Explicit arena-key annotations or helper-specific operations break; `future::Key` still cannot be used here. |
 | Should `Events::try_recv` distinguish empty from closed? | Keep `Option` for this best-effort monitor and document that both yield `None`; await `recv` for definitive closure. | Poll-only consumers need another shutdown signal, unlike users of `channel::Receiver::try_recv`. |
 | How are HTTP timeout phases matched? | `matches!(err, Error::Timeout("connect"))` → `matches!(err, Error::Timeout(Phase::Connect))`. Keep a wildcard arm when matching the non-exhaustive `Phase`. | Only phase-specific matches and constructors change; see the application example above. |
 | Should write limits share a name? | Yes to the rename: `cfg.write_timeout = limit` → `cfg.write_stall_timeout = limit` for `ConnectionConfig`, since progress in either direction counts. Server `write_timeout` and WebSocket `send_timeout` are unchanged. | Client field accesses and configuration adapters change; the type, default and timer behavior stay the same. |

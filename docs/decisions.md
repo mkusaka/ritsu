@@ -503,6 +503,7 @@ row itself only when new evidence confirms or refines it.
 | 0469 | 2027-01-02 | Separate owned and borrowed cursor writes | open | Two names let a borrowed copy use one cursor job and preserve the owned path without a byte copy. | [Caller comparison](api-review.md#five-first-programs-ranked-proposals) |
 | 0470 | 2027-01-02 | Use a typed HTTP timeout phase | open | Eight protocol phases retain their display text while `Application` keeps dependency labels distinct from protocol errors. | [Phase comparison](api-review.md#five-first-programs-ranked-proposals) |
 | 0471 | 2027-01-02 | Name the HTTP client's write stall limit separately | open | The 30-second default counts inactivity in both directions, not the duration of any one write or the upload. | [Client and server limits](api-review.md#owner-choices) |
+| 0472 | 2027-01-02 | Hide arena keys at the JoinSet boundary | open | Five key-bearing methods on each core use `runtime::JoinKey` so callers can name the type without naming the storage implementation. | [Key comparison](api-review.md#owner-choices) |
 
 ## Core experiment decisions by branch
 

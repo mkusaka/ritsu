@@ -133,7 +133,9 @@ task. In Ritsu, `runtime.spawn(work())` with an ignored handle requests
 cancellation at once. A poll that is already running can still finish.
 
 - Keep the handle, or put the task in a `join_set()` or `group()`. Dropping either
-  collection cancels its tasks.
+  collection cancels its tasks. Name a `JoinSet` child key with
+  `ritsu::runtime::JoinKey`. It belongs to the set that issued it, and joining
+  the child retires it.
 - Call `detach` to let the task continue without a handle. Shutdown still cancels
   it. A task from `LocalExecutor::spawn_local` can detach too, but it only runs
   while the executor is being driven.

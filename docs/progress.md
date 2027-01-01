@@ -5438,3 +5438,31 @@ The boxed rejection test also passes: it keeps the typed cause without
 requiring the submitted future to be `Sync`. These are loopback and API
 checks, not fairness or scheduling proofs. Sustained-load latency and the
 replacement core remain unmeasured.
+
+## 2027-01-02 — Four changes for the API freeze
+
+The [API review](api-review.md) shows before/after callers and the source breaks.
+Counts are edited calls, assignments, patterns or annotations, not diff lines
+added by formatting: 9 file writes (including examples in docs), 50 HTTP
+phase sites (16 production, 33 assertions or test setups, 1 README), 8 client
+field assignments, and 4 explicit join-key annotations. Three source-check
+anchors for HTTP and the prototype checker's internal key import also changed.
+Mini-Redis has no affected sites: its writes are TCP writes, it uses neither HTTP
+configuration nor HTTP errors, and it does not use `JoinSet`.
+
+On macOS arm64 with stable Rust, targeted tests passed for `ritsu`'s `fs`,
+`blocking_shared`, and `join_set`; `ritsu-core-proto`'s `groups`; and HTTP's
+`age`, `client`, `close`, `duplex`, `server`, and doctests. The HTTP phase tests
+passed before the field rename, and the same duplex tests hit the real-time
+`a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn` pending-poll
+assertion in the parallel run after the rename (101). The serial duplex rerun
+passed all 16 (0); no deadline or assertion changed. The TLS `https_duplex`
+test passed; the changed TLS `https` and compat `new_core` and `requests` tests
+compiled. `group_check` compiled, but the modeling cases were not run in the
+targeted pass. The first affected check rejected the changed `join_next`
+wrapper at the arena source link (30/31, exit 1). The updated link pins the
+key conversion, including a control that drops the joined output; the targeted
+arena replay verified 136 items and rejected the wrapper and JoinSet controls
+(exit 0). The model still uses the raw arena key; this does not add a proof
+of the scheduler or establish timing or full cross-platform compatibility.
+Next: review the four changes separately before freezing signatures.
