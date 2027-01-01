@@ -117,3 +117,23 @@ Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/pool_deliver
 - **URL normal form.** The verifier rejects `str::Split`, `Peekable` and `eq_ignore_ascii_case` in the iterator stack and encoded-dot classifier. Connect the segment invariant to a byte-span contract for splitting and joining, prove the encoded-dot classification and query preservation, then compose graphic-byte validation with every parse and join exit.
 
 Assume successful allocation, standard collection and string semantics, monotonic time, Rust ownership and destructor execution, correct connector identity, cancellation-safe stream operations and conforming user callbacks. Tests in `tests/client.rs` and `src/url.rs` sample executions, not all schedules or inputs. `pool::tests::cancellation_passes_on_both_stages_of_admission` observes a waiting task's waker after cancellation between the two permits and after release of the total permit. It cancels again before consuming the grant and checks immediate reacquisition.
+
+## Production adapter links
+
+`python3 scripts/http-links.py` puts production bodies, without their awaits,
+into templates under `crates/ritsu-http/proofs/support/` and requires Verus to
+refuse a wrong edit of each. Production code is unchanged, so its instructions
+are too. Source cuts hold what a template cannot, such as a map lookup under a
+lock. A cut compares text and proves nothing about what the text does.
+
+**Checkout** (`link_checkout.rs`). A request is sent over a pooled connection
+only after an idle check of that connection, and only if it was opened for the
+origin of the request. A response returns its connection to the queue of that
+origin, and only if `is_reusable` says so. A new connection is opened for the
+same origin. One pool has one connector, so the TLS settings are not part of
+the key. Whether the connector verifies the peer and keeps its settings is a
+premise. A pending look through `FromTokio` that did not wake its task means
+that nothing waited: a socket is asked with a non-blocking receive, a duplex
+stream reads its buffer in every poll and any other stream wakes. The kernel's
+`WouldBlock` and the duplex stream are premises. Ownership, which Rust
+enforces, is what lends a connection at most once.
