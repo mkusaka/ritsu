@@ -9,8 +9,8 @@ fn main() {}
 
 verus! {
 const PAGE: usize = 16384;
-#[derive(PartialEq, Eq)]
-enum Error { Cancel, Full }
+#[derive(PartialEq, Eq, vstd::prelude::Structural)]
+enum Error { Cancel, Full, NoError }
 #[derive(Clone, Copy)]
 enum Polled { Pending, Ready(Result<usize, ()>) }
 
@@ -66,7 +66,7 @@ impl Streams {
 }
 struct Chain;
 struct Wire {
-    left: usize, initial: bool, dirty: bool, selected: u64, flushed: u64, controls: bool,
+    left: usize, terminal: bool, goaways: Ghost<nat>, initial: bool, dirty: bool, selected: u64, flushed: u64, controls: bool,
     // The last attempt.
     taken: Ghost<Result<Option<usize>, ()>>, covered: Ghost<bool>,
 }
@@ -78,7 +78,8 @@ impl Wire {
         ensures final(self).taken@ == r.0, count(r.0) <= old(self).left, final(self).left == old(self).left - count(r.0),
             final(self).initial == old(self).initial, final(self).dirty == old(self).dirty,
             final(self).selected == old(self).selected, final(self).flushed == old(self).flushed,
-            final(self).controls == old(self).controls,
+            final(self).controls == old(self).controls, final(self).terminal == old(self).terminal,
+            final(self).goaways == old(self).goaways,
     { unimplemented!() }
 
     fn write(&mut self, streams: &mut Streams) -> (r: Result<Option<Chain>, Error>)
@@ -120,6 +121,38 @@ impl Wire {
                 && final(self).flushed == old(self).flushed && final(self).dirty,
     {
         /* FLUSH */
+    }
+}
+
+fn set_flag(flag: &mut bool) -> (r: bool)
+    ensures r == *old(flag), *final(flag),
+{
+    let r = *flag;
+    *flag = true;
+    r
+}
+
+impl Wire {
+    // GOAWAY never goes between the bytes of a committed frame.
+    #[verifier::external_body]
+    fn goaway(&mut self, last: u32, e: Error)
+        requires old(self).left == 0,
+        ensures final(self).goaways@ == old(self).goaways@ + 1, final(self).terminal == old(self).terminal,
+    { unimplemented!() }
+
+    #[verifier::external_body]
+    fn poll_flush(&mut self)
+        ensures *final(self) == *old(self),
+    { unimplemented!() }
+
+    // The end of a connection: one GOAWAY at most, none for a cancelled one.
+    fn fail(&mut self, last: u32, e: Error)
+        ensures final(self).terminal,
+            old(self).terminal || e == Error::Cancel ==> final(self).goaways == old(self).goaways
+                && final(self).left == old(self).left,
+            final(self).goaways@ <= old(self).goaways@ + 1,
+    {
+        /* FAIL */
     }
 }
 

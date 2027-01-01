@@ -455,7 +455,18 @@ def h2_wire():
                      ("return Ok(None);", "")]:
         shortcut = replace(shortcut, old, new)
 
-    verify("h2_wire", {"WRITER": writer, "WRITE": write, "FLUSH": flush, "READ_INTO": reading,
+    fail = body(source, "fn fail(&mut self, cx: &mut Context<'_>, last: u32, e: Error)")
+    for old, new, count in [("std::mem::replace(&mut self.terminal, true)", "set_flag(&mut self.terminal)", 1),
+                            ("self.attempt(cx)", "self.attempt()", 2),
+                            ("self.io.poll_flush(&mut self.state, cx)", "self.poll_flush()", 1)]:
+        fail = replace(fail, old, new, count)
+    driver = flat((HTTP / "src/h2/driver.rs").read_text())
+    cut(driver, "let whole = self.wire.incoming.is_none() && self.wire.pos == self.wire.end && codec.finish().is_ok();",
+        ("self.wire.incoming.is_none()", "true"), "a peer that leaves inside a frame has not left cleanly")
+    cut(driver, "clean = e == Error::NoError || (e == Error::Cancel && self.settled());",
+        ("&& self.settled()", ""), "a lost connection is clean only if nothing was owed")
+
+    verify("h2_wire", {"FAIL": fail, "WRITER": writer, "WRITE": write, "FLUSH": flush, "READ_INTO": reading,
                        "INCOMING": incoming, "BEGIN": shortcut}, [
         ("report a count beyond the offer", "Polled::Ready(Ok(n)) if n <= total =>", "Polled::Ready(Ok(n)) =>"),
         ("report a pending write as the end of the offer", "Polled::Pending => Ok(None),",
@@ -476,6 +487,10 @@ def h2_wire():
         ("deliver a frame before it is whole", "if filled + self.end < len {", "if filled + self.end + 1 < len {"),
         ("forget what the frame already holds", "self.incoming = Some((stream, flags, len, filled + self.end));",
          "self.incoming = Some((stream, flags, len, self.end));"),
+        ("splice a GOAWAY into a committed frame", "if self.pending() == 0 { self.goaway(last, e);",
+         "if true { self.goaway(last, e);"),
+        ("end a failed connection twice", "set_flag(&mut self.terminal) { return; }", "set_flag(&mut self.terminal) { }"),
+        ("announce the end of a cancelled connection", "if e == Error::Cancel { return; }", ""),
         ("keep the header in front of the payload", "self.shift(self.pos + 9, self.end);",
          "self.shift(self.pos, self.end);"),
     ])
@@ -531,6 +546,15 @@ def h2_mail():
                      (" bytes,", " data,")]:
         push = replace(push, old, new)
     read = body(source, "fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()>")
+
+    driver = flat((HTTP / "src/h2/driver.rs").read_text())
+    cut(driver, "&& self.tasks.len() + self.live.iter().filter(|s| s.request.is_some()).count() < 127 "
+        "{ self.budget.reserve(HEAD, false)", ("< 127", "< 1270"), "a stream is admitted only with a seat and a charge")
+    cut(whole, "let (mut page, offset) = settlement::release_page((page, charge, offset)); drop(s);",
+        ("charge, offset)); drop(s);", "charge, offset)); std::mem::forget(s);"),
+        "a consumed page is refunded under the lock")
+    cut(whole, "settlement::release_base(&mut Tally(&self.server.0), *self.used.get_mut());",
+        ("*self.used.get_mut()", "0"), "a connection returns its charge from the server's total")
 
     verify("h2_mail", {"PIECE": piece, "TAKE": take, "WRITTEN": written, "SEND": locked_part, "DISCARD": discard,
                        "NEEDS": needs, "INSTALL": install, "PUSH": push, "READ": read}, [
