@@ -61,7 +61,7 @@ application work remain as documented above.
 | --- | --- |
 | HTTP/1.1 `Core::next_head`, first fill / tolerated blank line | `idle_timeout` for the first byte; at most one skipped blank line per parser and then a fresh idle wait. A complete buffered head has no additional watchdog because it does not refill. |
 | `Core::next_head`, partial-head refill | One `header_timeout` around all refills, including a lone CR. The redesign's complete-head bypass cannot enter this loop. |
-| `Transport::read_body` decode/refill, `Core::read_piece`, `Exchange::read_to_end` | One `body_timeout` per piece (including framing), plus accumulated `body_total_timeout` and `min_body_rate` across pieces. The guard runs before another read; time in the handler between reads is excluded. |
+| `Transport::read_body` decode/refill, `Core::read_piece`, `Exchange::read_to_end` | One `body_timeout` per piece (including framing), plus accumulated `body_total_timeout` and `min_body_rate` across pieces. A running read may finish within the one budget after expiry; a later read does not refill; time in the handler between reads is excluded. |
 | `Core::drain` decode/discard/refill | One `drain_timeout` and `max_drain_bytes` for the drain. The new exhausted fixed-body shortcut does not read; a chunked body with trailers still goes through the watchdog. |
 | `Transport::send` / `resume`, `write_once` interruption retries and `flush_stream` | `write_timeout` per partial write/flush, shortened by the remaining `min_response_rate` allowance. No new sample per retry beyond the charged write; the merged absolute watchdog starts at the existing blocked-time sample. Ready payload bytes are finite for each call; productive writes do not run down an absolute response age. |
 | `Transport::discard_input` / H1 close | Linger's remaining `drain_timeout` around the complete discard loop, independent of the preceding half-close's `write_timeout`. |
@@ -273,13 +273,14 @@ HTTP/1.1 pool's idle probe.
   that folded retained rows into the alarm cost +0.28% median on the H2
   one-header serial GET (all three pairs rose, +0.10% to +0.29%), so the
   exact alarm is not free on the parking path.
-- Open: a body read already in flight at `body_total_timeout` can refill
-  again in its expiry poll. If that poll returns only chunk framing and the
-  next fragment is ready, the read returns its byte:
-  `expired_body_does_not_start_another_refill_in_the_same_read` is the opt-in
-  counterexample to "Expiry prevents another transport read".
-  `framing_at_expiry_does_not_wait_for_later_data` checks that a fragment
-  not ready in that poll times out.
+- A body read already running when the allowance is spent follows the rule
+  for every timeout race: at most one budget of cooperative work after expiry.
+  If chunk framing arrives at the limit and data is ready behind it, that read
+  refills and returns; the next one is refused without a transport read.
+  `a_running_body_read_ends_within_one_budget_after_expiry` checks both, and
+  that endless ready framing stops at the budget. The earlier wording, that
+  expiry prevents another transport read, was too strong. A clock read before
+  each refill was not added.
 
 ### Review follow-up instruction counts
 
