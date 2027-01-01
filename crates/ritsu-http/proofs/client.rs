@@ -85,7 +85,7 @@ fn checkout<E,T>(connection:T, sent: bool, unflushed: bool, done: bool, before: 
     {
         let (poll, woken) = polls.pop().unwrap();
         proof { last = sample((poll, woken)); }
-        read = look(poll, woken);
+        read = look(poll, woken, true);
     }
     proof { poll::safety((), last, report(read), Use::Reuse); }
     let checked = observe(phase, reusable, after, read, connection);

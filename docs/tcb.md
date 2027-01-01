@@ -220,16 +220,23 @@ borrow with the decision across pool checkout. The adapter inside `client` must
 use that borrow immediately in `transact`. Pinning, cancellation-safe reads and
 accurate buffer observations are outside Verus.
 
-The proof takes **a pending poll in `coop::look` without a wake for a stream that has no input**.
-An ordinary poll says less: it may answer from a record of earlier events. That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for:
+The [new-core attempt](core-readiness-proof.md#fresh-read-evidence) now
+proves a fresh WouldBlock receipt for marked read Pending *after* budget
+admission. The [composed client](http-client-proof.md#one-poll-input-check)
+uses that receipt. The following are **still adapter obligations** in the
+production async path. A thread-local mark passes through a synchronous
+nested poll, not a deferred, offloaded or substituted poll. Neither a mark
+alone nor the absence of a wake certifies arbitrary input.
 
-| Stream | Why | Checked by |
+| Stream | Mark, result and wake | Checked by |
 | --- | --- | --- |
-| Ritsu sockets | An interrupted read and a checkpoint wake in the poll. The present core asks the system in every read, the core prototype in a look | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
-| TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
-| `FromTokio` | Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
-| TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
-| `FromFutures`, streams of the user | Nothing. The two cases look the same from outside | The documented rule only |
+| New core sockets | The same-thread mark reaches the checked attempt; budget deferral is outside it and self-wakes. The native adapter supplies genuine OS error classification. | `a_marked_cached_miss_attempts_this_poll` |
+| Present Ritsu sockets | Separate source; native reads attempt or wake for interruption or budget. The fallback depends on async-io. No receipt is exported. | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
+| TLS | The read usually polls the lower stream on the marked thread and passes its wake through. It must also account for TLS plaintext, close, errors and any suspension that does not poll the lower stream. No socket receipt is forwarded in the type. | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
+| `Compat` to Tokio or futures-io | The adapter polls the lower Ritsu stream inline, so a mark installed by an enclosing Ritsu probe is visible. Neither target trait conveys a receipt. | `idle_probe_forwards_the_mark_past_a_cached_miss` checks the HTTP-to-source shape, not these generic adapters. |
+| `FromTokio` | **Unknown on Pending**, even with a Ritsu mark. Tokio may answer from its own readiness cache. Reissuing a wake on budget deferral covers only budget, not cached reads. The generic HTTP adapter on this branch still assumes more; the production repair is separate. | `foreign_pending` proves the policy, not wiring. A main-branch replay reproduced the gap in 20 of 20 attempts; the duplex budget test cannot rule it out. |
+| TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. The idle call assumes there is no outstanding output operation; no general propagation theorem. | [Unsplit turn checks](tls-proof.md#unsplit-turn) cover the loan, not idle emptiness. |
+| `FromFutures`, streams of the user | Inline forwarding preserves the dynamic mark if the inner stream recognizes it. An uncooperative reader can answer silently from a cache. Generic `AsyncRead` must satisfy the documented rule or reuse can admit a connection with unread input. | The mark-sensitive hostile test exercises cached Pending; it cannot make a nonconforming reader truthful. |
 
 No probe predicts what arrives after it.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
