@@ -327,8 +327,21 @@ worker loop, not `Shared::patrol`. The pinned Verus also rejected both
 stores the new one explicitly rather than introducing an assumed contract.
 The final form keeps the shared-queue guard in the caller so it does not
 load an owned queue's deadline before the guard. Instruction counts match
-for every emitted symbol in all three builds; byte equality, other targets
-and timing were not checked.
+for every emitted symbol in all three macOS builds; that trial did not
+check byte equality or timing.
+
+A follow-up ran the same assembly count on stable 1.101.0 in a Linux arm64
+container, compiling for both `aarch64-unknown-linux-gnu` and
+`x86_64-unknown-linux-gnu`. Each cell compared `ff92ff36`, that tree with
+only the nap extraction, and the merged `ca27c4e6` tree at the same source
+and target paths. All three arms gave the totals below; no cell exceeded
+the predeclared stop threshold of a 0.5% increase. These are emitted
+instruction totals, not per-symbol equality, execution counts or timings.
+
+| Linux target | Default | `replacement-candidate` | `replacement-candidate,counters` |
+| --- | ---: | ---: | ---: |
+| arm64 | 71,708 | 73,359 | 76,309 |
+| x86-64 | 76,795 | 78,917 | 81,599 |
 
 The [Verus root](../crates/ritsu-core-proto/proofs/nap_patrol.rs) checks the
 [production predicate and turn update](../crates/ritsu-core-proto/src/runtime/patrol.rs).

@@ -4854,3 +4854,12 @@ its opt-in feature; the existing Verus control covers the large HTTP header
 estimate. Neither the sampled shards nor their tests constitute a proof of
 the whole system. Next: rerun the six workloads on Linux and check the swap
 generator's early stop at external test modules before repartitioning.
+
+## 2027-01-01 — Linux code counts for the integrated candidate
+
+The [six static instruction cells](core-park-proof.md#extracting-the-nap-decision)
+match on Linux arm64 and x86-64 targets with stable 1.101.0, both with just the
+nap extraction and with the full proof and documentation merges. No cell
+exceeded the 0.5% stop threshold. This compares assembly from the same paths;
+it neither tests native execution on both architectures nor judges CPU cost.
+Next: check correctness and smoke on one immutable ref before stage 1.
