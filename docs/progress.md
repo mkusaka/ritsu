@@ -4843,3 +4843,18 @@ changed in the review.
 Next: preserve buffered and interrupted completions within the stated work
 budget, and decide whether retained handler seats need an exact alarm or a
 separately documented patrol bound.
+
+## 2027-01-01 — Deadline review follow-up
+
+The three review reproducers exited 101 before the fix and now pass as normal
+cases. Expiry prevents a refill, not consumption of buffered body data or
+terminal fields; a blocked upload gets one nonblocking read retry before its
+last write attempt. An already decoded HTTP/2 END_STREAM still allows the
+handler to read buffered DATA and trailers after the stall deadline.
+
+The retained-seat test checks cancellation by the documented patrol bound.
+The exact-alarm scan raised the one-header H2 GET count by 0.28% median and was
+not kept. [Counts and checks](http-deadlines.md#review-follow-up) are
+userspace instruction measurements and executable replays, not a proof of
+OS scheduling or timer delivery. Next: revisit exact seat alarms only if their
+bookkeeping can be shared without charging the request path.

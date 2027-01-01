@@ -793,6 +793,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                             return Poll::Ready((None, armed));
                         }
                         armed = true;
+                        // The patrol also covers handlers whose protocol stream has retired.
                         // Only a turn that can park needs to find an earlier alarm.
                         let due = now
                             .saturating_add(1000)

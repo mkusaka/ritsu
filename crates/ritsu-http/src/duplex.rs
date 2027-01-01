@@ -244,7 +244,14 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             let hold = slice.min(left);
             slice = (slice * 2).min(MAX_SLICE);
             if left.is_zero() {
-                // The looks above may have been interrupted.
+                // The nonblocking look may have been interrupted. Retry once
+                // without waiting or starting another timeout race.
+                if read {
+                    if let Some(filled) = now(|| io.fill()).await {
+                        *reading = true;
+                        return Ok(Some(filled?));
+                    }
+                }
                 written = timeout(left, push_through(io, data)).await.ok().flatten();
                 if written.is_none() {
                     return Err(Error::Timeout("write"));

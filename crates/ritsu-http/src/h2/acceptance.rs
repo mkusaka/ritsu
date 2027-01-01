@@ -1723,15 +1723,65 @@ fn expired_upload_returns_credit_and_the_connection_serves_another_request() {
 }
 
 #[test]
-#[ignore = "deadline review: retired protocol streams can still own a handler seat"]
+fn decoded_body_end_remains_available_at_the_upload_deadline() {
+    for trailers in [false, true] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |endpoint: Endpoint| {
+            tx.send(endpoint).unwrap();
+            async { Ok(()) }
+        });
+        let mut config = crate::ServerConfig::default();
+        config.body_timeout = Duration::from_millis(50);
+        d.configure(&config);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.wire.io.frame(1, 4, 1, GET);
+        d.wire.io.frame(0, u8::from(!trailers), 1, b"x");
+        if trailers {
+            let fields = Headers::from_pairs([("x-last", "yes")]).unwrap();
+            d.wire.io.frame(1, 5, 1, &block(None, &fields).unwrap());
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.turn(&mut cx(), 1, &h).unwrap();
+        let mut endpoint = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        d.turn(&mut cx(), 51, &h).unwrap();
+        assert!(!d.wire.io.frames().iter().any(|frame| frame.0 == 3));
+        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(endpoint.read_chunk().await.unwrap(), b"x");
+            assert!(endpoint.read_chunk().await.unwrap().is_empty());
+        }))
+        .unwrap();
+        let fields = endpoint.trailers();
+        assert_eq!(
+            fields.as_ref().and_then(|h| h.get_str("x-last")),
+            trailers.then_some("yes")
+        );
+    }
+}
+
+#[test]
 fn age_alarm_includes_a_flushed_stream_with_a_live_handler() {
-    use std::task::{Context, Waker};
+    use std::{
+        sync::mpsc,
+        task::{Context, Waker},
+    };
+    struct Ended(mpsc::Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
     let (_rt, mut d) = setup();
+    let (ended, closed) = mpsc::channel();
     let replied = Arc::new(AtomicUsize::new(0));
     let observed = replied.clone();
     let h = Arc::new(move |x: Endpoint| {
         let observed = observed.clone();
+        let ended = ended.clone();
         async move {
+            let _ended = Ended(ended);
             x.send(true, true, b"\x89").await?;
             observed.fetch_add(1, Relaxed);
             pending().await
@@ -1767,16 +1817,14 @@ fn age_alarm_includes_a_flushed_stream_with_a_live_handler() {
     clock.advance(499);
     assert_eq!(wakes.0.load(Relaxed), before);
     clock.advance(1);
-    let at_expiry = wakes.0.load(Relaxed);
-    if at_expiry == before {
+    if wakes.0.load(Relaxed) == before {
+        // The protocol row is gone. This park began at 299,500, so its
+        // one-second patrol reaches the retained handler by tick 300,500.
         clock.advance(500);
-        assert_eq!(wakes.0.load(Relaxed), before + 1, "also missed the patrol");
     }
-    assert_eq!(
-        at_expiry,
-        before + 1,
-        "handler seat deadline at 300 seconds"
-    );
+    assert_eq!(wakes.0.load(Relaxed), before + 1, "missed the patrol bound");
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    closed.recv_timeout(Duration::from_secs(5)).unwrap();
 }
 
 #[test]

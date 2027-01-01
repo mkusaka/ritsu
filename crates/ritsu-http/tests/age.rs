@@ -124,45 +124,95 @@ fn cancelling_a_read_does_not_refund_elapsed_body_time() {
 }
 
 #[test]
-#[ignore = "deadline review: request body expiry rejects buffered terminal framing"]
 fn buffered_chunk_end_at_body_deadline_is_not_a_timeout() {
     let limit = Duration::from_secs(5);
-    for arrival in [limit - Duration::from_nanos(1), limit] {
-        let (script, output) = Script::new([
-            data("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"),
-            Step::Pause(arrival),
-            data("1\r\nx\r\n0\r\nX-Last: yes\r\n\r\n"),
-            data(GET),
-        ]);
-        let mut config = ServerConfig::default();
-        config.body_total_timeout = limit;
-        config.min_body_rate = None;
-        let reads = output.clone();
-        let handler = |mut exchange: Exchange<Script>| {
-            let reads = reads.clone();
-            async move {
-                if exchange.request().method == Method::Post {
-                    let start = now();
-                    let mut byte = [0];
-                    assert_eq!(exchange.read(&mut byte).await?, 1);
-                    assert_eq!(byte, *b"x");
-                    assert_eq!(now() - start, arrival);
-                    let before = reads.reads();
-                    // The final data and all terminal framing arrived in one read.
-                    assert_eq!(exchange.read(&mut byte).await?, 0);
-                    assert_eq!(reads.reads(), before);
-                    assert_eq!(exchange.trailers().unwrap().get_str("x-last"), Some("yes"));
+    for (framing, body, last_byte, trailer) in [
+        ("Content-Length: 2", "xy", Some(b'y'), None),
+        (
+            "Transfer-Encoding: chunked",
+            "1\r\nx\r\n0\r\n\r\n",
+            None,
+            None,
+        ),
+        (
+            "Transfer-Encoding: chunked",
+            "1\r\nx\r\n0\r\nX-Last: yes\r\n\r\n",
+            None,
+            Some("yes"),
+        ),
+    ] {
+        for arrival in [limit - Duration::from_nanos(1), limit] {
+            let head = format!("POST / HTTP/1.1\r\nHost: a\r\n{framing}\r\n\r\n");
+            let arrived = format!("{body}{GET}");
+            let (script, output) = Script::new([data(&head), Step::Pause(arrival), data(&arrived)]);
+            let mut config = ServerConfig::default();
+            config.body_total_timeout = limit;
+            config.min_body_rate = None;
+            let reads = output.clone();
+            let handler = |mut exchange: Exchange<Script>| {
+                let reads = reads.clone();
+                async move {
+                    if exchange.request().method == Method::Post {
+                        let start = now();
+                        let mut byte = [0];
+                        assert_eq!(exchange.read(&mut byte).await?, 1);
+                        assert_eq!(byte, *b"x");
+                        assert_eq!(now() - start, arrival);
+                        let before = reads.reads();
+                        // The remaining payload and terminal framing are already buffered.
+                        if let Some(last_byte) = last_byte {
+                            assert_eq!(exchange.read(&mut byte).await?, 1);
+                            assert_eq!(byte, [last_byte]);
+                        }
+                        assert_eq!(exchange.read(&mut byte).await?, 0);
+                        assert_eq!(reads.reads(), before);
+                        assert_eq!(
+                            exchange.trailers().and_then(|h| h.get_str("x-last")),
+                            trailer
+                        );
+                    }
+                    answer(exchange).await
                 }
-                answer(exchange).await
-            }
-        };
-        let result = TestClock::new().run_until(
-            &LocalExecutor::new(),
-            ServerConnection::new(script, config).run(&handler),
-        );
-        assert!(result.is_ok(), "{arrival:?}: {result:?}");
-        assert_eq!(output.text(), KEPT.repeat(2));
+            };
+            let result = TestClock::new().run_until(
+                &LocalExecutor::new(),
+                ServerConnection::new(script, config).run(&handler),
+            );
+            assert!(result.is_ok(), "{arrival:?}: {result:?}");
+            assert_eq!(output.text(), KEPT.repeat(2));
+        }
     }
+}
+
+#[test]
+fn expired_body_does_not_fetch_missing_terminal_framing() {
+    let limit = Duration::from_secs(5);
+    let (script, output) = Script::new([
+        data("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        Step::Pause(limit),
+        data("1\r\nx\r\n0\r\nX-Last:"),
+        data(" yes\r\n\r\n"),
+    ]);
+    let mut config = ServerConfig::default();
+    config.body_total_timeout = limit;
+    config.min_body_rate = None;
+    let handler = |mut exchange: Exchange<Script>| {
+        let output = output.clone();
+        async move {
+            let mut byte = [0];
+            assert_eq!(exchange.read(&mut byte).await?, 1);
+            let reads = output.reads();
+            let result = exchange.read(&mut byte).await;
+            assert_eq!(output.reads(), reads);
+            assert!(matches!(result, Err(Error::Timeout("body"))));
+            result.map(|_| ())
+        }
+    };
+    let result = TestClock::new().run_until(
+        &LocalExecutor::new(),
+        ServerConnection::new(script, config).run(&handler),
+    );
+    assert!(matches!(result, Err(Error::Timeout("body"))));
 }
 
 #[test]

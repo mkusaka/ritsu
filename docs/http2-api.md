@@ -21,9 +21,11 @@ HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
 response loses its stream, a stuck transport the connection. The driver checks
 before each bounded I/O turn and arms its timer for the earliest wire,
 protocol-stream or shutdown deadline when it parks, with millisecond
-resolution. A handler that stays alive after both wire halves finish can
-still hold its seat until the next turn or one-second patrol after stream age
-expires. See the [deadline review](http-deadlines.md#independent-deadline-review).
+resolution. After both wire halves finish, a still-live handler is canceled
+on the first turn at or past the 300 s age limit. The parked driver's patrol
+adds at most one second of alarm slack for that retained seat; scheduler
+service and joining the canceled handler can take longer. See the
+[deadline review](http-deadlines.md#review-follow-up).
 
 **The deadlines of a frame and of an idle connection are checked before input
 is read.** If the worker was blocked past one, input that has arrived meanwhile
@@ -50,7 +52,9 @@ client that opens one stream after the other keeps its
 [seat for ever](overload.md#how-long-a-connection-keeps-its-seat).
 Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
-stream by default. Relax both for such handlers. The rate check starts after
+stream by default. Relax both for such handlers. An already decoded END_STREAM
+ends upload pacing: buffered DATA and trailers remain readable after the former
+stall deadline, subject to the separate stream age limit. The rate check starts after
 its grace but averages from the start of demand; grace is not added to time
 earned by transferring bytes as it is in HTTP/1.1. The driver truncates stall
 and rate grace durations to whole milliseconds with a minimum of one tick.

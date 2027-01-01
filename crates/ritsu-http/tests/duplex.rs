@@ -483,7 +483,6 @@ fn a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn() {
 }
 
 #[test]
-#[ignore = "deadline review: one interrupted read can hide an already available response"]
 fn an_already_available_response_wins_despite_one_interrupted_read() {
     use ritsu::io::AsyncWrite;
     use std::{future::pending, io};
@@ -506,11 +505,11 @@ fn an_already_available_response_wins_despite_one_interrupted_read() {
     within(async {
         let mut config = ConnectionConfig::default();
         config.write_timeout = Duration::ZERO;
-        for interrupted in [false, true] {
+        for interruptions in [0, 1, 2, 4] {
             let (stream, output) = Script::new(
                 [Step::Miss] // The peer has not replied on the probe after the head write.
                     .into_iter()
-                    .chain(interrupted.then_some(Step::Interrupt))
+                    .chain((0..interruptions).map(|_| Step::Interrupt))
                     .chain([Step::After("\r\n\r\n", OK.into())]),
             );
             let mut client = ClientConnection::new(HeadOnly(stream, false), config.clone());
@@ -519,10 +518,15 @@ fn an_already_available_response_wins_despite_one_interrupted_read() {
                 .await;
             let sent = output.text();
             assert!(sent.contains("Content-Length: 16384\r\n") && sent.ends_with("\r\n\r\n"));
-            assert!(
-                matches!(head, Ok(ref h) if h.status == Status::OK),
-                "{interrupted}: {head:?}"
-            );
+            if interruptions >= 2 {
+                assert!(matches!(head, Err(Error::Timeout("write"))), "{head:?}");
+            } else {
+                assert!(
+                    matches!(head, Ok(ref h) if h.status == Status::OK),
+                    "{interruptions}: {head:?}"
+                );
+            }
+            assert!(output.reads() <= 3);
         }
     });
 }

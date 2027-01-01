@@ -166,9 +166,9 @@ piece early. The reviewed revision passes those last three cases.
 ### Timeout meanings before and after
 
 The timeout field rustdocs on `ConnectionConfig`, `ServerConfig`,
-`ClientConfig` and `ServeConfig` are unchanged. The table compares their
-public promises, the README and HTTP/2 contract, and the behavior at the two
-revisions. Defaults are unchanged.
+`ClientConfig` and `ServeConfig` were unchanged by the original deadline
+repair. This table records the behavior reviewed at `318ce63d`, not the
+corrections in the [follow-up](#review-follow-up). Defaults are unchanged.
 
 | Timeout or policy | Before | After |
 | --- | --- | --- |
@@ -218,21 +218,71 @@ revisions. Defaults are unchanged.
   harness also compiles the native driver independently and checks hyper with
   its own timeout policy.
 
-The three counterexamples exit 101 on `318ce63d` and are ignored by default
-in the review. To run them explicitly:
+The three counterexamples exited 101 on `318ce63d` and were opt-in in the
+review. The follow-up runs them as ordinary tests:
 
 ```sh
 cargo +stable test --locked -p ritsu-http --features test-clock --test age \
-  buffered_chunk_end_at_body_deadline_is_not_a_timeout -- --ignored
+  buffered_chunk_end_at_body_deadline_is_not_a_timeout
 cargo +stable test --locked -p ritsu-http --test duplex \
-  an_already_available_response_wins_despite_one_interrupted_read -- --ignored
+  an_already_available_response_wins_despite_one_interrupted_read
 cargo +stable test --locked -p ritsu-http --lib \
-  age_alarm_includes_a_flushed_stream_with_a_live_handler -- --ignored
+  age_alarm_includes_a_flushed_stream_with_a_live_handler
 ```
 
 These are replays, not a proof of timer delivery for every interleaving or a
-measurement of either clock's cost. No long timing work or Linux follow-up
-was run here.
+measurement of either clock's cost. The review itself did not measure costs.
+
+## Review follow-up
+
+- At the HTTP/1 server's accumulated body or minimum-rate deadline, run the
+  buffered decoder with no refill. It can return remaining payload, EOF, or
+  a parse error; if it needs input, the result is a timeout. Tests cover
+  content-length, plain chunk termination, trailers, incomplete buffered
+  framing and reuse after a valid end. The client already parses its buffer
+  before waiting. HTTP/2 already stops upload pacing at decoded END_STREAM;
+  a test verifies that DATA and trailers remain readable afterwards.
+- Before the final HTTP/1 client write attempt, retry the nonblocking read
+  once if the first probe did not produce an answer. Neither probe waits or
+  grants another timeout turn. The test checks both a single interruption
+  that exposes the reply and repeated interruptions that still time out.
+- A live handler whose HTTP/2 protocol stream has retired uses the existing
+  patrol, not another stream scan on the parking path. The alarm can lag the
+  300 s cap by at most one second, apart from scheduler service; the test
+  observes both the bounded wake and the handler's cancellation. A trial
+  that folded retained rows into the alarm cost +0.28% median on the H2
+  one-header serial GET (all three pairs rose, +0.10% to +0.29%), so the
+  exact alarm is not free on the parking path.
+
+### Review follow-up instruction counts
+
+The control is the pre-review repair `0bfbbc4c`. The ARM64 Linux Callgrind
+fixtures and pairing are the same as for [round 28](#round-28-instruction-counts).
+The H2 client column measures the Hyper/Tokio peer, not a native H2 client.
+The [raw H2 pairs](../perf/http-deadline-review.csv) include scheduling noise;
+no fixture median regressed by more than 1%. The H1 retry runs only after an
+expired blocked write; neither the shared timeout nor the H2 production
+alarm behavior changed in this follow-up.
+
+| Protocol / side | Fixture | Before Ir/request | After Ir/request | Change |
+| --- | --- | ---: | ---: | ---: |
+| H1 server | GET | 5,719 | 5,719 | 0.00% |
+| H1 server | Pipeline | 5,725 | 5,725 | 0.00% |
+| H1 server | Chunked | 6,813 | 6,813 | 0.00% |
+| H1 server | Fixed body | 138,762 | 138,762 | 0.00% |
+| H1 client | GET | 13,199 | 13,211 | +0.09% |
+| H2 server | `get1-serial` | 34,845 | 34,965 | +0.36% |
+| H2 server | `get30-serial` | 57,472 | 57,458 | −0.09% |
+| H2 server | `reply1k-serial` | 39,048 | 39,049 | +0.09% |
+| H2 server | `post16k-serial` | 49,267 | 49,242 | +0.18% |
+| H2 server | `get1-train` | 27,457 | 27,401 | −0.25% |
+| H2 server | `burst100-window` | 30,790 | 30,796 | +0.08% |
+| H2 client | `get1-serial` | 43,462 | 43,283 | −0.41% |
+| H2 client | `get30-serial` | 123,324 | 124,264 | +0.76% |
+| H2 client | `reply1k-serial` | 48,155 | 48,166 | −0.01% |
+| H2 client | `post16k-serial` | 56,090 | 56,163 | −0.04% |
+| H2 client | `get1-train` | 35,987 | 36,002 | +0.52% |
+| H2 client | `burst100-window` | 36,611 | 36,378 | −0.47% |
 
 ## Evidence from the original change
 

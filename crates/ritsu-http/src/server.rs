@@ -69,7 +69,9 @@ pub struct ServerConfig {
     /// Longest total time spent waiting for one request body. Time between
     /// reads belongs to the handler and does not count. The default is 10
     /// minutes, enough for the default of
-    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s.
+    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s. Expiry prevents
+    /// another transport read, but data and terminal framing already buffered
+    /// can still be consumed.
     ///
     /// Raise it together with the size limit. 1 GiB within 10 minutes needs
     /// about 14.3 Mbit/s. [Duration::MAX] disables only this total. The limit for
@@ -399,12 +401,13 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             .config
             .min_body_rate
             .map_or(Duration::MAX, |rate| rate.allowance(self.received));
-        // A piece can win the expiry poll, but cannot renew a spent allowance.
+        // Expiry stops refills, not delivery of bytes already received.
         let spent = self.waited >= self.config.body_total_timeout.min(rate)
-            && (self.received != 0 || !self.waited.is_zero())
-            && !self.body.is_done();
+            && (self.received != 0 || !self.waited.is_zero());
         let result = if spent {
-            Err(Error::Timeout("body"))
+            self.io
+                .take_body(&mut self.body, dst)
+                .and_then(|piece| piece.ok_or(Error::Timeout("body")))
         } else {
             let limit = wait::body(&self.config, rate, self.waited);
             let _clock = Stopwatch::start(&mut self.waited);
