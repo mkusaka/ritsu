@@ -102,3 +102,41 @@ cost before changing the candidate or declaring the replacement ready.
 | Local sleeping task, timer (bytes) | 319.452 | 314 |
 | System calls per HTTP request | 7.200 | 6.8 |
 | System calls per 1 ms sleep | 4.102 | 2.7 |
+
+### Paired attribution and wrapper repair
+
+Compare the present core at `e27fb6f3` and public Ritsu at `43cf6c08`
+on the same four Linux ARM64 VM CPUs, using official Rust 1.101.0 and
+separate release builds of `perf/baseline`'s `probe` and `counts` binaries.
+Run `counts size` and `counts memory ritsu-local`. The layout dump uses
+`RUSTC_BOOTSTRAP=counts cargo +1.101.0 rustc --release --locked --bin counts -- -Zprint-type-sizes`
+only to report representation, not to measure time. For each syscall
+cell, use the baseline's verified serial client and `probe ritsu sleep N`
+or `probe ritsu http N`. Take three 500/1,000 operation differences per arm
+and alternate arm order. Use `strace -ff -qq -ttt -yy` to split by worker,
+lookout and main; identify the FD kind and match futex sleep/wake addresses.
+These are traced calls and live allocations, not latency or CPU measurements.
+
+| Cell | Present | Moving | Compact wrappers | Attribution |
+| --- | ---: | ---: | ---: | --- |
+| Sleep future, bytes | 80 | 88 | 72 | `Timer` was 48 → 56 bytes: the 40-byte registered alarm and its separate 16-byte deadline coexisted. Reuse the exact deadline already in the alarm key; `Timer` is now 40 bytes. |
+| 1 KiB timeout, bytes | 1,080 | 1,088 | 1,072 | Same timer growth in `Limit::Running`. |
+| 1 KiB `spawn_wait`, bytes | 1,096 | 1,160 | 1,096 | The indexed validation wrapped an 80-byte `retry_seat` coroutine which in turn suspended on `seat().await`; now suspend directly on the 32-byte room ticket and retain only the spawner reference and state. |
+| 1 KiB shield, bytes | 1,104 | 1,168 | 1,104 | `shield` retains the same admission future before joining; its own 8-byte increment is unchanged. |
+| Local timer task, live bytes | 311.450 | 319.452 | 303.452 | The sleeping task retains the larger timer future, not a larger waker or a new allocation. Compacting it removes 16 bytes per task. |
+| System calls per 1 ms sleep | 2.246 | 4.448 | 4.708 | Local first-alarm attendance hands the event role to the peer: 1.996 worker futex calls, with one waiter and one waker at the same bell address. Both cores program timerfd once and wait once; there are also 0.208 extra worker epoll calls and 0.236 lookout futex calls replacing 0.244 old reactor epoll calls. No repeated timerfd/eventfd read or write. |
+| System calls per HTTP request | 6.272 | 6.776 | 6.768 | Same local-alarm attendance induces 1.926 worker futex calls, plus 0.332 lookout futex calls; it replaces about one socket receive and 0.74 epoll waits on this host. One send per reply, no recurrent timerfd or eventfd calls. The x64 CI still missed 6.8 with 7.200. |
+
+The first five rows are wrapper repairs; they do not change the measured
+queue, keeper, wake or park cadence. The latter two are scheduler changes,
+not a wider limit or a permanent design cost. The separate `exp/sleep-calls`
+trial suppresses immediate attendance only for a worker's own alarm when
+the adaptive lookout is active; outside calls and deadline rearming remain
+unchanged. In a fresh three-round set it reduced sleep from 4.594 to 2.208
+and HTTP from 6.692 to 5.352 calls, including worker futex reductions of
+1.994 to under 0.01 and 1.948 to 0.042 respectively. The active worker can
+park itself; if it stays busy, coverage now relies on the lookout's next
+observation. That changes role handoff, CPU-idle behavior and possible
+ready-to-poll tails, so blocked-worker, quota and protocol cells need replay.
+No stage-1 CPU observation isolates this change. The trial is not part of
+`exp/core-switch`.

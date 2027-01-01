@@ -235,15 +235,16 @@ impl Spawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let seat = async move {
-            if worker.is_some_and(|i| i >= self.0.workers()) {
-                return Err(SpawnErrorKind::InvalidWorker);
+        let invalid = worker.is_some_and(|i| i >= self.0.workers());
+        let mut claim = self.0.retry_seat();
+        let seat = std::future::poll_fn(move |cx| {
+            if invalid {
+                return Poll::Ready(Err(SpawnErrorKind::InvalidWorker));
             }
-            self.0
-                .retry_seat()
-                .await
+            Pin::new(&mut claim)
+                .poll(cx)
                 .map_err(|_| SpawnErrorKind::Closed)
-        };
+        });
         wait_body::wait_with_body(seat, future, move |seat, body| {
             self.0.submit(body, Some(seat)).map(RemoteTask)
         })

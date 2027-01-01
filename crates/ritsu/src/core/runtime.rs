@@ -1539,20 +1539,32 @@ impl Spawner {
     }
 
     /// Public adapter: share the scope line, but return the permit on shutdown.
-    pub(crate) async fn retry_seat(&self) -> Result<Seat, NoRoom> {
-        crate::moving_core::base::checkpoint().await;
-        if !self.is_open() {
-            return Err(NoRoom::Closed);
-        }
-        let seat = match self.try_seat() {
-            Some(seat) => seat,
-            None => self.seat().await?,
-        };
-        if self.is_open() {
-            Ok(seat)
-        } else {
-            Err(NoRoom::Closed)
-        }
+    pub(crate) fn retry_seat(&self) -> impl Future<Output = Result<Seat, NoRoom>> + Unpin + '_ {
+        let mut waiting: Option<Take> = None;
+        let mut finished = false;
+        std::future::poll_fn(move |cx| {
+            assert!(!finished, "polled after completion");
+            let seat = 'take: {
+                if waiting.is_none() {
+                    std::task::ready!(crate::coop::poll_checkpoint(cx));
+                    if !self.is_open() {
+                        finished = true;
+                        return Poll::Ready(Err(NoRoom::Closed));
+                    }
+                    if let Some(seat) = self.try_seat() {
+                        break 'take Ok(seat);
+                    }
+                    waiting = self.wait_for_seat();
+                }
+                if let Some(wait) = &mut waiting {
+                    std::task::ready!(std::pin::Pin::new(wait).poll(cx)).map(|()| self.taken_seat())
+                } else {
+                    Ok(self.taken_seat())
+                }
+            };
+            finished = true;
+            Poll::Ready(seat.and_then(|seat| self.is_open().then_some(seat).ok_or(NoRoom::Closed)))
+        })
     }
 
     /// The same without waiting.

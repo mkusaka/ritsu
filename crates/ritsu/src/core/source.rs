@@ -657,16 +657,18 @@ impl Drop for Sleep {
 
 pub(crate) struct SystemAlarm(Owner, Alarm);
 impl SystemAlarm {
-    pub(crate) fn enroll(slot: &mut Option<Self>, due: Instant, waker: &Waker) {
-        if let Some(Self(home, alarm)) = slot {
-            if !away(home) && home.renew(*alarm, waker) {
-                return;
-            }
-        }
-        *slot = None;
+    pub(crate) fn register(due: Instant, waker: &Waker) -> Self {
         let (home, current) = nearest(false).expect("timer driver");
         let (home, alarm) = alarm(home, current, due, waker);
-        *slot = Some(Self(home, alarm));
+        Self(home, alarm)
+    }
+
+    pub(crate) fn deadline(&self) -> Instant {
+        self.1.key.0
+    }
+
+    pub(crate) fn renew(&self, waker: &Waker) -> bool {
+        !away(&self.0) && self.0.renew(self.1, waker)
     }
     #[cfg(all(feature = "test-clock", not(ritsu_core_model)))]
     #[allow(dead_code, reason = "only the public test clock needs a relay")]

@@ -5673,3 +5673,17 @@ These observations do not isolate the cost of the wrappers from the
 moving timer or scheduler. The next question is which costs can be
 removed without changing the scheduler under measurement. No limit was
 raised, and the fixed evidence is still in the branch.
+
+## 2027-01-01 — Paired public count attribution
+
+[The paired Linux ARM64 replay](task-core-step1.md#paired-attribution-and-wrapper-repair)
+uses the same official Rust 1.101.0, four VM CPUs, release workloads and
+separate build outputs for the fixed core and the public shared core. A
+layout dump and live-byte counts locate all five size misses in the public
+timer and reserved-admission wrappers. Both wrappers now fit the existing
+limits. The parked peer's futex sleep and wake explain the largest call
+increase in both sleep and HTTP; the experimental handoff removes those
+calls without raising a limit. These are counts, not a latency or CPU
+verdict. The next question is whether the separate alarm-attendance change
+still serves a timer promptly when a poll stays blocked; the measured
+scheduler on the switch branch has not been changed.

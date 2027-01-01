@@ -63,11 +63,17 @@ fn retire_wakers(old: Option<Waker>, unused: Option<Waker>) {
 /// One absolute deadline, registered on the first poll.
 pub struct Timer {
     source: Source,
-    deadline: Option<Instant>,
-    alarm: Option<SystemAlarm>,
+    deadline: Deadline,
     #[cfg(feature = "test-clock")]
     key: Option<Key>,
 }
+
+enum Deadline {
+    Idle(Option<Instant>),
+    // The registration already holds the exact deadline as part of its key.
+    Registered(SystemAlarm),
+}
+
 impl Timer {
     /// Fire once this much time has passed from now, not from the first poll.
     pub fn after(d: Duration) -> Self {
@@ -90,14 +96,15 @@ impl Timer {
     pub(super) fn with_source(source: Source, deadline: Option<Instant>) -> Self {
         Self {
             source,
-            deadline,
-            alarm: None,
+            deadline: Deadline::Idle(deadline),
             #[cfg(feature = "test-clock")]
             key: None,
         }
     }
     fn remove(&mut self) {
-        self.alarm = None;
+        if let Deadline::Registered(alarm) = &self.deadline {
+            self.deadline = Deadline::Idle(Some(alarm.deadline()));
+        }
         #[cfg(feature = "test-clock")]
         if let Some(key) = unregister(&mut self.key) {
             crate::primitives::retire_observer(self.source.withdraw(key));
@@ -106,12 +113,12 @@ impl Timer {
     /// Replace the deadline. Poll again to register it.
     pub fn set_at(&mut self, d: Instant) {
         self.remove();
-        self.deadline = Some(d)
+        self.deadline = Deadline::Idle(Some(d));
     }
     /// Replace the deadline with one relative to now. Poll again to register it.
     pub fn set_after(&mut self, d: Duration) {
         self.remove();
-        self.deadline = self.source.now().checked_add(d)
+        self.deadline = Deadline::Idle(self.source.now().checked_add(d));
     }
 }
 impl Drop for Timer {
@@ -122,12 +129,14 @@ impl Drop for Timer {
 impl Future for Timer {
     type Output = Instant;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Instant> {
-        let Some(due) = self.deadline else {
-            return Poll::Pending;
+        let due = match &self.deadline {
+            Deadline::Idle(None) => return Poll::Pending,
+            Deadline::Idle(Some(due)) => *due,
+            Deadline::Registered(alarm) => alarm.deadline(),
         };
         if elapsed(due, self.source.now()) {
             self.remove();
-            self.deadline = None;
+            self.deadline = Deadline::Idle(None);
             return Poll::Ready(due);
         }
         let timer = &mut *self;
@@ -135,18 +144,35 @@ impl Future for Timer {
         if timer.source.is_test() {
             timer.source.enroll(&mut timer.key, due, cx.waker());
             if timer.key.is_none() {
-                timer.deadline = None;
+                timer.deadline = Deadline::Idle(None);
                 return Poll::Ready(due);
             }
             return Poll::Pending;
         }
-        SystemAlarm::enroll(&mut timer.alarm, due, cx.waker());
+        if let Deadline::Registered(alarm) = &timer.deadline {
+            if alarm.renew(cx.waker()) {
+                return Poll::Pending;
+            }
+            timer.deadline = Deadline::Idle(Some(due));
+        }
+        timer.deadline = Deadline::Registered(SystemAlarm::register(due, cx.waker()));
         Poll::Pending
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(
+        not(feature = "test-clock"),
+        target_os = "linux",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn timer_fits_the_system_sleep_budget() {
+        assert!(std::mem::size_of::<Timer>() <= 48);
+        assert!(std::mem::size_of_val(&crate::time::sleep(Duration::from_secs(1))) <= 80);
+    }
 
     #[test]
     fn one_turn_selects_earliest_deadline_and_respects_equal_deadline_order() {

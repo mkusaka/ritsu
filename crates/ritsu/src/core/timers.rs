@@ -85,7 +85,7 @@ pub(crate) struct Timers<U> {
 /// The name of a timer.
 #[derive(Clone, Copy)]
 pub(crate) struct Alarm {
-    key: Key,
+    pub(super) key: Key,
     store: usize,
 }
 
