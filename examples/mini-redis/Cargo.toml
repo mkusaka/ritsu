@@ -1,0 +1,34 @@
+[workspace]
+
+[package]
+name = "mini-redis"
+version = "0.4.1"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "mini-redis-cli"
+path = "src/bin/cli.rs"
+
+[[bin]]
+name = "mini-redis-server"
+path = "src/bin/server.rs"
+
+[features]
+compat = ["dep:ritsu-compat", "dep:tokio"]
+
+[dependencies]
+async-stream = "0.3"
+atoi = "2"
+bytes = "1"
+clap = { version = "4.2.7", features = ["derive"] }
+ritsu = { path = "../../crates/ritsu", features = ["macros", "signal"] }
+ritsu-compat = { path = "../../crates/ritsu-compat", features = ["tokio-io"], optional = true }
+tokio = { version = "1", features = ["io-util", "macros", "sync"], optional = true }
+tokio-stream = { version = "0.1", default-features = false }
+tracing = "0.1.34"
+tracing-subscriber = { version = "0.3.11", features = ["env-filter"] }
+
+[dev-dependencies]
+ritsu = { path = "../../crates/ritsu", features = ["test-clock"] }

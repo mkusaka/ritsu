@@ -5369,3 +5369,20 @@ Late instructions per request, medians before and after: `post16k-serial`
 then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
 the first run the charge and page functions counted the same on both sides: no
 difference is established beyond the scheduling noise.
+
+## 2027-01-02 — Mini-Redis application port
+
+Ported the pinned upstream default application to the present Ritsu core.
+The [comparison](mini-redis-port.md) records eight ranked findings: native
+adds 106 production code lines and compat adds 73, without changing a Ritsu
+crate. In particular, a rejected `Send` handler future need not be `Sync`,
+and the TTL fixture must scope both worker tasks that read its clock.
+
+On macOS arm64 with stable 1.101.0, all-target checking and Clippy passed
+both variants. Targeted tests passed for TTL, subscribed/idle shutdown, and a
+16 KiB frame with pipelined commands on both arms, and blocking hostname
+resolution on native. Linux Checks runs the full upstream suite and the
+added cases for both arms. This is functional evidence, not a proof or timing
+result. It depends on OS loopback, the present scheduler and the locked
+libraries. Next: run the same suite on the signature-preserving core switch;
+review rejection diagnostics before freezing the API.
