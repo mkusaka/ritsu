@@ -185,6 +185,7 @@ class Table(unittest.TestCase):
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
+        self.check({"liveness"}, edit=["scripts/core-service-links.py"])
         self.check({"storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
         self.check({"runtime-proofs", "library-proofs", "storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
@@ -199,8 +200,9 @@ class Table(unittest.TestCase):
         for path in controls:
             self.check({'io-controls'}, edit=[path])
         # A script that a control starts now, although it did not before.
+        temporal = (select['ROOT'] / 'scripts/temporal.sh').read_text()
         self.check({"liveness"}, edit=["scripts/temporal.sh"], add=["scripts/brand-new.py"],
-                   texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
+                   texts={"scripts/temporal.sh": temporal + "\npython3 scripts/brand-new.py\n"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
         self.check(WEAK | {"atomic-cuts", "models", "genmc"}, edit=["scripts/memory.sh"])
