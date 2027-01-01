@@ -114,19 +114,10 @@ impl Outbound {
         /* HAS_ROOM */
     }
 
-    fn reserve_keys(&mut self, count: usize) -> (r: Result<(), Error>)
-        requires old(self).role == Role::Server ==> old(self).keys.0@.len() == 0,
-        ensures *final(self) == (Outbound { keys: final(self).keys, ..*old(self) }),
-            old(self).role == Role::Server ==> final(self).keys.0@.len() == 0 && r is Ok,
-            r is Ok && old(self).role == Role::Client ==> final(self).keys.0@.len() >= count,
-    {
-        /* RESERVE */
-    }
-
     // A message is accepted whole, behind everything accepted before it, or not at all.
     fn queue(&mut self, payload: Payload, Ghost(chunk): Ghost<Chunk>) -> (r: Result<(), Error>)
         requires old(self).wf(&chunk), payload.bytes().len() <= usize::MAX - 14,
-            // A server never stores a masking key: reserve adds none, encoding only takes.
+            // A server never stores a masking key.
             old(self).role == Role::Server ==> old(self).keys.0@.len() == 0,
             old(self).in_flight + old(self).frames.queue@.len() <= usize::MAX,
         ensures final(self).wf(&chunk),
@@ -140,6 +131,35 @@ impl Outbound {
             },
     {
         /* QUEUE */
+    }
+
+    // Only right after has_room: production calls this from queue and from send.
+    fn queue_checked(&mut self, payload: Payload, Ghost(chunk): Ghost<Chunk>) -> (r: Result<(), Error>)
+        requires old(self).wf(&chunk), payload.bytes().len() <= usize::MAX - 14,
+            old(self).role == Role::Server ==> old(self).keys.0@.len() == 0,
+            old(self).shutdown.stop is None, !old(self).frames.closing, old(self).accepted < u64::MAX,
+        ensures final(self).wf(&chunk),
+            old(self).role == Role::Server ==> r is Ok,
+            r is Err ==> final(self).frames == old(self).frames && final(self).accepted == old(self).accepted,
+            r is Ok ==> {
+                &&& final(self).accepted == old(self).accepted + 1
+                &&& exists|keys: Seq<[u8; 4]>| final(self).frames.queue@ == old(self).frames.queue@
+                    + #[trigger] data(payload.bytes(), old(self).fragment_size as nat,
+                        payload.opcode(), keys)
+            },
+    {
+        /* QUEUE_CHECKED */
+    }
+
+    // A flush polled once commits delivery only if it was done.
+    fn first_flush(&mut self, chunk: &mut Chunk, done: bool) -> (r: bool)
+        requires old(self).wf(old(chunk)), old(chunk).sent == old(chunk).bytes@.len(),
+        ensures final(self).wf(final(chunk)), r == done,
+            !done ==> *final(self) == *old(self) && *final(chunk) == *old(chunk),
+            done ==> final(chunk).done() && final(self).delivered == old(chunk).messages
+                && final(self).shutdown == old(self).shutdown && final(self).frames == old(self).frames,
+    {
+        /* FIRST_FLUSH */
     }
 
     // Nothing is loaded over an unsent suffix or an unfinished flush.
@@ -222,10 +242,11 @@ impl Outbound {
         /* START_CLOSE */
     }
 
-    fn apply(&mut self, event: Event, Ghost(chunk): Ghost<Chunk>) -> (r: Option<Message>)
-        requires old(self).wf(&chunk), event.bounded(usize::MAX),
+    // Every event but a data message, which the session hands on itself.
+    fn apply_control(&mut self, event: Event, Ghost(chunk): Ghost<Chunk>)
+        requires old(self).wf(&chunk), event.bounded(usize::MAX), !(event is Message),
         ensures final(self).wf(&chunk), final(self).frames.queue == old(self).frames.queue,
-            r == match event { Event::Message(m) => Some(m), _ => None },
+            final(self).shutdown.failure == old(self).shutdown.failure,
             final(self).shutdown.peer_closed == (old(self).shutdown.peer_closed || event is Close),
             final(self).frames.closing == (old(self).frames.closing || event is Close),
             event is Close && !old(self).frames.closing && old(self).closing.handshake() is None
@@ -236,26 +257,119 @@ impl Outbound {
     }
 }
 
+// Received bytes other than payload of data messages in one turn of the task.
+const TURN: usize = 16 * 1024;
+
+// The scheduler: a yield wakes the task and waits; a checkpoint spends budget.
+struct Task { yields: Ghost<nat>, checkpoints: Ghost<nat> }
+impl Task {
+    #[verifier::external_body]
+    fn yield_now(&mut self)
+        ensures final(self).yields@ == old(self).yields@ + 1, final(self).checkpoints == old(self).checkpoints,
+    { unimplemented!() }
+    #[verifier::external_body]
+    fn checkpoint(&mut self)
+        ensures final(self).checkpoints@ == old(self).checkpoints@ + 1, final(self).yields == old(self).yields,
+    { unimplemented!() }
+}
+
+struct Wakes { count: Ghost<nat> }
+impl Wakes {
+    #[verifier::external_body]
+    fn wake(&mut self)
+        ensures final(self).count@ == old(self).count@ + 1,
+    { unimplemented!() }
+}
+
+fn take(flag: &mut bool) -> (r: bool)
+    ensures r == *old(flag), !*final(flag),
+{
+    let r = *flag;
+    *flag = false;
+    r
+}
+
+// One poll of yield_now: it is pending once, and only after it woke its task.
+fn poll_yield(first: &mut bool, cx: &mut Wakes) -> (r: Poll<()>)
+    ensures !*final(first),
+        *old(first) ==> r is Pending && final(cx).count@ == old(cx).count@ + 1,
+        !*old(first) ==> r is Ready && final(cx).count == old(cx).count,
+{
+    /* YIELD */
+}
+
+// `&mut bytes[..end]`: the standard library's range index.
+#[verifier::external_body]
+fn prefix(bytes: &mut Vec<u8>, end: usize) -> (r: &mut [u8])
+    requires end <= old(bytes)@.len(),
+    ensures r@ == old(bytes)@.take(end as int), final(r)@.len() == end,
+        final(bytes)@ == final(r)@ + old(bytes)@.skip(end as int),
+{ unimplemented!() }
+
+// Buffers of Rust are at most isize::MAX bytes long; only buffer lengths pass here.
+#[verifier::external_body]
+fn allocated(n: usize) -> (r: usize)
+    ensures r == n, r <= isize::MAX,
+{ unimplemented!() }
+
+spec fn payload_len(message: Message) -> nat {
+    match message { Message::Binary(b) => b@.len(), Message::Text(s) => vstd::utf8::encode_utf8(s@).len() }
+}
+
+#[verifier::external_body]
+fn message_len(message: &Message) -> (r: usize)
+    ensures r == payload_len(*message), r <= isize::MAX,
+{ unimplemented!() }
+
 // The receiving side: the decoder, unread input and the wait for a message.
 struct Input { bytes: Vec<u8>, start: usize }
 enum Step { Message(Message), Again, NeedInput }
-struct Inbound { decoder: Decoder, input: Input, waited: Duration, received: Instant, ended: Option<Outcome> }
+struct Inbound { decoder: Decoder, input: Input, work: usize, waited: Duration, received: Instant, ended: Option<Outcome> }
 
 impl Inbound {
     spec fn wf(&self) -> bool {
         self.decoder.failed() is None ==> self.decoder.wf()
     }
 
-    // Input is consumed only as far as the decoder accepted it, and the limit of
-    // a message runs on across its fragments and the controls between them.
+    // Before each step: at the bound the task yields and a new turn begins, and
+    // every step spends budget.
+    fn checkpoint(&mut self, task: &mut Task)
+        ensures final(self).work < TURN,
+            *final(self) == (Inbound { work: final(self).work, ..*old(self) }),
+            final(task).checkpoints@ == old(task).checkpoints@ + 1,
+            old(self).work >= TURN ==> final(self).work == 0 && final(task).yields@ == old(task).yields@ + 1,
+            old(self).work < TURN ==> final(self).work == old(self).work && final(task).yields == old(task).yields,
+    {
+        /* CHECKPOINT */
+    }
+
+    // One step offers the decoder at most a turn of input, moves on or leaves the
+    // open phase, and charges what it took and did not turn into payload. The
+    // limit of a message runs on across its fragments and the controls between them.
     fn step(&mut self, out: &mut Outbound, Ghost(chunk): Ghost<Chunk>) -> (r: Step)
-        requires old(self).wf(), old(out).wf(&chunk), old(self).input.start <= old(self).input.bytes@.len(),
-            old(self).decoder.failed() is Some || old(self).decoder.wf(),
-        ensures final(self).wf(), final(out).wf(&chunk),
+        requires old(self).wf(), old(self).decoder.failed() is None, old(out).shutdown.failure is None,
+            old(out).wf(&chunk), old(self).input.start <= old(self).input.bytes@.len() <= isize::MAX,
+            // The checkpoint before every step.
+            old(self).work < TURN,
+        ensures
+            // A decoder error latches the connection out of the open phase.
+            final(self).decoder.failed() is None && final(self).wf() || final(out).shutdown.failure is Some,
+            final(out).wf(&chunk),
             final(self).ended == old(self).ended, final(out).frames.queue == old(out).frames.queue,
             (r is NeedInput) == (old(self).input.start == old(self).input.bytes@.len()),
             r is NeedInput ==> *final(self) == *old(self) && *final(out) == *old(out),
             final(self).waited == old(self).waited || (final(self).waited == 0 && final(self).decoder.idle()),
+            old(self).input.start <= final(self).input.start <= old(self).input.start + TURN,
+            !(r is NeedInput) && final(self).decoder.failed() is None ==> final(self).input.start > old(self).input.start,
+            final(self).work >= old(self).work,
+            final(self).decoder.failed() is None && !(r is NeedInput) ==> ({
+                let payload = match r {
+                    Step::Message(m) => payload_len(m) as int,
+                    _ => final(self).decoder.held(),
+                };
+                final(self).work - old(self).work >= old(self).decoder.held()
+                    + (final(self).input.start - old(self).input.start) - payload
+            }),
     {
         /* STEP */
     }
