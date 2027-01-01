@@ -1,5 +1,5 @@
 //! What a runtime says about itself, for the search of leaks and hangs.
-#![cfg(all(unix, not(miri)))]
+#![cfg(unix)]
 use ritsu_core_proto::{
     net::{TcpListener, TcpStream},
     runtime::{Builder, Inventory, Runtime},

@@ -1,5 +1,4 @@
 //! Sockets and timers with the real kernel.
-#![cfg(not(miri))]
 use ritsu_core_proto::{
     net::{TcpListener, TcpStream},
     runtime::{Builder, Spawner, Spread},

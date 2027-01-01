@@ -173,8 +173,9 @@ fn concurrent_home_selection_returns_a_home_of_the_same_runtime() {
     });
 }
 
-const SHORT: Duration = Duration::from_millis(5);
-const LONG: Duration = Duration::from_secs(60);
+// A worker in Miri needs longer to leave than natively.
+const SHORT: Duration = Duration::from_millis(if cfg!(miri) { 2_000 } else { 5 });
+const LONG: Duration = Duration::from_secs(if cfg!(miri) { 600 } else { 60 });
 
 /// Runs this when it is dropped.
 struct OnDrop<F: FnOnce()>(Option<F>);

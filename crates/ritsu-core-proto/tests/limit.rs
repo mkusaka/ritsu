@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-const LONG: Duration = Duration::from_secs(60);
+const LONG: Duration = Duration::from_secs(if cfg!(miri) { 600 } else { 60 });
 
 /// Ends the process instead of waiting forever.
 fn with<T>(workers: usize, limit: usize, test: impl FnOnce(&Runtime) -> T) -> T {
@@ -379,7 +379,8 @@ fn the_end_of_the_runtime_ends_every_wait() {
 #[test]
 fn the_end_of_a_scope_stops_all_its_tasks_in_a_full_runtime() {
     // More than one portion, so that a task of the runtime does the rest. It needs no place.
-    with(2, 200, |runtime| {
+    let all = if cfg!(miri) { 70 } else { 200 };
+    with(2, all, |runtime| {
         let time = Some(Duration::from_millis(20));
         let limits = Limits {
             time,
@@ -389,14 +390,14 @@ fn the_end_of_a_scope_stops_all_its_tasks_in_a_full_runtime() {
         let mut tasks = Vec::new();
         while let Ok(task) = scope.try_spawn(pending::<()>()) {
             tasks.push(task);
-            if tasks.len() == 200 {
+            if tasks.len() == all {
                 break;
             }
         }
         for task in tasks {
             assert_eq!(runtime.block_on(task), Err(JoinError::Late));
         }
-        assert_eq!(free(runtime), 200);
+        assert_eq!(free(runtime), all);
     });
 }
 
@@ -468,7 +469,9 @@ fn a_builder_refuses_what_cannot_run() {
         let error = builder.build().err().expect("this cannot run");
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
-    let runtime = Builder::new(64).build().unwrap();
+    // 64 threads take minutes in Miri.
+    let workers = if cfg!(miri) { 4 } else { 64 };
+    let runtime = Builder::new(workers).build().unwrap();
     runtime.block_on(runtime.spawn(async {})).unwrap();
 }
 

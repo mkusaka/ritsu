@@ -1,5 +1,4 @@
 //! Several receivers of one source, as the kernel and `source.rs` use `readiness.rs`.
-#![cfg(not(miri))]
 use ritsu_check::{check, Call, Dropped, Generate, Ledger, Rng, Spec, Subject};
 use std::collections::VecDeque;
 

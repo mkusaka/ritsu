@@ -21,16 +21,22 @@ long as it liked, and hold a blocked send past its limit. Both are fixed.
 
 Ritsu does not enforce these, so the program must.
 
+Rows marked **New core** in this and the next two sections depended on the
+present core. They were checked again on 2027-01-01 at `a7e91fa6`, shared queue
+layout, with the runs named in the
+[runtime audit](security-runtime.md#rows-checked-again-on-the-new-core). The
+named tests pass there. An "open" row is not closed by the replacement.
+
 | Use | What Ritsu does not do | What to do |
 | --- | --- | --- |
 | Fetch a URL that a user chose | `Origin::host()` is the text of the URL. It does not say which address the system will connect to, and a redirect names a new host | Decide on resolved addresses, not on the text. Implement `Connect`: resolve, refuse every address that is not allowed, and connect only to the ones that were checked. The client asks the connector for each new connection, also after a redirect, and `HttpsConnector` can wrap it. Leave `max_redirects` at 0 if you do not need it. A filter on `TcpConnector` is proposed |
 | Follow redirects of PUT or DELETE | After 301 and 302 both keep their method, also to another origin. Credentials are removed, and a request with a body is not sent to another origin | Leave `max_redirects` at 0 for such requests and decide on each `Location` |
 | Choose a resource by the path of a request | The server neither decodes nor normalizes a path | Accept known paths and refuse the rest, see [paths](../crates/ritsu-http/README.md#paths) |
 | Log a request | `Debug` hides the usual credentials. It shows other fields, such as an API key, `Sec-WebSocket-Protocol` and the query in `Referer` or `Location` | `Headers::mark_sensitive` for each field that carries a secret |
-| Serve peers from `LocalExecutor` or `#[ritsu::main]` without `workers` | A panic of one task unwinds `run_until`, which ends all of them | Serve on a `Runtime`, which contains the panic. Whether `LocalExecutor` should do the same is open |
+| Serve peers from `LocalExecutor` or `#[ritsu::main]` without `workers` | A panic of one task unwinds `run_until`, which ends all of them | Serve on a `Runtime`, which contains the panic. Whether `LocalExecutor` should do the same is open. **New core:** open, unchanged: `LocalExecutor` of `proto` keeps the task queue of `ritsu`, and `panic_retires_task_and_executor_remains_usable` passes on it |
 | A WebSocket server that only sends | A blocked send can service control frames, but sending alone does not keep the receive path running | Keep receiving, on a split connection if necessary |
 | Fetch https URLs with `platform_client_config` on macOS | The system may block the thread while it checks a certificate, and no timeout can interrupt that | `webpki_client_config` in a server |
-| Accept connections in a loop of your own | `accept` returns errors that pass, such as a full descriptor table. Ending the loop ends the server, and trying again at once uses a whole CPU | Pause after an error, as `ritsu_http::serve` does |
+| Accept connections in a loop of your own | `accept` returns errors that pass, such as a full descriptor table. Ending the loop ends the server, and trying again at once uses a whole CPU | Pause after an error, as `ritsu_http::serve` does. **New core:** open: its `accept` returns the errors as well |
 | Open files below a directory | No call confines a path to a directory or refuses links | Build names from an allowed alphabet, and keep the directory out of the reach of others |
 | Listen on a Unix socket | The permissions are those of the directory, and there is no call for the identity of the peer | A directory that only the intended users can enter |
 | Treat a datagram as a whole message | One that is longer than the buffer is cut, and its length looks ordinary | A buffer one byte larger than the longest message. Refuse a datagram that fills it |
@@ -49,10 +55,10 @@ default. These do not have one yet.
 | Where | Missing | Until then |
 | --- | --- | --- |
 | `Supervisor` | A limit on children; the default grace period is already one minute | Set `ChildSpec::grace` as needed. Do not start a child for each peer |
-| `LocalExecutor::spawn_local`, `FutureSet` | A limit on tasks | Take a permit of a `Semaphore` before each one |
+| `LocalExecutor::spawn_local`, `FutureSet` | A limit on tasks | Take a permit of a `Semaphore` before each one. **New core:** open: neither `LocalExecutor` nor local tasks on a worker have a limit, and the limit of a runtime does not count the latter (`local_tasks_need_no_place`) |
 | Name resolution | A bound on how long a running system lookup occupies a thread; the caller's [30 s deadline](dial.md#3-cancellation-and-accounting) does not interrupt it | Limit concurrent peer lookups, counting jobs still running after timeout, not just callers |
-| `SocketBuilder::connect` | A deadline of its own, or a word that there is none | Put it into `ritsu::time::timeout` |
-| New core | Limits are off unless set | It is not used by a shipped crate. A condition of the [replacement](#replacement-of-the-task-core) |
+| `SocketBuilder::connect` | A deadline of its own, or a word that there is none | Put it into `ritsu::time::timeout`. **New core:** open: its `SocketBuilder::connect` has none either |
+| New core | Limits are off unless set | It is not used by a shipped crate. A condition of the [replacement](#replacement-of-the-task-core). **New core:** open: still off unless set (`Builder::new` in ritsu-core-proto/src/runtime.rs) |
 
 ## Fixed
 
@@ -60,25 +66,25 @@ Each test failed before the fix, unless the row says otherwise.
 
 | Defect | Test or commit |
 | --- | --- |
-| An unfinished WebSocket message had no time limit, also during a blocked send ([0227](decisions.md)) | `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished` |
-| Input of the peer kept a blocked WebSocket write past `send_timeout`. Found while fixing the row above | `input_does_not_extend_the_time_of_a_blocked_write` |
-| A client could hold an HTTP/1.1 connection for ever with a request now and then, and a body had no total time ([0229, 0230](decisions.md)) | `a_connection_that_is_never_idle_ends_with_an_announced_close`, `the_default_configuration_bounds_the_whole_time_of_a_body` |
+| An unfinished WebSocket message had no time limit, also during a blocked send ([0227](decisions.md)) | `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`. **New core:** open until `ritsu` uses it, see [protocols](security-protocols.md#the-new-core) |
+| Input of the peer kept a blocked WebSocket write past `send_timeout`. Found while fixing the row above | `input_does_not_extend_the_time_of_a_blocked_write`. **New core:** open, as above |
+| A client could hold an HTTP/1.1 connection for ever with a request now and then, and a body had no total time ([0229, 0230](decisions.md)) | `a_connection_that_is_never_idle_ends_with_an_announced_close`, `the_default_configuration_bounds_the_whole_time_of_a_body`. **New core:** open, as above |
 | `Upgrade::protocol` could carry line breaks into a response head ([0228](decisions.md)) | A `compile_fail` example on `Upgrade` |
 | `Debug` in ritsu-ws showed subprotocols, in more types than first reported | `client_requests_hide_credentials`, `server_heads_hide_credentials`, `a_negotiated_subprotocol_is_hidden` |
 | `Url::parse` kept dot segments that `Url::join` removed ([0222](decisions.md)) | `urls_split_into_origin_and_target`, `references_resolve_against_the_current_url` |
 | The default `read_append` panicked or wrapped with a huge limit. `BufReader` held the limit in memory while idle ([0221](decisions.md)) | `a_limit_beyond_the_memory_is_an_error`, `appending_takes_no_memory_for_the_limit` |
 | `Debug` of an error printed the value that it returned ([0223](decisions.md)) | `debug_of_an_error_hides_the_returned_value` |
-| New core: source numbers ended for good after 2^40. They now start again ([0219](decisions.md)) | `sources_can_be_added_after_the_last_number` |
-| New core: waiter numbers repeated after 2^32. Besides, a waiter without a ticket reused the number before it, so a late ticket could remove it without any repeat ([0220](decisions.md)) | `an_old_number_never_names_a_later_waiter`, `an_old_ticket_does_not_take_out_one_that_waits_alone` |
-| New core on macOS: streams from `connect` and `pair` could raise SIGPIPE. Accepted ones could not, unlike the review said | `no_unix_stream_raises_a_signal` |
-| New core: the panic of a waker reached another task when a registration failed | `a_waker_that_panics_at_a_refused_source_harms_nobody_else` |
-| New core: a kernel without memory for a wait ended the process | `a_wait_can_end_early_for_a_signal_or_without_memory` |
-| New core: no test aborted a local task from another thread. No defect, the test passed at once | `a_local_task_aborted_from_another_thread_ends_on_its_worker` |
+| New core: source numbers ended for good after 2^40. They now start again ([0219](decisions.md)) | `sources_can_be_added_after_the_last_number`. **New core:** passes |
+| New core: waiter numbers repeated after 2^32. Besides, a waiter without a ticket reused the number before it, so a late ticket could remove it without any repeat ([0220](decisions.md)) | `an_old_number_never_names_a_later_waiter`, `an_old_ticket_does_not_take_out_one_that_waits_alone`. **New core:** both pass |
+| New core on macOS: streams from `connect` and `pair` could raise SIGPIPE. Accepted ones could not, unlike the review said | `no_unix_stream_raises_a_signal`. **New core:** passes |
+| New core: the panic of a waker reached another task when a registration failed | `a_waker_that_panics_at_a_refused_source_harms_nobody_else`. **New core:** passes |
+| New core: a kernel without memory for a wait ended the process | `a_wait_can_end_early_for_a_signal_or_without_memory`. **New core:** passes |
+| New core: no test aborted a local task from another thread. No defect, the test passed at once | `a_local_task_aborted_from_another_thread_ends_on_its_worker`. **New core:** passes |
 | The plan for the new core did not repeat the audits | [Security at rehearsal](task-core-stage2.md#security-at-rehearsal), `scripts/audit-tests.py` |
 | No fuzz target for the server connection and the TLS handshake, one input length for all, HTTP/2 corpora not replayed on stable | `a78dfdd5`, `c8037fdf`, `de7e1388` |
 | No fuzz target for `ClientConnection` and redirects. No defect found | [Target](../fuzz/fuzz_targets/http_client.rs) `http_client`, replayed by [client_exchanges](../crates/ritsu-http/tests/client_exchanges.rs) |
 | `ritsu-http-proto` exported the unfinished `h2` to everyone. It now needs the feature `unstable-h2` ([0243](decisions.md)) | No test: the crates that ship build without it |
-| The new core ran under Miri only in a workflow started by hand, unlike the review said ("never"). Changes now select it, under both borrow models | `c96adb9f` |
+| The new core ran under Miri only in a workflow started by hand, unlike the review said ("never"). Changes now select it, under both borrow models | `c96adb9f`. **New core:** `suites / miri-proto` passed at `a7e91fa6`, see [runtime rows](security-runtime.md#rows-checked-again-on-the-new-core) for what it leaves out |
 | CI: two downloads without a digest, one action by tag, free choice of a runner by input | `646b56d5` |
 | CI: a contributor with one merged change could run workflows without approval | Setting changed on 2026-12-30, every outside contributor needs approval for [each run](ci.md) |
 
@@ -95,14 +101,16 @@ for this page.
 The conditions are in [security at rehearsal](task-core-stage2.md#security-at-rehearsal).
 Three points add to them:
 
-- If a later `spawn` returns only a handle, preserve fallible submission and
-  require applications to bound work from untrusted input. The switch does not
-  add a default per-connection scope or cancel detached tasks. [Opt-in limits
-  and what remains unbounded](accept-scope.md#what-is-bounded-today) are separate.
+- Preserve fallible submission and require applications to bound work from
+  untrusted input. No default connection scope or cancellation of detached
+  tasks ships with this switch, and `max_connection_age` stays one hour.
+  [Opt-in limits and what remains unbounded](accept-scope.md#what-is-bounded-today)
+  are separate.
 - Started tasks move between workers. Every proof and test that relied on "only the owner
   polls or destroys" needs its new argument first, with Miri and Loom on the moved code.
+  The runtime rows on this are checked again. The code has not moved yet.
 - `ritsu-core-proto` enables `internals` of `ritsu` for whoever depends on it. Give the
-  core a hidden path of its own.
+  core a hidden path of its own. **New core:** open, ritsu-core-proto/Cargo.toml still does.
 
 ### Limits for each connection, and tenants
 

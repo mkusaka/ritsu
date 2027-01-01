@@ -1,6 +1,5 @@
 //! Sockets of `ritsu` in tasks of this core. They report to the driver of `ritsu`, which wakes a
 //! task as any other thread does. On Windows there are no others.
-#![cfg(not(miri))]
 use ritsu::io::{TcpListener, TcpStream, UdpSocket};
 use ritsu_core_proto::{
     runtime::{Builder, Runtime, Spawner},
