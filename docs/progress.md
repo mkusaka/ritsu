@@ -5006,3 +5006,19 @@ three old selector expectations: the HTTP links now depend on Tokio I/O and
 HTTP serving code, and suite selection conservatively matches the demo's
 `server.rs` by basename as well. The targeted selector tests passed with
 the corrected expectations.
+
+## 2027-01-02 — HTTP/2 and WebSocket adapter links
+
+`python3 scripts/http-links.py` now also checks the HTTP/2
+[driver adapters](http2-output-proof.md#driver-links), and
+`python3 scripts/ws-links.py` the WebSocket
+[session bookkeeping](websocket-proof.md#session-links). Both require listed
+wrong edits to fail. The only production change is a precondition in the
+annotation of the HTTP/2 output: no frame head is offered without its body.
+No false claim about production behavior was found.
+
+Trusted: streams, mutexes, the identity of each mailbox, wake delivery,
+destructors and the lowering of `async`. Source cuts only compare text. The
+projections rewrite two comparisons that the verifier cannot specify. Next:
+the WebSocket queue, control and decode links need new projections when the
+turn bound on `perf/websocket-fragments` lands.
