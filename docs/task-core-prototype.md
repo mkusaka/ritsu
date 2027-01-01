@@ -228,6 +228,7 @@ and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
 | Proof PCell (missed drop) | 1 | 112.8 | 128.7 (128.6–132.3) | 1 | 32 / 7 | 2,121 / 394 |
 | Mutex take and restore | 0 | 136.8 | 161.7 (161.4–162.2) | 2 | 48 / 11 | 2,704 / 488 |
 | AtomicCell pointer | 2 | 112.8 | 129.3 (128.7–130.4) | 1 | 32 / 7 | 2,130 / 394 |
+| Atomic box take | 0 | 144.8 | 162.3 (161.8–162.4) | 2 | 45 / 9 | 2,607 / 419 |
 
 **0452 — Box only the future.** `git apply perf/task-cell/boxed.patch`. Expected a
 second allocation, ≥16 B more resident, unchanged RMW and ≤10% extra turn instructions.
@@ -285,6 +286,23 @@ are the Send and Sync impls (47–48) and in-place drop (346–347); the raw bor
 pin are still ours. The model keeps the original instrumented cell. This is a real
 two-site, one-allocation build but **relocation, not a stronger invariant**. Do not add
 a production dependency and a second model adapter for it.
+
+**0456 — Lock-free future slot.** `git apply perf/task-cell/atomic.patch`. Same extra
+experiment dependency as 0455. The runner takes `Option<Pin<Box<F>>>` out of an
+`AtomicCell` and puts it back only on Pending, with exactly the wake rule of 0454.
+A compile-time assertion requires a lock-free slot. No spin for an empty slot: that
+would violate the right and aborts instead. This does not make the whole task lock-free.
+Output and waker still use short mutex sections. Besides the box and mutex sites above,
+count five in AtomicCell: the three of 0455 and the call and implementation of
+`atomic_swap` (195, 1141). `store` swaps too because the box needs drop (171–174).
+The model substitute uses a mutex, not evidence for the native exchange.
+
+Predicted two allocations, ≥16 B extra resident, 9 turn RMW and >10% more spawn work.
+The allocation test failed (97 B requested); the other five cost, 23 runtime and three
+history tests passed. Compared with 0454, the turn saved two RMW but the dedicated slot
+added eight live bytes. Compared with control, turn instructions rose only 6% but spawn
+instructions rose 22% and RSS 26%. This beats 0165 on **turn RMW alone** (9 vs 10);
+there is no claim of a cross-architecture speedup.
 
 ### Pins in Verus
 

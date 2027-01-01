@@ -488,6 +488,7 @@ row itself only when new evidence confirms or refines it.
 | 0453 | 2027-01-02 | Compile the proof PCell as the native Send task cell | rejected | One allocation and 7 RMW per turn survived erasure, but the final waker dropped the future zero times instead of once. | [Last release](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 | 0454 | 2027-01-02 | Move a pinned box through short task-cell mutex sections | rejected | No task unsafe remained here, but a small sleeper took 161.7 vs 129.3 resident bytes and a turn 11 vs 7 RMW. | [Handoff](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 | 0455 | 2027-01-02 | Use AtomicCell as a Sync container without atomic updates | rejected | Two native sites and the same 32 and 7 RMW only move the Sync contract to a direct dependency and leave exclusive access to us. | [Pointer](task-core-prototype.md#unsafe-code-and-its-alternatives) |
+| 0456 | 2027-01-02 | Take a concrete pinned box from a lock-free option while polling | rejected | The safe turn needs 9 rather than 11 RMW with mutex handoff, but spawn needs 22% more instructions than typed rights and a sleeper 26% more resident memory. | [Atomic box](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 
 ## Sources that disagree
 

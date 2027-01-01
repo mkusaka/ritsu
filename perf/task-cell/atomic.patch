@@ -1,0 +1,286 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1106,6 +1106,7 @@
+ name = "ritsu-core-proto"
+ version = "0.1.0"
+ dependencies = [
++ "crossbeam-utils",
+  "loom",
+  "pin-project-lite",
+  "ritsu",
+--- a/crates/ritsu-core-proto/Cargo.toml
++++ b/crates/ritsu-core-proto/Cargo.toml
+@@ -48,6 +48,7 @@
+ required-features = ["counters"]
+
+ [dependencies]
++crossbeam-utils = "=0.8.23"
+ pin-project-lite = "0.2"
+ # Named in src/base.rs only.
+ ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
+--- a/crates/ritsu-core-proto/src/task/cell.rs
++++ b/crates/ritsu-core-proto/src/task/cell.rs
+@@ -1,7 +1,5 @@
+-//! The memory of a task that is neither atomic nor constant. The access to a cell and its
+-//! `Sync` are two of the three unsafe places of a task.
+-#![allow(unsafe_code)]
+-use crate::sys::cell::UnsafeCell;
++//! Measurement only: check each short access.
++use crate::sys::sync::Mutex;
+
+ /// The place of a value, to tell tasks apart.
+ pub(crate) fn address<T>(of: &T) -> usize {
+@@ -32,15 +30,11 @@
+     }
+ }
+
+-pub(crate) struct Cell<T>(UnsafeCell<T>);
+-
+-// SAFETY: the value is reached through `Owned` only. That exists once at a time, on
+-// any thread, so the value moves between threads but is never shared.
+-unsafe impl<T: Send> Sync for Cell<T> {}
++pub(crate) struct Cell<T>(Mutex<T>);
+
+ impl<T> Cell<T> {
+     pub(crate) fn new(value: T) -> Self {
+-        Self(UnsafeCell::new(value))
++        Self(Mutex::new(value))
+     }
+ }
+
+@@ -56,9 +50,7 @@
+
+     #[inline(always)]
+     pub(crate) fn with<R>(&mut self, access: impl FnOnce(&mut T) -> R) -> R {
+-        // SAFETY: this is the only right to the cell, and it is borrowed exclusively
+-        // until `access` returns. The cell lives as long as the right.
+-        (self.0).0.with_mut(|value| access(unsafe { &mut *value }))
++        access(&mut (self.0).0.lock().unwrap())
+     }
+
+     /// Give the cell up.
+--- a/crates/ritsu-core-proto/src/task.rs
++++ b/crates/ritsu-core-proto/src/task.rs
+@@ -1,17 +1,4 @@
+-//! One allocation for a task: its word, its future or output, and the waker of its
+-//! handle.
+-//!
+-//! Who may touch the future, the output and the waker is a matter of types, see
+-//! [`rights`]. This file has one unsafe operation, the projection of the pin. It relies on
+-//! this:
+-//!
+-//! - The future is created inside the allocation. It is only reached through `Pin`, and
+-//!   dropped in place before its memory gets another value.
+-//! - Nobody makes a shared reference to it, not even to read a field beside it. That
+-//!   would end the borrows that the future keeps into itself.
+-//!
+-//! What Verus proves is the exclusive access. Pinning, aliasing, unwinding and leaks are
+-//! checked by Miri and by review.
++//! Measurement only: a lock-free take of a concrete box. The result and waker use mutexes.
+ #[path = "task/cell.rs"]
+ mod cell;
+ #[path = "task/rights.rs"]
+@@ -171,30 +158,26 @@
+     }
+ }
+
+-enum Stage<F, K> {
+-    Future(F),
+-    Output(Result<K, JoinError>),
+-    Empty,
+-}
+-
+-impl<F: Future, K> Running<'_, Stage<F, K>, Option<Waker>> {
+-    #[inline]
+-    #[allow(unsafe_code)]
+-    fn poll_future(&mut self, context: &mut Context<'_>) -> Poll<F::Output> {
+-        self.with(|stage| match stage {
+-            // SAFETY: the execution right is unique. The task's Arc keeps the stage
+-            // in place, and clear_future destroys a live future without moving it.
+-            Stage::Future(future) => unsafe { Pin::new_unchecked(future) }.poll(context),
+-            _ => broken(),
+-        })
+-    }
+-
+-    #[inline]
+-    fn clear_future(&mut self) {
+-        // Assignment drops the future in its original slot.
+-        self.with(|stage| *stage = Stage::Empty);
+-    }
+-}
++#[cfg(not(ritsu_model))]
++use crossbeam_utils::atomic::AtomicCell;
++
++// The models must observe the transfer, not a native atomic outside their control.
++#[cfg(ritsu_model)]
++struct AtomicCell<T>(crate::sys::sync::Mutex<T>);
++#[cfg(ritsu_model)]
++impl<T: Default> AtomicCell<T> {
++    fn new(value: T) -> Self {
++        Self(crate::sys::sync::Mutex::new(value))
++    }
++    fn take(&self) -> T {
++        mem::take(&mut *self.0.lock().unwrap())
++    }
++    fn store(&self, value: T) {
++        *self.0.lock().unwrap() = value;
++    }
++}
++
++type Stage<K> = Option<Result<K, JoinError>>;
+
+ #[cfg(kani)]
+ #[path = "task/kani_pin.rs"]
+@@ -203,8 +186,8 @@
+ /// `K` keeps the output of `F`.
+ struct Task<F, K, H> {
+     header: H,
+-    // Last, because the future can be large.
+-    cells: Cells<Stage<F, K>, Option<Waker>>,
++    future: AtomicCell<Option<Pin<Box<F>>>>,
++    cells: Cells<Stage<K>, Option<Waker>>,
+ }
+
+ /// An invariant that protects memory does not hold. Unwinding would continue with
+@@ -310,13 +293,10 @@
+     F::Output: Send + 'static,
+     H: Schedule,
+ {
+-    // Both sizes are constants, so one of the four is compiled for each future.
+-    let large_output = mem::size_of::<F::Output>() > LARGE;
+-    match (mem::size_of::<F>() > LARGE, large_output) {
+-        (false, false) => allocate::<F, F::Output, H>(future, header),
+-        (true, false) => allocate::<_, F::Output, H>(Box::pin(future), header),
+-        (false, true) => allocate::<F, Box<F::Output>, H>(future, header),
+-        (true, true) => allocate::<_, Box<F::Output>, H>(Box::pin(future), header),
++    if mem::size_of::<F::Output>() > LARGE {
++        allocate::<F, Box<F::Output>, H>(future, header)
++    } else {
++        allocate::<F, F::Output, H>(future, header)
+     }
+ }
+
+@@ -327,8 +307,17 @@
+     K: Keep<F::Output>,
+     H: Schedule,
+ {
+-    let (cells, token) = Cells::new(Stage::Future(future), None);
+-    let task = Arc::new(Task::<F, K, H> { header, cells });
++    #[cfg(not(ritsu_model))]
++    const {
++        assert!(AtomicCell::<Option<Pin<Box<F>>>>::is_lock_free())
++    };
++    let future = AtomicCell::new(Some(Box::pin(future)));
++    let (cells, token) = Cells::new(None, None);
++    let task = Arc::new(Task::<F, K, H> {
++        header,
++        future,
++        cells,
++    });
+     // The cells stay here until the last reference is gone.
+     let side = task.cells.side(token);
+     let handle = Handle {
+@@ -352,10 +341,11 @@
+     /// Destroy the future, publish the result and deliver it.
+     fn finish(
+         &self,
+-        mut running: Running<'_, Stage<F, K>, Option<Waker>>,
++        running: Running<'_, Stage<K>, Option<Waker>>,
++        future: Pin<Box<F>>,
+         mut result: Result<K, JoinError>,
+     ) {
+-        let destroyed = catch_unwind(AssertUnwindSafe(|| running.clear_future()));
++        let destroyed = catch_unwind(AssertUnwindSafe(|| drop(future)));
+         if let Err(panic) = destroyed {
+             if matches!(result, Err(JoinError::Panicked(_))) {
+                 // The first panic is the cause.
+@@ -367,7 +357,7 @@
+         }
+         let mut later = Later::default();
+         let store = |retired| later = self.header.finished(retired);
+-        let (waker, stage) = running.end(Stage::Output(result), store);
++        let (waker, stage) = running.end(Some(result), store);
+         // Each of these can block. Whoever waits for this task comes first, then those who wait for
+         // its place, and then the output that nobody waits for.
+         if let Some(waker) = waker {
+@@ -381,8 +371,8 @@
+ }
+
+ /// Only an output can be here, and that may move.
+-fn take<F, K>(mut stage: Owned<'_, Stage<F, K>>) -> Stage<F, K> {
+-    stage.with(|stage| mem::replace(stage, Stage::Empty))
++fn take<K>(mut stage: Owned<'_, Stage<K>>) -> Stage<K> {
++    stage.with(Option::take)
+ }
+
+ impl<F, K, H> Wake for Task<F, K, H>
+@@ -440,9 +430,10 @@
+     }
+
+     fn run(self: Arc<Self>) -> Option<Runnable<H>> {
+-        let (mut running, cancel) = self.cells.begin();
++        let (running, cancel) = self.cells.begin();
++        let mut future = self.future.take().unwrap_or_else(|| broken());
+         if cancel {
+-            self.finish(running, Err(self.header.aborted()));
++            self.finish(running, future, Err(self.header.aborted()));
+             return None;
+         }
+         // Only successful Begin, never a cancellation turn. The header type is
+@@ -451,17 +442,19 @@
+         let _measurement = crate::metrics::poll(&self.header);
+         let waker = Waker::from(self.clone());
+         let mut context = Context::from_waker(&waker);
+-        let polled = catch_unwind(AssertUnwindSafe(|| running.poll_future(&mut context)));
++        let polled = catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut context)));
+         #[cfg(feature = "metric-times")]
+         crate::metrics::end_turn(_measurement);
+         match polled {
+             Ok(Poll::Pending) => {
++                // Put the box back before a wake can win the next turn.
++                self.future.store(Some(future));
+                 let kept = running.pause();
+                 return kept.then(|| Runnable(Some(self)));
+             }
+-            Ok(Poll::Ready(output)) => self.finish(running, Ok(K::keep(output))),
++            Ok(Poll::Ready(output)) => self.finish(running, future, Ok(K::keep(output))),
+             Err(panic) => {
+-                self.finish(running, Err(JoinError::Panicked(panicked(panic))));
++                self.finish(running, future, Err(JoinError::Panicked(panicked(panic))));
+             }
+         }
+         None
+@@ -469,7 +462,8 @@
+
+     fn cancel(&self) {
+         let (running, _) = self.cells.begin();
+-        self.finish(running, Err(self.header.aborted()));
++        let future = self.future.take().unwrap_or_else(|| broken());
++        self.finish(running, future, Err(self.header.aborted()));
+     }
+ }
+
+@@ -564,11 +558,8 @@
+     fn is_finished(&self) -> bool;
+ }
+
+-fn output<F, K: Keep<T>, T>(stage: Owned<'_, Stage<F, K>>) -> Result<T, JoinError> {
+-    match take(stage) {
+-        Stage::Output(output) => output.map(K::give),
+-        _ => broken(),
+-    }
++fn output<K: Keep<T>, T>(stage: Owned<'_, Stage<K>>) -> Result<T, JoinError> {
++    take(stage).unwrap_or_else(|| broken()).map(K::give)
+ }
+
+ impl<F, K, H> Abort for Task<F, K, H>
+--- a/perf/baseline/Cargo.lock
++++ b/perf/baseline/Cargo.lock
+@@ -413,6 +413,7 @@
+ name = "ritsu-core-proto"
+ version = "0.1.0"
+ dependencies = [
++ "crossbeam-utils",
+  "pin-project-lite",
+  "ritsu",
+  "rustix",
