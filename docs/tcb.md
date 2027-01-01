@@ -791,7 +791,10 @@ atomic condition-variable registration on unlock; and a wake request that
 reaches an existing waiter. `lookout_park` explores two departures with
 these transitions. `counters` tests idle rest and the first socket after
 it. The native `lookout` tests use the real queue, monotone clock and
-scheduler, including a departure with the worker watcher disabled. A
+scheduler, including a departure with the worker watcher disabled. The
+simulated runtime runs the same lookout loop with simulated time. Its timed wait
+registers the deadline with the model clock, releases the gate, yields and
+reacquires it. It does not model the native timed notification. A
 sample describes the observed relaxed turn words only. Inferring a stall
 requires timely observations and no full wrap between them. Adaptive task
 help also uses a movable hint; the offer may be stale and grants no poll

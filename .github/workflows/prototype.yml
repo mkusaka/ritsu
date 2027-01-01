@@ -117,7 +117,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
-      - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role
+      - run: cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features lazy-role,adaptive-lookout,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role,ritsu-core-shuttle/adaptive-lookout
   candidate-checks:
     if: inputs.checks && contains(inputs.runtimes, 'proto-candidate')
     strategy:
@@ -143,7 +143,8 @@ jobs:
           mkdir -p evidence
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; } > evidence/environment.txt
           python3 -B -m unittest discover -s perf -p test_replacement.py
-          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters,ritsu-core-loom/lazy-role,ritsu-core-shuttle/lazy-role --test lookout_park --test sockets --test counters --test runtime_loom --test call_loom --test runtime_shuttle --test offer_shuttle -- --test-threads 1 --nocapture | tee evidence/candidate-models.txt
+          bash scripts/lookout-model-control.sh | tee evidence/lookout-models.txt
+          cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate,counters,ritsu-core-loom/lazy-role,ritsu-core-shuttle/replacement-candidate --test lookout_park --test sockets --test counters --test runtime_loom --test call_loom --test runtime_shuttle --test offer_shuttle -- --test-threads 1 --nocapture | tee evidence/candidate-models.txt
           for layout in shared owned; do
             export RITSU_TEST_CANDIDATE_LAYOUT=$layout
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --features replacement-candidate --test lookout -- --test-threads 1 --nocapture | tee "evidence/candidate-tests-$layout.txt"

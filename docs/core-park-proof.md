@@ -197,7 +197,8 @@ race two departures with registration at demotion, including lost signals
 if the gate is split. They also race a departure with the last fast tick
 and take the slow sample, fast confirmation and help at unchanged turns.
 They model wait registration and sample order, not the kernel or elapsed time.
-The general runtime models still omit this clock thread. Pairing the
+The [simulated runtime](#one-task-behind-a-blocked-turn) runs this clock thread. The
+general Loom models omit it, because Loom has no time. Pairing the
 adapter calls, locking, sampling and actual notification remain
 [assumptions](tcb.md#shared-queue-lookout). Eventual visibility of an unchanged
 turn and a movable hint, progress of the sleeper and the steal under its
@@ -260,8 +261,20 @@ without help.** The model repeats the clock rules, assumes an eligible
 look observes a fixed turn and abstracts a lookout request as immediate
 help; it does not check the Rust text, wake routing or queue locking. `a_worker_whose_naps_hide_from_the_lookout_still_helps` in
 [lookout.rs](../crates/ritsu-core-proto/src/runtime/lookout.rs) runs the production loop with a lookout that never sees a sleeper: 100 naps
-brought no help before the repair. This is not a Verus proof, because the looks are in the loop of the runtime and not in `duty.rs`, and
-the claim needs time and a fair scheduler.
+brought no help before the repair.
+
+**Runtime model.** With `ritsu-core-shuttle/replacement-candidate` the general Shuttle suite uses
+shared queues, the candidate's adaptive cadence and `Duty::new(.., false)` at the default `watch`.
+It runs the same worker and lookout loops with simulated time. Two workers and one lone movable task
+suffice to exercise each source of help: a sleeping helper woken by the lookout, a pinned task keeping
+the helper busy, and a helper that naps after its patrol deadline passes in a turn. The busy test counts
+turns for two looks with 100 µs turns and no socket or timer; the nap test advances time only during
+a turn, so a late lookout sample can still race a nap.
+[Three controls](../scripts/lookout-model-control.sh) must fail their corresponding case: a silent
+lookout, no busy patrol, and the old rule that moves the deadline after a nap. The suite still uses
+`watch(None)` in lost-wake cases so neither the lookout nor patrol can mask a lost wake.
+Shuttle samples thread orders under sequential consistency. Its timed wait may return early after a
+yield; it does not check native timed-wait notification or establish the elapsed-time bound.
 
 **Measured** on 2027-01-01 in a Linux ARM64 container with 4 CPUs on a loaded Mac: two workers, one blocked with a lone task, the other with a
 pinned task that another thread wakes. Six rounds of 100 waits with the arms in turn, medians of the rounds, p50 / p99 in ms. The p99

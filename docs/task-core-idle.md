@@ -7,7 +7,8 @@ turn and who waits for events.
 **In short:** the rules and their order are proved on the production text, for any number of workers and
 every order of their steps, from the look at the queue to the ring that ends a sleep. What each single step does with
 a queue or the kernel, and that time passes, is assumed. No
-bound in milliseconds is proved.
+bound in milliseconds is proved. With `adaptive-lookout` and the default watch interval,
+no sleeping worker holds the watch; see the table.
 
 ## Proved on the production text
 
@@ -17,7 +18,7 @@ Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled.
 | Claim | In words |
 | --- | --- |
 | No wake is lost | While a worker sleeps and has a task in its queue, its token is set, or a thread still has to look at its bit or to set the token. This holds for every sleep, also for a worker that ends and without a watcher |
-| Somebody looks after long turns | While a worker is awake and another one sleeps by the rules, some sleeper has a limit, or somebody is on the way to give one |
+| Somebody looks after long turns, **only with the worker watcher** | While a worker is awake and another one sleeps by the rules, some sleeper has a limit, or somebody is on the way to give one. The replacement candidate has no watcher, so there this claim is empty and [the lookout and two looks](core-park-proof.md#who-helps-a-task-behind-a-blocked-turn) stand in for it. The other claims hold for both |
 | Events are noticed | While there are sources or timers and nobody waits for them, a worker is not parked, or is told, or whoever added one still has to look |
 | Spare work and sleepers do not miss each other | While a worker sleeps and work in a queue is spare, the worker is about to be woken, or whoever made it spare still has to look at the sleepers, or has done so since this one fell asleep. Then a sleeper was called, or one was searching already |
 | Calls are not muted | A worker counts as searching only while it is awake, will be woken, or the call that chose it is not over |
@@ -91,7 +92,8 @@ probably is a small cost. A possible cause, not shown, is that a called worker g
 | --- | --- |
 | The look after a limit takes the task that waits (`patrol`, `steal`) | Simulation, tests with real threads |
 | How long a task waits. While the duty changes hands it can be more than one limit | Measurements |
-| A long turn in a runtime without a watcher. Only the call of another worker helps there | Nothing, by design. That mode is for tests |
+| A long turn with `watch(None)`. No worker or lookout patrols for tasks there | Nothing, by design. That mode is for tests |
+| A long turn while the lookout watches in place of a worker, as in the replacement candidate | [Bounded rule search, runtime simulation and native tests](core-park-proof.md#one-task-behind-a-blocked-turn); no Verus proof of the runtime help path |
 | Shutdown: that the workers end, and in which order | Loom, simulation |
 | The choice between sleepers, how many are called, and what that costs | Counts, measurements |
 

@@ -4760,3 +4760,21 @@ just-woken worker can be mistaken for a stalled one without transferring
 ownership twice. Nine matched pairs on one Mac added 0.155–0.254 patrols
 per reply; three pairs were inconclusive. No timing was judged. Next:
 check the exact integrated candidate on the staged replacement screens.
+
+## 2027-01-01 — Who helps a task behind a blocked turn in the replacement candidate
+
+A review found that the proved rule "somebody looks after long turns" is empty for the
+candidate, because its lookout replaces the worker watcher. Checking that found a defect: a helper
+that naps between two samples of the lookout never looked, and a lone task had no bound. Now
+the end of a nap is a look, and [two eligible looks by one helper](core-park-proof.md#one-task-behind-a-blocked-turn) suffice under the stated premises.
+Kept apart there: what Verus proves, a search of every state of the clock rules,
+Shuttle runs of the shared candidate with the lookout on, native thread tests, and
+measurements from a loaded machine. On macOS with Rust 1.101.0, the candidate's
+30 `runtime_shuttle`, 13 `lookout_park`, and 13 native `lookout` tests passed in release mode.
+`BASELINE_RUST=1.101.0 bash scripts/lookout-model-control.sh` passed the three unmodified cases
+and rejected all three controls. The first control revision could abort during teardown before
+printing the nap failure; the nap case now records the outcome and joins before asserting.
+The simulated timed wait and bounded-shutdown join exception are model-only; the native
+clock, condition wait and join behavior are unchanged.
+
+Next: does the repaired candidate keep its CPU at 5,000 replies/s on the judged hosts?

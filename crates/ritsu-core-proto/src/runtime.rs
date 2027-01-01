@@ -47,10 +47,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(ritsu_model))]
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 mod arming;
 mod inspect;
-#[cfg(not(ritsu_model))]
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 mod lookout;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
@@ -76,7 +76,7 @@ pub(crate) const LOOK_AFTER: Duration = Duration::from_micros(50);
 const WATCH: Duration = Duration::from_millis(1);
 
 fn lookout_watches(watch: Option<Duration>) -> bool {
-    cfg!(all(feature = "adaptive-lookout", not(ritsu_model))) && watch == Some(WATCH)
+    cfg!(feature = "adaptive-lookout") && watch == Some(WATCH)
 }
 
 /// A worker that leaves the event queue wakes nobody to wait there. It is usually back
@@ -224,7 +224,7 @@ pub(crate) struct Shared {
     next_source: AtomicUsize,
     #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
     parks: Box<[std::os::fd::OwnedFd]>,
-    #[cfg(not(ritsu_model))]
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     lookout: lookout::Lookout,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
@@ -604,7 +604,7 @@ struct Asleep<'a, const SWEEP: bool> {
 impl<'a, const SWEEP: bool> Asleep<'a, SWEEP> {
     fn new(shared: &'a Shared, current: &'a Current, own: &'a mut Own) -> Self {
         // Before the park CAS: the lookout must not consume a sleeper's queue ring.
-        #[cfg(not(ritsu_model))]
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         if shared.owns_events() {
             shared.lookout.enter_owner(own.me);
         } else {
@@ -667,7 +667,7 @@ impl<const SWEEP: bool> Sleeper for Asleep<'_, SWEEP> {
 
     fn kept(&mut self) -> Option<bool> {
         // Both sleep paths ask exactly once, after leave and before any user waker.
-        #[cfg(not(ritsu_model))]
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         if self.shared.owns_events() {
             self.shared.lookout.leave_owner(self.own.me);
         } else {
@@ -1412,7 +1412,7 @@ impl Shared {
         // A caller that waits for this worker also joins it. So it counts only when nothing of a user
         // is left to run.
         self.exits.leave(me, self.workers.len(), || {
-            #[cfg(not(ritsu_model))]
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             self.lookout.stop();
             self.exits.announce(self.close_events());
         });
@@ -2099,7 +2099,7 @@ impl Builder {
             driver,
             shards,
             next_source: AtomicUsize::new(0),
-            #[cfg(not(ritsu_model))]
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             lookout: lookout::Lookout::new(),
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
@@ -2138,7 +2138,7 @@ impl Builder {
         let mut runtime = Runtime {
             spawner: Spawner(homes.clone()),
             threads: Vec::new(),
-            #[cfg(not(ritsu_model))]
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             lookout: None,
         };
         for (home, me) in homes.iter().zip(places) {
@@ -2156,8 +2156,9 @@ impl Builder {
             runtime.threads.push(Some(thread?));
         }
         // Spawn last, while the builder can still report failure and before the first task.
-        #[cfg(not(ritsu_model))]
-        {
+        // A model without a watch is about lost wakes, and time stands still there.
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        if cfg!(not(ritsu_model)) || lookout_watches(self.watch) {
             runtime.lookout = Some(
                 sys::thread::Builder::new()
                     .name(format!("{}-lookout", self.name))
@@ -2237,7 +2238,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
 pub struct Runtime {
     spawner: Spawner,
     threads: Vec<Option<sys::thread::JoinHandle<()>>>,
-    #[cfg(not(ritsu_model))]
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     lookout: Option<sys::thread::JoinHandle<()>>,
 }
 
@@ -2365,7 +2366,7 @@ impl Runtime {
         let threads = self.threads.drain(..).enumerate();
         let ended = threads.filter(|(one, _)| Some(*one) != own && !stuck.contains(one));
         let ended = ended.filter_map(|(_, thread)| thread);
-        #[cfg(not(ritsu_model))]
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
         let ended = {
             if !stuck.is_empty() {
                 shared.lookout.stop();
@@ -2375,8 +2376,11 @@ impl Runtime {
                 shared.exits.announce(shared.close_events());
             }
             // A worker still owes the last exit. A lookout callback may itself drop us.
+            // It can be in such a callback for longer than the limit, and a model has none for a join.
             let lookout = self.lookout.take().filter(|thread| {
-                own.is_none() && thread.thread().id() != sys::thread::current().id()
+                (cfg!(not(ritsu_model)) || deadline.is_none())
+                    && own.is_none()
+                    && thread.thread().id() != sys::thread::current().id()
             });
             ended.chain(lookout)
         };
