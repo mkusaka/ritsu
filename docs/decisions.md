@@ -484,6 +484,7 @@ row itself only when new evidence confirms or refines it.
 | 0449 | 2027-01-01 | Skip only the inline bodies of test modules when scanning for statement swaps | adopted | Cutting off the whole file at an external test module hid 19 present-core and 33 new-core swaps in the January 1 run, with no exact earlier archived trial for 31 of them. | [Runtime swap scan](checking.md#runtime-swap-scan) |
 | 0450 | 2027-01-01 | Allow a following source line to disambiguate a repeated swap key | adopted | The lookout has two identical `drop(gate)` keys in one function, but only the local-copy swap is harmless, so that exception must not also cover the caught callback swap. | [Full Linux swap campaign](checking.md#full-linux-swap-campaign) |
 | 0451 | 2027-01-02 | Restore immediate calls for spare work during event delivery in the attempt 2 base | adopted | The one host that reproduced the x86-64 tail moved from 1.929× to 1.012× present, while ARM64 burst CPU still missed and one-CPU help p99 stayed below 3 ms in the three-host pilot. | [Immediate pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1) |
+| 0452 | 2027-01-02 | Keep typed rights but pin every concrete Send future in a box | rejected | It removes the pin site without extra turn RMW, but costs two allocations and 144.7 vs 129.3 resident bytes per small sleeper on ARM64. | [Counts](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 
 ## Sources that disagree
 

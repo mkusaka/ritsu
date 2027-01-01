@@ -224,6 +224,16 @@ and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
 | Arm | Own unsafe sites | Live B | RSS B | Allocations | RMW | Ir |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Typed rights | 3 | 112.8 | 129.3 (129.1–129.3) | 1 | 32 / 7 | 2,130 / 394 |
+| Concrete box | 2 | 120.8 | 144.7 (144.6–144.7) | 2 | 32 / 7 | 2,337 / 395 |
+
+**0452 — Box only the future.** `git apply perf/task-cell/boxed.patch`. Expected a
+second allocation, ≥16 B more resident, unchanged RMW and ≤10% extra turn instructions.
+The resident gap was 15.4 B, just below the prediction but **11.9%** above control.
+`Pin<Box<F>>` moves without moving `F`; it needs no dyn metadata in the stage. Both
+cell sites stay. Pin creation moves to std (`alloc/src/boxed.rs:2121`), not a new crate.
+`task_cost` rejected two allocations (73 B versus 72 B requested); the other five tests,
+23 runtime tests, two original histories, 11 rights tests and eight Loom tests passed.
+No claim that boxing alone costs the three extra RMW of 0165.
 
 ### Pins in Verus
 
