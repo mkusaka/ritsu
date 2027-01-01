@@ -5,12 +5,13 @@ use crate::moving_core::{
     task::{self, Handle, JoinError, Runnable},
 };
 use std::{
-    future::{pending, poll_fn},
+    future::{pending, poll_fn, Future},
+    pin::Pin,
     sync::{
         atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst},
         mpsc, Arc, Mutex,
     },
-    task::{Poll, Wake, Waker},
+    task::{Context, Poll, Wake, Waker},
     thread,
     time::Duration,
 };
@@ -274,6 +275,107 @@ fn is_left_at_the_deadline(end: fn(Runtime) -> Result<(), super::Stuck>) -> bool
     }
     assert_eq!(error.to_string(), "tasks left to threads outside: 1");
     true
+}
+
+#[test]
+#[cfg(not(miri))]
+fn migrated_task_delivers_hostile_callbacks_on_its_new_worker() {
+    struct Notify {
+        worker: usize,
+        spawner: super::Spawner,
+        began: mpsc::Sender<(usize, usize)>,
+        resume: Mutex<mpsc::Receiver<()>>,
+        spawned: mpsc::Sender<()>,
+    }
+    impl Wake for Notify {
+        fn wake(self: Arc<Self>) {
+            let worker = current().unwrap().home.worker;
+            let tasks = self.spawner.inventory().tasks;
+            let spawned = self.spawned.clone();
+            self.spawner
+                .spawn(async move { spawned.send(()).unwrap() })
+                .detach();
+            self.began.send((worker, tasks)).unwrap();
+            self.resume.lock().unwrap().recv_timeout(LONG).unwrap();
+            assert_eq!(worker, self.worker);
+            panic!("join wake panic must not unwind the worker");
+        }
+    }
+    within(|| {
+        let runtime = runtime();
+        let spawner = runtime.spawner();
+        let (polled, first) = mpsc::channel();
+        let (blocked, pinned) = mpsc::channel();
+        let (unpin, wait) = mpsc::channel();
+        let (dropping, drop_started) = mpsc::channel();
+        let (finish_drop, drop_resume) = mpsc::channel();
+        let (spawned, child) = mpsc::channel();
+        let on_drop = OnDrop(Some({
+            let spawner = spawner.clone();
+            let spawned = spawned.clone();
+            move || {
+                spawner
+                    .spawn(async move { spawned.send(()).unwrap() })
+                    .detach();
+                dropping.send(current().unwrap().home.worker).unwrap();
+                drop_resume.recv_timeout(LONG).unwrap();
+                panic!("migrated future destructor");
+            }
+        }));
+        let mut begin = Some((polled, blocked, wait));
+        let mut handle = runtime.spawn(poll_fn(move |cx| {
+            let _ = &on_drop;
+            if let Some((polled, blocked, wait)) = begin.take() {
+                spawn_local(async move {
+                    blocked.send(()).unwrap();
+                    wait.recv_timeout(LONG).unwrap();
+                })
+                .detach();
+                polled
+                    .send((current().unwrap().home.worker, cx.waker().clone()))
+                    .unwrap();
+                Poll::Pending
+            } else {
+                Poll::Ready(7)
+            }
+        }));
+        let (initial, task_waker) = first.recv_timeout(LONG).unwrap();
+        pinned.recv_timeout(LONG).unwrap();
+        let (began, woken) = mpsc::channel();
+        let (finish_wake, resume) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Notify {
+            worker: 1 - initial,
+            spawner,
+            began,
+            resume: Mutex::new(resume),
+            spawned,
+        }));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut handle).poll(&mut cx).is_pending());
+        let spawner = runtime.spawner();
+        let deliver = spawner.start(
+            async move { task_waker.wake() },
+            &spawner.0[1 - initial],
+            false,
+            None,
+            false,
+            Kind::Task,
+        );
+        assert_eq!(drop_started.recv_timeout(LONG).unwrap(), 1 - initial);
+        assert!(Pin::new(&mut handle).poll(&mut cx).is_pending());
+        finish_drop.send(()).unwrap();
+        let (worker, tasks) = woken.recv_timeout(LONG).unwrap();
+        assert_eq!(worker, 1 - initial);
+        assert!(tasks > 0);
+        assert!(block_on(handle).unwrap_err().is_panic());
+        finish_wake.send(()).unwrap();
+        unpin.send(()).unwrap();
+        block_on(deliver).unwrap();
+        for _ in 0..2 {
+            child.recv_timeout(LONG).unwrap();
+        }
+        runtime.shutdown(LONG).unwrap();
+    });
 }
 
 #[test]

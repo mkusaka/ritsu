@@ -7,6 +7,15 @@ envelopes and can overlap each other. They are not added to the deletion
 subtotal. Require a live test or checker for each applicable named successor
 before removing the old input. A missing successor is a coverage gap, not a pass.
 
+### Successor checks on the shared core
+
+- `migrated_task_delivers_hostile_callbacks_on_its_new_worker` runs a future
+  on two native workers, with its first worker held in a pinned poll. Its
+  destructor and join waker re-enter the runtime, spawn, block, and panic on
+  the second worker. It checks join before and after cleanup and worker
+  survival. This is a wake-driven migration, not a proof of every steal or
+  the retired fixed driver's lookup and affinity contract.
+
 ### Fixed runtime — 2,338 whole-file lines
 
 Successor: public `runtime/public.rs` and moving `runtime`, `room`, `task`, and `closing`; run `runtime_loom`, `offer_shuttle`, `spawn`, and `worker_cleanup`. **No successor** for fixed worker affinity or advisory per-worker vacancy; that contract was retired. Verify live references before deleting any extracted step.

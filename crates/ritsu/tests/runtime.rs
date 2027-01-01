@@ -278,9 +278,8 @@ fn blocked_worker_loses_only_movable_jobs_and_regains_capacity() {
     assert_eq!(ex.run_until(other), Err(Cancelled.into()));
 }
 
-/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
 #[test]
-fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
+fn free_worker_polls_while_peer_is_blocked_and_shutdown_cleans_up() {
     let rt = Runtime::with_work_stealing(2, 2).unwrap();
     let s = rt.spawner();
     let ex = LocalExecutor::new();
@@ -311,7 +310,9 @@ fn saturated_thief_rescans_after_release_and_shutdown_cleans_up() {
     release.send(()).unwrap();
     ex.run_until(blocker).unwrap();
     rt.shutdown();
-    assert_eq!(rx.try_recv().unwrap(), thief);
+    let dropped_by = rx.try_recv().unwrap();
+    assert!(dropped_by == owner || dropped_by == thief);
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(ex.run_until(stolen), Err(Cancelled.into()));
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
     assert!(matches!(
