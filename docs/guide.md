@@ -121,7 +121,7 @@ fn main() -> std::io::Result<()> {
   `Spawner::shield` lets an admitted step continue if its caller leaves. It
   does not protect a step still waiting for admission or prevent shutdown.
   Both `shield` and `spawn_wait` need a free slot for the child. See the
-  [listener task budget](../crates/ritsu/src/runtime.rs#L294-L301).
+  [capacity and nested work](runtime.md#waiting-for-capacity).
 - Shutting down or dropping the runtime cancels outstanding tasks and joins the
   workers. It blocks the thread, and a task that never yields blocks it forever.
   See [Shutting down](#shutting-down) for the bounded forms.
@@ -207,8 +207,7 @@ assert_eq!(total, 500500);
 - Unlike Tokio's `spawn_blocking`, nothing starts until you await or poll the
   future. Dropping it after admission does not stop the closure.
 - Neither process exit nor `Runtime::shutdown_graceful` waits for the shared
-  pool. [Wait for important jobs](../crates/ritsu/src/blocking/shared.rs#L49-L67)
-  before shutdown. See [the details](runtime.md#shared-blocking-pool).
+  pool. Wait for important jobs before shutdown. See [the details](runtime.md#shared-blocking-pool).
 
 There is no `block_in_place`, because a started task cannot leave its worker. Move
 the data into the closure and return it. The
@@ -273,7 +272,8 @@ runtime.shutdown();
   and drained.
 - `spsc`, `priority`, `broadcast`, `watch`, `rendezvous` and `oneshot` are
   available as well.
-- A new sender can overtake each waiting one at most once. There is no `reserve`.
+- A new sender may take only space not reserved for overdue retries. There is no
+  public `reserve` method. See the [retry rules](fair-queue.md#who-can-take-a-unit).
 - Dropping a pending queue `recv` consumes nothing. Dropping a pending `send`
   drops its unsent value. A rendezvous receiver may already have taken it.
 - `sync::Mutex`, `RwLock` and `Semaphore` serve waiters in FIFO order. The mutex
@@ -362,7 +362,8 @@ waits for a slow reader.
   own sockets there. A worker in a long computation notices its sockets only
   between polls, so move blocking work to `blocking::spawn`. Other platforms use a fallback
   based on `async-io`.
-- Libraries that require a Tokio runtime or its I/O traits do not work directly.
+- [Adapters](coming-from-tokio.md#keep-a-library) support Tokio I/O traits, but
+  code that starts Tokio tasks still needs a Tokio runtime.
 - No tracing integration. Metrics are limited to the [diagnostics](diagnostics.md) counters.
 - The proofs cover parts of the implementation. See
   [trusted boundaries](tcb.md) before relying on them.

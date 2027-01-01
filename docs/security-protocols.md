@@ -9,6 +9,8 @@ state machine had three gaps, now fixed. No shipped server uses it yet, because
 `ritsu-http-proto::h2` has no driver. The later [design review](security-design.md) led to two gaps
 in the time limits of WebSocket connections and one in those of HTTP/1.1 connections, now fixed.
 
+The audit's no-driver status was superseded by the [private replay driver](http2-api.md); its public acceptance gate remains open.
+
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
 | Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
@@ -147,6 +149,8 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 | Another protocol on the same certificate ([RFC 9325 section 3.8](https://www.rfc-editor.org/rfc/rfc9325#section-3.8)) | Open | With ALPN on both sides a mismatch fails, `a_missing_protocol_in_common_fails_with_an_alert`. `server_config` sets none |
 
 Revocation is not checked by the helper functions of ritsu-tls.
+
+A direction that never sends data ends after 33 rekeys by the peer, with `InvalidData`.
 
 ## Dependencies
 

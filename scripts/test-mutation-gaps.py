@@ -38,6 +38,13 @@ class Gaps(unittest.TestCase):
         self.results(["a.rs:4:7: replace > with < in f"])
         self.assertEqual(self.judge(text)[1], [])
 
+    def test_a_marked_operator_distinguishes_two_on_the_same_line(self):
+        text = "same  a.rs  replace | with ^ in f  a | b [|] c  b and c are disjoint\n"
+        (self.root / "a.rs").write_text("\n    a  | b  |  c\n")
+        first = "a.rs:2:8: replace | with ^ in f"
+        self.results([first, "a.rs:2:13: replace | with ^ in f"])
+        self.assertEqual(self.judge(text)[1], [(first, ("a.rs", "replace | with ^ in f", "a [|] b | c"))])
+
     def test_a_new_survivor_or_a_changed_line_fails(self):
         self.assertEqual(len(self.judge("# nothing\n")[1]), 1)
         changed = "same  a.rs  replace > with < in f  y > 0  x is never 0\n"

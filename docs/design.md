@@ -2,7 +2,7 @@
 
 ## Scope and decisions
 
-Start with stackless, cooperative Rust futures on one owner thread. Keep the local task body pinned, including during registry growth. Only the owner may poll or destroy it. Standard wakers can travel across threads even for a local future. Separate the sendable notification path from the local future and its result. Do not let a queue lock, registry borrow or shared invariant span user poll, wake or destructor code.
+The default runtime runs stackless, cooperative Rust futures on fixed owners once polling starts. Optional [stealing](stealing.md) moves only unstarted jobs. The [replacement candidate](status.md#the-new-task-core) can move started Send tasks and is not the default. Keep the local task body pinned, including during registry growth. Only the owner may poll or destroy it. Standard wakers can travel across threads even for a local future. Separate the sendable notification path from the local future and its result. Do not let a queue lock, registry borrow or shared invariant span user poll, wake or destructor code.
 
 Use [async-task](https://github.com/smol-rs/async-task) as the reference for the separation of runnable work, wake handles and completion. Study [async-executor](https://github.com/smol-rs/async-executor) for executor boundaries and [Tokio](https://docs.rs/tokio/latest/tokio/runtime/) for scheduler fairness and shutdown. Start with FIFO and measure wake-to-poll latency before adding LIFO shortcuts. Follow [Monoio](https://github.com/monoio-rs/monoio) for owner-affine execution and [Compio](https://github.com/compio-rs/compio) for completion I/O. These are design references, not dependencies.
 
@@ -32,6 +32,6 @@ Other inputs are inert. Publication and wake delivery may take multiple concrete
 
 The Rust toolchain, standard synchronization and pinning, the verifier and its assumptions, external futures, the OS and driver contracts remain explicit boundaries. Keep a ledger of admitted facts, external bodies, unsupported features and which executable paths each proof covers. Never transfer an SC proof to a weaker implementation by changing an ordering. Keep proof-only state out of runtime hot paths.
 
-## Later I/O and scopes
+## I/O and scope contracts
 
 Use a separate operation identity for each in-flight request. Model submission, commit, cancellation request, completion and buffer reclamation independently. Return an owned buffer only after the driver reports no remaining access. Scope exit must drain children or transfer cleanup responsibility. Specify cancellation safety per operation, especially for receive, select and timeout. Use bounded admission with a lossless wake path and a bounded blocking pool for blocking work.
