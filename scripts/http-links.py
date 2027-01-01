@@ -59,8 +59,8 @@ def cut(text, expected, wrong, label):
     print(f"Pinned: {label}", flush=True)
 
 
-def verify(name, parts, controls):
-    layout = (HTTP / "proofs/support" / f"link_{name}.rs").read_text()
+def verify(name, parts, controls, crate=HTTP):
+    layout = (crate / "proofs/support" / f"link_{name}.rs").read_text()
     for key, part in parts.items():
         layout = replace(layout, "/* " + key + " */", part)
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
