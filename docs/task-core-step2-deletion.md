@@ -303,7 +303,10 @@ still checks live waiter migration and supplies a scoped foreign queue with
 manual edge delivery instead of starting the permanent driver thread. Linux
 Miri cannot register urgent-data interest; the native registration keeps it.
 The supervisor cleanup fixture uses its existing virtual clock without
-changing cleanup or report assertions.
+changing cleanup or report assertions. The seeded shutdown fixture checks
+immediate cleanup on explicit shutdown and watchdog-bounded cleanup after
+`Drop`; `a_drop_does_not_wait_for_a_thread_outside` distinguishes those
+contracts. The ledger still requires exactly one destruction of every token.
 
 Only the integrator tags `fixed-core` at `BASE`, immediately before
 publishing the final range. Do not publish a tag or perform a revert now.

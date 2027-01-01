@@ -438,11 +438,11 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/core/source/attempt.rs | attempt | `self.promoted.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu/core/source/attempt_tests.rs | cold_attempt | `current.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/core/source/attempt_tests.rs | pending | `target.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/core/source/attempt_tests.rs | promotion_keeps_current_waiters_only | `cancelled.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/core/source/attempt_tests.rs | promotion_keeps_current_waiters_only | `current.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/core/source/attempt_tests.rs | promotion_keeps_current_waiters_only | `io.promoted.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/core/source/attempt_tests.rs | promotion_keeps_current_waiters_only | `old.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
-| ritsu/core/source/attempt_tests.rs | promotion_keeps_current_waiters_only | `other.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/core/source/attempt_tests.rs | check_waiters_after_promotion | `cancelled.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/core/source/attempt_tests.rs | check_waiters_after_promotion | `current.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/core/source/attempt_tests.rs | check_waiters_after_promotion | `io.promoted.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/core/source/attempt_tests.rs | check_waiters_after_promotion | `old.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/core/source/attempt_tests.rs | check_waiters_after_promotion | `other.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/core/source/attempt_tests.rs | remove_after_edge | `other.0.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/core/source/attempt_tests.rs | remove_after_edge | `target.0.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/core/source/attempt_tests.rs | replay | `current.0.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
