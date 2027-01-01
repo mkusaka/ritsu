@@ -4919,3 +4919,24 @@ check and ending the allowance's scope before the write await gave the same
 1,387 and 1,841 bytes, below the unchanged 1,395 and 1,851 limits. Both still
 used five allocations per request. These are allocation counts, not timings;
 the full counters and remaining suites are checked by CI.
+
+## 2027-01-01 — Runtime swap scanner
+
+[The scanner repair](checking.md#runtime-swap-scan) restores 52 runtime swap
+candidates hidden by external test module declarations. Of those, 31 have
+no exact trial in the earlier archived campaigns. The scanner regression
+fails at the old cutoff and passes when only inline test bodies are skipped.
+Focused macOS runs tried both restored runtime inventories. Three new tests
+reject their exact swaps, and eight mutations fail source-order checks,
+four added here. These are generated swaps, tests and source controls, not
+proofs of callback order. Next: check the repartition with the full Linux suites.
+
+## 2027-01-01 — All seven Linux swap parts
+
+[All 14 shard artifacts](checking.md#full-linux-swap-campaign) reconcile
+against the scanner's 340 candidates. Eight previously unlisted swaps now
+fail behavioral tests, and 26 have documented dispositions. The event-role
+regression needed a parked-worker precondition and read-only descriptors
+to distinguish the two orders on Linux. The TLS fuzz harness is inherited
+from main. The regression trials are tests of exact mutations, not proofs;
+next, run Full Checks on the integrated branch.

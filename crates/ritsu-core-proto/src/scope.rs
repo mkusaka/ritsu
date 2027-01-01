@@ -617,6 +617,52 @@ mod tests {
     };
     use std::{sync::mpsc, task::Context};
 
+    #[test]
+    fn cancelling_admission_wakes_the_scope_before_retiring_the_seat_observer() {
+        struct Signals(mpsc::Sender<&'static str>);
+        impl Wake for Signals {
+            fn wake(self: Arc<Self>) {
+                self.0.send("ready").unwrap();
+            }
+        }
+        struct Retires(mpsc::Sender<&'static str>);
+        impl Wake for Retires {
+            fn wake(self: Arc<Self>) {}
+        }
+        impl Drop for Retires {
+            fn drop(&mut self) {
+                self.0.send("retired").unwrap();
+            }
+        }
+        let scope = Arc::new(Room::new(1));
+        let runtime = Arc::new(Room::new(1));
+        assert!(scope.try_take(1));
+        assert!(runtime.try_take(1));
+        let limit = Limit {
+            tasks: Some(scope.clone()),
+            bytes: None,
+            jobs: None,
+            time: None,
+        };
+        let (send, seen) = mpsc::channel();
+        let mut next = scope.take(1);
+        let waker = Waker::from(Arc::new(Signals(send.clone())));
+        assert!(Pin::new(&mut next)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        let mut seat = runtime.take(1);
+        let waker = Waker::from(Arc::new(Retires(send)));
+        assert!(Pin::new(&mut seat)
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        drop(waker);
+        drop(Place {
+            limit: Some(&limit),
+            seat: Some(seat),
+        });
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), ["ready", "retired"]);
+    }
+
     fn hour(limits: Limits) -> Limits {
         Limits {
             time: Some(Duration::from_secs(3_600)),
