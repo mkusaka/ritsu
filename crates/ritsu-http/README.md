@@ -289,9 +289,8 @@ of an https origin itself.
   was read to the end. Extra bytes after a response retire it
 - A used connection sends again only if its stream can tell that no input is
   waiting. Some adapted streams cannot, among them most of those of
-  [ritsu-compat](../ritsu-compat/README.md#behavior-to-know); over them every
-  request of the pool opens a connection, and a second send on a
-  `ClientConnection` fails
+  `ritsu-compat`; over them every request of the pool opens a connection, and a
+  second send on a `ClientConnection` fails
 - A request is repeated once at most, on a new connection, and only if the
   method is idempotent and a reused connection closed before any response byte
 - Redirects are returned unless `max_redirects` allows following them. Only an
