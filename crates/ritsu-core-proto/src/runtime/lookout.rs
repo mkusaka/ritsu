@@ -492,6 +492,100 @@ mod tests {
         block_on(owner).unwrap();
     }
 
+    #[cfg(all(feature = "replacement-candidate", not(miri)))]
+    #[test]
+    fn a_called_helper_can_run_local_work_without_searching_the_offer() {
+        use std::{sync::mpsc, thread};
+
+        const LIMIT: Duration = Duration::from_secs(10);
+        let runtime = Builder::new(3)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        let spawner = runtime.spawner();
+        let shared = spawner.shared();
+        // Drive two confirmed samples explicitly so a later real sample cannot
+        // repair the handoff before we inspect it. Worker patrols remain on.
+        shared.lookout.stop();
+        let parked = |w| {
+            let end = Instant::now() + LIMIT;
+            while !shared.driver.duty.is_parked(w) {
+                assert!(Instant::now() < end, "worker {w} did not park");
+                thread::yield_now();
+            }
+        };
+        for w in 0..3 {
+            parked(w);
+        }
+
+        let (first, registered) = mpsc::channel();
+        let (ran, local) = mpsc::channel();
+        let (finish_local, hold_local) = mpsc::channel::<()>();
+        runtime
+            .spawn(async move {
+                let mut first = Some(first);
+                crate::local::spawn_local(std::future::poll_fn(move |cx| {
+                    if let Some(first) = first.take() {
+                        first.send(cx.waker().clone()).unwrap();
+                        return Poll::Pending;
+                    }
+                    let _ = ran.send(current().unwrap().home.worker);
+                    let _ = hold_local.recv_timeout(LIMIT);
+                    Poll::Ready(())
+                }))
+                .detach();
+            })
+            .detach();
+        let waker = registered.recv_timeout(LIMIT).unwrap();
+        parked(0);
+
+        let (queued, child) = mpsc::channel();
+        let (finish_owner, hold_owner) = mpsc::channel::<()>();
+        let owner = spawner.start(
+            async move {
+                let child = Spawner::current()
+                    .unwrap()
+                    .spawn(async { current().unwrap().home.worker });
+                let _ = queued.send(child);
+                let _ = hold_owner.recv_timeout(LIMIT);
+            },
+            &spawner.0[2],
+            false,
+            None,
+            false,
+            Kind::Task,
+        );
+        let child = child.recv_timeout(LIMIT).unwrap();
+
+        let mut state = State::new();
+        state.enter();
+        state.enter();
+        let turns = std::array::from_fn::<_, 3, _>(|w| shared.workers[w].turns.load(Relaxed));
+        // No clock read on the next loop: at most the post-nap patrol runs,
+        // and this helper has not yet seen the owner's new turn.
+        assert!(!turns[0].wrapping_add(1).is_multiple_of(READ_CLOCK));
+        let owner_turn = turns[2];
+        assert_eq!(state.look(&turns, &turns), Action::Wait);
+        assert_eq!(waiting_work(owner_turn, owner_turn, true), Work::Help);
+        let mut need = shared.driver.duty.offer(Pile::behind(2, 1));
+        let claim = shared.driver.duty.call(&mut need).unwrap();
+        // This does not ring worker 0: the claim already took its asleep bit.
+        // The queued runnable is pinned, so it creates no movable offer.
+        waker.wake();
+        shared.wake(claim);
+        assert_eq!(local.recv_timeout(LIMIT).unwrap(), 0);
+        assert!(shared.driver.duty.is_parked(1));
+        assert_eq!(shared.workers[2].lock().queue.movable(), 1);
+
+        assert_eq!(state.look(&turns, &turns), Action::Wait);
+        shared.offer(Pile::behind(2, 1));
+        assert_eq!(block_on(child).unwrap(), 1);
+        assert!(!owner.is_finished());
+        finish_local.send(()).unwrap();
+        finish_owner.send(()).unwrap();
+        block_on(owner).unwrap();
+    }
+
     #[test]
     fn the_adaptive_clock_counts_the_rest_it_had() {
         for (rest, counted) in [(0, 0), (8, 8), (255, 255), (10_000, 255)] {

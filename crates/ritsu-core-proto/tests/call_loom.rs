@@ -18,7 +18,7 @@ mod metrics {
 mod marks;
 use duty::{Duty, Note, Sleeper};
 use loom::sync::Arc;
-use marks::{Me, RingAt};
+use marks::{Me, Pile, RingAt};
 
 #[test]
 fn releasing_the_role_does_not_release_the_watcher() {
@@ -163,6 +163,58 @@ fn a_claim_and_an_independent_notice_ring_once_if_parked() {
         assert!(!marks.sees_bit(me));
         assert!(marks.try_park(me));
         assert!(!marks.take_token(me));
+    });
+}
+
+#[test]
+#[should_panic(expected = "concurrent callers selected two helpers for one queue")]
+fn one_queue_offer_is_not_a_unique_search_claim() {
+    loom::model(|| {
+        let (duty, mut workers) = Duty::new(3, false);
+        let duty = Arc::new(duty);
+        let [first, second, _owner] = &mut workers[..] else {
+            unreachable!()
+        };
+        let both_parked = || {
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    let duty = duty.clone();
+                    loom::thread::spawn(move || {
+                        let mut need = duty.offer(Pile::behind(2, 1));
+                        duty.call(&mut need).and_then(|call| duty.wake(call))
+                    })
+                })
+                .collect();
+            let rings: Vec<_> = callers
+                .into_iter()
+                .filter_map(|c| c.join().unwrap())
+                .collect();
+            if let [a, b] = &rings[..] {
+                assert_ne!(a.worker, b.worker, "one seat rang twice");
+            }
+            assert!(
+                rings.len() <= 1,
+                "concurrent callers selected two helpers for one queue"
+            );
+        };
+        let wait = || {
+            duty.sleep(
+                second,
+                &mut Called {
+                    wait: Some(both_parked),
+                    waker: None::<fn()>,
+                    kept: None,
+                },
+            )
+        };
+        duty.sleep(
+            first,
+            &mut Called {
+                wait: Some(wait),
+                waker: None::<fn()>,
+                kept: None,
+            },
+        );
     });
 }
 

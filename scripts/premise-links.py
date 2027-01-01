@@ -205,6 +205,39 @@ def patrol_due():
     ])
 
 
+def help_claim():
+    runtime = "runtime.rs"
+    call = block(runtime, "fn call(&self, mut need: Option<Attend>)")
+    call = replace(call, "count(Count::Calls, 1);", "")
+    wake = block(runtime, "fn wake(&self, call: crate::marks::Wake)")
+    ring = block(runtime, "fn ring(&self, ring: RingAt)")
+    route = "{ if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); } }"
+    if " ".join(ring.split()) != route:
+        raise ValueError("review the shared ring route to the driver")
+    look = block("runtime/lookout.rs", "fn keep_watch(&self)")
+    mixed = group_after(look, "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {")
+    publish = ("drop(gate); let mut offers = help; while offers != 0 { let worker = offers.trailing_zeros() as usize; "
+               "offers &= offers - 1; self.offer(Pile::behind(worker, 1)); }")
+    offer = block(runtime, "fn offer(&self, pile: Pile)")
+    if " ".join(blank(mixed).split()).count(publish) != 1 or " ".join(offer.split()) != "{ self.call(self.driver.duty.offer(pile)); }":
+        raise ValueError("review the confirmed queue's handoff to Duty")
+    clear = block("marks.rs", "fn clear_searching(&self, me: &mut Me)")
+    if " ".join(clear.split()) != "{ mark_clear_bit(&mut &self.searching, me.worker); }":
+        raise ValueError("review the scope of the search release")
+    work = block(runtime, "fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
+    retire = block(runtime, "fn retire<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
+    normal = "}; self.driver.duty.found(place); let more = self.driver.duty.offer(Pile::behind(me, left));"
+    retirement = "{ let me = own.me; let worker = &self.workers[me]; self.driver.duty.found(place);"
+    if " ".join(blank(work).split()).count(normal) != 1 or not " ".join(blank(retire).split()).startswith(retirement):
+        raise ValueError("review the local-work and retirement releases")
+    verify("help_claim", {"CALL": call, "WAKE": wake,
+                          "FOUND": block("duty.rs", "fn found(&self, me: &mut Me)")}, [
+        ("forget a selected wake request", "self.wake(call);", "let _ = call;"),
+        ("ring even when the token did not replace a park", "self.driver.duty.wake(call)", "Some(call.0)"),
+        ("retain the claim after taking other work", "self.marks.clear_searching(me);", "let _ = me;"),
+    ])
+
+
 def stock():
     room = "room.rs"
     change = block(room, "fn change(&self, next: impl Fn(u64) -> Option<u64>) -> u64")
@@ -335,7 +368,8 @@ def timers():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    cuts = {"watch": watch, "patrol": patrol, "patrol-due": patrol_due, "stock": stock, "timers": timers}
+    cuts = {"watch": watch, "patrol": patrol, "patrol-due": patrol_due,
+            "help-claim": help_claim, "stock": stock, "timers": timers}
     parser.add_argument("cuts", choices=cuts, nargs="*", default=None)
     options = parser.parse_args()
     for cut in options.cuts or cuts:
