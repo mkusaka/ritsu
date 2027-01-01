@@ -50,6 +50,7 @@ def port(public, prototype):
     first = '        let end = |one| self.duty.remove(one);'
     text = replace(text, first, moved(span(latest, '        self.collect_timers(scratch);\n    }', first)) + first)
     event_cover = '    fn begin_event_wait(&self)' in latest
+    direct = 'let direct = self.alarm_lookout.is_some();' in latest
     alarm = latest[latest.index('    pub(crate) fn alarm('):]
     enroll = '        if let Some(lookout) = &self.alarm_lookout' if event_cover else '        if first\n            && current.is_some()'
     text = replace(text, '        // Only the first timer of a store can be the first thing that needs a waiter.\n',
@@ -67,7 +68,11 @@ def port(public, prototype):
         native = moved(span(latest, '    fn begin_event_wait(&self)', '    pub(crate) fn split_wait'))
         native = native[:native.rindex('    #[cfg(')]
         text = replace(text, '    /// Wait in the queue, or for the bell', native + '    /// Wait in the queue, or for the bell')
-        text = replace(text, wait, '            self.begin_event_wait();\n' + wait)
+        body = wait
+        if direct:
+            body = '            let direct = self.alarm_lookout.is_some();\n' + span(
+                latest, '            if direct {', '            #[cfg(feature = "counters")]')
+        text = replace(text, wait, '            self.begin_event_wait();\n' + body)
         fetched = '            crate::moving_core::metrics::fetched(events.len(), scratch.capacity);'
         text = replace(text, fetched, fetched + '\n            self.end_event_wait(scratch);')
     file.write_text(text)
@@ -75,7 +80,7 @@ def port(public, prototype):
     file = public / 'runtime/lookout.rs'
     text = file.read_text()
     latest = (prototype / 'runtime/lookout.rs').read_text()
-    text = replace(text, 'use super::{\n', 'use super::{\n    alarm_look::{AlarmLook, Enroll},\n')
+    text = replace(text, 'use super::{\n', 'use super::{\n' + span(latest, '    alarm_look::', '    arming::'))
     signature = "    state: &'a Mutex<State>,\n    gate: MutexGuard<'a, State>,\n    deadline: Instant,\n) -> MutexGuard<'a, State> {"
     text = replace(text, signature, signature.replace('State', 'Gate'))
     wrapper = span(latest, 'struct Gate {', '    // Mutated and sampled only with the state lock held.')
@@ -88,7 +93,13 @@ def port(public, prototype):
     text = replace(text, span(text, '            while !gate.stopped', '            #[cfg(feature = "counters")]\n            if action'),
                    moved(span(latest, '            let regular = later(start, interval);', '            #[cfg(feature = "counters")]\n            if action')))
     text = replace(text, 'while gate.resting', 'while gate.clock.resting').replace('gate.sleepers', 'gate.clock.sleepers')
-    if event_cover:
+    if direct:
+        text = replace(text, 'let interval = Duration::from_micros(cadence.micros());',
+                       'let interval = if adaptive { WATCH } else { Duration::from_micros(cadence.micros()) };')
+        start, end = '                    let asleep = self.driver.duty.sleepers();', '                Action::Collect if !first'
+        sample = replace(span(latest, start, end), '(stalled || !cfg!(feature = "replacement-candidate"))', 'stalled')
+        text = replace(text, span(text, start, end), moved(sample))
+    elif event_cover:
         text = replace(text, '                    self.driver.attend(None);\n                    gate = state.lock().unwrap();',
                        '                    gate = state.lock().unwrap();\n                    if !gate.alarm.event_waiting() {\n                        self.driver.attend(None);\n                    }')
     file.write_text(text)
@@ -118,6 +129,9 @@ def build_pair(scratch, *, deadline_aware=None):
         shutil.copy2(exe, scratch / 'http-before')
         for path, data in zip(paths, saved, strict=True):
             (public / path).write_bytes(data)
-    port(public, b.ROOT.parent / 'crates/ritsu-core-proto/src')
+    prototype = b.ROOT.parent / 'crates/ritsu-core-proto/src'
+    port(public, prototype)
+    if 'rustix/linux_5_11' in (prototype.parent / 'Cargo.toml').read_text():
+        args.extend(['--features', 'rustix/linux_5_11'])
     subprocess.run(args, cwd=cwd, check=True)
     shutil.copy2(exe, scratch / 'http-after')

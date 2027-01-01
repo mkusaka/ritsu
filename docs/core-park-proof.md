@@ -161,6 +161,11 @@ do not transfer the tracked borrow between proof roots.
 
 ## Rest and rescue on the shared event queue
 
+The [one-clock branch](task-core-idle.md#one-active-clock-trial) retains the
+rest gate and mixed samples but replaces the adaptive wait for the shared
+replacement candidate. The budget and funded confirmation below describe
+`Cadence`, not that arm. A pending deadline can also prevent rest.
+
 The lookout is not a worker seat. The `asleep` bits cannot count sleepers
 for this purpose: a publisher can claim one before the worker sees its
 ring. Instead `Asleep::new` enters a separate gate before `Duty::sleep` or
@@ -280,7 +285,7 @@ brought no help before the repair. The test is not a Verus proof. The
 start a look and the eligible-observation bound, not the clock or scheduler.
 
 **Runtime model.** With `ritsu-core-shuttle/replacement-candidate` the general Shuttle suite uses
-shared queues, the candidate's adaptive cadence and `Duty::new(.., false)` at the default `watch`.
+shared queues, the candidate's lookout loop and `Duty::new(.., false)` at the default `watch`.
 It runs the same worker and lookout loops with simulated time. Two workers and one lone movable task
 suffice to exercise each source of help: a sleeping helper woken by the lookout, a pinned task keeping
 the helper busy, and a helper that naps after its patrol deadline passes in a turn. The busy test counts

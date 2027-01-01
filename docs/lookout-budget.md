@@ -1,5 +1,8 @@
 # Adaptive lookout: fast looks have a budget
 
+This bound does not apply to the [fixed active interval](task-core-idle.md#one-active-clock-trial)
+of this branch's shared replacement candidate. Its per-worker layout still uses `Cadence`.
+
 For every finite prefix from startup, let `T` be elapsed virtual milliseconds,
 `L` the number of looks (including the rest decision, excluding stop), `F` the
 number of looks with at least one confirmed find, and `H` the configured hold.

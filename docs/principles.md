@@ -223,6 +223,8 @@ power for host-local losses before changing a future screen; never rescore a rec
 
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
+A scheduled look before a deadline can save a signal, not the obligation. [A 1 ms look](task-core-idle.md#one-active-clock-trial) just before expiry must retain the request or commit another wait: the next ordinary look can already be 999 µs late.
+
 Count the observations needed before a call, not just the tick length. A wake can resume an overdue patrol or start a whole new interval. A fresh turn may then need a second interval even when work is already visible ([confirmation trial](lookout-confirmation.md)).
 
 For retained memory, count the live blocks after a completed exchange **and**

@@ -238,9 +238,9 @@ def check_delivery():
             "let mut state = self.state.lock().unwrap(); if state.clock.leave() { #[cfg(feature = \"counters\")] "
             "crate::metrics::add(68, 1); self.bell.notify_one(); }",
             "let mut state = self.state.lock().unwrap(); state.alarm.leave_wait(); state.clock.stop(); self.bell.notify_one();",
-            "let mut gate = self.state.lock().unwrap(); if gate.alarm.covers(due) { return; } "
-            "match gate.alarm.enroll(due) { Enroll::Waiting => {} Enroll::Shorten => { attend(); self.bell.notify_one(); } "
-            "Enroll::Direct => { attend(); self.cover_alarm(&mut gate, due); } }",
+            "let mut gate = self.state.lock().unwrap(); if gate.alarm.event_waiting() { return; } "
+            "if !gate.alarm.waiting() { attend(); } "
+            "if !gate.alarm.covers(due) { self.cover_alarm(&mut gate, due); }",
             "let was_resting = std::mem::take(&mut gate.clock.resting); "
             "if gate.alarm.cover(due) || was_resting { self.bell.notify_one(); } gate.clock.quiet = false;",
             "let mut gate = self.state.lock().unwrap(); let next = detach(); gate.alarm.end_event_wait(); "
@@ -250,19 +250,21 @@ def check_delivery():
             "gate.alarm.leave_wait(); let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch)); "
             "let next = self.driver.rescue_alarms(batch); gate.alarm.follow(next); "
             "if next.is_some() { self.driver.attend(None); } drop(gate); "
-            "task::deliver(batch.pending_wakers()); gate = state.lock().unwrap(); continue; }",
+            "task::deliver(batch.pending_wakers()); gate = state.lock().unwrap(); if watch_now() >= regular { break; } continue; }",
             "if at >= regular { break; } let due = gate.alarm.wait_until(regular); "
             '#[cfg(not(ritsu_model))] let next = bell .wait_timeout(gate, due.saturating_duration_since(at)) .unwrap() .0; '
             '#[cfg(ritsu_model = "shuttle")] let next = wait_timeout(state, gate, due);',
             "let mut first = true; let mut cadence = Cadence::new(true); let owned = self.owns_events(); "
             "let hold = if owned { 100 } else { FAST_LOOKS }; let adaptive = lookout_watches(self.watch); "
             "let mut gate = state.lock().unwrap(); let mut start = watch_now(); loop { "
-            "let interval = Duration::from_micros(cadence.micros()); if interval < Duration::from_millis(1) { start = watch_now(); } "
+            'let interval = if cfg!(feature = "replacement-candidate") && adaptive && !owned { WATCH } else { Duration::from_micros(cadence.micros()) }; '
+            "if interval < Duration::from_millis(1) { start = watch_now(); } "
             "let regular = later(start, interval);",
             'gate = next; #[cfg(feature = "counters")] '
             "crate::metrics::Lookout::Wake.record(); } gate.alarm.leave_wait(); start = watch_now(); "
             "for (turn, worker) in now.iter_mut().zip(&self.workers) { "
-            "*turn = worker.turns.load(Relaxed); } if gate.alarm.pending() { gate.clock.quiet = false; } "
+            "*turn = worker.turns.load(Relaxed); } if gate.alarm.pending() { if self.driver.duty.is_used() { gate.clock.quiet = false; "
+            "if gate.clock.sleepers == now.len() { self.driver.attend(None); } } else { gate.alarm.follow(None); } } "
             "let action = gate.clock.look(&before, &now); "
             '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
             "let mut help = 0u64; let mut retry = false; let mut found_io = false; "
@@ -273,13 +275,14 @@ def check_delivery():
             "cadence.after_rest(rested(adaptive, since(start))); first = true; "
             "std::mem::swap(&mut before, &mut now); start = watch_now(); continue; }",
             "Action::Wait if adaptive && gate.clock.sleepers > 0 && gate.clock.sleepers < now.len() => { "
-            "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "
-            "let bit = 1 << w; let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0; "
+            "let asleep = self.driver.duty.sleepers(); let mut stalled = false; for worker in &self.workers { let w = worker.number; "
+            "let bit = 1 << w; stalled |= asleep & bit == 0 && before[w] == now[w]; "
+            "let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0; "
             "match waiting_work(before[w], now[w], available) { Work::Help => help |= bit, "
             "Work::Retry => retry = true, Work::None => {} }",
             "let worker = offers.trailing_zeros() as usize; offers &= offers - 1; "
             "self.offer(Pile::behind(worker, 1)); } gate = state.lock().unwrap(); "
-            "if !gate.alarm.event_waiting() { self.driver.attend(None); }",
+            'if (stalled || !cfg!(feature = "replacement-candidate")) && !gate.alarm.event_waiting() { self.driver.attend(None); }',
             'std::mem::swap(&mut before, &mut now); let found = help != 0 || found_io; #[cfg(feature = "counters")] { '
             "if found { crate::metrics::Lookout::Find.record(); } "
             "if retry { crate::metrics::Lookout::Retry.record(); } } "
@@ -359,7 +362,10 @@ def check_delivery():
             "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
             "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.begin_event_wait(); '
-            'self.queue.wait(raw, events, false, first, limit); #[cfg(feature = "counters")] '
+            '#[cfg(feature = "replacement-candidate")] let direct = self.alarm_lookout.is_some(); '
+            '#[cfg(not(feature = "replacement-candidate"))] let direct = false; '
+            'if direct { let until = first().into_iter().chain(limit).min(); self.queue.wait(raw, events, false, || None, until); } '
+            'else { self.queue.wait(raw, events, false, first, limit); } #[cfg(feature = "counters")] '
             'crate::metrics::fetched(events.len(), scratch.capacity); '
             '#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))] self.end_event_wait(scratch);',
             "self.begin_event_wait(); self.queue.wait_private(",

@@ -5,7 +5,7 @@
 mod alarm_look;
 #[path = "../src/runtime/arming.rs"]
 mod arming;
-use alarm_look::{AlarmLook, Enroll};
+use alarm_look::AlarmLook;
 use arming::{waiting_work, Action, Cadence, State, Work, FAST_MS, SLOW_MS};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -253,13 +253,11 @@ fn alarm_registration_race(fault: AlarmFault) {
         let scheduler = gate.clone();
         let enroll = thread::spawn(move || {
             let mut gate = scheduler.lock().unwrap();
-            match gate.0.enroll(1_001) {
-                Enroll::Direct => gate.2 = true,
-                Enroll::Waiting => panic!("the existing look is too late"),
-                Enroll::Shorten if !matches!(fault, AlarmFault::Silent) && gate.1.is_some() => {
-                    gate.1 = Some(gate.0.wait_until(10_000));
-                }
-                Enroll::Shorten => {}
+            gate.2 = !gate.0.waiting();
+            let shorten = gate.0.cover(1_001);
+            assert!(shorten || gate.2, "the existing look is too late");
+            if shorten && !matches!(fault, AlarmFault::Silent) && gate.1.is_some() {
+                gate.1 = Some(gate.0.wait_until(10_000));
             }
         });
         look.join().unwrap();
@@ -284,7 +282,8 @@ fn an_alarm_enrollment_is_seen_before_the_wait_or_shortens_it() {
     alarm_registration_race(AlarmFault::None);
     let mut alarm = AlarmLook::new();
     assert_eq!(alarm.wait_until(500), 500);
-    assert_eq!(alarm.enroll(1_001), Enroll::Waiting);
+    assert!(alarm.waiting());
+    assert!(!alarm.cover(1_001));
     alarm.leave_wait();
     assert!(!alarm.take_due(500));
     let mut clock = State::new();
@@ -309,6 +308,52 @@ fn publishing_without_signalling_misses_an_earlier_alarm() {
 #[should_panic(expected = "waited past a deferred alarm by 8999 us")]
 fn publishing_a_wait_before_entering_it_loses_an_alarm_update() {
     alarm_registration_race(AlarmFault::Split);
+}
+
+// No signal at registration. Either the first tick retains the request or
+// the worker takes it, samples the store and rechecks on an unrelated wake.
+fn tick_race(forget: bool) {
+    loom::model(move || {
+        use loom::{
+            sync::{Arc, Mutex},
+            thread,
+        };
+        const DUE: u64 = 1_001;
+        let mut alarm = AlarmLook::new();
+        assert_eq!(alarm.wait_until(1_000), 1_000);
+        if !forget {
+            assert!(!alarm.cover(DUE));
+        }
+        let gate = Arc::new(Mutex::new(alarm));
+        let worker = gate.clone();
+        let park = thread::spawn(move || {
+            worker.lock().unwrap().begin_event_wait();
+            thread::yield_now();
+            let mut g = worker.lock().unwrap();
+            g.end_event_wait();
+            g.cover(DUE);
+        });
+        let covered = {
+            let mut g = gate.lock().unwrap();
+            g.leave_wait();
+            let next = g.wait_until(2_000);
+            g.event_waiting() || next <= DUE
+        };
+        park.join().unwrap();
+        assert!(covered, "poll can still block at the tick");
+        assert!(gate.lock().unwrap().covers(DUE));
+    });
+}
+
+#[test]
+fn silent_enrollment_survives_the_first_tick() {
+    tick_race(false);
+}
+
+#[test]
+#[should_panic(expected = "poll can still block at the tick")]
+fn relying_on_the_tick_alone_misses_the_deadline() {
+    tick_race(true);
 }
 
 fn event_departure_race(skip_rest_wake: bool) {

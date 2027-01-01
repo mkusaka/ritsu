@@ -5775,3 +5775,19 @@ host versus deadline-aware attendance. Zero echo timer arms does not show
 unchanged echo calls. Next: keep deadline-aware attendance as the comparison,
 find a cheaper alarm handoff, and do not freeze or start replacement work on
 this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
+
+## 2027-01-02 — One active clock, before the pilot
+
+The [shared wait trial](task-core-idle.md#one-active-clock-trial) starts at
+`f5245e3f`. `python3 scripts/models/local_alarm_cover.py` rejected seven bad
+schedules. `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters,ritsu-core-shuttle/replacement-candidate`
+with `RITSU_TEST_CANDIDATE_LAYOUT=shared` and `--test-threads 1` passed the
+five lookout unit tests and 113 tests across `lookout_park`, `alarm_loom`,
+`runtime_shuttle`, `lookout`, `sockets`, `shutdown` and `counters`. The first
+negative Loom test panicked with a live thread; it now checks the recorded
+cut after joining. A combined library run counted 40,113 rather than 40,000
+polls in the process-wide metrics test, which passed in isolation. Linux
+Clippy and the HTTP overlay cross-check passed. None establishes native
+latency or a proof of the gate handoff. Does avoiding the second signal
+pay for a 1 ms standby clock? See the [pilot](task-core-swap-checks.md#one-active-clock-pilot).

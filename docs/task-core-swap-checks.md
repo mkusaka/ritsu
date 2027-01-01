@@ -81,8 +81,8 @@ The limits remain open.
 The single `ritsu-core-proto/replacement-candidate` feature builds both
 layouts. `Builder::replacement_candidate(false)` selects the shared event
 queue (`proto-candidate`); `true` selects per-worker queues
-(`proto-candidate-owned`). Both use the repaired adaptive lookout (100 fast
-looks after a confirmed find). On Linux with more workers than
+(`proto-candidate-owned`). Owned retains the repaired adaptive lookout (100 fast
+looks after a confirmed find); shared on this branch tests [one active clock](#one-active-clock-pilot). On Linux with more workers than
 available CPUs, a busy worker [enters the kernel after a missed event role](one-cpu-tail.md#cause-and-a-system-call-that-repairs-it).
 Owned queues have no such repair. The unchanged public `ritsu` and Tokio remain the
 controls. Shared is the layout under investigation. The measured revision
@@ -91,7 +91,7 @@ controls. Shared is the layout under investigation. The measured revision
 correctness checks and calibration, not a recommendation to use it there.
 The [prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU
 and series help. The [queue-only replay](own-busy.md) shows the series miss
-also affects shared adaptive. Both layouts now use [funded earlier confirmation](lookout-confirmation.md#integrated-candidate-comparison);
+also affects shared adaptive. Both layouts previously used [funded earlier confirmation](lookout-confirmation.md#integrated-candidate-comparison);
 judge each against its exact pre-merge layout and the fixed worker patrol.
 Do not book the paid run on either historical result.
 
@@ -332,6 +332,44 @@ the limit, and had the lowest latest observed wake on both architectures
 among the moving-core arms. It still misses 2.7 calls/sleep. The only
 measured arm within both count limits was the present core. The failed
 trial and the unbuilt private-bell decision stay in the record.
+
+### One active clock pilot
+
+**Before dispatch, not a freeze.** Test the [shared wait](task-core-idle.md#one-active-clock-trial)
+against `971ccad2`'s deadline-aware overlay, present and Tokio 1.55.0.
+Expect about two calls per 1 ms sleep: A's timed epoll plus L's existing
+condition wait, not a timerfd arm and not a handover. Two wakeups may still
+cost more CPU than Tokio. The 1 ms active clock can also hurt burst CPU;
+sampling an unchanged turn instead of every role gap may lower single p99.
+Reject those predictions separately from the limits below. No timing from
+strace. No extrapolation from one CPU model.
+
+Run `prototype.yml` with `replacement_pilot=alarm-screen`, `groups=[]`,
+`checks=false` on the tested branch. `perf/attempt2_base.py` uses three free
+Linux hosts per architecture, two workers, stable 1.101.0, disjoint physical
+client and server CPUs. Retain `samples.csv`, environment, placement and raw
+logs. Pair medians on each host before reporting architecture medians and
+ranges. Missing arms, invalid arrival shapes or unobserved quota throttling
+leave a comparison open. Use the same three rotated count and CPU slopes as
+above (also 500/3,000 requests for HTTP CPU with the client outside the
+server process). HTTP ports only the wait policy to the pinned public
+`43cf6c08` rehearsal, not an integrated replacement. Keep the registration
+arm for sleep and HTTP counts. Report late resumes separately.
+
+- ≤2.7 calls/sleep, CPU/sleep ≤ Tokio, ≤6.8 calls/HTTP request. No increase
+  versus deadline-aware for HTTP CPU, echo calls or CPU, both single p99s,
+  burst CPU or idle activations. Report repeat spread, not a new tolerance.
+- Five rotated untraced 10 s rounds, 500 ms warmup: `single-5000` and
+  `burst-5000` with 1,000 and 64 connections. Three count samples for the
+  moving pair. After 500 ms settling, measure two idle seconds empty and
+  with 64 sockets and far timers. Linux scheduling activations/s include
+  preemption; they are a wake proxy, not kernel wake tracepoints.
+- Every held p99 ≤3 ms, zero lost: the existing 200 short tasks and separate
+  200 socket and 200 timer foreign wakes during 50 ms blocks, one other
+  worker computing in 100 µs turns. Repeat on one CPU and at half quota.
+  Use the existing subtraction of throttled time. New rows timestamp the
+  waker, not task completion, from immediately before loopback connect or
+  from the requested 1 ms expiry. A missing wake while held fails the probe.
 
 ### Rule of the free runners
 

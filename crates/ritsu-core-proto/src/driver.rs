@@ -382,7 +382,17 @@ impl Driver {
             }
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
             self.begin_event_wait();
-            self.queue.wait(raw, events, false, first, limit);
+            // A later registration can still advance this timeout through `hasten`.
+            #[cfg(feature = "replacement-candidate")]
+            let direct = self.alarm_lookout.is_some();
+            #[cfg(not(feature = "replacement-candidate"))]
+            let direct = false;
+            if direct {
+                let until = first().into_iter().chain(limit).min();
+                self.queue.wait(raw, events, false, || None, until);
+            } else {
+                self.queue.wait(raw, events, false, first, limit);
+            }
             #[cfg(feature = "counters")]
             crate::metrics::fetched(events.len(), scratch.capacity);
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]

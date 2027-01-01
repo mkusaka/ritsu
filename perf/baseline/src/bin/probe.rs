@@ -60,7 +60,7 @@ macro_rules! swap_arm {
                         $shutdown,
                     );
                 }
-                "help" | "help-bare" => {
+                "help" | "help-bare" | "held-timer" | "held-socket" => {
                     let runtime = $build;
                     let start = |$job: swap::Job| {
                         let $runtime = &runtime;
@@ -71,9 +71,7 @@ macro_rules! swap_arm {
                             sleep(time).await;
                         })
                     };
-                    swap::help(count, work == "help", start, $inside, pause, || {
-                        Box::pin($turn)
-                    });
+                    swap::help(count, work, start, $inside, pause, || Box::pin($turn));
                     ($shutdown)(runtime);
                 }
                 "idle-sockets" => {
@@ -703,6 +701,9 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [runtime, work, count, workers] = &args[..] {
         let (count, workers) = (count.parse().unwrap(), workers.parse().unwrap());
+        if work.starts_with("held-") {
+            assert_eq!(runtime, "proto");
+        }
         match runtime.as_str() {
             "ritsu" => on_ritsu::swap(work, count, workers),
             "tokio" => on_tokio::swap(work, count, workers),

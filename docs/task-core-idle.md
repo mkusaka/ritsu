@@ -10,6 +10,74 @@ a queue or the kernel, and that time passes, is assumed. No
 bound in milliseconds is proved. With `adaptive-lookout` and the default watch interval,
 no sleeping worker holds the watch; see the table.
 
+## One task and one deadline
+
+**The shared event worker already runs a lone movable task itself.** On the
+`f5245e3f` trial it is usually *registration of the next timeout*, not delivery
+of the previous one, that invites a second worker. The registering poll can
+block before returning `Pending`. A second, independent reason to wake the
+lookout is that a poll can block with no timer at all.
+
+These are source paths for a quiet Linux runtime with two workers A and B,
+not syscall counts inferred from a timing run. Omit startup, terminal join,
+spurious returns, contended locks and cold socket registration. A single
+arrival below is a small frame on a connected socket, not an accept.
+
+| Runtime | Serial 1 ms sleep, from one expiry to the next | One frame, then quiet |
+| --- | --- | --- |
+| Shared candidate, `f5245e3f` | A: timerfd edge returns from epoll → `end_event_wait` detaches due timers and covers any next minimum → `Duty::park` takes token, ends role → `leave` → `kept` exits lookout gate → `deliver` → wake queues locally → poll → `Sleep` adds a minimum. With no committed waiter, shortening calls B (private futex wake) **and** signals L (condvar futex wake); B can win the role, set timerfd and enter epoll while A waits on its bell. L retries its wait. | A: epoll → readiness edge → same release and local delivery → poll → read, write, read would block → park in epoll. B can stay asleep. L can call B if a sample catches the role gap with live sources. B may make a nonblocking look before parking. |
+| Tokio 1.55.0, Mio 1.2.6 | A: `park_driver` takes the driver lock → wheel timeout in epoll → `process_at_time` wakes to local LIFO → `transition_from_parked` → poll → `reregister` advances `next_wake` → `unpark_timer` writes eventfd → epoll consumes the notification → timed epoll. B failed `try_lock` and waits on its condvar. | A: Mio epoll → scheduled I/O readiness → local LIFO → same poll and socket calls → park again. Notifications are deferred while the parker is out; `should_notify_others` needs more than one local task. No independent rescue clock. |
+| Present Ritsu | A: owner epoll → `Poller::serve` expires its store → local wake → poll → owner timer insertion → `park` prepares token → `Alarm::set` programs timerfd → epoll. No peer handoff. | A: owner epoll → `dispatch` → interest wake → owner poll and socket calls → owner epoll. B has a separate queue. The reactor checks active owners at 10 ms, can interrupt on departure from rest and relieves stalled owners; it cannot move their futures. |
+
+Sources: [shared loop](../crates/ritsu-core-proto/src/runtime.rs), [driver](../crates/ritsu-core-proto/src/driver.rs),
+[owner loop](../crates/ritsu/src/io/worker.rs), [Tokio worker](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/scheduler/multi_thread/worker.rs),
+[park](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/scheduler/multi_thread/park.rs),
+[time](https://docs.rs/crate/tokio/1.55.0/source/src/runtime/time/mod.rs) and
+[Mio eventfd](https://docs.rs/crate/mio/1.2.6/source/src/sys/unix/waker/eventfd.rs).
+The [private-bell traces](task-core-swap-checks.md#private-bell-timer-handoff-review)
+are of the earlier deadline-aware arm, not a call-site attribution for `f5245e3f`.
+
+### One active clock trial
+
+1. One worker at a time waits in the shared event queue. Others keep targeted bells: a different worker must not consume a pinned task's wake. Publish the sleeping bit, recheck queues, publish the destination and arm the token as before.
+2. The lookout L publishes a wait of at most 1 ms while active. Without a committed event wait, record the minimum even when L will look earlier. Shorten only L's wait if necessary; call a worker if L has no published wait (including a possible callback). An already published wait buys a **silent** registration, not permission to forget it.
+3. A commits under the same gate before sampling the stores and waits with their minimum as the epoll timeout. A racing earlier minimum still moves the timerfd or interrupts the wait. On **every** departure, even for unrelated work, detach due entries and restore the next cover before releasing the role and invoking callbacks. A busy look is not a commitment.
+4. The kernel retains socket edges while A polls. Busy workers sample them; L requests a sleeper for an unchanged awake turn without an event waiter, and collects itself when all are stuck. One task stays local, two movable tasks or one behind a starting turn still offer immediate help before further user code. An unoffered child needs two turn samples; busy and post-nap patrols cover gaps between L's samples.
+5. Two quiet samples allow indefinite rest, unless a deadline is outstanding. When all workers sleep, request a missing waiter or forget the cancelled last use. First departure and shutdown still wake L. An alarm callback cannot postpone the next regular scan indefinitely by continually rearming due alarms.
+
+The [boundary schedules](../scripts/models/local_alarm_cover.py) refuse silence
+on a 10 ms clock (8,999 µs late), and losing the request at the intervening
+1 ms tick or missing the exit rescan (999 µs late). [Loom](../crates/ritsu-core-proto/tests/lookout_park.rs)
+races that tick with entry and exit, alongside the earlier split-wait, no-signal
+and rest controls. These assume instantaneous service at a committed deadline.
+A role bit alone, a private timeout installed only after polling, and simply
+leaving L asleep all fail that premise. Without L a spare worker must be
+notified or have a timed wait (roughly 1,000 returns/s for one active 1 ms
+patrol). When *all* workers are stuck neither choice can deliver anything;
+an independent agent or a weaker contract is necessary.
+
+**Proof delta.** `watch.rs` still covers token, role, queue and offer order;
+it does not discharge the caller's `Attend` with a clock promise. Rest and
+turn comparisons stay the same. Replace the adaptive look-budget projection
+for this arm with one active period and two eligible samples; simpler, but
+more frequent. The timer proof needs a disjunction: committed timeout plus
+remote rearm, or a gate obligation that survives until a rescan. Include an
+earlier insertion during a split scan, clearing the last use, early returns,
+stop and an unavailable lookout. This is harder than proving the timerfd
+alone. Source guards are not a refinement proof. OS scheduling, slack, callback
+return, lock progress and visible samples remain assumptions. Active scans
+visit at most 64 workers, a normal fetch takes at most the configured batch
+(default 128), and each timer cut has a fixed `now`. Existing due prefixes and
+all waiters on one ready side are finite snapshots, **not** a constant bound
+on callback count. A strict fan-out cap would require resumable delivery and
+new timer and readiness receipt proofs; do not infer such a cap from this trial.
+
+From `f5245e3f` to this arm, `driver.rs`, `runtime/alarm_look.rs` and
+`runtime/lookout.rs` up to their unit-test modules total 1,185 → 1,198 lines,
+including comments and conditional paths. Explicit atomic fields stay 2 → 2
+(`closed`, `parked_owners`), no new RMW or signal. The three enrollment cases
+are gone, not the worker, event and lookout roles. [Pilot criteria](task-core-swap-checks.md#one-active-clock-pilot).
+
 ## Proved on the production text
 
 Verus reads [duty.rs](../crates/ritsu-core-proto/src/duty.rs) as it is compiled. The

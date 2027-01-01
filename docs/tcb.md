@@ -827,6 +827,12 @@ helper-thread progress nor shutdown service is inferred from a timer hint.
 
 ### Shared queue lookout
 
+The opt-in [one-clock trial](task-core-idle.md#one-active-clock-trial) builds
+`replacement-candidate` with rustix `linux_5_11` (both layouts). Linux must
+provide and allow `epoll_pwait2`; otherwise this build is unsuitable. The
+shared wait relies on its timeout and kernel timer slack, plus the existing
+remote rearm. Neither a timeout nor a notified waiter guarantees timely service.
+
 [Duty](../crates/ritsu-core-proto/proofs/watch.rs) checks wrapping addition
 under a finite registration credit budget and checks withdrawal after a
 locked zero observation. The native driver must respect that bound and

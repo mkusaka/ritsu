@@ -60,7 +60,34 @@ def witness(initial, fault=''):
     return None
 
 
+def backstop(fault=''):
+    # The first tick precedes expiry. Test both sides of the worker's wait
+    # commitment, including a poll that never reaches that commitment.
+    for commit in (None, 999, 1_000):
+        for leave in (None, 1_000):
+            tick = SLOW if fault == 'silent registration on a slow tick' else 1_000
+            request = None if fault == 'forget covered registration' else DUE
+            if commit is not None:
+                request = None
+                if leave is None:
+                    continue  # The worker samples the store and waits until DUE.
+                if fault != 'skip exit recheck':
+                    request = DUE
+            # After a tick the next regular look is too late. A retained
+            # request shortens it, even when enrollment signalled nobody.
+            service = tick if tick > DUE else min(tick + 1_000, request or SLOW)
+            if service > DUE:
+                return commit, leave, service - DUE
+    return None
+
+
 def main():
+    assert backstop() is None
+    for fault, expected in [('silent registration on a slow tick', 8_999), ('forget covered registration', 999),
+                            ('skip exit recheck', 999)]:
+        commit, leave, late = backstop(fault)
+        assert late == expected
+        print(f'Rejected {fault}: commit={commit}, leave={leave}; {late} us late')
     # The current guarded alarm can serve at the deadline with ideal scheduling.
     start = Cover(lookout=DUE)
     assert witness(start) is None

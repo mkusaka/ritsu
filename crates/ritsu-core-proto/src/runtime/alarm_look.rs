@@ -1,12 +1,5 @@
 //! A deadline promised by the lookout while it waits. The caller holds its park gate.
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Enroll {
-    Direct,
-    Waiting,
-    Shorten,
-}
-
 pub(super) struct AlarmLook<T> {
     next: Option<T>,
     due: Option<T>,
@@ -60,14 +53,8 @@ impl<T: Copy + Ord> AlarmLook<T> {
         next
     }
 
-    pub(super) fn enroll(&mut self, due: T) -> Enroll {
-        if self.next.is_none() {
-            Enroll::Direct
-        } else if self.cover(due) {
-            Enroll::Shorten
-        } else {
-            Enroll::Waiting
-        }
+    pub(super) fn waiting(&self) -> bool {
+        self.next.is_some()
     }
 
     /// Do not accept new obligations while collecting, resting or calling wakers.

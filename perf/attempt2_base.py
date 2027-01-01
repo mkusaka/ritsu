@@ -13,7 +13,7 @@ import attempt2_http
 import baseline as b
 from replacement_judge import small_load_ok
 from replacement_pilot import CELLS, STOCK, WINDOW, count_sample
-from swap_checks import help_sample
+from swap_checks import help_sample, idle
 
 ARMS = ('ritsu', 'tokio', 'before', 'after')
 DEADLINE_AWARE = '971ccad222be7efaa4b882f7f76b5a7d3da1201c6db10ee89d4051845b355af7'
@@ -34,6 +34,7 @@ def built_pair(scratch, *, with_counts=True, alarm_screen=False):
     src = 'crates/ritsu-core-proto/src'
     if alarm_screen:
         paths = [Path(src) / name for name in ('driver.rs', 'runtime/lookout.rs', 'runtime/alarm_look.rs')]
+        paths.append(Path(src).parent / 'Cargo.toml')
         saved = [path.read_bytes() for path in paths]
         try:
             for path in paths:
@@ -47,7 +48,7 @@ def built_pair(scratch, *, with_counts=True, alarm_screen=False):
         finally:
             for path, original in zip(paths, saved, strict=True):
                 path.write_bytes(original)
-        subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
+        subprocess.run(['git', 'diff', '--exit-code', '--', src, paths[-1]], check=True)
         return
     patch = subprocess.check_output(['git', 'diff', '--binary', STOCK, 'HEAD', '--', src])
     if not patch:
@@ -58,6 +59,19 @@ def built_pair(scratch, *, with_counts=True, alarm_screen=False):
     finally:
         subprocess.run(['git', 'apply'], input=patch, check=True)
     subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
+
+
+def http_cpu(command, cpus, count):
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    with subprocess.Popen(['taskset', '-c', cpus, *command, 'http', str(count)], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as server:
+        host, port = server.stdout.readline().strip().split(':')
+        b.talk((host, int(port)), b.REQUEST, count)
+        server.stdin.close()
+        if server.wait(timeout=60):
+            raise b.defaults.Failure('HTTP probe failed')
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return round((after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1e9)
 
 
 def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
@@ -85,10 +99,13 @@ def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
                 failed = True
             file.flush()
 
-        for case in (c for c in b.EVERY if not half_only and c[0] in CELLS):
+        cells = (*CELLS, 'single-5000', 'burst-5000') if alarm_screen else CELLS
+        for case in (c for c in b.EVERY if not half_only and c[0] in cells):
             cell = case[0]
-            for arm in rotate(('ritsu', 'before', 'after'), 0):
-                tools = ('strace', 'perf', 'bell') + (('scheduler',) if arm != 'ritsu' else ())
+            for arm in rotate(ARMS if alarm_screen else ('ritsu', 'before', 'after'), 0):
+                tools = ('strace', 'perf', 'bell') + (('scheduler',) if arm in ('before', 'after') else ())
+                if cell not in CELLS or arm == 'tokio':
+                    tools = ('strace',)
                 for tool in tools:
                     b.WARM = 500 if tool == 'scheduler' else 0
                     raw = out / f'{cell}-{arm}-{tool}.log'
@@ -101,13 +118,13 @@ def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
                         raw = out / f'{cell}-{arm}-strace-{n}.log'
                         command = cmd(arm, 'server')
                         run(cell, arm, n, 'strace', lambda: count_sample(case, arm, cpus, scratch, 'strace', raw, command=command))
-            if cell == 'single-5000-64':
+            if alarm_screen or cell == 'single-5000-64':
                 b.WARM = 500
                 for n in range(5):
                     for arm in rotate(ARMS, n):
                         def timing():
                             row = b.socket_sample(case, arm, cpus, server_command=cmd(arm, 'server'))
-                            if not small_load_ok({**row, 'isolated': True}, False):
+                            if not small_load_ok({**row, 'isolated': True}, cell.startswith('burst-')):
                                 raise b.defaults.Failure('invalid small-load round')
                             return int(row['replies']), row
                         run(cell, arm, n, 'timing', timing)
@@ -129,7 +146,21 @@ def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
 
         if alarm_screen:
             cpu_list = ','.join(map(str, cpus[0]))
+            for arm in rotate(ARMS, 0):
+                for count in (0, 64):
+                    run(f'idle-{count}', arm, 0, 'schedstat',
+                        lambda: (1, idle(cmd(arm, 'probe'), cpus[0], 2, count, 2000, False)))
             for n in range(3):
+                for arm in rotate(('ritsu', 'before', 'after'), n):
+                    exe = cmd(arm, 'probe') if arm == 'ritsu' else [scratch / f'http-{arm}', 'ritsu']
+
+                    def http():
+                        short, long = (http_cpu(exe, cpu_list, count) for count in (500, 3000))
+                        if long <= short:
+                            raise b.defaults.Failure('no positive HTTP CPU slope')
+                        return 2500, {'cpu_ns': long - short, 'cpu_500_ns': short, 'cpu_3000_ns': long}
+
+                    run('http', arm, n, 'cpu', http)
                 for arm in rotate((*ARMS, 'ring'), n):
                     command = ['taskset', '-c', cpu_list, *cmd(arm, 'probe')]
 
@@ -155,15 +186,17 @@ def report(out, scratch, cpus, host, *, half_only=False, alarm_screen=False):
 
         quota = Path(os.environ['BASELINE_SERVER_CGROUP'])
         cells = (('help-half-cpu', quota),) if half_only else (('help-one-cpu', None), ('help-half-cpu', quota))
-        for cell, path in cells:
-            for arm in rotate(('before', 'after'), 0):
-                def held():
-                    row = help_sample(cmd(arm, 'probe'), None, cpus[0][:1], 2, b.HELP_BLOCKS,
-                                      out / f'{cell}-{arm}.log', path)
-                    if row['lost'] or (path and not row.get('throttled_us')):
-                        raise b.defaults.Failure('lost help or no half-CPU throttling observed')
-                    return b.HELP_BLOCKS, row
-                run(cell, arm, 0, 'help', held)
+        for base, path in cells:
+            for work in (('help', 'held-socket', 'held-timer') if alarm_screen else ('help',)):
+                cell = base.replace('help', work)
+                for arm in rotate(('before', 'after'), 0):
+                    def held():
+                        row = help_sample(cmd(arm, 'probe'), None, cpus[0][:1], 2, b.HELP_BLOCKS,
+                                          out / f'{cell}-{arm}.log', path, work)
+                        if row['lost'] or (path and not row.get('throttled_us')):
+                            raise b.defaults.Failure('lost help or no half-CPU throttling observed')
+                        return b.HELP_BLOCKS, row
+                    run(cell, arm, 0, 'help', held)
     return int(failed)
 
 
@@ -184,7 +217,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--half-only', action='store_true', help='retry only the half-CPU hold diagnostic')
     mode.add_argument('--sleep-trace', action='store_true', help='trace thread roles in the original sleep probe')
-    mode.add_argument('--alarm-screen', action='store_true', help='compare event-cover alarm arms, with serial sleep CPU and lateness')
+    mode.add_argument('--alarm-screen', action='store_true', help='compare shared waits, including idle, serial sleep, HTTP and paced echo')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     cpus = b.processors()

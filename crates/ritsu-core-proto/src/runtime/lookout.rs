@@ -1,7 +1,7 @@
 //! Rescue stalled runtimes without taking a worker seat. The adaptive clock
 //! also asks sleepers to help when a peer's turn stops making progress.
 use super::{
-    alarm_look::{AlarmLook, Enroll},
+    alarm_look::AlarmLook,
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
@@ -128,19 +128,15 @@ impl Lookout {
 
     pub(crate) fn enroll_alarm(&self, due: Instant, attend: impl FnOnce()) {
         let mut gate = self.state.lock().unwrap();
-        if gate.alarm.covers(due) {
+        if gate.alarm.event_waiting() {
             return;
         }
-        match gate.alarm.enroll(due) {
-            Enroll::Waiting => {}
-            Enroll::Shorten => {
-                attend();
-                self.bell.notify_one();
-            }
-            Enroll::Direct => {
-                attend();
-                self.cover_alarm(&mut gate, due);
-            }
+        // A lookout in a callback cannot promise a deadline. A sleeping one can.
+        if !gate.alarm.waiting() {
+            attend();
+        }
+        if !gate.alarm.covers(due) {
+            self.cover_alarm(&mut gate, due);
         }
     }
 
@@ -245,7 +241,12 @@ impl Shared {
         let mut gate = state.lock().unwrap();
         let mut start = watch_now();
         loop {
-            let interval = Duration::from_micros(cadence.micros());
+            // A shared worker can register a timer and block in the same poll.
+            let interval = if cfg!(feature = "replacement-candidate") && adaptive && !owned {
+                WATCH
+            } else {
+                Duration::from_micros(cadence.micros())
+            };
             if interval < Duration::from_millis(1) {
                 // Do not charge scanning or a callback against the short observation gap.
                 start = watch_now();
@@ -265,6 +266,9 @@ impl Shared {
                     drop(gate);
                     task::deliver(batch.pending_wakers());
                     gate = state.lock().unwrap();
+                    if watch_now() >= regular {
+                        break;
+                    }
                     continue;
                 }
                 if at >= regular {
@@ -289,7 +293,15 @@ impl Shared {
             }
             // A deadline promised before the last worker parked is still owed.
             if gate.alarm.pending() {
-                gate.clock.quiet = false;
+                if self.driver.duty.is_used() {
+                    gate.clock.quiet = false;
+                    if gate.clock.sleepers == now.len() {
+                        self.driver.attend(None);
+                    }
+                } else {
+                    // The last timer was cancelled without another queue wait.
+                    gate.alarm.follow(None);
+                }
             }
             let action = gate.clock.look(&before, &now);
             #[cfg(feature = "counters")]
@@ -358,9 +370,11 @@ impl Shared {
                     if adaptive && gate.clock.sleepers > 0 && gate.clock.sleepers < now.len() =>
                 {
                     let asleep = self.driver.duty.sleepers();
+                    let mut stalled = false;
                     for worker in &self.workers {
                         let w = worker.number;
                         let bit = 1 << w;
+                        stalled |= asleep & bit == 0 && before[w] == now[w];
                         let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0;
                         match waiting_work(before[w], now[w], available) {
                             Work::Help => help |= bit,
@@ -377,7 +391,9 @@ impl Shared {
                         self.offer(Pile::behind(worker, 1));
                     }
                     gate = state.lock().unwrap();
-                    if !gate.alarm.event_waiting() {
+                    if (stalled || !cfg!(feature = "replacement-candidate"))
+                        && !gate.alarm.event_waiting()
+                    {
                         self.driver.attend(None);
                     }
                 }
@@ -410,6 +426,21 @@ impl Shared {
 #[cfg(all(test, not(ritsu_model)))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_next_tick_covers_a_blocking_registrar_without_calling_a_peer() {
+        let lookout = Lookout::new();
+        let start = watch_now();
+        let tick = later(start, WATCH);
+        let mut gate = lookout.state.lock().unwrap();
+        assert_eq!(gate.alarm.wait_until(tick), tick);
+        drop(gate);
+        for due in [later(tick, WATCH), tick, start] {
+            lookout.enroll_alarm(due, || panic!("two covers requested"));
+            let mut gate = lookout.state.lock().unwrap();
+            assert_eq!(gate.alarm.wait_until(later(tick, WATCH)), due);
+        }
+    }
 
     #[test]
     fn an_event_wait_covers_alarms_and_hands_them_back_before_leaving() {
