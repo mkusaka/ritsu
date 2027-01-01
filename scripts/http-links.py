@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the HTTP/1 adapter decisions of production; foreign effects are models.
+"""Check the HTTP/1 and HTTP/2 adapter decisions of production; foreign effects are models.
 
 A proof template receives production text with its awaits removed. A source cut
 pins what a template cannot hold, such as a map lookup under a lock.
@@ -569,7 +569,9 @@ def h2_mail():
         ("keep the pages of a discarded body", "self.lost = request_pages::discard(&mut self.pages, self.eof);",
          "self.lost = self.eof;"),
         ("append to a full page", "Some(page) => page.0.len() == PAGE", "Some(page) => page.0.len() > PAGE"),
-        ("keep the pages when the budget is full", "self.pages.clear(); return Err(());", "return Err(());"),
+        ("keep the pages when the budget is full", "self.pages.clear(); self.offset = 0;", "self.offset = 0;"),
+        ("keep the read offset of a refused install", "self.pages.clear(); self.offset = 0;", "self.pages.clear();"),
+        ("keep the read offset of a refused push", "if stored.is_err() { self.offset = 0; }", ""),
         ("claim less than the page that is installed", "budget.reserve(PAGE, false) else",
          "budget.reserve(len, false) else"),
     ])

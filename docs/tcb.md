@@ -718,8 +718,11 @@ The [body cuts](http2-proof.md#request-body-cuts) assume the driver forwards
 one DATA event once to its keyed mailbox, including the same bytes at the
 front of the wire buffer on a nonempty direct install. The table bounds
 cumulative accepted bytes by `u32::MAX`. Allocation and the budget callback
-must return normally; failed direct reservation must clear and reset rather
-than publish. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
+must return normally; a failed reservation must clear rather than publish. The
+driver then resets the stream, unless that DATA frame ended it and the reply
+had already closed its side: nothing is left to reset, and the reader gets its
+error when the flush covers the reply.
+`a_refused_last_page_of_a_closed_stream_ends_the_read_at_the_flush` checks it. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
 `shared_page_pressure_resets_only_the_upload` and
 `body_count_survives_window_replenishment_and_never_wraps` exercise these links.
 Assume exclusive mailbox access per cut, no reuse after terminal discard,

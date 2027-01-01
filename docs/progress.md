@@ -5015,7 +5015,14 @@ the corrected expectations.
 [session bookkeeping](websocket-proof.md#session-links). Both require listed
 wrong edits to fail. The only production change is a precondition in the
 annotation of the HTTP/2 output: no frame head is offered without its body.
-No false claim about production behavior was found.
+Besides that, a refused page store now clears the read offset with the pages.
+It kept the offset of a partly read page, which breaks the premise of the
+verified `request_pages::read`; no effect was observable, since the empty read
+returns first. One stated premise was too strong: a refused store does not
+always reset the stream. When the DATA frame ends a stream whose reply is
+already closed there is nothing to reset, and
+`a_refused_last_page_of_a_closed_stream_ends_the_read_at_the_flush` shows the
+reader's error arriving with the flush. An assertion of RST_STREAM fails there.
 
 Trusted: streams, mutexes, the identity of each mailbox, wake delivery,
 destructors and the lowering of `async`. Source cuts only compare text. The

@@ -160,7 +160,8 @@ impl State {
                 &&& final(self).pages@.last().1.n == PAGE
                 &&& final(self).eof == end && final(self).offset == old(self).offset
             },
-            r is Err ==> final(self).pages@.len() == 0 && final(self).eof == old(self).eof && *final(buf) == *old(buf),
+            r is Err ==> final(self).pages_wf() && final(self).pages@.len() == 0 && final(self).eof == old(self).eof
+                && *final(buf) == *old(buf),
     {
         /* INSTALL */
     }
@@ -168,7 +169,7 @@ impl State {
     // The installed page extends the unread bytes by exactly the frame's.
     fn installed(&mut self, budget: &Budget, buf: &mut Vec<u8>, len: usize, end: bool) -> (r: Result<(), ()>)
         requires old(self).pages_wf(), 0 < len <= old(buf)@.len(), len <= PAGE,
-        ensures r is Ok ==> final(self).pages_wf() && unread(final(self).pages@, final(self).offset as int)
+        ensures r is Err ==> final(self).pages_wf(), r is Ok ==> final(self).pages_wf() && unread(final(self).pages@, final(self).offset as int)
             == unread(old(self).pages@, old(self).offset as int) + old(buf)@.take(len as int),
     {
         let r = self.install(budget, buf, len, end);
@@ -193,7 +194,7 @@ impl State {
                     == unread(old(self).pages@, old(self).offset as int) + data@
                 &&& final(self).eof == end
             },
-            r is Err ==> final(self).pages@.len() == 0 && final(self).eof == old(self).eof,
+            r is Err ==> final(self).pages_wf() && final(self).pages@.len() == 0 && final(self).eof == old(self).eof,
     {
         /* PUSH */
     }

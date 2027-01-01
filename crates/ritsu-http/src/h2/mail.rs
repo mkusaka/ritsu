@@ -209,6 +209,7 @@ impl State {
     ) -> Result<(), ()> {
         let Some(charge) = budget.reserve(PAGE, false) else {
             self.pages.clear();
+            self.offset = 0;
             return Err(());
         };
         ledger::install(&mut self.pages, buf, vec![0; PAGE], len, charge);
@@ -216,9 +217,14 @@ impl State {
         Ok(())
     }
     pub fn push(&mut self, budget: &Arc<Budget>, bytes: &[u8], end: bool) -> Result<(), ()> {
-        request_pages::push(&mut self.pages, self.offset, bytes, || {
+        let stored = request_pages::push(&mut self.pages, self.offset, bytes, || {
             budget.reserve(PAGE, false)
-        })?;
+        });
+        if stored.is_err() {
+            // The pages are gone, and a reader can still come before the reset.
+            self.offset = 0;
+        }
+        stored?;
         self.eof = end;
         Ok(())
     }
