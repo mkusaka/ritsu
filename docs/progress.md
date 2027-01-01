@@ -5438,3 +5438,15 @@ The boxed rejection test also passes: it keeps the typed cause without
 requiring the submitted future to be `Sync`. These are loopback and API
 checks, not fairness or scheduling proofs. Sustained-load latency and the
 replacement core remain unmeasured.
+
+## 2027-01-02 — The larger HTTP/2 connection grant does not pass its gate
+
+A grant of 100 stream windows (`e39e8ae2`) gave the hundredth stream a full
+window beside 99 unread bodies, with the proof and a driver test. The [paired
+upload gate](http2-window-sharing.md#gate-result) on hosted x86-64 and ARM64,
+two runs (53217068380, 53217513254), missed under the fixed rule: x86-64 p99 at
+100 streams, median ratio 0.897 and then 1.064, limit 1.05. No slowdown is shown.
+The tree keeps 1 MiB.
+Counted charges show 52 such connections fill the [server
+budget](http2-window-sharing.md#when-the-server-budget-is-full); about 111 to
+143 can do so at 1 MiB. Next: an owner decision on a gate with more hosts.
