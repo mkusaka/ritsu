@@ -7,10 +7,9 @@ Tokio runtime. The [trial crate](../examples/mini-redis/README.md) is not
 published. This is evidence for the roadmap's external-application condition,
 not a claim about production Redis, the replacement core or throughput.
 
-**Before the 1.0 freeze:** keep the accepted admission decision, but make it easy
-to report rejection without retaining the rejected future. Put a worker-clock
-recipe in the migration guide. The rest can wait for another caller or a
-measured problem. Nothing here changes Ritsu's API.
+The [follow-up](#follow-up) closes the rejection diagnostic and fixes the
+port's command-first subscription loop without changing Ritsu's `select!`
+default. The [migration guide](coming-from-tokio.md) collects the recipes.
 
 ## Comparison
 
@@ -30,14 +29,15 @@ must preserve upstream utilities where they can run without a Tokio driver.
 | Server orchestration (library) | 115 | 146 (+31) | 152 (+37) |
 | Database | 162 | 162 (0) | 162 (0) |
 
-These are physical nonblank, non-comment `.rs` lines, on each arm's active
+These are the initial port counts at `5aa549de`: physical nonblank,
+non-comment `.rs` lines on each arm's active
 paths before macro expansion. Do not count `#[cfg]` lines, inactive items or
 modules, tests, examples or manifests. `compat` saves 33 lines versus native:
 mainly the buffer, partly offset by the longer owned semaphore spelling.
 Protocol parsing and command semantics are shared, not forked. The upstream
 optional OpenTelemetry exporter and unfinished chat example are out of scope.
 
-## Findings, ranked by caller risk and repeated work
+## Original findings, ranked by caller risk and repeated work
 
 | Rank | Tokio → port | Smallest follow-up and fit with the [API review](api-review.md) |
 | --- | --- | --- |
@@ -78,3 +78,26 @@ buffer than the upstream writer. The first Linux run passed both port jobs
 but the repository dependency gate rejected the inherited lockfile (1); the
 standalone lock was regenerated without changing gate policy. The port still
 does not test Tokio's optional exporter, Windows, or the replacement task core.
+
+## Follow-up
+
+`SpawnErrorKind` now implements `Display` and `Error`, with the same text as
+`SpawnError<F>`. Three port calls use `.map_err(|e| e.kind())?`; the future
+is dropped at that boundary and the old `into_inner()` path still recovers
+it when needed. The runtime test boxes the rejection of a `Send`, non-`Sync`
+future and downcasts it to `Full`.
+
+The native command-first loop failed the flood trial: two command replies
+arrived before a queued publication. A trial that only wrote commands to TCP
+was not a reliable control: the read can still be pending. The final test
+queues 64 commands in the parser buffer and 64 publications in the active
+subscription before polling the handler. With a fixed command-first order,
+both arms returned two command replies (101); after giving the other input
+first poll on each completed turn, both arms returned one of each (0). This
+change does not preempt a frame write or bound wall time.
+
+```sh
+cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --lib publications_get_a_turn_under_a_command_flood
+cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --features compat --lib publications_get_a_turn_under_a_command_flood
+cargo +stable test --locked -p ritsu --test spawn rejected_non_sync_future_reports_a_boxed_kind
+```

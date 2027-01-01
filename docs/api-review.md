@@ -39,8 +39,10 @@ reflects the cost of a mistake first, then repeated caller code. See the
 ## Owner choices
 
 These are recommendations, not accepted changes. Costs are inferred from callers and signatures.
-The [Mini-Redis port](mini-redis-port.md#findings-ranked-by-caller-risk-and-repeated-work)
-adds a real caller for submission errors and scoped clocks without changing these choices.
+The [Mini-Redis port](mini-redis-port.md#original-findings-ranked-by-caller-risk-and-repeated-work)
+adds a real caller for submission errors and scoped clocks. `SpawnErrorKind`
+now implements `Display` and `Error` (0465); this does not change the accepted
+future-recovery contract or the scheduled admission changes.
 
 | Question | Recommendation | Cost |
 | --- | --- | --- |

@@ -7,8 +7,13 @@ use broadcast::error::RecvError;
 #[cfg(not(feature = "compat"))]
 use broadcast::RecvError;
 use bytes::Bytes;
-use std::pin::Pin;
+use ritsu::future::{race, Either};
+use std::{future::pending, pin::Pin};
 use tokio_stream::{Stream, StreamExt, StreamMap};
+
+#[cfg(test)]
+#[path = "subscribe_flood_test.rs"]
+mod flood_test;
 
 /// Subscribes the client to one or more channels.
 ///
@@ -101,21 +106,23 @@ impl Subscribe {
     ///
     /// [here]: https://redis.io/topics/pubsub
     pub(crate) async fn apply(
-        mut self,
+        self,
         db: &Db,
         dst: &mut Connection,
         shutdown: &mut Shutdown,
     ) -> crate::Result<()> {
-        // Each individual channel subscription is handled using a
-        // `sync::broadcast` channel. Messages are then fanned out to all
-        // clients currently subscribed to the channels.
-        //
-        // An individual client may subscribe to multiple channels and may
-        // dynamically add and remove channels from its subscription set. To
-        // handle this, a `StreamMap` is used to track active subscriptions. The
-        // `StreamMap` merges messages from individual broadcast channels as
-        // they are received.
-        let mut subscriptions = StreamMap::new();
+        self.serve(db, dst, shutdown, StreamMap::new()).await
+    }
+
+    // StreamMap merges the messages of the client's active subscriptions.
+    async fn serve(
+        mut self,
+        db: &Db,
+        dst: &mut Connection,
+        shutdown: &mut Shutdown,
+        mut subscriptions: StreamMap<String, Messages>,
+    ) -> crate::Result<()> {
+        let mut prefer_message = false;
 
         loop {
             // `self.channels` is used to track additional channels to subscribe
@@ -125,33 +132,37 @@ impl Subscribe {
                 subscribe_to_channel(channel_name, &mut subscriptions, db, dst).await?;
             }
 
-            // Wait for one of the following to happen:
-            //
-            // - Receive a message from one of the subscribed channels.
-            // - Receive a subscribe or unsubscribe command from the client.
-            // - A server shutdown signal.
-            select! {
-                _ = shutdown.recv() => {
-                    return Ok(());
-                }
-                res = dst.read_frame() => {
-                    let frame = match res? {
-                        Some(frame) => frame,
-                        // This happens if the remote client has disconnected.
-                        None => return Ok(())
+            // Give the other input first poll after each completed turn, but
+            // keep shutdown ahead of both on the native biased select.
+            let input = select! {
+                _ = shutdown.recv() => return Ok(()),
+                input = async {
+                    let command = async { Either::Left(dst.read_frame().await) };
+                    let message = async {
+                        match subscriptions.next().await {
+                            Some(msg) => Either::Right(msg),
+                            None => pending().await,
+                        }
                     };
-
-                    handle_command(
-                        frame,
-                        &mut self.channels,
-                        &mut subscriptions,
-                        dst,
-                    ).await?;
-                }
-                Some((channel_name, msg)) = subscriptions.next() => {
-                    dst.write_frame(&make_message_frame(channel_name, msg)).await?;
-                }
+                    if prefer_message {
+                        race(message, command).await
+                    } else {
+                        race(command, message).await
+                    }
+                } => input,
             };
+            match input {
+                Either::Left(res) => {
+                    let Some(frame) = res? else { return Ok(()) };
+                    prefer_message = true;
+                    handle_command(frame, &mut self.channels, &mut subscriptions, dst).await?;
+                }
+                Either::Right((channel_name, msg)) => {
+                    prefer_message = false;
+                    dst.write_frame(&make_message_frame(channel_name, msg))
+                        .await?;
+                }
+            }
         }
     }
 

@@ -44,6 +44,9 @@ name = "reader"
 version = "0.0.0"
 edition = "2021"
 publish = false
+[features]
+default = ["test-clock"]
+test-clock = ["ritsu/test-clock"]
 [dependencies]
 ritsu = "0.1"
 ritsu-http-proto = "0.1"

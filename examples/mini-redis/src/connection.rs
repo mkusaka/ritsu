@@ -59,6 +59,11 @@ impl Connection {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn buffer_input(&mut self, input: &[u8]) {
+        self.buffer.extend_from_slice(input);
+    }
+
     /// Read a single `Frame` value from the underlying stream.
     ///
     /// The function waits until it has retrieved enough data to parse a frame.

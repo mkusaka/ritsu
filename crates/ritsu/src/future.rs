@@ -392,8 +392,10 @@ pub fn __first_match<A, B>(
 /// Branches are polled from top to bottom, so earlier ones win ties. This is
 /// `biased;` in Tokio, which is accepted here and changes nothing. A future
 /// that spends every cooperative budget without completing starves the
-/// branches below it, so put it last. All
-/// futures are dropped before a handler or `else` starts. Handlers can
+/// branches below it. Put shutdown before a busy branch. When two data
+/// branches must both make progress, bound each turn and put the last winner
+/// second on the next turn (for example, by swapping the arguments to
+/// [`race`]). All futures are dropped before a handler or `else` starts. Handlers can
 /// therefore use values the futures borrowed, and can use `.await`, `?`,
 /// `break` and `return`. A block handler needs no comma.
 ///

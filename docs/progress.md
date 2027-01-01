@@ -5405,3 +5405,14 @@ mutation replay](security-runtime.md#rows-checked-again-on-the-new-core) at
 proofs; they do not prove native wake delivery or all pin/drop paths.
 Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
 freeze a revision only for a fresh stage 1 run under the same limits.
+
+## 2027-01-02 — Mini-Redis migration follow-up
+
+After merging `82d49303`, the named native flood trial failed: two command
+replies arrived before a queued publication. The subscription loop now
+switches first poll after each completed command or publication; the
+[two-frame regression](mini-redis-port.md#follow-up) passes on both arms.
+The boxed rejection test also passes: it keeps the typed cause without
+requiring the submitted future to be `Sync`. These are loopback and API
+checks, not fairness or scheduling proofs. Sustained-load latency and the
+replacement core remain unmeasured.

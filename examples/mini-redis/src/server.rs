@@ -3,7 +3,7 @@
 //! Provides an async `run` function that listens for inbound connections,
 //! spawning a task per connection.
 
-use crate::backend::{broadcast, channel, mpsc, select, submission_error, Semaphore};
+use crate::backend::{broadcast, channel, mpsc, select, Semaphore};
 use crate::{Command, Connection, Db, DbDropGuard, Shutdown};
 
 use ritsu::io::{TcpListener, TcpStream};
@@ -132,7 +132,7 @@ async fn serve(
     let purge = spawner
         .spawn_wait(scope.wrap(async move { db.purge().await }))
         .await
-        .map_err(submission_error)?;
+        .map_err(|e| e.kind())?;
     // Subscribe handlers to shutdown; sender drops also track completed handlers.
     let (notify_shutdown, _) = broadcast::channel(1);
     let (shutdown_complete_tx, mut shutdown_complete_rx) = channel(1);
@@ -298,7 +298,7 @@ impl Listener {
                     drop(permit);
                 }))
                 .await
-                .map_err(submission_error)?
+                .map_err(|e| e.kind())?
                 .detach();
         }
     }

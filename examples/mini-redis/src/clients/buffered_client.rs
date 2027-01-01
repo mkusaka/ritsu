@@ -4,7 +4,7 @@ use crate::Result;
 use crate::backend::{
     channel,
     mpsc::{Receiver, Sender},
-    oneshot, submission_error,
+    oneshot,
 };
 use bytes::Bytes;
 use ritsu::runtime::Spawner;
@@ -86,7 +86,7 @@ impl BufferedClient {
         // Spawn a task to process requests for the connection.
         Spawner::current()?
             .spawn(run(client, rx))
-            .map_err(submission_error)?
+            .map_err(|e| e.kind())?
             .detach();
 
         // Return the `BufferedClient` handle.
