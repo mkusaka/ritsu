@@ -1,5 +1,5 @@
 //! Wakers of a caller that panic or call back into the runtime.
-#![cfg(all(unix, not(miri)))]
+#![cfg(unix)]
 use ritsu_core_proto::{
     runtime::{Builder, Runtime},
     source::{sleep, Io},

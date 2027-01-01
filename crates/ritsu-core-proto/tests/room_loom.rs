@@ -384,6 +384,15 @@ impl Drop for ReturnOnDrop {
     }
 }
 
+/// Loom gives its threads 32 KiB. With RUST_BACKTRACE=1 the panic hook overflows that when it
+/// prints a scripted panic, and the process aborts. So these schedules run in a larger thread.
+fn spawn_roomy(run: impl FnOnce() + Send + 'static) -> thread::JoinHandle<()> {
+    thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(run)
+        .unwrap()
+}
+
 fn replacement_schedules(n: usize) {
     let mut runs = 0;
     // For every waiter independently: notify, reenter, panic, or reenter then panic.
@@ -391,7 +400,7 @@ fn replacement_schedules(n: usize) {
     for modes in 0..4usize.pow(n as u32) {
         for withdraw in 0..n {
             for drop_panics in [false, true] {
-                runs += explore(move || {
+                let run = Arc::new(move || {
                     let room = Arc::new(Room::new(1));
                     assert!(room.try_take(1));
                     let watchers: Vec<_> = (0..n)
@@ -420,7 +429,7 @@ fn replacement_schedules(n: usize) {
                     }
                     let cancel = tickets[withdraw]
                         .take()
-                        .map(|ticket| thread::spawn(move || drop(ticket)));
+                        .map(|ticket| spawn_roomy(move || drop(ticket)));
                     let result = poll(&mut head, &watchers[0].clone().into());
                     if let Some(cancel) = cancel {
                         cancel.join().unwrap();
@@ -465,6 +474,10 @@ fn replacement_schedules(n: usize) {
                     assert!(room.try_take(1));
                     assert!(!room.try_take(1));
                     room.give_back(1).run();
+                });
+                runs += explore(move || {
+                    let run = run.clone();
+                    spawn_roomy(move || run()).join().unwrap();
                 });
             }
         }

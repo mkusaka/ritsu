@@ -60,6 +60,17 @@ for `FILE: NAME` below, or `--features test-clock --lib NAME` for `lib: NAME`.
 Names on the left are in `ritsu` unless marked HTTP. Same-name cases still
 exercise different drivers or task storage.
 
+The prototype names below passed again on 2027-01-01 at `a7e91fa6`, shared
+queue layout, on macOS with `--features counters,diagnostics,test-clock`. Two
+rows show behaviour that the owner did not adopt: detached work is not cancelled
+with its connection, and `max_connection_age` stays one hour. "Peer ownership and
+disconnect" and "Connection deadline" are therefore not evidence for a default.
+The owner also decided that `try_spawn` returns `Full` while free places are
+promised to waiters. In the prototype,
+`limit: waiting_spawns_are_served_in_order_and_pass_a_place_on` refuses such a
+spawn, and `lib: an_idle_receiver_holds_only_its_own_seat` checks the same for
+a place.
+
 | Row | Present check | Prototype counterpart and result |
 | --- | --- | --- |
 | Peer ownership and disconnect | HTTP `the_connection_limit_holds_and_a_full_runtime_loses_nothing`, `d1_cancel_both_ways_and_hold_permits_until_join` | **Pass** `lib: connection_disconnect_reaches_detached_children`, `runtime: a_scope_limits_its_tasks_and_their_children`. Task 129 refused; disconnect drains the detached child. Closing admission alone does not. |

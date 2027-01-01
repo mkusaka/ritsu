@@ -82,7 +82,7 @@ class Run(unittest.TestCase):
         # Record each invocation without installing Miri. Fail just one background process.
         stub = '''
         timeout() {
-            echo "$MIRIFLAGS $*" > "${CARGO_TARGET_DIR##*/}"
+            echo "$MIRIFLAGS $*" >> "${CARGO_TARGET_DIR##*/}"
             [[ $MIRIFLAGS == *tree* || $* != *room_check* ]] || return 7
         }
         export -f timeout
@@ -90,15 +90,19 @@ class Run(unittest.TestCase):
         '''
         result = subprocess.run(["bash", "-c", stub], cwd=self.root)
         self.assertEqual(result.returncode, 7)
-        calls = [p.read_text() for p in self.root.iterdir() if p.is_file()]
-        self.assertEqual(len(calls), 4)
+        parts = [p for p in self.root.iterdir() if p.is_file()]
+        self.assertEqual(len(parts), 8)
+        calls = [line for p in parts for line in p.read_text().splitlines()]
         for tree in (False, True):
             runs = [line for line in calls if ("-Zmiri-tree-borrows" in line) == tree]
             for line in runs:
-                self.assertIn("-Zmiri-strict-provenance 900 cargo +nightly miri test --locked -p ritsu-core-proto", line)
+                self.assertIn("-Zmiri-strict-provenance", line)
+                self.assertIn(" 900 cargo +nightly miri test --locked -p ritsu-core-proto", line)
+            self.assertEqual(sum(" --lib " in line for line in runs), 1)
             self.assertCountEqual([arg.split()[0] for line in runs for arg in line.split("--test ")[1:]],
                                   ("task_history runtime groups group_check room_check scopes term_check "
-                                   "blocking_wakers shutdown shutdown_compat threads closing_check closing_links").split())
+                                   "blocking_wakers shutdown shutdown_compat threads closing_check closing_links "
+                                   "limit readiness readiness_check net ritsu_sockets hostile_wakers inspect sockets sockets").split())
 
     def test_known_passes(self):
         code, text, record, summary = self.job("stable", "features", known=["features"])

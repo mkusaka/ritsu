@@ -17,7 +17,7 @@ use std::{
 #[path = "model_tests.rs"]
 mod model_tests;
 
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(if cfg!(miri) { 600 } else { 30 });
 
 fn one() -> (Runtime, Spawner, Seat) {
     let rt = Builder::new(1).limit(1).build().unwrap();
