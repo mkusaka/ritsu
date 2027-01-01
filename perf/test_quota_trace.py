@@ -7,6 +7,7 @@ import unittest
 from busy_worker import qualified
 from defaults import Failure
 from quota_trace import RECORD, analyze, probes, schedule
+from single_trace import Single
 
 
 class QuotaTrace(unittest.TestCase):
@@ -44,6 +45,16 @@ class QuotaTrace(unittest.TestCase):
             threads = json.loads((path / 'summary.json').read_text())['threads']
             self.assertEqual(threads['1']['wakes'], 1)
             self.assertEqual(threads['3']['unknown_off_cpu_intervals'], 2)
+            single = Single(path / 'single', [0], [1], 3)
+            single.extra_probes([1, 2])
+            (path / 'kernel.txt').write_text(trace + 'E 19 1\nD 24 1\n')
+            analyze(path, 1, diagnostic=single)
+            self.assertEqual((single.path / 'requests.csv').read_text().splitlines()[1],
+                             '33,10,22,19,24,30,40,41,42,52,55,70,1,2,,0')
+            single.path.rename(path / 'plant')
+            single.path = path / 'plant'
+            with self.assertRaisesRegex(Failure, 'no planted spike'):
+                analyze(path, 1, diagnostic=single)
             with self.assertRaisesRegex(Failure, r'boundaries \(start=1, end=0\)'):
                 (path / 'kernel.txt').write_text(trace.replace('end\n', ''))
                 analyze(path, 1)

@@ -72,10 +72,13 @@ class Trace:
     def counts(self, stage, lines):
         (self.path / f'{stage}-counts.txt').write_text('\n'.join(' '.join(line) for line in lines) + '\n')
 
+    def extra_probes(self, tids):
+        return ''
+
     def start(self, pid, port):
         tids = self.threads('before', pid)
         source = self.path / 'kernel.bt'
-        source.write_text(probes(self.server, port, tids))
+        source.write_text(probes(self.server, port, tids) + self.extra_probes(tids))
         with (self.path / 'kernel.txt').open('w') as out, (self.path / 'kernel.err').open('w') as err:
             self.process = subprocess.Popen(['sudo', '-n', 'taskset', '-c', str(self.tracer), 'env',
                                              'BPFTRACE_PERF_RB_PAGES=256', 'bpftrace', '-q', '-B', 'line', str(source)],
@@ -223,7 +226,7 @@ def request_rows(path, ready, waiting, unknown, tids, lower, upper):
     return rows, client, events[0]
 
 
-def analyze(path, expected, *, cpus=None, replay=None):
+def analyze(path, expected, *, cpus=None, replay=None, diagnostic=None):
     ready, wakes, switches, epoll, futex = (defaultdict(list) for _ in range(5))
     waits, yields = Counter(), Counter()
     returns = []
@@ -236,6 +239,9 @@ def analyze(path, expected, *, cpus=None, replay=None):
         if line in ('start', 'end'):
             continue
         kind, *fields = line.split()
+        if diagnostic is not None and kind in ('D', 'E'):
+            diagnostic.record(kind, *map(int, fields))
+            continue
         if kind not in ('K', 'A', 'I', 'F', 'Y', 'S'):
             raise Failure(f'unknown kernel record {line!r}')
         ns, key, *rest = map(int, fields)
@@ -282,6 +288,8 @@ def analyze(path, expected, *, cpus=None, replay=None):
     tail = [rows[seq] for seq in cohort if seq in rows]
     if len(rows) < .995 * expected or len(tail) < .99 * len(cohort):
         raise Failure(f'request joins {len(rows)}/{expected}, p99 band {len(tail)}/{len(cohort)}')
+    if diagnostic is not None:
+        diagnostic.report(rows, client, computes, switches, wakes, epoll, threads)
     first = min(end - d for end, d, _ in client.values())
     last = max(end for end, _, _ in client.values())
     if replay is not None:

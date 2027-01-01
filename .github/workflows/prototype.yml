@@ -6,7 +6,7 @@ on:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
       groups:
-        description: JSON list of groups (micro, echo, skew, any, swap, quota, quota-trace, capacity, busy-trace or overload). [] for checks alone
+        description: JSON list of groups (micro, echo, skew, any, swap, quota, quota-trace, capacity, busy-trace, single-trace or overload). [] for checks alone
         default: '["micro", "echo", "skew"]'
       only:
         description: Regular expression for the scenarios
@@ -282,7 +282,7 @@ jobs:
             "${test[@]}" --lib scans_leave_private_bells
             timeout 300 taskset -c "$cpu" "${test[@]}" --test turn_counts --test active_reader --test split_wait --test sockets --test lookout --test shutdown -- --test-threads 1
           done
-      - if: matrix.group == 'quota-trace' || matrix.group == 'busy-trace'
+      - if: matrix.group == 'quota-trace' || matrix.group == 'busy-trace' || matrix.group == 'single-trace'
         run: sudo apt-get update -q && sudo apt-get install -qy bpftrace
       - if: matrix.group == 'quota'
         shell: bash
