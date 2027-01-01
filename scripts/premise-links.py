@@ -117,9 +117,65 @@ def watch():
     ])
 
 
+def stock():
+    room = "room.rs"
+    change = block(room, "fn change(&self, next: impl Fn(u64) -> Option<u64>) -> u64")
+    if not change.rstrip().endswith("word\n    }"):
+        raise ValueError("review the success exit of Part::change")
+    change = replace(change, "Ok(_) => break,", "Ok(_) => return word,")
+    change = replace(change, "\n        word\n    }", "\n    }")
+    change = replace(change, "while let Some(new) = next(word) {", """loop
+        invariant self.0.sample == old(self).0.sample,
+            word == next_input(self.0.sample,self.0.calls@),
+            chained(self.0.sample,self.0.calls@), attempts(next,self.0.calls@),
+            forall|i: int| 0 <= i < self.0.calls@.len() ==> !(#[trigger] self.0.calls@[i]).wins(),
+            forall|value: u64| next.requires((value,)),
+        {
+            let Some(new) = next(word) else { return word; };
+            let ghost prior = self.0.calls@;""")
+    change = replace(change, "match self.0.compare_exchange(word, new, AcqRel, Acquire) {", """let result = self.0.compare_exchange(word, new, AcqRel, Acquire);
+            proof {
+                let a = self.0.calls@.last();
+                assert(self.0.calls@ =~= prior.push(a));
+                appended(self.0.sample, prior, a, next);
+            }
+            match result {""")
+    refund = block(room, "fn give_back_at(&self, part: usize) -> Later")
+    refund = replace(replace(refund, "let stock = self.stock();", "let stock = &mut self.stock;"),
+                     "&mut &stock.parts[part].0", "&mut stock.parts[part].0")
+    settle = block(room, "fn settle(&self, part: usize) -> Later")
+    settle = replace(settle, "let state = self.state.lock().unwrap();", "let state = self.stopped;")
+    settle = replace(replace(settle, "self.stock().parts", "self.stock.parts"),
+                     "self.serve(state,", "self.serve(part, state,")
+    parts = {
+        "CHANGE": change,
+        "TAKE": block(room, "fn take(&self) -> bool"),
+        "CLEAR": replace(replace(block(room, "fn clear(&self, stopped: bool) -> usize"),
+            "|word| Some(stock_word::clear(word, stopped))",
+            "|word: u64| -> (out: Option<u64>) ensures out.is_some(), out.unwrap() & UNITS == 0\n"
+            "                { Some(stock_word::clear(word, stopped)) }"),
+            "(before & UNITS) as usize", "proof { low_range(before); } (before & UNITS) as usize"),
+        "REFUND": refund,
+        "SETTLE": settle,
+        "SEAT": block("seat.rs", "fn at(seats: &[Self], worker: usize) -> &Self"),
+        "BED": block("sleep.rs", "fn find(bed: Bed<'_>, ring: Ring) -> RingAt"),
+        "ROUTE": block("marks.rs", "fn find(&self, ring: Ring) -> RingAt"),
+    }
+    verify("stock", parts, [
+        ("report a refused CAS as a debit", "Err(now) => word = now,", "Err(now) => return word,"),
+        ("retain the expected word instead of the failed CAS predecessor", "Err(now) => word = now,", "Err(now) => { let _ = now; },"),
+        ("test the proposed word rather than the checked predecessor", "self.0.compare_exchange(word, new,", "self.0.compare_exchange(new, new,"),
+        ("cache a return in the wrong part", "cache_credit(&mut stock.parts[part].0,", "cache_credit(&mut stock.parts[0].0,"),
+        ("settle a mismatched part", "self.settle(part)", "self.settle(0)"),
+        ("lose the uncached unit", "self.serve(part, state, units + 1)", "self.serve(part, state, units)"),
+        ("route a ring from a different seat's bed", "Seat::at(&self.seats, ring.worker)", "Seat::at(&self.seats, 0)"),
+    ])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cuts", choices=["watch"], nargs="*", default=None)
+    cuts = {"watch": watch, "stock": stock}
+    parser.add_argument("cuts", choices=cuts, nargs="*", default=None)
     options = parser.parse_args()
-    for cut in options.cuts or ["watch"]:
-        globals()[cut]()
+    for cut in options.cuts or cuts:
+        cuts[cut]()

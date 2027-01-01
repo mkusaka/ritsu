@@ -662,6 +662,31 @@ with `rustc +stable -O --emit asm`, and count through the first return,
 including `Room::stock` and `Part::take` from `otool -tvV` on the rlib.
 Valid part, first CAS succeeds, no spill or refill; not a whole-spawn count.
 
+### Linking the stock predecessor and seat
+
+`python3 scripts/premise-links.py stock` checks the actual `Part::change`
+loop against arbitrary finite sequences of modifications between its load and
+its strong CAS calls. After each failure the next operand is that failure's
+observed predecessor, not the old expectation. A returned debit corresponds
+to an actual success; a clear returns the units in the successful predecessor.
+The projection desugars the loop and its final `break` without changing
+which values left the call. It does not establish AcqRel visibility from this
+transcript or make the experimental weak wrapper report the right operand.
+
+The same cut checks `give_back_at` with the guarded cache operation: either
+one unit enters the selected part, or the fallback clears that part and
+serves exactly the cleared units plus one. A sibling part never changes in
+this model. This assumes the caller returned one live unit and the native
+lock and atomic references designate the modeled stock; this is not a proof
+of ownership through task destruction or of a whole-stock snapshot. `Marks::find`
+now links the actual ring worker to `Seat::at` and that seat's bed sample.
+The read is not a receipt for delivery, nor proof that the wait stays parked.
+
+Controls refuse a failed CAS counted as a debit, retry on the expected
+operand, a mismatched part or bed, and losing the uncached unit. The packed
+word control also refuses allowing the one-unit carry into the stop bit,
+reproducing the missing guard of decision 0395 at the boundary.
+
 ### Why the stock proof is still open
 
 Both pinned versions of `std_specs/atomic.rs` lack a value specification
