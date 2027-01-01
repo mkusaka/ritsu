@@ -773,19 +773,7 @@ impl<S: PollRead + PollWrite> Driver<S> {
                     ritsu::coop::yield_now().await;
                     continue;
                 }
-                if !again {
-                    let due = now
-                        .saturating_add(1000)
-                        .min(self.wire.deadline())
-                        .min(self.streams.deadline(self.pace.0, self.pace.1))
-                        .min(grace.unwrap_or(u64::MAX));
-                    // Keep an earlier alarm: every wake rechecks the actual deadlines.
-                    if now >= alarm || due < alarm {
-                        timer.set(Some(clock.until(due)));
-                        alarm = due;
-                        listener = None;
-                    }
-                }
+                let wire_due = self.wire.deadline();
                 let (joined, resumed) = {
                     let mut ready = pin!(self.budget.ready.notified());
                     let children = !self.tasks.is_empty();
@@ -805,6 +793,18 @@ impl<S: PollRead + PollWrite> Driver<S> {
                             return Poll::Ready((None, armed));
                         }
                         armed = true;
+                        // Only a turn that can park needs to find an earlier alarm.
+                        let due = now
+                            .saturating_add(1000)
+                            .min(wire_due)
+                            .min(grace.unwrap_or(u64::MAX));
+                        let bound = if now < alarm { due.min(alarm) } else { due };
+                        let due = self.streams.deadline(self.pace.0, self.pace.1, bound);
+                        if now >= alarm || due < alarm {
+                            timer.set(Some(clock.until(due)));
+                            alarm = due;
+                            listener = None;
+                        }
                         if listener.as_ref().is_none_or(|w| !w.will_wake(cx.waker())) {
                             if timer.as_mut().as_pin_mut().unwrap().poll(cx).is_ready() {
                                 return Poll::Ready((None, false));

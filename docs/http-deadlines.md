@@ -49,7 +49,101 @@ demo command wait/log/route/hook, and the stress harness. The separate
 `Stream::timeout` combinator is not used by these HTTP paths. No shared timer,
 TLS handshake or WebSocket semantics changed.
 
-## Evidence
+## Ready-I/O loop audit after round 28
+
+The lists below cover production loops that do transport I/O directly, or
+repeat a call that can. A per-piece or inactivity timer does **not** impose a
+whole-message or connection age. `Duration::MAX` and deliberately unbounded
+application work remain as documented above.
+
+| Path | What ends it even with ready work |
+| --- | --- |
+| HTTP/1.1 `Core::next_head`, first fill / tolerated blank line | `idle_timeout` for the first byte; at most one skipped blank line per parser and then a fresh idle wait. A complete buffered head has no additional watchdog because it does not refill. |
+| `Core::next_head`, partial-head refill | One `header_timeout` around all refills, including a lone CR. The redesign's complete-head bypass cannot enter this loop. |
+| `Transport::read_body` decode/refill, `Core::read_piece`, `Exchange::read_to_end` | One `body_timeout` per piece (including framing), plus accumulated `body_total_timeout` and `min_body_rate` across pieces. The guard runs before another read; time in the handler between reads is excluded. |
+| `Core::drain` decode/discard/refill | One `drain_timeout` and `max_drain_bytes` for the drain. The new exhausted fixed-body shortcut does not read; a chunked body with trailers still goes through the watchdog. |
+| `Transport::send` / `resume`, `write_once` interruption retries and `flush_stream` | `write_timeout` per partial write/flush, shortened by the remaining `min_response_rate` allowance. No new sample per retry beyond the charged write; the merged absolute watchdog starts at the existing blocked-time sample. Ready payload bytes are finite for each call; productive writes do not run down an absolute response age. |
+| `Transport::discard_input` / H1 close | Linger's remaining `drain_timeout` around the complete discard loop, independent of the preceding half-close's `write_timeout`. |
+| `ServerConnection::run` dispatch loop | The phase deadlines above, plus planned shutdown. `max_connection_age` disables persistence at the next response head, not during a response. The redesigned handoff/`Desk::collect` does no transport I/O and does not have a timer of its own. |
+| H1 client `next_head` informational parse / `read_message` refill | One `response_timeout` from request flush to the final head; informational responses are also capped. For body pieces the corresponding whole-piece deadline is `body_timeout`. Before upload completion, use the duplex rules below. |
+| H1 client `read_to_end` / pooled `read_to_end` | `body_timeout` per piece and caller byte cap; no total response-body timer. |
+| Duplex `receive` / `finish_request`, `push_through` | `write_timeout` with bounded direction slices; interruptions do not renew it. The final interrupted-write attempt has at most one cooperative budget. The app's request source and total duration of a productive upload are not timed; `Upload::check_end` only polls that source, not the wire. |
+| H1 `probe` / `attempt` and pooled checkout retry | Two nonblocking polls for reuse, at most 256 turns for the shutdown-only last look. Checkout examines finitely many cached connections; acquisition/open retries and the connector have their own `acquire_timeout` and `connect_timeout`. Redirects are count-limited, not covered by one aggregate timer. |
+| H2 `Driver::run` / `input` and the extra rearm read | The same sampled tick checks pending SETTINGS, field block, frame, idle, body pace, stream lifetime and grace before each bounded turn. A pending frame keeps its receipt timestamp across the rearm; two reads cannot start unbounded input work. At park the alarm is no later than the next applicable deadline. |
+| H2 `Driver::step` output and nested `select` / `pair` / gather | Per turn: finite stream mask, at most two refilled pieces in `select`, 32 selections and a byte quota. On the next turn, stream age, output pace, transport stall and grace are checked before selecting more work. Cancellation/receipt/grant scans do no transport I/O themselves. |
+| H2 endpoint `read` / `read_chunk`, `send_piece` and receipt wait, `body` page loop, API `read_to_end` | Mailbox loops do not drive the socket. Driver body/output pace and the fixed 300 s stream age reset and close the mailbox. Collection has its own byte cap. H2 has no connection age that cuts off a succession of timely streams. |
+| H2 `Wire::linger` / `fail` | Linger yields after each read and the enclosing poll checks `drain_timeout` and abort first; failure output only gets one attempt per committed suffix/GOAWAY plus one flush. |
+| Listener `accept`, setup, graceful drain and cleanup | No listener lifetime limit while running; administrative stop ends acceptance. Accepted transports have `setup_timeout`, shutdown uses `grace` and `cleanup`. The join/retirement loops do not independently read or write. |
+| Upgraded H1 stream | The HTTP exchange ends at upgrade; the new protocol owns all later deadlines. |
+
+The parser's in-buffer loops and H2 DATA page/cursor loops only process finite
+already-admitted bytes; they do not add an untimed socket refill or write.
+
+## Round 28 instruction counts
+
+Control: the read-only integration snapshot `b92c78ea`. Candidate: the merge
+plus the parked-path alarm change. The gate is at most +1% per fixture, using
+paired medians for the socket replay. The exploratory server-only H2 scan
+before checking immediate readiness had a +1.40% late slope in the 30-field
+GET and substantial run-to-run scheduling noise. The final scan runs only
+when the driver is about to park. The earlier alarm or patrol deadline also
+caps the search, so an already later rate grace needs no division.
+
+All counts use official Rust 1.101.0 release builds, separate build directories,
+and Linux ARM64 Callgrind. H1 uses the recipe below (`N = 1,000`, with eight
+requests per `pipeline` round); H2 uses `sample` in
+[`perf/h2_count.py`](../perf/h2_count.py), with both binaries pinned to one
+Linux CPU using `taskset`. The H2 depth-specific `N` is `ceil(768 / depth)`.
+Use `N` and `3N`, subtract setup by dividing the difference by `2N × depth`,
+and take three pairs in base-first, fix-first, base-first order per case.
+Count only one process at a time; when counting the Hyper/Tokio H2 client,
+the native Ritsu server runs outside the counter. There is no native Ritsu
+HTTP/2 client in this tree.
+
+| Protocol / counted side | Fixture | Base Ir/request | Fixed Ir/request | Change |
+| --- | --- | ---: | ---: | ---: |
+| H1 server | GET | 5,719 | 5,719 | 0.00% |
+| H1 server | Pipeline | 5,723 | 5,725 | +0.03% |
+| H1 server | Chunked | 6,815 | 6,813 | −0.03% |
+| H1 server | Fixed body | 138,762 | 138,762 | 0.00% |
+| H1 client | GET | 13,475 | 13,199 | −2.05% |
+| H2 server | `get1-serial` | 34,741 | 34,870 | +0.37% |
+| H2 server | `get30-serial` | 57,349 | 57,357 | −0.02% |
+| H2 server | `reply1k-serial` | 38,888 | 39,015 | +0.33% |
+| H2 server | `post16k-serial` | 49,021 | 49,142 | −0.11% |
+| H2 server | `get1-train` | 27,429 | 27,448 | +0.07% |
+| H2 server | `burst100-window` | 30,637 | 30,580 | −0.29% |
+| H2 client | `get1-serial` | 43,281 | 43,303 | +0.05% |
+| H2 client | `get30-serial` | 123,159 | 124,335 | +0.68% |
+| H2 client | `reply1k-serial` | 48,243 | 48,179 | −0.23% |
+| H2 client | `post16k-serial` | 56,192 | 55,976 | −0.30% |
+| H2 client | `get1-train` | 36,055 | 36,074 | +0.20% |
+| H2 client | `burst100-window` | 36,428 | 36,383 | −0.12% |
+
+H2 counts are medians of each arm; changes are medians of the paired ratios,
+not ratios of the displayed medians. The [raw pairs](../perf/http-deadline-round28.csv)
+show scheduler variation (the largest individual increase was +1.56%); an
+identical-binary control reached +1.40% in one server burst pair. No fixture
+median rose more than +0.68%.
+
+### Merged regression controls
+
+All nine one-at-a-time defects compiled but failed their intended regression
+on the merged sources. The tests passed with the guards restored:
+
+| Disabled guard | Failing check |
+| --- | --- |
+| Client's whole-operation `timeout_at` | Ready head and trailer both succeeded instead of timing out. |
+| Server's spent-body gate | The next ready piece was accepted instead of returning a body timeout. |
+| Server's idle expiry exit | The shutdown-style retry admitted a request after the idle expiry poll. |
+| Client's final write timeout and retry budget | The write survived 1,000 interruptions after expiry. |
+| Server's spent write-rate gate | A ready writer got more credit after exhausting its allowance. |
+| H2 parked stream alarm | No wake at the 50 ms upload deadline. |
+| H2 pre-I/O `tick_with` | A ready final DATA frame escaped the expired stream's reset. |
+| H1 partial-head timeout (unbounded mutant) | A ready fragmented head completed instead of returning 408. |
+| H1 drain timeout (unbounded mutant) | Ready trailer fragments let a second pipelined request through. |
+
+## Evidence before round 28
 
 The control is `0186303c`. The regressions require already-ready head and
 chunk-trailer fragments to lose when they need another budget, a body made

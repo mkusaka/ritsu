@@ -204,15 +204,15 @@ impl Progress {
 }
 
 impl Progress {
-    pub(super) fn deadline(&self, pace: Pace) -> u64 {
-        let stall = self.last.saturating_add(pace.stall);
-        if pace.rate == 0 {
-            return stall;
+    pub(super) fn deadline(&self, pace: Pace, bound: u64) -> u64 {
+        let due = bound.min(self.last.saturating_add(pace.stall));
+        if pace.rate == 0 || due <= self.start.saturating_add(pace.grace) {
+            return due;
         }
         // The average must be strictly below the rate, after the grace.
         let age = u128::from(self.bytes) * 1000 / u128::from(pace.rate) + 1;
         let age = u64::try_from(age).unwrap_or(u64::MAX).max(pace.grace);
-        stall.min(self.start.saturating_add(age))
+        due.min(self.start.saturating_add(age))
     }
 }
 
@@ -241,7 +241,8 @@ mod tests {
         ] {
             let mut progress = Progress::begin(2);
             progress.record(4, 10);
-            let due = progress.deadline(pace);
+            let due = progress.deadline(pace, u64::MAX);
+            assert_eq!(progress.deadline(pace, due - 1), due - 1);
             assert!(!progress.slow(due - 1, pace));
             assert!(progress.slow(due, pace));
         }

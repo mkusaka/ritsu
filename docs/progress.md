@@ -4766,3 +4766,18 @@ remain open; neither is introduced by these cuts.
 
 Next: full Checks on the integrated revision. The [paired screens](http2-measure.md#final-paired-screen-verdicts)
 did not time this tree.
+
+## 2027-01-01 — Deadline repair on round 28
+
+Merged `b92c78ea` and audited [every ready-I/O loop and its deadline](http-deadlines.md#ready-io-loop-audit-after-round-28).
+Incomplete heads and chunked drains still use whole-operation watchdogs;
+HTTP/2's new rearm, selection and receipt paths return to the same bounded
+turn. Search for an earlier H2 alarm only when actually parking and skip
+rate division when grace is already beyond the alarm.
+
+Nine guard-removal controls compiled and failed the intended tests on the
+merged sources. The [paired ARM64 Linux instruction counts](http-deadlines.md#round-28-instruction-counts)
+put the largest fixture median increase at 0.68% against `b92c78ea`. These are
+request instruction counts and executable tests, not a latency or scheduling
+proof. Next: reproduce on a separate Linux host if a deployment needs a
+CPU or wall-clock verdict.

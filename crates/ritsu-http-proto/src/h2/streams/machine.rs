@@ -90,25 +90,27 @@ struct Block {
 }
 
 impl Streams {
-    /// Earliest time at which [`Self::tick_with`] can expire a limit without more I/O.
-    pub fn deadline(&self, incoming: Pace, outgoing: Pace) -> u64 {
-        let mut due = self.awaiting.map_or(u64::MAX, |at| at.saturating_add(10_000));
+    /// Shorten an existing alarm if [`Self::tick_with`] can expire a limit earlier.
+    pub fn deadline(&self, incoming: Pace, outgoing: Pace, mut due: u64) -> u64 {
+        if let Some(at) = self.awaiting {
+            due = due.min(at.saturating_add(10_000));
+        }
         if self.block.id != 0 {
             due = due.min(self.block.start.saturating_add(10_000));
         }
         if let Some(progress) = &self.transport {
-            due = due.min(progress.deadline(outgoing));
+            due = progress.deadline(outgoing, due);
         }
         if self.queued != 0 && self.send == 0 {
-            due = due.min(self.download.deadline(outgoing));
+            due = self.download.deadline(outgoing, due);
         }
         for stream in &self.live {
             due = due.min(stream.opened.saturating_add(300_000));
             if !stream.ends.remote {
-                due = due.min(stream.upload.deadline(incoming));
+                due = stream.upload.deadline(incoming, due);
             }
             if stream.queued != 0 {
-                due = due.min(stream.download.deadline(outgoing));
+                due = stream.download.deadline(outgoing, due);
             }
         }
         due

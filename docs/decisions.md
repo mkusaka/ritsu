@@ -466,6 +466,7 @@ row itself only when new evidence confirms or refines it.
 | 0432 | 2026-12-31 | Box the HTTP/1 handler future without the forwarding async block | rejected | An idle HTTP/1.1 snapshot was 519 bytes higher with the trial and no work saving was established, so retain the forwarding block and existing panic boundary. | [Allocation check](http1-request-cost.md#rejected-pin-the-handler-without-the-forwarding-future) |
 | 0433 | 2027-01-01 | Reject impossible stream transfer counts at the cursor or trait boundary | adopted | Check the offered length and, for appends, net vector growth so an invalid count cannot move a cursor, and leave prefix preservation to the stream rather than copy it on each read. | [Count checks](record/io.md#checking-counts-from-stream-implementations) |
 | 0434 | 2027-01-01 | Time complete HTTP operations rather than ready fragments | adopted | A ready fragment must not restart an expired allowance: one 64-unit budget can finish a timed HTTP/1.1 operation, and a parked HTTP/2 upload must wake at its 50 ms deadline rather than at the 1 s patrol. | [Rules, tests and counts](http-deadlines.md) |
+| 0435 | 2027-01-01 | Search for an earlier HTTP/2 alarm only on the path that parks, with the current alarm as a ceiling | adopted | The trial that searched before testing immediate task readiness charged the scan to non-parking turns and the exploratory 30-field GET slope rose 1.40%, so defer the scan and skip rate division when grace already lies beyond the alarm. | [Round 28 comparison](http-deadlines.md#round-28-instruction-counts) |
 
 ## Sources that disagree
 
@@ -485,4 +486,3 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
-
