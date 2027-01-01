@@ -339,6 +339,20 @@ impl Decoder {
         Ok(event)
     }
 
+    /// Stored payload of the unfinished message.
+    #[cfg_attr(verus_only, verus_spec(r => requires self.wf(), ensures r == self.held()))]
+    pub(crate) fn gathered(&self) -> usize {
+        if self.partial.is_none() {
+            return 0;
+        }
+        match &self.frame {
+            Some(frame) if !frame.opcode.is_control() => {
+                self.size - (frame.length - frame.received)
+            }
+            _ => self.size,
+        }
+    }
+
     /// Whether the input so far ends between messages. EOF elsewhere truncates.
     #[cfg_attr(verus_only, verus_spec(r => ensures r == self.idle()))]
     pub fn is_idle(&self) -> bool {

@@ -4902,3 +4902,19 @@ its opt-in feature; the existing Verus control covers the large HTTP header
 estimate. Neither the sampled shards nor their tests constitute a proof of
 the whole system. Next: rerun the six workloads on Linux and check the swap
 generator's early stop at external test modules before repartitioning.
+
+## 2027-01-01 — WebSocket fragment tail and turn bound
+
+The [old screen](websocket-cost.md#fragment-tail-miss-and-next-pilot) missed one
+of 15 cells: x64 p99 exceeded 1.20 on three EPYC 7763 hosts. The unchanged
+pair passed, but relabeling its builds could exceed the cap in 5 of 24
+comparisons on that CPU. The cause is unresolved and the verdict stands.
+
+The [follow-up](websocket-cost.md#message-path-and-repair) caps one decode
+offer and charges headers and controls separately from data. Scripted stream
+tests preserve exact echo bytes, reads, writes and task turns. The Linux
+ARM64 local loopback count shows +0.05% late instructions for 64 KiB binary
+fragments and −41% for the four-byte train. These tests and counts are not
+hosted timings, and do not prove async scheduling. The [decoder proof](websocket-proof.md#decoder-invariant-and-scope)
+checks the held-data measurement. Next: the predeclared calibration pilot,
+then the repaired pair only if the calibration passes.

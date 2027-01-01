@@ -365,6 +365,35 @@ fn buffered_data_resets_its_wait_but_interleaved_control_does_not() {
 }
 
 #[test]
+fn large_buffered_message_charges_headers_but_not_payload() {
+    let config = Config::default();
+    let mut out = Outbound::new(Role::Server, &config);
+    let mut wire = Vec::new();
+    let mut encoder = crate::frame::Encoder::new(Role::Client);
+    let payload = vec![7; TURN];
+    for part in 0..4 {
+        let opcode = if part == 0 {
+            Opcode::Binary
+        } else {
+            Opcode::Continuation
+        };
+        encoder
+            .encode(part == 3, opcode, &payload, Some([0; 4]), &mut wire)
+            .unwrap();
+    }
+    let mut inbound = Inbound::new(Role::Server, &config, wire);
+    for end in 1..=4 {
+        assert!(matches!(inbound.step(&mut out), Step::Again));
+        assert_eq!(inbound.input.start, end * TURN);
+        assert_eq!(inbound.work, end * 8);
+    }
+    assert!(
+        matches!(inbound.step(&mut out), Step::Message(Message::Binary(bytes)) if bytes == payload.repeat(4))
+    );
+    assert_eq!(inbound.work, 32);
+}
+
+#[test]
 fn interruption_does_not_renew_a_stalled_write_or_flush() {
     struct Interrupted;
     impl AsyncWrite for Interrupted {
@@ -648,6 +677,10 @@ pub(crate) struct Input {
     limit: usize,
 }
 
+/// Received bytes other than payload of data messages in one turn of the task. They
+/// stand for the number of frames, which can be far more than payload explains.
+const TURN: usize = 16 * 1024;
+
 /// Memory that stays while a connection waits, enough for short messages.
 const IDLE: usize = 1024;
 
@@ -669,6 +702,8 @@ pub(crate) struct Inbound {
     input: Input,
     keepalive: waits::KeepAlive,
     message_timeout: Option<Duration>,
+    /// Bytes counted towards [`TURN`].
+    work: usize,
     /// How long receives and blocked sends that read waited for the rest of the
     /// current frame or message.
     waited: Duration,
@@ -709,6 +744,7 @@ impl Inbound {
                 idle: config.idle_timeout,
             },
             message_timeout: config.message_timeout,
+            work: 0,
             waited: Duration::ZERO,
             probed: false,
             inbox: VecDeque::new(),
@@ -716,6 +752,15 @@ impl Inbound {
             read_ahead: config.read_ahead,
             ended: None,
         }
+    }
+
+    /// Before each step. Many small frames in one read end the turn as well.
+    async fn checkpoint(&mut self) {
+        if self.work >= TURN {
+            self.work = 0;
+            ritsu::coop::yield_now().await;
+        }
+        ritsu::coop::checkpoint().await;
     }
 
     fn take(&mut self) -> Option<Message> {
@@ -763,7 +808,7 @@ impl Inbound {
         let mut progress = false;
         let mut may_read = true;
         while self.reads_ahead() && matches!(out.shutdown.phase(), Phase::Open) {
-            ritsu::coop::checkpoint().await;
+            self.checkpoint().await;
             match self.step(out) {
                 Step::Message(message) => {
                     self.inbox_bytes += cost(&message);
@@ -808,7 +853,18 @@ impl Inbound {
         if *start == bytes.len() {
             return Step::NeedInput;
         }
-        match self.decoder.buffered(bytes, start) {
+        // A large read or handshake suffix must not bypass the turn check.
+        let end = bytes.len().min(*start + TURN);
+        let given = self.decoder.gathered() + (end - *start);
+        let event = self.decoder.buffered(&mut bytes[..end], start);
+        let payload = match &event {
+            Ok(Some(Event::Message(message))) => Payload::from(message).as_bytes().len(),
+            Ok(_) => self.decoder.gathered(),
+            Err(_) => given,
+        };
+        // What the step took and did not turn into payload.
+        self.work += given.saturating_sub(payload + (end - *start));
+        match event {
             Ok(Some(Event::Message(message))) => {
                 // Delivery proves the decoder is between messages, even with unread input.
                 self.waited = Duration::ZERO;
@@ -884,7 +940,7 @@ pub(crate) async fn receive<L: Link>(
     inbound: &mut Inbound,
 ) -> Result<Option<Message>, Error> {
     loop {
-        ritsu::coop::checkpoint().await;
+        inbound.checkpoint().await;
         if let Some(message) = inbound.take() {
             return Ok(Some(message));
         }

@@ -957,3 +957,83 @@ fn endless_interruptions_do_not_extend_a_limit_for_long() {
         });
     }
 }
+
+/// Input is always ready and output never.
+struct Ready {
+    input: Vec<u8>,
+    taken: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for Ready {
+    async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let rest = &self.input[self.taken.load(Ordering::Relaxed)..];
+        if rest.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        let count = rest.len().min(bytes.len());
+        bytes[..count].copy_from_slice(&rest[..count]);
+        self.taken.fetch_add(count, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl AsyncWrite for Ready {
+    async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        std::future::pending().await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        std::future::pending().await
+    }
+}
+
+#[test]
+fn a_turn_takes_less_input_with_many_frames_than_with_much_payload() {
+    let read = Config::default().read_buffer;
+    let empty = b"\0\x80\0\0\0\0";
+    let begin = b"\x02\x80\0\0\0\0";
+    let end = b"\x80\x80\0\0\0\0";
+    let large = [&b"\x82\xff\0\0\0\0\0\x08\0\0\0\0\0\0"[..], &[7; 32 * 16384]].concat();
+    let message = [&begin[..], &empty.repeat(2 * read / empty.len()), end].concat();
+    for (input, small) in [
+        ([&begin[..], &empty.repeat(80_000)].concat(), true),
+        // The messages do not end the turn either.
+        (message.repeat(16), true),
+        (large, false),
+    ] {
+        // A blocked send reads as well, but one slice of time also ends its turn.
+        for sends in [false, true] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let stream = Ready {
+                input: input.clone(),
+                taken: taken.clone(),
+            };
+            let mut socket = WebSocket::new(stream, Role::Server, quiet(), vec![]).unwrap();
+            let mut most = 0;
+            run(async {
+                let mut work = pin!(async {
+                    if sends {
+                        socket.send("x").await.unwrap();
+                    }
+                    while socket.recv().await.unwrap().is_some() {}
+                });
+                let mut last = 0;
+                poll_fn(|cx| {
+                    assert!(work.as_mut().poll(cx).is_pending());
+                    let now = taken.load(Ordering::Relaxed);
+                    most = most.max(now - last);
+                    last = now;
+                    if now == input.len() || (sends && most > 0) {
+                        return Poll::Ready(());
+                    }
+                    Poll::Pending
+                })
+                .await;
+            });
+            if small {
+                assert!(most <= 2 * read, "{most} {sends}");
+            } else if !sends {
+                assert!(most >= 16 * read, "{most}");
+            }
+        }
+    }
+}

@@ -194,6 +194,11 @@ how many tasks a thief takes, and the size of an io_uring batch. The safeguard f
 
 Check that yesterday's signal predicts the next decision. In a [ready-burst replay](mixed-task-sizes.md), one deferral cut short p99 by 58% with repeatable polls but lost the gain after shuffling their costs. A bound on overtakes is not a time bound when the next poll can stop.
 
+**Calibrate the worst-host veto, not just the median.** [One WebSocket calibration](websocket-cost.md#fragment-tail-miss-and-next-pilot)
+passed with the assigned labels, but crossing 1.20 was possible on three of its ten x64
+hosts by relabeling unchanged builds. Report host models, within-host paired rounds and
+power for host-local losses before changing a future screen; never rescore a recorded miss.
+
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
 For retained memory, count the live blocks after a completed exchange **and**

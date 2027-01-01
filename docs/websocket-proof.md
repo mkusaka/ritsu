@@ -232,6 +232,16 @@ size = binary bytes or (encoded text bytes + pending UTF-8 bytes)
 
 The second term is zero between fragments and during a control frame. The live charge never exceeds the message limit, and each data frame fits the frame limit. A control has a separate buffer of at most 125 bytes. After delivery `partial` is empty; `size` may still describe the previous message and is replaced, not accumulated, on a new data header. For example `82 03` charges three and holds zero. Neither capacity nor memory after failure is characterized by that equation. Errors latch: later calls return that same error. After a peer close, calls discard all input and deliver nothing. The sender rejects all later attempts without changing output. This says nothing about previously queued writes or a required close reply in `session.rs`.
 
+`Decoder::gathered` proves its result equals the retained payload in this
+invariant. On a successful session decode step, the change in retained or
+returned payload separates data bytes from headers and controls. An offer
+covers at most 16 KiB even for a larger read or handshake suffix. Before
+another step, either receive path yields if non-data work reached 16 KiB;
+the last step can cross that threshold by less than 16 KiB. The tests check
+yielding during both ordinary receives and blocked sends, and accounting on
+a buffered 64 KiB message. The generated futures, their scheduler effects
+and elapsed poll time are not proved by the decoder invariant.
+
 [The trace client](../crates/ritsu-ws/proofs/support/trace.rs) repeatedly calls production `decode` and bounds event count by bytes consumed, with close last. It compares total consumption when both runs succeed. Summing successful counts on failed runs is **not** split invariant: as a client, `81 01 ff` fails with `InvalidUtf8` without a count, but the first two bytes alone return `Ok((2, None))` before the same failure. See `an_error_has_no_consumption_count`. Do not treat `Err` as a zero-byte step.
 
 [Header collection](../crates/ritsu-ws/proofs/support/ws_header.rs) records the first decision other than pending. `prefixes` proves every earlier nonempty prefix was pending. `split_header` calls `read_header` on both partitions and compares the live header, charge, stopping byte and exact result, even on malformed input. The byte count on error is private to the header proof. `short_masked` is also the admission for a buffered final binary frame that can be finished without constructing resumable state. The `short_binary` client composes the same header-prefix decision and payload fold, proving the same event, charge, and first delivery position; an incomplete offer or a frame that does not qualify stays on the streaming path.

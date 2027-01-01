@@ -569,30 +569,14 @@ four-byte train and also fragmented and short-tail traffic before adopting.
 
 ## Deciding screen on free Linux runners
 
-Both arms must hold the same repair of interrupted polls and the same
-`perf/connmem/Cargo.lock`. The control of the merged candidate is therefore the
-exact main commit that it merged. A separate merge of main into the old control
-would have the same tree, but the workflow refuses it, because it is not an
-ancestor of the candidate. This pair decides:
+Both arms hold the same interrupted-poll fix and `perf/connmem/Cargo.lock`.
+The exact main commit merged into the test branch is the control. The historical
+pair `72463da7` / `037f0dba` missed and will not be dispatched again. See the
+[fragment follow-up](#fragment-tail-miss-and-next-pilot) for the next run order.
 
-```sh
-gh workflow run websocket-cost.yml --ref perf/websocket-shape \
-  -f candidate="$(git rev-parse 72463da7)" -f present="$(git rev-parse 037f0dba)" \
-  -f before="$(git rev-parse 72463da7)"
-```
-
-`before` names the candidate again, only to start the instruction job. Leave it out and
-set `cases` to repeat undecided cells. The screen first has to pass with the control as the
-candidate:
-
-```sh
-gh workflow run websocket-cost.yml --ref perf/websocket-shape \
-  -f candidate="$(git rev-parse 037f0dba)" -f present="$(git rev-parse 037f0dba)"
-```
-
-To attribute instructions to single cuts, run the stages from before the merge
-with `2ee07358` as the candidate. They cannot join the run above, since main has changed the
-lockfile. Their paired screen compares code without the repair and decides nothing:
+For historical instruction attribution, the stage list before the merge had
+`2ee07358` as the candidate; those stages predate the interrupted-poll fix and
+use an older lockfile. They cannot decide the screen:
 
 ```sh
 gh workflow run websocket-cost.yml --ref perf/websocket-shape \
@@ -659,9 +643,9 @@ These rules are fixed before the next run. The HTTP screens use the same ones:
 4. A late start of the controller costs that sample, not the host.
 5. There are four arms: two builds of the control and two of the candidate. Every build has
    its own source path, also on every host, so no result rests on one layout.
-6. On one host the effect is the mean of the two candidate builds over that of the two
-   control builds, each build with its median over the valid rounds. A host counts with 8
-   valid rounds of 10.
+6. On one host the effect is the geometric mean of the two candidate builds over that of
+   the two control builds, each build with its median over the valid rounds. A host counts
+   with 8 valid rounds of 10.
 7. The verdict is per case, metric and architecture, on the median over the hosts: 25 on each
    architecture for `paced-64` and 10 for every other case. The limits are those of the
    [criteria](#criteria-before-running).
@@ -709,3 +693,155 @@ means that a cell failed, exit 2 that none failed but one is undecided. It then 
 cases to repeat. `environment.txt` names the CPU model; report it with each host. Exit 0 is
 screen evidence for the cuts, not a finding that Tungstenite's different
 guarantees are equivalent or that the correctness checks can be skipped.
+
+## Fragment tail miss and next pilot
+
+**The old miss stands.** [53121573351](https://github.com/mkusaka/ritsu/actions/runs/53121573351)
+passed 14 of 15 cells. The x64 p99 median for `binary-65536-fragments` was
+1.005, but three EPYC 7763 hosts exceeded 1.20. The clustering warrants a
+follow-up; these runs do not separate a patch effect from layout or runner
+noise. [53089023210](https://github.com/mkusaka/ritsu/actions/runs/53089023210)
+passed 15 of 15 with the same revision in all four arms.
+
+Of the 25 x64 jobs in each run, 8 (candidate) and 7 (calibration) were EPYC
+7763s, 15 runner jobs in all. Only the first 10 jobs per architecture ran this
+case. They included all three candidate hosts that missed and four calibration
+7763s; all seven had ten valid rounds. Job numbers identify hosts within a run,
+not physical machines across runs. Ratios below are min / median / max.
+The within-round figures pair geometric means in the same round; the verdict
+instead uses each arm's median first. `P2/P` is the second control over the first.
+
+| Run and host group | Valid hosts | Host candidate/control | Host P2/P | Round candidate/control (over 1.20) | Round P2/P (over 1.20) |
+| --- | ---: | --- | --- | --- | --- |
+| Calibration, 7763 | 4 | .717/.929/1.030 | .759/.927/1.124 | .447/.970/1.769 (10/40) | .445/1.025/2.241 (10/40) |
+| Calibration, other x64 | 6 | .997/1.013/1.022 | .999/1.008/1.032 | .833/1.016/1.165 (0/60) | .681/1.005/1.460 (3/60) |
+| Calibration, ARM64 | 10 | .978/.995/1.025 | .955/.991/1.016 | .844/1.000/1.182 (0/100) | .758/.997/1.368 (3/100) |
+| Candidate, 7763 | 3 | 1.312/1.356/1.397 | .517/.836/1.393 | .457/1.085/2.208 (10/30) | .456/.961/2.178 (7/30) |
+| Candidate, other x64 | 7 | .971/.997/1.010 | .983/.998/1.022 | .736/.998/1.272 (4/70) | .625/1.005/1.422 (4/70) |
+| Candidate, ARM64 | 10 | .968/.983/1.015 | .957/.998/1.025 | .820/.982/1.265 (1/99) | .874/.997/1.380 (1/99) |
+
+On candidate hosts 1, 6 and 9 the host effects were 1.397, 1.312 and 1.356;
+P2/P was .517, 1.393 and .836. Their median *paired-round* effects were 1.121,
+1.030 and 1.139, with 2, 3 and 5 of ten rounds over 1.20. On calibration
+7763 hosts 2, 3, 6 and 7 the host effects were .896, .963, .717 and 1.030,
+with P2/P .759, 1.124, 1.022 and .831; 3, 3, 1 and 3 rounds crossed 1.20.
+Candidate hosts 6 and 9 also lost throughput (0.918 and 0.911) and used more
+CPU/message (1.099 and 1.110), outside the calibration 7763 ranges
+(0.969–1.052 and 0.950–1.032). Those paired CPU and throughput metrics are
+not independent on a busy server. Host 1 had neither loss: 1.010 and 0.989.
+A real host-specific effect is plausible, but on each of hosts 1 and 6 the
+candidate ratio is large partly because one control build had a much lower
+p99 (382 vs 739 µs and 411 vs 573 µs, respectively).
+
+**Cap calibration.** The assigned unchanged pair crossed the cap on 0/20
+hosts. Recompute the host ratio for each of the six ways to label two of its
+four unchanged-build medians as candidate. This produces 5/24 cap crossings
+on 7763s, 5/60 on x64 and 0/60 on ARM64. Swapping only the original labels
+would already refuse one x64 host (.717 inverted). This is a flaw in using
+one unconfirmed host as a verdict: under independent uniform relabeling on
+this fixed x64 host mix, the chance of at least one cap crossing is 65.3%.
+Neither the six assignments nor the ten rounds are independent host samples;
+the estimate assumes exchangeability and may not transfer to other runner
+pools. It is not the observed failure rate of unchanged builds.
+
+**Prospective rule for a separately approved screen, not this pilot.** Keep
+1.20 but confirm a host cap crossing in a second independently built and
+rotated block on that host; a disagreement is undecided, never a pass. Retain
+the architecture median rule. On the fixed calibration mix the independent
+block model lowers the cap-only false-miss estimate from 65.3% to 29.1%; for
+a true 35% increase on one randomly selected calibration 7763 it lowers
+cap-only detection at that host from 66.7% to 45.8%. The architecture median
+alone detects a uniform 7% x64 loss in 97.7% of 100,000 simulated relabelings
+(seed 7763); it is not a guard for a loss isolated to one host. These are
+power estimates conditional on four calibration 7763s and optimistic about
+independence of subsequent blocks, not evidence to waive an existing miss.
+Collect a fresh calibration before using this rule for adoption.
+
+### Message path and repair
+
+One ready message occupies 65,568 input bytes (four 16,384-byte payloads and
+four 8-byte masked headers) and 65,546 output bytes (one 65,536-byte payload
+and a 10-byte header). Manually polling the application echo with a counting
+waker and a scripted stream gave the same sequence on both old revisions and
+both arms of the repair comparison: four reads of 16,384 bytes and a read of
+32, then one write and one flush, in one poll and with no wake. At depth four
+the reads crossed message boundaries: 5, 4, 4 and 4 before the respective
+replies; still one write and flush each, one poll and zero wakes on the ready
+stream. The script compared the complete wire reply, using distinct bytes for
+each fragment and each message. This rules out a fixed additional turn or a
+fragment/reply reordering on the ready path, not different wake behavior when
+TCP blocks.
+
+Both revisions fuse the unmask and append into the message vector, then copy
+the message into the unmasked reply vector. Chunk installation moves that
+buffer, not another 64 KiB payload. Vector growth can still move old data.
+The short binary decoder applies only to a complete short final frame, not
+these four extended headers. The candidate's buffered receive and ready
+flush change where they branch and wait, not the order observed here. The
+previous x64 assembly observation leaves instruction placement plausible;
+these runs do not establish an instruction-cache, scheduler or copy cause.
+The next candidate keeps the short path and the existing large-frame loops;
+it changes the frame-work meter, not the echo order or buffer ownership.
+
+Receives and blocked-send reads charge non-data bytes separately and yield
+at the 16 KiB threshold, with at most a further partial decode step before the
+check. Cap each decode offer at 16 KiB even if a configured read or a supplied
+handshake suffix is larger. The four large input frames contribute only 32
+bytes to the meter, so one such message cannot cause a turn by itself.
+The liveness regression measured 480,006 input bytes in one poll on
+`72463da7` (test exit 101), outside its 32 KiB bound; it passes with the
+repair. See the [proof boundary and tests](websocket-proof.md#decoder-invariant-and-scope).
+The ready poll result also held under the local executor's normal cooperative
+budget for the repaired pair.
+
+For the count, build the same `ws_screen` in isolated targets with stable
+1.101.0, release, the matched lockfile and `-C force-unwind-tables=yes`. Run
+`ritsu --once` under Callgrind 3.24 and, separately, `strace -f -yy -e
+trace=recvfrom,sendto` on Linux ARM64. Use the `ws_screen.py` fixtures,
+alternating the two byte-exact batches after a warm batch, with 32/64/128
+batches for the four-fragment case and 16/32/64 for the four-byte case
+(64 messages per small batch). These are local loopback counts, not p99
+measurements or runs on a 7763.
+
+| Revisions | Four-fragment Ir/message, early → late | Four-byte train Ir/message, early → late |
+| --- | ---: | ---: |
+| `037f0dba` | 63,227 → 64,807 | 3,536 → 3,505 |
+| `72463da7` | 62,194 → 67,546 (unstable) | 2,118 → 2,177 |
+| `317bd740` (merged main control) | 66,402 → 64,247 | 3,538 → 3,547 |
+| Repaired candidate | 63,942 → 64,281 | 2,151 → 2,077 |
+
+For the repaired pair the late fragment count is +0.05%, and four-byte work
+is −41%. The old fragment candidate's slopes disagreed by 7.9%, so its late
++4.2% is not a stable instruction regression. At 512 counted plus four warm
+messages, all four arms separately traced 2,193 successful receives and 516
+writes, 33,833,088 in / 33,821,736 out, or 4.25 successful reads and 1 write
+per batched message. The exact pair logged 3 vs 6 receive calls that would
+block; an earlier build pass logged 197 vs 143. These are not counts of task
+wakes: TCP scheduling, readiness and the tracer can all affect them. The
+combination is enough for the micro gate, not for adopting the candidate.
+
+### Run order and verdict fixed before dispatch
+
+1. Micro check first: compare both old revisions to each other, and the new
+   exact main control to the candidate with the turn repair. Check a warmed
+   depth-four exchange and the four-byte train on official stable 1.101.0.
+   Count server instructions and stream calls; separately exercise the
+   four-fragment exchange with exact 16 KiB reads and a ready write, observing
+   task polls, wakes, byte counts and reply order. Predict no added bulk copy,
+   no extra ready-path I/O, and no additional task turn for one large message.
+   Stop for a wire mismatch, additional ready-path calls/turns or a stable
+   instruction increase above 5% against the corresponding control. A noisy
+   slope does not support an instruction claim. These are not timing results.
+2. Dispatch `websocket-cost.yml` on `perf/websocket-fragments`, without
+   `before`, with `cases=binary-65536-fragments` and the merged main revision
+   as both `present` and `candidate`. Only the first ten jobs on each of the
+   two free runner architectures run. Require exit 0 in all three metrics.
+3. Only after that calibration passes, dispatch the same case with the same
+   `present` and the exact repaired commit as `candidate`. Use the unchanged
+   rules above, including 1.20 per host, +5% median p99, +3% CPU/message,
+   −3% throughput and at least nine valid hosts per architecture. Require exit
+   0 in all three metrics. No repeat on a miss; do not proceed on undecided.
+4. Only if both pilots pass, run the full calibration and then the full
+   candidate screen with those same immutable revisions and the original
+   15-cell rules. Check the other 14 cells again; their historical passes
+   do not transfer to the repaired revision.

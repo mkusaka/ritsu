@@ -467,6 +467,9 @@ row itself only when new evidence confirms or refines it.
 | 0433 | 2026-12-31 | Mask the short append remainder in four-byte words | open | Bit-vector and loop proofs preserve every byte and the mask phase; preserve the existing allocation and append. Four-byte static tail count falls 41 to 12 arm64 and 39 to 15 x86_64; one byte adds 2 or 4 instructions. Measure both train and fallback workloads. | [Tail mask cut](websocket-cost.md#cut-15-apply-masking-to-four-byte-tail-groups-as-a-word) |
 | 0434 | 2026-12-31 | Poll the ordinary flush once before building the timed wait of an undivided send | open | Needs no constant and calls every flush, also of TLS. A pending flush changes nothing and gets its full limit. Local arm64 counts of the 4-byte train stay at 2,068 instructions (1,963 with the constant), 1.14 times Tungstenite; the hosted count gave 1.144 without a verdict. CPU and p99 of this change alone are not measured. | [Order, proof and counts](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait) |
 
+| 0435 | 2027-01-01 | Count WebSocket framing work separately from data bytes | open | Check the turn at 16 KiB of non-data work and cap each decode offer at 16 KiB; a 64 KiB message in four frames costs just 32 bytes of the turn, with unchanged ready I/O and +0.05% late ARM64 instructions in the local replica. | [Repair and evidence](websocket-cost.md#message-path-and-repair) |
+| 0436 | 2027-01-01 | Repeat the failed WebSocket pair or waive its worst-host cap | rejected | Three 7763 hosts missed the predefined 1.20 cap, while relabeling unchanged builds could cross it in 5 of 24 comparisons on that CPU; the miss stands and a confirmation rule needs its own future calibration. | [Miss and power](websocket-cost.md#fragment-tail-miss-and-next-pilot) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
