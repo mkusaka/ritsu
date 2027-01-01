@@ -77,6 +77,99 @@ fn callback(run: impl FnOnce() + Send + 'static) -> Waker {
 }
 
 #[test]
+fn finishing_a_scoped_task_wakes_the_next_runtime_admission() {
+    use crate::scope::{Limits, Scope};
+
+    let runtime = Builder::new(1).limit(1).build().unwrap();
+    let pool = runtime.spawner();
+    let scope = Scope::new(
+        pool.clone(),
+        Limits {
+            tasks: Some(1),
+            ..Limits::default()
+        },
+    );
+    let (release, wait) = ritsu::channel::bounded(1);
+    let child = scope
+        .try_spawn(async move { wait.recv().await.unwrap() })
+        .unwrap();
+    let mut next = Box::pin(pool.retry_seat());
+    let (wake, seen) = mpsc::channel();
+    let waker = callback(move || wake.send(()).unwrap());
+    assert!(poll(&mut next, &waker).is_pending());
+    release.try_send(()).unwrap();
+    super::block_on(child).unwrap();
+    seen.recv_timeout(LIMIT / 4)
+        .expect("runtime seat was not announced");
+}
+
+#[test]
+fn a_refused_task_drops_its_future_outside_the_worker_lock() {
+    struct Probe(Arc<super::Home>, mpsc::Sender<bool>);
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            let home = &self.0;
+            let unlocked = home.shared.workers[home.worker].queue.try_lock().is_ok();
+            self.1.send(unlocked).unwrap();
+        }
+    }
+    let runtime = Builder::new(1).build().unwrap();
+    let pool = runtime.spawner();
+    runtime.shutdown(LIMIT).unwrap();
+    let home = pool.next_home();
+    let (send, seen) = mpsc::channel();
+    let probe = Probe(home.clone(), send);
+    let refused = pool.start(
+        async move { probe },
+        home,
+        false,
+        None,
+        false,
+        super::Kind::Task,
+    );
+    assert!(matches!(super::block_on(refused), Err(JoinError::Closed)));
+    assert_eq!(seen.try_recv(), Ok(true));
+}
+
+#[cfg(all(unix, not(miri)))]
+#[test]
+fn the_event_role_moves_before_a_callback_can_block() {
+    use crate::source::{Io, Side};
+    use std::{io, io::Write, os::unix::net::UnixStream};
+
+    let runtime = Builder::new(2).watch(None).build().unwrap();
+    runtime.spawner.shared().lookout.stop();
+    let (done, blocked) = mpsc::channel();
+    let (release, gate) = mpsc::channel::<()>();
+    let first = callback(move || {
+        done.send(()).unwrap();
+        let _ = gate.recv_timeout(LIMIT);
+    });
+    let (done, observed) = mpsc::channel();
+    let second = callback(move || done.send(()).unwrap());
+    let pair = || {
+        let (read, write) = UnixStream::pair().unwrap();
+        read.set_nonblocking(true).unwrap();
+        (Io::new(read), write)
+    };
+    let mut ends = [pair(), pair()];
+    runtime.block_on(async {
+        for ((read, _), waker) in ends.iter_mut().zip([first, second]) {
+            let result = read.poll_io(&mut Context::from_waker(&waker), Side::Read, None, |_| {
+                Err(io::ErrorKind::WouldBlock.into())
+            });
+            assert!(result.is_pending());
+        }
+    });
+    ends[0].1.write_all(&[1]).unwrap();
+    blocked.recv_timeout(LIMIT / 4).unwrap();
+    ends[1].1.write_all(&[1]).unwrap();
+    let woke = observed.recv_timeout(LIMIT / 4);
+    drop(release);
+    woke.expect("no worker took the event role");
+}
+
+#[test]
 fn rejected_grant_first_cannot_pass_an_older_retry() {
     let (_rt, pool, held) = one();
     let mut retry = Box::pin(pool.retry_seat());

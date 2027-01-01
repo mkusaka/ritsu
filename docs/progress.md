@@ -4590,5 +4590,7 @@ generator's early stop at external test modules before repartitioning.
 candidates hidden by external test module declarations. Of those, 31 have
 no exact trial in the earlier archived campaigns. The scanner regression
 fails at the old cutoff and passes when only inline test bodies are skipped.
-These are counts of generated swaps and observed trials, not a proof of
-callback order. Next: check the repartition on Linux.
+Focused macOS runs tried both restored runtime inventories. Three new tests
+reject their exact swaps, and eight mutations fail source-order checks,
+four added here. These are generated swaps, tests and source controls, not
+proofs of callback order. Next: check the repartition with the full Linux suites.

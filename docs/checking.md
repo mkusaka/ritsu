@@ -184,6 +184,39 @@ do not. An unsuccessful compile still counts as an attempt. The same repair
 also exposes two swaps in the optional Linux `uring.rs`, which is outside
 both nightly source lists.
 
+On stable macOS, the focused new-core run tried all 33 restored swaps in
+9m26s: 15 did not compile and 18 survived. One survivor was already listed.
+Three [unit tests](../crates/ritsu-core-proto/src/runtime/retry_tests.rs)
+cover combined scope/runtime admission, event-role handoff without a
+lookout, and a refused future's destruction outside the worker lock.
+Each original passed (exit 0); each exact swap failed its test (exit 101).
+Eight exact swaps are rejected by the
+[adapter source checks](../scripts/gapclose-control.py) (exit 1, original 0),
+including four newly checked orders. Two are equivalent and four affect
+placement, counters, or lock duration without changing the contract.
+The focused present-core run took 84 seconds: 4 caught, 6 did not compile,
+and 9 missed. Eight misses still match their earlier dispositions. The
+ninth, publishing vacancy while holding both queue locks, hung two fixed
+worker-park tests in both the recount and the
+[December 31 nightly](https://github.com/mkusaka/ritsu/actions/runs/52893090689).
+Those tests are outside the focused run; the old exception is removed.
+No unmutated product defect was found.
+
+Run the following focused selections for a local replay. One baseline run
+of the full Linux tests took 166 seconds for the new core and 136 for the
+present core, before rebuilds. The full suites across seven partitions run
+in CI.
+
+```sh
+python3 scripts/swap-calls.py run crates/ritsu-core-proto/src/runtime.rs -- \
+  --locked -p ritsu-core-proto --lib --test blocking_wakers \
+  --test closing_check --test closing_links --test net --test offer_shuttle \
+  --test room_check --test scope_time --test scopes --test shutdown --test shutdown_compat
+python3 scripts/swap-calls.py run crates/ritsu/src/runtime.rs -- \
+  --locked -p ritsu --lib --test observer_order --test runtime --test shutdown \
+  --test spawn --test stealing --test worker_cleanup --test future_set
+```
+
 ### Callback order results
 
 The [Linux recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)
