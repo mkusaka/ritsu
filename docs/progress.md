@@ -5140,8 +5140,8 @@ tests preserve exact echo bytes, reads, writes and task turns. The Linux
 ARM64 local loopback count shows +0.05% late instructions for 64 KiB binary
 fragments and −41% for the four-byte train. These tests and counts are not
 hosted timings, and do not prove async scheduling. The [decoder proof](websocket-proof.md#decoder-invariant-and-scope)
-checks the held-data measurement. Next: the predeclared calibration pilot,
-then the repaired pair only if the calibration passes.
+checks the held-data measurement. The [repaired candidate](websocket-cost.md#passing-screen-and-integration)
+passed 15 of 15 cells after both pilots and the full calibration.
 
 ## 2027-01-01 — Link the TLS adapter observations
 

@@ -495,7 +495,7 @@ row itself only when new evidence confirms or refines it.
 | 0461 | 2026-12-31 | Poll the ordinary flush once before building the timed wait of an undivided send | open | Needs no constant and calls every flush, also of TLS. A pending flush changes nothing and gets its full limit. Local arm64 counts of the 4-byte train stay at 2,068 instructions (1,963 with the constant), 1.14 times Tungstenite; the hosted count gave 1.144 without a verdict. CPU and p99 of this change alone are not measured. | [Order, proof and counts](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait) |
 | 0462 | 2027-01-01 | Count WebSocket framing work separately from data bytes | open | Check the turn at 16 KiB of non-data work and cap each decode offer at 16 KiB; a 64 KiB message in four frames costs just 32 bytes of the turn, with unchanged ready I/O and +0.05% late ARM64 instructions in the local replica. | [Repair and evidence](websocket-cost.md#message-path-and-repair) |
 | 0463 | 2027-01-01 | Repeat the failed WebSocket pair or waive its worst-host cap | rejected | Three 7763 hosts missed the predefined 1.20 cap, while relabeling unchanged builds could cross it in 5 of 24 comparisons on that CPU; the miss stands and a confirmation rule needs its own future calibration. | [Miss and power](websocket-cost.md#fragment-tail-miss-and-next-pilot) |
-
+| 0464 | 2027-01-01 | Integrate the screened WebSocket repair after the main merge | adopted | The repaired code passed 15/15 under the unchanged rules and the main merge preserved ready I/O and polls, with a stable ARM64 fragment slope 0.27% higher and small-train counts within the observed noise. | [Screen and merge check](websocket-cost.md#passing-screen-and-integration) |
 
 ## Sources that disagree
 
