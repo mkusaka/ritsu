@@ -263,6 +263,10 @@ struct Shared<C: Connect> {
 /// keep it from the others in the same way. Drop a pending request, instead of keeping it
 /// across other work.
 ///
+/// A connection is reused only if its stream can tell that no input is waiting, see
+/// [ritsu::coop::look]. Over a stream that cannot, such as most adapted ones of
+/// ritsu-compat, each request opens a connection.
+///
 /// A request is repeated at most once, on a new connection, and only if its
 /// method is idempotent and a reused connection closed before any byte of a
 /// response. Every other failure is returned.
