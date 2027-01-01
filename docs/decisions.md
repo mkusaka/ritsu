@@ -468,3 +468,4 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
+| 0418 | 2027-01-01 | A pending look through `FromFutures` counts as interrupted, so the HTTP client of Ritsu never reuses a connection over it | adopted | A `futures_io` stream can be pending from a record of earlier events, such as a compatibility wrapper around a Tokio socket, and the adapter cannot ask, so the rule of 0417 applies; streams that do read their source in every poll lose reuse too, and an expired limit looks up to 256 turns before it counts. | [Idle probe](tcb.md#http-idle-probe) |

@@ -231,7 +231,8 @@ An ordinary poll says less: it may answer from a record of earlier events. That 
 | `FromTokio` over a `tokio::io::DuplexStream` | Every poll looks into the buffer. Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
 | `FromTokio` over any other stream | Nothing is known, so a pending look wakes the task and the connection is not reused | `a_stream_that_cannot_be_asked_is_not_reused` |
 | TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
-| `FromFutures`, streams of the user | Nothing. The two cases look the same from outside | The documented rule only |
+| `FromFutures` | Nothing is known, so a pending look wakes the task and the connection is not reused | `an_idle_connection_is_not_reused` |
+| Streams of the user that implement `AsyncRead` | Nothing. The two cases look the same from outside | The documented rule only |
 
 Until 2027-01-01 `FromTokio` passed on the pending poll of a Tokio socket. Tokio
 had recorded that a short read left the socket empty, so a second response that
