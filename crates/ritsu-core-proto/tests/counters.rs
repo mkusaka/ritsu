@@ -172,6 +172,129 @@ fn busy_workers_do_not_patrol_in_the_join() {
     });
 }
 
+/// The middle worker can patrol without looking past the next changing turn.
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn shared_busy_patrol_can_skip_the_blocked_owner() {
+    use ritsu_core_proto::{local::spawn_local, runtime::Spawner};
+
+    alone(|| {
+        const LIMIT: Duration = Duration::from_secs(10);
+        const CLOCK_TURNS: u32 = 32;
+        const LOOKS: u32 = 16;
+        let runtime = Builder::new(3)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        // Submit to parked workers so the setup tasks wake their own queues
+        // instead of being offered as spare work during startup.
+        let deadline = Instant::now() + LIMIT;
+        while ritsu_core_proto::metrics::workers()
+            .iter()
+            .filter(|(_, totals)| {
+                totals
+                    .iter()
+                    .any(|&(name, n)| matches!(name, "sleep_event" | "sleep_work") && n != 0)
+            })
+            .count()
+            != 3
+        {
+            assert!(Instant::now() < deadline, "workers did not park at startup");
+            thread::yield_now();
+        }
+        let (queue, wait) = mpsc::channel::<()>();
+        let (release, hold) = mpsc::channel::<()>();
+        let (ready, awake) = mpsc::channel();
+        let (queued, child) = mpsc::channel();
+        let owner = runtime.spawn(async move {
+            ready.send(thread::current().id()).unwrap();
+            if wait.recv().is_ok() {
+                let child = Spawner::current()
+                    .unwrap()
+                    .spawn(async { thread::current().id() });
+                queued.send(child).unwrap();
+                let _ = hold.recv();
+            }
+        });
+        let owner_id = awake.recv_timeout(LIMIT).unwrap();
+
+        // Outside submissions rotate through owner, middle, and next in that order.
+        // A command advances exactly this many turns of one pinned helper.
+        let helper = || {
+            let (run, steps) = mpsc::channel::<u32>();
+            let (ready, stopped) = mpsc::channel();
+            runtime
+                .spawn(async move {
+                    spawn_local(async move {
+                        while ready.send(thread::current().id()).is_ok() {
+                            let Ok(turns) = steps.recv() else { break };
+                            for _ in 0..turns {
+                                ritsu::coop::yield_now().await;
+                            }
+                        }
+                    })
+                    .detach();
+                })
+                .detach();
+            let id = stopped.recv_timeout(LIMIT).unwrap();
+            (id, move |turns| {
+                run.send(turns).unwrap();
+                assert_eq!(stopped.recv_timeout(LIMIT).unwrap(), id);
+            })
+        };
+        let (middle_id, middle) = helper();
+        let (next_id, next) = helper();
+        assert_ne!(middle_id, owner_id);
+        assert_ne!(next_id, owner_id);
+        assert_ne!(middle_id, next_id);
+
+        // Align the next worker to a real clock read before the child is queued.
+        // It can then take LOOKS more turns without a due patrol of its own.
+        std::thread::sleep(Duration::from_millis(2));
+        let before = count("looks");
+        for _ in 0..CLOCK_TURNS {
+            next(1);
+            if count("looks") != before {
+                break;
+            }
+        }
+        assert_eq!(count("looks"), before + 1);
+        queue.send(()).unwrap();
+        let child = child.recv_timeout(LIMIT).unwrap();
+
+        for _ in 0..LOOKS {
+            next(1);
+            std::thread::sleep(Duration::from_millis(2));
+            let (looks, reads) = (count("looks"), count("reads"));
+            middle(CLOCK_TURNS);
+            assert_eq!(count("looks"), looks + 1);
+            assert_eq!(count("reads"), reads + 1, "patrol stops at the next peer");
+            assert!(!child.is_finished());
+        }
+        assert_eq!(count("looks"), before + 1 + u64::from(LOOKS));
+
+        // With the next worker held at one turn, the same middle worker can
+        // look past it and take the child.
+        for _ in 0..2 {
+            std::thread::sleep(Duration::from_millis(2));
+            middle(CLOCK_TURNS);
+        }
+        drop(middle);
+        let deadline = Instant::now() + LIMIT;
+        while !child.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the middle worker did not take the child"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(runtime.block_on(child).unwrap(), middle_id);
+        drop(next);
+        release.send(()).unwrap();
+        runtime.block_on(owner).unwrap();
+    });
+}
+
 /// A confirmed offer is not a steal: with both owned-queue workers awake,
 /// the lookout cannot call anyone, and the busy helper never patrols.
 #[cfg(feature = "replacement-candidate")]

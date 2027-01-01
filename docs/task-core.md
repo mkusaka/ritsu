@@ -235,8 +235,8 @@ proceed. On 2026-12-31 the owner authorized replacement without further
 approval of the switch itself once all six conditions
 and the [blocking replacement checks](task-core-swap-checks.md) pass on the
 exact candidate, including approval of any changed public contracts or
-defaults. If any condition is missed or inconclusive, keep the current core
-and report the gap rather than replacing it.
+defaults. If any condition is missed or inconclusive, report the gap; the
+candidate has not qualified.
 
 **The measure in each cell is the better one of the present core and Tokio.** Up to 3% counts as equal. All are measured on the same machine in the same rounds.
 
@@ -264,8 +264,11 @@ Tokio only. The better of these two is the measure for that value in that cell, 
   The adaptive screen uses 12 ms first-child p99 and at most twice the
   fast control's series p99. These are sampling and screen targets, not bounds
   under arbitrary scheduling. CPU is not bought with a worse ordinary p99.
-- **Help for a lone movable task behind a blocked turn is not established.**
-  Keep the current core; the help screen is not a substitute for this check.
+- **The shared queue is the only replacement candidate.** Worker-owned
+  queues cannot be selected until their help path is repaired; see the
+  [layout gate](task-core-swap-checks.md#opt-in-candidate). The help screen is
+  not a substitute for checking service of a lone movable task behind a
+  blocked turn.
   - **Proved:** the [nap-patrol projection](core-park-proof.md#extracting-the-nap-decision)
     requires a due look after a nap. Two eligible observations by the same
     helper suffice to request a steal of an awake peer at a fixed visible
@@ -279,28 +282,26 @@ Tokio only. The better of these two is the measure for that value in that cell, 
     offer as immediate help. [Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
     and native timing samples are separate evidence, not an unbounded
     service proof.
-  - **Counterexample:** with worker-owned queues, one worker blocks after
-    queuing a lone child and the other keeps returning from pinned polls.
-    Both remain awake. Each confirmed lookout sample offers the child,
-    but no sleeper can be called and the busy helper does not patrol. The
-    [regression](../crates/ritsu-core-proto/tests/counters.rs) observes 16
-    confirmations without a steal, then lets the helper search and take the
-    child while its owner is still blocked. The busy phase can repeat
-    indefinitely. In the shared layout, a rung helper can be delayed before
-    it leaves the sleep path for arbitrarily many further confirmations.
-  - **Assumed:** clock progress, returning helper turns and lock grants do
-    not force a busy worker to search or bound the delay before a rung
-    helper runs. A lookout offer is not a steal attempt. To turn such offers
-    into a bound requires a service rule and a bound on its delay in looks;
-    native mark visibility and wake delivery also remain premises.
+  - **Shared counterexample to the per-helper bound:** with workers ordered
+    0, 1, 2 and worker 0 blocked, a busy patrol by worker 1 stops at worker 2
+    whenever worker 2's turn changed. The [regression](../crates/ritsu-core-proto/tests/counters.rs)
+    runs 16 due patrols by worker 1 without reaching the owner; it then holds
+    worker 2's turn fixed and worker 1 steals. This is a patrol decision, not
+    a delay in resuming a rung thread. It does not rule out a bound that
+    guarantees service by **some** helper, rather than by a given busy one.
+  - **Assumed:** `T` bounds returning helper turns; `S` bounds resumption of
+    rung or napping helpers, with a separate scheduling bound for the
+    lookout. A lookout offer is not a steal attempt. Count helper steps for
+    service, not lookout confirmations; clock progress, mark visibility,
+    wake delivery and lock service remain premises.
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.
 
 ## Route to replacement
 
-**Keep the current core.** The next experiment joins an event queue per worker
-with one adaptive lookout. Per-worker queues alone remove shared fetch and
+The per-worker experiment joins an event queue per worker with one adaptive
+lookout. Per-worker queues alone remove shared fetch and
 redistribution from the ordinary path but leave periodic patrols; that design
 missed the light-load CPU target in the [controlled trial](task-core-shards.md).
 A slower shared lookout alone saved light-load CPU but missed the

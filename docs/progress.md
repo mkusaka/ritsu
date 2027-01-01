@@ -4845,3 +4845,29 @@ look as service, not a Verus proof. The fixed-turn observation lemma and
 bounded search keep their narrower claims. No scheduler design changed.
 The next question is which candidate service rule guarantees that an offer
 reaches a steal attempt, and what bounds that service in eligible looks.
+
+## 2027-01-01 — A shared busy patrol can stop before the blocked owner
+
+Only the shared queue is a replacement candidate. The owned test above
+records why worker-owned queues cannot qualify before their help path is
+repaired. In the shared layout the scheduler's delay before running a rung
+thread belongs in `S`; a count of lookout confirmations cannot bound it.
+
+The shared busy path does not give each continuously turning helper a
+bound to reaching a particular blocked peer. With workers ordered 0, 1,
+2, worker 1's scan begins at worker 2. Whenever that turn changed, the
+busy scan stops there without reading worker 0. The shared lookout does
+not offer the child in this all-awake state. This refutes the per-helper
+coverage claim, not the two-look lemma for a helper that actually reaches
+worker 0, and does not establish starvation when another helper can serve it.
+
+Run `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters --test counters
+shared_busy_patrol_can_skip_the_blocked_owner -- --exact`. The native test
+uses three real worker threads and the running lookout. It steps worker 2
+one turn at a time between 16 due patrols by worker 1 and checks one peer
+read per patrol, with the child still queued. Holding worker 2's turn
+fixed then lets worker 1 reach the owner and steal while that owner remains
+blocked. This is a controlled schedule, not a timing bound or a temporal
+proof. The open question is a collective service bound that accounts for
+which helper can reach a particular owner.

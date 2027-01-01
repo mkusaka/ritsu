@@ -85,9 +85,13 @@ queue (`proto-candidate`); `true` selects per-worker queues
 looks after a confirmed find). On Linux with more workers than
 available CPUs, a busy worker [enters the kernel after a missed event role](one-cpu-tail.md#cause-and-a-system-call-that-repairs-it).
 Owned queues have no such repair. The unchanged public `ritsu` and Tokio remain the
-controls. Shared is the main candidate. Owned is a separate alternative for
-8 or more workers, not the low-worker default. Small owned jobs are
-correctness checks and calibration, not a recommendation to use it there.
+controls. **Only the shared layout is a replacement candidate.** The owned
+layout is experimental and cannot be selected until its help path is repaired:
+with all workers awake, it has no busy patrol and the lookout's confirmed offer
+cannot wake anyone. The [owned-queue regression](../crates/ritsu-core-proto/tests/counters.rs)
+observes 16 confirmations without a steal, then the helper steals when it
+can search. Owned runs are correctness checks, calibration and comparisons,
+not replacement evidence.
 The [prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU
 and series help. The [queue-only replay](own-busy.md) shows the series miss
 also affects shared adaptive. Both layouts now use [funded earlier confirmation](lookout-confirmation.md#integrated-candidate-comparison);
@@ -113,8 +117,9 @@ For the overload census it applies the [rules of the harness](#connection-census
 to the raw rows of all six cycles, needs the rejection of both planted leaks, and prints
 the free allocator pages of each arm without judging them.
 It exits 0 only if one layout passes every row, 1 if the shared layout has a miss,
-and 2 otherwise. A pass here is not public replacement approval. Keep raw
-artifacts and runner logs.
+and 2 otherwise. Read the shared verdict explicitly: an owned pass cannot
+qualify the replacement. A shared pass here is not public replacement approval.
+Keep raw artifacts and runner logs.
 
 ### Rule of the free runners
 
