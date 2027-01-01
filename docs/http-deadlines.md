@@ -273,6 +273,13 @@ HTTP/1.1 pool's idle probe.
   that folded retained rows into the alarm cost +0.28% median on the H2
   one-header serial GET (all three pairs rose, +0.10% to +0.29%), so the
   exact alarm is not free on the parking path.
+- Open: a body read already in flight at `body_total_timeout` can refill
+  again in its expiry poll. If that poll returns only chunk framing and the
+  next fragment is ready, the read returns its byte:
+  `expired_body_does_not_start_another_refill_in_the_same_read` is the opt-in
+  counterexample to "Expiry prevents another transport read".
+  `framing_at_expiry_does_not_wait_for_later_data` checks that a fragment
+  not ready in that poll times out.
 
 ### Review follow-up instruction counts
 
