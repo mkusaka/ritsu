@@ -278,6 +278,7 @@ case "${1:-all}" in
     bash "$0" fast
     ;;
   windows)
+    cargo +stable check --locked -p ritsu-compat --all-features
     cargo +stable clippy --locked -p ritsu --all-targets -- -D warnings
     cargo +stable test --locked -p ritsu -p verus-async -p verus-memory
     # The tests of the new core without sockets of its own. The models of Loom and Shuttle run elsewhere.
