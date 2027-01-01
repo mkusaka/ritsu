@@ -81,6 +81,10 @@ own `CryptoProvider`.
   unreported progress, except for `Unsplit`. It costs one allocation per batch.
 - A dropped read loses no plaintext. The inner read must not consume bytes and
   then suspend. The streams in `ritsu::io` satisfy this.
+- Reads yield after a bounded amount of record work. After the handshake,
+  about 256 KiB of nonempty records without application data can exhaust an
+  allowance and fail the stream with `InvalidData`. Each 16 bytes of application
+  data restore one byte of allowance, up to the initial limit.
 - At most one batch of about 64 KiB is pending. The next write waits for it.
 - The end of input is clean only after `close_notify`. Otherwise reads return
   `UnexpectedEof`, after all plaintext that arrived intact.
