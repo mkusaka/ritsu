@@ -240,7 +240,7 @@ class Replacement(unittest.TestCase):
                 rows = [line for line in output.getvalue().splitlines() if line.startswith('| ') and line[2].isdigit()]
                 self.assertEqual(len(rows), 18)
                 self.assertEqual(rows[1], f'| 2 CPU/reply, bursts and single arrivals | {shared} | {owned} |')
-                self.assertRegex(output.getvalue(), rf'\| Stage 1 p99 of single arrivals, decision 0437 \| {single} \|')
+                self.assertRegex(output.getvalue(), rf'\| Stage 1 p99 of single arrivals, decision 0464 \| {single} \|')
 
             for arch in ('x86_64', 'aarch64'):
                 for host in range(1, 11):

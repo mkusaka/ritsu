@@ -220,7 +220,9 @@ in `ServerConfig`. The return gate also samples shutdown after drain. A
 shutdown observed there prevents another admission even for a streamed
 response. In contrast, shutdown during an idle wait deliberately permits
 one already-arrived request, found by a last look that does not wait. That look
-does not establish a physical arrival time relative to cancellation.
+does not establish a physical arrival time relative to cancellation. Idle
+expiry, unlike shutdown, ends the wait without a separate last look; a read
+that completes in the expiry poll can still win the timer race.
 
 `last_look` runs the production decisions over any sequence of answers. The
 first poll that was not interrupted decides, so a request that arrived before

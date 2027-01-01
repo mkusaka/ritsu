@@ -47,11 +47,11 @@ fn equal(actual: Fields, expected: Fields) -> Option<u64> {
         (Fields::Head(a), Fields::Head(b)) => {
             assert!(
                 a.method == b.method
-                    && a.scheme == b.scheme
-                    && a.authority == b.authority
-                    && a.target == b.target
+                    && a.scheme() == b.scheme()
+                    && a.authority() == b.authority()
+                    && a.target() == b.target()
             );
-            assert!(a.headers.iter().eq(b.headers.iter()));
+            assert!(a.headers().iter().eq(b.headers().iter()));
             assert_eq!(a.content_length, b.content_length);
             a.content_length
         }

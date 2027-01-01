@@ -75,7 +75,7 @@ mod native {
     async fn serve(mut x: Endpoint) -> Result<(), ()> {
         let mut body = Vec::new();
         let mut trailers = Headers::new();
-        if x.request.target == "/echo" {
+        if x.request.target() == "/echo" {
             let mut buf = [0; 8192];
             loop {
                 let n = x.read(&mut buf).await?;
@@ -85,9 +85,9 @@ mod native {
                 body.extend_from_slice(&buf[..n]);
             }
             trailers = x.trailers().unwrap();
-        } else if x.request.target == "/empty" {
+        } else if x.request.target() == "/empty" {
             assert_eq!(x.read(&mut [0]).await?, 0);
-        } else if x.request.target == "/head" {
+        } else if x.request.target() == "/head" {
             body = b"head".to_vec();
         }
         x.respond(Response::new(Status::OK).body(body), trailers)

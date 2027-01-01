@@ -5,6 +5,7 @@ include!("../src/h2/streams/machine.rs");
 mod input;
 use h2::frame::{Frame, Payload};
 use fields::Fields;
+use hpack::Decoder;
 
 // Boundary values, not a parser. The invariant imposes no restriction on
 // the next decoder result, including a protocol or compression failure.
@@ -118,7 +119,19 @@ pub closed spec fn start(s: Streams, connection: u64) -> bool {
     &&& s.receive.free == 65535 && s.cut.is_none() && s.peer_cut == LAST
 }
 
+spec fn indexed(v: Seq<Stream>, ix: Seq<u8>) -> bool {
+    &&& v.len() == ix.len()
+    &&& forall|j:int| 0 <= j < ix.len() ==> ix[j] < v.len()
+    &&& forall|i:int| 0 <= i < v.len() ==> #[trigger] covered_slot(ix, i)
+    &&& forall|j:int,k:int| 0 <= j < k < ix.len() ==> v[ix[j] as int].id < v[ix[k] as int].id
+}
+
+spec fn covered_slot(ix: Seq<u8>, i: int) -> bool {
+    exists|j:int| 0 <= j < ix.len() && ix[j] == i
+}
+
 pub closed spec fn valid(s: Streams) -> bool {
+    &&& indexed(s.live@, s.order@)
     &&& s.high <= LAST && s.dispatched <= s.high
     &&& s.live.len() + s.idle.len() <= MAX
     &&& table(s.live@, s.high, s.now)
@@ -627,10 +640,18 @@ spec fn cost(a: Streams,b: Streams,f: Frame,r: Result<Action,Error>) -> bool {
     }
 }
 
+spec fn header_block(a: Streams, f: Frame) -> Seq<u8> {
+    match f.payload {
+        Payload::Headers(bytes) => bytes@,
+        Payload::Continuation(bytes) => a.block.bytes@ + bytes@,
+        _ => Seq::empty(),
+    }
+}
+
 spec fn fragment_cost(a: Streams, b: Streams, f: Frame) -> bool {
     match f.payload {
         Payload::Headers(bytes) => {
-            &&& b.block.count == 0 && b.block.bytes@ == bytes@
+            &&& b.block.count == 0 && b.block.bytes@ == if f.flags & 4 == 0 { bytes@ } else { Seq::<u8>::empty() }
             &&& (f.flags & 32 != 0 || (!present(a.live@,f.stream) && (f.stream <= a.high || a.cut.is_some()))) ==> paid(a,b,5)
         },
         Payload::Continuation(bytes) => b.block.count == a.block.count + 1 && b.block.bytes@ == a.block.bytes@ + bytes@,
@@ -722,12 +743,20 @@ proof fn pushed(a: Streams, b: Streams, id: u32)
     requires valid(a), a.high < id, b.high == id, a.now == b.now, b.live.len() == a.live.len()+1,
         b.live@.drop_last() == a.live@, entry(b.live@.last(),id,b.now), b.live@.last().id == id,
         b.live@.last().receive.held == 0, b.live@.last().queued == 0,
-    ensures table(b.live@,id,b.now), total(b.live@,true) == a.receive.held, total(b.live@,false) == a.queued,
+        b.order@ == a.order@.push(a.live.len() as u8),
+    ensures indexed(b.live@,b.order@), table(b.live@,id,b.now), total(b.live@,true) == a.receive.held, total(b.live@,false) == a.queued,
 {
     assert forall|j: int| 0 <= j < a.live.len() implies b.live@[j] == a.live@[j] && a.live@[j].id < id by {
         assert(b.live@.drop_last()[j] == b.live@[j]);
     }
     assert(b.live@[a.live.len() as int] == b.live@.last());
+    assert forall|i:int| 0 <= i < b.live.len() implies #[trigger] covered_slot(b.order@,i) by {
+        if i < a.live.len() {
+            assert(covered_slot(a.order@,i));
+            let j = choose|j:int| 0 <= j < a.order.len() && a.order@[j] == i;
+            assert(b.order@[j] == i);
+        } else { assert(b.order@[i] == i); }
+    }
 }
 
 proof fn connection_grant(a: Streams, before: Streams, b: Streams, f: Frame, n: u32)
@@ -799,8 +828,8 @@ proof fn replace(v: Seq<Stream>, w: Seq<Stream>, i: int, held: bool)
 proof fn changed(a: Streams, b: Streams, i: int)
     requires valid(a), 0 <= i < a.live.len(), b.live.len() == a.live.len(),
         forall|j: int| 0 <= j < a.live.len() && j != i ==> b.live@[j] == a.live@[j],
-        entry(b.live@[i],a.high,a.now), a.live@[i].id == b.live@[i].id,
-    ensures table(b.live@,a.high,a.now),
+        entry(b.live@[i],a.high,a.now), a.live@[i].id == b.live@[i].id, a.order == b.order,
+    ensures indexed(b.live@,b.order@), table(b.live@,a.high,a.now),
         total(b.live@,true) + a.live@[i].receive.held == a.receive.held + b.live@[i].receive.held,
         total(b.live@,false) + a.live@[i].queued == a.queued + b.live@[i].queued,
 {
@@ -817,6 +846,45 @@ proof fn adjusted_row(a: Streams, b: Streams, i: int)
         -2147483647 <= b.live@[i].send <= 2147483647,
     ensures valid(b),
 { changed(a,b,i); }
+
+proof fn removed_index(a: Streams, b: Streams, i: int, at: int, moved: int)
+    requires valid(a), 0 <= i < a.live.len(), b.live.len()+1 == a.live.len(),
+        forall|j: int| 0 <= j < b.live.len() ==> b.live@[j] == a.live@[if j == i { a.live.len()-1 } else { j }],
+        0 <= at < a.order.len(), a.order@[at] == i,
+        0 <= moved < a.order.len(), a.order@[moved] == a.live.len()-1,
+        b.order@ == a.order@.update(moved,i as u8).remove(at),
+    ensures indexed(b.live@,b.order@),
+{
+    let x = a.order@;
+    let y = b.order@;
+    assert forall|j:int,k:int| 0 <= j < x.len() && 0 <= k < x.len() && j != k implies x[j] != x[k] by {
+        if j < k { assert(a.live@[x[j] as int].id < a.live@[x[k] as int].id); }
+        else { assert(a.live@[x[k] as int].id < a.live@[x[j] as int].id); }
+    }
+    assert forall|j:int| 0 <= j < y.len() implies {
+        let k = if j < at { j } else { j+1 };
+        &&& #[trigger] y[j] < b.live.len()
+        &&& b.live@[y[j] as int] == a.live@[x[k] as int]
+    } by {
+        let k = if j < at { j } else { j+1 };
+        assert(y[j] == x.update(moved,i as u8)[k]);
+        assert(x[k] != x[at]);
+        if k != moved { assert(x[k] != x[moved]); }
+    }
+    assert forall|p:int| 0 <= p < b.live.len() implies #[trigger] covered_slot(y,p) by {
+        let q = if p == i { a.live.len()-1 } else { p };
+        assert(covered_slot(x,q));
+        let k = choose|k:int| 0 <= k < x.len() && x[k] == q;
+        let j = if k < at { k } else { k-1 };
+        assert(y[j] == x.update(moved,i as u8)[k]);
+        assert(y[j] == p);
+    }
+    assert forall|j:int,k:int| 0 <= j < k < y.len() implies b.live@[y[j] as int].id < b.live@[y[k] as int].id by {
+        let l = if j < at { j } else { j+1 };
+        let r = if k < at { k } else { k+1 };
+        assert(a.live@[x[l] as int].id < a.live@[x[r] as int].id);
+    }
+}
 
 proof fn swapped(a: Streams, b: Streams, i: int)
     requires valid(a), 0 <= i < a.live.len(), b.live.len()+1 == a.live.len(),

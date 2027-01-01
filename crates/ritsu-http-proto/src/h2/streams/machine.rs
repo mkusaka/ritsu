@@ -89,6 +89,34 @@ struct Block {
     bytes: Vec<u8>,
 }
 
+impl Streams {
+    /// Shorten an existing alarm if [`Self::tick_with`] can expire a limit earlier.
+    pub fn deadline(&self, incoming: Pace, outgoing: Pace, mut due: u64) -> u64 {
+        if let Some(at) = self.awaiting {
+            due = due.min(at.saturating_add(10_000));
+        }
+        if self.block.id != 0 {
+            due = due.min(self.block.start.saturating_add(10_000));
+        }
+        if let Some(progress) = &self.transport {
+            due = progress.deadline(outgoing, due);
+        }
+        if self.queued != 0 && self.send == 0 {
+            due = self.download.deadline(outgoing, due);
+        }
+        for stream in &self.live {
+            due = due.min(stream.opened.saturating_add(300_000));
+            if !stream.ends.remote {
+                due = stream.upload.deadline(incoming, due);
+            }
+            if stream.queued != 0 {
+                due = stream.download.deadline(outgoing, due);
+            }
+        }
+        due
+    }
+}
+
 /// One bounded stream table per connection. Dropping it cancels all protocol
 /// state; the owner still has to stop children and release their storage.
 #[cfg_attr(verus_only, verus_verify)]
@@ -99,12 +127,14 @@ pub struct Streams {
     cut: Option<u32>,
     peer_cut: u32,
     live: Vec<Stream>,
+    // Slots in increasing wire-ID order. Removal shifts at most 99 bytes.
+    order: Vec<u8>,
     idle: Vec<u32>,
     receive: Credit,
     send: i64,
     initial: u32,
     block: Block,
-    decoder: hpack::Decoder,
+    decoder: Decoder,
     rates: Rates,
     now: u64,
     awaiting: Option<u64>,
@@ -129,6 +159,7 @@ impl Streams {
             cut: None,
             peer_cut: LAST,
             live: Vec::new(),
+            order: Vec::new(),
             idle: Vec::new(),
             receive: Credit {
                 free: INITIAL,
@@ -145,7 +176,7 @@ impl Streams {
                 trailers: false,
                 bytes: Vec::new(),
             },
-            decoder: hpack::Decoder::default(),
+            decoder: Decoder::default(),
             rates: Rates::new(),
             now: 0,
             awaiting: None,
@@ -165,25 +196,54 @@ impl Streams {
         }
     }
 
-    #[cfg_attr(verus_only, verus_spec(r => ensures
+    #[cfg_attr(verus_only, verus_spec(r => requires indexed(self.live@, self.order@),
+        ensures r.is_some() == present(self.live@, id),
+            r.is_some() ==> r.unwrap() < self.order.len() && self.live@[self.order@[r.unwrap() as int] as int].id == id,
+        no_unwind
+    ))]
+    fn rank(&self, id: u32) -> Option<usize> {
+        let mut lo = 0;
+        let mut hi = self.order.len();
+        #[cfg_attr(verus_only, verus_spec(
+            invariant lo <= hi <= self.order.len(), indexed(self.live@, self.order@),
+                forall|j: int| 0 <= j < self.order.len() && (j < lo || j >= hi) ==>
+                    self.live@[self.order@[j] as int].id != id,
+            decreases hi - lo,
+        ))]
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let current = self.live[self.order[mid] as usize].id;
+            if current < id {
+                lo = mid + 1;
+            } else if current > id {
+                hi = mid;
+            } else {
+                return Some(mid);
+            }
+        }
+        #[cfg(verus_only)]
+        proof! {
+            assert forall |i:int| 0 <= i < self.live.len() implies self.live@[i].id != id by {
+                assert(covered_slot(self.order@, i));
+                let j = choose |j:int| 0 <= j < self.order.len() && self.order@[j] == i;
+                assert(self.live@[self.order@[j] as int].id != id);
+            }
+        }
+        None
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires indexed(self.live@, self.order@), ensures
         r.is_some() == (self.connection == key.connection && present(self.live@, key.id)),
         r.is_some() ==> r.unwrap() < self.live.len() && self.live@[r.unwrap() as int].id == key.id,
         no_unwind
     ))]
     fn find(&self, key: Key) -> Option<usize> {
-        let mut i = 0;
-        #[cfg_attr(verus_only, verus_spec(
-            invariant i <= self.live.len(),
-                forall|j: int| 0 <= j < i ==> self.connection != key.connection || self.live@[j].id != key.id,
-            decreases self.live.len() - i,
-        ))]
-        while i < self.live.len() {
-            if rules::matches(self.connection, self.live[i].id, key.connection, key.id) {
-                return Some(i);
-            }
-            i += 1;
+        let i = self.order[self.rank(key.id)?] as usize;
+        if rules::matches(self.connection, self.live[i].id, key.connection, key.id) {
+            Some(i)
+        } else {
+            None
         }
-        None
     }
 
     /// Stop admission. Repeated GOAWAYs cannot increase the retry boundary.
@@ -310,10 +370,16 @@ impl Streams {
         ensures valid(*final(self)), deletion(*old(self), *final(self), i as int),
     ))]
     fn remove(&mut self, i: usize) {
+        let last = self.live.len() - 1;
+        let at = self.rank(self.live[i].id).unwrap();
+        let moved = if i == last { at } else { self.rank(self.live[last].id).unwrap() };
+        self.order[moved] = i as u8;
+        self.order.remove(at);
         let s = self.live.swap_remove(i);
         #[cfg(verus_only)]
         proof! {
             swapped(*old(self), *self, i as int);
+            removed_index(*old(self), *self, i as int, at as int, moved as int);
             summand(old(self).live@, i as int, true);
             summand(old(self).live@, i as int, false);
         }

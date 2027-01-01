@@ -80,11 +80,16 @@ fn main() -> io::Result<()> {
         true
     });
     assert!(args.next().is_none());
+    // The screen gives the server one CPU, and the counts leave it two workers.
+    let workers = std::thread::available_parallelism()?.get().min(2);
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     match runtime.as_str() {
         "ritsu" => {
-            let rt = ritsu::Runtime::builder().workers(2).capacity(64).build()?;
+            let rt = ritsu::Runtime::builder()
+                .workers(workers)
+                .capacity(64)
+                .build()?;
             println!("listen,{},{}", std::process::id(), port);
             for incoming in listener.incoming() {
                 let task = rt.spawn(native(accept(incoming)?)).unwrap();
@@ -97,7 +102,7 @@ fn main() -> io::Result<()> {
         }
         "tokio" => {
             let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(workers)
                 .enable_all()
                 .build()?;
             println!("listen,{},{}", std::process::id(), port);
