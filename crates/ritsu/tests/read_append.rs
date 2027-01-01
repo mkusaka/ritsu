@@ -119,7 +119,8 @@ impl AsyncRead for Claims {
 
 #[test]
 fn append_some_rejects_a_count_that_is_not_what_was_appended() {
-    let cases: [(_, fn(&mut Vec<u8>), _); 8] = [
+    type Case = (&'static str, fn(&mut Vec<u8>), Result<usize, io::ErrorKind>);
+    let cases: [Case; 8] = [
         ("false progress", |_| {}, Ok(3)),
         ("false EOF", |dst| dst.push(7), Ok(0)),
         ("short growth", |dst| dst.extend([7; 2]), Ok(3)),

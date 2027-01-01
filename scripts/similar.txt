@@ -63,10 +63,6 @@ ritsu-core-proto/scope.rs:spawn_wait ~ ritsu-core-proto/scope.rs:spawn_wait
 ritsu-http-proto/h2/hpack/decode.rs:new ~ ritsu-http-proto/h2/streams/limits.rs:new
 ritsu-http-proto/incoming.rs:new ~ ritsu-ws/shutdown.rs:new
 
-# One rule for a poll without an answer, in two private modules with their own proofs. Sharing
-# it would add a public function of ritsu, or change `timeout` against decision 0370.
-ritsu-http/transport_steps.rs:look ~ ritsu-ws/waits.rs:look
-
 # Header lookup and origin checks both prove ASCII case-insensitive equality.
 # Sharing the private comparison across crates would add a public function.
 ritsu-http-proto/packed.rs:matches_name ~ ritsu-http/origin_steps.rs:matches
