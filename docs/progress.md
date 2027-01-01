@@ -4928,3 +4928,22 @@ and the archived Tokio metrics fixture smoke passed locally; neither is a
 native Linux measurement or a scheduler proof. No runtime code changed.
 Next: collect native time and counters for all three arms on both
 architectures before selecting an intervention.
+
+The [free retry](task-core-arm-burst.md#native-readout) qualified nine
+matched timing rounds on each architecture. ARM64 had a median +3,071
+cycles/reply against present even with fewer instructions, with 44% of
+the paired cycle gap in userspace at the median host. Thread CPU points at
+the workers, not the lookout; the stack sample leaves the steal and
+private-bell shares open. Two x86-64 Callgrind candidate files were empty.
+The independent review's buffer reuse has a native FIFO and reuse test
+and a 29-item queue proof; the proof does not model capacity growth or
+allocator timing. The local gate first rejected the test in a verified
+source module; moving the same assertions into the test-only model suite
+cleared the source check. The old duty cuts then rejected the changed
+steal glue, and the optional-slot mutation targeted the old function.
+The updated cuts pin reserve-before-lock, release-before-growth and the
+same offer order, and the verifier now refuses losing the slot in
+`take_into`, dropping its prefix and rotating the reused buffer at
+insertion. No control was removed. Next: the separate buffer reuse pilot
+on both architectures, then the separate shallow-steal comparison. No
+measurement gate or clock changed.

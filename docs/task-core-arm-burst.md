@@ -132,6 +132,69 @@ otherwise those shares stay unassigned. Check whether the ARM64 contention
 and changed-poll-worker signals recur at comparable placement before
 interpreting the architecture difference.
 
+## Native readout
+
+The [retry](https://github.com/mkusaka/ritsu/actions/runs/53192406584) ran
+on three ARM64 (two Neoverse V3, one N2) and three x86-64 hosts. All six
+checkout receipts matched `f31b6baf`. Three timing rounds per arm and host
+checked 50,000 replies each. Median paired CPU ratios (candidate/present,
+candidate/Tokio) were **1.080 / 1.040 on ARM64** and **0.997 / 0.996 on
+x86-64**. The corresponding ARM64 gaps were +0.922 and +0.459 µs/reply.
+This is a reproduction of the direction, not another measurement of the
+original 12.6% or a stage verdict.
+
+| ARM64 count per reply (three host medians) | Present | Candidate | Tokio |
+| --- | ---: | ---: | ---: |
+| Userspace cycles | 5,067 | 6,466 | 5,593 |
+| Kernel cycles | 28,163 | 30,426 | 29,448 |
+| Userspace instructions | 3,542 | 3,109 | 3,260 |
+| Kernel instructions | 27,690 | 26,570 | 26,152 |
+| Context switches | 0.471 | 0.429 | 0.408 |
+| All futex calls | <0.001 | 0.605 | 0.760 |
+| Futex wakes / found no waiter | <0.001 / 0 | 0.234 / 0.0167 | 0.369 / 0.0641 |
+| Tasks moved by a steal | 0 (pinned) | 0.378 | 0.387 |
+| Runtime spare wake ending without useful work | — | 0.0041 | — |
+| CPU idle exits (guest) | unavailable | unavailable | unavailable |
+
+Pair the deltas within each host before combining them. The candidate
+added a median **3,071 cycles/reply vs present** and **1,830 vs Tokio**.
+The median *within-host fractions* in userspace are 44% (38–77%) and 74%
+(38–101%); the rest is kernel. The median deltas vs present are +1,399
+user and +1,684 kernel cycles, despite −433 user and −1,145 kernel
+instructions. These medians do not sum across independently aggregated
+columns. Cycles per instruction increased on both sides, not instruction
+volume. `schedstat` puts the extra time on the two workers: the lookout
+used 0.038–0.104 µs/reply, at most 0.0234 more than present's reactor on
+a matched host. The per-thread user/kernel ticks do **not** corroborate a
+precise split: at 5 kHz the charge depended on tick phase, sometimes
+reporting zero user ticks for an active worker. Use the split PMU counts
+for the execution modes and `schedstat` for thread totals.
+
+One x86-64 host exposed the PMU: against present the candidate saved 983
+user and 2,058 kernel cycles/reply. The two other x86-64 hosts have no
+matched fallback instruction result (Callgrind emitted an empty candidate
+file on each; the two controls returned counts). All three x86-64 hosts
+placed the server on SMT siblings; ARM64 used two physical cores. ARM64
+still had more sampled contended queue locks (0.0179 vs 0.00544 per reply)
+and worker changes (0.502 vs 0.466). These results do not separate
+placement from architecture; cache-transfer counts were not available in
+this run. Syscall, migration and wake counts are not time shares. Tokio's
+0.796 worker park exits/reply are not CPU idle exits. One x86-64 host
+reported CPU idle residencies; the other five had no cpuidle breakdown.
+
+The steal-stack lower estimates were 294/524/585 user cycles/reply
+(3/4/4 classified samples), against material-cause thresholds of
+768/757/915 total cycles/reply. There is no sufficiently tight upper
+bound: unresolved frames and non-sampled allocator/lock work can exceed
+the difference. Kernel symbols or call chains were incomplete for most
+ARM64 kernel sample weight; the private bell could not be separated from
+other futex users. The candidate had fewer zero-waiter futex wakes than
+Tokio. That argues against extra empty wakes, but neither refutes nor
+supports the private bell as a material CPU cost. Keep it off the pilot.
+The repeat splits cycles by execution mode, but **none of the original
+12.6 percentage points can be assigned to a specific path**. Use the
+allocation-removal intervention first and leave residual costs open.
+
 ## Three designs, recorded before their pilots
 
 [Present Ritsu](https://github.com/mkusaka/ritsu/blob/a7e91fa6/crates/ritsu/src/runtime.rs#L591-L619)
