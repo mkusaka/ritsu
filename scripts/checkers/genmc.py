@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 CRATES = HERE.parents[1] / "crates"
-CORE = CRATES / "ritsu-core-proto/src"
+CORE = CRATES / "ritsu/src/core"
 RUSTC = ["rustc", "+stable"]
 GENMC = os.environ.get("GENMC", "genmc")
 

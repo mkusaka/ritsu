@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).parent / "checkers"))
 import atomics  # noqa: E402
+import genmc  # noqa: E402
 import herd  # noqa: E402
 
 SOURCE = """fn wake(&self) {
@@ -61,6 +62,14 @@ class Inventory(unittest.TestCase):
 class HerdExtraction(unittest.TestCase):
     def test_production_sites_resolve(self):
         self.assertIn("promoted", {case[0] for case in herd.cases()})
+
+
+class GenmcExtraction(unittest.TestCase):
+    def test_moving_core_controls_resolve(self):
+        for name in ("park", "seat"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                source, old, _, _ = genmc.prepare(name, Path(folder))
+                self.assertEqual(source.read_text().count(old), 1)
 
 
 if __name__ == "__main__":

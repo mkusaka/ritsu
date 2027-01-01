@@ -5355,3 +5355,13 @@ That code check does not measure the public queue lock, task allocation or
 observer overhead. The exact descriptor census and new admission cases
 are tests, not proofs of cleanup during arbitrary shutdown. Native and
 CI gates are separate from the test dispositions in the ledger.
+
+On `3ae9feab`, locked `scripts/check.sh affected` exited 0 with 66 selected
+checks passed; the unavailable local weak-memory verifier was reported
+separately. The public H2 teardown passed strict-provenance Tree Borrows
+Miri on macOS. Full Checks then failed seven unchanged size and syscall
+limits in [the public count job](task-core-step1.md#public-count-gate).
+These observations do not isolate the cost of the wrappers from the
+moving timer or scheduler. The next question is which costs can be
+removed without changing the scheduler under measurement. No limit was
+raised, and the fixed evidence is still in the branch.

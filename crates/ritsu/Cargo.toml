@@ -60,3 +60,23 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)",
 # Tests and examples reach the internal parts without a flag.
 ritsu = { version = "0.1.0", path = ".", features = ["internals"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+[package.metadata.cargo-shear]
+# Kept as fixed-core proof inputs and witnesses until the coverage handoff.
+ignored-paths = [
+    "src/io/kqueue.rs",
+    "src/io/linux.rs",
+    "src/io/parker.rs",
+    "src/io/readiness.rs",
+    "src/io/thread_only.rs",
+    "src/io/time.rs",
+    "src/io/worker.rs",
+    "src/runtime.rs",
+    "tests/fixed/clock_shutdown.rs",
+    "tests/fixed/driver_timer_thread.rs",
+    "tests/fixed/io_driver.rs",
+    "tests/fixed/io_driver_shutdown.rs",
+    "tests/fixed/worker_park.rs",
+    # The dormant moving metrics copy stays beside the prototype control for comparison.
+    "src/core/metrics.rs",
+]

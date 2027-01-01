@@ -66,6 +66,12 @@ batched on macOS; the isolated run verified the same 707 checks in 35.08
 seconds and rejected its original mutation. The runner isolates only this
 macOS harness, keeping the timeout, assertions, and negative control.
 
+The full run also exposed the stale park and seat paths in the GenMC
+extractor. It now reads the moved production source, and the extraction
+test checks that each old mutation site occurs once. The source checks
+list the retained fixed-only files and the exact temporary duplicate
+pairs; their global warning and similarity limits are unchanged.
+
 ## Production text to remeasure
 
 | Boundary | Public path compared with the measured prototype | Repeat through public `ritsu` |
@@ -78,3 +84,21 @@ macOS harness, keeping the timeout, assertions, and negative control.
 
 These are code and test dispositions, not timing verdicts. Use the fixed and
 Tokio controls and the unchanged limits from the [gate](task-core-swap-checks.md).
+
+## Public count gate
+
+[Full Checks at `3ae9feab`](https://github.com/mkusaka/ritsu/actions/runs/53172017865/job/164656406434)
+ran `counts` against public `ritsu` and failed the existing limits. These are
+reported sizes and operation counts, not latency measurements or matched
+candidate/control results. Keep the limits and use these cells to locate the
+cost before changing the candidate or declaring the replacement ready.
+
+| Cell | Observed | Limit |
+| --- | ---: | ---: |
+| Sleep future (bytes) | 88 | 80 |
+| 1 KiB timeout future (bytes) | 1,088 | 1,080 |
+| 1 KiB `spawn_wait` future (bytes) | 1,160 | 1,096 |
+| 1 KiB shield future (bytes) | 1,168 | 1,104 |
+| Local sleeping task, timer (bytes) | 319.452 | 314 |
+| System calls per HTTP request | 7.200 | 6.8 |
+| System calls per 1 ms sleep | 4.102 | 2.7 |
