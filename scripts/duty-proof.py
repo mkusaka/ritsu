@@ -118,8 +118,6 @@ WRONG = [
     ("spare work is shown by nothing", """            Err(pile) => Some(self.marks.offer(pile)),
 """, """            Err(_) => None,
 """),
-    ("what a delivery has to call is forgotten", "            *held = match held.take() {\n                Some(held) => Some(self.marks.join(held, more)),\n                None => Some(more),\n            };\n",
-     "            *held = None;\n"),
     ("no look into the queue after the look at the others", "        sleeper.patrol(me);\n        sleeper.has_work(me)\n", "        sleeper.patrol(me);\n        false\n"),
     ("wakers are called before the watch is handed on", "                sleeper.keep(waited);\n", "                sleeper.deliver(me, waited);\n"),
     ("a worker calls wakers and then leaves its sleep", """        // Also after finding work at once.

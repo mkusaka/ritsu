@@ -4934,7 +4934,7 @@ Decision 0451 restores the runtime arm from the [pilot](task-core-swap-checks.md
 The worker pays the spare-work offer after releasing the queue lock, not
 at the next turn. The driver still detaches the event and timer wakers
 before invoking them; the same checked batch drain consumes each entry in
-order, with the same panic boundary. The old held-credit lemma remains
-checkable but does not describe the new executable path. A model rejects
-a delivery that loses the call. This change does not solve the ARM64 burst
+order, with the same panic boundary. The underlying Marks join lemma
+remains checkable; the unused held-credit adapter and its control are gone.
+The immediate-call model rejects a delivery that loses the call. This change does not solve the ARM64 burst
 miss or authorize attempt 2. Next: qualify deadline-aware timer attendance.

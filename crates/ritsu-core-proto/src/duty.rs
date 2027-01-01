@@ -573,28 +573,6 @@ impl Duty {
         }
     }
 
-    /// From a delivery until its next turn a worker keeps what [`Duty::offer`] returns for its own queue.
-    /// The bit of the queue is set at once, and one [`Duty::call`] stands for all of them.
-    #[cfg_attr(verus_only, verus_spec(
-        requires
-            self.is_sound(), self.needs(*old(held)), self.needs(more),
-            (*old(held)) is Some && more is Some ==> more->0.debt@.value() is Offered && self.shows(&more->0, more->0.queue())
-                && self.shows(&(*old(held))->0, more->0.queue()),
-        ensures
-            self.needs(*final(held)), (*final(held)) is Some <==> (*old(held)) is Some || more is Some,
-            more is Some ==> (*final(held))->0.debt@.value() == more->0.debt@.value(),
-            more is None ==> *final(held) == *old(held),
-    ))]
-    #[cfg(verus_only)]
-    pub(crate) fn hold(&self, held: &mut Option<Attend>, more: Option<Attend>) {
-        if let Some(more) = more {
-            *held = match held.take() {
-                Some(held) => Some(self.marks.join(held, more)),
-                None => Some(more),
-            };
-        }
-    }
-
     /// A looker has found this queue empty.
     #[cfg_attr(verus_only, verus_spec(
         requires self.is_sound(), empty.worker < self.workers(),
