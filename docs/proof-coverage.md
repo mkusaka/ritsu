@@ -62,6 +62,10 @@ The [ledger](p0.md) distinguishes three boundaries identified in review.
 - The [post-nap deadline and turn decisions](core-park-proof.md#extracting-the-nap-decision)
   now have a production proof cut. Source checks connect it to the worker
   loop; the physical schedule and clock remain outside it.
+- [`premise-links.py`](../scripts/premise-links.py) projects exact candidate
+  bodies into proof adapters for watch, stock and timers. The mechanical
+  path scanner cannot follow the projection. The [ranked inventory](observation-assumptions.md#priority-for-linking)
+  records the linked cuts and the native boundaries they do not close.
 - Edge refresh and reentrant detach refer to inline-readiness. The default
   driver uses BorrowedEvent.
 - Credit subtraction and the wake handshake have separate proofs. See

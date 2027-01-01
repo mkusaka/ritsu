@@ -476,6 +476,7 @@ row itself only when new evidence confirms or refines it.
 | 0442 | 2027-01-01 | Require a confirmed observation for idle checkout without changing AsyncRead | adopted | A zero-sized private result guards reuse and the native cut checks the receipt, but enforcing it for arbitrary streams would change the public trait or disable reuse for transports with no evidence. | [Idle checkout](http-client-proof.md#one-poll-input-check) |
 | 0443 | 2027-01-01 | Extract a nap callback or pass the deadline before testing queue ownership | rejected | The stable arm64 counter build added 44 instructions with the callback and 39 with eager predicate arguments in the worker loop. | [Code counts](core-park-proof.md#extracting-the-nap-decision) |
 | 0444 | 2027-01-01 | Keep the shared-queue guard before the checked nap decision | adopted | No symbol grows in three paired stable arm64 builds, and Verus checks due selection and at most two eligible looks at a fixed turn. | [Nap decision](core-park-proof.md#extracting-the-nap-decision) |
+| 0445 | 2027-01-01 | Project the three candidate observation cuts without changing production code | adopted | Exact assembly is unchanged in four release builds while 26 wrong observer decisions are rejected without adding a verifier axiom. | [Link evidence](progress.md#2027-01-01--link-the-first-three-candidate-premises) |
 
 ## Sources that disagree
 

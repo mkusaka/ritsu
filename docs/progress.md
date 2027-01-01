@@ -4792,3 +4792,33 @@ symbol instruction counts stayed equal in three paired builds. Callback and
 eager-deadline alternatives grew the loop by up to 44 and 39 instructions,
 respectively, and were dropped. Next: native clock and service remain
 assumptions; evaluate the integrated candidate on its replacement screens.
+
+## 2027-01-01 — Link the first three candidate premises
+
+The [ranked inventory](observation-assumptions.md#priority-for-linking) now
+points to three executable projections: the unwatched candidate's queue and
+lookout choices, stock CAS predecessor/refund and parked-seat selection, and
+timer store selection through waiter routing and the alarm recheck. Run
+`python3 scripts/premise-links.py`: Verus checks 60, 32 and 33 items. Its 26
+controls include a false empty observation, a foreign seat, stale CAS input,
+and the historical global-hint suppression of an earlier store deadline. The
+packed word suite also refuses the carry into the stopped bit.
+
+No production text or dependency input changed from `d54ad17b`. On stable
+Rust 1.101.0, compare that revision and the proof branch in the same source
+and Cargo target paths, with `cargo +stable rustc --locked --release --target
+"$target" -p ritsu-core-proto --lib --features "$features" -- --emit=asm
+-Ccodegen-units=1`. All four emitted assembly files compare byte-for-byte
+with `cmp`. Counting lines beginning with a tab and instruction mnemonic:
+
+| Target | `replacement-candidate` | With `counters` |
+| --- | ---: | ---: |
+| `aarch64-apple-darwin` | 71,033 → 71,033 | 73,942 → 73,942 |
+| `x86_64-unknown-linux-gnu` | 78,885 → 78,885 | 81,596 → 81,596 |
+
+The Linux result is cross-emitted assembly, not a native run or a timing.
+The proof adapters still rely on the actual lock and atomic semantics, lawful
+role and allocation association, observation freshness, and native service.
+No `watched` theorem gives the adaptive candidate a live helper. Next:
+connect TLS record and turn observations, without treating foreign results,
+implicit destruction, or a wake request as verified delivery.

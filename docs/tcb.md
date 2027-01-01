@@ -83,9 +83,11 @@ logic or generated code. Inspect safety comments on every change.
   and unwinding are not verified by the no-unwind locked steps.
 - [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
   word and strong CAS semantics, with no weak-memory theorem for stock
-  publication. The adapter supplies the matching role owner, the foreign
-  parker's mutex and condvar, real scan observations, and unique returned
-  units. A finite prefix work bound is not a wait bound. The
+  publication. The [stock projection](core-park-proof.md#linking-the-stock-predecessor-and-seat)
+  checks retries on actual supplied predecessors and part-preserving refunds.
+  The adapter still supplies the matching role owner, the foreign parker's
+  mutex and condvar, real scan observations, and unique returned units.
+  A finite prefix work bound is not a wait bound. The
   [packed-word proofs](packed-words.md) check field separation, not native
   publication, full-generation reuse or a simultaneous view of multiple slots.
   The stock scan additionally needs fewer than 2^32 returns to one part between
