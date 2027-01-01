@@ -1336,3 +1336,1061 @@ fn a_reader_keeps_its_window_beside_99_unread_bodies_and_their_pages_are_charged
     });
     assert_eq!(rt.block_on(reader.read_chunk()).unwrap(), [8]);
 }
+
+#[test]
+fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
+    let (rt, mut d) = setup();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    join(&rt, &mut d);
+    let mut x = rx.try_recv().unwrap();
+    assert!(d
+        .wire
+        .io
+        .frames()
+        .contains(&(8, 0, 0, &(99 * 65535_u32).to_be_bytes()[..])));
+    for i in 1..=64 {
+        d.wire.io.out.clear();
+        d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        if i > 1 {
+            assert_eq!(d.wire.incoming, Some((1, u8::from(i == 64), PAGE, 0)));
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        assert!(d.wire.io.out.is_empty());
+        let mut page = [0; PAGE];
+        assert_eq!(rt.block_on(x.read(&mut page)), Ok(PAGE));
+        assert_eq!(page, [i; PAGE]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let frames = d.wire.io.frames();
+        let conn = i % 32 == 0;
+        let stream = i % 2 == 0 && i < 64;
+        assert_eq!(frames.len(), usize::from(conn) + usize::from(stream));
+        if conn {
+            assert!(frames.contains(&(8, 0, 0, &524288u32.to_be_bytes()[..])));
+        }
+        if stream {
+            assert!(frames.contains(&(8, 0, 1, &32768u32.to_be_bytes()[..])));
+        }
+    }
+    assert_eq!(rt.block_on(x.read(&mut [0])), Ok(0));
+}
+
+// Nothing is left to consume, so only the arrival can make the grant due.
+#[test]
+fn a_window_spent_on_padding_opens_again_without_a_read() {
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let mut room = 65_535;
+    for _ in 0..3 * 256 {
+        d.wire.io.out.clear();
+        d.wire.io.frame(0, 8, 1, &[&[255][..], &[0; 255]].concat());
+        d.turn(&mut cx(), 0, &h).unwrap();
+        room -= 256;
+        for f in d.wire.io.frames().iter().filter(|f| (f.0, f.2) == (8, 1)) {
+            room += i64::from(u32::from_be_bytes(f.3.try_into().unwrap()));
+        }
+        assert!((32_000..=65_535).contains(&room), "{room}");
+    }
+}
+
+#[test]
+fn d14_consumption_alone_flushes_both_grants_or_stall_cancels() {
+    for consume in [true, false] {
+        let (rt, mut d) = setup();
+        let gate = Arc::new(ritsu::sync::Notify::new());
+        let start = gate.clone();
+        let h = Arc::new(move |mut x: Endpoint| {
+            let start = start.clone();
+            async move {
+                start.notified().await;
+                let mut n = 0;
+                let mut page = vec![0; PAGE];
+                while n < 65535 {
+                    n += x.read(&mut page).await?;
+                }
+                hang(x).await
+            }
+        });
+        d.wire.io.frame(1, 4, 1, GET);
+        for b in vec![1; 65535].chunks(PAGE) {
+            d.wire.io.frame(0, 0, 1, b);
+        }
+        pump(&mut d, &h, |d| {
+            d.wire.io.input.is_empty() && d.wire.pos == d.wire.end
+        });
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        let from = d.wire.io.frames().len();
+        if consume {
+            gate.notify_one();
+            rt.block_on(ritsu::time::timeout(
+                Duration::from_secs(5),
+                d.budget.ready.notified(),
+            ))
+            .unwrap();
+            pump(&mut d, &h, |d| {
+                [0, 1].iter().all(|id| {
+                    d.wire.io.frames()[from..]
+                        .iter()
+                        .filter(|f| f.0 == 8 && f.2 == *id)
+                        .map(|f| u32::from_be_bytes(f.3.try_into().unwrap()))
+                        .sum::<u32>()
+                        == 65535
+                })
+            });
+            assert_eq!(d.wire.flushed, d.wire.selected);
+        } else {
+            d.turn(&mut cx(), 29999, &h).unwrap();
+            assert_eq!(d.wire.io.frames().len(), from);
+            d.turn(&mut cx(), 30000, &h).unwrap();
+            assert!(d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..])));
+            join(&rt, &mut d);
+        }
+    }
+}
+
+#[test]
+fn a_peer_that_never_closes_is_left_after_the_drain_timeout() {
+    let mut io = Socket::default();
+    io.frame(4, 0, 0, &[]);
+    io.frame(0, 0, 0, &[]);
+    // A peer that sends without an end after the error, and never closes.
+    struct Endless(Socket);
+    impl ritsu::io::PollRead for Endless {
+        fn poll_read(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+            dst: &mut [u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if self.0.input.is_empty() {
+                return std::task::Poll::Ready(Ok(dst.len()));
+            }
+            self.0.poll_read(s, cx, dst)
+        }
+    }
+    impl ritsu::io::PollWrite for Endless {
+        fn poll_write(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+            src: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0.poll_write(s, cx, src)
+        }
+        fn poll_write_vectored(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+            v: &[std::io::IoSlice<'_>],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            self.0.poll_write_vectored(s, cx, v)
+        }
+        fn poll_close_write(
+            &mut self,
+            s: &mut ritsu::io::PollState,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            self.0.poll_close_write(s, cx)
+        }
+    }
+    let rt = Runtime::new(1, 256).unwrap();
+    let d = Driver::new(Endless(io), rt.spawner(), Arc::default(), 1).unwrap();
+    let clock = Clock::default();
+    let run = d.run(
+        clock.clone(),
+        CancellationToken::new(),
+        ServeConfig::default(),
+        Arc::new(hang),
+    );
+    let mut run = std::pin::pin!(run);
+    for _ in 0..100 {
+        assert!(run.as_mut().poll(&mut cx()).is_pending());
+    }
+    clock.advance(999);
+    assert!(run.as_mut().poll(&mut cx()).is_pending());
+    clock.advance(1);
+    let result = rt
+        .block_on(ritsu::time::timeout(Duration::from_secs(5), run))
+        .unwrap();
+    assert_eq!(result, (Err(Error::Protocol), 0));
+}
+
+#[test]
+fn a_connection_that_ends_in_order_did_not_fail() {
+    let rt = Runtime::new(1, 256).unwrap();
+    let end = |mut d: Driver<Socket>, advance: u64| {
+        d.wire.io.ended = advance == 0;
+        let clock = Clock::default();
+        let mut config = ServeConfig::default();
+        let h = Arc::new(hang);
+        // A handler that is busy after its reply keeps this long.
+        config.cleanup = Duration::from_millis(250);
+        let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
+        if advance != 0 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+            clock.advance(advance - 1);
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+            clock.advance(1);
+        }
+        let run = ritsu::time::timeout(Duration::from_secs(5), run);
+        let (result, live) = rt.block_on(run).unwrap();
+        assert_eq!(live, 0);
+        result
+    };
+    let gone = Err(Error::Cancel);
+    let (_rt, mut d) = setup();
+    d.wire.io.input.clear();
+    assert_eq!(end(d, 0), Ok(()));
+    // The peer acknowledges our SETTINGS only after they were written.
+    let greeted = || {
+        let (rt, mut d) = setup();
+        d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        (rt, d)
+    };
+    for (ty, flags, id, body, cut, expected) in [
+        (6, 1, 0, &[0; 8][..], 0, Ok(())),
+        (1, 5, 1, GET, 0, gone),
+        (1, 4, 1, GET, 0, gone),
+        // An unfinished field block, then half a frame.
+        (1, 1, 1, GET, 0, gone),
+        (6, 0, 0, &[0; 8], 4, gone),
+    ] {
+        let (_rt, mut d) = greeted();
+        d.wire.io.frame(ty, flags, id, body);
+        let len = d.wire.io.input.len() - cut;
+        d.wire.io.input.truncate(len);
+        assert_eq!(end(d, 0), expected, "frame {ty} flags {flags} cut {cut}");
+    }
+
+    // The client has its answer. The handler may still be busy.
+    let (_rt, mut d) = setup();
+    d.wire.io.frame(1, 5, 1, GET);
+    let h = Arc::new(|x: Endpoint| async move {
+        ok(x).await?;
+        pending().await
+    });
+    pump(&mut d, &h, |d| d.wire.io.frames().iter().any(|f| f.0 == 1));
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(end(d, 0), Ok(()));
+
+    let (_rt, d) = greeted();
+    assert_eq!(end(d, 60000), Ok(()));
+    let (_rt, mut d) = greeted();
+    let h = Arc::new(hang);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let error = d.turn(&mut cx(), 60000, &h).unwrap_err();
+    d.wire.fail(&mut cx(), 0, error);
+    let frames = d.wire.io.frames();
+    assert_eq!(frames.last(), Some(&(7, 0, 0, &[0; 8][..])));
+}
+
+#[test]
+fn a_response_head_has_one_date_and_trailers_have_none() {
+    use ritsu_http_proto::h2::hpack::{Block, Decoder};
+    let dates = |kind, bytes: Vec<u8>| -> Vec<_> {
+        let fields = Decoder::default().decode(kind, &bytes).unwrap();
+        let dates = fields.into_iter().filter(|f| f.name == b"date");
+        dates.map(|f| f.value).collect()
+    };
+    let head = Some((Status::NO_CONTENT, None));
+    let own = Headers::from_pairs([("Date", "mine")]).unwrap();
+    let sent = dates(Block::Head, block(head, &Headers::new()).unwrap());
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].len() == 29 && sent[0].ends_with(b" GMT"));
+    assert_eq!(dates(Block::Head, block(head, &own).unwrap()), [b"mine"]);
+    let end = Headers::from_pairs([("x", "y")]).unwrap();
+    assert!(dates(Block::Trailers, block(None, &end).unwrap()).is_empty());
+}
+
+#[derive(Default)]
+struct DeadlineWakes(AtomicUsize);
+impl std::task::Wake for DeadlineWakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Relaxed);
+    }
+}
+
+#[test]
+fn a_parked_driver_wakes_at_the_stream_deadline() {
+    use std::task::{Context, Waker};
+    let (_rt, mut d) = setup();
+    let h = Arc::new(hang);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let clock = Clock::default();
+    let mut config = ServeConfig::default();
+    config.connection.body_timeout = Duration::from_millis(50);
+    let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), config, h));
+    let wakes = Arc::new(DeadlineWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    let before = wakes.0.load(Relaxed);
+    clock.advance(49);
+    assert_eq!(wakes.0.load(Relaxed), before);
+    clock.advance(1);
+    assert_eq!(wakes.0.load(Relaxed), before + 1);
+}
+
+#[test]
+fn empty_response_fields_still_encode_managed_fields() {
+    use ritsu_http_proto::h2::hpack::{Block, Decoder};
+    let empty = Headers::new();
+    let head = Some((Status::OK, Some(0)));
+    let fields = Decoder::default()
+        .decode(Block::Head, &block(head, &empty).unwrap())
+        .unwrap();
+    assert_eq!(
+        (&fields[0].name[..], &fields[0].value[..]),
+        (&b":status"[..], &b"200"[..])
+    );
+    assert_eq!(
+        (&fields[1].name[..], &fields[1].value[..]),
+        (&b"content-length"[..], &b"0"[..])
+    );
+    assert_eq!(fields[2].name, b"date");
+    assert_eq!(fields.len(), 3);
+    assert!(block(None, &empty).unwrap().is_empty());
+    let forbidden = Headers::from_pairs([("connection", "close")]).unwrap();
+    assert!(block(head, &forbidden).is_err());
+    assert!(block(None, &forbidden).is_err());
+}
+
+#[test]
+fn staggered_stream_alarms_rearm_even_when_the_first_expires_during_registration() {
+    use std::{
+        sync::atomic::AtomicBool,
+        task::{Context, Waker},
+    };
+    struct DuringArm {
+        clock: Clock,
+        expire: AtomicBool,
+        samples: Arc<AtomicUsize>,
+    }
+    impl super::driver::Millis for DuringArm {
+        fn ticks(&self) -> u64 {
+            self.samples.fetch_add(1, Relaxed);
+            self.clock.now()
+        }
+        fn until(&self, due: u64) -> impl Future + Send {
+            if self.expire.swap(false, Relaxed) {
+                self.clock.advance(due - self.clock.now());
+            }
+            self.clock.sleep_until(due)
+        }
+    }
+
+    let rt = test_runtime(8);
+    let spawner = rt.spawner();
+    rt.block_on(
+        rt.spawn(async move {
+            for during_arm in [false, true] {
+                let mut io = Socket::default();
+                io.frame(4, 0, 0, &[]);
+                let mut d = Driver::new(&mut io, spawner.clone(), Arc::default(), 1).unwrap();
+                let handler = Arc::new(hang);
+                d.turn(&mut cx(), 0, &handler).unwrap();
+                d.wire.io.frame(4, 1, 0, &[]);
+                d.wire.io.frame(1, 4, 1, GET);
+                d.turn(&mut cx(), 0, &handler).unwrap();
+                d.wire.io.frame(1, 4, 3, GET);
+                d.turn(&mut cx(), 20, &handler).unwrap();
+
+                let clock = Clock::default();
+                clock.advance(20);
+                let mut config = ServeConfig::default();
+                config.connection.body_timeout = Duration::from_millis(50);
+                config.connection.min_body_rate = None;
+                let samples = Arc::new(AtomicUsize::new(0));
+                let mut run = Box::pin(d.run(
+                    DuringArm {
+                        clock: clock.clone(),
+                        expire: AtomicBool::new(during_arm),
+                        samples: samples.clone(),
+                    },
+                    CancellationToken::new(),
+                    config,
+                    handler,
+                ));
+                let wakes = Arc::new(DeadlineWakes::default());
+                let waker = Waker::from(wakes.clone());
+                let mut cx = Context::from_waker(&waker);
+                assert!(run.as_mut().poll(&mut cx).is_pending());
+                if !during_arm {
+                    assert_eq!(wakes.0.load(Relaxed), 0);
+                    clock.advance(29);
+                    assert_eq!(wakes.0.load(Relaxed), 0);
+                    clock.advance(1);
+                }
+                assert_eq!(clock.now(), 50);
+                assert_eq!(wakes.0.load(Relaxed), 1);
+                assert!(run.as_mut().poll(&mut cx).is_pending());
+                // The same waker must be enrolled for the sibling's later alarm.
+                let before = wakes.0.load(Relaxed);
+                clock.advance(19);
+                assert_eq!(wakes.0.load(Relaxed), before);
+                clock.advance(1);
+                assert_eq!(wakes.0.load(Relaxed), before + 1);
+                assert!(run.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(samples.load(Relaxed), 3);
+                drop(run);
+                assert_eq!(
+                    io.frames()
+                        .into_iter()
+                        .filter(|f| f.0 == 3 || f.0 == 7)
+                        .collect::<Vec<_>>(),
+                    [
+                        (3, 0, 1, &8u32.to_be_bytes()[..]),
+                        (3, 0, 3, &8u32.to_be_bytes()[..])
+                    ]
+                );
+            }
+        })
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn expired_upload_returns_credit_and_the_connection_serves_another_request() {
+    let (rt, mut d) = setup();
+    let mut config = ServeConfig::default();
+    config.connection.body_timeout = Duration::from_millis(50);
+    config.connection.min_body_rate = None;
+    d.configure(&config.connection);
+    let h = Arc::new(hang);
+    let base = d.budget.used.load(Relaxed);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.wire.io.frame(0, 0, 1, b"unread");
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(d.tasks.len(), 1);
+    assert!(d.budget.used.load(Relaxed) >= base + PAGE);
+    d.wire.io.out.clear();
+
+    d.turn(&mut cx(), 49, &h).unwrap();
+    assert!(d.wire.io.frames().is_empty());
+    d.turn(&mut cx(), 50, &h).unwrap();
+    // An aborted handler's seat stays in the join set until reaped.
+    assert_eq!(d.tasks.len(), 1);
+    join(&rt, &mut d);
+    assert!(d.tasks.is_empty());
+    assert_eq!(d.budget.used.load(Relaxed), base);
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert_eq!(d.wire.io.frames(), [(3, 0, 1, &8u32.to_be_bytes()[..])]);
+
+    // Closed-stream DATA forces the coalesced refund on the connection only.
+    d.wire.io.frame(0, 1, 1, b"!");
+    d.turn(&mut cx(), 51, &h).unwrap();
+    assert_eq!(
+        d.wire.io.frames(),
+        [
+            (3, 0, 1, &8u32.to_be_bytes()[..]),
+            (8, 0, 0, &7u32.to_be_bytes()[..])
+        ]
+    );
+    d.wire.io.frame(1, 5, 3, b"\x02\x07CONNECT\x01\x05x:443");
+    d.turn(&mut cx(), 52, &h).unwrap();
+    assert_eq!(
+        d.wire.io.frames().last(),
+        Some(&(1, 5, 3, &b"\x08\x03501"[..]))
+    );
+    assert_eq!(d.budget.used.load(Relaxed), base);
+}
+
+#[test]
+fn decoded_body_end_remains_available_at_the_upload_deadline() {
+    for trailers in [false, true] {
+        let (rt, mut d) = setup();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = Arc::new(move |endpoint: Endpoint| {
+            tx.send(endpoint).unwrap();
+            async { Ok(()) }
+        });
+        let mut config = ServeConfig::default();
+        config.connection.body_timeout = Duration::from_millis(50);
+        d.configure(&config.connection);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.wire.io.frame(1, 4, 1, GET);
+        d.wire.io.frame(0, u8::from(!trailers), 1, b"x");
+        if trailers {
+            let fields = Headers::from_pairs([("x-last", "yes")]).unwrap();
+            d.wire.io.frame(1, 5, 1, &block(None, &fields).unwrap());
+        }
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.turn(&mut cx(), 1, &h).unwrap();
+        let mut endpoint = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        d.turn(&mut cx(), 51, &h).unwrap();
+        assert!(!d.wire.io.frames().iter().any(|frame| frame.0 == 3));
+        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(endpoint.read_chunk().await.unwrap(), b"x");
+            assert!(endpoint.read_chunk().await.unwrap().is_empty());
+        }))
+        .unwrap();
+        let fields = endpoint.trailers();
+        assert_eq!(
+            fields.as_ref().and_then(|h| h.get_str("x-last")),
+            trailers.then_some("yes")
+        );
+    }
+}
+
+#[test]
+fn age_alarm_includes_a_flushed_stream_with_a_live_handler() {
+    use std::{
+        sync::mpsc,
+        task::{Context, Waker},
+    };
+    struct Ended(mpsc::Sender<()>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (_rt, mut d) = setup();
+    let (ended, closed) = mpsc::channel();
+    let replied = Arc::new(AtomicUsize::new(0));
+    let observed = replied.clone();
+    let h = Arc::new(move |x: Endpoint| {
+        let observed = observed.clone();
+        let ended = ended.clone();
+        async move {
+            let _ended = Ended(ended);
+            x.send(true, true, b"\x89").await?;
+            observed.fetch_add(1, Relaxed);
+            pending().await
+        }
+    });
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.wire.io.frame(4, 1, 0, &[]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |_| replied.load(Relaxed) == 1);
+    assert_eq!(d.tasks.len(), 1);
+
+    let clock = Clock::default();
+    clock.advance(299_500);
+    let budget = d.budget.clone();
+    let mut run = std::pin::pin!(d.run(
+        clock.clone(),
+        CancellationToken::new(),
+        ServeConfig::default(),
+        h
+    ));
+    let wakes = Arc::new(DeadlineWakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    // Drain the handler's earlier publication wake before judging the alarm.
+    for _ in 0..3 {
+        assert!(run.as_mut().poll(&mut cx).is_pending());
+        if budget.cancel_checks.load(Relaxed) != 0 {
+            break;
+        }
+    }
+    assert_eq!(budget.cancel_checks.load(Relaxed), 1, "driver did not park");
+    let before = wakes.0.load(Relaxed);
+    clock.advance(499);
+    assert_eq!(wakes.0.load(Relaxed), before);
+    clock.advance(1);
+    if wakes.0.load(Relaxed) == before {
+        // The protocol row is gone. This park began at 299,500, so its
+        // one-second patrol reaches the retained handler by tick 300,500.
+        clock.advance(500);
+    }
+    assert_eq!(wakes.0.load(Relaxed), before + 1, "missed the patrol bound");
+    assert!(run.as_mut().poll(&mut cx).is_pending());
+    closed.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+#[test]
+fn configured_deadlines_apply() {
+    let h = Arc::new(hang);
+    let start = |set: &dyn Fn(&mut crate::ServerConfig)| {
+        let (rt, mut d) = setup();
+        let mut config = crate::ServerConfig::default();
+        set(&mut config);
+        d.configure(&config);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        (rt, d)
+    };
+    let reset = |d: &Driver<Socket>| d.wire.io.frames().contains(&(3, 0, 1, &[0, 0, 0, 8][..]));
+    let short = Duration::from_secs(5);
+
+    let (_rt, mut d) = start(&|c| c.idle_timeout = short);
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert_eq!(d.turn(&mut cx(), 5000, &h), Err(Error::NoError));
+
+    // An upload without data.
+    let (_rt, mut d) = start(&|c| c.body_timeout = short);
+    d.wire.io.frame(1, 4, 1, GET);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert!(!reset(&d));
+    // Even a final DATA frame already waiting in the transport cannot renew the stall.
+    d.wire.io.frame(0, 1, 1, b"x");
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    assert!(reset(&d));
+    let (_rt, mut d) = start(&|c| {
+        (c.idle_timeout, c.body_timeout) = (Duration::MAX, Duration::MAX);
+        c.min_body_rate = None;
+    });
+    d.wire.io.frame(1, 4, 1, GET);
+    for now in [0, 40_000, 299_999] {
+        d.turn(&mut cx(), now, &h).unwrap();
+        assert!(!reset(&d));
+    }
+    d.turn(&mut cx(), 300_000, &h).unwrap();
+    assert!(reset(&d));
+
+    // A client without stream credit, then one whose socket takes nothing.
+    let (_rt, mut d) = start(&|c| c.write_timeout = short);
+    let h = Arc::new(reply);
+    d.wire.io.frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+    d.wire.io.frame(1, 5, 1, GET);
+    pump(&mut d, &h, |d| d.queued_data() == CHUNK);
+    d.turn(&mut cx(), 4999, &h).unwrap();
+    assert!(!reset(&d));
+    assert_eq!(d.budget.output.load(Relaxed), CHUNK);
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    assert!(reset(&d));
+    assert_eq!(d.budget.output.load(Relaxed), 0);
+    assert!(d.wire.io.frames().iter().all(|f| f.0 != 0));
+    d.wire.io.write = 0;
+    d.wire.io.frame(6, 0, 0, &[0; 8]);
+    d.turn(&mut cx(), 5000, &h).unwrap();
+    d.turn(&mut cx(), 9999, &h).unwrap();
+    assert_eq!(d.turn(&mut cx(), 10000, &h), Err(FULL));
+}
+
+#[test]
+fn one_byte_before_each_write_deadline_does_not_hold_a_connection() {
+    for bounded in [true, false] {
+        let (_rt, mut d) = setup();
+        let mut config = crate::ServerConfig::default();
+        if !bounded {
+            config.min_response_rate = None;
+        }
+        d.configure(&config);
+        let h = Arc::new(reply);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        d.wire.io.frame(4, 1, 0, &[]);
+        d.wire.io.frame(1, 5, 1, GET);
+        d.wire.io.write = 0;
+        pump(&mut d, &h, |d| d.wire.pending() != 0);
+        d.wire.io.write = 1;
+        let before = d.wire.pending();
+        d.turn(&mut cx(), 29_000, &h).unwrap();
+        assert_eq!(d.wire.pending(), before - 1);
+        d.wire.io.write = 0;
+        d.turn(&mut cx(), 29_999, &h).unwrap();
+        // The byte renews only the limit for each write, not the rate.
+        if bounded {
+            assert_eq!(d.turn(&mut cx(), 30_000, &h), Err(FULL));
+        } else {
+            d.turn(&mut cx(), 58_999, &h).unwrap();
+            assert_eq!(d.turn(&mut cx(), 59_000, &h), Err(FULL));
+        }
+    }
+}
+
+#[test]
+fn system_model_http2() {
+    // Everything owed has to go out in one drain, in this order.
+    fn drain(d: &mut Driver<Socket>, now: u64, owed: &mut Vec<u8>, away: usize) {
+        let h = Arc::new(hang);
+        d.wire.io.write = PAGE;
+        // One turn writes up to 32 frames, and nothing else is owed here.
+        d.turn(&mut cx(), now, &h).unwrap();
+        assert!(d.wire.controls.is_empty() && d.wire.pending() == 0);
+        let frames = d.wire.io.frames();
+        let sent: Vec<_> = frames
+            .iter()
+            .filter(|f| f.0 == 3 || matches!(f.0, 4 | 6) && f.1 == 1)
+            .map(|f| f.0)
+            .collect();
+        assert_eq!(sent, *owed);
+        assert_eq!(frames.iter().filter(|f| f.0 == 7).count(), away);
+        owed.clear();
+        d.wire.io.out.clear();
+    }
+    for path in include_str!("../../../../scripts/models/Http2.trace")
+        .trim()
+        .split("\n\n")
+    {
+        let (rt, mut d) = setup();
+        let h = Arc::new(hang);
+        let mut now = 0;
+        let mut owed = vec![4]; // The initial SETTINGS acknowledgement.
+        let mut drained = false;
+        // Connection credit sent back, apart from the first enlargement of the window.
+        let mut refunded = 0;
+        let mut expected = 0;
+        let credit = |d: &Driver<Socket>| -> u32 {
+            let frames = d.wire.io.frames();
+            let updates = frames.iter().filter(|f| (f.0, f.2) == (8, 0));
+            updates
+                .map(|f| u32::from_be_bytes(f.3.try_into().unwrap()))
+                .sum()
+        };
+        // The initial SETTINGS paid as well.
+        let (mut pings, mut settings) = (0, 1);
+        let stop = CancellationToken::new();
+        d.wire.io.write = 0;
+        d.turn(&mut cx(), now, &h).unwrap();
+        for line in path.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let [op, stream, phase, conn, _, _, refund, replies, away] = fields[..] else {
+                panic!("{line}")
+            };
+            // Expand the model's single token to the native burst at one instant.
+            let mut flood = |spent: usize, limit: usize, ty, flags, id: u32, body: &[u8]| {
+                for i in spent..=limit {
+                    let id = if ty == 1 { id + 2 * i as u32 } else { id };
+                    d.wire.io.frame(ty, flags, id, body);
+                    let turn = d.turn(&mut cx(), now, &h);
+                    if i == limit {
+                        assert_eq!(turn, Err(FULL), "{line}");
+                    } else {
+                        turn.unwrap();
+                    }
+                }
+                assert_eq!(phase, "Closed");
+            };
+            match op {
+                "Ping" | "Settings" => {
+                    let (ty, body): (_, &[u8]) = if op == "Ping" {
+                        pings += 1;
+                        (6, &[0; 8])
+                    } else {
+                        settings += 1;
+                        (4, &[])
+                    };
+                    owed.push(ty);
+                    d.wire.io.frame(ty, 0, 0, body);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    if !drained {
+                        assert_eq!(d.wire.controls.len(), owed.len());
+                    }
+                }
+                "Pong" => {
+                    pings += 1;
+                    d.wire.io.frame(6, 1, 0, &[0; 8]);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                }
+                "Ack" => {
+                    drain(&mut d, now, &mut owed, 0);
+                    drained = true;
+                    assert!(d.wire.codec.awaiting_ack());
+                    d.wire.io.frame(4, 1, 0, &[]);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert!(!d.wire.codec.awaiting_ack());
+                }
+                "Refill" => now += 1000,
+                "Turn" => (),
+                // One production turn can drain both modeled writes.
+                "Write" if replies == "0" => {
+                    drain(&mut d, now, &mut owed, away.parse().unwrap());
+                    drained = true;
+                }
+                "Write" => (),
+                "FloodPing" => flood(pings, 16, 6, 0, 0, &[0; 8]),
+                "FloodSettings" => flood(settings, 8, 4, 0, 0, &[]),
+                "FloodReset" => flood(1, 64, 3, 0, 1, &[0; 4]),
+                "FloodEmpty" => flood(1, 4096, 0, 0, 1, &[]),
+                "FloodRefused" => flood(1, 64, 1, 4, 201, GET),
+                "FloodQueue" => {
+                    // Both kinds at their own rate still fill the 128 places.
+                    let end = 'full: loop {
+                        now += 1000;
+                        for i in 0..20 {
+                            if i < 14 {
+                                d.wire.io.frame(6, 0, 0, &[0; 8]);
+                            } else {
+                                d.wire.io.frame(4, 0, 0, &[]);
+                            }
+                            if let Err(e) = d.turn(&mut cx(), now, &h) {
+                                break 'full e;
+                            }
+                        }
+                    };
+                    assert_eq!((end, d.wire.controls.len()), (FULL, 128));
+                    assert!(now < 10_000, "a deadline ended it");
+                }
+                "Block" => d.wire.io.write = 0,
+                "Expire" => {
+                    // Another crate includes this file, and the type is non-exhaustive.
+                    let mut config = ServeConfig::default();
+                    config.connection.write_timeout = Duration::from_secs(5);
+                    d.configure(&config.connection);
+                    d.turn(&mut cx(), 4999, &h).unwrap();
+                    assert_eq!(d.turn(&mut cx(), 5000, &h), Err(FULL));
+                    assert_eq!(phase, "Closed");
+                }
+                "Open" => d.wire.io.frame(1, 4, 1, GET),
+                "Second" => {
+                    // The other 99 places of the native limit.
+                    for id in (3..200).step_by(2) {
+                        d.wire.io.frame(1, 4, id, GET);
+                    }
+                    pump(&mut d, &h, |d| d.tasks.len() == 100);
+                }
+                "Overflow" => {
+                    d.wire.io.write = 0;
+                    d.wire.io.frame(1, 4, 201, GET);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert_eq!(d.tasks.len(), 100);
+                    owed.push(3);
+                }
+                "Data" => d.wire.io.frame(0, 0, 1, &[42]),
+                "Empty" => d.wire.io.frame(0, 0, 1, &[]),
+                "Reset" => {
+                    d.wire.io.frame(3, 0, 1, &[0; 4]);
+                    d.wire.io.write = PAGE;
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert_eq!(stream, "Reset");
+                    assert!(d.tasks.is_empty());
+                    refunded = credit(&d) - 99 * 65535;
+                    d.wire.io.out.clear();
+                }
+                "LateData" => {
+                    d.wire.io.frame(0, 0, 1, &[42]);
+                    expected = refund.parse().unwrap();
+                }
+                "Grant" => {
+                    // Unread bytes of the reset stream come back with the late ones.
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    assert_eq!((conn, refund), ("2", "0"));
+                    assert_eq!(refunded + credit(&d), expected);
+                }
+                "Refuse" => {
+                    let budget = d.budget.clone();
+                    let _full = budget
+                        .reserve(16 * MIB - budget.used.load(Relaxed), false)
+                        .unwrap();
+                    d.wire.io.frame(1, 5, 1, GET);
+                    d.turn(&mut cx(), now, &h).unwrap();
+                    owed.push(3);
+                }
+                "Shutdown" => {
+                    stop.cancel();
+                }
+                "Finish" => {
+                    d.wire.io.write = PAGE;
+                    let run = d.run(Clock::default(), stop, ServeConfig::default(), h.clone());
+                    assert_eq!(
+                        rt.block_on(ritsu::time::timeout(Duration::from_secs(5), run))
+                            .unwrap(),
+                        (Ok(()), 0)
+                    );
+                    assert_eq!(phase, "Closed");
+                    break;
+                }
+                _ => panic!("{line}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stopped_connection_closes_once_it_is_empty() {
+    let (rt, mut d) = setup();
+    let budget = d.budget.clone();
+    let left = 16 * MIB - budget.used.load(Relaxed);
+    let _full = budget.reserve(left, false).unwrap();
+    // Refused before the peer knows our limits, so GOAWAY and no shutdown.
+    d.wire.io.frame(1, 5, 1, GET);
+    let stop = CancellationToken::new();
+    let run = d.run(
+        Clock::default(),
+        stop,
+        ServeConfig::default(),
+        Arc::new(hang),
+    );
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).expect("still open"), (Ok(()), 0));
+}
+
+/// A socket that the test feeds and reads while the connection runs.
+#[derive(Clone, Default)]
+struct Peer(Arc<std::sync::Mutex<Socket>>);
+impl ritsu::io::PollRead for Peer {
+    fn poll_read(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+        dst: &mut [u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().poll_read(s, cx, dst)
+    }
+}
+impl ritsu::io::PollWrite for Peer {
+    fn poll_write(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+        src: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().poll_write(s, cx, src)
+    }
+    fn poll_write_vectored(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+        v: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.0.lock().unwrap().poll_write_vectored(s, cx, v)
+    }
+    fn poll_close_write(
+        &mut self,
+        s: &mut ritsu::io::PollState,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        self.0.lock().unwrap().poll_close_write(s, cx)
+    }
+}
+impl Peer {
+    fn send(&self, ty: u8, flags: u8, id: u32, data: &[u8]) {
+        self.0.lock().unwrap().frame(ty, flags, id, data);
+    }
+    /// The frames of one type that the server has written: stream and payload.
+    fn got(&self, ty: u8) -> Vec<(u32, Vec<u8>)> {
+        let socket = self.0.lock().unwrap();
+        let frames = socket.frames().into_iter().filter(|f| f.0 == ty);
+        frames.map(|f| (f.2, f.3.to_vec())).collect()
+    }
+    fn cuts(&self) -> Vec<u32> {
+        let cuts = self.got(7).into_iter();
+        cuts.map(|(_, b)| u32::from_be_bytes(b[..4].try_into().unwrap()))
+            .collect()
+    }
+}
+
+const AGE: u64 = 5_000;
+fn aged() -> ServeConfig {
+    let mut config = ServeConfig::default();
+    config.connection.max_connection_age = Duration::from_millis(AGE);
+    config
+}
+
+#[test]
+fn an_old_connection_serves_what_crossed_its_notice_and_then_closes() {
+    let rt = test_runtime(256);
+    let peer = Peer::default();
+    peer.send(4, 0, 0, &[]);
+    peer.send(1, 5, 1, GET);
+    let d = Driver::new(peer.clone(), rt.spawner(), Arc::default(), 1).unwrap();
+    let gate = CancellationToken::new();
+    let opened = gate.clone();
+    let h = Arc::new(move |x: Endpoint| {
+        let gate = gate.clone();
+        async move {
+            gate.cancelled().await;
+            ok(x).await
+        }
+    });
+    let clock = Clock::default();
+    let mut run = std::pin::pin!(d.run(clock.clone(), CancellationToken::new(), aged(), h));
+    let mut turns = || {
+        for _ in 0..8 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending());
+        }
+    };
+    turns();
+    peer.send(4, 1, 0, &[]);
+    clock.advance(AGE - 1);
+    turns();
+    assert_eq!(peer.cuts(), []);
+    clock.advance(1);
+    turns();
+    assert_eq!(peer.cuts(), [0x7fff_ffff]);
+    let (_, ping) = peer.got(6).pop().unwrap();
+    // A request that left before the notice arrived, then the reply to the PING.
+    peer.send(1, 5, 3, GET);
+    peer.send(6, 1, 0, &ping);
+    turns();
+    assert_eq!(peer.cuts(), [0x7fff_ffff, 3]);
+    peer.send(1, 5, 5, GET);
+    turns();
+    assert_eq!(peer.got(3), []);
+    opened.cancel();
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).unwrap(), (Ok(()), 0));
+    let mut heads: Vec<u32> = peer.got(1).into_iter().map(|f| f.0).collect();
+    heads.sort_unstable();
+    assert_eq!(heads, [1, 3]);
+}
+
+/// A client that never answers the PING and keeps sending whatever might extend the
+/// connection: requests, resets, pings, settings and window updates.
+#[test]
+fn a_client_cannot_postpone_the_end_of_an_old_connection() {
+    let rt = test_runtime(256);
+    let peer = Peer::default();
+    peer.send(4, 0, 0, &[]);
+    peer.send(1, 5, 1, GET);
+    let d = Driver::new(peer.clone(), rt.spawner(), Arc::default(), 1).unwrap();
+    let clock = Clock::default();
+    let mut run = std::pin::pin!(d.run(
+        clock.clone(),
+        CancellationToken::new(),
+        aged(),
+        Arc::new(hang),
+    ));
+    let (mut now, mut next, mut last) = (0, 3u32, None);
+    // The age, the longest round trip and the stream age of what crossed the notice.
+    let end = AGE + 10_000 + 300_000;
+    while now < end {
+        if now == 1_000 {
+            peer.send(4, 1, 0, &[]);
+        }
+        peer.send(1, 5, next, GET);
+        peer.send(3, 0, next, &8u32.to_be_bytes());
+        next += 2;
+        peer.send(1, 5, next, GET);
+        next += 2;
+        peer.send(6, 0, 0, &[7; 8]);
+        peer.send(4, 0, 0, &[]);
+        peer.send(8, 0, 0, &1000u32.to_be_bytes());
+        peer.send(8, 0, 1, &1000u32.to_be_bytes());
+        for _ in 0..16 {
+            assert!(run.as_mut().poll(&mut cx()).is_pending(), "closed at {now}");
+        }
+        let cuts = peer.cuts();
+        if now < AGE {
+            assert_eq!(cuts, [], "at {now}");
+        } else if now < AGE + 10_000 {
+            assert_eq!(cuts, [0x7fff_ffff], "at {now}");
+        } else {
+            assert_eq!(cuts.len(), 2, "at {now}");
+            // No later request changes the final cut.
+            assert_eq!(*last.get_or_insert(cuts[1]), cuts[1]);
+        }
+        // Few enough streams to stay under the limit of 100 while they are young.
+        let step = if now < AGE + 10_000 { 1_000 } else { 50_000 };
+        now += step;
+        clock.advance(step);
+    }
+    assert_eq!(now, end);
+    // Every admitted stream has reached its age. The joins need the worker, not the clock.
+    let run = ritsu::time::timeout(Duration::from_secs(5), run);
+    assert_eq!(rt.block_on(run).unwrap(), (Ok(()), 0));
+    let last = last.unwrap();
+    assert!(peer.got(1).iter().all(|f| f.0 <= last));
+    assert!(peer.got(3).iter().all(|f| f.0 <= last));
+}
