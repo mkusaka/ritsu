@@ -5767,8 +5767,9 @@ freeze a revision only for a fresh stage 1 run under the same limits.
 ## 2027-01-02 — Audit replay and retirement composition
 
 The public switch reuses ten passing protocol rows from the exact
-shared-core CI replay; the TLS row adds a missing feature-enabled test to
-CI. Inherited descriptors on macOS remain open. The native half-queue
+shared-core CI replay; the TLS row's feature-enabled silent-client test
+also passed in [Checks 53205551427](https://github.com/mkusaka/ritsu/actions/runs/53205551427).
+Inherited descriptors on macOS remain open. The native half-queue
 steal test passed locally. The linked retirement/join projection verifies
 eight obligations and rejects both early publication and returning the
 output without clearing its cell. Its boundary is runtime ownership and

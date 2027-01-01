@@ -73,9 +73,9 @@ Each test failed before the fix, unless the row says otherwise.
 
 | Defect | Test or commit |
 | --- | --- |
-| An unfinished WebSocket message had no time limit, also during a blocked send ([0227](decisions.md)) | `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`. **New core:** open until `ritsu` uses it, see [protocols](security-protocols.md#the-new-core) |
-| Input of the peer kept a blocked WebSocket write past `send_timeout`. Found while fixing the row above | `input_does_not_extend_the_time_of_a_blocked_write`. **New core:** open, as above |
-| A client could hold an HTTP/1.1 connection for ever with a request now and then, and a body had no total time ([0229, 0230](decisions.md)) | `a_connection_that_is_never_idle_ends_with_an_announced_close`, `the_default_configuration_bounds_the_whole_time_of_a_body`. **New core:** open, as above |
+| An unfinished WebSocket message had no time limit, also during a blocked send ([0227](decisions.md)) | `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`. **New core:** both passed in the [public replay](security-protocols.md#the-new-core) |
+| Input of the peer kept a blocked WebSocket write past `send_timeout`. Found while fixing the row above | `input_does_not_extend_the_time_of_a_blocked_write`. **New core:** passed in the public replay |
+| A client could hold an HTTP/1.1 connection for ever with a request now and then, and a body had no total time ([0229, 0230](decisions.md)) | `a_connection_that_is_never_idle_ends_with_an_announced_close`, `the_default_configuration_bounds_the_whole_time_of_a_body`. **New core:** both passed in the public replay |
 | `Upgrade::protocol` could carry line breaks into a response head ([0228](decisions.md)) | A `compile_fail` example on `Upgrade` |
 | `Debug` in ritsu-ws showed subprotocols, in more types than first reported | `client_requests_hide_credentials`, `server_heads_hide_credentials`, `a_negotiated_subprotocol_is_hidden` |
 | `Url::parse` kept dot segments that `Url::join` removed ([0222](decisions.md)) | `urls_split_into_origin_and_target`, `references_resolve_against_the_current_url` |
