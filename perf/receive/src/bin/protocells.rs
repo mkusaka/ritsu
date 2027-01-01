@@ -13,6 +13,7 @@ use ritsu_http::{
     Monitor, ServeConfig, ServerConnection,
 };
 use std::{
+    convert::Infallible,
     io::{self, IoSlice, Write},
     net::Ipv4Addr,
     pin::Pin,
@@ -25,6 +26,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead as TokioRead, AsyncWrite as TokioWrite, ReadBuf},
+    sync::oneshot,
     task::JoinHandle,
 };
 use tokio_rustls::{rustls, TlsAcceptor, TlsConnector};
@@ -568,9 +570,15 @@ impl<T: TokioRead + TokioWrite + Unpin + Send + 'static> Socket for T {}
 struct Settings {
     header: [u8; 9],
     read: usize,
-    seen: tokio::sync::oneshot::Sender<()>,
+    seen: oneshot::Sender<()>,
 }
-struct DrainH2(Box<dyn Socket>, bool, Option<Settings>);
+struct DrainH2 {
+    io: Box<dyn Socket>,
+    write_closed: bool,
+    settings: Option<Settings>,
+    // Dropped after the socket, including when Hyper finishes without polling shutdown.
+    _transport_open: oneshot::Sender<Infallible>,
+}
 impl TokioRead for DrainH2 {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -578,14 +586,14 @@ impl TokioRead for DrainH2 {
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let offset = dst.filled().len();
-        ready!(Pin::new(&mut self.0).poll_read(cx, dst))?;
-        if let Some(settings) = &mut self.2 {
+        ready!(Pin::new(&mut self.io).poll_read(cx, dst))?;
+        if let Some(settings) = &mut self.settings {
             let data = &dst.filled()[offset..];
             let n = data.len().min(9 - settings.read);
             settings.header[settings.read..settings.read + n].copy_from_slice(&data[..n]);
             settings.read += n;
             if settings.read == 9 {
-                let settings = self.2.take().unwrap();
+                let settings = self.settings.take().unwrap();
                 if settings.header[3..] != [4, 0, 0, 0, 0, 0] {
                     return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
                 }
@@ -601,32 +609,32 @@ impl TokioWrite for DrainH2 {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write(cx, src)
+        Pin::new(&mut self.io).poll_write(cx, src)
     }
     fn poll_write_vectored(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.0).poll_write_vectored(cx, src)
+        Pin::new(&mut self.io).poll_write_vectored(cx, src)
     }
     fn is_write_vectored(&self) -> bool {
-        self.0.is_write_vectored()
+        self.io.is_write_vectored()
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
+        Pin::new(&mut self.io).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if !self.1 {
-            ready!(Pin::new(&mut self.0).poll_shutdown(cx))?;
-            self.1 = true;
+        if !self.write_closed {
+            ready!(Pin::new(&mut self.io).poll_shutdown(cx))?;
+            self.write_closed = true;
         }
         // All bodies are checked before shutdown. Keep reading the peer's last
         // control frames so dropping the socket cannot reset an unread flight.
         let mut buf = [0; 4096];
         loop {
             let mut dst = ReadBuf::new(&mut buf);
-            ready!(Pin::new(&mut self.0).poll_read(cx, &mut dst))?;
+            ready!(Pin::new(&mut self.io).poll_read(cx, &mut dst))?;
             if dst.filled().is_empty() {
                 return Poll::Ready(Ok(()));
             }
@@ -643,6 +651,7 @@ enum Peer {
     Http2(
         hyper::client::conn::http2::SendRequest<Body>,
         JoinHandle<hyper::Result<()>>,
+        oneshot::Receiver<Infallible>,
     ),
     Ws(Box<WebSocketStream<Box<dyn Socket>>>),
 }
@@ -672,7 +681,7 @@ impl Peer {
             Ok(Self::Ws(Box::new(ws)))
         } else if cell.h2 {
             let (settings, observed) = if wait_h2 {
-                let (seen, observed) = tokio::sync::oneshot::channel();
+                let (seen, observed) = oneshot::channel();
                 (
                     Some(Settings {
                         header: [0; 9],
@@ -684,16 +693,22 @@ impl Peer {
             } else {
                 (None, None)
             };
+            let (transport_open, transport_closed) = oneshot::channel();
             let (tx, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
                 .initial_stream_window_size(MIB as u32)
                 .initial_connection_window_size((8 * MIB) as u32)
-                .handshake(TokioIo::new(DrainH2(io, false, settings)))
+                .handshake(TokioIo::new(DrainH2 {
+                    io,
+                    write_closed: false,
+                    settings,
+                    _transport_open: transport_open,
+                }))
                 .await?;
             let job = tokio::spawn(conn);
             if let Some(observed) = observed {
                 observed.await?;
             }
-            Ok(Self::Http2(tx, job))
+            Ok(Self::Http2(tx, job, transport_closed))
         } else {
             let (tx, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
             Ok(Self::Http1(tx, tokio::spawn(conn)))
@@ -729,7 +744,7 @@ impl Peer {
                 tx.ready().await?;
                 tx.send_request(req).await?
             }
-            Self::Http2(tx, _) => {
+            Self::Http2(tx, ..) => {
                 tx.ready().await?;
                 tx.send_request(req).await?
             }
@@ -746,9 +761,11 @@ impl Peer {
                 drop(tx);
                 job.await??;
             }
-            Self::Http2(tx, job) => {
+            Self::Http2(tx, job, transport_closed) => {
                 drop(tx);
                 job.await??;
+                // The request dispatcher can finish while Hyper still drives the socket.
+                let _ = transport_closed.await;
             }
             Self::Ws(mut ws) => {
                 WebSocketStream::close(&mut ws, None).await?;
@@ -959,5 +976,35 @@ mod tests {
         data[63] ^= 1;
         assert!(bytes_id(&data, 64).is_err());
         assert!(bytes_id(&data[..63], 64).is_err());
+    }
+
+    #[test]
+    fn h2_close_waits_for_the_transport_after_dispatch_finishes() {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (io, _remote) = tokio::io::duplex(4096);
+                let (tx, _connection) =
+                    hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(io))
+                        .await
+                        .unwrap();
+                let (sent, finished) = oneshot::channel();
+                let dispatcher = tokio::spawn(async move {
+                    sent.send(()).unwrap();
+                    Ok(())
+                });
+                finished.await.unwrap();
+                assert!(dispatcher.is_finished());
+                let (transport_open, transport_closed) = oneshot::channel();
+                let mut close =
+                    std::pin::pin!(Peer::Http2(tx, dispatcher, transport_closed).close());
+                assert!(
+                    futures_util::poll!(&mut close).is_pending(),
+                    "dispatcher completion must not close the transport"
+                );
+                drop(transport_open);
+                close.await.unwrap();
+            });
     }
 }

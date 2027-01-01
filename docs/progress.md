@@ -4876,3 +4876,17 @@ stopped in the Herd source extractor. The promotion flag's load moved into
 `source/attempt.rs`; its store stayed in `source.rs`. Resolve the two sites
 where they now live and check extraction locally. Keep the operations, the
 memory-order controls, and their expected outcomes unchanged.
+
+## 2027-01-01 — Observe complete HTTP/2 teardown in protocol cells
+
+The [x86-64 protocol smoke](https://github.com/mkusaka/ritsu/actions/runs/53143921381)
+checked all six replies including warmup, but the Tokio reference reported
+one broken pipe on HTTP/2 over TLS shutdown. Completing the Hyper request
+dispatcher does not join its separate connection driver. Keep the client
+runtime alive until the driver releases the transport, so it can finish
+the existing drain. No reply or server-error check was removed; fresh
+connections now include complete teardown in the measured operation.
+The regression holds the transport open after the dispatcher completes. It
+failed with the dispatcher-only wait restored and passed with the repair.
+The local shared-queue smoke checked 720 replies across all three arms
+without timing them. Next: rerun the smoke and correctness gates on one revision.
