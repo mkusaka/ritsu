@@ -31,7 +31,13 @@ extern "C" fn publisher(_: *mut c_void) -> *mut c_void {
 pub extern "C" fn main() -> i32 {
     model::init();
     let thread = unsafe { __VERIFIER_thread_create(null_mut(), publisher, null_mut()) };
+    #[cfg(task_join)]
+    let worker = unsafe { __VERIFIER_thread_create(null_mut(), model::worker, null_mut()) };
     model::observe();
+    #[cfg(task_join)]
+    unsafe {
+        __VERIFIER_thread_join(worker.into())
+    };
     unsafe { __VERIFIER_thread_join(thread.into()) };
     0
 }
@@ -128,9 +134,16 @@ mod model {
 }
 
 // Linux std futex mutex, with no kernel calls on the checked path.
-#[cfg(oneshot)]
+#[cfg(any(oneshot, task_join))]
 use std::{hint, sync};
-#[cfg(oneshot)]
+#[cfg(task_join)]
+mod moving_core {
+    pub use crate::model::state;
+    pub mod sys {
+        pub use std::sync;
+    }
+}
+#[cfg(any(oneshot, task_join))]
 mod sys {
     pub mod sync {
         pub mod futex {
@@ -142,6 +155,70 @@ mod sys {
             pub fn futex_wake(_: &SmallFutex) {
                 crate::check(false, c"unexpected wake");
             }
+        }
+    }
+}
+
+#[cfg(task_join)]
+mod model {
+    use super::*;
+    use std::mem::MaybeUninit;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+
+    #[allow(unused_imports)]
+    mod futex;
+    pub mod state;
+    mod word;
+    use state::Op;
+    use word::Word;
+
+    static LOCK: futex::Mutex = futex::Mutex::new();
+    // Project one movable queue entry. Relaxed accesses add no publication
+    // edge and let the weakened control report the stale payload itself.
+    static QUEUE: AtomicBool = AtomicBool::new(false);
+    static mut RIGHT: MaybeUninit<Word<(), ()>> = MaybeUninit::uninit();
+    static INPUT: AtomicU8 = AtomicU8::new(0);
+    static OUTPUT: AtomicU8 = AtomicU8::new(0);
+
+    pub fn init() {
+        unsafe { (&raw mut RIGHT).write(MaybeUninit::new(Word::new())) };
+    }
+
+    fn right() -> &'static Word<(), ()> {
+        // Main initializes this before starting either thread.
+        unsafe { &*(&raw const RIGHT).cast() }
+    }
+
+    pub fn send() {
+        if LOCK.try_lock() {
+            INPUT.store(7, Relaxed);
+            QUEUE.store(true, Relaxed);
+            unsafe { LOCK.unlock() };
+        }
+    }
+
+    pub extern "C" fn worker(_: *mut c_void) -> *mut c_void {
+        if LOCK.try_lock() {
+            let task = QUEUE.load(Relaxed);
+            QUEUE.store(false, Relaxed);
+            unsafe { LOCK.unlock() };
+            if task {
+                let old = right().load();
+                check(state::can_begin(old), c"wrong execution right");
+                if right().try_apply(Op::Begin, old).is_ok() {
+                    let input = INPUT.load(Relaxed);
+                    check(input == 7, c"stale submission");
+                    OUTPUT.store(input + 1, Relaxed);
+                    right().apply(Op::Finish);
+                }
+            }
+        }
+        null_mut()
+    }
+
+    pub fn observe() {
+        if state::is_done(right().apply(Op::Join)) {
+            check(OUTPUT.load(Relaxed) == 8, c"stale completion");
         }
     }
 }

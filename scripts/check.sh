@@ -189,7 +189,7 @@ case "${1:-all}" in
     rustfmt +stable --edition 2021 --config skip_children=true --check scripts/checkers/genmc.rs
     "$GENMC" --version
     rustc +stable -vV
-    for model in park seat oneshot sites; do
+    for model in park seat oneshot task_join sites; do
       time -p python3 scripts/checkers/genmc.py "$model"
     done
     ;;

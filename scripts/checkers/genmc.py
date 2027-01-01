@@ -14,7 +14,7 @@ RUSTC = ["rustc", "+stable"]
 GENMC = os.environ.get("GENMC", "genmc")
 
 
-def prepare(name, directory):
+def prepare(name, directory, control="finish"):
     model = directory / "model"
     model.mkdir()
     if name == "park":
@@ -52,6 +52,35 @@ def prepare(name, directory):
     mutex = (
         Path(sysroot) / "lib/rustlib/src/rust/library/std/src/sys/sync/mutex/futex.rs"
     )
+    if name == "task_join":
+        links = {
+            "runtime.rs": (
+                "task.header().slot.store(slot, Relaxed);",
+                "let queued = locked.push(task);",
+                "let queued = queued.after_unlock(locked);",
+                "next = locked.queue.pop();",
+            ),
+            "task/rights.rs": (
+                "let tried = self.word.try_apply(Op::Begin, old);",
+                "let old = cells.word.apply(Op::Finish);",
+                "let old = cells.word.apply(Op::Join);",
+                "self.stage.set(output); let retired = self.retired(); finished(retired);",
+            ),
+        }
+        for file, markers in links.items():
+            source = " ".join((CORE / file).read_text().split())
+            for marker in markers:
+                if marker not in source:
+                    raise SystemExit(f"review task_join projection: {file}: {marker}")
+        for path in (CORE / "state.rs", CORE / "task/word.rs", mutex):
+            (model / path.name).write_bytes(path.read_bytes())
+        if control == "submit":
+            return (model / "futex.rs", "swap(UNLOCKED, Release)",
+                    "swap(UNLOCKED, Relaxed)", "Assertion violation: stale submission")
+        return (model / "word.rs", "self.bits.fetch_add(bits, SeqCst)",
+                "self.bits.fetch_add(bits, std::sync::atomic::Ordering::Relaxed)",
+                "Assertion violation: stale completion")
+
     for module, path in {
         "mutex": mutex,
         "steps": CRATES / "ritsu/src/channel/oneshot_steps.rs",
@@ -67,14 +96,14 @@ def prepare(name, directory):
     )
 
 
-def run(name, directory, site=None):
+def run(name, directory, site=None, control="finish"):
     if site:
         body, old, new, message = site
         path = directory / "site.rs"
         path.write_text(body)
         diagnostic = f"Assertion violation: {message}"
     else:
-        path, old, new, diagnostic = prepare(name, directory)
+        path, old, new, diagnostic = prepare(name, directory, control)
     # The harness targets GenMC's 64-bit thread ABI, not the host Rust runtime.
     harness = directory / "genmc.rs"
     harness.write_bytes((HERE / harness.name).read_bytes())
@@ -147,7 +176,7 @@ def run(name, directory, site=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("model", choices=("park", "seat", "oneshot", "sites"))
+    parser.add_argument("model", choices=("park", "seat", "oneshot", "sites", "task_join"))
     args = parser.parse_args()
     rust = subprocess.check_output(RUSTC + ["-vV"], text=True)
     checker = subprocess.check_output(
@@ -161,5 +190,10 @@ if __name__ == "__main__":
 
             for name, *site in sites():
                 run(name, Path(tmp), site)
+        elif args.model == "task_join":
+            for control in ("submit", "finish"):
+                directory = Path(tmp) / control
+                directory.mkdir()
+                run(args.model, directory, control=control)
         else:
             run(args.model, Path(tmp))

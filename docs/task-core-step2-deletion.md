@@ -21,6 +21,12 @@ before removing the old input. A missing successor is a coverage gap, not a pass
   checks that external shutdown only returns after that worker leaves.
   Together with the outside-thread retirement tests this covers native
   orderings; it does not replace the fixed universal temporal proof.
+- GenMC `task_join` projects one locked movable queue entry through the
+  production task `Begin`, `Finish`, and `Join` atomics, from a submitter's
+  payload to a join observer. Its independent controls weaken Linux mutex
+  unlock or result publication. It bounds the chain to a first successful
+  claim and an observing join; it does not model a parked worker, a retrying
+  join, cancellation, kernel delivery, or the fixed shutdown/stock chain.
 
 ### Fixed runtime — 2,338 whole-file lines
 
