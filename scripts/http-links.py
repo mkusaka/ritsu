@@ -171,5 +171,104 @@ def checkout():
     ])
 
 
+def exchange():
+    client = "client.rs"
+    reusable = body(client, "fn is_reusable(&self) -> bool")
+    for old, new in [("self.upload.is_complete()", "self.sent"), ("self.io.is_unflushed()", "self.unflushed"),
+                     ("self.body.is_done()", "self.body.done"), ("self.io.buffered().is_empty(),", "self.empty,")]:
+        reusable = replace(reusable, old, new)
+
+    transact = body(client, "fn transact( &mut self, idle: Option<steps::Idle>, purpose: Purpose, method: &Method, "
+                    "target: &str, headers: &Headers, body: Body, ) -> Result<ResponseHead, Failed>")
+    begin = "self.phase = advance(self.phase, Event::Begin);"
+    gate, rest = transact.split("if *method == Method::Connect", 1)
+    middle, tail = rest.split(begin)
+    # Nothing before the request begins changes the connection.
+    if "self." in middle:
+        raise ValueError("review what a refused request changes")
+    for old, new in [("steps::ready", "ready"),
+                     ('Error::InvalidState("the connection cannot be reused").into()', "Error")]:
+        gate = replace(gate, old, new)
+    failed = group(tail, "Err(error) => {")
+    tail = replace(tail, "{ " + failed + " }", "return Err(error),")
+    for old, new in [
+        ("self.upload = Upload::new(out, body);", "self.start_upload();"),
+        ("let mut received = false;", ""),
+        ("self.next_head(purpose, &mut received).await", "self.next_head()"),
+        ("response_framing(method, &head).map_err(Error::from)?", "self.framing(&head)?"),
+        ("head.wants_keep_alive() && framing != Framing::UntilClose", "head.keep && !framing.until_close"),
+        ("BodyDecoder::new(framing, self.config.limits)", "self.decoder()"),
+    ]:
+        tail = replace(tail, old, new)
+    transact = f"{gate.strip()} {begin} {tail.strip()}"
+
+    read = body(client, "fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    read = replace(read, "self.read_body(dst).await", "self.read_body()")
+    read_body = body(client, "fn read_body(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    message = read_body[read_body.index(".read_message("):read_body.index("if count == 0 {")]
+    read_body = replace(read_body, "self " + message, "self.read_message()?; ")
+    for old, new in [('Error::InvalidState("the response body is not complete")', "Error"),
+                     ("self.upload.check_end().await?", "self.check_end()?")]:
+        read_body = replace(read_body, old, new)
+    finish = body(client, "fn finish_request(&mut self) -> Result<(), Error>")
+    for old, new in [("!self.body.is_done()", "!self.body.done"), ("!self.io.buffered().is_empty()", "!self.empty"),
+                     ('Error::InvalidState("the response has not been read")', "Error"),
+                     ("self.send_rest().await", "self.send_rest()")]:
+        finish = replace(finish, old, new)
+    check = body(client, "fn check_idle(&mut self) -> Result<steps::Checked<&mut Self>, Error>")
+    for old, new in [
+        ("steps::Checked { connection: self, idle: None, }", "Checked { connection: (), idle: None }"),
+        ("self.io.probe().await", "self.probe()"),
+        ("steps::observe( self.phase, reusable, self.io.buffered().is_empty(), read, self, )",
+         "observe(self.phase, reusable, self.empty, read, ())"),
+        ("let connection = checked.connection; connection.phase = advance(connection.phase, Event::Fail);",
+         "self.phase = advance(self.phase, Event::Fail);"),
+        ('Error::InvalidState( "the idle connection ended or cannot be checked", )', "Error"),
+    ]:
+        check = replace(check, old, new)
+
+    receive = body("duplex.rs", "fn receive<S: AsyncRead + AsyncWrite>( io: &mut Transport<S>, upload: &mut Upload, "
+                   "reading: &mut bool, read: bool, write_timeout: Duration, ) -> Result<Option<usize>, Error>")
+    blocked = receive[receive.index("if written.is_none() {") + len("if written.is_none() {"):].strip()
+    first = blocked[:blocked.index("let left =")]
+    last = group(blocked, "if left.is_zero() {")
+    first = replace(first, "now(|| io.fill()).await", "io.fill_now()")
+    for old, new in [("now(|| io.fill()).await", "io.fill_now()"),
+                     ("timeout(left, push_through(io, data)).await.ok().flatten()", "io.push_last()"),
+                     ('Error::Timeout("write")', "Error")]:
+        last = replace(last, old, new)
+
+    head = body(client, "fn next_head( &mut self, purpose: Purpose, received: &mut bool, ) -> Result<ResponseHead, Error>")
+    cut(head, "let (used, head) = parser.parse(this.io.buffered())?; this.io.consume(used);",
+        ("consume(used)", "consume(this.io.buffered().len())"), "only the parsed head is consumed")
+    if "this.body" in head or "this.lost" in head or "this.phase" in head:
+        raise ValueError("review what an interim response changes")
+    all_of = body(client, "fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error>")
+    cut(all_of, "self.lost |= !body.is_empty(); return Err(error);",
+        ("self.lost |= !body.is_empty();", "self.lost = false;"), "a failed collection retires the rest of the body")
+    cut(all_of, "self.lost |= !body.is_empty(); self.phase = advance(self.phase, Event::Fail); Err(Error::BodyTooLarge)",
+        ("advance(self.phase, Event::Fail)", "self.phase"), "a collection over its limit closes")
+    trailers = body(client, "fn trailers(&self) -> Option<&Headers>", after="async fn send_rest")
+    cut(trailers, "self.body.trailers().filter(|_| !self.lost)", ("!self.lost", "true"),
+        "trailers belong to the present exchange")
+
+    verify("exchange", {"REUSABLE": reusable, "TRANSACT": transact, "READ_BODY": read_body, "READ": read,
+                        "FINISH": finish, "CHECK_IDLE": check, "FIRST_PROBE": first, "LAST": last}, [
+        ("send on a connection that is not ready",
+         "if !ready(self.phase, self.is_reusable(), idle) { return Err(Error); }", ""),
+        ("stay reusable while the head is awaited", "self.phase = advance(self.phase, Event::Begin); self.lost = true;",
+         "self.lost = true;"),
+        ("read the decoder of an earlier response", "self.lost = true; self.start_upload();", "self.start_upload();"),
+        ("keep the old decoder for the new response", "self.body = self.decoder();", ""),
+        ("read after a lost response", "if self.lost { return Err(Error); }", ""),
+        ("reuse after a failed read", read, replace(read, "self.phase = advance(self.phase, Event::Fail);", "")),
+        ("send the rest before the response is read", "|| !self.body.done", ""),
+        ("accept a probe that saw input", "if !checked.is_idle() {", "if false {"),
+        ("drop the retry of the last look", last, replace(last, "if read { if let Some(filled) = io.fill_now() "
+         "{ *reading = true; return Ok(Some(filled?)); } }", "")),
+    ])
+
+
 if __name__ == "__main__":
     checkout()
+    exchange()

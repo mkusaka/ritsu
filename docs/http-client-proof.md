@@ -137,3 +137,13 @@ that nothing waited: a socket is asked with a non-blocking receive, a duplex
 stream reads its buffer in every poll and any other stream wakes. The kernel's
 `WouldBlock` and the duplex stream are premises. Ownership, which Rust
 enforces, is what lends a connection at most once.
+
+**Exchange** (`link_exchange.rs`). A send waits for its response head only
+with a connection that is not reusable and that refuses a body read, so a
+dropped send leaves it retired. A body is read only with the decoder that the
+head of the present exchange announced. A failed read or collection closes the
+connection, the rest of a request goes out only after its response was read,
+and a probe that saw input, an end, an error or nothing certain closes it. The
+final write of a blocked upload still finds a response that one interruption
+hid. The parser, the stream and the request source are models; that an interim
+response leaves the decoder alone is a source cut.
