@@ -40,6 +40,10 @@ where
     S::Reader: PollRead,
 {
     fn checkpoint_and_push(&mut self) -> bool {
+        if self.0.meter.rest() {
+            self.2.waker().wake_by_ref();
+            return false;
+        }
         if poll_checkpoint(self.2).is_pending() {
             return false;
         }

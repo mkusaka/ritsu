@@ -15,6 +15,7 @@ use std::{
     task::{ready, Context, Poll, Waker},
 };
 
+mod meter;
 mod output;
 mod poll;
 mod send_slot;
@@ -39,6 +40,12 @@ pub(crate) mod window;
 /// A new write waits until all earlier records are sent. This bounds output to
 /// one batch of about 64 KiB. Input is bounded by one 18 KiB buffer plus what
 /// rustls needs to assemble and decrypt a record or handshake message.
+///
+/// # Records without data
+///
+/// Records that carry no application data, such as session tickets or only padding,
+/// are limited. About 256 KiB of them without data in between fail the stream with
+/// `InvalidData`. Each 16 bytes of data make up for one byte of them.
 ///
 /// # Full duplex
 ///
@@ -69,6 +76,7 @@ pub struct TlsStream<S: Transport> {
 /// The reading half of a [`TlsStream`].
 pub struct TlsReadHalf<S: Transport> {
     receiver: Receiver<S::Reader>,
+    meter: meter::Meter,
     /// Failed after plaintext that a poll returned first. A socket reports an
     /// error only once.
     deferred: Option<io::Error>,
@@ -183,6 +191,10 @@ impl Facts {
     }
 }
 
+/// Plaintext is taken after this much of it or of input. rustls takes no input while it
+/// holds more than 16 KiB.
+const BATCH: usize = 4096;
+
 pub(crate) fn tls_error(error: rustls::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
@@ -208,14 +220,21 @@ impl steps::Notify for Connection {
     }
 }
 
-impl session_steps::Packets<rustls::Error> for Connection {
+/// A connection and the length of the plaintext that it holds.
+struct Reading<'a>(&'a mut Connection, usize);
+
+impl session_steps::Packets<rustls::Error> for Reading<'_> {
     fn ingest(&mut self, mut bytes: &[u8]) -> Result<usize, rustls::Error> {
         // A full buffer without a complete message is not latched by rustls.
-        self.read_tls(&mut bytes).map_err(|_| oversized())
+        self.0.read_tls(&mut bytes).map_err(|_| oversized())
     }
 
     fn process(&mut self) -> Option<rustls::Error> {
-        self.process_new_packets().err()
+        match self.0.process_new_packets() {
+            Ok(state) => self.1 = state.plaintext_bytes_to_read(),
+            Err(error) => return Some(error),
+        }
+        None
     }
 }
 
@@ -239,8 +258,40 @@ impl Session {
         session_steps::take(read, &self.failure)
     }
 
-    fn feed(&mut self, input: &[u8]) -> (usize, bool) {
-        session_steps::feed(&mut self.conn, &mut self.failure, input)
+    /// Take records until there is some plaintext, or enough work without any. The first
+    /// call to rustls is unconditional: empty input tells it about EOF, and a caller
+    /// takes zero for EOF.
+    fn feed(&mut self, meter: &mut meter::Meter, input: &[u8]) -> (usize, bool) {
+        let mut used = 0;
+        let mut held = 0;
+        loop {
+            let record = meter.record(&input[used..]);
+            let established = !self.conn.is_handshaking();
+            // The size of an empty record, which costs little.
+            let empty = match self.conn.protocol_version() {
+                Some(ProtocolVersion::TLSv1_3) => 22,
+                _ => 29,
+            };
+            let mut conn = Reading(&mut self.conn, held);
+            let (count, failed) = session_steps::feed(&mut conn, &mut self.failure, record);
+            let gained = conn.1 - held;
+            held = conn.1;
+            used += count;
+            if failed {
+                return (used, true);
+            }
+            if let Some(size) = meter.advance(&record[..count]) {
+                if gained > 0 {
+                    meter.data(gained);
+                } else if established && size > empty && !meter.quiet(size) {
+                    self.failure = Some(rustls::Error::General("too little data".into()));
+                    return (used, true);
+                }
+            }
+            if used == input.len() || meter.is_tired() || (held > 0 && used.max(held) >= BATCH) {
+                return (used, false);
+            }
+        }
     }
 
     fn writable(&self) -> io::Result<()> {
@@ -457,6 +508,7 @@ pub(crate) async fn handshake<S: Transport>(
     });
     let mut read = TlsReadHalf::<S> {
         receiver,
+        meter: meter::Meter::default(),
         deferred: None,
         shared: shared.clone(),
     };
@@ -535,9 +587,15 @@ impl<S: Transport> TlsReadHalf<S> {
     /// Give the received ciphertext to rustls and return its length.
     fn feed(&mut self) -> usize {
         let Self {
-            receiver, shared, ..
+            receiver,
+            meter,
+            shared,
+            ..
         } = self;
-        let (count, failed) = shared.session.lock().unwrap().feed(receiver.input());
+        let (count, failed) = {
+            let mut session = shared.session.lock().unwrap();
+            session.feed(meter, receiver.input())
+        };
         receiver.consume(count);
         send_slot::report(&mut Gate::new(&shared.sender), failed);
         count
@@ -565,6 +623,9 @@ impl<S: Transport> TlsReadHalf<S> {
         mut take: impl FnMut(&mut Session) -> Option<io::Result<usize>>,
     ) -> io::Result<usize> {
         loop {
+            if self.meter.rest() {
+                ritsu::coop::yield_now().await;
+            }
             ritsu::coop::checkpoint().await;
             // This also makes a best effort to send the alert for a failure.
             self.push().await;

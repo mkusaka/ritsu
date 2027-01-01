@@ -92,6 +92,25 @@ limit ends, and handlers that end. A client waiting in the backlog has no seat. 
 accepted connection that waits for a place in a full runtime holds one, for as long
 as the other tasks take.
 
+**Measured next to other limits.** L is the limit for one write. In an ARM64 container a peer read
+one byte every 0.9 L over a real socket. A byte does not free space in the socket, so it is no progress:
+
+| Server or limit | Connection ended after |
+| --- | ---: |
+| HTTP/1.1 of `ritsu-http` | 1.0 L |
+| `ritsu::time::timeout` or Tokio's `timeout` around each write | 1.0 L |
+| Hyper on Tokio with a timer for each write | 1.0 L |
+| Hyper over `Compat` with a timer that looks at the socket first | 2.0 L, and 3.0 L if the peer reads 64 KiB |
+| Hyper without a timer for writes | Still open at the end of the test, 60 L |
+| HTTP/2, not public yet, L = 1 s, with 0.1 s of drain | 1.1–2.1 L, because the driver polls the socket every second |
+
+With a scripted stream every byte is progress. For a body of 200 bytes HTTP/1.1 ended after 14.7 L
+with a grace of 10 L, and HTTP/2 with its defaults after 30.0 s of a virtual clock. A Tokio `timeout` for each write
+took 187 L and Hyper with a timer for each write 188 L, which is until the last byte. One `ritsu::time::timeout` around
+the whole send ended exactly at its limit. These are single runs of scratch programs that are not in the
+repository. The two tests of `ritsu-http` that start with `one_byte_before_each_write_deadline` keep the bounds of
+its two servers.
+
 ## CPU protocol (fixed before measurement)
 
 Use `--cpu` or workflow `only=cpu`, one free x64 round, one worker,

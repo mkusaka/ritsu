@@ -591,6 +591,18 @@ slow runner eight mutations that no test notices ran into it and counted as noti
 limit is 400 seconds now, and a hang counts only if the log shows a test that did not end.
 Applied to the old runs, this gave four mutations that nobody had looked at. One of them got a test.
 
+**The first run in four jobs.** In [run 52930586248](https://github.com/mkusaka/ritsu/actions/runs/52930586248)
+three HTTP jobs noticed all of their 83, 92 and 90 mutations. The fourth noticed 71 of 81. All ten
+survivors were in `kani_http.rs`, which only Kani compiles, so no test could notice them. `mutate.sh` now leaves
+`kani_*.rs` out. The jobs took 64, 82, 109 and 63 minutes, so the longest was over the 90 minutes
+measured before and under the estimate of 120.
+
+**Swaps in test files.** Without `tests.rs` and `*_tests.rs` the swap tool lists 215 instead of 262 candidates in
+the present core and 82 instead of 191 in the prototype, counted before compilation. Three jobs of run 52893090689 had 12 new survivors. Six were swaps in test files. Two more swaps
+are in the list of accepted ones. Four showed missing tests, and each has one now: two swaps that would drop
+a waker while a lock is held, an empty queue that is not reported as empty, and a wrong count of detached waiters.
+The code was right in all cases.
+
 A mutation that makes the tests hang counts as noticed, which are 8 of these. Mutations
 that do not compile are left out. The other six parts follow in the next nights, so these
 shares are a sample.

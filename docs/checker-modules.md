@@ -19,7 +19,7 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | ritsu-http-proto | 53 | 44 | 12 | 7 | 4 | 1 | 2 |
 | ritsu-ws | 19 | 11 | 3 | 1 | 1 | 1 | 0 |
-| ritsu-tls | 19 | 9 | 0 | 0 | 0 | 1 | 0 |
+| ritsu-tls | 20 | 9 | 0 | 0 | 0 | 1 | 0 |
 | ritsu | 222 | 118 | 3 | 9 | 0 | 0 | 0 |
 | ritsu-core-proto | 65 | 29 | 4 | 0 | 0 | 0 | 0 |
 
@@ -62,7 +62,8 @@ Regenerate with `python3 scripts/checkers/modules.py --update`.
 
 | Linked now | Cheap next claim | Source paths under `src/` |
 | --- | --- | --- |
-| — | — | `config.rs`, `handshake.rs`, `http.rs`, `lib.rs`, `stream/loan.rs`, `stream/poll.rs`, `stream/wakers.rs`, `stream.rs`, `transport.rs`, `wire.rs` |
+| — | — | `config.rs`, `handshake.rs`, `http.rs`, `lib.rs`, `stream/loan.rs`, `stream/meter.rs`, `stream/poll.rs`, `stream/wakers.rs`, `stream.rs`, `transport.rs` |
+| — | — | `wire.rs` |
 | V | — | `stream/fanout.rs`, `stream/output.rs`, `stream/turn.rs` |
 | V | P/C: results and loan accounting | `stream/fault.rs`, `stream/send_slot.rs`, `stream/transfer_slot.rs` |
 | V | A: transitions | `stream/session_steps.rs` |
