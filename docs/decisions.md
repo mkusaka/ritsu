@@ -478,6 +478,8 @@ row itself only when new evidence confirms or refines it.
 | 0444 | 2027-01-01 | Keep the shared-queue guard before the checked nap decision | adopted | Verus checks due selection and at most two eligible looks at a fixed turn, while instruction counts match in three paired macOS builds per symbol and in six Linux cells in total. | [Nap decision](core-park-proof.md#extracting-the-nap-decision) |
 | 0445 | 2027-01-01 | Allow a single HTTP mutation slice on dispatch, mark ambiguous operators in mutation keys, and enable retained readiness when swapping that file | adopted | The fifth nightly failed six gates with 28 new survivors, including a swap hidden by a feature and a separate caught operator sharing a survivor key, so a narrow rerun and a precise exception are preferable to four HTTP shards and a whole-line exception. | [Triage](checking.md#nightly-mutation-triage-2027-01-01) |
 | 0446 | 2027-01-01 | Wait for the HTTP/2 transport to close in protocol cells | adopted | A Tokio reference smoke checked all six replies but recorded one broken pipe on teardown, so the harness waits for the connection driver as well as the dispatcher without suppressing server errors. | [Teardown](progress.md#2027-01-01--observe-complete-http2-teardown-in-protocol-cells) |
+| 0447 | 2027-01-02 | Replace the current core with the shared prototype at `a7e91fa6` | rejected | In attempt 1, ARM64 burst CPU/reply was 1.126× present against 1.03 and x86-64 single-arrival p99 was 1.283× present against 1.10; ARM64 depth had no verdict. | [Stage 1](task-core-swap-checks.md#candidate-2-dispatch-record) |
+| 0448 | 2027-01-02 | Calibrate free ARM64 depth with one server worker | adopted | At 166/250 connections the two-worker ARM64 client hit 90% in 97/99 of 100 Tokio rounds despite busy servers, so use the x86-64 placement at 83/125 without changing depth per worker or any limit. | [Depth calibration](task-core-swap-checks.md#depth-reviews-and-small-loads) |
 
 ## Sources that disagree
 
@@ -487,8 +489,6 @@ Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
 | --- | --- | --- |
 | Mutex with 8 bytes, boxed against moved | [in-place](in-place.md#local-timing): the box is faster | [primitives](primitives.md#mutex-value-storage): no difference. Hosts and prototypes differ |
 | Ring against blocking threads at depth 32 | [Run at aa9fae14](files.md#fresh-and-pooled-reads-at-depth): the ring is faster with fresh buffers | [Run at d80c1787](files.md#repeat-on-d80c1787): blocking threads are faster |
-
-| 0447 | 2027-01-02 | Replace the current core with the shared prototype at `a7e91fa6` | rejected | In attempt 1, ARM64 burst CPU/reply was 1.126× present against 1.03 and x86-64 single-arrival p99 was 1.283× present against 1.10; ARM64 depth had no verdict. | [Stage 1](task-core-swap-checks.md#candidate-2-dispatch-record) |
 
 ## No reason recorded
 

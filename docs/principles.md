@@ -201,6 +201,12 @@ only one turn runs there at a time, so the running ones alone could never ask fo
 The same view for a small load: a worker that is awake without work is not free capacity but cost.
 Count driver returns separately from task polls: [two event batches per poll](research-light-load.md) on one backend do not imply two runnable tasks or predict another backend's wake cost.
 
+In a closed-loop benchmark, a busy server is not enough to qualify a result.
+In the [ARM64 depth screen](task-core-swap-checks.md#depth-reviews-and-small-loads)
+both server workers could be busy while the client ran out of headroom.
+Measure the busiest client thread as well as server CPU; scaling the server
+down can preserve local depth but removes the very handoffs a wider test measures.
+
 ## 7. Go on early, and hold back only what others can see
 
 | System | What it does (read) |

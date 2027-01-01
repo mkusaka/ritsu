@@ -14,7 +14,7 @@ import baseline
 from defaults import Failure
 from replacement_dispatch import ARMS as DISPATCH_ARMS, STAGES, plan
 from replacement_judge import ARMS, Evidence, MISS, OPEN, PASS, arrival_screen, confirmation_help, judge as judge_artifacts, main, paired, screened, small_load_ok
-from replacement_power import Recorded, resample
+from replacement_power import DepthControls, Recorded, resample
 from swap_checks import help_waits
 
 SHA = 'a' * 64
@@ -32,7 +32,7 @@ class Replacement(unittest.TestCase):
         depth = [c for c in commands if 'runtimes=' + ','.join(baseline.DEPTH_ARMS) in c]
         self.assertEqual(len(depth), 2)
         self.assertTrue({'runner=ubuntu-24.04', 'workers=1', 'only=closed-(83|125)-64'}.issubset(depth[0]))
-        self.assertTrue({'runner=github-arm64', 'workers=2', 'only=closed-(166|250)-64'}.issubset(depth[1]))
+        self.assertTrue({'runner=github-arm64', 'workers=1', 'only=closed-(83|125)-64'}.issubset(depth[1]))
         confirm = [c for c in commands if 'runtimes=' + ','.join(baseline.CONFIRMATION_ARMS) in c]
         self.assertEqual(len(confirm), 2)
         self.assertTrue(all('rounds=10' in c and 'hosts=[1,2,3,4,5,6,7,8,9,10]' in c for c in depth))
@@ -324,16 +324,13 @@ class Replacement(unittest.TestCase):
             sample.return_value = v | {'client_busiest': .90}
             self.assertEqual(baseline.depth_sample('closed-125-64', ARMS[2], ([0, 1], [2, 3]))['counts'], 0)
 
-    def test_depth_gate_checks_both_widths_and_the_duplicate(self):
+    def test_depth_gate_checks_both_architectures_and_the_duplicate(self):
         e = Evidence([], SHA)
         good = dict(counts=1, fewest_of_a_connection=1, client_busiest=.8, client_lag_us=0,
                     max_us=100, p99_us=80, cpu_us=8, per_second=10000, isolated=True)
-        for arch, workers, scenes in (('x86_64', 1, baseline.DEPTH_ONE), ('aarch64', 2, baseline.DEPTH)):
-            for scene in scenes:
-                for host in range(10):
-                    for rnd in range(10):
-                        for arm in baseline.DEPTH_ARMS:
-                            e.series(('depth', arch, workers, scene), host, rnd, arm).update(good, busy_workers=workers)
+        for arch, scene in itertools.product(('x86_64', 'aarch64'), baseline.DEPTH_ONE):
+            for host, rnd, arm in itertools.product(range(10), range(10), baseline.DEPTH_ARMS):
+                e.series(('depth', arch, 1, scene), host, rnd, arm).update(good, busy_workers=1)
         def status():
             with redirect_stdout(io.StringIO()):
                 return dict(judge_artifacts(e)[1])['Depth calibration before paid runs']
@@ -341,6 +338,34 @@ class Replacement(unittest.TestCase):
         for host, rnd in itertools.product(range(6), range(10)):
             e.series(('depth', 'x86_64', 1, 'closed-83-64'), host, rnd, f'{ARMS[2]}@h32')['cpu_us'] = 7
         self.assertEqual(status(), OPEN)
+
+    def test_depth_power_needs_three_control_hosts_and_eight_common_rounds(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for h in (1, 2, 3):
+                out = root / str(h)
+                out.mkdir()
+                (out / 'environment.txt').write_text(f'{SHA}\nrelease: 1.101.0\nhost: aarch64-unknown-linux-gnu\n')
+                meta = dict(group='any', host=h, workers=1, rounds=10, window=10000, runtimes=','.join(baseline.DEPTH_CONTROLS))
+                (out / 'baseline-build.json').write_text(json.dumps(meta))
+                placement = dict(server=[0], client=[2, 3], physical_disjoint=True)
+                (out / 'placement.json').write_text(json.dumps(placement))
+                with (out / 'any.csv').open('w', newline='') as f:
+                    w = csv.writer(f)
+                    w.writerow(('scenario', 'runtime', 'round', 'metric', 'value'))
+                    for scene, rnd, arm in itertools.product(baseline.DEPTH_ONE, range(8), baseline.DEPTH_CONTROLS):
+                        row = dict(counts=1, fewest_of_a_connection=1, client_busiest=.89, client_lag_us=0,
+                                   max_us=100, p99_us=80, cpu_us=8, per_second=10000, busy_workers=.90)
+                        w.writerows((scene, arm, rnd, k, v) for k, v in row.items())
+            self.assertFalse(Evidence([root], SHA).samples)
+            with patch('replacement_power.resample', return_value=(1, {})) as power, redirect_stdout(io.StringIO()):
+                self.assertEqual(DepthControls([root], SHA).report(), 0)
+                self.assertEqual(power.call_count, 2)
+                self.assertEqual(tuple(power.call_args.args[1][0][0]), baseline.DEPTH_CONTROLS)
+                f = root / '3' / 'any.csv'
+                f.write_text(f.read_text().replace('closed-83-64,tokio,0,client_busiest,0.89',
+                                                   'closed-83-64,tokio,0,client_busiest,0.90'))
+                self.assertEqual(DepthControls([root], SHA).report(), 2)
 
     def test_partial_native_test_log_cannot_pass_delivery(self):
         with TemporaryDirectory() as folder:
