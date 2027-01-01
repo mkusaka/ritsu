@@ -6,13 +6,14 @@ use ritsu_core_proto::{
     task::JoinError,
 };
 use std::{
+    collections::HashSet,
     future::{pending, poll_fn, Future},
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         mpsc, Arc,
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
     thread,
     time::Duration,
 };
@@ -756,4 +757,42 @@ mod sockets {
             assert_eq!(polls.load(SeqCst), before);
         });
     }
+}
+
+/// The future holds a reference into itself across its awaits, and it is polled on more than one
+/// worker: a wake from outside gives it to the workers in turn. Miri checks the reference.
+#[test]
+fn a_future_that_borrows_from_itself_moves_between_workers() {
+    within(|| {
+        let runtime = runtime(2);
+        let (send, wakers) = mpsc::channel::<Waker>();
+        let task = runtime.spawn(async move {
+            let mut data = [0u32; 4];
+            let last = &mut data[3];
+            let mut workers = HashSet::new();
+            for _ in 0..8 {
+                *last += 1;
+                workers.insert(thread::current().id());
+                let mut waiting = true;
+                poll_fn(|context| {
+                    if std::mem::take(&mut waiting) {
+                        send.send(context.waker().clone()).unwrap();
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(())
+                })
+                .await;
+            }
+            (data[3], workers.len())
+        });
+        // Until the task has ended and dropped the sender.
+        for waker in wakers {
+            // Most wakes then find a task that has paused. An earlier one keeps its worker.
+            thread::sleep(Duration::from_millis(5));
+            waker.wake();
+        }
+        let (polls, workers) = block_on(task).unwrap();
+        assert_eq!(polls, 8);
+        assert!(workers > 1, "never moved");
+    });
 }
