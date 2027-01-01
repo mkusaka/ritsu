@@ -12,6 +12,7 @@ on:
       - '.github/workflows/macos.yml'
       - 'scripts/bootstrap.sh'
       - 'scripts/check.sh'
+      - 'crates/ritsu/proofs/support/fixed/**'
       - 'crates/ritsu/src/internal.rs'
       - 'crates/ritsu/src/core/**'
       - 'crates/ritsu/src/executor.rs'

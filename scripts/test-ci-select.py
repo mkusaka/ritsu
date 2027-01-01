@@ -98,7 +98,9 @@ class Table(unittest.TestCase):
         http_links = {"library-proofs", "runtime-proofs"}
         self.check(WHOLE | http_links | {"fuzz", "windows"}, edit=["crates/ritsu-compat/src/tokio_io.rs"])
         self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
-        self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
+        # The arena input inventory names mod.rs. Proof selection follows the
+        # same basename conservatively through h2/mod.rs to its test pipeline.
+        self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
         # The suite selector conservatively matches the HTTP server.rs by basename.
         self.check(WHOLE | DEMO | http_links, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
