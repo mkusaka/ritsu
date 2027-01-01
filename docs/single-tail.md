@@ -1,5 +1,7 @@
 # Where single arrivals wait on the Xeon
 
+**Keep the shared core unchanged and the miss open.** On three Xeon 6975P-C guests the main delay was between Linux starting to wake the epoll waiter and reporting it runnable. The same binary against itself varied by 4.72× in one round and 3.46× over ten. But the present core with two alternating workers was consistently less exposed. This is a host wake cost with a workload interaction, not permission to discard a host.
+
 The [attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record) miss is real under its rule. It is not a general x86-64 or Intel result. The [immediate-call pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1) did not establish a repair: the right tail survived in the [next pilot](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base).
 
 ## Archived windows
@@ -41,3 +43,48 @@ gh workflow run prototype.yml --ref exp/xeon-tail -f checks=false -f runner=ubun
   -f 'groups=["single-trace"]' -f 'hosts=[1,2,3,4,5,6,7,8,9,10]' \
   -f runtimes=ritsu,tokio,proto-candidate -f workers=2 -f rounds=10 -f window=10000
 ```
+
+## Same executable, different window
+
+[Run 53204926666](https://github.com/mkusaka/ritsu/actions/runs/53204926666), `f362ec02`, stable 1.101.0. Jobs 4–6 matched; seven others kept receipts only. All three report KVM, server siblings 0,2 and client 1,3. The numbers below use only `samples.jsonl` A and B, ten valid rounds per label. No rebuild, flag, worker or affinity difference between labels. Each row shows medians of p99 in µs; CPU ratios compare the corresponding labels, present then Tokio.
+
+| Job | P A/B | T A/B | C A/B | C CPU/P A/B | C CPU/T A/B | Held p99, ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 30.85/29.55 | 30.35/30.20 | 45.15/33.00 | .999/1.005 | 1.024/1.050 | 1.976 |
+| 5 | 32.40/31.10 | 38.50/39.80 | 41.60/143.90 | .989/1.003 | 1.035/1.028 | 1.992 |
+| 6 | 32.55/32.00 | 38.95/60.50 | 146.90/137.20 | 1.011/.977 | 1.036/1.025 | 1.982 |
+
+Larger divided by smaller in each pair exceeded 1.9 in 11/30 C rounds, 6/30 T and 0/30 P. Job 5 round 2 gave 38.5 and 181.8 for C, while the p99.9 medians across that job were 262.4 and 277.5. The largest ten-round A/B spread for P was only 1.044. All six C medians missed 1.10 P; CPU against T also missed in three of six comparisons. The one-CPU held probe lost 0/600 tasks. No new half-quota claim.
+
+## Where the time went
+
+One example from job 5, `proto-candidate-0/requests.csv`, sequence 34359738422. Times in µs relative to the client's estimated send (completion stamp minus measured duration). TID 7112 handled the preceding exchange, entered epoll at −168.58 and switched to idle on CPU 2 at −167.72. `sock_def_readable` at +2.56, `sched_waking` +3.78, **`sched_wakeup` +153.54**, switch from idle +159.42, epoll exit +162.72, user waker +166.19, read poll +168.50, frame read +173.13, reply seen +191.77. Last lookout switch-in was 4.21 ms before send. The 149.76 µs gap is **before** runnable-to-running time, not that time and not time on a Ritsu queue.
+
+Across nine trace windows per arm, count a complete chain only with a nonempty `waking` and `enter <= ready` in `requests.csv`. These rows have an ordered wake, switch-in and epoll return on the waker. Do not impute missing events. For slow and other replies separately average `runnable − waking` on those rows. Check `kernel.txt` for the previous `S` switch on the CPU of `running`.
+
+| Arm | Joined / 90,000 | Over 100 µs | Complete slow chains | Wake path > half the reply | Wake path mean, slow / other µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Present | 89,969 | 227 | 222 | 202 | 143.42 / 10.68 |
+| Tokio | 89,997 | 2,120 | 1,933 | 1,912 | 159.99 / 10.74 |
+| Shared | 89,997 | 1,721 | 1,570 | 1,552 | 159.16 / 9.51 |
+
+For all 1,570 complete slow C chains, epoll entry preceded send and the waker polled its own task. In 1,563 the eventual CPU was in the guest idle task from before `sched_waking` to switch-in. That is also true for 87,568/87,692 other complete chains: idle alone is not sufficient. No guest trace identifies physical CPU sleep, an interrupt delay or time taken away by the hypervisor. In `plant/requests.csv` each job captured 36 planted waits (1.117–4.879 ms) within read-to-reply. No lost ring records reported.
+
+**Not the 1 or 10 ms look.** Index by `(seq >> 32) + 64 × ((seq & 0xffffffff) − 1)` within a window. Given a slow reply, the next was slow 30.1% of the time. At offsets 4/5/6 the fractions were 22.9/19.1/12.1%, at 49/50/51 they were 11.5/10.8/10.9%, counting only joined pairs. Clusters, no peak at 5 or 50. The lookout (`ritsu-proto-loo` in `before-threads.json`) switched in between readiness and completion for 2/1,721 slow C replies, against 440/88,276 others. This and the already waiting worker contradict explanation 1 as the main cause.
+
+**Perturbation.** Paired with `short`, the rings, user marks and counters added a median 4.60 CPU µs/reply and 4.2 µs to C p50. Only four C traces had p99 within 15% of plain (4:1, 4:2, 5:0, 5:2; job:round), one T and no P. In those four C traces alone 550/609 slow replies still spent over half their time between the two kernel wake marks. Do not compare traced frequencies as performance. The `awake` prediction of explanation 2 **failed**: keeping both siblings runnable with idle-priority loops raised C p99 to 821–961 µs and hurt both controls. The loops compete for the same CPUs. This is not evidence for a particular sleep state or a reason to spin.
+
+## Change the waiter, not the binary
+
+In the traces P alternated waiters (same as previous in only 31/89,733 complete non-slow chains), while C reused one in 87,617/87,692 and T in 87,089/87,162. Median time from epoll entry to readiness was 375 vs 176 vs 175 µs respectively. The [present server](../perf/baseline/src/bin/server.rs) assigns connections cyclically. Before a second run we predicted that removing alternation with `ritsu@w1` would raise p99 above 1.9× P on at least one matching host. If handoff between workers were necessary, `proto-candidate@w1` should instead clear the tail. `@c1` tests two workers on just one logical CPU; `@w2` repeats C unchanged.
+
+[Run 53209667828](https://github.com/mkusaka/ritsu/actions/runs/53209667828), same commit and dispatch as above except `groups=["any"]`, `only=single-5000-64`, `runtimes=ritsu,tokio,proto-candidate,ritsu@w1,proto-candidate@w1,ritsu@c1,proto-candidate@c1,proto-candidate@w2`. All 800 rounds valid. Ten-round p99 medians in µs on the two matching hosts:
+
+| Job | P / T / C | One worker P / C | One CPU P / C | C repeat |
+| --- | ---: | ---: | ---: | ---: |
+| 5 | 31.85 / 39.95 / 94.70 | 253.95 / 245.25 | 31.75 / 31.75 | 68.85 |
+| 6 | 30.85 / 33.15 / 73.45 | 251.40 / 216.10 | 28.35 / 28.75 | 65.45 |
+
+The present binary reproduced the cliff, and no second worker was necessary. Worker count also changes scheduling and placement; it does not isolate the precise Linux mechanism. On a 6973P-C (job 3) P also went from 51.95 to 314.65 µs with one worker; on the other seven nonmatching hosts the ratio was 0.90–1.06. Restricting affinity is **not** a repair: C CPU went from 10.64 to 12.32 and 10.16 to 11.64 µs/reply and it sacrifices parallel capacity. No scheduler change, no new runtime setting.
+
+**Measurement rule.** Keep attempt 1 a miss and retain all hosts, the original ten-round host medians, 1.10 p99, 1.03 CPU and 3 ms held limits. The second run's all-host medians C/P p99 1.009, CPU/P .951 and CPU/T 1.007 are diagnostic, not a retry verdict. For a future screen publish model, guest topology, absolute tails, paired same-binary controls and ranges alongside the existing verdict. Predeclare a matched-host repeat if the duplicate itself crosses the limit; treat attribution as unresolved, never subtract the spread, remove a model or replace a failed score. The host wake interval is real client latency. Why alternating waiters avoid it more often remains open.
