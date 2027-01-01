@@ -12,7 +12,7 @@ from statistics import median, quantiles
 
 from baseline import (
     CANDIDATE, CANDIDATES, CONFIRMATION_ARMS, CONFIRMATION_BASE, CONFIRMATION_FIXED,
-    DEPTH, DEPTH_ARMS, DEPTH_ONE, HELP_BLOCKS, MICRO, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
+    DEPTH_ARMS, DEPTH_ONE, HELP_BLOCKS, MICRO, REPEAT, SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS, TAILS,
 )
 from gatecensus import MEMORY_CYCLES, OVERLOAD_CYCLES, HeldGrowth, LiveGrowth, check_live, check_rss
 from protocells import CELLS, SHIPPED
@@ -26,6 +26,7 @@ UNSEEN = ('# A smaller loss can pass. Found in 90% of the screens of recorded x6
           'p99 3.6% and rate 2.4%, protocol CPU 12% and p99 13 to 19%, tail-busy p99.9 21%.\n'
           '# Unknown on ARM64: read replacement_power.py on its own rounds before a verdict.')
 SLOWER, FEWER = ('<', 1.10, 0), ('>', .90, 0)  # Against the present core.
+DEPTH_METRICS = {'cpu_us': ('<', 1.03, 0), 'p99_us': ('<', 1.03, 0), 'per_second': ('>', .98, 0)}
 HELD_P99_US, PLANT_HELD_US = 3_000, 25_000  # Help under a CPU shortage, and its planted loss.
 SHUTDOWN_P99_US = 1_000  # Absolute, because a few tens of microseconds matter to nobody.
 OVERLOAD_MEMORY = ('heap_bytes', 'client_heap_bytes', 'rss_bytes', 'client_rss_bytes', 'free_bytes')
@@ -137,6 +138,8 @@ def screened(hosts, arms, metrics, valid, *, count, both=False, again=None, repe
 
 
 class Evidence:
+    depth_arms = DEPTH_ARMS
+
     def __init__(self, roots, revision, candidate=CANDIDATE):
         self.revision = revision
         self.candidate = candidate
@@ -184,7 +187,7 @@ class Evidence:
             group = path.stem
             rounds = int(meta['rounds'])
             arms = tuple(meta['runtimes'].split(','))
-            depth = group == 'any' and arms == DEPTH_ARMS
+            depth = group == 'any' and arms == self.depth_arms
             confirmation = group == 'any' and arms == CONFIRMATION_ARMS and rounds == 8
             if (group in ('busy-trace', 'quota-trace') or meta['group'] != group or rounds < 5
                     or (not (depth or confirmation) and not set(CONTROLS) < set(arms) <= {*ARMS, *([REPEAT] if group == 'quota' else [])})):
@@ -195,6 +198,8 @@ class Evidence:
             placement = json_file(path.with_name('placement.json'))
             isolated = placement.get('physical_disjoint') is True
             if depth:
+                if width != 1 or rounds != SCREEN_ROUNDS:
+                    return
                 isolated &= len(placement.get('server', [])) == width and len(placement.get('client', [])) == 2
             for row in rows:
                 rnd, arm, metric = int(row['round']), row['runtime'], row['metric']
@@ -458,15 +463,23 @@ def confirmation_help(e, scene):
     return combine(results)
 
 
+def busy(row):
+    return (num(row.get('counts')) == 1 and
+            has(row, 'client_busiest', 'client_lag_us', 'max_us', 'fewest_of_a_connection') and
+            num(row['client_busiest']) <= .9 and num(row['client_lag_us']) <= 100 and
+            num(row['fewest_of_a_connection']) > 0)
+
+
+def depth_ok(row):
+    return (busy(row) and row.get('isolated') and 0 < num(row['client_busiest']) < .9
+            and has(row, 'busy_workers') and num(row['busy_workers']) >= .9)
+
+
 def judge(e):
     slower, fewer = SLOWER, FEWER
     best_p99 = {'p99_us': ('<', 1.03, 0)}
     best_cpu = {'cpu_us': ('<', 1.03, 0)}
     best_rate = {'per_second': ('>', .97, 0)}
-    busy = lambda row: (num(row.get('counts')) == 1 and
-                        has(row, 'client_busiest', 'client_lag_us', 'max_us', 'fewest_of_a_connection') and
-                        num(row['client_busiest']) <= .9 and num(row['client_lag_us']) <= 100 and
-                        num(row['fewest_of_a_connection']) > 0)
     cases = [('spread', 'arm64', w, 'closed, 1,000') for w in (8, 12)]
     conditions = [
         ('1 p99 at 8 and 12 busy workers', combine(e.cell(k, best_p99, busy, best=True, again=f'{e.candidate}@h32') for k in cases)),
@@ -564,12 +577,9 @@ def judge(e):
     for a, (case, *_) in itertools.product(ARCHES, MICRO):
         if case.startswith(('spawn-', 'ping-pong-', 'channel-')):
             e.cell(('micro', a, 2, case), {'ns': slower}, lambda r: True)  # Report-only timings.
-    depth_metrics = best_cpu | best_p99 | {'per_second': ('>', .98, 0)}
-    depth = combine(e.screen(('depth', a, w, scene), depth_metrics,
-                           lambda row: busy(row) and row.get('isolated') and 0 < num(row['client_busiest']) < .9
-                           and has(row, 'busy_workers') and num(row['busy_workers']) >= w * .9,
-                           count=STAGE1_HOSTS, both=True, again=f'{e.candidate}@h32')
-                    for a, w, scenes in (('x86_64', 1, DEPTH_ONE), ('aarch64', 2, DEPTH)) for scene in scenes)
+    depth = combine(e.screen(('depth', a, 1, scene), DEPTH_METRICS, depth_ok,
+                            count=STAGE1_HOSTS, both=True, again=f'{e.candidate}@h32')
+                    for a, scene in itertools.product(ARCHES, DEPTH_ONE))
     confirmation_cpu = combine(e.cell(('confirmation', a, 2, case), best_cpu,
                                      lambda row: small_load_ok(row, burst=False), minimum=3,
                                      arms=(f'{e.candidate}+{CONFIRMATION_BASE}', CONFIRMATION_FIXED, e.candidate),

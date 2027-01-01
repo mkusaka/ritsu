@@ -244,20 +244,58 @@ over the hosts of the repeat against the present core is itself outside a limit,
 The limits do not change, and earlier runs get no new verdict. The quota group belongs to the second stage: 15 hosts
 and 10 rounds. That number is taken from its class, because the resampling had no quota cell.
 
-**Pre-paid depth calibration.** The earlier x64 client saturated with two
-server workers, so the free x64 repeat uses one server worker on one logical
-CPU and two client threads on the separate physical core. Use 83 and 125
-closed 64-byte connections for the 1,000/12 and 1,000/8 depths. ARM64 keeps
-two server workers and 166/250 connections with two separate client cores.
-Use the unchanged `@h32` duplicate, both controls and the
-[rule of the free runners](#rule-of-the-free-runners); a matched round must have
-positive progress on every connection, <90% busiest-client use, at least
-0.90 server CPUs per worker and the existing steal/drift checks. Retain the
-3% duplicate (now over the hosts) and CPU/p99 limits and 2% rate limit. A saturated client or an
-unstable repeat gives no verdict. The one-worker check preserves connections
-per worker but cannot reproduce cross-worker handoffs or certify the
-8/12-worker projection. It is a prerequisite, not a substitute for paid
-whole-core measurements when the other blockers are closed.
+**Pre-paid depth calibration.** Use one server worker on one logical CPU
+on both architectures, with two client threads off the server's physical core
+(on two other cores on ARM64). Use 83 and 125 closed 64-byte connections for
+the 1,000/12 and 1,000/8 depths. The ARM64 rule was set on 2027-01-02,
+after the old two-worker screen gave no verdict and before any candidate
+run with the new shape. Do not read an old two-worker run under the new rule.
+
+The stored `baseline-any-*/any.csv` artifacts at `a7e91fa6` show which side
+ran out of headroom. Here `client_busiest` is the busiest client thread's CPU
+share; `busy_workers` is the server CPU share summed across workers.
+
+| Run and depths | Ritsu client ≥90%, per 100 | Tokio client ≥90%, per 100 | Candidate / `@h32` client ≥90%, per 100 | Server below 0.90 CPUs per worker |
+| --- | --- | --- | --- | --- |
+| [ARM64, 166 / 250](https://github.com/mkusaka/ritsu/actions/runs/53164316585) | 36 / 44 | 97 / 99 | 70 / 88 and 78 / 86 | 0 in each arm and cell |
+| [x86-64, 83 / 125](https://github.com/mkusaka/ritsu/actions/runs/53164310313) | 0 / 0 | 0 / 0 | 0 / 0 in both arms | 0 in each arm and cell |
+
+On ARM64 the median server use was 1.994–1.997 CPUs across the eight
+arm/cell combinations. On x86-64 every round was valid and median busiest
+client use was 56.7–61.5%. That is a reason to try the one-worker x86-64
+placement, not a prediction of ARM64 latency: retain the workload per
+worker, take one server CPU away, and leave the same two client threads.
+Keeping two workers would need more client headroom than the free placement
+provided; lowering the connection count per worker would change the depth.
+
+Before running the ARM64 candidate, qualify both depths with present, its
+same-binary repeat, and Tokio only. Require at least eight common valid
+rounds out of ten on each of three free GitHub-hosted ARM64 machines. A valid
+round has progress on every connection, <90% busiest-client use, at least
+0.90 server CPUs per worker, and the existing steal/drift checks. Dispatch
+on the immutable calibration ref and download its three raw artifacts:
+
+```sh
+gh workflow run prototype.yml --ref "$REF" -f checks=false -f runner=github-arm64 \
+  -f 'groups=["any"]' -f 'hosts=[1,2,3]' -f rounds=10 -f workers=1 -f window=10000 \
+  -f runtimes=ritsu,tokio,ritsu@again -f 'only=closed-(83|125)-64'
+python3 perf/replacement_power.py --depth-controls --revision "$SHA" artifacts
+```
+
+The power check centers each arm's own valid rounds, draws simulated ten-host
+screens from the three calibration hosts, and uses the existing build
+spread assumption. The present repeat stands in for the candidate in that
+simulation only. It estimates sensitivity at CPU and p99 ceilings of 1.03
+and a rate floor of 0.98; it is not an adoption verdict or a measurement of
+between-build variation on those three hosts.
+
+The candidate screen still uses both controls, the unchanged `@h32`
+duplicate and the [rule of the free runners](#rule-of-the-free-runners).
+Retain the 3% duplicate check over the hosts and the same CPU, p99 and rate
+limits. A saturated client or unstable repeat gives no verdict. A single
+worker preserves connections per worker but cannot measure cross-worker
+handoffs or certify the 8/12-worker projection. It is a prerequisite, not
+a substitute for the paid whole-core measurements.
 
 The prototype protocol and census jobs run exact same-revision fixed and
 prototype builds with common protocol code. Both Ritsu TLS arms use the socket's

@@ -462,6 +462,7 @@ DEPTH_ONE = {"closed-83-64": 83, "closed-125-64": 125}
 DEPTH_ARMS = ("ritsu", "tokio", CANDIDATE, f"{CANDIDATE}@h32")
 # The repeat of the present core in the quota group, and the blocks of one sample of its help cells.
 REPEAT, HELP_BLOCKS = "ritsu@again", 200
+DEPTH_CONTROLS = ("ritsu", "tokio", REPEAT)
 # The paired cells of the replacement on free runners: rounds, and hosts for each cell.
 SCREEN_ROUNDS, STAGE1_HOSTS, STAGE2_HOSTS, TAIL_BUSY_HOSTS = 10, 10, 15, 25
 METRICS = {"ns": "ns per operation", "rss_bytes": "resident bytes per task",
@@ -851,18 +852,18 @@ def measure(options):
     if group == "any" and hold_arms:
         cases = cases + [(scene,) for scene in HOLD_CELLS]
     depths = DEPTH_ONE | DEPTH
-    new_depth = group == "any" and options.runtimes == DEPTH_ARMS
+    new_depth = group == "any" and options.runtimes in (DEPTH_ARMS, DEPTH_CONTROLS)
     if new_depth:
-        if WORKERS not in (1, 2):
-            raise SystemExit("candidate depth requires one or two server workers")
-        cases = [(scene,) for scene in (DEPTH_ONE if WORKERS == 1 else DEPTH)]
+        if WORKERS != 1:
+            raise SystemExit("replacement depth requires one server worker")
+        cases = [(scene,) for scene in DEPTH_ONE]
     elif group == "any" and SHARDS in options.runtimes:
         cases = cases + [(scene,) for scene in DEPTH]
     cases = [case for case in cases if re.fullmatch(options.only, case[0])]
     rescue_cases = [case[0] for case in cases if case[0] in BLOCKED_HELP]
     hold_cases = [case[0] for case in cases if case[0] in HOLD_CELLS]
-    if group in ("swap", "quota", "quota-trace") and not cases:
-        raise SystemExit("no swap or quota scenario selected")
+    if not cases and (new_depth or group in ("swap", "quota", "quota-trace")):
+        raise SystemExit("no depth, swap or quota scenario selected")
     options.out.mkdir(parents=True, exist_ok=True)
     cpus = processors()
     if new_depth and LINUX:

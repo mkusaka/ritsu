@@ -4477,9 +4477,10 @@ The [next depth dispatch](task-core-swap-checks.md#opt-in-candidate) screens
 both layouts independently. Keep shared as the main candidate, and treat
 owned as an 8+ worker alternative. On x64 use one server worker and 83/125
 connections to preserve depth per worker and give the separate client room.
-ARM64 keeps two server workers at 166/250. The same duplicate, client,
-progress and drift checks decide whether there is a calibration; the new
-one-worker cell cannot establish the larger scheduling behavior.
+That dispatch kept two ARM64 server workers at 166/250; the later
+[ARM64 recalibration](#2027-01-02--arm64-depth-client-headroom) supersedes it.
+The same duplicate, client, progress and drift checks decide whether there
+is a calibration; the one-worker cell cannot establish the larger scheduling behavior.
 
 ## Funded confirmation in the adaptive lookout
 
@@ -4890,3 +4891,16 @@ The regression holds the transport open after the dispatcher completes. It
 failed with the dispatcher-only wait restored and passed with the repair.
 The local shared-queue smoke checked 720 replies across all three arms
 without timing them. Next: rerun the smoke and correctness gates on one revision.
+
+## 2027-01-02 — ARM64 depth client headroom
+
+The [stored depth rounds and new rule](task-core-swap-checks.md#depth-reviews-and-small-loads)
+show a saturated client with two ARM64 server workers: Tokio reached 90% busy
+in 97/99 rounds out of 100 at the two depths, although every server sample
+met its CPU floor. The earlier one-worker x86-64 screen lost no rounds to
+client saturation. Use that placement on ARM64, keeping 83/125 closed
+connections per worker and the same limits. This is harness calibration,
+not a scheduler change or proof. It trusts per-thread CPU accounting and
+runner topology. Qualify it with three controls-only ARM64 hosts and
+resample their valid rounds before any candidate screen; the paid
+multi-worker handoff and contention effects remain open.

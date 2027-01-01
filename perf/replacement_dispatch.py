@@ -56,10 +56,9 @@ def plan(ref, sha, stage):
     elif stage == 'stage1':
         print('# After the smokes. Small load and depth, shared queues only. At most six free jobs at a time.')
         print('# Before reading ARM64: python3 perf/replacement_power.py on its own rounds.')
-        for runner, workers in zip(RUNNERS, (1, 2), strict=True):
+        for runner in RUNNERS:
             paired(runner, '["any"]', STAGE1_HOSTS, only='(single|burst)-5000(-64)?')
-            paired(runner, '["any"]', STAGE1_HOSTS, runtimes=','.join(DEPTH_ARMS), workers=workers,
-                   only='closed-(83|125)-64' if workers == 1 else 'closed-(166|250)-64')
+            paired(runner, '["any"]', STAGE1_HOSTS, runtimes=','.join(DEPTH_ARMS), workers=1, only='closed-(83|125)-64')
     elif stage == 'stage2':
         print('# Only after stage 1 has passed on both architectures.')
         for runner, workers in zip(RUNNERS, (1, 2), strict=True):
