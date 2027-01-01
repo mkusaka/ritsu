@@ -5360,3 +5360,12 @@ links follow it. They now also cover the
 [turn bound](websocket-proof.md#session-links): a bounded offer per step, the
 charge, the checkpoint and the wake of `yield_now`. The HTTP/2 links gained
 the credit hand-over and the seat return.
+
+The page-offset repair was counted with `perf/h2_count.py` (Linux ARM64,
+stable 1.101.0, native server, `cd9dbe21` against `2569f7ba`), once with three
+repeats of one side then the other and once with five alternating repeats.
+Late instructions per request, medians before and after: `post16k-serial`
+48,908 and 51,757, then 51,501 and 49,683; `get1-serial` 34,896 and 34,954,
+then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
+the first run the charge and page functions counted the same on both sides: no
+difference is established beyond the scheduling noise.
