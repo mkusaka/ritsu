@@ -303,6 +303,100 @@ in the report-only first and series blocked-worker probes. The wake order
 is not a wall-clock promise. The pilot can select a design only; it cannot
 pass a gate.
 
+**Counts result.** [Six Linux jobs](https://github.com/mkusaka/ritsu/actions/runs/53178130677)
+checked 50,000 replies per sample. Medians below are per reply; no result
+came from traced timing. The fixed core has no equivalent internal
+move or sample counters. Kernel counts cover the server process including
+startup and shutdown, with warmup omitted; scheduler counts cover the
+steady window in separate instrumented builds.
+
+| Architecture and cell | Syscalls, present → measured prototype | Futex calls | Context switches | Prototype calls / moves / sleeps | Prototype lookout wakes / rests |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ARM64 burst | 5.440 → 4.305 | <0.001 → 0.541 | 0.431 → 0.429 | 0.206 / 0.396 / 0.616 | 0.0199 / 0 |
+| ARM64 singles | 6.040 → 5.052 | <0.001 → 0.047 | 1.022 → 1.026 | 0.0011 / 0.0002 / 1.001 | 0.0199 / 0 |
+| x86-64 burst | 5.441 → 4.428 | <0.001 → 0.775 | 0.424 → 0.427 | 0.201 / 0.397 / 0.620 | 0.0203 / 0 |
+| x86-64 singles | 6.039 → 4.585 | <0.001 → 0.050 | 1.022 → 1.024 | 0.0015 / 0.0006 / 1.001 | 0.0199 / 0 |
+
+The ARM64 burst shares work: about one spare-worker call per burst of five,
+roughly two moved tasks, and an extra futex path. The cost is consistent
+with worker handoff and queue contention, not extra total calls or lookout
+rest/wake churn. The same count pattern on x86-64 without a burst CPU miss
+means these counts do not isolate the ARM64-specific cost. On x86-64
+singles there is virtually no task transfer and no excess context switches;
+a bulk syscall or steal explanation does not fit the p99 outliers. None of
+the count jobs ran on a Xeon 6975P-C. Rare scheduling delays can disappear
+in these aggregates.
+
+The [public moving-core count log](https://github.com/mkusaka/ritsu/actions/runs/53172017865/job/164656406434)
+shows 2.10 futex calls per 1 ms sleep and 2.21 per HTTP request; the
+[fixed-core log](https://github.com/mkusaka/ritsu/actions/runs/53146411939/job/164575964334)
+has no material futex component in either operation. The sleep still uses
+about one `timerfd_settime` and one `epoll_pwait`. The burst shares a
+futex-wait signature, but deletes more receives and epoll waits than it
+adds futex calls. Neither miss is the public *net syscall-count* regression;
+the logs alone cannot establish an identical wake site or cause.
+
+**Local alarm attendance is a separate repair.** In both 64-connection
+cells the server uses `plain` mode: accept, read and echo, without an
+application alarm. There were zero `timerfd_settime` calls in all 24
+50,000-reply server traces, and there is no timer enrollment in that
+server path: zero first-local-alarm rings per reply. The public trial at
+`ea294dd9` removes a real futex wait/wake pair on timer workloads. It is
+not an arm for these echo misses. Prepare a deadline-safe version for the
+next candidate; do not copy the unqualified no-ring rule.
+
+If a queue waiter already holds the role, an earlier alarm must still
+rearm or wake it via `hasten`. If the owner parks or completes bounded
+poll turns, the visible `used` mark lets it or an active peer look for due
+events (the busy check uses 50 µs or 64 turns, with overrun from the current
+turn). If the owner blocks in a poll with no queue waiter and the only
+peer already waits on its private bell, the lookout's next mixed sample
+calls `attend(None)`. That request can wait up to the remaining 10 ms
+nominal slow interval, then needs a scheduled peer. With all workers
+blocked and no sleeper, the first sample can be a baseline; collection
+needs a later unchanged-turn sample, nominally up to two 10 ms waits.
+Leaving indefinite rest signals the lookout, but does not itself service
+the timer. These are observation bounds under the clock and scheduling
+premises, not wall-clock guarantees. The [nap and patrol proofs](core-park-proof.md#one-task-behind-a-blocked-turn)
+cover a due look for movable tasks, not timer publication or park-role
+acquisition; the [timer cut](core-timers-proof.md#coverage-through-a-wait)
+protects an already-waiting queue.
+
+The [lookout model](../crates/ritsu-core-proto/tests/lookout_park.rs)
+executes the production cadence and gate at demotion. Register a 1 ms
+alarm 1 µs after the slow wait begins. The immediate-ring control meets
+the deadline with ideal handoff; suppressing it fails the deadline check
+by 8,999 µs even with ideal scheduling. This refutes using the current
+lookout as the only replacement for the ring under a 3 ms held-wait
+requirement. Keep the ring or prove an earlier service path; a deadline
+notification must shorten the timed wait, not merely signal a loop that
+waits out its original interval. Recheck the existing held p99 ≤3 ms
+separately. The model is not a measurement of that p99.
+
+**Immediate delivery pilot.** The [first run](https://github.com/mkusaka/ritsu/actions/runs/53182263562)
+returned all five valid timing rounds on each of six hosts. The help
+probes passed a pair of CPU lists instead of the server list to `taskset`
+and did not start; one traced write sample also missed a reply and was
+excluded. The timing arms completed before these failures, and remain
+report-only. Repeat just the missing help probes with corrected placement,
+including the existing one-CPU held-wait probe as a 3 ms report-only
+check. Neither run clears an adoption gate.
+
+| Cell | Architecture | Unchanged vs present / Tokio | Immediate vs present / Tokio | Immediate vs unchanged, host range |
+| --- | --- | ---: | ---: | ---: |
+| Burst CPU/reply | ARM64 | 1.130 / 1.055 | 1.124 / 1.049 | 0.994 (0.979–1.010) |
+| Burst CPU/reply | x86-64 | 0.989 / 0.998 | 1.004 / 1.002 | 0.998 (0.984–1.015) |
+| Single p99 | x86-64 | 1.098 / 1.084 | 0.993 / 1.015 | 0.899 (0.525–1.050) |
+| Single p99 | ARM64 | 0.957 / 0.971 | 0.991 / 0.990 | 1.036 (0.990–1.046) |
+
+On the one Xeon 6975P-C host that reproduced the x86-64 tail, p99 dropped
+from 1.929× present to 1.012×. This supports the wake-order explanation on
+that host but does not isolate the delayed path. Calls rose by only 0.0014
+per reply on that host (prediction: at least 0.01). ARM64 burst calls rose
+by a median 0.0037 per reply and eventfd writes were effectively unchanged
+(prediction: +0.10 each). Removing the cut did not fix ARM64 burst CPU.
+Do not select a replacement on these results.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

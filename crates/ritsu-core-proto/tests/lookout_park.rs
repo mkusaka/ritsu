@@ -191,6 +191,35 @@ fn shuttle_model(test: impl Fn() + Send + Sync + 'static) {
     shuttle::check_dfs(test, None);
 }
 
+// Model only: handoff and scheduling are instantaneous once attendance is requested.
+fn local_alarm_at_demotion(ring: bool) {
+    let mut lookout = State::new();
+    lookout.enter(); // The peer is on its private bell: no I/O was registered.
+    let mut clock = Cadence::new(true);
+    assert_eq!(lookout.look(&[0, 0], &[1, 0]), Action::Wait);
+    assert_eq!(waiting_work(0, 1, false), Work::None);
+    clock.sampled(false, false, 100);
+
+    // Just after the slow wait begins, the owner registers a 1 ms timer and blocks
+    // in its poll. The watchdog cannot see it before its next sample without a signal.
+    let registered = 1;
+    let due = registered + 1_000;
+    let attends = if ring { registered } else { clock.micros() };
+    let lateness = attends.saturating_sub(due);
+    assert_eq!(lateness, 0, "waited past alarm deadline by {lateness} us");
+}
+
+#[test]
+fn a_local_alarm_can_give_a_sleeping_peer_the_event_role_before_its_deadline() {
+    local_alarm_at_demotion(true);
+}
+
+#[test]
+#[should_panic(expected = "waited past alarm deadline by 8999 us")]
+fn dropping_the_local_alarm_ring_can_miss_its_deadline() {
+    local_alarm_at_demotion(false);
+}
+
 #[test]
 fn rest_ages_the_hold_and_retries_cannot_refill_it() {
     for hold in [1, 2, 8, 16, 100, u8::MAX] {

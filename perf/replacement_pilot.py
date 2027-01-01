@@ -21,9 +21,10 @@ IMMEDIATE = 'immediate'
 WINDOW = 10000
 
 
-def build_immediate(scratch):
+def build_immediate(scratch, *, with_counts=True):
     """Build both variants at the same checkout path; the patch is not a candidate commit."""
-    for counted in (False, True):
+    builds = (False, True) if with_counts else (False,)
+    for counted in builds:
         name = 'counts' if counted else 'timing'
         shutil.copy2(b.built(b.CANDIDATE, counted) / 'release/server', scratch / name)
     shutil.copy2(b.built(b.CANDIDATE) / 'release/probe', scratch / 'probe')
@@ -32,7 +33,7 @@ def build_immediate(scratch):
         raise SystemExit('missing delivery wake cut')
     subprocess.run(['git', 'apply', '--reverse'], input=patch, check=True)
     try:
-        for counted in (False, True):
+        for counted in builds:
             b.build_prototypes((b.CANDIDATE,), counters=counted)
             name = 'counts' if counted else 'timing'
             shutil.copy2(b.built(b.CANDIDATE, counted) / 'release/server', scratch / f'immediate-{name}')
@@ -121,7 +122,21 @@ def count_sample(case, arm, cpus, scratch, tool, raw):
     return replies, values
 
 
-def collect(out, scratch, cpus, host, pilot):
+def help_rows(out, scratch, server_cpus):
+    from swap_checks import help_sample
+
+    for arm, exe in ((b.CANDIDATE, 'probe'), (IMMEDIATE, 'immediate-probe')):
+        command = ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / exe, 'proto']
+        for scene in b.BLOCKED_HELP:
+            yield scene, arm, b.RESCUE_STARTS, b.rescue_probe(scene, arm, server_cpus, command=command)
+        row = help_sample(command, None, server_cpus[:1], b.WORKERS, b.HELP_BLOCKS, out / f'{arm}-held.log')
+        if row['lost']:
+            raise defaults.Failure(f'{arm} lost {row["lost"]} in the held probe')
+        yield 'help-one-cpu', arm, b.HELP_BLOCKS, row
+
+
+def collect(out, scratch, cpus, host, group):
+    pilot = group == 'pilot'
     arms = ('ritsu', 'tokio', b.CANDIDATE, IMMEDIATE) if pilot else ('ritsu', b.CANDIDATE)
     failures = 0
     with (out / 'samples.csv').open('w', newline='') as file:
@@ -130,7 +145,7 @@ def collect(out, scratch, cpus, host, pilot):
         cases = [case for case in b.EVERY if case[0] in CELLS]
         if sorted(case[0] for case in cases) != sorted(CELLS):
             raise SystemExit('expected exactly the two stage 1 cells')
-        for case in cases:
+        for case in cases if group != 'help' else ():
             for number in range(5 if pilot else 1):
                 pivot = (host + number) % len(arms)
                 for arm in arms[pivot:] + arms[:pivot]:
@@ -156,45 +171,40 @@ def collect(out, scratch, cpus, host, pilot):
                             continue
                         writer.writerows((case[0], arm, number, tool, replies, key, value) for key, value in values.items())
                         file.flush()
-        if pilot:
-            for scene in b.BLOCKED_HELP:
-                for arm, exe in ((b.CANDIDATE, 'probe'), (IMMEDIATE, 'immediate-probe')):
-                    command = ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / exe, 'proto']
-                    try:
-                        row = b.rescue_probe(scene, arm, cpus, command=command)
-                    except (defaults.Failure, subprocess.SubprocessError) as error:
-                        failures += 1
-                        print(f'{scene} {arm}: {error}', flush=True)
-                        continue
-                    writer.writerows((scene, arm, 0, 'help', b.RESCUE_STARTS, key, value) for key, value in row.items())
+        if group == 'help':
+            for scene, arm, count, row in help_rows(out, scratch, cpus[0]):
+                writer.writerows((scene, arm, 0, 'help', count, key, value) for key, value in row.items())
+                file.flush()
     return bool(failures)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('group', choices=('counts', 'pilot'))
+    p.add_argument('group', choices=('counts', 'pilot', 'help'))
     p.add_argument('--host', type=int, choices=range(1, 4), required=True)
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    pilot = args.group == 'pilot'
     subprocess.run(['git', 'diff', '--exit-code', STOCK, '--', 'crates', 'Cargo.toml', 'Cargo.lock',
-                    'perf/baseline/src', 'perf/baseline/Cargo.toml', 'perf/src', 'perf/Cargo.toml'], check=True)
+                    'perf/baseline/src', 'perf/baseline/Cargo.toml', 'perf/src', 'perf/Cargo.toml',
+                    ':(exclude)crates/ritsu-core-proto/tests/lookout_park.rs'], check=True)
     b.PACED_WINDOW = WINDOW
-    b.build()
-    b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
+    if args.group != 'help':
+        b.build()
+        b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
     b.build_prototypes((b.CANDIDATE,))
-    b.build_prototypes((b.CANDIDATE,), counters=True)
+    if args.group != 'help':
+        b.build_prototypes((b.CANDIDATE,), counters=True)
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory)
-        if pilot:
-            build_immediate(scratch)
+        if args.group != 'counts':
+            build_immediate(scratch, with_counts=args.group != 'help')
         cpus = b.processors()
         server, client = map(b.physical_cpus, cpus)
         if not (server and client and server.isdisjoint(client)):
             raise SystemExit('need disjoint physical server and client CPUs')
         (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1], physical_disjoint=True)) + '\n')
-        return collect(args.out, scratch, cpus, args.host, pilot)
+        return collect(args.out, scratch, cpus, args.host, args.group)
 
 
 if __name__ == '__main__':
