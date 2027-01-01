@@ -20,6 +20,25 @@
 | One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Arbitrary transfers and wake requests proved; actual drop and wake delivery tested | Concurrent writes or a stranded half |
 | A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
 
+### Session links
+
+`scripts/ws-links.py` puts `Outbound::{stopped,has_room,reserve_keys,queue,load,sent,halt,end,arm_close,start_close,apply}`
+and `Inbound::{step,received}`, with foreign calls replaced by models, into
+[a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
+frame queue, chunk, shutdown, waits and decoder, and requires thirteen wrong
+edits to fail. It shows that a message is queued behind everything accepted
+before it or not at all, that nothing is loaded over an unsent suffix or an
+unfinished flush, that a completion moves the cursor by what the stream took,
+that a stop abandons unscheduled frames and keeps its first reason, that both
+kinds of close start the close limit, and that the time limit of a message is
+restarted only when the decoder is idle.
+
+Two facts are premises: a server's key list stays empty (encoding only takes
+keys, which the contract of `append` does not repeat), and the unread offset
+stays within the input. The script also pins as text the calls around
+`Chunk::send`, the port lease, listener order, roles and limits. None of this
+runs the async loops.
+
 ### Suspension boundaries
 
 The following extends the cut proofs; it does not identify a generated

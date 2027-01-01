@@ -130,6 +130,10 @@ observes work at the new lock acquisition, not necessarily at unlock. Event
 registration, delivery, fair repoll and non-panicking callbacks are trusted.
 `a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
 and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
+[Session links](websocket-proof.md#session-links) check the session's own
+bookkeeping. That both pumps record a completion before they can suspend, the
+order in `Lease::drop`, listening before the recheck, the roles, the decoder's
+limits and the clearing of the read buffer are pinned as text only.
 
 For [split waits](websocket-proof.md#suspension-boundaries), `Signals::changed`
 counts one request to `changed.notify_all`, not a receipt. `watch` assumes
