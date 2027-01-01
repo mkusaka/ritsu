@@ -2,13 +2,10 @@
 
 use crate::blocking::isolated;
 use crate::hint_steps::probe_again;
-use crate::io::{
-    worker::{attend, Driver, Parker, Poller},
-    IoDriver,
-};
 use crate::state::{
     apply, join, receipt::registration_plan, remote::withdraw, retire, Effect, Event, State,
 };
+use crate::{io::IoDriver, moving_core::executor::Poller};
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -16,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 
 #[path = "executor_output.rs"]
@@ -38,21 +35,12 @@ use root_probe::{announce, recheck, spin_allowance, OwnerWait};
 
 /// The owner side of a private event queue for the experimental core.
 pub trait LocalPoller {
+    /// Install the local driver until the returned guard drops.
+    fn enter(&self) -> impl Drop + use<Self>;
     /// Wait for events or a sticky interrupt, then deliver the batch.
     fn park(&mut self);
     /// Check for events during busy dispatch. Return whether callbacks could run.
-    #[cfg(feature = "internals")]
     fn turn(&mut self) -> bool;
-}
-
-impl LocalPoller for Poller {
-    fn park(&mut self) {
-        Poller::park(self)
-    }
-    #[cfg(feature = "internals")]
-    fn turn(&mut self) -> bool {
-        Poller::turn(self)
-    }
 }
 
 enum Dispatch {
@@ -67,17 +55,11 @@ struct Ready {
     mode: OwnerWait,
 }
 
-#[derive(Default)]
 struct Queue {
     ready: Mutex<Ready>,
-    available: Condvar,
     announced: AtomicBool,
     // Set if the owner sleeps in its own readiness queue.
-    parker: Option<Arc<Parker>>,
-    #[cfg(feature = "internals")]
-    external: Option<Waker>,
-    #[cfg(all(test, target_os = "linux"))]
-    interrupt: Option<Waker>,
+    interrupt: Waker,
 }
 
 impl Queue {
@@ -94,28 +76,10 @@ impl Queue {
         if probing {
             self.announced.store(true, Ordering::Relaxed);
         }
-        #[cfg(all(test, target_os = "linux"))]
-        if self.interrupt.is_some() {
-            return true;
-        }
         parked
     }
-
     fn notify(&self) {
-        // Signal and queue locks must both be released before waking.
-        #[cfg(all(test, target_os = "linux"))]
-        if let Some(root) = &self.interrupt {
-            root.wake_by_ref();
-            return;
-        }
-        #[cfg(feature = "internals")]
-        if let Some(waker) = &self.external {
-            return waker.wake_by_ref();
-        }
-        if let Some(parker) = &self.parker {
-            return parker.unpark();
-        }
-        self.available.notify_one();
+        self.interrupt.wake_by_ref();
     }
 
     fn publish(&self, update: impl FnOnce(&mut Ready)) {
@@ -124,12 +88,7 @@ impl Queue {
         }
     }
 
-    fn wait<P: LocalPoller + ?Sized>(
-        &self,
-        budget: u16,
-        misses: &mut u16,
-        poller: &mut Option<&mut P>,
-    ) -> Dispatch {
+    fn wait<P: LocalPoller>(&self, budget: u16, misses: &mut u16, poller: &mut P) -> Dispatch {
         let mut checked = false;
         let mut ready = self.ready.lock().unwrap();
         loop {
@@ -166,16 +125,10 @@ impl Queue {
                         }
                     }
                     ready.mode = OwnerWait::Parked;
-                    ready = match poller {
-                        // A publisher that sees Parked from here on leaves
-                        // a notification, which ends or prevents the sleep.
-                        Some(poller) => {
-                            drop(ready);
-                            poller.park();
-                            self.ready.lock().unwrap()
-                        }
-                        None => self.available.wait(ready).unwrap(),
-                    };
+                    // Publication leaves a sticky interrupt after Parked is visible.
+                    drop(ready);
+                    poller.park();
+                    ready = self.ready.lock().unwrap();
                     ready.mode = OwnerWait::Running;
                 }
             }
@@ -458,79 +411,49 @@ impl Drop for Lease<'_> {
 }
 
 /// A single-owner executor accepting wakeups from any thread.
-#[derive(Default)]
-pub struct LocalExecutor {
+pub type LocalExecutor = LocalQueue<Poller>;
+
+#[doc(hidden)]
+pub struct LocalQueue<P> {
     queue: Arc<Queue>,
     jobs: RefCell<Registry>,
     recycler: Rc<Recycler>,
     driving: Cell<bool>,
-    poller: Option<RefCell<Poller>>,
-    #[cfg(feature = "internals")]
-    external: Option<RefCell<Box<dyn LocalPoller>>>,
+    poller: RefCell<P>,
 }
-
+impl Default for LocalExecutor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl LocalExecutor {
-    /// Create an empty executor on the current thread. The reactor thread
-    /// waits for its sockets. See [`Self::with_io_driver`] for the other way,
-    /// which is the default of a [`Runtime`](crate::Runtime).
+    /// Drive a private event queue on this thread, allocated on first use.
     pub fn new() -> Self {
-        Self::default()
+        Poller::owner()
     }
-
-    /// Create an empty executor that waits for sockets as selected.
-    ///
-    /// With [`IoDriver::Worker`], [`Self::run_until`] waits for the sockets
-    /// of its tasks itself. [`Self::tick`] alone does not, so sockets used
-    /// there stay with the reactor thread. If the setup fails, the executor
-    /// uses the reactor thread. See [`Self::polls_io`].
-    pub fn with_io_driver(driver: IoDriver) -> Self {
-        Self::with_driver(match driver {
-            IoDriver::Worker => Driver::new().ok(),
-            IoDriver::ReactorThread => None,
-        })
+    /// The driver selection is retained for compatibility and ignored.
+    pub fn with_io_driver(_: IoDriver) -> Self {
+        Self::new()
     }
-
-    pub(crate) fn with_driver(driver: Option<Driver>) -> Self {
-        let poller = driver.map(Poller::new);
-        Self {
-            queue: Arc::new(Queue {
-                parker: poller.as_ref().map(|p| p.parker().clone()),
-                ..Queue::default()
-            }),
-            poller: poller.map(RefCell::new),
-            ..Self::default()
-        }
-    }
-
-    /// Whether [`Self::run_until`] waits for sockets on the calling thread.
+    /// Whether the caller drives native socket readiness.
     pub fn polls_io(&self) -> bool {
-        self.poller.is_some()
+        cfg!(any(target_os = "macos", target_os = "linux"))
     }
-
-    #[cfg(feature = "internals")]
-    pub(crate) fn external(poller: impl LocalPoller + 'static, interrupt: Waker) -> Self {
+}
+impl<P: LocalPoller> LocalQueue<P> {
+    pub(crate) fn external(poller: P, interrupt: Waker) -> Self {
         Self {
             queue: Arc::new(Queue {
-                external: Some(interrupt),
-                ..Queue::default()
+                ready: Default::default(),
+                announced: AtomicBool::new(false),
+                interrupt,
             }),
-            external: Some(RefCell::new(Box::new(poller))),
-            ..Self::default()
+            jobs: Default::default(),
+            recycler: Default::default(),
+            driving: Cell::new(false),
+            poller: RefCell::new(poller),
         }
     }
-
-    // The private Linux fixture only drives this queue via tick().
-    #[cfg(all(test, target_os = "linux"))]
-    pub(crate) fn interruptible(root: Waker) -> Self {
-        Self {
-            queue: Arc::new(Queue {
-                interrupt: Some(root),
-                ..Queue::default()
-            }),
-            ..Self::default()
-        }
-    }
-
     /// Queue a future without polling it. Each task has a unique signal even when storage is reused.
     ///
     /// The number of tasks has no limit. If a client can cause one, take a permit of a
@@ -556,6 +479,7 @@ impl LocalExecutor {
 
     // Worker submissions already own cancellation and result channels. Keep
     // their original allocation and avoid creating a second local join handle.
+    #[cfg(test)]
     pub(crate) fn admit(&self, future: Pin<Box<dyn Future<Output = ()>>>) {
         let mut registry = self.jobs.borrow_mut();
         let id = registry.reserve();
@@ -575,6 +499,7 @@ impl LocalExecutor {
 
     /// Process one queued task or cancellation. Return false when idle.
     pub fn tick(&self) -> bool {
+        let _restore = crate::moving_core::executor::suspend();
         self.step(|| ())
     }
 
@@ -646,18 +571,6 @@ impl LocalExecutor {
     /// # Panics
     /// Panics if called recursively on the same executor.
     pub fn run_until_with_spin_budget<F: Future>(&self, future: F, budget: u16) -> F::Output {
-        self.run_until_stopped(future, budget, || false)
-    }
-
-    /// Like [`Self::run_until_with_spin_budget`]. Once `stopped` returns true
-    /// the root must finish on its next poll. No task is polled before that.
-    /// It is only called after a look that could run callbacks.
-    pub(crate) fn run_until_stopped<F: Future>(
-        &self,
-        future: F,
-        budget: u16,
-        stopped: impl Fn() -> bool,
-    ) -> F::Output {
         assert!(!self.driving.replace(true), "nested run_until");
         let mut misses = 0;
         struct Reset<'a>(&'a Cell<bool>);
@@ -667,41 +580,29 @@ impl LocalExecutor {
             }
         }
         let _reset = Reset(&self.driving);
-        let mut poller = self.poller.as_ref().map(RefCell::borrow_mut);
-        // Released after the root future, also on unwind.
-        let _attending = attend(poller.as_deref());
-        #[cfg(not(feature = "internals"))]
-        let mut poller = poller.as_deref_mut();
-        #[cfg(feature = "internals")]
-        let mut external = self.external.as_ref().map(RefCell::borrow_mut);
-        #[cfg(feature = "internals")]
-        let mut poller = match external.as_deref_mut() {
-            Some(other) => Some(other.as_mut()),
-            None => poller.as_deref_mut().map(|p| p as &mut dyn LocalPoller),
-        };
+        let mut poller = self.poller.borrow_mut();
+        let _owner = poller.enter();
+        let poller = &mut *poller;
         let waker = Waker::from(self.queue.clone());
         let mut cx = Context::from_waker(&waker);
         let mut future = std::pin::pin!(future);
         self.queue.wake_by_ref();
         loop {
-            let next = self.queue.wait(budget, &mut misses, &mut poller);
-            let mut look = || poller.as_mut().is_some_and(|poller| poller.turn());
+            let next = self.queue.wait(budget, &mut misses, poller);
+            let mut look = || {
+                poller.turn();
+            };
             match next {
                 Dispatch::Task(signal) => self.dispatch(signal, || {
                     look();
                 }),
                 Dispatch::Root => {
-                    loop {
-                        if let Poll::Ready(value) =
-                            crate::coop::scoped(|| future.as_mut().poll(&mut cx))
-                        {
-                            return value;
-                        }
-                        // A callback may have blocked across shutdown.
-                        if !(look() && stopped()) {
-                            break;
-                        }
+                    if let Poll::Ready(value) =
+                        crate::coop::scoped(|| future.as_mut().poll(&mut cx))
+                    {
+                        return value;
                     }
+                    look();
                     // Give a runnable peer a turn even if the root woke itself.
                     self.step(|| {
                         look();

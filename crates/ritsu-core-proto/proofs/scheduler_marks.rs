@@ -2,7 +2,7 @@
 #![feature(proc_macro_hygiene)]
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::prelude::*;
-#[path = "../src/mark_steps.rs"]
+#[path = "../../ritsu/src/core/mark_steps.rs"]
 mod mark_steps;
 use mark_steps::*;
 fn main() {}

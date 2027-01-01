@@ -1,5 +1,7 @@
 # I/O and cancellation
 
+The original native readiness registration and placement results on this page concern the fixed core. See [I/O](../io.md) for the switch rehearsal.
+
 Use `ritsu::io::TcpListener` and `TcpStream` for nonblocking TCP. Ritsu drives Linux readiness through epoll and owns its monotonic timers. macOS uses kqueue. Remaining targets use async-io for descriptor readiness. A readiness event permits another syscall attempt. It does not transfer buffer ownership to a background driver. A cancelled write may have sent a prefix. Timeout checks the operation first and drops it on expiration.
 
 For regular files, submit owned work to `blocking::Pool`. A full queue rejects immediately. Dropping a result discards the output, including a late file read. Running synchronous operations continue. Explicit shutdown drains and joins workers from outside the pool. Dropping the pool closes admission and lets the threads exit after draining. Avoid waiting synchronously on the same pool from its workers.

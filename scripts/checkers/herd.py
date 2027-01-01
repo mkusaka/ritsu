@@ -11,6 +11,9 @@ C = Path('crates/ritsu-core-proto/src')
 HOME = Path('.tools/weak/herdtools7-7.58')
 
 
+CORE = C.parent.parent / "ritsu/src/core"
+
+
 def op(path, anchor, receiver, method=None, **bindings):
     """Select one production call, binding the receiver and local operands only."""
     text = path.read_text()
@@ -63,7 +66,7 @@ def cases():
     timers = C / 'timers.rs'
     write = op(timers, 'self.slot.store(', 'x', value='1')
     waiter = op(marks, 'self.role.load(', 'y', 'waiter')
-    claim = op(C / 'mark_steps.rs', 'word.compare_exchange(0,', 'y', **{'worker + 1': '1'})
+    claim = op(CORE / 'mark_steps.rs', 'word.compare_exchange(0,', 'y', **{'worker + 1': '1'})
     scan = op(timers, 'first.load(', 'x')
     yield 'alarm', 'U64', 'Usize', f'{write}; {waiter}', f'let _ = {claim}; {scan}', 'sb'
 
@@ -110,8 +113,8 @@ def cases():
     notify = op(token, '$cell.swap(', 'y', **{'$next': constants['NOTIFIED']})
     yield 'plain', 'Bool', 'U8', f'{choose}; let _ = {prepare};', f'({notify}, {chosen})', 'mp'
 
-    seat = C / 'token.rs'
-    sleep = C / 'sleep.rs'
+    seat = CORE / 'token.rs'
+    sleep = CORE / 'sleep.rs'
     constants = dict(re.findall(r'const (\w+): u8 = (\d+);', seat.read_text()))
     bed = op(sleep, 'bed.store(', 'x', in_queue='true')
     find = op(sleep, 'bed.load(', 'x')
@@ -135,7 +138,7 @@ def cases():
         ('promoted', C / 'source.rs', 'promoted.store(', '!self.promoted.load(', 'Bool', {}),
     ]:
         send = op(path, store, 'x', **args)
-        read_path = C / 'source/attempt.rs' if name == 'promoted' else path
+        read_path = CORE / 'source/attempt.rs' if name == 'promoted' else path
         read = op(read_path, load, 'x')
         yield name, kind, 'Bool', f'{send}; y.store(true, Release)', f'(y.load(Acquire), {read})', 'mp'
 

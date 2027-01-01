@@ -2,20 +2,20 @@
 use vstd::prelude::*;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/publication.rs"]
+#[path = "../../ritsu/src/core/publication.rs"]
 mod publication;
 use publication::Queued;
 #[path = "../src/runtime/queue.rs"]
 mod queue;
 use queue::Queue;
-#[path = "../src/sleep.rs"]
+#[path = "../../ritsu/src/core/sleep.rs"]
 mod sleep;
 use std::sync::Mutex;
-#[path = "../src/token.rs"]
+#[path = "../../ritsu/src/core/token.rs"]
 mod token;
 use token::{EMPTY, PARKED};
 use self::{Location as AtomicBool, Sc as AtomicU8};
-#[path = "../src/seat.rs"]
+#[path = "../../ritsu/src/core/seat.rs"]
 mod seat;
 #[allow(dead_code, unused_attributes)]
 mod task_state;
@@ -443,4 +443,9 @@ fn step(word: &mut Sc, action: Step, bits: Mask, w: usize, Ghost(told): Ghost<bo
         Step::Take => token::take(word),
     }
 }
+}
+
+// The proof harness supplies these modules at its root.
+mod moving_core {
+    pub(crate) use crate::*;
 }

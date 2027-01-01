@@ -51,10 +51,10 @@ then healthy p99 and blocked-worker help, then CPU/goodput, then extra machinery
 
 ## What ran
 
-[Owner and job tests](../crates/ritsu-core-proto/src/scope.rs) use the real core,
+[Owner and job tests](../crates/ritsu/src/core/scope.rs) use the real core,
 not sockets. `Connection` owns a timed `Scope`; drop calls the private expiry
 path and disarms the timer even if a job retains the scope. This trial reports
-disconnect as `Late`; production must distinguish it from expiry. [Term](../crates/ritsu-core-proto/src/term.rs)
+disconnect as `Late`; production must distinguish it from expiry. [Term](../crates/ritsu/src/core/term.rs)
 serializes task entry with end; the sweep aborts up to 64 per turn (read).
 One child detached before its parent returned. With 127 more pending, the next
 spawn and excess byte failed. After close alone: 128 and 16,777,216; after

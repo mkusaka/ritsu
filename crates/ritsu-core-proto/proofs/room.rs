@@ -4,7 +4,7 @@ use vstd::{prelude::*, std_specs::btree::btree_set_wf};
 use verus_state_machines_macros::tokenized_state_machine;
 #[path = "../../verus-memory/proofs/support/std_specs.rs"]
 mod std_specs;
-#[path = "../src/room/line.rs"]
+#[path = "../../ritsu/src/core/room/line.rs"]
 mod line;
 #[path = "support/handoff.rs"]
 mod handoff;

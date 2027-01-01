@@ -24,7 +24,7 @@ ROUTE = [
 ]
 
 if __name__ == "__main__":
-    src = "ritsu-core-proto/src/"
+    src = "ritsu/src/core/"
     proofs = "ritsu-core-proto/proofs/"
     client = proofs + "support/delivery.rs"
     common = (src + "runtime/queue.rs", "verus-memory/proofs/support/std_specs.rs",

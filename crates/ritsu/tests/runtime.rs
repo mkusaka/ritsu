@@ -56,6 +56,29 @@ fn a_full_runtime_services_a_remote_wake_and_readmits_work() {
     drop(other);
 }
 
+#[test]
+fn another_worker_runs_work_queued_by_a_blocked_poll() {
+    let rt = Runtime::new(2, 2).unwrap();
+    let (ran, done) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let parent = rt
+        .spawn(async move {
+            let owner = thread::current().id();
+            let child = ritsu::runtime::Spawner::current()
+                .unwrap()
+                .spawn(async move { ran.send((owner, thread::current().id())).unwrap() })
+                .unwrap();
+            blocked.recv_timeout(LIMIT).unwrap();
+            child.await.unwrap();
+        })
+        .unwrap();
+    let result = done.recv_timeout(LIMIT);
+    release.send(()).unwrap();
+    let (owner, helper) = result.unwrap();
+    assert_ne!(owner, helper);
+    assert_eq!(rt.block_on(parent), Ok(()));
+}
+
 /// Present core only: a worker has a capacity of its own.
 #[test]
 fn saturated_owner_accepts_notifications_and_reuses_capacity() {

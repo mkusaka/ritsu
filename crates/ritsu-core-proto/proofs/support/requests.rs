@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 // Normal execution of the catch_unwind block only.
 macro_rules! contain { ($body:item) => { $body }; }
-#[path = "../../src/task/requests.rs"]
+#[path = "../../../ritsu/src/core/task/requests.rs"]
 pub mod requests;
 
 verus! {

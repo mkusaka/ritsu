@@ -95,6 +95,9 @@ struct Poller {
     looked: Instant,
 }
 impl base::LocalPoller for Poller {
+    fn enter(&self) -> impl Drop + use<> {
+        Restore(HERE.replace(Some(self.seat.clone())))
+    }
     fn park(&mut self) {
         self.turns = 0;
         self.seat
@@ -144,7 +147,7 @@ impl Drop for Poller {
 
 /// Runs non-Send tasks on the caller. Only scheduling signals cross threads.
 pub struct LocalExecutor {
-    tasks: base::LocalExecutor,
+    tasks: base::LocalQueue<Poller>,
     seat: Arc<Seat>,
 }
 impl Default for LocalExecutor {

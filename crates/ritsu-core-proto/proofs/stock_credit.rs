@@ -1,7 +1,7 @@
 //! Check the guarded credit against an arbitrarily changed CAS word.
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
-#[path = "../src/room/stock_word.rs"]
+#[path = "../../ritsu/src/core/room/stock_word.rs"]
 mod stock_word;
 #[path = "../../verus-async/proofs/shared/work.rs"]
 mod work;

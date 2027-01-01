@@ -45,6 +45,10 @@ impl Vacancy {
 
     /// Call after making a slot available and outside every scheduler lock.
     /// This can run a waker supplied by the user.
+    #[allow(
+        dead_code,
+        reason = "the fixed-runtime checks call this synchronous release"
+    )]
     pub(super) fn released(&self) {
         fence(Ordering::SeqCst);
         if self.waiting.load(Ordering::Relaxed) != 0 {
@@ -93,10 +97,20 @@ impl Vacancy {
     }
 
     /// Call after closing admission. Everyone must observe it.
+    #[allow(
+        dead_code,
+        reason = "the fixed-runtime checks call this synchronous close"
+    )]
     pub(super) fn closed(&self) {
         for (_, waker) in self.update(|queue| vacancy_map::detach(&mut queue.parked)) {
             let _ = isolated(|| waker.wake());
         }
+    }
+
+    #[allow(dead_code, reason = "the fixed-runtime models call closed directly")]
+    pub(super) fn closed_wakers(&self) -> impl Iterator<Item = Waker> {
+        self.update(|queue| vacancy_map::detach(&mut queue.parked))
+            .into_values()
     }
 }
 

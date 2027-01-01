@@ -562,7 +562,7 @@ fn start<W>(initial: std::num::NonZeroU32) -> (out: ([sys::sync::atomic::AtomicU
 }
 }
 
-#[path = "../src/source/key.rs"]
+#[path = "../../ritsu/src/core/source/key.rs"]
 mod key;
 
 verus! {
@@ -625,7 +625,7 @@ fn delayed_event(number: u64, slot: u32, distance: u64) -> (accepted: bool)
 }
 }
 
-#[path = "../src/waiters.rs"]
+#[path = "../../ritsu/src/core/waiters.rs"]
 mod storage;
 
 mod numbered {
@@ -737,7 +737,7 @@ fn step<W>(t: &mut Table<W>, side: Side, other: Side, n: Number, action: Action<
 }
 }
 
-#[path = "../src/readiness.rs"]
+#[path = "../../ritsu/src/core/readiness.rs"]
 mod readiness;
 
 // One selected source, including both sides of a close. Other events and
@@ -758,3 +758,8 @@ fn edge_calls(source: &readiness::Readiness<Waker>, readable: bool, writable: bo
 }
 
 fn main() {}
+
+// The proof harness supplies these modules at its root.
+mod moving_core {
+    pub(crate) use crate::*;
+}

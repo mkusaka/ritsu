@@ -14,7 +14,7 @@ mod duty;
 mod metrics {
     pub(crate) fn add(_: usize, _: u64) {}
 }
-#[path = "../src/marks.rs"]
+#[path = "../../ritsu/src/core/marks.rs"]
 mod marks;
 use duty::{Duty, Note, Sleeper};
 use loom::sync::Arc;

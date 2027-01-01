@@ -1,5 +1,7 @@
 # Worker-driven readiness
 
+This page records the fixed driver. The [switch rehearsal](task-core-stage2.md) uses one runtime queue and lazy private/process queues instead. Its registration obligations are in [core readiness](core-readiness-proof.md).
+
 ## Decision
 
 On Linux and macOS a worker can wait in its own epoll or kqueue. A started

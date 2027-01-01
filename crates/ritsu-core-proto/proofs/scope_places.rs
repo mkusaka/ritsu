@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 use vstd::prelude::*;
 use std::task::Poll;
-#[path = "../src/scope/places.rs"]
+#[path = "../../ritsu/src/core/scope/places.rs"]
 mod places;
 fn main() {}
 

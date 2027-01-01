@@ -100,6 +100,20 @@ impl UnixDatagram {
             if let Ok(result) = timeout(FULL_QUEUE_RETRY, attempt).await {
                 return result;
             }
+            // A new wait still sees the cleared edge. Probe the receiver directly.
+            crate::coop::checkpoint().await;
+            match op(self.0.get_ref()) {
+                Err(e)
+                    if queue_is_full(&e)
+                        || matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                        ) =>
+                {
+                    continue
+                }
+                result => return result,
+            }
         }
     }
 }

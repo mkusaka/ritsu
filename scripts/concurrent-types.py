@@ -31,7 +31,7 @@ def public_types(root):
         for path in sorted(source.rglob("*.rs")):
             name = path.relative_to(source).as_posix()
             # The parts of the prototype that stand for the system are private.
-            if prefix and name.startswith("sys"):
+            if (prefix + name).startswith("core/sys"):
                 continue
             # Test modules come last. The attribute alone can belong to one item.
             text = re.split(r"#\[cfg\(test\)\]\s*mod \w+ \{", path.read_text())[0]

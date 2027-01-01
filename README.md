@@ -23,7 +23,7 @@ A Rust async runtime built alongside machine-checked specifications. Experimenta
 
 The [docs directory](docs) has notes on individual components.
 
-Ritsu runs standard Rust futures on a local executor or a bounded worker pool. Fixed placement is the default. Opt-in stealing moves only unclaimed jobs. The workspace separates executable scheduling policy from reusable proofs of task lifecycle and memory handoff. A proof about an abstract transition system does not certify the executor or the Rust memory model.
+Ritsu runs standard Rust futures on a local executor or a bounded worker pool. In the [core-switch rehearsal](docs/task-core-stage2.md), workers can resume Send tasks on another thread and share one event queue. Non-Send tasks stay on their local executor. The rehearsal is not a release or an adoption decision. A proof about an abstract transition system does not certify the executor or the Rust memory model.
 
 ## Try it
 
@@ -36,7 +36,7 @@ cargo +stable run --locked -p ritsu --example counter
 cargo +stable bench --locked -p ritsu --bench spawn_join
 ```
 
-Use `LocalExecutor::spawn_local` for a local future, including a non-Send future. Drive it with `run_until` or `tick`. Dropping an attached task requests cancellation. Call `detach` to let it continue while the executor runs. A blocking poll stalls the owner. Use `Runtime::new(workers, capacity_per_worker)` to submit Send futures across worker threads. The roundtrip example combines a task group, a deadline and TCP over loopback. The counter example uses `Runtime::new(4, 32)` and a bounded queue to process 128 requests.
+Use `LocalExecutor::spawn_local` for a local future, including a non-Send future. Drive it with `run_until` or `tick`. Dropping an attached task requests cancellation. Call `detach` to let it continue while the executor runs. A blocking poll stalls the owner. Use `Runtime::new(workers, capacity_per_worker)` to submit Send futures across worker threads, with one limit of `workers × capacity_per_worker`. The roundtrip example combines a task group, a deadline and TCP over loopback. The counter example uses `Runtime::new(4, 32)` and a bounded queue to process 128 requests.
 
 ## Development and cloud setup
 

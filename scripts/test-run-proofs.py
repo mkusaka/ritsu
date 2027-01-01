@@ -96,11 +96,11 @@ class Runner(unittest.TestCase):
 
     def test_selects_kani_by_live_inputs_and_driver(self):
         root = 'scripts/checkers/task_cell.rs'
-        source = 'crates/ritsu-core-proto/src/task/cell.rs'
+        source = 'crates/ritsu/src/core/task/cell.rs'
         self.write(root, f'#[path = "../../{source}"] mod cell;')
         self.write(source, 'mod step;')
-        self.write('crates/ritsu-core-proto/src/task/step.rs', '')
-        for path in (source, 'crates/ritsu-core-proto/src/task/step.rs', 'scripts/bootstrap.sh'):
+        self.write('crates/ritsu/src/core/task/step.rs', '')
+        for path in (source, 'crates/ritsu/src/core/task/step.rs', 'scripts/bootstrap.sh'):
             self.assertEqual(MODULE['select'](self.fresh(), {path}), [root])
         self.assertEqual(MODULE['select'](self.fresh(), {'docs/checkers.md'}), [])
 

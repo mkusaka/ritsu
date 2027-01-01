@@ -1,7 +1,7 @@
 //! Remember a wake until the owner consumes it, regardless of false returns.
 #![feature(proc_macro_hygiene)]
 use vstd::prelude::*;
-#[path = "../src/park_token.rs"]
+#[path = "../../ritsu/src/core/park_token.rs"]
 mod park_token;
 #[path = "../../verus-async/proofs/shared/work.rs"]
 mod work;

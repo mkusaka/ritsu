@@ -135,7 +135,7 @@ Exclude allocator, lock internals, scheduler, timer backend and last-drop fences
 
 ## Evidence and remaining gate
 
-[Five test-only cases](../crates/ritsu-core-proto/src/scope.rs) passed with
+[Five test-only cases](../crates/ritsu/src/core/scope.rs) passed with
 real prototype workers. `accepted` substitutes a future for the socket driver,
 uses immediate admission, and returns the server's scope copy and handle.
 Repeated spawns hit `Full` 128 times after 127 detached children; normal return

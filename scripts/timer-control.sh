@@ -7,16 +7,16 @@ verus=${VERUS:-.tools/verus-x86-linux/verus}
 work=$(mktemp -d .tools/timers.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 tmp=$work/ritsu-core-proto
-mkdir -p "$tmp/proofs/support" "$tmp/src/sys" "$tmp/src/task" "$work/verus-memory/proofs/support"
+mkdir -p "$tmp/proofs/support" "$tmp/src/sys" "$work/ritsu/src/core/task" "$work/verus-memory/proofs/support"
 cp crates/verus-memory/proofs/support/std_specs.rs "$work/verus-memory/proofs/support/"
 cp crates/ritsu-core-proto/proofs/support/requests.rs "$tmp/proofs/support/"
-cp crates/ritsu-core-proto/src/task/requests.rs "$tmp/src/task/"
+cp crates/ritsu/src/core/task/requests.rs "$work/ritsu/src/core/task/"
 cp "$root" "$tmp/proofs/"
-src=crates/ritsu-core-proto/src
-cp -R "$src/timers" "$src/time" "$tmp/src/"
-cp -R "$src/sys/alarm" "$tmp/src/sys/"
+src=crates/ritsu/src/core
+cp -R "$src/timers" "$src/time" "$work/ritsu/src/core/"
+cp -R crates/ritsu-core-proto/src/sys/alarm "$tmp/src/sys/"
 reject() {
-    local copy=$tmp/${source_file#*/ritsu-core-proto/}
+    local copy=$work/${source_file#crates/}
     python3 scripts/mutate.py "$source_file" "$copy" "$1" "$2"
     if "$verus" "$tmp/proofs/timers.rs" "${@:5}" >"$tmp/log" 2>&1 ||
        ! grep -Fq 'verification results::' "$tmp/log" ||
@@ -76,7 +76,7 @@ reject 'if first != p.read()' 'if first == p.read()' 'final(p).value() == offset
 reject 'first.min(stores[i].read_first())' 'first.max(stores[i].read_first())' 'first <= #[trigger]' 'invariant not satisfied'
 reject 'first <= after_begin' 'first < after_begin' 'out == (first <= offset'
 reject 'nanos.min((NEVER - 1)' 'nanos.min(NEVER' 'out == offset(begin, time)'
-source_file=$src/sys/alarm/arm.rs
+source_file=crates/ritsu-core-proto/src/sys/alarm/arm.rs
 reject 'now < at && at <= due' 'now < at' 'final(current).unwrap() <= due'
 reject 'now < at && at <= due' 'now <= at && at <= due' 'final(current).unwrap() == if due'
 reject 'now + DAY' 'due' 'final(current).unwrap() == if due'

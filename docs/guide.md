@@ -37,7 +37,7 @@ is next to your project. Add the protocol crates you need the same way.
 | --- | --- | --- |
 | Run one future | `Runtime::block_on(f)` | `LocalExecutor::new().run_until(f)`, or `Runtime::block_on(f)` |
 | Main function | `#[tokio::main]` | `#[ritsu::main]` or `#[ritsu::main(workers = 4)]`, with the `macros` feature |
-| Start a task | `tokio::spawn(f)` | `runtime.spawn(f)?`, or `Spawner::current()?.spawn(f)?` in a task. It fails when the worker is full |
+| Start a task | `tokio::spawn(f)` | `runtime.spawn(f)?`, or `Spawner::current()?.spawn(f)?` in a task. It fails when the runtime is full |
 | Let it run without a handle | `drop(handle)` | `handle.detach()` |
 | Cancel it | `handle.abort()` | `drop(handle)` or `handle.abort()` |
 | Tasks that are not `Send` | `LocalSet`, `spawn_local` | `LocalExecutor::spawn_local` |
@@ -86,13 +86,14 @@ is next to your project. Add the protocol crates you need the same way.
 ## Run a future and spawn tasks
 
 There is no global runtime. A `LocalExecutor` runs one future on the current
-thread. A `Runtime` owns worker threads for `Send` tasks. Most programs use both.
+thread. A `Runtime` owns worker threads for `Send` tasks, which may resume on
+another worker after a suspension. Use `spawn_local` for thread-affine work.
 
 ```rust
 use ritsu::{LocalExecutor, Runtime};
 
 fn main() -> std::io::Result<()> {
-    // Two workers, each accepting up to 64 unfinished tasks.
+    // Two workers sharing 128 places for unfinished tasks.
     let runtime = Runtime::new(2, 64)?;
     let spawner = runtime.spawner();
 

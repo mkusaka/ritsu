@@ -15,13 +15,16 @@ def refuse(crate, production, proof, wrong, *options, also=(), expected=REFUSED)
     source = (ROOT / crate / production).read_text()
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
         folder = Path(folder)
+        def copy_at(path):
+            return folder / (ROOT / crate / path).resolve().relative_to(ROOT)
+
         for path in (production, proof, *also):
-            (folder / path).parent.mkdir(parents=True, exist_ok=True)
-            (folder / path).write_text((ROOT / crate / path).read_text())
+            copy_at(path).parent.mkdir(parents=True, exist_ok=True)
+            copy_at(path).write_text((ROOT / crate / path).read_text())
 
         def verify(text):
-            (folder / production).write_text(text)
-            return subprocess.run([VERUS, folder / proof, *options], cwd=ROOT, text=True,
+            copy_at(production).write_text(text)
+            return subprocess.run([VERUS, copy_at(proof), *options], cwd=ROOT, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         result = verify(source)

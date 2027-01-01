@@ -4,6 +4,12 @@ Do the security bugs that Tokio, smol and their dependencies fixed exist in
 Ritsu? This page answers that for `ritsu`, `ritsu-core-proto` (the new core,
 `proto` below, not published) and `ritsu-compat`.
 
+The verdicts below record the audit before the public switch. On the
+[step 1 rehearsal](task-core-stage2.md), public RemoteTask, timers and native
+sockets use the moving core, so fixed-only fixture results are not evidence
+for them. The [handoff ledger](audit-rehearsal.md) distinguishes those
+cases from checks on shared or moved production source.
+
 The [two-year follow-up](upstream-fixes.md#runtime) adds changelog cases,
 including the blocking pool hangs in Tokio #8057 and #8408. Counts below
 refer to the original comparison.

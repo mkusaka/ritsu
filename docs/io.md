@@ -36,33 +36,33 @@ from the peer.
 
 ## Registration proof boundary
 
-Readiness means retry, not success. The [retry loop](../crates/ritsu/src/io/readiness.rs)
-tries the nonblocking operation, subscribes on `WouldBlock`, then tries
-again before sleeping. The recheck covers an edge before subscription.
-The opt-in [retained-readiness trial](readiness-loop.md#retaining-a-miss-across-enrollment)
-lets native async waits validate that miss instead of repeating the syscall.
-A terminal driver error can end the wait. Do not switch a descriptor back to
-blocking mode through an alias.
+Readiness means retry, not success. The [native attempt loop](../crates/ritsu/src/core/source/attempt.rs)
+can answer a poll from its record of prior events, but a marked read must
+attempt the operation before returning an unobserved `Pending`. Registration
+and the event generation checks prevent a cached miss from consuming a later
+edge. A terminal driver error can end the wait. Do not switch a descriptor
+back to blocking mode through an alias.
 
 For [hand-written polls](../crates/ritsu/src/io/polling.rs), retain one
 `PollState` per concurrent task and descriptor. Read and write registrations
 are separate. Repolling updates the waker. Dropping the state cancels the
 wait, not an operation that already succeeded.
 
-The [readiness proof](../crates/ritsu/proofs/readiness.rs) checks token and
-listener decisions, not the kernel. The [Loom model](../crates/ritsu/loom/tests/readiness.rs)
-checks an edge racing subscription. See also [socket tests](../crates/ritsu/tests/readiness.rs)
-and the [proof record](record/io.md#registration-proof-boundary).
+The [moving-core readiness proofs](core-readiness-proof.md) check selected
+registration, publication and receipt operations, not the kernel or the
+whole transport. See also the [public socket tests](../crates/ritsu/tests/readiness.rs).
+The [fixed-core proof record](record/io.md#registration-proof-boundary) does
+not certify the new implementation.
 
 ## Linux placement decision
 
-The [Runtime builder](../crates/ritsu/src/runtime/builder.rs) defaults to
-`IoDriver::Worker`, not the dedicated reactor used as the baseline in the
-[placement experiments](record/io.md#linux-placement-decision). Workers
-wait for sockets and timers when idle. A plain [LocalExecutor](../crates/ritsu/src/executor.rs)
-uses the reactor thread. A worker that cannot create its queue also falls
-back. See [driver ownership and fallback](driver.md). Progress depends on
-the driver running and tasks returning from poll.
+A runtime uses one shared queue for readiness and timers; a local executor
+drives its own lazy queue. Foreign waits without a Ritsu driver use the
+process queue. `IoDriver` is a compatibility spelling, not a selection.
+Worker runtime setup reports queue creation failure instead of silently
+switching drivers. Progress depends on the driver running and tasks returning
+from poll. The [earlier placement experiments](record/io.md#linux-placement-decision)
+and the following fixed-core registration measurements are historical.
 
 ### Borrowed Linux readiness registrations
 

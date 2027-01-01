@@ -15,7 +15,7 @@ channel/rendezvous.rs  Sender, Receiver  check handoff::rendezvous
 channel/retry_role.rs  RetryRole  none 2026-12-27 Internal, public for the proofs
 channel/suspension.rs  Suspended  none 2026-12-27 Internal, public for the proofs
 diagnostics.rs  Snapshot  none 2026-12-27 Counters
-executor.rs  Cancelled, Task, LocalExecutor  none 2026-12-27 Open. The task core may replace it, and its prototype has checks of its own
+executor.rs  Cancelled, Task, LocalQueue  none 2027-01-01 LocalQueue drives source and timer waits for LocalExecutor. The dispatch and local park tests exercise remote notifications.
 files.rs  Rejected, Completion, Operation, Handle, Driver  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 fs.rs  FileSystem, File, PositionError  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 future.rs  Fuse, __JoinBranch  none 2026-12-27 Each belongs to one task
@@ -26,7 +26,6 @@ io/kqueue.rs  Async  none 2026-12-27 Open. Needs a simulated driver, and the pre
 io/linux.rs  Async  none 2026-12-28 Open. Needs a simulated driver, and the present driver cannot use one
 io/polling.rs  PollState  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 io/test_clock.rs  TestClock, AutoAdvanceHold  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
-io/time.rs  Timer  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 internal.rs  Labels  none 2026-12-28 The names of one thread, which others read under the lock. tests/diagnostics.rs of the prototype checks what they see
 mailbox.rs  Sender, Receiver  check mailboxes::mailbox
 primitives.rs  Event, Listener  check meeting::event
@@ -61,9 +60,11 @@ time/rate.rs  RateLimiter  check rate::rate
 uring.rs  Completion, Rejected, Operation, Handle, Recovery  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
 uring.rs  Driver, RecoveryDetails, RecoveryStatus, Retirement  none 2026-12-28 Open. Needs a simulated driver, and the present driver cannot use one
 uring/budget.rs  RingBudget  none 2026-12-27 Open. Needs a simulated driver, and the present driver cannot use one
+runtime/public.rs  NoRuntime, RunningWorker, ShutdownTimeout  none 2027-01-01 Value-only reports. Shutdown tests check the identities and diagnostics of stuck workers.
+runtime/public.rs  RemoteTask  none 2027-01-01 Wraps the moving core Handle. Public join and spawn tests cover result and cancellation on this path.
 core/closing.rs  Phase, Roll, Toll, Alone, Bell, Done  check closing_check::closing
 core/closing.rs  Exits  none 2026-12-29 It waits for threads and has no result to compare. tests/shutdown.rs, shutdown_shuttle.rs and blocking_wakers.rs run it
-core/executor.rs  LocalExecutor  none 2026-12-30 Single-owner polling. local_park models remote publication; local_executor and removal_during_delivery test migration and service, not a sequential call specification
+core/executor.rs  LocalExecutor, Poller  none 2027-01-01 Single-owner polling. local_park models remote publication; local_executor and removal_during_delivery test migration and service, not a sequential call specification.
 core/group.rs  JoinSet  check group_check::join_set
 core/group.rs  TaskGroup, DetachOnDrop  none 2026-12-28 Each belongs to one task. tests/groups.rs runs them, and tests/task_loom.rs an abandoned wait
 core/readiness.rs  Readiness, Seen, Signs, Ticket  check readiness_check::receivers
@@ -77,3 +78,6 @@ core/term.rs  Term, Over  check term_check::term
 core/task.rs  Handle, AbortHandle  check group_check::join_set
 core/task.rs  Later  none 2026-12-29 A list with one owner
 core/task.rs  Runnable, Reference  none 2026-12-28 Histories, Loom and a proof check them
+
+io/time.rs  Timer  none 2026-12-27 Fixed-core timer kept as source for the before-swap checks.
+runtime/public.rs  Spawner, Runtime, TaskGroup  none 2027-01-01 Public adapters exercise the moving core; runtime and shutdown tests check their lifetime and admission behavior.

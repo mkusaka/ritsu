@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "../../crates/ritsu/src/permit_steps.rs"]
 mod credit;
-#[path = "../../crates/ritsu-core-proto/src/room/line.rs"]
+#[path = "../../crates/ritsu/src/core/room/line.rs"]
 mod seats;
 #[path = "../../crates/verus-memory/src/storage.rs"]
 mod storage;
@@ -174,4 +174,9 @@ fn arena_layout() {
     *first.get_mut(live).unwrap() = b;
     assert_eq!(first.remove(live), Some(b));
     assert_eq!(second.remove(other), Some(b));
+}
+
+// The proof harness supplies these modules at its root.
+mod moving_core {
+    pub(crate) use crate::*;
 }

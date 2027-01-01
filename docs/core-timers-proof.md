@@ -1,7 +1,7 @@
 # Timers of the new core
 
 The unit of delivery is one registration, not a task or a distinct waker.
-[Timers](../crates/ritsu-core-proto/src/timers.rs) names it by store and
+[Timers](../crates/ritsu/src/core/timers.rs) names it by store and
 `(Instant, serial)`. There is no reusable slot or in-place deadline reset.
 A moved [sleep](../crates/ritsu-core-proto/src/source.rs) renews the waker
 in its original store. A new registration can use another store. Cancellation
@@ -21,7 +21,7 @@ cannot recall an already detached waker; the receiving task must recheck time.
 ## One store
 
 The [root](../crates/ritsu-core-proto/proofs/timers.rs) checks the ordinary
-[queue operations](../crates/ritsu-core-proto/src/timers/queue.rs). `new`
+[queue operations](../crates/ritsu/src/core/timers/queue.rs). `new`
 establishes `valid`: the tree is well formed, each live serial lies in
 `1..=last` and exactly a nonempty store holds a count token. Each add raises
 `last`, inserts a fresh pair and publishes the minimum. Renew swaps only a
@@ -52,7 +52,7 @@ locks of renew with a fixed clock and distinguishable observers.
 
 `empty` and `step` establish and preserve the tree, count, retirement and
 publication invariants for an arbitrary sequence of successful store operations.
-The [publication and scan](../crates/ritsu-core-proto/src/timers/deadline.rs)
+The [publication and scan](../crates/ritsu/src/core/timers/deadline.rs)
 use `u64::MAX` only for empty. The largest finite offset is one less. `service`
 shows that a registration present at the sample and still live and due at the
 lock cannot be skipped, even if other registrations changed in between. The
@@ -81,7 +81,7 @@ of an armed alarm. `registration_during_scan` failed on both the Loom alarm
 and the native token path before the change. A second native test exercises
 saturation where the instant exists.
 
-After publishing, [hasten](../crates/ritsu-core-proto/src/timers/deadline.rs)
+After publishing, [hasten](../crates/ritsu/src/core/timers/deadline.rs)
 selects the other worker holding the role, if any. A movable alarm scans
 again under its lock, including when another update has just expired. Other
 queues request a token. A later holder scans after taking the role. No
@@ -158,7 +158,7 @@ only with evidence from that workload.
 
 ## Range and limits
 
-[Deadline construction](../crates/ritsu-core-proto/src/time/range.rs) preserves
+[Deadline construction](../crates/ritsu/src/core/time/range.rs) preserves
 every representable sum. On overflow it uses the existing 100-year fallback;
 if that also overflows, the search maintains a representable lower endpoint
 and an unrepresentable upper endpoint until they are 1 ns apart. `far`
@@ -170,10 +170,10 @@ monotonic time. The machine tests use real `Instant` arithmetic.
 
 ## From a due position to a request
 
-[detach](../crates/ritsu-core-proto/src/timers/detach.rs) owns the store
+[detach](../crates/ritsu/src/core/timers/detach.rs) owns the store
 guard. Its contract preserves the call log and gives `cut`, the exact prefix
 and future-only remainder from `fire`. Rust releases the guard at return.
-`dispatch` composes that step with the [production scratch drain](../crates/ritsu-core-proto/src/task/requests.rs).
+`dispatch` composes that step with the [production scratch drain](../crates/ritsu/src/core/task/requests.rs).
 The loop maintains `calls + remaining == incoming_calls + input`. Only the
 [one-line wake boundary](tcb.md#waker-identity-is-not-a-call-receipt) earns a
 request. The vector ends empty; its capacity stays with the driver.

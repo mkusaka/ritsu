@@ -3,7 +3,7 @@ use std::fmt;
 /// Why a submission was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnErrorKind {
-    /// Every eligible worker is at capacity. A later attempt may succeed.
+    /// The shared task limit has been reached. A later attempt may succeed.
     Full,
     /// The runtime is shutting down. Later attempts fail as well.
     Closed,
@@ -43,7 +43,7 @@ impl<F> SpawnError<F> {
         self.kind
     }
 
-    /// Every eligible worker was at capacity.
+    /// The shared task limit was reached.
     pub fn is_full(&self) -> bool {
         self.kind == SpawnErrorKind::Full
     }

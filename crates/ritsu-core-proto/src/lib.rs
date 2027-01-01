@@ -8,6 +8,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod base;
+#[path = "../../ritsu/src/core/closing.rs"]
 pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]
 mod coop {
@@ -25,43 +26,64 @@ mod future {
 }
 #[cfg(not(ritsu_model))]
 mod executor;
+#[path = "../../ritsu/src/core/group.rs"]
 pub mod group;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod io;
+#[path = "../../ritsu/src/core/local.rs"]
 pub mod local;
 #[cfg(not(ritsu_model))]
 pub use executor::LocalExecutor;
+#[path = "../../ritsu/src/core/marks.rs"]
 mod marks;
 #[cfg(feature = "counters")]
 pub mod metrics;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod net;
+#[path = "../../ritsu/src/core/park.rs"]
 mod park;
+#[path = "../../ritsu/src/core/place.rs"]
 pub mod place;
+#[path = "../../ritsu/src/core/probe.rs"]
 mod probe;
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/process.rs"]
 pub mod process;
+#[path = "../../ritsu/src/core/readiness.rs"]
 pub mod readiness;
+#[path = "../../ritsu/src/core/room.rs"]
 pub mod room;
 pub mod runtime;
+#[path = "../../ritsu/src/core/scope.rs"]
 pub mod scope;
 #[cfg(all(unix, not(ritsu_model)))]
 #[path = "../../ritsu/src/signal.rs"]
 pub mod signal;
+#[path = "../../ritsu/src/core/slab.rs"]
 mod slab;
 pub mod source;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod split;
+#[path = "../../ritsu/src/core/state.rs"]
 pub mod state;
 pub mod supervise;
 mod sys;
+#[path = "../../ritsu/src/core/task.rs"]
 pub mod task;
+#[path = "../../ritsu/src/core/term.rs"]
 pub mod term;
+#[path = "../../ritsu/src/core/time.rs"]
 pub mod time;
+#[path = "../../ritsu/src/core/timers.rs"]
 mod timers;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod udp;
 #[cfg(all(unix, not(ritsu_model)))]
 pub mod unix;
+#[path = "../../ritsu/src/core/waiters.rs"]
 mod waiters;
+
+// Namespace used by the same sources under ritsu/src/core.
+mod moving_core {
+    pub(crate) use crate::*;
+}

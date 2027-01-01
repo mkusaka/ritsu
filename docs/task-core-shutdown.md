@@ -68,7 +68,7 @@ from what the shared functions prove; do not infer API success from D alone.
 ## Results and remaining checks
 
 [Verus](../crates/ritsu-core-proto/proofs/closing.rs) includes the
-[production methods](../crates/ritsu-core-proto/src/closing_steps.rs).
+[production methods](../crates/ritsu/src/core/closing_steps.rs).
 The shared phase decoder and worker decisions distinguish graceful `Refusing`
 from immediate `Stopping`. `after_stop` checks the four discriminants and
 proves that any observation at or above E1 stops polling and leaves normal
@@ -78,7 +78,7 @@ it is not a proof of atomic visibility or callback delivery. A worker can
 still finish a turn it chose before seeing E1.
 
 The proof supplies the roll field declarations and includes the production
-[slab](../crates/ritsu-core-proto/src/slab.rs), including free-list reuse.
+[slab](../crates/ritsu/src/core/slab.rs), including free-list reuse.
 Ending implies refusal; once refusing, `left` equals the number of occupied
 slots. Each arbitrary update preserves this invariant. The recount handles
 holes, and a portion covers a strictly ordered prefix of the remaining live
@@ -107,7 +107,7 @@ sealed roll to zero under fair service and the scope of the adapter checks.
    deadline.
 
    **F1: proved when the token can be made.** `Running::end` in
-   [rights.rs](../crates/ritsu-core-proto/src/task/rights.rs) makes a
+   [rights.rs](../crates/ritsu/src/core/task/rights.rs) makes a
    `Retired` and hands it to `Schedule::finished`. Implementations that overrode
    `finished(&self)` must now implement `finished(&self, retired: Retired)`;
    the default still returns an empty `Later`. The

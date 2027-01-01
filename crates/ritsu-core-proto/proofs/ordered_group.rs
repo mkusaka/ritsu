@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use vstd::prelude::*;
 use std::{collections::VecDeque, future::Future};
-#[path = "../src/group/ordered.rs"]
+#[path = "../../ritsu/src/core/group/ordered.rs"]
 mod ordered;
 fn main() {}
 

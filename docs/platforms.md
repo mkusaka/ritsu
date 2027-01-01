@@ -1,5 +1,7 @@
 # Platform support
 
+The fixed-driver rows below describe the control. On the [switch rehearsal](task-core-stage2.md), Linux and macOS use the shared native queue; other targets retain their socket fallback. Cross-compiles do not substitute for the native replacement gates.
+
 This page lists what each target has and which CI job checks it. A feature
 without a CI job is not claimed as supported.
 

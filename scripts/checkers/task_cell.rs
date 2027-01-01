@@ -1,6 +1,6 @@
 //! Kani checks the native pointer adapter, not the right to acquire it.
 #![allow(dead_code)]
-#[path = "../../crates/ritsu-core-proto/src/task/cell.rs"]
+#[path = "../../crates/ritsu/src/core/task/cell.rs"]
 mod cell;
 #[path = "../../crates/ritsu/src/sys/native.rs"]
 mod sys;
@@ -18,4 +18,9 @@ fn replace_one_waker_slot() {
     assert_eq!(next.replace(None), new);
     assert_eq!(next.replace(None), None);
     assert_eq!(cell::Owned::new(&slots[1 - i]).replace(None), old[1 - i]);
+}
+
+// The proof harness supplies these modules at its root.
+mod moving_core {
+    pub(crate) use crate::*;
 }

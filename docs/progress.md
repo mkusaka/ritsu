@@ -5179,3 +5179,31 @@ The regression holds the transport open after the dispatcher completes. It
 failed with the dispatcher-only wait restored and passed with the repair.
 The local shared-queue smoke checked 720 replies across all three arms
 without timing them. Next: rerun the smoke and correctness gates on one revision.
+
+## 2027-01-01 — Public shared-core rehearsal, step 1
+
+The [public adapter](../crates/ritsu/src/runtime/public.rs) wires the shared
+candidate without adding an accept scope or changing advisory retry to a
+reservation. The first adapter could take back a promised seat, but it lost
+the old waiter's position and failed the rearm and callback-forwarding tests.
+The rehearsal instead keeps the existing advisory vacancy queue with the new
+runtime-wide stock. Its release fence and the public submission boundary
+are not covered by the candidate's hot-loop comparison or its timing results.
+
+Against `a7e91fa6`, normalize paths, formatting and the measured shared arm
+(no owned queues, wake slot, split wait or one-CPU yield; 100 fast looks).
+Thirty-five runtime and four lookout bodies, plus patrol, arming, marks,
+kqueue, task, task delivery and timer source files matched. This is a source
+comparison of the selected scheduler code, not an assembly comparison of the
+public wrapper or an end-to-end proof.
+
+On stable 1.101.0 on macOS, 204 public library tests, 110 prototype library
+tests, seven public advisory-wait tests and the new blocked-poll help test
+passed. The protocol sweep's failing test was the fixed Hyper worker-affinity
+assertion. The initial public runtime sweep also found fixed-only tests and
+an assertion on secondary panic-payload disposal order. Those tests remain
+visible; old driver-stop fixtures still name the retired internal hooks.
+Named moved Verus roots and timer negative controls passed. Cross-builds
+checked macOS, Linux x64 and Windows x64 libraries, not native execution on
+the latter two. Next: review the failing contracts and outstanding coverage
+before any deletion or adoption.

@@ -9,7 +9,13 @@ existing defaults still require approval. The earlier plan, both cores
 behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
-The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime has not switched.
+On the step 1 rehearsal branch, the public runtime now names the shared
+candidate and `LocalExecutor` drives its own lazy queue. This is not an
+adoption decision. Fixed sources and checks remain available for the
+[coverage review](task-core-swap-checks.md#coverage-to-carry-over). Only the
+shared arm is wired; the prototype stays available as a measurement and
+model control until that review. The descriptions of earlier rehearsals
+below are historical.
 
 ## Conditions
 
@@ -45,7 +51,9 @@ new core automatically cancel even detached connection work and impose a
 900-second lifetime, including upgrades and long transfers, rather than keep
 today's independent child lifetimes and one-hour HTTP/1 reuse check?
 
-**Recommend yes after integration tests and the performance gate**, with one
+The step 1 branch does not change this behavior. [The accepted connection
+future](../crates/ritsu-http/src/serve.rs) is the point where to attach the
+scope if approved. **Recommend yes after integration tests and the performance gate**, with one
 scope per accept, 128 tasks including the driver, one queued or running job
 and 16 MiB of explicitly charged storage. Keep the call unchanged. Report
 stuck work rather than promise preemption. The [design, alternatives, costs
@@ -176,7 +184,11 @@ that seat: the [FIFO bound](core-park-proof.md#retry-admission) is independent
 of immediate traffic, but the waiter can hold its seat indefinitely by neither
 polling nor dropping it. Other free seats remain available. The
 [refused trial and its repair](progress.md#capacity-handoff-during-waker-replacement)
-do not decide the public behavior.
+do not decide the public behavior. Public `spawn` still takes any free
+seat. [`RetryAdmission`](../crates/ritsu/src/runtime/public.rs) notifies a
+waiter to retry rather than charging its seat before it polls. Adopting the
+reserved policy would move that adapter to `retry_seat`; it would also change
+the progress of an immediate submission racing a notified waiter.
 
 ## What falls away from the earlier plan
 
