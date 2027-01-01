@@ -556,7 +556,7 @@ opt-in; each step brings its own tests, proof boundary and decision log entries.
 | 4 | HPACK decoder and literal encoder, vectors, budget proofs and fuzzing | 2,000 |
 | 5 | Stream machine, field checks, limits, credit proofs and trace simulator | 2,500 |
 | 6 | Scoped mailbox and driver on simulated transport, race and cleanup checks | 1,600 |
-| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm. Before exposure, verify [connection-age drain](http2-api.md#limits-that-applications-meet): GOAWAY, no admission after expiry, and an already-admitted stream can finish under its own limits | 1,200 |
+| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm. [Connection-age drain](http2-api.md#limits-that-applications-meet) is in the driver: GOAWAY, no admission one round trip after expiry, and an already-admitted stream finishes under its own limits | 1,200 |
 
 ## Questions for the owner
 

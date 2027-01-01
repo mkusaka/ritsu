@@ -5387,6 +5387,28 @@ result. It depends on OS loopback, the present scheduler and the locked
 libraries. Next: run the same suite on the signature-preserving core switch;
 review rejection diagnostics before freezing the API.
 
+## 2027-01-02 — The private HTTP/2 driver retires old connections
+
+At `max_connection_age` the driver sends GOAWAY with the largest stream ID and a
+PING, and on the reply or 10 s later the final GOAWAY. Proved: the two deadlines
+and the cut, for any state of the stream machine ([proof](http2-output-proof.md#connection-age)).
+Tested only: a client that crosses the notice is served, and one that never
+answers and keeps sending requests, resets, PING, SETTINGS and WINDOW_UPDATE is
+closed by the age plus 10 s, 300 s, a patrol and `drain_timeout` (virtual time).
+The `h2_driver` fuzz target now reaches the notice and the cut, with the rule that
+the server sends that one PING behind it. Trusted: the clock, wake delivery,
+handlers that return from a poll. No timing was measured.
+
+[Instruction counts](https://github.com/mkusaka/ritsu/actions/runs/53204546825)
+(`perf/h2_count.py`, Linux ARM64, stable 1.101.0, `a89fb573` against `ed66420e`,
+one run), late slope per request before and after: `get1-serial` 35,442 and
+35,585, `get30-serial` 57,893 and 58,076, `reply1k-serial` 39,489 and 39,804,
+`post16k-serial` 48,752 and 50,031, `get1-train` 27,477 and 27,854,
+`burst100-window` 30,968 and 30,674. The serial GETs rose by 0.3 to 0.8%. The
+last three are within what this count has varied between identical sources, so
+no difference is established for them. Open before exposure:
+[unread bodies](http2-window-sharing.md) and the owner's [questions](http2-design.md#questions-for-the-owner).
+
 ## 2027-01-02 — Record the core replacement trials
 
 Keep the fixed runtime. [Stage 1](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)

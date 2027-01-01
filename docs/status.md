@@ -44,8 +44,7 @@ See the [next experiments](task-core-shards.md#next-experiments) and [roadmap](p
 
 | Problem | Effect | State |
 | --- | --- | --- |
-| Unread HTTP/2 bodies can exhaust the shared receive window | Independent stream progress can stall | Open, see the [receive-window tradeoff](http2-window-sharing.md) |
-| A hostile HTTP/2 client can keep its connection indefinitely | The private driver limits stream age, but a new stream can follow | Implement [one-hour GOAWAY and drain](http2-api.md#limits-that-applications-meet) before making the driver public |
+| Unread HTTP/2 bodies can exhaust the shared receive window | Siblings are cancelled after 30 s behind unread whole uploads, or stall until unfinished holders are | Open, [proposal](http2-window-sharing.md#proposal) for the owner |
 | Connection age does not end active exchanges, upgraded sessions or detached work | HTTP/1.1 has phase limits but no whole-exchange deadline; private HTTP/2 has phase limits and a separate 300 s stream deadline | [Header, body, idle and write limits, and what stays unbounded](accept-scope.md#what-is-bounded-today) |
 | WebSockets leave the HTTP connection limit | After the handoff the HTTP server no longer counts them. A test holds five at a limit of two | Open. The proposal is a [permit of the application](task-core-swap-checks.md#websocket-handoff-limit) that moves with the socket |
 | Uses that need care, limits still to come | See the page | [Design review](security-design.md) |

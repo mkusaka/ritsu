@@ -34,6 +34,9 @@ impl Millis for ritsu::sim::Clock {
     }
 }
 
+/// The payload of the PING that times the round trip of a retiring connection.
+const AGE_PING: [u8; 8] = *b"ritsuage";
+
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -167,6 +170,8 @@ pub(crate) struct Driver<S> {
     pub tasks: JoinSet<Key>,
     goaway: Option<u32>,
     stopped: bool,
+    age: routes::Age,
+    ponged: bool,
     alternate: bool,
     return_credit: bool,
     pub frames: usize,
@@ -186,6 +191,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
             tasks: spawner.join_set(),
             goaway: None,
             stopped: false,
+            age: routes::Age::Young(u64::MAX),
+            ponged: false,
             alternate: false,
             return_credit: false,
             frames: 0,
@@ -263,6 +270,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
             };
             let reset = matches!(f.payload, Payload::Reset(_)).then_some(f.stream);
             let data = matches!(f.payload, Payload::Data(_));
+            self.ponged |=
+                f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);
             let (action, fields) = self.streams.receive(f, charge.is_some())?;
             match action {
                 Action::None if let Some(id) = reset => {
@@ -441,6 +450,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
         ) {
             routes::First::GoAway(last) => {
                 self.wire.goaway(last, Error::NoError);
+                if last == routes::NOTICE {
+                    self.wire.send(6, 0, 0, &AGE_PING);
+                }
                 return Ok(true);
             }
             routes::First::Control(action) => {
@@ -632,6 +644,14 @@ impl<S: PollRead + PollWrite> Driver<S> {
             self.reset(id, e);
         }
         self.input(cx, now)?;
+        routes::retire(
+            &mut self.age,
+            &mut self.streams,
+            &mut self.stopped,
+            &mut self.goaway,
+            now,
+            std::mem::take(&mut self.ponged),
+        );
         if self.wire.pos == self.wire.end {
             self.launch(handler)?;
         }
@@ -712,6 +732,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
         F: Future<Output = Result<(), ()>> + Send + 'static,
     {
         self.configure(&config.connection);
+        // The same age as on HTTP/1.1, from the start of the connection.
+        let mut age = Some(millis(config.connection.max_connection_age));
         let mut grace = None;
         let mut clean = false;
         let mut timer = pin!(None);
@@ -729,6 +751,9 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 }
                 if routes::expired(now, grace, config.abort.is_cancelled()) {
                     break Err(Error::Cancel);
+                }
+                if let Some(age) = age.take() {
+                    self.age = routes::Age::Young(now.saturating_add(age));
                 }
                 let turn = poll_fn(|cx| {
                     if self.step(cx, now, &handler)? {
@@ -768,6 +793,12 @@ impl<S: PollRead + PollWrite> Driver<S> {
                 {
                     break Ok(());
                 }
+                // Retired by age and every stream has ended: nothing is owed. What is still
+                // unwritten answers the peer, which must not keep the connection with it.
+                if matches!(self.age, routes::Age::Cut) && self.live.is_empty() {
+                    let drain = millis(config.connection.drain_timeout);
+                    grace.get_or_insert(now.saturating_add(drain));
+                }
                 // At most two completions and one input/output turn per poll.
                 if std::mem::take(&mut reaped) && !self.tasks.is_empty() {
                     ritsu::coop::yield_now().await;
@@ -798,7 +829,8 @@ impl<S: PollRead + PollWrite> Driver<S> {
                         let due = now
                             .saturating_add(1000)
                             .min(wire_due)
-                            .min(grace.unwrap_or(u64::MAX));
+                            .min(grace.unwrap_or(u64::MAX))
+                            .min(routes::age_due(self.age, self.stopped));
                         let bound = if now < alarm { due.min(alarm) } else { due };
                         let due = self.streams.deadline(self.pace.0, self.pace.1, bound);
                         if now >= alarm || due < alarm {

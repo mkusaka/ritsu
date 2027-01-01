@@ -41,18 +41,43 @@ These values are **fixed**. No field changes them:
 | Whole stream, from its request head to the end of the response | **300 s** | Reset with CANCEL. A longer download or upload is cut, however fast it is |
 | One upload, even with `max_body_bytes = None` | 4 GiB less 1 byte | Reset with CANCEL |
 | Preface, one frame, one field block, reply to our SETTINGS | 10 s each | Connection ends |
+| Reply to the PING behind the first GOAWAY of an old connection | 10 s | The last stream is fixed |
 | Concurrent streams, handlers | 100, 127 | More are refused |
 | Queued output | 32 KiB per stream, 1 MiB per connection | The sender waits |
 | Protocol memory of a connection | 16 MiB | New work is refused |
 
 `body_total_timeout`, `header_timeout`, `max_drain_bytes` and the parser
-`limits` have no effect on HTTP/2. The private driver also ignores
-`max_connection_age` today, so successive streams can keep the connection's
-[seat indefinitely](overload.md#how-long-a-connection-keeps-its-seat).
-**Before public exposure**, honor `max_connection_age` (one hour by default):
-send GOAWAY, refuse new streams at that age and let admitted streams finish
-under their existing limits. Age alone does not stop an admitted stream or
-cancel detached work. See the [connection decision](accept-scope.md).
+`limits` have no effect on HTTP/2.
+
+`max_connection_age` (one hour by default) means what it means on HTTP/1.1:
+the connection takes no new work after that age, and no running exchange is cut
+for it. It counts from the driver's first turn, which starts with the connection, and no
+second setting exists.
+The driver follows the graceful shutdown of
+[RFC 9113, section 6.8](https://www.rfc-editor.org/rfc/rfc9113#section-6.8):
+
+1. At the age it sends GOAWAY with last stream 2³¹−1 and NO_ERROR, then a PING.
+   Streams are still admitted, so a request that left before the notice arrived
+   is served.
+2. On the reply to that PING, or 10 s after the notice, it sends GOAWAY with the
+   last admitted stream. Later streams are ignored. The client may repeat them,
+   as they reached no handler.
+3. Admitted streams finish under their own limits, the 300 s stream age among
+   them. With no stream left the connection closes. It waits at most
+   `drain_timeout` to write what it still owes the peer, which is only control
+   frames, and then discards input for at most `drain_timeout` as every close
+   does. A peer that does not take those bytes in that time loses the socket at
+   once, without that discard.
+
+No frame of the peer moves either deadline: a request, reset, PING, SETTINGS or
+WINDOW_UPDATE can only reach the one fact that the PING was answered, which
+shortens the round trip. The connection therefore ends by the age plus 10 s,
+300 s, one 1 s patrol of the parked driver and `drain_timeout`, plus the
+scheduling and the joining of cancelled handlers. A handler that never returns
+from a poll is outside that bound. The [machine proof](http2-output-proof.md#connection-age)
+covers the two deadlines and the cut; the bound as a whole is
+[tested](../crates/ritsu-http/src/h2/acceptance.rs), not proved. Age does not
+cancel detached work, see the [connection decision](accept-scope.md).
 
 Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
