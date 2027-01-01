@@ -46,7 +46,7 @@ SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
         "dispatch-cuts", "ring-prefix-cuts", "subscription", "driver-token", "drive-proof",
-        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "tls-links", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof", "gapclose-control",
+        "process-proof", "vacancy-proof", "shutdown-proof", "duty-proof", "queue-proof", "room-proof", "token-proof", "readiness-proof", "tls-links", "children-proof", "rights-proof", "place-proof", "closing-proof", "scopes-proof", "http-client-proof", "http-server-proof", "http-links", "gapclose-control",
     )),
     "crates/verus-memory/check-arena.py",
 ]

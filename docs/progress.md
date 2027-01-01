@@ -4982,3 +4982,17 @@ module-only edit reruns the TLS checks and passes for the harmless edit.
 This checks cache invalidation, not any TLS protocol property. Complete proof
 results still depend on the verifier and its dependency report. Next: run
 full Checks with both layers of reuse disabled on the merged TLS and HTTP links.
+
+## 2027-01-01 — HTTP/1 adapter links
+
+`python3 scripts/http-links.py` checks production text of the
+[pool checkout and client exchange](http-client-proof.md#production-adapter-links)
+and of [server keep-alive](http-server-proof.md#production-adapter-links) with
+Verus and rejects 25 wrong edits. No production code changed. The
+[body deadline](http-deadlines.md#review-follow-up) is now stated as one
+cooperative budget after expiry and tested as that bound.
+
+Trusted: streams, parser, connector, kernel `WouldBlock`, Rust ownership and
+destructors, and the source cuts, which only compare text. Not linked: HTTP/2,
+WebSocket, TLS and the lowering of `async`. Next: a fixed row for the
+observation assumptions once that page is merged.
