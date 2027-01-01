@@ -171,10 +171,11 @@ async fn quota<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>) -> Result<(), Err
 
 For a GET, finish the response after EOF. For a PUT, write to a temporary
 file and publish it only after success. `Exchange` has its own methods;
-`Transfer` handles short slice writes without calling `File::write_all(Vec<u8>)`.
+`File::write_all` copies each borrowed chunk into a file job. Cancelling the
+upload does not roll back a write to the temporary file.
 
 ```rust
-use ritsu::{fs::File, io::{AsyncRead, AsyncWrite, Transfer}};
+use ritsu::{fs::File, io::{AsyncRead, AsyncWrite}};
 use ritsu_http::{Error, Exchange, proto::{Headers, Status}};
 
 async fn download<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>, mut file: File<'_>)
@@ -189,13 +190,13 @@ async fn download<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>, mut file: File
     ex.finish().await
 }
 
-async fn upload<S: AsyncRead + AsyncWrite>(ex: &mut Exchange<S>, file: &mut File<'_>)
+async fn upload<S: AsyncRead + AsyncWrite>(ex: &mut Exchange<S>, file: &File<'_>)
     -> Result<(), Error> {
     let mut buf = [0; 8192];
     loop {
         let n = ex.read(&mut buf).await?;
         if n == 0 { return Ok(()); }
-        Transfer::new(&buf[..n]).write_all(file).await?;
+        file.write_all(&buf[..n]).await?;
     }
 }
 ```

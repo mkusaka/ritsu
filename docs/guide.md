@@ -315,7 +315,7 @@ fn main() -> std::io::Result<()> {
 
     LocalExecutor::new().run_until(async {
         let file = fs.create(&path).await?;
-        file.write_all(b"hello".to_vec()).await?;
+        file.write_all(b"hello").await?;
         file.sync_all().await?;
         file.close().await?;
         assert_eq!(fs.read(&path).await?, b"hello");
@@ -328,7 +328,9 @@ fn main() -> std::io::Result<()> {
   drained and shut down.
 - Operations wait when the queue is full. The capacity bounds queued work, not the
   number of callers.
-- A cancelled operation may still happen. An admitted `read_owned` or
+- `write_all(&[u8])` copies into the file job; `write_all_owned(Vec<u8>)`
+  transfers the vector without copying. A cancelled write may still happen;
+  inspect the file before retrying. An admitted `read_owned` or
   `read_vectored` can advance the cursor and lose the data. `AsyncRead::read`
   seeks back on cancellation, which cannot recover bytes on a pipe.
 - `File` borrows the `FileSystem`. A spawned task can own a file opened through

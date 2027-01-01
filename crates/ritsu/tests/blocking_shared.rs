@@ -139,7 +139,7 @@ fn files_and_names_need_no_private_pool() {
         // The file borrows a static, so a spawned task can own it.
         let fs = FileSystem::shared();
         let file = fs.create(&name).await?;
-        file.write_all(b"shared".to_vec()).await?;
+        file.write_all(b"shared").await?;
         let owned = file.write_owned(b"!".to_vec()).await?;
         assert_eq!((owned.0, owned.1?), (b"!".to_vec(), 1));
         file.close().await?;
