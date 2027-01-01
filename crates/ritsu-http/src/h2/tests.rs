@@ -138,6 +138,9 @@ impl PollWrite for Socket {
         v: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         self.vectors += 1;
+        if self.write_over {
+            return Poll::Ready(Ok(v.iter().map(|part| part.len()).sum::<usize>() + 1));
+        }
         let mut n = std::task::ready!(self.poll_write(s, c, &v[0]))?;
         if self.write_zero {
             return Poll::Ready(Ok(0));
@@ -217,6 +220,22 @@ fn a_write_count_beyond_the_output_ends_the_connection() {
         Err(Error::Cancel)
     ));
     assert_eq!(w.io.writes, 1);
+}
+
+#[test]
+fn a_vectored_write_count_beyond_the_output_is_rejected() {
+    let mut socket = Socket {
+        write_over: true,
+        ..Socket::default()
+    };
+    let mut state = PollState::new();
+    let mut context = cx();
+    let mut writer = Writer(&mut socket, &mut state, &mut context);
+    assert_eq!(
+        output::Transport::write(&mut writer, [b"a", b"b", b"c", b"", b""]),
+        Err(())
+    );
+    assert_eq!(socket.vectors, 1);
 }
 
 #[test]

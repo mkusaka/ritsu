@@ -49,9 +49,8 @@ struct Writer<'a, 'b, S>(&'a mut S, &'a mut PollState, &'a mut Context<'b>);
 impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
     fn write(&mut self, v: [&[u8]; 5]) -> Result<Option<usize>, ()> {
         use std::io::IoSlice;
-        let total: usize = v.iter().map(|part| part.len()).sum();
-        let result = if v[2].is_empty() && v[4].is_empty() {
-            self.0.poll_write(self.1, self.2, v[0])
+        let (result, total) = if v[2].is_empty() && v[4].is_empty() {
+            (self.0.poll_write(self.1, self.2, v[0]), v[0].len())
         } else {
             // A scalar-only adapter may write just the first nonempty slice.
             let mut parts = [IoSlice::new(&[]); 5];
@@ -62,7 +61,10 @@ impl<S: PollWrite> output::Transport for Writer<'_, '_, S> {
                     n += 1;
                 }
             }
-            self.0.poll_write_vectored(self.1, self.2, &parts[..n])
+            (
+                self.0.poll_write_vectored(self.1, self.2, &parts[..n]),
+                v.iter().map(|part| part.len()).sum(),
+            )
         };
         match result {
             Poll::Pending => Ok(None),

@@ -4572,3 +4572,21 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## 2027-01-01 — Validate counts at stream boundaries
+
+The [count review](record/io.md#checking-counts-from-stream-implementations)
+checked where caller-provided stream counts become buffer positions. The scalar
+fallback for a vectored write now checks against the single slice it actually
+passed, and an interrupted append that changed the length is not retried.
+Adapters check counts at the trait boundary, and HTTP/2 checks before advancing
+its output cursor.
+
+On stable Rust, 127 focused tests passed across `read_append`, `transfer`,
+`buffered`, the HTTP client and server, the two HTTP/2 write-count tests and the
+compatibility adapters. Removing each of eight count guards in turn made its
+regression test fail. These are executable tests, not proofs of stream
+implementations. Existing bytes in an append buffer remain the responsibility
+of the source. No instruction counts were measured.
+
+Next: run full Checks on the integrated revision.
