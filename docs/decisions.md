@@ -464,3 +464,4 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
+| 0414 | 2027-01-01 | Declare what the audit saw opened: member manifests for builds, every crate file for `stable`, followed modules for the proof scripts, and copy only what is read in the blocking controls | adopted | Nine of the audited suites failed four nights although no test or proof failed; declaring what is read was preferred over excluding opened files from the audit, at the price that a change of a proof alone now also runs `stable` (4.5 min estimate). | [Selection](ci.md#the-rule) |

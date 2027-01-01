@@ -145,10 +145,14 @@ class Table(unittest.TestCase):
         self.assertEqual([j['needs'] for j in select['pack'](SUITES, True) if j['suites'] == 'kani'], ['kani'])
 
     def test_proofs(self):
-        self.check(VERIFIED, edit=["crates/ritsu/proofs/vacancy.rs"])
-        self.check(VERIFIED, edit=["crates/verus-memory/irc11/queue.rs"])
-        self.check(VERIFIED, add=["crates/verus-async/temporal/new.rs"])
+        # packages.sh packs the proofs too.
+        self.check(VERIFIED | {"stable"}, edit=["crates/ritsu/proofs/vacancy.rs"])
+        self.check(VERIFIED | {"stable"}, edit=["crates/verus-memory/irc11/queue.rs"])
+        self.check(VERIFIED | {"stable"}, add=["crates/verus-async/temporal/new.rs"])
         self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/drain.rs"])
+        # The proof runner follows the modules of the sources that scripts read.
+        source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
+        self.assertIn("crates/ritsu-core-proto/src/task/kani_pin.rs", source.inputs("library-proofs"))
 
     def test_queue_choice_fixture(self):
         self.check({"stable", "macos"}, edit=["perf/queue_choice.csv"])
@@ -174,8 +178,8 @@ class Table(unittest.TestCase):
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
-        self.check({"storage-controls"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
-        self.check({"runtime-proofs", "library-proofs", "storage-controls"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
+        self.check({"storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
+        self.check({"runtime-proofs", "library-proofs", "storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])
         # Three suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "io-controls", "stable"}, edit=["scripts/run-proofs.py"])
@@ -210,9 +214,10 @@ class Table(unittest.TestCase):
             extra = {"kani"} if path in ("scripts/bootstrap.sh", "scripts/proof_inputs.py") else set()
             self.check((ALL - WATCHING) | extra, edit=[path])
         self.check(ALL - WATCHING, edit=["fuzz/Cargo.lock"])
-        # What a manifest changes for others is in Cargo.lock.
-        self.check(RITSU | {"deny", "ohm", "weak-loom"}, edit=["crates/ritsu/Cargo.toml"])
-        self.check(WHOLE | STRESS | DEMO | {"counts", "fuzz", "deny", "ohm", "miri-io"}, edit=["crates/ritsu-http/Cargo.toml"])
+        # Cargo reads the manifests of all members before it builds any.
+        members = MIRI | {"uring", "weak-loom", "windows"}
+        self.check(RITSU | members | {"deny", "ohm"}, edit=["crates/ritsu/Cargo.toml"])
+        self.check(WHOLE | STRESS | DEMO | members | {"counts", "fuzz", "deny", "ohm"}, edit=["crates/ritsu-http/Cargo.toml"])
         self.check(ALL - WATCHING, add=["rust-toolchain.toml"])
         self.check(ALL - WATCHING, add=["something.unknown"])
         self.check(ALL - WATCHING, add=["crates/ritsu/build.bin"])
