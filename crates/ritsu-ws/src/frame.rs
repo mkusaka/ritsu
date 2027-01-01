@@ -269,6 +269,7 @@ impl Decoder {
     /// Payload bytes may be unmasked in place, so pass each byte only once. Input
     /// after a close frame is discarded. An error is final: every later call
     /// returns it again.
+    #[inline]
     #[cfg_attr(verus_only, verus_spec(r =>
         requires old(self).failed().is_some() || old(self).wf(),
         ensures final(self).bounds() == old(self).bounds(),
@@ -288,6 +289,7 @@ impl Decoder {
                 &&& event.is_none() ==> n == old(input).len()
                 &&& event.is_some() ==> n > 0 && event.unwrap().bounded(old(self).bounds().max_message)
                 &&& event.is_some() ==> stream::run(old(self).state(),old(input)@.take(n-1)).out.len() == 0
+                &&& event.is_some() && event.unwrap() is Message ==> final(self).idle()
                 &&& event.is_some() && event.unwrap() is Close ==> final(self).stopped()
             })
     ))]
@@ -295,11 +297,10 @@ impl Decoder {
         if let Some(error) = self.failure {
             return Err(error);
         }
-        let result = self.advance(input);
-        if let Err(error) = result {
-            self.failure = Some(error);
+        if let Some((used, payload)) = self.short_binary(input) {
+            return Ok((used, Some(Event::Message(Message::Binary(payload)))));
         }
-        result
+        self.advance(input)
     }
 
     /// Commit consumption before the session can suspend again.
@@ -317,6 +318,7 @@ impl Decoder {
                     == stream::observe(final(self).state(),r.unwrap())
                 &&& r.unwrap().is_none() ==> end == old(input).len()
                 &&& r.unwrap().is_some() ==> end > *old(start) && r.unwrap().unwrap().bounded(old(self).bounds().max_message)
+                &&& r.unwrap().is_some() && r.unwrap().unwrap() is Message ==> final(self).idle()
             })
     ))]
     pub(crate) fn buffered(
@@ -335,6 +337,20 @@ impl Decoder {
             assert(old(input)@.skip(*start as int) =~= old(input)@.skip(i).skip(used as int));
         }
         Ok(event)
+    }
+
+    /// Stored payload of the unfinished message.
+    #[cfg_attr(verus_only, verus_spec(r => requires self.wf(), ensures r == self.held()))]
+    pub(crate) fn gathered(&self) -> usize {
+        if self.partial.is_none() {
+            return 0;
+        }
+        match &self.frame {
+            Some(frame) if !frame.opcode.is_control() => {
+                self.size - (frame.length - frame.received)
+            }
+            _ => self.size,
+        }
     }
 
     /// Whether the input so far ends between messages. EOF elsewhere truncates.
@@ -404,8 +420,64 @@ impl Decoder {
         Ok(n)
     }
 
+    // Leave resumable frame state to the paths that may need more bytes.
+    #[inline]
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(), ensures
+        final(self).limits == old(self).limits, final(self).failure == old(self).failure,
+        final(self).closed == old(self).closed,
+        r.is_none() ==> *final(self) == *old(self),
+        r.is_some() ==> ({
+            let (n,b) = r.unwrap();
+            let e = Event::Message(Message::Binary(b));
+            &&& !old(self).closed && final(self).wf() && final(self).idle()
+            &&& 0 < n <= input.len() && e.bounded(old(self).limits.max_message)
+            &&& stream::run(old(self).state(),input@.take(n as int)) == stream::observe(final(self).state(),Some(e))
+            &&& stream::run(old(self).state(),input@.take(n-1)).out.len() == 0
+            &&& old(self).message_input(input@) ==> delivered(Ok((n,Some(e))),input@,old(self).role)
+        }),
+    ))]
+    fn short_binary(&mut self, input: &[u8]) -> Option<(usize, Vec<u8>)> {
+        if input.len() < 6 || input[0] != 0x82 || self.closed || !self.is_idle() {
+            return None;
+        }
+        let (_, length, key) = rules::short_masked(
+            input,
+            self.role,
+            (self.limits.max_frame, self.limits.max_message),
+        )?;
+        if length > input.len() - 6 {
+            return None;
+        }
+        let n = 6 + length;
+        let mut payload = Vec::new();
+        extend_masked(&mut payload, key, &input[6..n]);
+        self.size = length;
+        #[cfg(verus_only)]
+        proof! {
+            let w = input@;
+            let before = old(self).state();
+            assert(before.h =~= seq![]);
+            assert(payload@ =~= mask::masked(w.subrange(6,n as int),key,0));
+            let f = Frame { fin: true, opcode: Opcode::Binary, length, received: 0, key: Some(key) };
+            assert(stream::plain(f,w.subrange(6,n as int)) =~= payload@);
+            stream::short_binary(before,w,length,key,payload@);
+            assert(self.state() == (stream::State { size: length, ..before }));
+            if old(self).message_input(w) {
+                reveal(rules::ready);
+                assert(rules::end(w,self.role) == 6);
+                assert(w.skip(6) =~= w.subrange(6,n as int));
+                assert(payload@ =~= plain(w,self.role));
+            }
+        }
+        Some((n, payload))
+    }
+
+    // Do not make a complete short binary frame pay for the streaming decoder's stack.
+    #[inline(never)]
     #[cfg_attr(verus_only, verus_spec(r => requires old(self).wf(),
-        ensures final(self).limits == old(self).limits, final(self).failure == old(self).failure,
+        ensures final(self).limits == old(self).limits,
+            r.is_ok() ==> final(self).failure == old(self).failure,
+            r.is_err() ==> final(self).failure == Some(r.unwrap_err()),
             match r {
                 Ok((n,e)) => stream::run(old(self).state(),old(input)@.take(n as int)) == stream::observe(final(self).state(),e),
                 Err(e) => stream::run(old(self).state(),old(input)@) == stream::bad(e),
@@ -419,6 +491,7 @@ impl Decoder {
                 &&& event.is_none() ==> n == old(input).len()
                 &&& event.is_some() ==> n > 0 && event.unwrap().bounded(old(self).limits.max_message)
                 &&& event.is_some() ==> stream::run(old(self).state(),old(input)@.take(n-1)).out.len() == 0
+                &&& event.is_some() && event.unwrap() is Message ==> final(self).idle()
                 &&& event.is_some() && event.unwrap() is Close ==> final(self).closed
             })
     ))]
@@ -456,7 +529,13 @@ impl Decoder {
             if self.frame.is_none() {
                 #[cfg(verus_only)]
                 proof! { if single { assert(input@.skip(used as int) =~= w); } }
-                used += self.prepare(&input[used..])?;
+                match self.prepare(&input[used..]) {
+                    Ok(n) => used += n,
+                    Err(error) => {
+                        self.failure = Some(error);
+                        return Err(error);
+                    }
+                }
                 #[cfg(verus_only)]
                 proof! {
                     stream::follow(start,w,pos,prev,used-pos);
@@ -499,7 +578,13 @@ impl Decoder {
                     assert(stream::item(result.unwrap().unwrap()) == stream::Item::Data(w[0] == 129,plain(w,peer)));
                 }
             }
-            let event = result?;
+            let event = match result {
+                Ok(event) => event,
+                Err(error) => {
+                    self.failure = Some(error);
+                    return Err(error);
+                }
+            };
             if self.frame.is_some() || event.is_some() {
                 return Ok((used, event));
             }
@@ -521,6 +606,7 @@ impl Decoder {
             },
             r.is_ok() ==> final(self).wf() && final(input)@.skip(*final(used) as int) == old(input)@.skip(*final(used) as int),
             r.is_ok() && r.unwrap().is_none() ==> !final(self).closed,
+            r.is_ok() && r.unwrap().is_some() && r.unwrap().unwrap() is Message ==> final(self).idle(),
             r.is_ok() && r.unwrap().is_some() ==> final(self).frame.is_none() &&
                 r.unwrap().unwrap().bounded(old(self).limits.max_message) && (r.unwrap().unwrap() is Close ==> final(self).closed)
     ))]
@@ -587,6 +673,8 @@ impl Decoder {
                 Ok(e) => stream::observe(final(self).state(),e), Err(e) => stream::bad(e),
             },
             r.is_ok() ==> final(self).wf() && final(self).frame.is_none() && final(self).closed == (opcode == Opcode::Close),
+            final(self).filled == old(self).filled,
+            r.is_ok() && r.unwrap().is_some() && r.unwrap().unwrap() is Message ==> final(self).partial.is_none(),
             r.is_ok() && r.unwrap().is_some() ==> r.unwrap().unwrap().bounded(old(self).limits.max_message) &&
                 ((r.unwrap().unwrap() is Close) == (opcode == Opcode::Close)),
             r.is_ok() && opcode == Opcode::Close ==> r.unwrap().is_some(),

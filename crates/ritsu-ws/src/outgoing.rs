@@ -277,6 +277,8 @@ impl Frames {
         final(self).ping == old(self).ping,
         r.0 == match event { Event::Message(m) => Some(m), _ => None },
         r.1 == (event is Close && !old(self).closing),
+        event is Message ==> *final(self) == *old(self) &&
+            *final(peer_closed) == *old(peer_closed) && *final(peer) == *old(peer),
         final(self).closing == (old(self).closing || event is Close),
         *final(peer_closed) == (*old(peer_closed) || event is Close),
         *final(peer) == match event { Event::Close(c) => c, _ => *old(peer) },

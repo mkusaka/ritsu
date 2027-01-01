@@ -13,7 +13,11 @@ use ritsu::{
     time::timeout_at,
 };
 use std::{
-    fmt, io,
+    fmt,
+    future::{poll_fn, Future},
+    io,
+    pin::pin,
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -230,8 +234,13 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
     /// two apart. Call the three steps yourself to avoid the question.
     pub async fn send(&mut self, message: impl Into<Payload<'_>>) -> Result<(), Error> {
         let payload = message.into();
-        self.ready().await?;
-        self.queue(payload)?;
+        if self.link.out.has_room()? {
+            self.link.out.queue_checked(payload)?;
+        } else {
+            self.flush().await?;
+            // Read-ahead can close the connection while this flush waits.
+            self.queue(payload)?;
+        }
         self.flush().await
     }
 
@@ -260,6 +269,15 @@ impl<S: AsyncRead + AsyncWrite> WebSocket<S> {
         let mut probed = false;
         while self.link.load()? {
             ritsu::coop::checkpoint().await;
+            // Look once before building the timed wait, if no other wait needs service.
+            if self.link.chunk.flush_pending()
+                && self.link.turn.is_none()
+                && !self.link.out.is_closing()
+                && !self.inbound.unfinished()
+                && poll_fn(|cx| Poll::Ready(self.link.poll_flush(cx))).await?
+            {
+                continue;
+            }
             let now = Instant::now();
             let deadline = self.link.out.output_deadline();
             if deadline.is_some_and(|end| end <= now) {
@@ -425,15 +443,36 @@ impl<S: AsyncRead + AsyncWrite> Whole<S> {
         self.out.load(&mut self.chunk)
     }
 
-    async fn step(&mut self) -> Result<(), Error> {
-        let limit = self.out.send_timeout;
-        let result = self.chunk.send(&mut self.stream, limit).await;
-        self.out.sent(&mut self.chunk, result)
+    // Commit inside the outer wait, before dropping its timer can run a waker destructor.
+    fn step(&mut self) -> impl Future<Output = Result<(), Error>> + Send + '_ {
+        let out = &mut self.out;
+        self.chunk
+            .send(&mut self.stream, out.send_timeout, move |chunk, result| {
+                out.sent(chunk, result)
+            })
+    }
+
+    /// Poll the flush once. False if it has to go on in the timed wait, which starts
+    /// with its full limit. A flush that is dropped while pending has no effect.
+    fn poll_flush(&mut self, cx: &mut Context<'_>) -> Result<bool, Error> {
+        let done = match pin!(unconstrained(self.stream.flush())).poll(cx) {
+            Poll::Ready(Err(error)) if error.kind() != io::ErrorKind::Interrupted => {
+                self.out.sent(&mut self.chunk, Some(Err(error)))?;
+                false
+            }
+            poll => matches!(poll, Poll::Ready(Ok(()))),
+        };
+        Ok(self.out.first_flush(&mut self.chunk, done))
     }
 
     async fn pump(&mut self) -> Result<(), Error> {
         while self.load()? {
-            self.step().await?;
+            let limit = self.out.send_timeout;
+            let result = self
+                .chunk
+                .send(&mut self.stream, limit, |_, result| result)
+                .await;
+            self.out.sent(&mut self.chunk, result)?;
             ritsu::coop::checkpoint().await;
         }
         Ok(())

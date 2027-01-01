@@ -82,6 +82,7 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Memory for a declared length, length overflow ([RUSTSEC-2022-0035](https://rustsec.org/advisories/RUSTSEC-2022-0035.html), [CVE-2020-27813](https://pkg.go.dev/vuln/GO-2020-0019)) | Covered | 16 MiB per frame and message, checked at the header. `limits_apply_to_headers_and_across_fragments` |
 | Fragmented or large control frames | Covered | `malformed_corpus`, `control_frames_interleave_with_fragments_at_every_split` |
 | Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
+| Many frames that contribute little message data | Fixed | Receives and blocked sends account for framing work separately from data bytes. `a_turn_takes_less_input_with_many_frames_than_with_much_payload` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
 | Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input` |
 | An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives and blocked sends, not extended by progress. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished` |

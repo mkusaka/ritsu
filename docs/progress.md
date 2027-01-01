@@ -4504,6 +4504,298 @@ contracts and proofs are unchanged. Reopen if a non-reading, non-growing
 upstream trim can be paired with a pre-close idle notification without
 adding work to active waits.
 
+## WebSocket echo cost
+
+2026-12-31 — Server-only Linux arm64 counts put a 4-byte binary echo at
+3,356 instructions/message versus 1,775 for Tokio/Tungstenite. The verified
+short mask append skips its empty block iterator; system absolute timeouts
+build the same timer only after Pending. The staged late slopes are
+3,356 → 3,270 → 3,034 Ir/message. Text, four fragments and payloads up to 64 KiB
+were also counted. The [function ranks and HTTP/1.1 follow-ups](websocket-cost.md)
+separate codec, I/O, allocation and timer state; some large-message samples
+are sensitive to the read boundary. The WebSocket codec specification and
+trusted whole-block iterator contract are unchanged; timeout selection still
+trusts the transport's pending/cancellation rules and the underlying clock.
+
+No throughput, CPU or p99 gain has been established. Next run the paired
+[free-runner screen](websocket-cost.md#deciding-screen-on-free-linux-runners)
+with a matched control on x64 and ARM64, keeping the interrupted-close repair
+on both arms if it is included.
+
+### Short-header and ready-send candidates
+
+2026-12-31 — `9e300aaa` batches only already-buffered valid short masked data
+headers; a Verus lemma establishes the same first decision and length charge
+as the bytewise scanner. `ed158ecb` reuses the acceptance check on a ready
+undivided send; the slow-path regression forces close during a flush for room
+and verifies that only previously accepted bytes and the close reply drain.
+No change to generic flush, input/output deadlines, buffer limits or the
+transport's cancellation premises.
+
+`python3 scripts/run-proofs.py --changed cc8e1b98` passed the 30 selected checks
+with the header cut. Stable 1.101.0 passed its frame, connection, liveness,
+property, stored-corpus, fuzz-session and size tests. The follow-up ready-send
+regression and WebSocket Clippy passed separately. The proof covers checked
+header decisions and existing cursor/queue transitions, not generated async
+polls. The stored corpus and proof contracts were not relaxed.
+
+The [dispatch](websocket-cost.md#deciding-screen-on-free-linux-runners) adds
+staged server-only late slopes for 4-byte single and train traffic, 1 KiB
+and 64 KiB. The local smoke checked replies, not speed. Next: quantify how
+much charge and flush overhead remains with these cuts, and confirm the
+2,509-byte idle limit and CPU/p99 screen on Linux before adopting them.
+
+### Direct data delivery
+
+2026-12-31 — `aa6c4f99` uses the verified decoder boundary to return a data
+message without dispatching it through output state. The regression leaves
+an incomplete UTF-8 scalar live while handling a ping, then completes it and
+delivers the next buffered message. The old message's wait charge does not
+reset on the ping. The codec, session, port and mask checks passed; Stable
+1.101.0 passed 73 targeted WebSocket tests, native Clippy and cross-Clippy
+for `x86_64-unknown-linux-gnu`. These are correctness checks, not performance
+results. `a7b3fcce` adds a count verdict for stable four-byte trains that
+actually amortize reads. The 1.20× instruction target and paired CPU/p99
+screen remain open.
+
+The isolated `counts websocket` allocation probe on macOS, comparing
+`27336747` and `aa6c4f99` on the same stable compiler and lockfile, found one
+payload allocation per echo and overlapping process-wide idle ranges
+(2,946.560–2,952.640 versus 2,948.160–2,954.560 bytes/connection). This is not a
+timing result or a pass of the Linux idle gate.
+
+### Wide fused mask copy
+
+2026-12-31 — `53abc069` uses four proved 16-byte XOR lanes per 64-byte
+iterator step, keeping the original narrow blocks and partial tail. The
+caller proves that both iterator widths append the same ordered bytes at
+the same phase under the existing iterator and allocation assumptions.
+A single indexed 64-byte XOR scalarized; the explicit lanes emitted
+vector XOR for both Linux targets. In an isolated stable release assembly
+probe the back-edge loop changed from 24 to 12 instructions per 64 bytes
+on arm64 and 22 to 16 on x86_64. This is static code shape, not measured
+instructions or CPU time for a server exchange.
+
+The affected checks passed 6/6 proofs; Stable 1.101.0 passed 74 targeted
+WebSocket tests and the six TLS WebSocket tests, plus native and x86_64
+Linux-target Clippy. The count workflow can isolate this cut after the
+previous stages. Next: measure the large binary gain and the 4-byte train
+separately. The latter does not enter the wide loop, and no evidence yet
+establishes the 1.20× target or the paired Linux adoption gates. A train
+that already fits in a fixed number of reads has a zero receive slope. The
+judge now accepts that case only with positive raw receives and the same
+0.25-per-message cap applied to both the raw largest sample and its slope.
+
+### Complete short binary frames
+
+2026-12-31 — `f905eebe` delivers an already-buffered short masked binary frame
+without installing resumable state. The codec checks the same admission,
+charge, first delivery and unread suffix against the byte fold. The streaming
+route still handles invalid and incomplete offers and latches both kinds of
+failure. The original corpus and streaming contracts stay in place.
+
+The stable arm64 Linux-target assembly path for an eligible frame visits
+198 → 72 static decoder instructions, excluding the common mask/append call.
+The stack adjustment is 304 → 112 bytes on that route. The streaming route
+keeps its own stack frame and still has a dispatch cost. This is not a server
+count or a speed measurement. The codec and session proofs passed, as did
+6/6 affected roots, 75 targeted WebSocket tests, six TLS WebSocket tests,
+and native and x86_64 Linux-target Clippy. The fixed macOS type probe gave
+identical sizes before and after: the echo future is 2,016 bytes, the
+connection 880, the receive future 944, and the send future 848. Next:
+check the actual reduction and whether the fallback regresses text or
+large-frame traffic on the matched Actions screen before using this path
+to judge the 1.20× target.
+
+### Ready native-socket flush
+
+2026-12-31 — Undivided sends can commit a completed chunk without polling a
+flush explicitly declared to be a no-op. The synchronous transition proves
+identical delivery, close accounting and stall-wait retirement. The old
+polling path remains for close, interrupted or partial writes, buffered
+flushes and unfinished input. A cancellation test spends the last budget
+unit on the write and resumes at the same flush checkpoint without replay.
+
+On Stable 1.101.0, 7/7 affected proof roots passed; the session root verified
+187 items and the port root 19, with zero errors. Native and x86_64
+Linux-target Clippy, 80 targeted WebSocket tests, six TLS WebSocket tests,
+and all 14 release wire-smoke combinations passed. The isolated arm64
+Linux-target probe emits a ready branch without the nested timer polls.
+In the matching macOS probe, echo, connection, receive and send layouts
+were unchanged (1,952, 880, 944 and 848 bytes). This probe has a different
+echo task shape from the earlier one. Neither is Linux idle-memory evidence.
+Next: measure the cut against the direct-binary stage, including paced
+echoes, and review whether the public capability earns its keep.
+
+### Wide in-place text mask
+
+2026-12-31 — In-place masking now uses the existing proved four-lane XOR
+when 64 bytes remain and retains the narrow and scalar tails. The checked
+loop invariant preserves phase and the exact untouched suffix. The phase
+oracle spans two wide blocks at every alignment and all four phases.
+An isolated Stable 1.101.0 Linux-target probe changes the wide loop from
+24 to 17 static instructions per 64 bytes on arm64 and 24 to 21 on x86_64.
+A remaining-length condition emitted extra slice checks; expressing the
+last valid start removed them in the bulk loop. This is code shape, not a
+server count or timing. The affected checks passed 7/7 roots; WebSocket 64,
+codec 144 and session 187 verified with zero errors. Native and x86_64
+Linux-target Clippy, 80 targeted WebSocket tests, six TLS tests, and 14 release
+wire-smoke combinations passed. The existing proof contracts and fuzz
+corpus are unchanged. Next: check large-text gains and short-text p99 on
+the matched Linux screen; the four-byte binary target is still unmeasured.
+
+### Receive buffered frames before constructing the wait
+
+2026-12-31 — The session now calls the existing synchronous decoder before
+creating the input wait future. It still checks the inbox and shutdown
+under the original checkpoint and uses the original split lock scopes.
+A regression takes a buffered text frame, drops the next receive at the
+checkpoint, and takes the intact binary suffix. The arm64 Linux-target
+probe visits 53 → 29 instructions for dispatch and packaging in the ready
+buffered branch (excluding its callees), with unchanged macOS fixed layout.
+This is static evidence; verify the train and one-outstanding counts.
+
+### Keep the write commit inside the receive pump
+
+2026-12-31 — The receive pump now polls `Chunk::send` and commits its
+result without the intermediate `Whole::step` future. It still commits
+before its checkpoint and before retiring the outer timer. A regression
+cancels a receive with a pending flush, observes one write and two flush
+attempts, and gets the original I/O error. The macOS echo layout drops
+from 2,016 to 1,984 B and receive from 944 to 912 B, with connection and
+send unchanged. This is not a Linux idle-memory or server count.
+
+A wider trial moved the `flush` commit outside its write wait. A virtual
+clock and a timer waker whose destructor panics showed that resumed
+flushing then replayed a completed frame. The control and pump-only cut
+both wrote once. Keep the original commit under the `flush` wait.
+
+For both coroutine cuts on Stable 1.101.0, the affected check passed 7/7
+roots and the source and consumer checks. Native and x86_64 Linux-target
+Clippy, 82 targeted WebSocket tests, six TLS tests, and 14 release wire-smoke
+cases passed. Next: use the staged counts to identify the remaining write
+and receive dispatch cost, and check Linux idle memory and paired p99.
+
+The counterexample probe also exposed a harness issue: sharing a Cargo
+target directory across source archives reused the earlier build. The two
+Linux measurement jobs now isolate build outputs by revision, retain each
+binary hash with its source ID, and discard intermediate instruction-arm
+outputs. `actionlint` and a three-arm shell self-check verified copy,
+checksums and cleanup; the hosted workflow still needs a run.
+
+### Short echo dispatch and key admission
+
+2026-12-31 — `6ef55abb` removes the outgoing masking-key count and
+reservation wrapper on the server. The measured path shape in stable
+Linux-target assembly visits 34 → 13 arm64 and 48 → 13 x86_64 instructions
+before queue append with default fragmentation. Clients still reserve the
+same keys before encoding, and the fragment encoder is unchanged.
+
+The short binary dispatch now inlines through the buffered session step.
+The eligible branch visits 112 → 94 arm64 and 130 → 103 x86_64 instructions,
+excluding the shared mask callee. Arm64's split or non-binary fallback
+keeps the same decoder but has 64 B more caller stack. No parser rule or
+specification changed. These are static counts, not server measurements.
+
+With Stable 1.101.0, the affected check passed 7/7 roots; fresh codec 144
+and session 187 verified with zero errors. Native and x86_64 Linux-target
+Clippy, 82 targeted WebSocket tests, six TLS tests and 14 release wire-smoke
+combinations passed. Both Python harness suites and workflow lint passed.
+Next: measure these stages and check the streaming fallback before adopting
+any inlining based on the ready branch.
+
+### Commit within the undivided write future
+
+2026-12-31 — The chunk future commits a ready write before returning to
+its enclosing timeout. This removes one coroutine without moving the
+commit past timer observer retirement. Separate deadlines, retry and
+interrupted-write handling stay unchanged. The virtual-clock regression
+is now a `ritsu-ws --features test-clock --test write_order` test and
+passes: a panic while retiring the previous observer cannot replay the
+ready frame. The existing kernels did not change; 7/7 affected proof
+roots, 82 targeted WebSocket tests, six TLS tests, 14 wire-smoke cases
+and Clippy passed on Stable 1.101.0.
+
+The isolated Linux arm64 ready-write assembly route visits 238 → 221
+instructions in the waits, chunk completion and cleanup, excluding the
+common clock, transport poll and accounting calls. Mac fixed layouts
+remain 1,984 B echo, 880 B connection, 912 B receive, 848 B send. Reusing
+the committing future in the receive pump added 16 B to the echo and
+receive layouts; that trial was dropped. Next: measure the host slopes,
+Linux idle allocation and p99 before attributing a server gain.
+
+### Packed word XOR for the short append tail
+
+2026-12-31 — Each complete four-byte key period in the short tail now
+uses a word XOR, followed by at most three byte XORs. The executable
+bit-vector lemma and loop invariants prove the same ordered bytes and
+phase; the existing wide/narrow append and allocation rules stay in
+place. The original differential mask test and stored fuzz inputs are
+unchanged. New negative-control anchors cover the word and scalar tail.
+
+The Stable 1.101.0 Linux-target probe visits 41 → 12 arm64 and 39 → 15
+x86_64 instructions for four-byte tail preparation before the common
+append. For one byte it visits 14 → 16 and 14 → 18, respectively. An
+explicit byte loop unrolled into quartets still emitted byte XORs. This
+is static code shape, not a measured improvement. The affected checks
+passed 7/7 proof roots; WebSocket 68, codec 148 and session 191 verified
+with zero errors. Native and x86_64 Linux-target Clippy, 82 targeted
+WebSocket tests, the virtual-clock write-order test, six TLS tests and
+14 release wire-smoke cases passed. Next: measure the four-byte train and
+check small offers in the paired p99 screen.
+
+### Review and merge of the cuts
+
+2026-12-31 — The merge with main keeps the repeated look after a limit inside
+the write wait that commits its own result. Breaking one guarantee at a time
+in the merged tree fails a test or a proof for the write order, admission after a
+flush, key reservation, wait charge, header limits, role and mask bit,
+unfinished messages and every mask loop. Three gaps are closed: the start of a
+relative limit was only tested with the virtual clock, which always starts first;
+a short binary frame after a close was only covered by the proof; and Kani did not
+reach the 64-byte blocks of the trusted append. One new test counted flush
+attempts exactly and failed under load when the 1 ms retry came due early.
+
+Of the conditions of the early flush only "the whole chunk is written" protects
+data. An open read-ahead turn, a close and unfinished input only select the old
+path, and no test fails without them. The screen uses a plain `TcpStream` and says
+nothing about a WebSocket accepted through ritsu-http.
+
+The affected checks passed 13/13, including Kani with its planted defects. Stable
+1.101.0 compiles the echo task of `counts websocket` for x86_64 Linux to 1,984 bytes
+on main and 1,968 here; the connection stays at 864. That is a layout, not the
+allocator total that the 2,509-byte limit applies to; the `counts` suite passed
+on Linux. No speed was measured.
+
+The first full run on Linux found three faults in the checks, none in the code.
+The proof of the masked append used up the solver limit there, while on macOS it
+took 5 to 22 of 30 million units over four seeds. The four-lane XOR took up to
+27 million over eight. A lemma that cuts a payload at a whole word brings them to at most
+6.9 million and 61 thousand over eight seeds. One planted mask fault failed with
+a message that its control does not accept, and one planted fault in the write
+chunk did not compile. Both are planted differently, and both control scripts now
+run to the end.
+
+The first paired screen gave messages of 4 and 64 bytes 0.89 to 0.96 times the CPU and 0.92
+to 0.96 times the p99 of the control on the four valid hosts, and the four-byte train 1.08
+times the instructions of Tungstenite. Binary messages of 64 KiB got worse. The cause is the
+[64-byte append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes), which
+is taken out together with its Kani harness. That the large case is now level with the
+control is inferred from the counts, not measured. Of the two other hosts, an Intel 6975P-C
+exceeded the client limit in the cases with 4 and 64 bytes, and the run was cancelled on an ARM host.
+Later screens give the server one CPU, so that the client has more than the server can use.
+
+The [constant that declared a flush a no-op](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait)
+is gone. An undivided send now polls the ordinary flush once before it builds the timed
+wait. Local arm64 counts keep the four-byte train at 1.14 times the instructions of
+Tungstenite. The hosted count gave the same ratio but no verdict, since Tokio's slope drifted by 5.5%. The proof covers the commit and the unchanged state of a pending flush, not
+the poll.
+
+The next screen failed in the 64 KiB case on one x64 host of three, by a rule that used one build of
+each commit. The [new rules](websocket-cost.md#deciding-screen-on-free-linux-runners) use two builds
+and the median over 25 or 10 hosts, as the HTTP screens do. No run has used them. Next: does a screen
+of the control against itself pass, and then the candidate?
+
 ## Moving-core wake and shutdown
 
 2026-12-31 — [Delivery and drainage](core-delivery.md) links the last locked
@@ -4832,6 +5124,22 @@ its opt-in feature; the existing Verus control covers the large HTTP header
 estimate. Neither the sampled shards nor their tests constitute a proof of
 the whole system. Next: rerun the six workloads on Linux and check the swap
 generator's early stop at external test modules before repartitioning.
+
+## 2027-01-01 — WebSocket fragment tail and turn bound
+
+The [old screen](websocket-cost.md#fragment-tail-miss-and-next-pilot) missed one
+of 15 cells: x64 p99 exceeded 1.20 on three EPYC 7763 hosts. The unchanged
+pair passed, but relabeling its builds could exceed the cap in 5 of 24
+comparisons on that CPU. The cause is unresolved and the verdict stands.
+
+The [follow-up](websocket-cost.md#message-path-and-repair) caps one decode
+offer and charges headers and controls separately from data. Scripted stream
+tests preserve exact echo bytes, reads, writes and task turns. The Linux
+ARM64 local loopback count shows +0.05% late instructions for 64 KiB binary
+fragments and −41% for the four-byte train. These tests and counts are not
+hosted timings, and do not prove async scheduling. The [decoder proof](websocket-proof.md#decoder-invariant-and-scope)
+checks the held-data measurement. Next: the predeclared calibration pilot,
+then the repaired pair only if the calibration passes.
 
 ## 2027-01-01 — Link the TLS adapter observations
 

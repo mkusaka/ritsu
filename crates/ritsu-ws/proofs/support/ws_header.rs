@@ -90,6 +90,39 @@ pub(crate) proof fn next(h: Seq<u8>, w: Seq<u8>, n: int, role: Role, open: bool,
     } else { assert(w.take(n) =~= w); }
 }
 
+// For this admitted header all proper prefixes wait, including each partial key.
+pub(crate) proof fn short_data(w: Seq<u8>, size: usize, limits: (usize, usize))
+    requires w.len() >= 6, w[0] == 129 || w[0] == 130, w[1] & 128u8 != 0,
+        (w[1] & 127u8) < 126, (w[1] & 127u8) <= limits.0, (w[1] & 127u8) <= limits.1,
+    ensures scan(Seq::<u8>::empty(), w, Role::Server, false, size, limits) == (6int, Ok(Some(Frame {
+        fin: true, opcode: if w[0] == 129 { Opcode::Text } else { Opcode::Binary },
+        length: (w[1] & 127u8) as usize, received: 0, key: Some([w[2], w[3], w[4], w[5]]),
+    }))),
+{
+    reveal(decide);
+    reveal(scan);
+    data_bits(w[0]);
+    let h = Seq::<u8>::empty();
+    assert forall|i: int| 0 < i <= 6 implies #[trigger] decide(h + w.take(i), Role::Server, false, size, limits) ==
+        if i < 6 { Ok(None::<Frame>) } else { Ok(Some(Frame {
+            fin: true, opcode: if w[0] == 129 { Opcode::Text } else { Opcode::Binary },
+            length: (w[1] & 127u8) as usize, received: 0, key: Some([w[2], w[3], w[4], w[5]]),
+        })) } by {
+        assert((h+w.take(i))[0] == w[0]);
+        if i >= 2 { assert((h+w.take(i))[1] == w[1]); }
+        if i == 6 {
+            assert forall|j: int| 2 <= j < 6 implies #[trigger] (h+w.take(i))[j] == w[j] by {}
+        }
+    }
+    assert(w.take(0) =~= h);
+    next(h, w, 1, Role::Server, false, size, limits);
+    next(h, w, 2, Role::Server, false, size, limits);
+    next(h, w, 3, Role::Server, false, size, limits);
+    next(h, w, 4, Role::Server, false, size, limits);
+    next(h, w, 5, Role::Server, false, size, limits);
+    next(h, w, 6, Role::Server, false, size, limits);
+}
+
 pub(crate) proof fn prefixes(h: Seq<u8>, w: Seq<u8>, role: Role, open: bool, size: usize, limits: (usize, usize))
     ensures ({
         let (n,d) = scan(h, w, role, open, size, limits);
@@ -156,5 +189,22 @@ pub proof fn same_network(a: Seq<u8>, b: Seq<u8>, i: int)
         assert(network(a, i) == ((network(a, i - 1) << 8) | a[i - 1] as u64));
         assert(network(b, i) == ((network(b, i - 1) << 8) | b[i - 1] as u64));
     }
+}
+
+pub open spec fn masked(b: Seq<u8>, key: [u8; 4], offset: int) -> Seq<u8> {
+    Seq::new(b.len(), |i: int| b[i] ^ key@[(offset + i) % 4])
+}
+
+// Whole words before a cut leave the phase of the rest alone.
+pub proof fn cut(b: Seq<u8>, key: [u8; 4], at: int)
+    requires 0 <= at <= b.len(), at % 4 == 0,
+    ensures masked(b.take(at), key, 0) == masked(b, key, 0).take(at),
+        masked(b.skip(at), key, 0) == masked(b, key, 0).skip(at),
+        masked(b, key, 0) == masked(b.take(at), key, 0) + masked(b.skip(at), key, 0),
+{
+    let all = masked(b, key, 0);
+    assert(masked(b.take(at), key, 0) =~= all.take(at));
+    assert(masked(b.skip(at), key, 0) =~= all.skip(at));
+    assert(all =~= all.take(at) + all.skip(at));
 }
 }

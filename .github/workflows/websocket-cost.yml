@@ -1,10 +1,22 @@
 name: Screen WebSocket echo cost
 on:
+  # The ref of the run gives the fixture, peers and rules. Each server comes from its own commit.
   workflow_dispatch:
     inputs:
-      present:
-        description: Full commit ID of the unchanged Ritsu control
+      candidate:
+        description: Full commit ID of the candidate
         required: true
+        type: string
+      present:
+        description: Full commit ID of the unchanged Ritsu control, an ancestor of the candidate. The same commit checks the screen itself
+        required: true
+        type: string
+      cases:
+        description: Only these cases, separated by commas, for a pilot or undecided cells
+        default: ''
+        type: string
+      before:
+        description: Optional space-separated full commit IDs before and between shape cuts; enables server-only counts
         type: string
 permissions:
   contents: read
@@ -18,59 +30,134 @@ jobs:
   measure:
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        host: [1, 2, 3]
+        # Hosts after the tenth measure only the paced case.
+        host: ${{ fromJSON((inputs.cases == '' || contains(format(',{0},', inputs.cases), ',paced-64,')) && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25]' || '[1,2,3,4,5,6,7,8,9,10]') }}
         include:
           - runner: ubuntu-24.04
             arch: x86_64
           - runner: ubuntu-24.04-arm
             arch: aarch64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$SCREEN_RUST" --profile minimal
-      - name: Build both revisions with the same echo server and lockfile
+      - name: Build both revisions twice with the same echo server and lockfile
         env:
+          CANDIDATE: ${{ inputs.candidate }}
           PRESENT: ${{ inputs.present }}
           EXPECTED_ARCH: ${{ matrix.arch }}
+          HOST: ${{ matrix.host }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          [[ "$PRESENT" =~ ^[0-9a-f]{64}$ ]]
-          git merge-base --is-ancestor "$PRESENT" HEAD
-          mkdir -p control/src results
+          for rev in "$CANDIDATE" "$PRESENT"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
+          git merge-base --is-ancestor "$PRESENT" "$CANDIDATE"
+          mkdir -p control results
           {
-            git rev-parse HEAD "$PRESENT"
+            git rev-parse HEAD "$CANDIDATE" "$PRESENT"
             rustc "+$SCREEN_RUST" -Vv
             uname -srm
             lscpu
           } > results/environment.txt
-          git archive "$PRESENT" | tar -x -C control/src
           src=perf/connmem
-          mkdir -p "control/src/$src/src/bin"
-          cmp "$src/Cargo.lock" "control/src/$src/Cargo.lock"
-          cp "$src/src/bin/ws_screen.rs" "control/src/$src/src/bin/"
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "control/src/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target"
-          cp screen-target/release/ws_screen control/present
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target"
+          # A build at another path has other bits. So the layout differs by arm and by host.
+          for arm in present candidate present2 candidate2; do
+            case $arm in
+              candidate*) rev=$CANDIDATE ;;
+              present*) rev=$PRESENT ;;
+            esac
+            tree="control/$HOST-$arm-src"
+            mkdir -p "$tree"
+            git archive "$rev" | tar -x -C "$tree"
+            mkdir -p "$tree/$src/src/bin"
+            cp "$src/src/bin/ws_screen.rs" "$tree/$src/src/bin/"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin ws_screen --target-dir "$PWD/screen-target/$HOST-$arm"
+            cp "screen-target/$HOST-$arm/release/ws_screen" "control/$arm"
+          done
+          cmp "control/$HOST-candidate-src/$src/Cargo.lock" "control/$HOST-present-src/$src/Cargo.lock"
+          sha256sum control/{present,candidate,present2,candidate2} >> results/environment.txt
       - name: Verify replies and rotate all four arms
         env:
           HOST: ${{ matrix.host }}
+          CASES: ${{ inputs.cases }}
         run: |
           python3 -B perf/test_ws_screen.py
-          args=(control/present screen-target/release/ws_screen "$HOST")
-          python3 -B perf/ws_screen.py measure "${args[@]}" --smoke
-          python3 -B perf/ws_screen.py measure "${args[@]}" > results/samples.csv
+          args=(control/{present,candidate,present2,candidate2} "$HOST")
+          python3 -B perf/ws_screen.py measure "${args[@]}" --cases "$CASES" --smoke
+          python3 -B perf/ws_screen.py measure "${args[@]}" --cases "$CASES" > results/samples.csv
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ws-screen-${{ matrix.arch }}-${{ matrix.host }}
           path: results
+  instructions:
+    if: inputs.before != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    env:
+      CANDIDATE: ${{ inputs.candidate }}
+      PRESENT: ${{ inputs.present }}
+      BEFORE: ${{ inputs.before }}
+      RUSTFLAGS: -C force-unwind-tables=yes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy valgrind strace
+          rustup toolchain install "$SCREEN_RUST" --profile minimal
+      - name: Count the same verified traffic on each server revision
+        run: |
+          read -r -a stages <<< "$BEFORE"
+          (( ${#stages[@]} >= 1 && ${#stages[@]} <= 13 ))
+          mkdir -p counts
+          { rustc "+$SCREEN_RUST" -Vv; valgrind --version; strace -V; lscpu; } > counts/environment.txt
+          src=perf/connmem
+          build() {
+            # A shared target can reuse path-dependent artifacts across archives.
+            local target="$PWD/count-target/$2"
+            test ! -e "$target"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$1/$src/Cargo.toml" --bin ws_screen --target-dir "$target"
+            cp "$target/release/ws_screen" "counts/$2"
+            sha256sum "counts/$2" >> counts/environment.txt
+            rm -rf -- "$target"
+          }
+          n=0
+          previous=$PRESENT
+          bins=()
+          for rev in "$PRESENT" "${stages[@]}" "$CANDIDATE"; do
+            [[ "$rev" =~ ^[0-9a-f]{64}$ ]]
+            git merge-base --is-ancestor "$previous" "$rev"
+            arm=stage-$n
+            if (( n == 0 )); then arm=present; fi
+            if (( n > ${#stages[@]} )); then arm=candidate; fi
+            printf '%s %s\n' "$arm" "$rev" >> counts/environment.txt
+            mkdir -p "control/$arm"
+            git archive "$rev" | tar -x -C "control/$arm"
+            cmp "control/present/$src/Cargo.lock" "control/$arm/$src/Cargo.lock"
+            cp "$src/src/bin/ws_screen.rs" "control/$arm/$src/src/bin/"
+            build "control/$arm" "$arm"
+            if [[ $arm != candidate ]]; then bins+=("counts/$arm"); fi
+            previous=$rev
+            n=$((n + 1))
+          done
+          python3 -B perf/test_ws_counts.py
+          python3 -B perf/ws_counts.py counts/candidate "${bins[@]}" > counts/slopes.tsv
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ws-instructions-aarch64
+          path: |
+            counts/environment.txt
+            counts/slopes.tsv
   judge:
     needs: measure
     runs-on: ubuntu-24.04
@@ -83,4 +170,6 @@ jobs:
         with:
           pattern: ws-screen-*
           path: results
-      - run: python3 -B perf/ws_screen.py judge results/ws-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - env:
+          CASES: ${{ inputs.cases }}
+        run: python3 -B perf/ws_screen.py judge --cases "$CASES" results/ws-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"

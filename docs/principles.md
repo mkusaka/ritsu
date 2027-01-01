@@ -110,6 +110,29 @@ Keep the clock identity and initial time sample if they can change during
 poll, and preserve the final operation-first attempt. Counts do not decide
 CPU or tail latency.
 
+Poll an operation that is usually ready [once before building its timed wait](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait).
+For the WebSocket flush this kept the gain of a constant that declared it a no-op, without
+an API. Keep the cooperative checkpoint and commit delivery at the same cut. The operation
+must have no effect when dropped while pending. Skip this for a turn that might need to
+service another deadline.
+
+Set up an async wait [after the buffered decode](websocket-cost.md#cut-10-enter-the-receive-future-for-waiting-only-after-buffered-decode).
+Even when LLVM inlines a child coroutine, it can keep state setup and a
+second result dispatch. A [ready write result](websocket-cost.md#cut-11-poll-the-write-chunk-directly-inside-the-receive-pump)
+can be committed without a wrapper coroutine only if the commit still
+precedes timer retirement. An enrolled timer may own a waker whose
+destructor panics; absence of another await is not sufficient.
+
+A buffered parser may skip intermediate decisions only when they cannot
+reject or complete earlier. The [short WebSocket header path](websocket-cost.md#cut-3-admit-an-already-buffered-short-data-header-once)
+checks this against the bytewise rule: valid header prefixes still wait for
+the whole key, while invalid lengths still fail before it arrives.
+Move [role-specific setup](websocket-cost.md#cut-12-reserve-masking-keys-only-on-the-client)
+under the role check: even computing the arguments to a no-op helper can
+leave a division and call on the ready path. Inlining [both decoder boundaries](websocket-cost.md#cut-13-inline-the-short-binary-dispatch-into-buffered-receive)
+removes packaging on the eligible path but can grow the frame for fallback.
+Inspect both paths rather than assuming the annotation helps them equally.
+
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.
 Count reports even without waiters. Another waiter's clear is not evidence
@@ -138,6 +161,16 @@ on every report.
 - celld (Durable Objects by Deno, in Rust, now merged into workerd) commits log entries [in groups without waiting for a group](https://github.com/denoland/celld/blob/8702f6d186c77698dbfb30cf29e3b1922a88f008/crates/celld/node_log.rs#L160): block for the first,
   take what has already arrived, commit once. A burst of eight had paid for eight chains of `fsync`, about 4 ms each. Merging at the sender was tried there and gained nothing, because no queue forms on that side.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
+
+**Inspect the emitted loop.** In the [WebSocket mask loop](websocket-cost.md#cut-9-reuse-the-wide-xor-lanes-for-in-place-text-masking),
+checking the last valid start exposed the range bound to the compiler;
+checking remaining length emitted an extra bounds check. The wider step
+still gives the same bytes and phase. In the [short append tail](websocket-cost.md#cut-15-apply-masking-to-four-byte-tail-groups-as-a-word),
+explicitly packing four bytes emits a word XOR, where adjacent byte XORs
+stayed scalar. The one-byte path gains checks rather than losing work;
+static instruction counts do not bound p99 for short offers. Read the loop in the
+shipped object, not only in a probe: a [wider append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes)
+halved the loop when compiled as one unit, but went through the stack in the library.
 
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
 
@@ -168,6 +201,11 @@ and a safeguard that does not depend on the signal. The CockroachDB authors also
 how many tasks a thief takes, and the size of an io_uring batch. The safeguard for the first is a separate limit for timers and for stuck workers.
 
 Check that yesterday's signal predicts the next decision. In a [ready-burst replay](mixed-task-sizes.md), one deferral cut short p99 by 58% with repeatable polls but lost the gain after shuffling their costs. A bound on overtakes is not a time bound when the next poll can stop.
+
+**Calibrate the worst-host veto, not just the median.** [One WebSocket calibration](websocket-cost.md#fragment-tail-miss-and-next-pilot)
+passed with the assigned labels, but crossing 1.20 was possible on three of its ten x64
+hosts by relabeling unchanged builds. Report host models, within-host paired rounds and
+power for host-local losses before changing a future screen; never rescore a recorded miss.
 
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
