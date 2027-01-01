@@ -480,6 +480,77 @@ present); the other two hosts were at 0.895× and 1.042× after. Do not use
 the three-host median to close B. No attempt 2 freeze follows from these
 results.
 
+### Private-bell timer handoff review
+
+**Stop before a scheduler change.** The [thread traces](https://github.com/mkusaka/ritsu/actions/runs/53204253550)
+used the same product source as the 6.350 / 5.328 syscall sleep miss.
+Subtract the 500-sleep trace from the 1,000-sleep trace on one host per
+architecture. Use thread names, futex addresses and the timerfd's epoll
+return to distinguish the roles. Because full tracing changes the race,
+these totals are an attribution replay, not new medians or time results.
+
+| Calls per sleep in the trace | x86-64 | ARM64 |
+| --- | ---: | ---: |
+| Worker `timerfd_settime` + blocking epoll wait | 2.000 | 2.000 |
+| Worker nonblocking epoll look | 0.472 | 0.404 |
+| Timed private worker bell wait | 0 | 0 |
+| Worker futex calls | 1.490 | 1.452 |
+| Lookout futex calls | 3.048 | 2.988 |
+| Total syscalls | 7.012 | 6.844 |
+
+The workers alternate: the worker holding the event role programs the
+timerfd and gets the expiry; the peer sleeps on its private bell. At a
+role transition the lookout can call the peer on an outstanding use
+mark; the trace has 0.542 / 0.520 of these bell wakes per sleep. Workers
+made 0.472 / 0.464 wake calls per sleep on the lookout condition variable.
+That address is also used when leaving rest, so the totals do not label
+each call site. In the recurring short-alarm sequence the racing timed
+wait returned `EAGAIN`, the wake syscall returned zero, and the lookout
+retried under the gate. The capture shows that
+wake and gate contention followed by a worker arming the same deadline
+in the shared queue. Once the queue owns the same deadline, the extra
+lookout wait is redundant. That does not make it safe to omit the
+notification **before** any queue or worker has committed to cover it.
+
+**Cover rule for the proposed private deadline.** A timer would need a
+committed event-queue deadline, a committed timed private park of its
+registrar, or a posted lookout request no later than its due time. A
+role bit alone does not show that the event waiter has sampled the
+store. Publish and recheck that cover under the wait handshake; keep
+the previous cover until the successor is committed. An event waiter
+leaving its role must transfer to a committed private or lookout wait
+before any callback. The registrar woken for unrelated work must
+transfer its private deadline *before* its next poll or callback, which
+can block. Cancellation may leave an earlier duplicate wait; the
+ordered store still controls exactly-once expiry.
+
+[The handoff model](../scripts/models/local_alarm_cover.py) starts from
+a 1 ms alarm registered 1 µs into a 10 ms lookout wait. With instantaneous
+service, overlapping covers preserve the deadline in every reachable
+model state. Waiting to see if the registrar parks, discarding the event
+cover when its holder leaves, or discarding the private cover on an
+unrelated wake each permits 8,999 µs of lateness. The executable
+[Loom controls](../crates/ritsu-core-proto/tests/lookout_park.rs) still
+reject both an unnotified earlier deadline and a split wait publication.
+The handoff model describes obligations, not an implementation proof.
+
+If the newly registered timer is live and the event role is still free
+when the registrar parks, `Duty::park` takes that role. Adding a timeout
+to the private branch
+therefore does not change the traced cost. Using that branch would mean
+routing around the existing role while preserving coverage for other
+stores and sources, and adding a peer-role epoch or equivalent committed
+cover plus two new cross-worker handoffs. Worse, parking happens only
+after the current poll returns; it is indistinguishable from a poll that
+registers and then blocks when the first notification is decided. This
+is more mechanism than the existing wait, not a smaller sleep repair.
+Do not run a product count pilot for it. A narrower next trial is to
+keep the queue waiter's existing rearm, keep defer-to-lookout for
+already covered deadlines, and prefer the old direct attendance path
+for earlier uncovered alarms when a peer can take it. That avoids a
+second wake path in that case but is not yet a claim that sleep reaches
+the present core's count. No Xeon or ARM64 burst work is included here.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

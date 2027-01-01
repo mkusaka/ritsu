@@ -4953,3 +4953,16 @@ single-arrival tail. The HTTP count improvement is a public rehearsal, not
 an adoption result. Next: reduce short-alarm cost without relying on the
 owner parking before the deadline, and do not freeze without the ARM64
 burst repair.
+
+## 2027-01-02 — Stop the private-bell alarm design
+
+[Two serial-sleep traces and the cover model](task-core-swap-checks.md#private-bell-timer-handoff-review)
+show that the existing event queue supplies one timed wait and one
+timerfd arm per sleep. Neither trace used a timed private bell for expiry.
+The model needs a committed replacement cover before either the event
+worker relinquishes its alarm or the private worker wakes to another
+poll. It also rejects waiting for the registrar to park before arranging
+coverage. This is a finite model and a Linux attribution trace, not a
+native timing bound. No scheduler code changed and no count pilot or
+replacement attempt was started. Next: if needed, test an early direct
+handoff without removing the already-covered case's HTTP saving.
