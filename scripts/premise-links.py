@@ -161,6 +161,8 @@ def patrol():
         ("start all patrols at worker zero", cyclic, "offset - 1"),
         ("stop at an unchanged peer", "if !stuck && !idle {", "if stuck && !idle {"),
         ("attempt without a confirming visit", "if stuck || idle {", "if true {"),
+        ("ignore the budget reset at a handoff", "ensures failed_looks(intervals) <= (m + 1) * (d + 1)",
+         "ensures failed_looks(intervals) <= d + 1"),
     ])
 
 

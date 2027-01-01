@@ -106,6 +106,60 @@ proof fn absent_attempts(history: Seq<Seq<Option<u32>>>, turns: Seq<u32>, me: in
     decrease_from_first(history, turns, me, end);
 }
 
+// A change can replace the whole observation history; no global monotone
+// order on helper indices is assumed. The caller must supply the cuts at
+// changes of responsibility or loss of stability between helper and owner.
+struct Interval {
+    history: Seq<Seq<Option<u32>>>,
+    turns: Seq<u32>,
+    helper: int,
+    owner_offset: nat,
+}
+
+spec fn no_attempt(s: Interval, d: nat) -> bool {
+    &&& s.history.len() > 0
+    &&& 1 <= s.owner_offset <= d + 1
+    &&& forall|i: int| 0 <= i < s.history.len() - 1 ==>
+        #[trigger] misses(s.history[i + 1], s.turns, s.helper, s.owner_offset)
+            < misses(s.history[i], s.turns, s.helper, s.owner_offset)
+}
+
+spec fn failed_looks(intervals: Seq<Interval>) -> nat
+    decreases intervals.len(),
+{
+    if intervals.len() == 0 { 0 } else {
+        failed_looks(intervals.drop_last()) + (intervals.last().history.len() - 1) as nat
+    }
+}
+
+// m cuts give at most m+1 intervals. The next due look beyond this
+// failed-look budget must attempt, provided those intervals supply the looks.
+proof fn finite_handoffs(intervals: Seq<Interval>, d: nat, m: nat)
+    requires intervals.len() <= m + 1,
+        forall|i: int| 0 <= i < intervals.len() ==> #[trigger] no_attempt(intervals[i], d),
+    ensures failed_looks(intervals) <= (m + 1) * (d + 1),
+{
+    interval_sum(intervals, d);
+    assert(intervals.len() * (d + 1) <= (m + 1) * (d + 1)) by(nonlinear_arith)
+        requires intervals.len() <= m + 1, {};
+}
+
+proof fn interval_sum(intervals: Seq<Interval>, d: nat)
+    requires forall|i: int| 0 <= i < intervals.len() ==> #[trigger] no_attempt(intervals[i], d),
+    ensures failed_looks(intervals) <= intervals.len() * (d + 1),
+    decreases intervals.len(),
+{
+    if intervals.len() > 0 {
+        let prefix = intervals.drop_last();
+        assert forall|i: int| 0 <= i < prefix.len() implies #[trigger] no_attempt(prefix[i], d) by {};
+        interval_sum(prefix, d);
+        let s = intervals.last();
+        assert(no_attempt(intervals[intervals.len() - 1], d));
+        absent_attempts(s.history, s.turns, s.helper, s.owner_offset);
+        assert((prefix.len() + 1) * (d + 1) == prefix.len() * (d + 1) + d + 1) by(nonlinear_arith);
+    }
+}
+
 proof fn decrease_from_first(history: Seq<Seq<Option<u32>>>, turns: Seq<u32>, me: int, end: nat)
     requires history.len() > 0,
         forall|i: int| 0 <= i < history.len() - 1 ==> #[trigger] misses(history[i + 1], turns, me, end)
