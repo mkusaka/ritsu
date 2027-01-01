@@ -79,6 +79,12 @@ def check(root, cases, *, controls=True):
         cases = [case for case in cases if case[0] not in native_mutex]
         if not cases:
             raise SystemExit("No selected Kani harness can run on this platform")
+        # The chunk round trip passes its unchanged timeout in isolation.
+        if root == HTTP + "lib.rs" and len(cases) > 1:
+            chunk = [case for case in cases if case[0] == "http1_chunks"]
+            if chunk:
+                check(root, chunk, controls=controls)
+                cases = [case for case in cases if case[0] != "http1_chunks"]
     tool = ROOT / TOOL
     if not tool.is_file():
         raise SystemExit("Run bash scripts/bootstrap.sh --kani first")

@@ -61,6 +61,11 @@ checks cover separate parts of completion, not a combined public receipt
 theorem. Retargeting the token and duty checks uses the source for the
 prototype control they already check.
 
+The HTTP/1 chunk round-trip harness timed out twice at 90 seconds when
+batched on macOS; the isolated run verified the same 707 checks in 35.08
+seconds and rejected its original mutation. The runner isolates only this
+macOS harness, keeping the timeout, assertions, and negative control.
+
 ## Production text to remeasure
 
 | Boundary | Public path compared with the measured prototype | Repeat through public `ritsu` |
