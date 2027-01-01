@@ -124,7 +124,7 @@ Counts for each operation, one Linux host with **two processors** for all worker
 | | Present core | New core |
 | --- | --- | --- |
 | One owner of each task | Proved | Proved for any number of threads, on the text that is compiled |
-| No lost wake, somebody helps, events are noticed | Proved for pinned tasks, with a watchdog | Proved for any number of workers, on the text that is compiled, with [assumptions](task-core-idle.md#assumed) about queues, kernel and clock |
+| No lost wake, somebody helps, events are noticed | Proved for pinned tasks, with a watchdog | Proved for any number of workers, on the text that is compiled, with [assumptions](task-core-idle.md#assumed) about queues, kernel and clock. "Somebody helps" is proved for the worker watcher only, not for [the lookout of the replacement candidate](core-park-proof.md#who-helps-a-task-behind-a-blocked-turn) |
 | Shutdown | Proved | **Only tests:** Loom, simulation, real threads |
 | Readiness of sockets | Proved | Proved for the [rules of a source](task-core-prototype.md#several-operations-on-one-source), on the text that is compiled. Only tests for the loop of an operation and the table of sources, which is simpler and in which nothing moves |
 | Weak memory | Proved for several types | The new operations are all sequentially consistent, checked by Loom |

@@ -134,7 +134,7 @@ charges and its sockets do not change.
 | **The watching worker is stuck in a waker of the program** | **No limit, although others sleep.** It delivers events before it hands the watch on. Older than the review, found on 2026-12-29 | A simulated test |
 | Windows | Timed waits end about every 15.6 ms, so none of these times holds there | Measured |
 
-The table describes the present core. The owner revised the target for the next core on 2026-12-31 (see below). Repairing the third and the fourth case belongs to the design of the looks, together with
+The table is about the worker watcher. With the lookout of the replacement candidate [other mechanisms](core-park-proof.md#who-helps-a-task-behind-a-blocked-turn) help. The owner revised the target for the next core on 2026-12-31 (see below). Repairing the third and the fourth case belongs to the design of the looks, together with
 [rule 3](task-core-balance.md#proposed-design) and the lookout.
 
 ### Driver, two candidates

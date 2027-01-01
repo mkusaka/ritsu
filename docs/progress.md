@@ -4742,3 +4742,21 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## 2027-01-01 — Who helps a task behind a blocked turn in the replacement candidate
+
+A review found that the proved rule "somebody looks after long turns" is empty for the
+candidate, because its lookout replaces the worker watcher. Checking that found a defect: a helper
+that naps between two samples of the lookout never looked, and a lone task had no bound. Now
+the end of a nap is a look, and the wait is [at most two looks](core-park-proof.md#one-task-behind-a-blocked-turn).
+Kept apart there: what Verus proves, a search of every state of the clock rules,
+Shuttle runs of the shared candidate with the lookout on, native thread tests, and
+measurements from a loaded machine. On macOS with Rust 1.101.0, the candidate's
+30 `runtime_shuttle`, 13 `lookout_park`, and 13 native `lookout` tests passed in release mode.
+`BASELINE_RUST=1.101.0 bash scripts/lookout-model-control.sh` passed the three unmodified cases
+and rejected all three controls. The first control revision could abort during teardown before
+printing the nap failure; the nap case now records the outcome and joins before asserting.
+The simulated timed wait and bounded-shutdown join exception are model-only; the native
+clock, condition wait and join behavior are unchanged.
+
+Next: does the repaired candidate keep its CPU at 5,000 replies/s on the judged hosts?

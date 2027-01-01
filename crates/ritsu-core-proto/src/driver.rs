@@ -162,7 +162,7 @@ impl Scratch {
         }
     }
 
-    #[cfg(not(ritsu_model))]
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     pub(crate) fn pending_wakers(&mut self) -> &mut Vec<Waker> {
         &mut self.wakers
     }
@@ -219,7 +219,7 @@ impl Driver {
     }
 
     // The caller excludes park and driver retirement until the wakers are detached.
-    #[cfg(not(ritsu_model))]
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
     pub(crate) fn rescue<'a>(&self, scratch: &'a mut Scratch) -> &'a mut Vec<Waker> {
         self.look_owned(scratch);
         #[cfg(feature = "counters")]

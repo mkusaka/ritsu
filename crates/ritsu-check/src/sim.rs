@@ -237,6 +237,46 @@ impl World {
     }
 }
 
+/// A deadline published to the simulated clock for the lifetime of this guard.
+/// It counts like a wait in a [`Queue`], but does not block the caller.
+pub struct Due {
+    world: World,
+    deadline: Instant,
+}
+
+impl Due {
+    /// Register the deadline in the current [`World`].
+    ///
+    /// # Panics
+    /// Panics if there is none.
+    pub fn new(due: Instant) -> Self {
+        let world = World(
+            CURRENT
+                .with_borrow(Weak::upgrade)
+                .expect("create a sim::World first"),
+        );
+        world.state().waits.push(Some(due));
+        world.0.changed.notify_all();
+        Self {
+            world,
+            deadline: due,
+        }
+    }
+}
+
+impl Drop for Due {
+    fn drop(&mut self) {
+        let mut state = self.world.state();
+        let own = state
+            .waits
+            .iter()
+            .position(|&wait| wait == Some(self.deadline));
+        state.waits.swap_remove(own.expect("registered above"));
+        drop(state);
+        self.world.0.changed.notify_all();
+    }
+}
+
 /// Bound clock turns, including turns with no deadline to advance to. Several successive
 /// stalls can leave only the clock running: the_driver_hides_no_task, seed 20816008180,
 /// finished on turn 5,045 in its third order. Keep a finite margin above that replay.

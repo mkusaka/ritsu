@@ -4,7 +4,10 @@ use super::{
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
-use crate::sys::sync::{atomic::AtomicU64, Condvar};
+use crate::sys::{
+    sync::{atomic::AtomicU64, Condvar},
+    time::now as watch_now,
+};
 
 // Only the baseline builder sets this at compile time; no runtime knob.
 const FAST_LOOKS: u8 = match option_env!("RITSU_TRIAL_LOOKOUT_HOLD") {
@@ -31,6 +34,31 @@ fn rested(adaptive: bool, elapsed: Duration) -> u8 {
         // Two full waits would exhaust the rescue allowance of the fixed clock.
         u8::MAX
     }
+}
+
+#[cfg(not(ritsu_model))]
+#[inline(always)]
+fn since(start: Instant) -> Duration {
+    start.elapsed()
+}
+
+#[cfg(ritsu_model = "shuttle")]
+fn since(start: Instant) -> Duration {
+    watch_now().duration_since(start)
+}
+
+// Shuttle has no timed condition wait. Allow an early return while exposing the deadline to the clock.
+#[cfg(ritsu_model = "shuttle")]
+fn wait_timeout<'a>(
+    state: &'a Mutex<State>,
+    gate: MutexGuard<'a, State>,
+    deadline: Instant,
+) -> MutexGuard<'a, State> {
+    let due = ritsu_check::sim::Due::new(deadline);
+    drop(gate);
+    sys::thread::yield_now();
+    drop(due);
+    state.lock().unwrap()
 }
 
 pub(super) struct Lookout {
@@ -165,24 +193,28 @@ impl Shared {
         let hold = if owned { 100 } else { FAST_LOOKS };
         let adaptive = lookout_watches(self.watch);
         let mut gate = state.lock().unwrap();
-        let mut start = Instant::now();
+        let mut start = watch_now();
         loop {
             let interval = Duration::from_micros(cadence.micros());
             if interval < Duration::from_millis(1) {
                 // Do not charge scanning or a callback against the short observation gap.
-                start = Instant::now();
+                start = watch_now();
             }
             while !gate.stopped {
                 // No absolute deadline to overflow. Ignore spurious wakes.
-                let left = interval.saturating_sub(start.elapsed());
+                let left = interval.saturating_sub(since(start));
                 if left.is_zero() {
                     break;
                 }
-                gate = bell.wait_timeout(gate, left).unwrap().0;
+                #[cfg(not(ritsu_model))]
+                let next = bell.wait_timeout(gate, left).unwrap().0;
+                #[cfg(ritsu_model = "shuttle")]
+                let next = wait_timeout(state, gate, start + interval);
+                gate = next;
                 #[cfg(feature = "counters")]
                 crate::metrics::Lookout::Wake.record();
             }
-            start = Instant::now();
+            start = watch_now();
             for (turn, worker) in now.iter_mut().zip(&self.workers) {
                 *turn = worker.turns.load(Relaxed);
             }
@@ -206,10 +238,10 @@ impl Shared {
                         crate::metrics::Lookout::Wake.record();
                     }
                     // Age the remaining hold on departure; no timer runs in rest.
-                    cadence.after_rest(rested(adaptive, start.elapsed()));
+                    cadence.after_rest(rested(adaptive, since(start)));
                     first = true;
                     std::mem::swap(&mut before, &mut now);
-                    start = Instant::now();
+                    start = watch_now();
                     continue;
                 }
                 Action::Wait | Action::Collect if owned => {
