@@ -4996,3 +4996,9 @@ Trusted: streams, parser, connector, kernel `WouldBlock`, Rust ownership and
 destructors, and the source cuts, which only compare text. Not linked: HTTP/2,
 WebSocket, TLS and the lowering of `async`. Next: a fixed row for the
 observation assumptions once that page is merged.
+
+The common launcher initially ran the HTTP script without reporting inputs
+because its trigger-reporting option was unknown. The option now goes into the
+verifier key like other value options. A fresh check stored the projected HTTP
+inputs and the unchanged repeat reused its pass. The 15 HTTP age tests and
+Clippy for that target passed locally.

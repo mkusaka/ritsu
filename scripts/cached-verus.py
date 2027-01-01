@@ -28,7 +28,7 @@ STORE = shared(ROOT) / ".tools/proof-cache/verus"
 # Change this to forget every stored answer.
 FORMAT = "1"
 # Options with and without a value that cannot change anything but the answer.
-VALUES = {"--verify-function", "--verify-only-module", "--verify-module", "--cfg", "--multiple-errors", "--crate-name", "--rlimit"}
+VALUES = {"--verify-function", "--verify-only-module", "--verify-module", "--cfg", "--multiple-errors", "--crate-name", "--rlimit", "--triggers-mode"}
 FLAGS = {"--verify-root", "--compile", "--crate-type=lib"}
 FILES = {"--extern", "--import"}
 OUTPUTS = {"--export", "--out-dir"}
