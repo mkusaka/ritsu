@@ -4689,5 +4689,18 @@ moving the test clock within one poll.
 
 Two earlier request-cost screens had no verdict and a third failed under its
 original rule. The [repeatable paired screen](http1-request-cost.md#what-stays-and-what-decides)
-still needs a matched ancestral control for the candidate. The instruction
+used a matched ancestral control for the candidate. The instruction
 counts do not establish the 1.10× Hyper target for the train.
+
+## 2026-12-31 — Peers that cost less than the server
+
+The first HTTP/2 screen has no verdict, because its peers and not the servers were at their
+limit on every host. Both HTTP screens now follow [one method](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2):
+one CPU for the server, a cheap HTTP/2 peer, and a judge that lists every invalid cell. Tests of
+the judge, the wire format and the fixtures pass. On the runners the peers stayed under their limits in all but a few rounds.
+
+Both runs failed, but so would a second build of the control's own commit have. The
+[new rules](http2-measure.md#rules) use two builds of each commit and the median over 25 or 10 hosts. Redrawn from
+the recorded rounds, a screen without a change passes in at least 95% of the cases and a CPU loss of 5% is found
+in at least 95%. The [final verdicts](http2-measure.md#final-paired-screen-verdicts)
+record the control calibrations and the candidate results separately.

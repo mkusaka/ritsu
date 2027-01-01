@@ -9,13 +9,10 @@ to the line and one upload repeat misses it. Do not infer CPU or p99 from
 these counts. The paired screen [52935601035](https://github.com/mkusaka/ritsu/actions/runs/52935601035)
 gave no verdict, and [52976756504](https://github.com/mkusaka/ritsu/actions/runs/52976756504)
 failed its original rule on ARM64 reply1k-paced CPU/request and post16k-paced
-p99. The [revised rule](https://github.com/mkusaka/ritsu/blob/2841a283158fec363b2616172795ea362354d1d5fc13accfec3a8234296c8860/docs/http2-measure.md#rules)
-has an estimated 90% detection threshold of 10% for p99 losses. Run
-[53044209220](https://github.com/mkusaka/ritsu/actions/runs/53044209220) passed 27
-of 30 cells, missed none, and left all three burst100-paced metrics undecided
-with 19 of 25 valid ARM64 hosts. The
-[repeat](https://github.com/mkusaka/ritsu/actions/runs/53089023203) will be judged
-together with the first run.
+p99. The [revised rule](http2-measure.md#rules) has an estimated 90% detection threshold
+of 10% for p99 losses. The first run passed 27 of 30 cells; pooling the
+burst100-paced repeat gave [30 passes, no misses and no undecided cells](http2-measure.md#final-paired-screen-verdicts).
+The screen timed the candidate, not the landing merge.
 
 ## Criteria before counting
 

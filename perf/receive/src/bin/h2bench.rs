@@ -1,6 +1,8 @@
 //! HTTP/2 server pilot and independent replay client. See docs/http2-measure.md.
 #[path = "h2bench/cost.rs"]
 mod cost;
+#[path = "h2bench/wire.rs"]
+mod wire;
 
 use bytes::Bytes;
 use http_body_util::BodyExt;
@@ -492,7 +494,10 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     match args[1].as_str() {
         "cost-server" => server(&args[2], "-", 1, true, true),
-        "cost-peer" => runtime(1)?.block_on(cost::peer(args[2].parse()?, &args[3], &args[4])),
+        "cost-peer" if args[4] == "count" => {
+            runtime(1)?.block_on(cost::count(args[2].parse()?, &args[3]))
+        }
+        "cost-peer" => cost::screen(args[2].parse()?, &args[3], args[4] == "smoke"),
         "client" => {
             runtime(2)?.block_on(client(args[2].parse()?, &args[3], Script::parse(&args[4])?))
         }

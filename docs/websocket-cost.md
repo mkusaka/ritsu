@@ -264,3 +264,8 @@ regression beyond the stated limits on a host, or no metric/cell with a benefit
 beyond the same threshold on **all** hosts of both architectures. Exit 0 is
 screen evidence for the cuts, not a finding that Tungstenite's different
 guarantees are equivalent or that the correctness checks can be skipped.
+
+That was the original screen. The [final paired rule and verdict table](http2-measure.md#final-paired-screen-verdicts)
+record a passing 15-cell WebSocket calibration and no candidate verdict yet.
+The revised screen may miss p99 losses below 7% and does not time contention
+between server workers.

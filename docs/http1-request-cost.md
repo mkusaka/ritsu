@@ -206,8 +206,10 @@ measure in parallel, but judge the calibration first. The integration verdict
 counts only if the calibration passes. Judge each pair separately, pooling
 only its own repeats of undecided cases.
 
-The estimated 90% detection threshold for p99 losses is 7%, so smaller losses
-may go undetected. Neither local smoke nor instruction counts are timing evidence.
+The calibration and exact HTTP/1.1 landing tip each passed all 36 cells; see
+[the verdict table](http2-measure.md#final-paired-screen-verdicts). The estimated
+90% detection threshold for p99 losses is 7%, so smaller losses may go
+undetected. Neither local smoke nor instruction counts are timing evidence.
 
 ## Review with planted faults
 
