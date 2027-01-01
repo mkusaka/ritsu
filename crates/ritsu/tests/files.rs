@@ -454,6 +454,24 @@ fn manual_drain_leaves_step_available() -> io::Result<()> {
 }
 
 #[test]
+fn premise_file_thread_returns_a_failed_reads_buffer_and_keeps_serving() -> io::Result<()> {
+    let (path, file) = scratch()?;
+    let write_only = OpenOptions::new().write(true).open(&path.0)?;
+    let driver = Driver::new(Policy::Blocking, 1)?;
+    let ex = LocalExecutor::new();
+    let buffer = vec![7; 8];
+    let allocation = buffer.as_ptr();
+    let read = driver.read_at(write_only, buffer, 0).unwrap();
+    let failed = ex.run_until(read)?;
+    assert!(failed.result.is_err());
+    assert_eq!(failed.buffer, [7; 8]);
+    assert_eq!(failed.buffer.as_ptr(), allocation);
+    let write = driver.write_at(file, failed.buffer, 0).unwrap();
+    assert_eq!(ex.run_until(write)?.result?, 8);
+    driver.shutdown()
+}
+
+#[test]
 fn repeated_file_drain_closes_all_handles_and_preserves_replies() -> io::Result<()> {
     for policy in [Policy::Blocking, Policy::Auto] {
         let driver = Driver::new(policy, 8)?;

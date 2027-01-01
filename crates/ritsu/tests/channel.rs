@@ -281,6 +281,42 @@ fn the_mailbox_shares_the_channel_error_types() {
 }
 
 #[test]
+fn premise_last_receiver_closes_before_dropping_a_blocked_payload() {
+    use ritsu::channel::{bounded, TrySendError};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    const LIMIT: Duration = Duration::from_secs(5);
+    struct Payload(Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            if let Some((enter, gate)) = self.0.take() {
+                enter.send(()).unwrap();
+                let _ = gate.recv_timeout(2 * LIMIT);
+            }
+        }
+    }
+
+    let (tx, rx) = bounded(1);
+    let (enter, entered) = mpsc::channel();
+    let (release, gate) = mpsc::channel();
+    assert!(tx.try_send(Payload(Some((enter, gate)))).is_ok());
+    let retire = thread::spawn(move || drop(rx));
+    entered.recv_timeout(LIMIT).unwrap();
+    let (checked, result) = mpsc::channel();
+    let send = thread::spawn(move || {
+        let _ = checked.send(matches!(
+            tx.try_send(Payload(None)),
+            Err(TrySendError::Closed(_))
+        ));
+    });
+    let closed = result.recv_timeout(LIMIT);
+    drop(release);
+    retire.join().unwrap();
+    send.join().unwrap();
+    assert_eq!(closed, Ok(true));
+}
+
+#[test]
 fn detached_channel_values_have_independent_unwind_scopes() {
     use ritsu::channel::{bounded, broadcast, priority};
     use std::{cell::RefCell, panic::AssertUnwindSafe};
