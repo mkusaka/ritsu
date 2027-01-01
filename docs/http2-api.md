@@ -45,11 +45,15 @@ These values are **fixed**. No field changes them:
 | Queued output | 32 KiB per stream, 1 MiB per connection | The sender waits |
 | Protocol memory of a connection | 16 MiB | New work is refused |
 
-`body_total_timeout`, `header_timeout`, `max_connection_age`,
-`max_drain_bytes` and the parser `limits` have no effect on HTTP/2.
-**Open, and a condition before this driver becomes public:** without a greatest age a
-client that opens one stream after the other keeps its
-[seat for ever](overload.md#how-long-a-connection-keeps-its-seat).
+`body_total_timeout`, `header_timeout`, `max_drain_bytes` and the parser
+`limits` have no effect on HTTP/2. The private driver also ignores
+`max_connection_age` today, so successive streams can keep the connection's
+[seat indefinitely](overload.md#how-long-a-connection-keeps-its-seat).
+**Before public exposure**, honor `max_connection_age` (one hour by default):
+send GOAWAY, refuse new streams at that age and let admitted streams finish
+under their existing limits. Age alone does not stop an admitted stream or
+cancel detached work. See the [connection decision](accept-scope.md).
+
 Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
 stream by default. Relax both for such handlers. An already decoded END_STREAM
@@ -529,10 +533,10 @@ remain. No new runtime dependency, client, HTTP/3 support or change to the stabl
    h2 for HTTP/2. Keep cleartext prior knowledge on a dedicated listener.
 3. Add RPC profiles? **Not yet.** Start with bounded web requests and test
    saturation and idle timer cost in CI.
-4. Which H1 settings should H2 still follow? **Open, for the owner.**
-   `header_timeout` could replace the fixed 10 s, but would then also bound
-   control frames. `body_total_timeout` counts only waiting, the 300 s
-   lifetime everything. `max_connection_age` needs a GOAWAY, not a header.
-   `body_timeout` could stop while a full window waits for the handler.
+4. Which H1 settings should H2 still follow? **Connection age settled; the
+   other settings are open.** `header_timeout` could replace the fixed 10 s,
+   but would then also bound control frames. `body_total_timeout` counts only
+   waiting, the 300 s lifetime everything. `body_timeout` could stop while a
+   full window waits for the handler.
 5. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
    the linked gate against both hyper arms and unchanged H1 before shipping.

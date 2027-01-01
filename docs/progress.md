@@ -3859,8 +3859,8 @@ tickets at most `a` returned seats pass, regardless of immediate traffic.
 [Proof premises and static counts](core-park-proof.md#retry-admission):
 stock hits still take 33 instructions to acquire and 25 to return on arm64
 macOS. No timing claim or proof of the stock atomics or wake delivery.
-Open: [accept Full for an already assigned seat](task-core-stage2.md#owner-decision-capacity-handoff)
-at replacement.
+At this point the public `Full` rule was open; it was later [settled for
+replacement](task-core-stage2.md#owner-decision-capacity-handoff).
 
 ## Capacity handoff during waker replacement
 
@@ -3899,9 +3899,9 @@ callback execution or liveness.
 The Verus [room proof](core-park-proof.md#retry-admission) verified 21
 obligations (`verus --cfg verus_only crates/ritsu-core-proto/proofs/room.rs`).
 It includes withdrawal and refund of the watched number and counts refunds
-of other tickets toward the service bound. Public adapter wiring and
-[the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
-remain open.
+of other tickets toward the service bound. Public adapter wiring still needs
+rehearsal. The [last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
+was later settled for the replacement.
 
 The integration review found the same loss one level up. `Scope::reserve`
 registers one waker with the line and then with the close observer. If the
@@ -4930,7 +4930,9 @@ every event, order and time, and requires each of 266 combinations to occur. The
 and met to the tick by 12 replayed paths on the server in virtual time. The proof
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
-Next: which greatest age does HTTP/2 need before its driver becomes public?
+Next at the time: choose an age for public HTTP/2. The [one-hour drain
+policy](http2-api.md#limits-that-applications-meet) is now settled; implementation
+and acceptance tests remain.
 
 ## Native HTTP/2 request cost
 
@@ -5053,8 +5055,8 @@ The HTTP/2 rearm can make at most one extra transport read before yielding.
 Both reads go through the TLS poll adapter when TLS is selected; neither
 feeds ciphertext around the record meter. A TLS `Pending` with no plaintext
 leaves no new input to parse and retains the adapter's wake obligation.
-HTTP/2's maximum connection age and independent progress beside unread bodies
-remain open; neither is introduced by these cuts.
+These cuts do not implement [HTTP/2 age-based drain](http2-api.md#limits-that-applications-meet)
+or settle independent progress beside unread bodies.
 
 Next: full Checks on the integrated revision. The [paired screens](http2-measure.md#final-paired-screen-verdicts)
 did not time this tree.
@@ -5227,6 +5229,23 @@ check and ending the allowance's scope before the write await gave the same
 1,387 and 1,841 bytes, below the unchanged 1,395 and 1,851 limits. Both still
 used five allocations per request. These are allocation counts, not timings;
 the full counters and remaining suites are checked by CI.
+
+## 2027-01-01 — Connection retirement and the last seat
+
+The [default accept-scope proposal](accept-scope.md) was withdrawn. Keep
+independent detached work and the one-hour HTTP/1.1 retirement policy; require
+GOAWAY and drain at that age before native HTTP/2 is public. The new core
+[reserves assigned seats](task-core-stage2.md#owner-decision-capacity-handoff)
+at replacement, not before. Both pages link to the pinned sources used for
+comparison.
+
+On the unchanged source, stable `cargo test --locked` passed all three targets:
+`-p ritsu-http --features test-clock --test age` (14),
+`-p ritsu-core-proto --lib retry_tests` (25), and `-p ritsu --test spawn` (41).
+All exited 0. These are regression tests and source readings, not proofs or
+measurements. The tests rely on cooperative polls and do not establish the
+future HTTP/2 age path or the final public adapter. Next: check the public
+candidate's reserved-seat behavior and implement and test HTTP/2 age-based drain.
 
 ## 2027-01-01 — Runtime swap scanner
 
