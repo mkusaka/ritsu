@@ -65,6 +65,13 @@ Calls rose by only 0.0037/reply; the ARM64 changes in moves per reply were
 −0.0083, +0.0809 and −0.0657, from separate counted builds. This was not a
 controlled reduction of moves. Do not repeat it as a burst fix.
 
+The [first collector dispatch](https://github.com/mkusaka/ritsu/actions/runs/53191005270)
+started all six jobs but qualified no samples: the new slim build omitted
+the paced `multicore_client`. Build that exact client; do not change the
+load or reuse the incomplete process counts. Its PMU probes exposed all
+four events on three ARM64 and one x86-64 runner, which is a tool check,
+not application data.
+
 ## Run the attribution before a scheduler pilot
 
 On three native Linux hosts per architecture, with the same two workers,
@@ -101,7 +108,10 @@ latency or rank the arms on traced timings.
   transfers use `perf c2c` only where the PMU exposes sampled remote cache
   responses (for example SPE on supported ARM hosts); retain the event
   and sampling coverage. Do not substitute generic cache misses. If guest
-  counters are missing, report the transfer count as unavailable.
+  counters are missing, report the transfer count as unavailable. Separate
+  `stacks` samples user and kernel cycles with call chains (or `cpu-clock`
+  if cycles are unavailable). Scope the sample to the server process; do
+  not attribute unresolved frames by their syscall name.
 - `strace` counts syscalls and a separate per-thread futex trace counts
   wake returns of zero, positive and error (positive = wakes minus zeros
   and errors). Neither measures kernel CPU. Candidate `scheduler` reports
@@ -122,7 +132,7 @@ otherwise those shares stay unassigned. Check whether the ARM64 contention
 and changed-poll-worker signals recur at comparable placement before
 interpreting the architecture difference.
 
-## One conditional design, not run
+## Three designs, recorded before their pilots
 
 [Present Ritsu](https://github.com/mkusaka/ritsu/blob/a7e91fa6/crates/ritsu/src/runtime.rs#L591-L619)
 wakes the inbox owner; its optional recruitment wakes one idle peer only
@@ -135,9 +145,45 @@ The candidate [already suppresses another call during search](../crates/ritsu-co
 Changing only the call inside delivery or for the thief has already failed
 to reduce calls; the higher threshold sent blocked-worker p99 past 7 ms
 ([0438](decisions.md#decisions)). Go's preemption is not available for an
-arbitrary Rust poll.
+arbitrary Rust poll. Tokio's [steal](https://docs.rs/tokio/1.55.0/src/tokio/runtime/scheduler/multi_thread/queue.rs.html)
+and Go's `runqgrab` also move work into existing storage rather than allocate
+an intermediate batch while taking it.
 
-**If the extra CPU is on the transfer path, try a single take on the
+The independent review proposed the first two designs. A material path
+must be able to account for at least a quarter of the paired excess (about
+0.335 CPU µs/reply at the attempt 1 gap). Before interpreting the stacks:
+
+1. **Reuse a worker-local steal buffer.** The stock `take_half` collects
+   into a new heap `Vec` under the victim mutex; the destination extends
+   its queue and frees that vector before turning around and locking to
+   pop. Reserve the reusable buffer outside the victim lock, take the
+   same oldest half into it, and drain into the destination. Preserve
+   last-offer withdrawal, both lock boundaries and notification order.
+   Predict at least 0.15 fewer server allocation operations per ARM64
+   burst reply, no more than 0.03 change in moves/reply, and no lost work.
+   Refute the whole steal/haul path as a material cause if the upper
+   estimate of its sampled cycles (including allocator and victim mutex
+   slow paths) is below a quarter of the paired excess cycles. Reuse still
+   removes an allocation in the critical section even if it does not
+   close the CPU gap. Expect unchanged help and single-arrival behavior;
+   one-worker depth cannot steal, and larger custom hauls must reserve
+   before retaking the victim lock. Touch the queue multiset and in-flight
+   transfer proof, not the wake or alarm protocol.
+2. **Conditionally use the descriptor-backed private bell on Linux.**
+   Replace only helper condvar wait/ring with the sticky descriptor bell
+   and token recheck; leave event-role ownership, the offer and the nap
+   clock alone. Refute as material if the upper estimate of *kernel*
+   private-bell futex wait/wake cycles is below a quarter of the paired
+   gap. Identify the bell by stack or call address; all futex calls,
+   zero-return wakes and idle exits are not substitutes. If supported,
+   first require at least 0.25 fewer futex calls/reply and a corresponding
+   increase in private eventfd/epoll activity. Reject if CPU or help
+   worsens or descriptor use breaks startup limits. Expect little change
+   in both single cells and none in one-worker depth except startup
+   resources. Recheck seat/token routing, signal durability, Linux
+   deadline handling, park and shutdown models; do not change the first
+   alarm or the shared event queue.
+3. **Try a single take on the
 ordinary search of an offered queue with at most four movable tasks.**
 The worker that received the burst already pops its first task before the
 call. Leave the remaining tasks visible and offerable; change only how
@@ -172,4 +218,4 @@ both single cells plus held help. A candidate is worth a full screen only
 if the predicted count changes hold and the paired host medians reach the
 existing 1.03 CPU and 1.10 single-p99 bounds without a held miss. The pilot
 cannot qualify the replacement. The pre-dispatch collector check was
-local; it is not a hosted measurement.
+local. The failed dispatch had no accepted workload samples.

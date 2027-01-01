@@ -84,6 +84,11 @@ def count_sample(case, arm, cpus, scratch, tool, raw, *, pmu=(), validate=False)
         command = ['strace', '-ff', '-qq', '-e', 'trace=futex', '-o', raw, *command]
     elif tool == 'callgrind':
         command = ['valgrind', '-q', '--tool=callgrind', f'--callgrind-out-file={raw}', *command]
+    elif tool == 'stacks':
+        clock = 'cycles' if {'cycles:u', 'cycles:k'} <= set(pmu) else 'cpu-clock'
+        data = raw.with_suffix('.data')
+        command = ['perf', 'record', '-F', '499', '-e', f'{clock}:u,{clock}:k', '--call-graph', 'dwarf,4096',
+                   '-o', data, '--', *command]
     server = defaults.Child(cpus[0], *command, b.WORKERS, payload, mode)
     client = None
     try:
@@ -146,6 +151,13 @@ def count_sample(case, arm, cpus, scratch, tool, raw, *, pmu=(), validate=False)
         if not match or not int(match[1]):
             raise defaults.Failure('missing Callgrind instruction total')
         values = {'callgrind_user_instructions': int(match[1])}
+    elif tool == 'stacks':
+        with raw.open('w') as stacks:
+            subprocess.run(['perf', 'script', '-i', data, '-F', 'comm,tid,event,period,ip,sym,dso'],
+                           stdout=stacks, check=True)
+        if not raw.stat().st_size:
+            raise defaults.Failure('empty perf stack profile')
+        values = dict(stack_profile=clock)
     elif tool == 'threads':
         values, deltas = cost.thread_deltas(before, after, idle_before, idle_after)
         raw.write_text(json.dumps(dict(before=before, after=after, deltas=deltas,
@@ -184,7 +196,7 @@ def trials(host, group, pmu):
         for number in range(3):
             for arm in rotate(arms, number):
                 yield number, arm, 'timing'
-        tools = ['threads', 'perf', 'strace', 'futex', 'scheduler']
+        tools = ['threads', 'perf', 'strace', 'futex', 'scheduler', 'stacks']
         if pmu:
             tools.append('pmu')
         if 'instructions:u' not in pmu:
@@ -290,7 +302,8 @@ def main():
     pmu = probe_pmu(args.out) if diagnose else ()
     if args.group != 'help':
         if diagnose:
-            b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'server', cwd=b.HOME)
+            b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'server',
+                  '--bin', 'multicore_client', cwd=b.HOME)
         else:
             b.build()
         b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)

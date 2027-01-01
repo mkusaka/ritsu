@@ -60,7 +60,7 @@ class BurstCost(unittest.TestCase):
                              ['tokio', 'proto-candidate', 'ritsu', 'proto-candidate', 'ritsu', 'tokio',
                               'ritsu', 'tokio', 'proto-candidate'])
             self.assertEqual([call.args[1] for call in counted.call_args_list if call.args[4] == 'callgrind'],
-                             ['tokio', 'proto-candidate', 'ritsu'])
+                             ['proto-candidate', 'ritsu', 'tokio'])
             self.assertEqual([call.args[1] for call in counted.call_args_list if call.args[4] == 'scheduler'],
                              ['proto-candidate', 'tokio'])
 
