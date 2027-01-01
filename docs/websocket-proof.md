@@ -20,6 +20,42 @@
 | One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Arbitrary transfers and wake requests proved; actual drop and wake delivery tested | Concurrent writes or a stranded half |
 | A single budget per wait, including keepalive | `Chunk::send`, `wait_for_input`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
 
+### Session links
+
+`scripts/ws-links.py` puts
+`Outbound::{stopped,has_room,queue,queue_checked,load,sent,first_flush,halt,end,arm_close,start_close,apply_control}`
+and `Inbound::{checkpoint,step,received}`, and the poll of
+`ritsu::coop::yield_now`, with foreign calls replaced by models, into
+[a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
+frame queue, chunk, shutdown, waits and decoder, and requires 25 wrong edits
+to fail. It shows that a message is queued behind everything accepted before it
+or not at all, that nothing is loaded over an unsent suffix or an unfinished
+flush, that a completion moves the cursor by what the stream took, that a stop
+abandons unscheduled frames and keeps its first reason, that both kinds of
+close start the close limit, and that the time limit of a message is restarted
+only when the decoder is idle.
+
+For the turn bound it shows that one step offers the decoder at most 16 KiB,
+moves on or leaves the open phase, and adds at least what it took and did not
+turn into payload to the turn's count; that the checkpoint before a step yields
+and starts a new count once it reached 16 KiB, and spends budget every time;
+and that a poll of `yield_now` is pending once, only after it woke its task.
+So a connection with input left gives up its turn and asks to be polled again.
+That the executor then polls it is not part of this link, and neither is
+elapsed time.
+
+Premises: a server's key list stays empty (encoding only takes keys, which the
+contract of `append` does not repeat), the unread offset stays within the
+input, and buffers are at most `isize::MAX` bytes long. `step` assumes an
+unfailed decoder in the open phase and preserves that: a decode error records a
+failure that leaves the phase. That no caller decodes after it rests on the two
+pinned open-phase checks. The projections model `&mut bytes[..end]`, the length
+of a message and `mem::take`, write the derived equality of `Role` as a pattern
+and drop the diagnostics count from the yield. The script also pins as text the calls around
+`Chunk::send` and the one poll of a flush, the checkpoints before both callers
+of `step`, the port lease, listener order, roles and limits. None of this runs
+the async loops.
+
 ### Suspension boundaries
 
 The following extends the cut proofs; it does not identify a generated
@@ -240,7 +276,9 @@ another step, either receive path yields if non-data work reached 16 KiB;
 the last step can cross that threshold by less than 16 KiB. The tests check
 yielding during both ordinary receives and blocked sends, and accounting on
 a buffered 64 KiB message. The generated futures, their scheduler effects
-and elapsed poll time are not proved by the decoder invariant.
+and elapsed poll time are not proved by the decoder invariant. The
+[session links](#session-links) check the step, the checkpoint and the wake of
+`yield_now`.
 
 [The trace client](../crates/ritsu-ws/proofs/support/trace.rs) repeatedly calls production `decode` and bounds event count by bytes consumed, with close last. It compares total consumption when both runs succeed. Summing successful counts on failed runs is **not** split invariant: as a client, `81 01 ff` fails with `InvalidUtf8` without a count, but the first two bytes alone return `Ok((2, None))` before the same failure. See `an_error_has_no_consumption_count`. Do not treat `Err` as a zero-byte step.
 

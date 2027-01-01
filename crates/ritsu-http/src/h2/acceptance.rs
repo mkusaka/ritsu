@@ -1017,6 +1017,46 @@ fn shared_page_pressure_resets_only_the_upload() {
 }
 
 #[test]
+fn a_refused_last_page_of_a_closed_stream_ends_the_read_at_the_flush() {
+    let rt = test_runtime(256);
+    let server = Arc::new(Server(AtomicUsize::new(0), 2 * MIB));
+    let other = Budget::new(server.clone()).unwrap();
+    let mut d = Driver::new(Socket::default(), rt.spawner(), server.clone(), 1).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    d.wire.io.frame(4, 0, 0, &[]);
+    d.wire.io.frame(1, 4, 1, GET);
+    pump(&mut d, &h, |d| d.tasks.len() == 1);
+    join(&rt, &mut d);
+    let mut upload = rx.try_recv().unwrap();
+    // The reply is selected, which closes the local side, but cannot be written.
+    d.wire.io.write = 0;
+    let mut response = Box::pin(upload.respond(Response::new(Status::OK), Headers::new()));
+    assert!(response.as_mut().poll(&mut cx()).is_pending());
+    d.turn(&mut cx(), 0, &h).unwrap();
+    let hold = other
+        .reserve(server.1 - server.0.load(Relaxed), false)
+        .unwrap();
+    // The last DATA closes the stream, and no page can be had for it.
+    d.wire.io.frame(0, 1, 1, &[2; 129]);
+    d.turn(&mut cx(), 0, &h).unwrap();
+    drop(hold);
+    d.wire.io.write = usize::MAX;
+    d.turn(&mut cx(), 0, &h).unwrap();
+    assert_eq!(
+        response.as_mut().poll(&mut cx()),
+        std::task::Poll::Ready(Ok(()))
+    );
+    drop(response);
+    // Both sides had ended, so there is nothing to reset. The body is not complete.
+    assert!(d.wire.io.frames().iter().all(|f| f.0 != 3 && f.0 != 7));
+    assert_eq!(rt.block_on(upload.read(&mut [0])), Err(()));
+}
+
+#[test]
 fn d4_reserve_control_before_read() {
     let (_rt, mut d) = setup();
     let h = Arc::new(hang);

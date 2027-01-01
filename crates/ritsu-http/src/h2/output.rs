@@ -68,7 +68,9 @@ pub(super) trait Payload: Sized {
 
 #[cfg_attr(verus_only, verus_verify)]
 pub(super) trait Transport: Sized {
-    #[cfg_attr(verus_only, verus_spec(r => ensures
+    #[cfg_attr(verus_only, verus_spec(r =>
+        requires v[2]@.len() == 0 ==> v[1]@.len() == 0, v[4]@.len() == 0 ==> v[3]@.len() == 0,
+        ensures
         0 <= count(r) <= v[0].len() + v[1].len() + v[2].len() + v[3].len() + v[4].len(),
         accepted(*final(self)) == accepted(*old(self)) + (v[0]@ + (v[1]@ + v[2]@) + (v[3]@ + v[4]@)).take(count(r)),
         covered(*final(self)) == covered(*old(self)),
@@ -179,7 +181,8 @@ pub(super) struct Chain<P> {
     pub second: Option<Part<P>>,
 }
 
-#[cfg_attr(verus_only, verus_spec(r => requires bounded(*part), ensures r.0@ + r.1@ == tail(*part)))]
+#[cfg_attr(verus_only, verus_spec(r => requires bounded(*part), ensures r.0@ + r.1@ == tail(*part),
+    r.1@.len() == 0 ==> r.0@.len() == 0))]
 fn slices<P: Payload>(part: &Option<Part<P>>) -> (&[u8], &[u8]) {
     match part {
         None => (&[], &[]),

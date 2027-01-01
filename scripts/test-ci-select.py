@@ -110,7 +110,7 @@ class Table(unittest.TestCase):
         self.check(WHOLE | {"fuzz", "miri-io", "windows"}, edit=["fuzz/corpus/compat_budget/closed"])
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
-        self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
+        self.check(http | http_links | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz", "windows"}
         # The TLS link checks read wire.rs and loan.rs as well as the proof bodies.
         links = {"library-proofs", "runtime-proofs", "io-controls"}

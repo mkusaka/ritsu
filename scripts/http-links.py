@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the HTTP/1 adapter decisions of production; foreign effects are models.
+"""Check the HTTP/1 and HTTP/2 adapter decisions of production; foreign effects are models.
 
 A proof template receives production text with its awaits removed. A source cut
 pins what a template cannot hold, such as a map lookup under a lock.
@@ -59,8 +59,8 @@ def cut(text, expected, wrong, label):
     print(f"Pinned: {label}", flush=True)
 
 
-def verify(name, parts, controls):
-    layout = (HTTP / "proofs/support" / f"link_{name}.rs").read_text()
+def verify(name, parts, controls, crate=HTTP):
+    layout = (crate / "proofs/support" / f"link_{name}.rs").read_text()
     for key, part in parts.items():
         layout = replace(layout, "/* " + key + " */", part)
     with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
@@ -381,7 +381,299 @@ def server():
     ])
 
 
+def h2_wire():
+    source = "h2/mod.rs"
+    writer = body(source, "fn write(&mut self, v: [&[u8]; 5]) -> Result<Option<usize>, ()>")
+    gather = writer[writer.index("let mut parts ="):writer.index("}; match result {")]
+    writer = replace(writer, gather, "self.0.poll_write_vectored(v) ")
+    for old, new in [("use std::io::IoSlice;", ""), ("self.0.poll_write(self.1, self.2, v[0])", "io.poll_write(v[0])"),
+                     ("self.0.poll_write_vectored(v)", "io.poll_write_vectored(v)"), ("Poll::Pending", "Polled::Pending"),
+                     ("Poll::Ready(Ok(n))", "Polled::Ready(Ok(n))"), ("Poll::Ready(_)", "Polled::Ready(_)")]:
+        writer = replace(writer, old, new)
+    for expected, wrong, label in [
+        ("let mut parts = [IoSlice::new(&[]); 5]; let mut n = 0; for bytes in v { if !bytes.is_empty() "
+         "{ parts[n] = IoSlice::new(bytes); n += 1; } }", ("parts[n] =", "parts[0] ="),
+         "the nonempty slices are gathered in order"),
+        ("( self.0.poll_write_vectored(self.1, self.2, &parts[..n]), v.iter().map(|part| part.len()).sum(), )",
+         ("&parts[..n]", "&parts[..]"), "the count is checked against what was offered"),
+    ]:
+        cut(gather, expected, wrong, label)
+    flush_adapter = body(source, "fn flush(&mut self) -> Result<bool, ()>")
+    cut(flush_adapter, "match self.0.poll_flush(self.1, self.2) { Poll::Pending => Ok(false), "
+        "Poll::Ready(r) => r.map(|()| true).map_err(|_| ()), }", ("Pending => Ok(false)", "Pending => Ok(true)"),
+        "a pending flush covers nothing")
+    cut(flat((HTTP / "src/h2/output.rs").read_text()),
+        "requires v[2]@.len() == 0 ==> v[1]@.len() == 0, v[4]@.len() == 0 ==> v[3]@.len() == 0,",
+        ("v[1]@.len() == 0", "true"), "the output offers no head without its body")
+
+    write = body(source, "fn write( &mut self, cx: &mut Context<'_>, streams: &mut Streams, ) "
+                 "-> Result<Option<output::Chain<mail::Command>>, Error>")
+    write = replace(write, "self.attempt(cx)", "self.attempt()")
+    flush = body(source, "fn flush( &mut self, cx: &mut Context<'_>, streams: &mut Streams, more: bool, ) "
+                 "-> Result<(), Error>")
+    call = flush[flush.index("!output::flush("):flush.index(".map_err(|()| Error::Cancel)?")]
+    cut(call, "!output::flush( &mut Writer(&mut self.io, &mut self.state, cx), self.selected, pending, "
+        "&mut self.flushed, &mut self.dirty, )", ("self.selected", "self.flushed"), "a flush covers what was written")
+    flush = replace(flush, call + ".map_err(|()| Error::Cancel)?",
+                    "!(match self.flush_transport(pending) { Ok(v) => v, Err(_) => return Err(Error::Cancel) })")
+    flush = replace(flush, "!self.controls.is_empty()", "self.controls")
+
+    reading = body(source, "fn read_into( &mut self, cx: &mut Context<'_>, now: u64, header: &mut [u8], ) "
+                   "-> Result<usize, Error>")
+    first = reading.index("if self.pos == self.end {")
+    for expected, wrong, label in [
+        ("if self.terminal || self.controls.len() >= 128 { return Err(FULL); }", (">= 128", "> 128"),
+         "a terminal connection reads nothing"),
+    ]:
+        cut(reading[:first], expected, wrong, label)
+    reading = reading[first:]
+    for old, new in [
+        ("let dst = match self.incoming {", "let (from, to) = match self.incoming {"),
+        ("&mut self.buf[filled..len + header.len()]", "(filled, len + header.len())"),
+        ("&mut self.buf[filled..len]", "(filled, len)"),
+        ("None if self.next_header => &mut self.buf[..9],", "None if self.next_header => (0, 9),"),
+        ("None => &mut self.buf[..],", "None => (0, self.buf.len()),"),
+        ("poll_read_some(&mut self.io, &mut self.state, cx, dst)", "self.read_range(from, to)"),
+        ("Poll::Ready(Ok(0) | Err(_))", "Polled::Ready(Ok(0) | Err(_))"),
+        ("Poll::Ready(Ok(n))", "Polled::Ready(Ok(n))"), ("Poll::Pending", "Polled::Pending"),
+        ("ledger::split_header( dst, &mut self.end, len - filled, header, )", "self.split(from, to, len - filled, header)"),
+    ]:
+        reading = replace(reading, old, new)
+
+    frames = body(source, "fn next(&mut self, now: u64) -> Result<Option<Frame<'_>>, Error>")
+    incoming = group(frames, "if let Some((stream, flags, len, filled)) = self.incoming {")
+    for old, new in [
+        ("return Ok(None);", "return None;"),
+        ("return Ok(Some(Frame {", "return Some(Frame {"),
+        ("payload: frame::Payload::Data(&self.buf[..len]), }));",
+         "payload: vstd::slice::slice_to_vec(vstd::slice::slice_subrange(self.buf.as_slice(), 0, len)), });"),
+    ]:
+        incoming = replace(incoming, old, new)
+    incoming = "if let Some((stream, flags, len, filled)) = self.incoming { " + incoming + " }"
+    shortcut = group(frames, "if (len >= PAGE / 2 || input.len() == 9) && input.len() < len + 9 {")
+    for old, new in [("self.buf.copy_within(self.pos + 9..self.end, 0);", "self.shift(self.pos + 9, self.end);"),
+                     ("return Ok(None);", "")]:
+        shortcut = replace(shortcut, old, new)
+
+    fail = body(source, "fn fail(&mut self, cx: &mut Context<'_>, last: u32, e: Error)")
+    for old, new, count in [("std::mem::replace(&mut self.terminal, true)", "set_flag(&mut self.terminal)", 1),
+                            ("self.attempt(cx)", "self.attempt()", 2),
+                            ("self.io.poll_flush(&mut self.state, cx)", "self.poll_flush()", 1)]:
+        fail = replace(fail, old, new, count)
+    driver = flat((HTTP / "src/h2/driver.rs").read_text())
+    cut(driver, "let whole = self.wire.incoming.is_none() && self.wire.pos == self.wire.end && codec.finish().is_ok();",
+        ("self.wire.incoming.is_none()", "true"), "a peer that leaves inside a frame has not left cleanly")
+    cut(driver, "clean = e == Error::NoError || (e == Error::Cancel && self.settled());",
+        ("&& self.settled()", ""), "a lost connection is clean only if nothing was owed")
+
+    verify("h2_wire", {"FAIL": fail, "WRITER": writer, "WRITE": write, "FLUSH": flush, "READ_INTO": reading,
+                       "INCOMING": incoming, "BEGIN": shortcut}, [
+        ("report a count beyond the offer", "Polled::Ready(Ok(n)) if n <= total =>", "Polled::Ready(Ok(n)) =>"),
+        ("report a pending write as the end of the offer", "Polled::Pending => Ok(None),",
+         "Polled::Pending => Ok(Some(total)),"),
+        ("check a scalar write against a longer offer", "io.poll_write(v[0]), v[0].len()",
+         "io.poll_write(v[0]), v[0].len() + 1"),
+        ("count a failed write as progress", "Ok(Some(0)) | Err(()) => Err(Error::Cancel),",
+         "Ok(Some(0)) | Err(()) => Ok(None),"),
+        ("arm the SETTINGS deadline with bytes left", "if self.initial && self.pending() == 0 {", "if self.initial {"),
+        ("report a pending write as progress", "Ok(None) => Ok(None),",
+         "Ok(None) => { streams.written(1, true); Ok(None) }"),
+        ("call an unflushed write idle", "{ return Ok(()); } streams.written(", "{ } streams.written("),
+        ("read over what the frame holds", "(filled, len + header.len())", "(0, len + header.len())"),
+        ("leave the next header in the page", "if n > len - filled {", "if false {"),
+        ("keep stale input after a pending read", "self.pos = 0; self.end = 0; } } } Ok(0)", "} } } Ok(0)"),
+        ("accept the end of the stream", "Polled::Ready(Ok(0) | Err(_)) => return Err(Error::Cancel),",
+         "Polled::Ready(Err(_)) => return Err(Error::Cancel),"),
+        ("deliver a frame before it is whole", "if filled + self.end < len {", "if filled + self.end + 1 < len {"),
+        ("forget what the frame already holds", "self.incoming = Some((stream, flags, len, filled + self.end));",
+         "self.incoming = Some((stream, flags, len, self.end));"),
+        ("splice a GOAWAY into a committed frame", "if self.pending() == 0 { self.goaway(last, e);",
+         "if true { self.goaway(last, e);"),
+        ("end a failed connection twice", "set_flag(&mut self.terminal) { return; }", "set_flag(&mut self.terminal) { }"),
+        ("announce the end of a cancelled connection", "if e == Error::Cancel { return; }", ""),
+        ("keep the header in front of the payload", "self.shift(self.pos + 9, self.end);",
+         "self.shift(self.pos, self.end);"),
+    ])
+
+def h2_mail():
+    source = "h2/mail.rs"
+    piece = body(source, "fn piece( b: &Arc<Budget>, headers: bool, end: bool, data: &mut Piece<'_>, ) -> Result<Option<Self>, ()>")
+    kept = piece[piece.index("bytes: match"):piece.index("_charge: charge,")]
+    cut(kept, "bytes: match std::mem::replace(data, Piece::Copy(&[])) { Piece::Copy(b) => Cow::Owned(b.to_vec()), "
+        "Piece::Keep(b) => b, },", ("Cow::Owned(b.to_vec())", "Cow::Borrowed(&[])"), "a command keeps the bytes it was charged for")
+    piece = replace(piece, kept, "data: take_bytes(data), ")
+    for old, new in [("(*data).as_ref().len()", "data.len()"), ("_charge: charge,", "charge,"), ("Self {", "Command {")]:
+        piece = replace(piece, old, new)
+
+    take = replace(body(source, "fn take_command(&mut self, held: usize) -> (Option<Command>, bool)"),
+                   "std::mem::take(&mut self.waiting)", "take_flag(&mut self.waiting)")
+    written = replace(body(source, "fn written(&mut self, len: usize, terminal: bool) -> (Option<Command>, bool)"),
+                      "std::mem::take(&mut self.waiting)", "take_flag(&mut self.waiting)")
+
+    send = body(source, "fn send_piece(&self, headers: bool, end: bool, mut data: Piece<'_>) -> Result<(), ()>")
+    locked_part = group(send, "let starved = {")
+    locked_part = replace(locked_part, "let mut state = pending.0.lock(); ", "").replace("state.", "self.")
+    for old, new in [("data.as_ref().len()", "data.len()"),
+                     ("Command::piece(&self.mail.budget, headers, end, &mut data)?", "Command::piece(b, headers, end, data)?"),
+                     ("self.started |= self.started;", "self.started = self.started || own_started;"),
+                     ("let State { queue, slot, .. } = &mut *state; break locked::enqueue(pending.0, queue, slot, command, end) .map_err(|_| ())?;",
+                      "proof { command_bytes(command); } let terminal = match locked::enqueue(&(), &mut self.queue, &mut self.slot, command, end) "
+                      "{ Ok(t) => t.is_some(), Err(_) => return Err(()) }; return Ok(if terminal { Sent::Terminal } else { Sent::Queued });"),
+                     ("self.waiting = true; fits", "self.waiting = true; Ok(Sent::Wait(fits))")]:
+        locked_part = replace(locked_part, old, new)
+    # The lock covers the checks and the append, and the pieces fit a page.
+    cut(send, "let mut state = pending.0.lock(); if !matches!(state.slot, Slot::Empty) {",
+        ("pending.0.lock()", "self.mail.lock()"), "room and enqueue see one locked mailbox")
+    whole = flat((HTTP / "src" / source).read_text())
+    cut(whole, "for (i, chunk) in bytes.chunks(PAGE).enumerate()", ("chunks(PAGE)", "chunks(2 * PAGE)"),
+        "a static body goes out in pages")
+    cut(whole, "for (i, chunk) in data.as_ref().chunks(PAGE).enumerate()", ("chunks(PAGE)", "chunks(2 * PAGE)"),
+        "a long body goes out in pages")
+    cut(whole, "if bytes.len() > CHUNK { return Err(()); }", ("> CHUNK", "> 4 * CHUNK"), "a field block fits a page")
+    cut(whole, "pub(crate) const CHUNK: usize = 8192;", ("8192", "32768"), "a field block is at most 8 KiB")
+
+    discard = body(source, "fn discard(&mut self)")
+    needs = replace(body(source, "fn needs_page(&self) -> bool"),
+                    "self.pages.back().is_none_or(|(p, _)| p.len() == PAGE)",
+                    "match self.pages.back() { None => true, Some(page) => page.0.len() == PAGE }")
+    install = body(source, "fn install( &mut self, budget: &Arc<Budget>, buf: &mut Vec<u8>, len: usize, end: bool, ) -> Result<(), ()>")
+    install = replace(install, "vec![0; PAGE]", "Vec::new()")
+    cut(body(source, "fn install( &mut self, budget: &Arc<Budget>, buf: &mut Vec<u8>, len: usize, end: bool, ) -> Result<(), ()>"),
+        "ledger::install(&mut self.pages, buf, vec![0; PAGE], len, charge);", ("vec![0; PAGE]", "Vec::new()"),
+        "the wire buffer is replaced by a whole page")
+    push = body(source, "fn push(&mut self, budget: &Arc<Budget>, bytes: &[u8], end: bool) -> Result<(), ()>")
+    for old, new in [("|| { budget.reserve(PAGE, false) }", "|| -> (r: Option<Charge>) { budget.reserve(PAGE, false) }"),
+                     (" bytes,", " data,")]:
+        push = replace(push, old, new)
+    read = body(source, "fn read(&mut self, dst: &mut [u8]) -> Result<Option<usize>, ()>")
+
+    driver = flat((HTTP / "src/h2/driver.rs").read_text())
+    cut(driver, "&& self.tasks.len() + self.live.iter().filter(|s| s.request.is_some()).count() < 127 "
+        "{ self.budget.reserve(HEAD, false)", ("< 127", "< 1270"), "a stream is admitted only with a seat and a charge")
+    cut(whole, "let (mut page, offset) = settlement::release_page((page, charge, offset)); drop(s);",
+        ("charge, offset)); drop(s);", "charge, offset)); std::mem::forget(s);"),
+        "a consumed page is refunded under the lock")
+    cut(whole, "settlement::release_base(&mut Tally(&self.server.0), *self.used.get_mut());",
+        ("*self.used.get_mut()", "0"), "a connection returns its charge from the server's total")
+
+    verify("h2_mail", {"PIECE": piece, "TAKE": take, "WRITTEN": written, "SEND": locked_part, "DISCARD": discard,
+                       "NEEDS": needs, "INSTALL": install, "PUSH": push, "READ": read}, [
+        ("charge a command for less than its bytes", "b.queue(len)?", "b.queue(len / 2)?"),
+        ("consume the data before the queue has room", "let len = data.len();", "let len = take_bytes(data).len();"),
+        ("take the next command while bytes are on the wire", "if self.active == 0 && !terminal {", "if !terminal {"),
+        ("keep the written bytes on the wire", "self.active -= len;", "self.active -= 0;"),
+        ("forget the held bytes of a merged write", "&mut self.active, held)", "&mut self.active, 0)"),
+        ("append without a look at the room", "if fits {", "if true {"),
+        ("count the pieces on the wire as free", "locked::room(&self.queue, self.active,",
+         "locked::room(&self.queue, 0,"),
+        ("keep the pages of a discarded body", "self.lost = request_pages::discard(&mut self.pages, self.eof);",
+         "self.lost = self.eof;"),
+        ("append to a full page", "Some(page) => page.0.len() == PAGE", "Some(page) => page.0.len() > PAGE"),
+        ("keep the pages when the budget is full", "self.pages.clear(); self.offset = 0;", "self.offset = 0;"),
+        ("keep the read offset of a refused install", "self.pages.clear(); self.offset = 0;", "self.pages.clear();"),
+        ("keep the read offset of a refused push", "if stored.is_err() { self.offset = 0; }", ""),
+        ("claim less than the page that is installed", "budget.reserve(PAGE, false) else",
+         "budget.reserve(len, false) else"),
+    ])
+
+def h2_delivery():
+    source = "h2/driver.rs"
+    taken = body(source, "fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error>")
+    arm = group(taken, "Action::Data(key, _, _) | Action::Trailers(key) => {")
+    for old, new in [
+        ("let mut state = s.mail.lock();", "let state = &mut s.mail.state;"),
+        ("if let Action::Data(_, b, end) = action {", "if let Some((b, end)) = data {"),
+        ("else if let Some(Fields::Trailers(t)) = fields {", "else if let Some(t) = trailers {"),
+        ("drop(state); if let", "if let"), ("continue;", "return Ok(());"), ("drop(state); s.mail.changed",
+         "s.mail.changed"),
+    ]:
+        arm = replace(arm, old, new)
+
+    written = body(source, "fn written(&mut self, done: output::Chain<Command>, ready: &mut Ready) -> Result<(), Error>")
+    head = "for (id, len, resume) in [first, second].into_iter().flatten() {"
+    one = replace(group(written, head), "continue;", "return Ok(());")
+    for old, new in [("s.mail.lock().written(len, s.receipt.is_some())", "s.mail.state.written(len, s.receipt.is_some())")]:
+        one = replace(one, old, new)
+    merge = written[:written.index(head)]
+    # Verus has no specification for the comparison of &u32 with &mut u32.
+    for old, new in [("let mut first = output::finish(done.first);", ""),
+                     ("let mut second = output::finish(done.second);", ""),
+                     ("if a == b {", "if *a == *b {"), ("*m += n;", "*m += *n;")]:
+        merge = replace(merge, old, new)
+
+    # The facts that the projection takes as given, and the other places that pick a row.
+    wire = body("h2/mod.rs", "fn next(&mut self, now: u64) -> Result<Option<Frame<'_>>, Error>")
+    cut(wire, "if self.pos == self.end { return Ok(None); } self.partial.get_or_insert(now); "
+        "if let Some((stream, flags, len, filled)) = self.incoming {", ("self.incoming", "self.nothing"),
+        "a collected DATA frame comes out before anything is decoded")
+    whole = flat((HTTP / "src" / source).read_text())
+    for expected, wrong, label in [
+        ("let direct = self.wire.incoming.is_some(); let Some(f) = self.wire.next(now)? else { break };",
+         ("incoming.is_some()", "incoming.is_none()"), "a direct install needs a collected frame"),
+        ("routes::admit( &mut self.live, routes::open(key, mail, request, command, now + 300000), );",
+         ("open(key,", "open(last,"), "a new mailbox belongs to the stream that opened"),
+        ("let key = s.key; let handler = handler.clone(); let mail = s.mail.clone(); let endpoint = Endpoint { "
+         "request, mail: mail.clone(),", ("s.mail.clone()", "self.live[0].mail.clone()"),
+         "a handler gets the mailbox and the key of its own row"),
+        ("for (id, len, resume) in [first, second].into_iter().flatten()", ("[first, second]", "[first]"),
+         "both written commands are accounted"),
+        ("if self.streams.consume(key, state.through) != 0 {", ("consume(key,", "consume(last,"),
+         "a reader's progress opens its own window"),
+        (".then(|| state.take_command(output::held(&self.wire.payload, key.id())));", ("key.id()", "0"),
+         "the held bytes are counted per stream"),
+        ("if let Some(mail) = routes::claim(s, self.wire.flushed) {", ("self.wire.flushed", "self.wire.selected"),
+         "a receipt needs a finished flush"),
+        ("routes::cancel(&mut self.streams, &mut self.wire.controls, s.key, false)?;", ("s.key,", "last,"),
+         "a receipt resets its own stream"),
+    ]:
+        cut(whole, expected, wrong, label)
+
+    # The connection's returned credit and the reaping of a handler's seat.
+    select = body(source, "fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error>")
+    hand_over = select[select.index("if credit::grant("):select.index("let mut last = None;")]
+    hand_over = replace(hand_over, "std::mem::take(&mut self.return_credit)", "take(&mut self.return_credit)")
+    joined = body(source, "fn joined(&mut self, key: Key)")
+    joined = replace(joined, "s.mail.revisit();", "s.mail.revisit(Ghost(()));")
+    for expected, wrong, label in [
+        ("Action::None if data => self.return_credit = true,", ("= true", "= false"),
+         "DATA for a closed stream owes the connection its credit"),
+        ("self.return_credit |= s.draining;", ("|=", "&="), "a draining reader's progress owes it too"),
+        ("if let Ok(key) = result { self.joined(key); }", ("self.joined(key);", ""),
+         "a joined handler releases its seat"),
+        ("if let Poll::Ready(Some((_, Ok(key)))) = next { self.joined(key); }", ("self.joined(key);", ""),
+         "so does a second one of the same turn"),
+        ("let plan = routes::collect(s, &state.slot, now, state.returned, state.started);",
+         ("state.returned", "true"), "a row retires on its own endpoint and task"),
+        ("routes::cancel(&mut self.streams, &mut self.wire.controls, key, false)?; "
+         "routes::retire_row(&mut self.live, i);", ("retire_row(&mut self.live, i);", "retire_row(&mut self.live, 0);"),
+         "a closed row is the one removed"),
+    ]:
+        cut(whole, expected, wrong, label)
+
+    verify("h2_delivery", {"DELIVER": arm, "ONE": one, "MERGE": merge, "HAND_OVER": hand_over, "JOINED": joined}, [
+        ("drop the returned credit", "take(&mut self.return_credit),", "false,"),
+        ("return the same credit twice", "take(&mut self.return_credit),", "self.return_credit,"),
+        ("keep the seat of a joined task", "routes::joined(s);", ""),
+        ("overlook the departure of a task", "s.mail.revisit(Ghost(()));", ""),
+        ("store the bytes in another stream", "keyed(&self.live, key).unwrap();",
+         "keyed(&self.live, key).unwrap(); let i = 0usize;"),
+        ("move the buffer of a frame that came in one read", "if direct && state.needs_page()",
+         "if state.needs_page()"),
+        ("install a page shorter than the frame", "&mut self.wire.buf, len, end)", "&mut self.wire.buf, len / 2, end)"),
+        ("forget the credit of a refused store", "self.return_credit = true; ", ""),
+        ("reset another stream", "self.reset(id, e);", "self.reset(0, e);"),
+        ("merge the writes of two streams", "if *a == *b {", "if true {"),
+        ("lose the first of two merged writes", "*m += *n;", "*m += 0;"),
+        ("count a merged write twice", "first = None;", ""),
+        ("return the bytes of a command before it is whole", "if whole {", "if !whole {"),
+        ("return the bytes to another stream", "let s = &mut self.live[i]; let (next",
+         "let s = &mut self.live[0]; let (next"),
+    ])
+
 if __name__ == "__main__":
     checkout()
     exchange()
     server()
+    h2_wire()
+    h2_mail()
+    h2_delivery()

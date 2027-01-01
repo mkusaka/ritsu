@@ -136,6 +136,11 @@ observes work at the new lock acquisition, not necessarily at unlock. Event
 registration, delivery, fair repoll and non-panicking callbacks are trusted.
 `a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
 and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
+[Session links](websocket-proof.md#session-links) check the session's own
+bookkeeping and the turn bound. That both pumps and the undivided send record a
+completion before they can suspend, the checkpoints before each decode step, the
+order in `Lease::drop`, listening before the recheck, the roles, the decoder's
+limits and the clearing of the read buffer are pinned as text only.
 
 For [split waits](websocket-proof.md#suspension-boundaries), `Signals::changed`
 counts one request to `changed.notify_all`, not a receipt. `watch` assumes
@@ -624,7 +629,10 @@ that induction. `Payload` borrows immutable
 command bytes. `Transport` accepts exactly the reported prefix of the five
 slices (the adapter skips only empty slices), none on Pending or error,
 and reports successful local flushes
-truthfully. A terminal transport error precludes replay even if a lower layer
+truthfully. [Driver links](http2-output-proof.md#driver-links) check the
+adapter around that stream, DATA delivery and the accounting of written pages;
+the stream itself, the mutex and the identity of each `Mail` remain assumed or
+pinned as text. A terminal transport error precludes replay even if a lower layer
 buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
@@ -725,8 +733,11 @@ The [body cuts](http2-proof.md#request-body-cuts) assume the driver forwards
 one DATA event once to its keyed mailbox, including the same bytes at the
 front of the wire buffer on a nonempty direct install. The table bounds
 cumulative accepted bytes by `u32::MAX`. Allocation and the budget callback
-must return normally; failed direct reservation must clear and reset rather
-than publish. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
+must return normally; a failed reservation must clear rather than publish. The
+driver then resets the stream, unless that DATA frame ended it and the reply
+had already closed its side: nothing is left to reset, and the reader gets its
+error when the flush covers the reply.
+`a_refused_last_page_of_a_closed_stream_ends_the_read_at_the_flush` checks it. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
 `shared_page_pressure_resets_only_the_upload` and
 `body_count_survives_window_replenishment_and_never_wraps` exercise these links.
 Assume exclusive mailbox access per cut, no reuse after terminal discard,

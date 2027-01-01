@@ -5687,3 +5687,39 @@ calls without raising a limit. These are counts, not a latency or CPU
 verdict. The next question is whether the separate alarm-attendance change
 still serves a timer promptly when a poll stays blocked; the measured
 scheduler on the switch branch has not been changed.
+
+## 2027-01-02 — HTTP/2 and WebSocket adapter links
+
+`python3 scripts/http-links.py` now also checks the HTTP/2
+[driver adapters](http2-output-proof.md#driver-links), and
+`python3 scripts/ws-links.py` the WebSocket
+[session bookkeeping](websocket-proof.md#session-links). Both require listed
+wrong edits to fail. The only production change is a precondition in the
+annotation of the HTTP/2 output: no frame head is offered without its body.
+Besides that, a refused page store now clears the read offset with the pages.
+It kept the offset of a partly read page, which breaks the premise of the
+verified `request_pages::read`; no effect was observable, since the empty read
+returns first. One stated premise was too strong: a refused store does not
+always reset the stream. When the DATA frame ends a stream whose reply is
+already closed there is nothing to reset, and
+`a_refused_last_page_of_a_closed_stream_ends_the_read_at_the_flush` shows the
+reader's error arriving with the flush. An assertion of RST_STREAM fails there.
+
+Trusted: streams, mutexes, the identity of each mailbox, wake delivery,
+destructors and the lowering of `async`. Source cuts only compare text. The
+projections rewrite comparisons that the verifier cannot specify.
+
+The turn bound from `perf/websocket-fragments` is merged and the WebSocket
+links follow it. They now also cover the
+[turn bound](websocket-proof.md#session-links): a bounded offer per step, the
+charge, the checkpoint and the wake of `yield_now`. The HTTP/2 links gained
+the credit hand-over and the seat return.
+
+The page-offset repair was counted with `perf/h2_count.py` (Linux ARM64,
+stable 1.101.0, native server, `cd9dbe21` against `2569f7ba`), once with three
+repeats of one side then the other and once with five alternating repeats.
+Late instructions per request, medians before and after: `post16k-serial`
+48,908 and 51,757, then 51,501 and 49,683; `get1-serial` 34,896 and 34,954,
+then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
+the first run the charge and page functions counted the same on both sides: no
+difference is established beyond the scheduling noise.
