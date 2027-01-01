@@ -48,7 +48,7 @@ def adapters(core, tls):
           "live.into_iter().for_each(Reference::abort);", "let (next, done) = locked.queue.retire_one(current.pop_pinned(), current.pinned_count.get());",
           "Some(task) => { budget::reset(); drop(task); } None if done => break,",
           "budget::reset(); drop(again);",
-          "let left = locked.queue.movable(); drop(locked); self.offer(Pile::behind(me, left)); self.deliver(own);",
+          "let left = locked.queue.movable(); drop(locked); self.offer(Pile::behind(me, left)); self.deliver(current, own);",
           "let is_inside = self.own_worker().is_some() || self.spawner.shared().exits.destroys_here(); let workers = self.finish(deadline); let shared = self.spawner.shared(); if workers.is_empty() { if is_inside { return Ok(()); } closing::wait(shared, &shared.bell, deadline); } closing::account(shared, &workers).map_err(|tasks| Stuck::new(workers, tasks, shared))",
           "let others = (0..self.threads.len()).filter(|&worker| Some(worker) != own); let stuck = shared.exits.workers(&others.collect::<Vec<_>>(), deadline);",
           "if !stuck.is_empty() { shared.lookout.stop(); shared.exits.announce(shared.close_events()); }",

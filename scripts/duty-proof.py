@@ -218,6 +218,9 @@ def check_delivery():
         "runtime/lookout.rs": [
             "use crate::sys::{ sync::{atomic::AtomicU64, Condvar}, time::now as watch_now, };",
             "#[cfg(not(ritsu_model))] #[inline(always)] fn since(start: Instant) -> Duration { start.elapsed() }",
+            # Shuttle must see the deadline across the unlocked scheduling point.
+            "let due = ritsu_check::sim::Due::new(deadline); drop(gate); sys::thread::yield_now(); "
+            "drop(due); state.lock().unwrap()",
             "let gate = self.lookout.state.lock().unwrap(); if gate.stopped { return; } "
             "for driver in self.event_drivers() { if driver.duty.is_used() { driver.look_owned(&mut own.scratch); "
             "driver.collect(&mut own.scratch); } } drop(gate); let wakers = own.scratch.pending_wakers();",

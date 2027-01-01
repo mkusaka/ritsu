@@ -44,6 +44,7 @@ fn exact_frame_and_split_cookie() {
         field("content-length", "2"),
         field("cookie", "a=1"),
         field("x-private", "hidden"),
+        field("x-empty", ""),
         field("cookie", "b=2"),
     ]);
     let bytes = wire(&list);
@@ -63,6 +64,7 @@ fn exact_frame_and_split_cookie() {
         assert_eq!(h.authority(), "example.org");
         assert_eq!(h.content_length, Some(2));
         assert_eq!(h.headers().get_str("cookie"), Some("a=1; b=2"));
+        assert_eq!(h.headers().get_str("x-empty"), Some(""));
         assert!(!format!("{:?}", h.headers()).contains("hidden"));
         let Some((data, None, tail)) = r.receive(tail).unwrap() else {
             panic!()

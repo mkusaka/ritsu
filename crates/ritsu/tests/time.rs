@@ -51,6 +51,21 @@ fn limited_preserves_the_retry_reason_as_an_error() {
 }
 
 #[test]
+fn retry_error_exposes_the_last_error_as_its_source() {
+    use std::{error::Error, io};
+
+    let error = RetryError {
+        reason: GaveUp::Attempts,
+        attempts: 1,
+        last: Some(io::Error::from(io::ErrorKind::NotFound)),
+    };
+    let source = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<io::Error>());
+    assert_eq!(source.map(io::Error::kind), Some(io::ErrorKind::NotFound));
+}
+
+#[test]
 fn bucket_accrues_whole_tokens_up_to_capacity() {
     let clock = Clock::default();
     let rate = limiter(&clock, 3, 10);

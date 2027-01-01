@@ -736,3 +736,60 @@ impl Duty {
         self.marks.describe()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owned_sleep_clears_the_sleeping_bit_before_callback() {
+        struct Nap<'a> {
+            duty: &'a Duty,
+            kept: Option<bool>,
+            delivered: bool,
+        }
+        impl Sleeper for Nap<'_> {
+            fn ends(&mut self) -> bool {
+                false
+            }
+            fn has_work(&mut self, _: &mut Me) -> bool {
+                false
+            }
+            fn waits_at(&mut self, _: &mut Me, _: usize) -> bool {
+                unreachable!("no peers")
+            }
+            fn wait(&mut self, me: &mut Me, _: bool, _: bool) {
+                assert!(self.duty.is_asleep(me.worker()));
+            }
+            fn has_events(&mut self) -> bool {
+                unreachable!("no shared watcher")
+            }
+            fn keep(&mut self, waited: bool) {
+                self.kept = Some(waited);
+            }
+            fn kept(&mut self) -> Option<bool> {
+                self.kept.take()
+            }
+            fn deliver(&mut self, me: &mut Me, waited: bool) {
+                assert!(waited);
+                assert!(!self.duty.is_asleep(me.worker()));
+                self.delivered = true;
+            }
+            fn patrol(&mut self, _: &mut Me) {
+                unreachable!("no shared watcher")
+            }
+            fn ring(&mut self, _: RingAt) {
+                unreachable!("no peers")
+            }
+            fn note(&mut self, _: Note) {}
+        }
+        let (duty, mut places) = Duty::new(1, false);
+        let mut nap = Nap {
+            duty: &duty,
+            kept: None,
+            delivered: false,
+        };
+        duty.sleep_owned(&mut places[0], &mut nap, false);
+        assert!(nap.delivered);
+    }
+}

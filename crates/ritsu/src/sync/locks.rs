@@ -797,6 +797,14 @@ impl<T> Drop for OwnedRwLockWriteGuard<T> {
 }
 
 #[test]
+fn reader_batch_reserves_space_for_the_remaining_admissions() {
+    let mut batch = Admitted::default();
+    batch.push(Waker::noop().clone(), 2);
+    batch.push(Waker::noop().clone(), 1);
+    assert!(batch.more.capacity() >= 2);
+}
+
+#[test]
 fn reader_count_cannot_wrap() {
     assert!(fits(false, usize::MAX - 1, false));
     assert!(!fits(false, usize::MAX, false));

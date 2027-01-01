@@ -5299,3 +5299,15 @@ three old selector expectations: the HTTP links now depend on Tokio I/O and
 HTTP serving code, and suite selection conservatively matches the demo's
 `server.rs` by basename as well. The targeted selector tests passed with
 the corrected expectations.
+
+## 2027-01-01 — Rejudge the replacement candidate's mutation survivors
+
+All seven [candidate Deep checks artifacts](checking.md#replacement-candidate-survivor-replay)
+are complete. Of 64 previously unlisted outcomes, the imported scanner work
+accounts for 28. The other 36 have 22 behavioral rejections, four rejecting
+source guards, four rejecting Verus controls, and six equivalence arguments.
+The failed stalls seed was a workload precondition, not a confirmed product
+fault. No scheduler production code changed. The restored offer-before-delivery
+swap survived the existing Shuttle test and still needs a behavioral check;
+the adapted source cut rejects it. Next: repeat the affected Deep checks on
+the merged revision, where the repaired scanner changes the shard membership.
