@@ -6,6 +6,9 @@ signal right before a poll. None of these four contracts remains in that
 form. This is a change to proof scope, not evidence that a running driver
 wrapped a counter or duplicated a child.
 
+For unchecked internal producer contracts, including premises that are not
+Verus declarations, see the [observation inventory](observation-assumptions.md).
+
 ## Inventory and evidence
 
 Audit base `721df86a`: 50 distinct declarations. Count `some_rings` once

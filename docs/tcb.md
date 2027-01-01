@@ -4,6 +4,8 @@ The [acceptance ledger](p0.md) distinguishes proof and performance
 evidence. This page records what remains trusted when executing each path.
 The [assumption audit](proof-assumptions.md) classifies each local declaration,
 including the counterexamples, removed assumptions and executable tests.
+The [internal observation inventory](observation-assumptions.md) separates
+producer contracts that can be linked to our code from external assumptions.
 The [lexical inventory](unsafe-sites.txt) covers the three production
 source directories. Stable CI compares path, statement and multiplicity.
 It cannot inspect macro expansions, dependency internals, surrounding
