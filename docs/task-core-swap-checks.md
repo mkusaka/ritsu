@@ -138,7 +138,7 @@ rest, quota and the protocol cells. The free x64 hosts differ up to twofold in C
 7. **Order.** Stage 1 first. Stage 2 only after stage 1 has passed.
 8. **p99 of `single-5000` and `single-5000-64`,** added on 2027-01-01, before stage 1 ran. It judges both on both architectures from the
    samples of condition 2: at most 1.10 of present, Tokio reported. The container could not exclude a loss for the
-   [single call after a delivery](task-core-prototype.md#the-look-before-a-sleep), decision 0467. A miss does not end the candidate
+   [single call after a delivery](task-core-prototype.md#the-look-before-a-sleep), decision 0487. A miss does not end the candidate
    at once: that change is taken out (the tree before it is `1fc174c3`) and the cell is repeated.
 9. **Shutdown p99 in `lifecycle`:** at most 1 ms, an absolute limit, on both architectures with 2 and with 8 workers. The
    judge takes the median over the rounds of a host and then over the hosts. **Set on 2027-01-01, after the smoke values were known:** 0.14 ms
@@ -160,7 +160,7 @@ each arm ([script](../perf/replacement_power.py), 1,000 to 3,000 screens, one bu
 The number stays at ten hosts. They are enough for the p99 of single arrivals not to fail an equal arm. A true loss between the limit and the value in the
 table is often missed. For `single-5000-64` 30 hosts would find 14.5% and 60 hosts 13%; for `single-5000` 40 hosts would find 10%.
 That cell was 4.8 times present on one of the three recorded x64 hosts, in all five rounds and before the
-change of decision 0467. A median over hosts hides such a host, so read the range that the judge prints.
+change of decision 0487. A median over hosts hides such a host, so read the range that the judge prints.
 
 Three hosts sample the CPU model as well as noise: `burst-5000` of the candidate against present was 0.87, 0.98 and
 1.01 on three x64 CPUs. If the better control of each host is the reference, 30 paced protocol cells of an unchanged
