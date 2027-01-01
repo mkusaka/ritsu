@@ -5205,5 +5205,9 @@ an assertion on secondary panic-payload disposal order. Those tests remain
 visible; old driver-stop fixtures still name the retired internal hooks.
 Named moved Verus roots and timer negative controls passed. Cross-builds
 checked macOS, Linux x64 and Windows x64 libraries, not native execution on
-the latter two. Next: review the failing contracts and outstanding coverage
-before any deletion or adoption.
+the latter two. The one locked `affected` run stopped at a stale prototype
+path in the Herd extractor, before the affected proof pass. Retargeting it
+passed `scripts/test-atomics.py`; all 28 extracted cases match the pre-switch
+inputs byte for byte. This is an extraction check, not a Herd run. Next:
+finish the affected and public regression gates and review coverage before
+any deletion or adoption.

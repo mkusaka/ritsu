@@ -7,11 +7,8 @@ import tempfile
 
 
 R = Path('crates/ritsu/src')
-C = Path('crates/ritsu-core-proto/src')
+CORE = R / 'core'
 HOME = Path('.tools/weak/herdtools7-7.58')
-
-
-CORE = C.parent.parent / "ritsu/src/core"
 
 
 def op(path, anchor, receiver, method=None, **bindings):
@@ -62,8 +59,8 @@ def cases():
 
     # One deadline advances while worker zero claims the event role. Normalize
     # the previous deadline to 0 and the new value to 1 (no time arithmetic).
-    marks = C / 'marks.rs'
-    timers = C / 'timers.rs'
+    marks = CORE / 'marks.rs'
+    timers = CORE / 'timers.rs'
     write = op(timers, 'self.slot.store(', 'x', value='1')
     waiter = op(marks, 'self.role.load(', 'y', 'waiter')
     claim = op(CORE / 'mark_steps.rs', 'word.compare_exchange(0,', 'y', **{'worker + 1': '1'})
@@ -86,8 +83,8 @@ def cases():
         ('clock', R / 'io/test_clock.rs', 'woken.store(', 'woken.swap('),
         ('stop', R / 'io/readiness_steps.rs', 'flag.store(', 'flag.load('),
         ('failure', R / 'worker_error_steps.rs', 'flag.store(', 'flag.load('),
-        ('term', C / 'term.rs', 'self.over.store(', 'self.over.load('),
-        ('driver', C / 'driver.rs', 'closed.store(', 'if self.closed.load('),
+        ('term', CORE / 'term.rs', 'self.over.store(', 'self.over.load('),
+        ('driver', CORE / 'driver.rs', 'closed.store(', 'if self.closed.load('),
     ]:
         send = op(path, store, 'y')
         read = op(path, load, 'y')
@@ -95,7 +92,7 @@ def cases():
 
     for name, path, store, load in [
         ('look', worker, 'looks.fetch_add(', 'looks.load('),
-        ('busy', C / 'probe.rs', 'busy.fetch_add(', 'busy.load('),
+        ('busy', CORE / 'probe.rs', 'busy.fetch_add(', 'busy.load('),
         ('place', worker, 'place.store(', 'place.load('),
     ]:
         send = op(path, store, 'y').replace('(place,', '(1,')
@@ -128,14 +125,14 @@ def cases():
         ('root', R / 'executor.rs', 'announced.store(true', 'announced.load(', 'Bool', {}),
         ('channel', R / 'occupancy_steps.rs', 'slot.store(', 'slot.load(', 'Bool', {'occupied': 'true'}),
         ('occupancy', R / 'io/occupancy_access.rs', 'self.0.store(', 'self.0.load(', 'Usize', {'registered': '1'}),
-        ('slot', C / 'runtime.rs', 'task.header().slot.store(', 'let place = self.slot.load(', 'U32', {'slot': '1'}),
-        ('queued', C / 'runtime.rs', 'queued.store(', 'workers[me].queued.load(', 'Usize', {'self.queue.len()': '1'}),
-        ('movable', C / 'runtime.rs', 'movable.store(', 'workers[me].movable.load(', 'Usize', {'self.queue.movable()': '1'}),
-        ('pinned', C / 'runtime.rs', 'count.store(pinned.len()', 'if worker.pinned.load(', 'Usize', {'pinned.len()': '1'}),
-        ('turns', C / 'runtime.rs', 'turns.store(turn,', 'let turn = worker.turns.load(', 'U32', {'turn,': '1,'}),
+        ('slot', CORE / 'runtime.rs', 'task.header().slot.store(', 'let place = self.slot.load(', 'U32', {'slot': '1'}),
+        ('queued', CORE / 'runtime.rs', 'queued.store(', 'workers[me].queued.load(', 'Usize', {'self.queue.len()': '1'}),
+        ('movable', CORE / 'runtime.rs', 'movable.store(', 'workers[me].movable.load(', 'Usize', {'self.queue.movable()': '1'}),
+        ('pinned', CORE / 'runtime.rs', 'count.store(pinned.len()', 'if worker.pinned.load(', 'Usize', {'pinned.len()': '1'}),
+        ('turns', CORE / 'runtime.rs', 'turns.store(turn,', 'let turn = worker.turns.load(', 'U32', {'turn,': '1,'}),
         ('backoff', R / 'channel_hint.rs', 'misses.store(miss_count', 'misses.load(', 'U16', {'miss_count(misses)': '1'}),
-        ('shared', C / 'source.rs', 'shared.store(', 'if self.shared.load(', 'Bool', {}),
-        ('promoted', C / 'source.rs', 'promoted.store(', '!self.promoted.load(', 'Bool', {}),
+        ('shared', CORE / 'source.rs', 'shared.store(', 'if self.shared.load(', 'Bool', {}),
+        ('promoted', CORE / 'source.rs', 'promoted.store(', '!self.promoted.load(', 'Bool', {}),
     ]:
         send = op(path, store, 'x', **args)
         read_path = CORE / 'source/attempt.rs' if name == 'promoted' else path
