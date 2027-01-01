@@ -1,10 +1,10 @@
 # Ritsu 1.0: release evidence
 
-**Not ready.** The replacement core is a candidate; its screens have not begun and the native HTTP/2 server is private. HTTP/3 remains experimental. This is the release checklist. The [roadmap](plan.md#goal) defines scope and acceptance rules; the linked reports give the detailed tests and thresholds. Packaging steps are release preparation, not new performance or feature requirements.
+**Not ready.** The moving core missed [attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record), and the native HTTP/2 server is private. HTTP/3 remains experimental. This is the release checklist. The [roadmap](plan.md#goal) defines scope and acceptance rules; the linked reports give the detailed tests and thresholds. Packaging steps are release preparation, not new performance or feature requirements.
 
 | Condition | State and evidence | Next step |
 | --- | --- | --- |
-| New task core | **Open** — [candidate](status.md#the-new-task-core), not the default | Run the replacement screens, resolve any changed contracts with the owner and keep a rollback point for the [single replacement](task-core-stage2.md). |
+| New task core | **Open** — [no qualified replacement](status.md#the-new-task-core) | Run the replacement screens, resolve any changed contracts with the owner and keep a rollback point for the [single replacement](task-core-stage2.md). |
 | File I/O | **Open** — [shared cancellation and teardown tests](files.md#before-core-replacement) passed on the present runtime and prototype (pool and strict Linux ring) | Repeat cancellation and teardown on the replacement, separately for the pool and [strict ring](uring.md). |
 | Network I/O | **Open** — [readiness checks](io.md#registration-proof-boundary) stop at the kernel | Exercise cancellation, stale events and shutdown on each driver after migration. |
 | HTTP/1.1 | **Open** — [client and server](../crates/ritsu-http/README.md) work today | Replay framing, body limits, pool reuse and graceful drain on the candidate. |
