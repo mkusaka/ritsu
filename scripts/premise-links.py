@@ -153,6 +153,36 @@ def patrol():
     ])
 
 
+def patrol_due():
+    runtime = (CRATE / "src/runtime.rs").read_text()
+    stride = runtime.split("const READ_CLOCK: u32 = ")[1].split(";", 1)[0]
+    work = block("runtime.rs", "fn work<const SWEEP: bool>(&self, current: &Current, own: &mut Own, place: &mut Me)")
+    clock_head = "if used || (!owned && turn.is_multiple_of(READ_CLOCK)) {"
+    clock = group_after(work, clock_head)
+    busy_head = "if !owned && now >= own.patrol {"
+    busy = group_after(clock, busy_head)
+    busy = replace(busy, "count(Count::Looks, usize::from(self.watch.is_some()));", "")
+    busy = replace(busy, "self.patrol(own, now, false);", "attempt = true;")
+    if " ".join(clock.split()).count("let now = sys::time::now();") != 1:
+        raise ValueError("review the busy clock read")
+    busy = (clock_head.replace("turn.is_multiple_of(READ_CLOCK)", "turn % READ_CLOCK == 0")
+            + busy_head.replace("own.patrol", "due") + busy + "}}")
+    sleep = group_after(work, "if !self.search(place) {")
+    nap_head = "if !owned && patrol::after_nap(looked, own.patrol) {"
+    nap = group_after(sleep, nap_head)
+    if " ".join(blank(sleep).split()).count("self.driver.duty.sleep(place, &mut sleeper); } (turns, looked) = (0, sys::time::now()); " + nap_head) != 1:
+        raise ValueError("review the clock read after shared sleep")
+    nap = replace(nap, "lookout_watches(self.watch)", "adaptive")
+    nap = replace(nap, "count(Count::Looks, usize::from(idle && self.watch.is_some()));", "")
+    nap = replace(nap, "self.patrol(own, looked, idle);", "called = Some(idle);")
+    nap = nap_head.replace("looked, own.patrol", "now, deadline") + nap + "}"
+    verify("patrol_due", {"READ_CLOCK": stride, "BUSY": busy, "NAP": nap}, [
+        ("move the deadline without patrolling as before 81da5387", "called = Some(idle);",
+         "if adaptive { deadline = now.saturating_add(1); } else { called = Some(idle); }"),
+        ("turn off the busy patrol", "attempt = true;", "attempt = false;"),
+    ])
+
+
 def stock():
     room = "room.rs"
     change = block(room, "fn change(&self, next: impl Fn(u64) -> Option<u64>) -> u64")
@@ -283,7 +313,7 @@ def timers():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    cuts = {"watch": watch, "patrol": patrol, "stock": stock, "timers": timers}
+    cuts = {"watch": watch, "patrol": patrol, "patrol-due": patrol_due, "stock": stock, "timers": timers}
     parser.add_argument("cuts", choices=cuts, nargs="*", default=None)
     options = parser.parse_args()
     for cut in options.cuts or cuts:
