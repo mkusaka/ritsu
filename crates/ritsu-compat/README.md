@@ -101,7 +101,10 @@ around the whole send is a total limit.
   writer. Flush explicitly when it buffers data.
 - `tokio-io` uses Tokio's traits without a runtime. Tokio's own sockets still
   need a Tokio reactor. In a Tokio task without budget `FromTokio` wakes the task
-  itself, so that Ritsu does not take the pause for a silent peer. The hyper crate itself depends on Tokio's `sync` feature.
+  itself, so that Ritsu does not take the pause for a silent peer.
+- The HTTP client reuses a connection over `FromTokio` only if the stream is a
+  `tokio::net::TcpStream` or a `tokio::io::DuplexStream`, also below TLS. Wrappers
+  and other streams get a new connection for each request. The hyper crate itself depends on Tokio's `sync` feature.
 
 ## HTTPS client with HTTP/2
 

@@ -227,11 +227,20 @@ An ordinary poll says less: it may answer from a record of earlier events. That 
 | --- | --- | --- |
 | Ritsu sockets | An interrupted read and a checkpoint wake in the poll. The present core asks the system in every read, the core prototype in a look | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
 | TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
-| `FromTokio` | Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
+| `FromTokio` over a `tokio::net::TcpStream` | Tokio answers a read from its record of readiness. In a look the adapter therefore asks the socket itself | `input_on_a_tokio_socket_prevents_reuse`, `an_empty_tokio_socket_is_reused` |
+| `FromTokio` over a `tokio::io::DuplexStream` | Every poll looks into the buffer. Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
+| `FromTokio` over any other stream | Nothing is known, so a pending look wakes the task and the connection is not reused | `a_stream_that_cannot_be_asked_is_not_reused` |
 | TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
 | `FromFutures`, streams of the user | Nothing. The two cases look the same from outside | The documented rule only |
 
-No probe predicts what arrives after it.
+Until 2027-01-01 `FromTokio` passed on the pending poll of a Tokio socket. Tokio
+had recorded that a short read left the socket empty, so a second response that
+had arrived since then was not seen, and the client could take it for the
+answer to its next request. A stream of your own that keeps such a record has
+to follow [`coop::look`](../crates/ritsu/src/coop.rs) as well.
+
+No probe predicts what arrives after it. A server can send unasked bytes between
+the check and its answer, and the client cannot tell them from the answer.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
 pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_does_not_hide_stray_bytes`
 varies body reads. `an_unconstrained_probe_ignores_and_preserves_the_budget`

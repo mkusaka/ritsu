@@ -1089,6 +1089,7 @@ dependencies = [
  "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",
+ "rustix",
  "tokio",
  "tower-service",
 ]

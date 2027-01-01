@@ -391,7 +391,8 @@ pub use buffers::{BufferPool, OwnedBuffer};
 /// A poll may be pending although input is there, for example to give way to other
 /// tasks. It must then wake its task before it returns, not later. In
 /// [`coop::look`](crate::coop::look) callers take a pending poll without a wake for a
-/// stream that has no input, so a source that remembers its readiness asks the system there.
+/// stream that has no input, so a source that remembers its readiness asks the system there,
+/// see [`coop::looks`](crate::coop::looks).
 /// An HTTP client that reuses a connection on that evidence could take old bytes for its
 /// next response.
 pub trait AsyncRead: Send {
