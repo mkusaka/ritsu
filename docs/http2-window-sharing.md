@@ -1,10 +1,44 @@
 # Sharing the HTTP/2 receive window
 
-**Recommendation for the owner:** keep 1 MiB as the default while evaluating
-one larger opening grant of 6,487,965 bytes (6,553,500 total). It lets a
-reader finish a full stream window and start another even beside 99 unread
-bodies. The price is up to 5,504,924 more bytes of outstanding body data
-per connection. The prototype changes only a test fixture.
+**Open, for the owner.** The driver keeps 1 MiB of connection credit. One
+unread stream holds at most its window of 65,535 bytes and stops nobody; 16 full
+ones and 16 bytes more do. The smallest rule that removes this is one larger
+opening grant, 6,553,500 bytes, which is 100 stream windows. It needs no public
+setting and costs up to 5,504,924 more bytes of outstanding body data per
+connection. It is not implemented: the memory is the owner's choice and the
+adoption gate below needs a timing run. See the [proposal](#proposal).
+
+## What ends a stall today
+
+A stream with an unfinished upload and no DATA for 30 s is cancelled
+(`body_timeout`), whether its handler does not read or the connection has no
+credit left for it. So the stall is not permanent. The streams that stopped
+first are cancelled first and their bytes become credit again. A sibling that
+last sent later survives. One that has sent nothing since the same instant, as a
+request opened at the same time as the holders, is cancelled with them
+([test](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
+`stalled_holders_are_reset_first_and_a_later_sibling_survives`, limit exactly
+at 30 s). The refund also has to reach the peer before the sibling's own
+deadline; that is not tested. With a longer `body_timeout` the stall lasts as
+long.
+
+## Proposal
+
+A receiver cannot reserve connection credit for a stream: the peer decides where
+to spend it. A share per stream therefore holds only if the credit of all streams
+together never exceeds the connection's. There are two ways to arrange that.
+
+| | One larger grant | Floor per stream inside 1 MiB |
+| --- | --- | --- |
+| Rule | Connection credit = 100 × 65,535 | Streams start at a floor f. A stream that is read grows to 65,535 from a pool P, with 100 f + P at most 1 MiB, and returns it as its bytes are consumed |
+| Held by unread streams, 99 parked | Up to 6,487,965 bytes, 396 pages of 16 KiB | Within 1 MiB, as today |
+| Reader beside 99 parked | 65,536 bytes read ([test](#what-the-prototype-establishes)) | At least f per round trip by construction, not built or tested |
+| Throughput | Same windows and batching. Extra WINDOW_UPDATE frames: 0 in the count test | With f = 4,096 and P = 638,976 ten streams at a time can have a full window. The others move 4 KiB per round trip, so a 16 KiB upload can take one round trip more. One more stream update per growth |
+| Server budget of 512 MiB | 81 connections full of unread bodies exhaust it, against 512 at 1 MiB (6.25 and 1 MiB each) | Unchanged |
+| Work | One constant for the connection, the receive total in the Verus invariant | A SETTINGS value, per-stream grant accounting, connection refunds that are not held back by the 512 KiB batch while streams have more credit than the connection, and a new proof of that sum |
+
+The floor is smaller in memory and larger in every other respect. Its f and P are
+examples, not measured values. Propose the larger grant, with the gate below.
 
 ## Criteria set before the run
 
@@ -51,10 +85,10 @@ exhaustion; it does not reserve credit for an individual stream.
 | Receiver and version | When credit returns | Implication for an unread body |
 | --- | --- | --- |
 | [nginx 1.26.3](https://github.com/nginx/nginx/blob/release-1.26.3/src/http/v2/ngx_http_v2.c#L962-L1029) | Refills the connection to the protocol maximum below one quarter on DATA receipt. [Stream buffering](https://github.com/nginx/nginx/blob/release-1.26.3/src/http/v2/ngx_http_v2.c#L3880-L3926) has its own policy. | Reads need not release connection credit. Storage must be bounded elsewhere. |
-| [Rust h2 0.4.12](https://github.com/hyperium/h2/blob/v0.4.12/src/proto/streams/recv.rs#L373-L446) | `release_capacity` restores both; closing recovers outstanding connection credit. | A retained body can pin shared capacity. |
+| [Rust h2, 2026-12-14](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/proto/streams/recv.rs#L506-L560) | `release_capacity` restores both; closing recovers outstanding connection credit. The [server's connection window](https://github.com/hyperium/h2/blob/39a3c7c3fc511db2a402f9c93a4b1877c3cf8933/src/server.rs#L722-L734) defaults to 65,535, one stream window. | A retained body pins shared capacity; at the default one unread stream can take all of it. No share per stream. |
 | [hyper 1.6.0](https://github.com/hyperium/hyper/blob/v1.6.0/src/proto/h2/server.rs#L37-L68) | Server starts with 1 MiB at each scope. [Polling Incoming](https://github.com/hyperium/hyper/blob/v1.6.0/src/body/incoming.rs#L235-L250) releases to h2 when yielding data. | One unpolled upload can fill the default pool; holding bytes after polling is different. |
-| Go [x/net/http2 v0.35.0](https://github.com/golang/net/blob/v0.35.0/http2/server.go) | `noteBodyRead` refunds connection and still-receiving stream; [server defaults](https://github.com/golang/net/blob/v0.35.0/http2/config.go#L99-L109) are 1 MiB each. | The same coupling, with separate upload limits. |
-| [nghttp2 1.64.0](https://github.com/nghttp2/nghttp2/blob/v1.64.0/lib/nghttp2_session.c#L5510-L5565) | Automatic updates track receipt. In manual mode [consume functions](https://github.com/nghttp2/nghttp2/blob/v1.64.0/lib/nghttp2_session.c#L8188-L8254) cover both scopes or either alone. | The embedding can separate connection receipt from application reads. |
+| Go [x/net/http2, 2026-12-31](https://github.com/golang/net/blob/7da33bd95475ae6783a81c3e37e5f08ec81efd6f/http2/server.go#L2419-L2427) (the file used before Go 1.27) | `noteBodyRead` refunds the connection and a still-receiving stream; [server defaults](https://github.com/golang/net/blob/7da33bd95475ae6783a81c3e37e5f08ec81efd6f/http2/config.go#L104-L111) are 1 MiB for the connection and 1 MiB for each stream. | The same coupling, and one unread stream can take the whole connection window. |
+| [nghttp2, 2026-12-29](https://github.com/nghttp2/nghttp2/blob/4d0725b62fd4c1b9d950340a5e469a8ffb44a671/lib/nghttp2_session.c#L5361-L5385) | Automatic connection updates follow receipt. In manual mode [`nghttp2_session_consume`](https://github.com/nghttp2/nghttp2/blob/4d0725b62fd4c1b9d950340a5e469a8ffb44a671/lib/nghttp2_session.c#L8300-L8332) covers both scopes, and each can be consumed alone. | The embedding can return connection credit on receipt; nghttp2 reserves no share. |
 | [Envoy 1.33.0](https://github.com/envoyproxy/envoy/blob/v1.33.0/source/common/http/http2/codec_impl.cc#L1007-L1019) | Reports consumption to the adapter unless reads are disabled; [resumption](https://github.com/envoyproxy/envoy/blob/v1.33.0/source/common/http/http2/codec_impl.cc#L410-L430) reports accumulated bytes. | Backpressure can delay consumption reports. The codec alone does not establish the adapter's connection policy. |
 | Chromium 131.0.6778.85 [session](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_session.cc#L2798-L2812) and [stream](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_stream.cc#L462-L490) | Both attach consumption callbacks to received buffers. [Discard also counts](https://github.com/chromium/chromium/blob/131.0.6778.85/net/spdy/spdy_session.cc#L3132-L3143). | Retained buffers matter, not just application reads. This is a client receiving responses. |
 

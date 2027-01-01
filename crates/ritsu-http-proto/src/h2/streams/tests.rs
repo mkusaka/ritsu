@@ -364,6 +364,42 @@ fn unread_bodies_and_a_reading_sibling() {
     }
 }
 
+// What ends the stall today: the 30 s upload stall of the streams that hold the window.
+// A sibling that waits for connection credit has no bytes to show either.
+#[test]
+fn stalled_holders_are_reset_first_and_a_later_sibling_survives() {
+    let body = vec![0; INITIAL as usize];
+    for (opened, survives) in [(0, false), (1_000, true)] {
+        let mut s = upload_connection(MIB);
+        for i in 0..17 {
+            let id = 2 * i + 1;
+            s.open(id, false);
+            let n = INITIAL.min(s.receive.free);
+            for data in body[..n as usize].chunks(16_384) {
+                s.feed(id, 0, Payload::Data(data)).unwrap();
+            }
+        }
+        assert_eq!(s.tick(opened), Ok(Action::None));
+        let reader = s.open(35, false);
+        assert_eq!(s.receive.free, 0);
+        let mut reset = Vec::new();
+        loop {
+            match s.tick(30_000).unwrap() {
+                Action::None => break,
+                Action::Reset(id, Error::Cancel) => {
+                    reset.push(id);
+                    s.control_sent();
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(!reset.contains(&reader.id), survives, "{reset:?}");
+        assert!(reset.len() >= 17);
+        // Their bytes are the connection's credit again.
+        assert!(s.grant_coalesced(None, true) > 0);
+    }
+}
+
 #[test]
 fn upload_window_update_counts() {
     let chunk = [0; 16_384];
