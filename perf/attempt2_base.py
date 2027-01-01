@@ -1,0 +1,136 @@
+"""Free three-host diagnostics for attempt 2's base, not an acceptance screen."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+import attempt2_http
+import baseline as b
+from replacement_judge import small_load_ok
+from replacement_pilot import CELLS, STOCK, WINDOW, count_sample
+from swap_checks import help_sample
+
+ARMS = ('ritsu', 'tokio', 'before', 'after')
+
+
+def built_pair(scratch):
+    def build(arm):
+        for counter in (False, True):
+            b.build_prototypes((b.CANDIDATE,), counters=counter)
+            root = b.built(b.CANDIDATE, counter) / 'release'
+            if counter:
+                shutil.copy2(root / 'server', scratch / f'{arm}-counters')
+            else:
+                for exe in ('server', 'probe'):
+                    shutil.copy2(root / exe, scratch / f'{arm}-{exe}')
+
+    build('after')
+    src = 'crates/ritsu-core-proto/src'
+    patch = subprocess.check_output(['git', 'diff', '--binary', STOCK, 'HEAD', '--', src])
+    if not patch:
+        raise SystemExit('need a changed prototype')
+    subprocess.run(['git', 'apply', '--reverse'], input=patch, check=True)
+    try:
+        build('before')
+    finally:
+        subprocess.run(['git', 'apply'], input=patch, check=True)
+    subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
+
+
+def report(out, scratch, cpus, host):
+    def cmd(arm, binary):
+        if arm in ('before', 'after'):
+            return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / f'{arm}-{binary}', 'proto']
+        return b.program(binary, arm)
+
+    def rotate(arms, round):
+        at = (host + round) % len(arms)
+        return arms[at:] + arms[:at]
+
+    failed = False
+    with (out / 'samples.csv').open('w', newline='') as file:
+        writer = csv.writer(file)
+        writer.writerow(('cell', 'arm', 'round', 'tool', 'replies', 'metric', 'value'))
+
+        def run(cell, arm, round, tool, sample):
+            nonlocal failed
+            try:
+                replies, data = sample()
+                writer.writerows((cell, arm, round, tool, replies, m, n) for m, n in data.items())
+            except (b.defaults.Failure, subprocess.SubprocessError) as error:
+                print(f'{cell} {arm} {round} {tool}: {error}', flush=True)
+                failed = True
+            file.flush()
+
+        for case in (c for c in b.EVERY if c[0] in CELLS):
+            cell = case[0]
+            for arm in rotate(('ritsu', 'before', 'after'), 0):
+                tools = ('strace', 'perf', 'bell') + (('scheduler',) if arm != 'ritsu' else ())
+                for tool in tools:
+                    b.WARM = 500 if tool == 'scheduler' else 0
+                    raw = out / f'{cell}-{arm}-{tool}.log'
+                    command = cmd(arm, 'counters' if tool == 'scheduler' else 'server')
+                    run(cell, arm, 0, tool, lambda: count_sample(case, arm, cpus, scratch, tool, raw, command=command))
+            if cell == 'single-5000-64':
+                b.WARM = 500
+                for n in range(5):
+                    for arm in rotate(ARMS, n):
+                        def timing():
+                            row = b.socket_sample(case, arm, cpus, server_command=cmd(arm, 'server'))
+                            if not small_load_ok({**row, 'isolated': True}, False):
+                                raise b.defaults.Failure('invalid small-load round')
+                            return int(row['replies']), row
+                        run(cell, arm, n, 'timing', timing)
+
+        for work in ('sleep', 'http'):
+            for n in range(3):
+                for arm in rotate(('ritsu', 'before', 'after'), n):
+                    exe = [scratch / f'http-{arm}', 'ritsu'] if work == 'http' and arm != 'ritsu' else cmd(arm, 'probe')
+
+                    def calls():
+                        before, after = (b.traced(arm, work, count, probe=exe, cpus=cpus[0]) for count in (500, 1000))
+                        value = {k: (after.get(k, 0) - before.get(k, 0)) for k in before.keys() | after.keys()}
+                        return 500, {'syscalls': sum(value.values()), **value}
+
+                    run(work, arm, n, 'strace-residual', calls)
+
+        quota = Path(os.environ['BASELINE_SERVER_CGROUP'])
+        for cell, path in (('help-one-cpu', None), ('help-half-cpu', quota)):
+            for arm in rotate(('before', 'after'), 0):
+                def held():
+                    row = help_sample(cmd(arm, 'probe'), None, cpus[0][:1], 2, b.HELP_BLOCKS,
+                                      out / f'{cell}-{arm}.log', path)
+                    if row['lost'] or (path and not row.get('throttled_us')):
+                        raise b.defaults.Failure('lost help or no half-CPU throttling observed')
+                    return b.HELP_BLOCKS, row
+                run(cell, arm, 0, 'help', held)
+    return int(failed)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', choices=range(1, 4), type=int, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    cpus = b.processors()
+    server, client = map(b.physical_cpus, cpus)
+    if not (server and client and server.isdisjoint(client)):
+        raise SystemExit('need disjoint physical server and client CPUs')
+    (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1], physical_disjoint=True)) + '\n')
+    b.PACED_WINDOW = WINDOW
+    b.build()
+    b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory)
+        built_pair(scratch)
+        attempt2_http.build_pair(scratch)
+        return report(args.out, scratch, cpus, args.host)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

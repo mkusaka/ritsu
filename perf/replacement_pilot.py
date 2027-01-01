@@ -67,9 +67,9 @@ def scheduler_counts(server):
     return {line[1]: int(line[2]) for line in server.expect('counted')[1] if line[0] == 'count'}
 
 
-def count_sample(case, arm, cpus, scratch, tool, raw):
+def count_sample(case, arm, cpus, scratch, tool, raw, *, command=None):
     _, conns, payload, load, mode = case
-    command = server_command(arm, scratch, counted=tool == 'scheduler')
+    command = command or server_command(arm, scratch, counted=tool == 'scheduler')
     if tool == 'strace':
         command = ['strace', '-f', '-qq', '-c', '-o', raw, *command]
     elif tool == 'bell':

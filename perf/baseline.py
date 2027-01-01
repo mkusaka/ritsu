@@ -212,11 +212,12 @@ def knock(address, count):
                 raise RuntimeError("unexpected data")
 
 
-def traced(runtime, work, count):
+def traced(runtime, work, count, *, probe=None, cpus=()):
     """Calls of a whole process that did the work `count` times."""
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "counts"
-        command = ["strace", "-f", "-qq", "-c", "-o", output, *program("probe", runtime), work, count]
+        prefix = ["taskset", "-c", ",".join(map(str, cpus))] if cpus else []
+        command = [*prefix, "strace", "-f", "-qq", "-c", "-o", output, *(probe or program("probe", runtime)), work, count]
         with subprocess.Popen(list(map(str, command)), text=True, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as process:
             if work in ("echo", "http", "accept"):

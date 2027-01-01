@@ -439,7 +439,11 @@ across shutdown as a callback obligation.
 Keep the old arm and compare wake counts, both echo cells, serial 1 ms
 sleep and real HTTP/1.1 requests on three free hosts per architecture.
 The count goal is no more syscalls per sleep or HTTP request than present;
-never read timing from strace. The separate untraced B screen uses the
+never read timing from strace. The HTTP probe uses a separate public
+moving-core rehearsal at `43cf6c08`, with only the new alarm path ported
+into the after arm and the same shipped HTTP/1.1 fixture on both sides.
+The prototype is not the public runtime, so this is alarm-path evidence,
+not a replacement count receipt. The separate untraced B screen uses the
 same workload and controls as the pilot, and the held p99 limit stays
 3 ms on one CPU and with a half-CPU quota. An inconclusive or missed
 pilot does not remove a gate or freeze attempt 2.

@@ -50,9 +50,9 @@ on:
         options: [shared, owned]
         default: shared
       replacement_pilot:
-        description: Count attempt 1 or pilot immediate delivery and help; never a gate
+        description: Count attempt 1, pilot immediate delivery, or diagnose the attempt 2 base; never a gate
         type: choice
-        options: [none, counts, pilot, help]
+        options: [none, counts, pilot, help, base]
         default: none
 permissions:
   contents: read
