@@ -448,6 +448,38 @@ same workload and controls as the pilot, and the held p99 limit stays
 3 ms on one CPU and with a half-CPU quota. An inconclusive or missed
 pilot does not remove a gate or freeze attempt 2.
 
+**Base pilot.** [Six jobs on `e1ce9ea8`](https://github.com/mkusaka/ritsu/actions/runs/53197879529)
+completed the count, timing and one-CPU parts. The half-CPU processes could
+not traverse the root-owned fixture directory to read `cpu.stat`. The
+[half-CPU-only retry](https://github.com/mkusaka/ritsu/actions/runs/53201236378)
+used identical product code; all six jobs observed throttling and zero
+lost tasks. The table gives medians
+over three hosts. Counts are per reply, sleep or request as noted;
+parentheses are the unchanged present core, not an acceptance threshold.
+
+| Cell | x86-64, before → after (present) | ARM64, before → after (present) |
+| --- | ---: | ---: |
+| `burst-5000-64`, syscalls/reply | 4.254 → 4.259 (5.436) | 4.273 → 4.254 (5.441) |
+| `single-5000-64`, syscalls/reply | 4.370 → 4.354 (6.037) | 5.048 → 5.050 (6.040) |
+| 1 ms sleep, syscalls | 4.162 → 6.350 (2.104) | 4.110 → 5.328 (2.102) |
+| HTTP/1.1, syscalls/request | 7.200 → 5.244 (6.216) | 7.196 → 5.220 (6.214) |
+| Single-arrival p99 ratio to present | 1.044 → 1.042 | 0.976 → 0.977 |
+| One-CPU held p99, ms | 1.980 → 1.969 | 1.987 → 1.989 |
+| Half-CPU held p99, ms | 1.847 → 1.827 | 1.515 → 1.516 |
+
+The highest after-arm held p99 was 1.991 ms on one CPU and 1.958 ms with
+half a CPU. Neither pilot changed the existing 3 ms limit.
+
+The deadline-aware path meets the count goal in the HTTP rehearsal but
+fails the sleep goal on both architectures. Futex calls per sleep went
+from 2.106 to 4.038 on x86-64 and 2.106 to 3.180 on ARM64. The extra
+short-wait path is paid on top of the kernel timer; the 8.999 ms
+counterexample means simply omitting its signal is not a repair. The
+x86-64 Xeon 6975P-C still had a tail on the new base (5.090× → 4.613×
+present); the other two hosts were at 0.895× and 1.042× after. Do not use
+the three-host median to close B. No attempt 2 freeze follows from these
+results.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

@@ -4938,3 +4938,18 @@ order, with the same panic boundary. The underlying Marks join lemma
 remains checkable; the unused held-credit adapter and its control are gone.
 The immediate-call model rejects a delivery that loses the call. This change does not solve the ARM64 burst
 miss or authorize attempt 2. Next: qualify deadline-aware timer attendance.
+
+## 2027-01-02 — Pilot the unfrozen attempt 2 base
+
+The [alarm model and Linux pilot](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base)
+reject the known lost deadline and split-wait update in Loom, with the
+event-waiter's original role path unchanged. Native lookout and Shuttle
+timer tests passed. The model assumes a scheduled lookout, terminating
+callbacks and the native condition-variable handoff; it proves no wall-clock
+bound. `affected` passed 32/32 serially after Kani hit its existing timeout
+in the parallel run. The Linux held probes stayed below 3 ms, but the 1 ms
+sleep syscall goal failed on both architectures, and one Xeon still had the
+single-arrival tail. The HTTP count improvement is a public rehearsal, not
+an adoption result. Next: reduce short-alarm cost without relying on the
+owner parking before the deadline, and do not freeze without the ARM64
+burst repair.
