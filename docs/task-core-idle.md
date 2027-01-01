@@ -53,7 +53,7 @@ a worker has at that moment that others wait for.
 | The place in the event queue | No, it is given back first |
 | The search for spare work, during which nobody else is called | No, it is given up first. That was missing too |
 | A task that others could run | No, [it is in a queue](task-core-prototype.md) by then |
-| Tasks that were woken before by the same look | They are in the queue, and others can take them. A sleeper is called for them [after the delivery, with the next turn](task-core-prototype.md#the-look-before-a-sleep), or by the look at the others if a waker blocks, within about 20 ms. The wakers behind the one that blocks wait for it, by decision |
+| Tasks that were woken before by the same look | They are in the queue, and others can take them. A newly spare queue [calls a sleeper](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1) after its lock is released, before the next waker runs; an unoffered singleton still needs a look. Wakers after a blocking waker still wait for it |
 | A lock | No. Until 2026-12-29 `wait` and `wait_alone` in readiness.rs and `renew` in timers.rs copied a waker under a lock that a worker needs to deliver. A copy of an `Arc` only counts, but a waker from unsafe code can block or panic there |
 
 The first three are one function, `Duty::deliver`. Its contract accepts only a worker that is awake. That the search has

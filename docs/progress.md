@@ -4927,3 +4927,14 @@ modules and test entry points. The Shuttle nap check waits for the child
 to be published before it starts its ten-nap budget. The scanner and
 controls are validation changes, not scheduler changes. Next: relink
 the delivery checks for the immediate wake path.
+
+## 2027-01-02 — Restore immediate delivery calls in the next base
+
+Decision 0451 restores the runtime arm from the [pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1).
+The worker pays the spare-work offer after releasing the queue lock, not
+at the next turn. The driver still detaches the event and timer wakers
+before invoking them; the same checked batch drain consumes each entry in
+order, with the same panic boundary. The old held-credit lemma remains
+checkable but does not describe the new executable path. A model rejects
+a delivery that loses the call. This change does not solve the ARM64 burst
+miss or authorize attempt 2. Next: qualify deadline-aware timer attendance.

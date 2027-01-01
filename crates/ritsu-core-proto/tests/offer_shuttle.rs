@@ -68,22 +68,22 @@ impl Sleeper for Looker {
     fn note(&mut self, _: Note) {}
 }
 
-/// A worker whose delivery makes work spare twice while another one falls asleep. The bit is set at
-/// once, and one call at the end, before the first turn, stands for both. In between the other one
-/// can end the offer, because it finds the queue empty.
-fn delivery(calls_at_the_end: bool) {
+/// Every offer from a delivery looks for a sleeper before any further waker can block.
+fn delivery(call: bool) {
     let (duty, mut places) = Duty::new(2, false);
     let duty = Arc::new(duty);
     let peer = Arc::new(Mutex::new(0));
     let (there, tasks) = (duty.clone(), peer.clone());
     let giver = shuttle::thread::spawn(move || {
-        let mut held = None;
+        let mut called = false;
         for movable in 2..4 {
             *tasks.lock().unwrap() = movable;
-            let more = there.offer(Pile::grown(1, movable));
-            there.hold(&mut held, more);
+            let mut more = there.offer(Pile::grown(1, movable));
+            if call {
+                called |= there.call(&mut more).is_some();
+            }
         }
-        calls_at_the_end && there.call(&mut held).is_some()
+        called
     });
     let mut looker = Looker {
         duty: duty.clone(),
@@ -94,7 +94,7 @@ fn delivery(calls_at_the_end: bool) {
 }
 
 #[test]
-fn one_call_after_a_delivery_is_enough() {
+fn immediate_delivery_calls_see_a_sleeper() {
     shuttle::check_dfs(|| delivery(true), None);
 }
 

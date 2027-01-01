@@ -107,8 +107,7 @@ fn a_result_does_not_wait_for_whoever_gets_the_place() {
     }
 }
 
-/// Two tasks are spare, and one call for them comes only after the delivery. A waker that blocks in
-/// it must not hold them: another worker is called by the look at the others, or without one at once.
+/// Tasks made spare by a waker must run even if it blocks before the rest of the batch is delivered.
 #[test]
 fn a_waker_that_blocks_holds_no_task_that_it_has_woken() {
     struct WakesAndBlocks {

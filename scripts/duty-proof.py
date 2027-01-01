@@ -203,16 +203,16 @@ def check_delivery():
             "duty.withdraw(Empty::seen(self.worker.number, &mut self.queue)); } found",
             "let pile = match self.driver.duty.tell(queued) { Ok(call) => { self.wake(call);",
             "if let Some(ring) = self.driver.duty.wake(call) { self.ring(ring); }",
-            # One call after a delivery stands for what its wakers have made spare. Each way on comes by.
-            "if self.watch.is_some() { let before = current.held.take().flatten(); current.held.set(Some(before)); } self.measure();",
-            "if let Some(mut held) = current.held.take() { self.driver.duty.hold(&mut held, need.take()); "
-            "current.held.set(Some(held)); } } self.call(need);",
-            "let Some(task) = next else { self.call_held(current, None); if !self.search(place) {",
-            "let more = self.driver.duty.offer(Pile::behind(me, left)); self.call_held(current, more); budget::reset();",
-            "loop { self.call_held(current, None); worker .turns .store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed); "
-            "let mut locked = worker.lock(); let forgotten = locked.queue.forget(current.ended.take()); let (next, done) = locked",
-            "let mut need = current.held.take().flatten(); self.driver.duty.hold(&mut need, more); self.call(need); }",
-            "if need.is_some() { if let Some(call) = self.driver.duty.call(&mut need) { count(Count::Calls, 1); self.wake(call); } }",
+            # The callback's own queue offer is paid after unlocking, before the next waker.
+            "locked.push_woken(task).by_itself(); let pile = locked.pile(); drop(locked); "
+            "if let Some(current) = current { current .woken .set(current.woken.get().map(|count| count + 1)); } self.offer(pile);",
+            "fn offer(&self, pile: Pile) { let mut need: Option<Attend> = self.driver.duty.offer(pile); "
+            "if need.is_some() { if let Some(call) = self.driver.duty.call(&mut need) { count(Count::Calls, 1); self.wake(call); } } }",
+            "fn deliver(&self, own: &mut Own) { self.measure(); if self.owns_events() || self.spread == Spread::Own { "
+            "self.event_driver(own.me).deliver(&mut own.scratch); return; } let current = current().expect(\"only a worker delivers\"); "
+            "current.woken.set(Some(0)); self.driver.deliver(&mut own.scratch); "
+            "if let Some(woken @ 1..) = current.woken.take() { self.place(own, woken); } }",
+            "self.driver.duty.found(place); self.offer(Pile::behind(me, left)); budget::reset();",
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
         ],
         "runtime/lookout.rs": [
@@ -327,6 +327,8 @@ def check_delivery():
             "let first = || self.timers.first(); #[cfg(all(not(ritsu_model), target_os = \"linux\", feature = \"own-event-queues\"))] "
             "if self.descriptors.is_some() { self.queue.wait_owned(raw, events, first(), limit);",
             "self.queue.wait(raw, events, false, first, limit);",
+            "fn deliver(&self, scratch: &mut Scratch) { self.collect(scratch); crate::task::deliver(&mut scratch.wakers); }",
+            "source.set(&event, &mut scratch.wakers); } _ => {} } } } let end = |one| self.duty.remove(one);",
             "fn wake(&self, call: Wake) { if let Some(ring) = self.duty.wake(call) { self.ring(ring); } }",
             "fn ring(&self, ring: RingAt) { if ring.in_queue { self.queue.notify(); } "
             "else { self.bells[ring.worker].0.ring(); } }",

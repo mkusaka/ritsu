@@ -17,8 +17,7 @@
 //! | sets its bit in `asleep` | sets the bit of the queue in `offered`, if it is not set |
 //! | reads `offered`, and looks into the queues whose bit is set | looks at the sleepers |
 //!
-//! A worker that calls the wakers of a delivery sets the bit at once and looks at the sleepers once,
-//! before its next turn, see [`Duty::hold`].
+//! A worker that calls the wakers of a delivery offers newly spare work before invoking the next waker.
 //!
 //! A looker that finds such a queue empty clears its bit under the lock of the queue. Then the
 //! queue is empty at that moment, so whoever saw the bit before it has nothing left to show.
@@ -586,6 +585,7 @@ impl Duty {
             more is Some ==> (*final(held))->0.debt@.value() == more->0.debt@.value(),
             more is None ==> *final(held) == *old(held),
     ))]
+    #[cfg(verus_only)]
     pub(crate) fn hold(&self, held: &mut Option<Attend>, more: Option<Attend>) {
         if let Some(more) = more {
             *held = match held.take() {
