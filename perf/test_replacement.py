@@ -209,6 +209,19 @@ class Replacement(unittest.TestCase):
         self.assertTrue(any('not this revision' in line for line in evidence.notes))
         self.assertTrue(any('exact revision' in line for line in evidence.notes))
 
+    def test_control_only_protocol_artifact_is_not_merged_with_timing(self):
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / 'protocol-cells.csv').write_text('protocol,cell,load,host,round,arm\nh1,64,paced,1,1,present\n')
+            meta = dict(present=SHA, candidate=SHA, mode='prototype', layout='shared',
+                        arch='x86_64', toolchain='1.101.0', server_cpus='0', client_cpu='1',
+                        workers=1, host=1, rounds=10)
+            receipt = out / 'protocol-build.json'
+            receipt.write_text(json.dumps(meta))
+            self.assertTrue(Evidence([out], SHA).samples)
+            receipt.write_text(json.dumps(meta | dict(calibration=True)))
+            self.assertFalse(Evidence([out], SHA).samples)
+
     def test_csv_to_cli_validates_cpu_on_each_host(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

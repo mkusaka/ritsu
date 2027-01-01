@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import statistics
@@ -17,6 +18,7 @@ import time
 from h2 import ROOT, delta, process, snapshot
 
 ARMS = ('present', 'candidate', 'tokio')
+CONTROL_ARMS = ('present', 'present-again', 'tokio')
 SHIPPED = ('h1', 'h1-tls', 'ws', 'ws-tls', 'h2', 'h2-tls')
 PROTOCOLS = SHIPPED + ('h2-native', 'h2-native-tls')
 CELLS = {
@@ -59,7 +61,7 @@ def archive(where, rev, dest, *paths):
             raise RuntimeError('git archive failed')
 
 
-def build(candidate, base, target, binaries, smoke, census=False, prototype=False):
+def build(candidate, base, target, binaries, smoke, census=False, prototype=False, *, arms=ARMS):
     source = ROOT
     if not prototype:
         # Replace only the core's path packages, not the protocol or peer sources.
@@ -79,7 +81,10 @@ def build(candidate, base, target, binaries, smoke, census=False, prototype=Fals
                 shutil.copy2(current, other)
     built = {}
     toolchain = os.environ.get('BASELINE_RUST', 'stable')
-    for arm in ARMS:
+    for arm in arms:
+        if arm == 'present-again':
+            built[arm] = built['present']
+            continue
         manifest = (source if arm == 'candidate' else ROOT) / 'perf/receive/Cargo.toml'
         features = (['census'] if census else []) + (['replacement-candidate'] if prototype and arm == 'candidate' else [])
         print(f'build {arm}', file=sys.stderr, flush=True)
@@ -152,7 +157,11 @@ def sample(built, arm, protocol, cell, load, cpus, smoke, seconds):
             port = str(int(server.stdout.readline()))
             args = ('client', server_protocol, str(up), str(down), cert, port, str(lanes), str(requests),
                     str(rate), str(fresh).lower(), str(smoke).lower(), str(threads))
-            with process(client_binary, client_cpu, *args) as client:
+            command = (client_binary, *args)
+            if rate and not smoke:
+                # Linux's default timer slack consumes half the 100 µs launch budget.
+                command = ('bash', '-ec', 'printf "1\\n" > /proc/self/timerslack_ns; exec "$@"', 'paced-client', *command)
+            with process(command[0], client_cpu, *command[1:]) as client:
                 def barrier(label):
                     if client.stdout.readline().strip() != label:
                         raise ValueError(f'missing client {label} barrier')
@@ -198,6 +207,11 @@ def measure(args):
     if (candidate[1] == base) != args.prototype:
         raise ValueError('--prototype uses this exact commit; the public replacement must be a different commit')
     protocols = SHIPPED if args.prototype else PROTOCOLS
+    arms = CONTROL_ARMS if args.controls else ARMS
+    cells = [key for key in itertools.product(protocols, CELLS, ('closed', 'paced'))
+             if args.only.fullmatch('/'.join(key))]
+    if not cells:
+        raise ValueError('no protocol cells selected')
     cpus = placement(args.smoke)
     if not args.smoke and not cpus[3]:
         raise ValueError('the closed cells need a second CPU for the client')
@@ -206,17 +220,18 @@ def measure(args):
     metadata = dict(present=base, candidate=candidate[1], toolchain=os.environ.get('BASELINE_RUST', 'stable'),
                     server_cpus=cpus[0], client_cpu=cpus[1], second_client_cpu=cpus[3], workers=cpus[2], host=args.host, seconds=args.seconds,
                     rounds=1 if args.smoke else args.rounds, smoke=args.smoke, arch=platform.machine(),
-                    layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public')
+                    layout=candidate_layout(args.prototype), mode='prototype' if args.prototype else 'public',
+                    calibration=args.controls)
     print(json.dumps(metadata), flush=True)
     with tempfile.TemporaryDirectory(dir=target) as folder:
-        built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype)
+        built = build(candidate, base, target, Path(folder), args.smoke, prototype=args.prototype, arms=arms)
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / 'protocol-build.json').write_text(json.dumps(metadata, indent=2) + '\n')
         with (args.out / 'protocol-cells.csv').open('w', newline='') as out:
             writer = csv.DictWriter(out, FIELDS)
             writer.writeheader()
-            orders = list(itertools.permutations(ARMS))
-            for protocol, cell, load in itertools.product(protocols, CELLS, ('closed', 'paced')):
+            orders = list(itertools.permutations(arms))
+            for protocol, cell, load in cells:
                 for r in range(1, (1 if args.smoke else args.rounds) + 1):
                     for arm in orders[(r - 1) % len(orders)]:
                         offered = 4 if args.smoke else CELLS[cell][2] * args.seconds
@@ -234,8 +249,7 @@ def measure(args):
                         if args.smoke:
                             print(f"{protocol}/{cell}/{load} {arm}: {row['requests']} checked replies", flush=True)
     if args.smoke:
-        cells = len(protocols) * len(CELLS) * 2
-        print(f'Protocol smoke passed: {cells} cells, three arms, {cells * len(ARMS) * 4} checked replies (no timing).')
+        print(f'Protocol smoke passed: {len(cells)} cells, three arms, {len(cells) * len(arms) * 4} checked replies (no timing).')
 
 
 def summarize(root):
@@ -245,8 +259,8 @@ def summarize(root):
     builds = set()
     for path in root.rglob('protocol-cells.csv'):
         build = json.loads(path.with_name('protocol-build.json').read_text())
-        if build['smoke']:
-            raise ValueError('smoke results cannot be summarized as timings')
+        if build['smoke'] or build.get('calibration'):
+            raise ValueError('smoke and control-only results cannot be summarized as candidate timings')
         builds.add(tuple(build[k] for k in ('present', 'candidate', 'toolchain', 'seconds', 'workers', 'arch')) + (build.get('mode', 'public'),))
         with path.open() as f:
             for row in csv.DictReader(f):
@@ -314,6 +328,8 @@ def main():
     parser.add_argument('--candidate', help='committed replacement, by path or Git revision')
     parser.add_argument('--prototype', action='store_true', help='screen the opt-in candidate on this exact checkout')
     parser.add_argument('--smoke', action='store_true', help='debug build and all cells, without timing output')
+    parser.add_argument('--controls', action='store_true', help='compare present, a repeat of present and Tokio only')
+    parser.add_argument('--only', type=re.compile, default=re.compile('.*'), help='match protocol/cell/load')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target/protocols')
     parser.add_argument('--out', type=Path, default=ROOT / 'target/protocol-results')
     parser.add_argument('--host', default='local')
@@ -326,6 +342,8 @@ def main():
         return
     if not args.candidate or not 1 <= args.rounds <= 10 or (not args.smoke and not sys.platform.startswith('linux')):
         parser.error('provide --candidate and 1–10 rounds; timing requires Linux')
+    if args.controls and not args.prototype:
+        parser.error('control calibration uses --prototype with the harness checkout revision')
     signal.signal(signal.SIGALRM, timeout)
     measure(args)
 

@@ -153,18 +153,18 @@ replies distinguish candidate mechanisms from a late or saturated client.
 
 | Workload on both Linux architectures | Rehearsal observation |
 | --- | --- |
-| HTTP/1.1, HTTPS, WS, WSS, HTTP/2 cleartext and TLS; private native HTTP/2 separately | No verdict: no timed rehearsal artifacts. |
+| HTTP/1.1, HTTPS, WS, WSS, HTTP/2 cleartext and TLS; private native HTTP/2 separately | First x86-64 run: 19 of 60 cells inside, one outside (closed HTTPS upload), 40 with no verdict. See [control calibration](#protocol-client-control-trial). |
 | One CPU, half-CPU quota, two CPUs and comparative help | No verdict: no timed rehearsal artifacts or throttle receipts. |
 | Primitives and idle-task heap | No verdict: no rehearsal samples. Spawn, ping-pong and channels are timed reports; contended locks, timers, abort/join, files and processes still lack their matched timing workloads. |
 | Connection memory, quiet idle and lifecycle, at 2 and 8 workers | No verdict: no rehearsal samples. |
 | Arrival overload, admitted slow readers and recovery | No verdict: no rehearsal samples, drain inventories or leak-control results. |
-| Sustained tails, first burst after rest, and confirmation probes | No verdict: no rehearsal samples. |
+| Sustained tails, first burst after rest, and confirmation probes | First two x86-64 `tail-busy` hosts had ten valid rounds each, at 2.50× and 5.64× present p99.9. Still no five-host verdict. |
 
-**Dispatch blocked.** `exp/stage2-rehearsal` is local only, and no published
-branch or tag points to the rehearsal hash. `workflow_dispatch` needs a
-published branch or tag; the prototype protocol workflow also requires
-`protocol_candidate` to equal its actual checkout. Do not dispatch on the
-moving candidate branch. No rehearsal jobs or harness repairs were made.
+**Revision.** The preflight found no published ref. The owner then published
+`exp/stage2-subject` at the rehearsal hash, and the first jobs use that ref.
+The prototype protocol workflow requires `protocol_candidate` to equal its
+actual checkout. A harness repair runs at its own commit and must keep the
+product packages and protocol fixture byte-identical to the subject.
 The [archived 60-second x86-64 soak](https://github.com/mkusaka/ritsu/actions/runs/53146535060)
 has the correct checkout and finished 303 rounds without a finding, but it was
 a smoke, used Rust 1.100.1 and does not stand in for the long run. The 9,000 s
@@ -187,6 +187,30 @@ until diagnosis needs them. Keep all judged tails, the planted loss and leak
 controls, both resource widths, recovery, and the final-hash soak. Defer
 private native HTTP/2 timings only if its separate release checks remain open;
 keep the native smoke.
+
+#### Protocol client control trial
+
+The first [x86-64 runs](https://github.com/mkusaka/ritsu/actions/runs/53191654714)
+completed without a reply failure. Out of 360 paced upload and 360 paced
+download samples from **present and Tokio only**, 215 and 252, respectively,
+exceeded the 100 µs client launch-lag limit. The two reference medians were
+116–117 µs for uploads and 118–119 µs for downloads, at under 11% median
+client CPU. By contrast, 350 of 360 closed fresh-connection control samples
+exceeded 90% client CPU; their deadline-free launch p99 was about 0.1 µs.
+Do not treat either failed validity check as evidence of a scheduler loss.
+
+Trial: remove Linux timer coalescing for the paced client by setting its
+inherited timer slack to 1 ns instead of the usual 50 µs. Do not spin, move
+CPUs, change the lanes or offered rate, change closed clients, or waive a
+validity check. Keep the trial only if present, an independent run of the
+same present binary, and Tokio all get eight valid rounds on each of three
+hosts with unchanged reply checks and the repeat within the normal 10%
+bands. Measure calibrations on both architectures and inspect the previously
+late bulk cells before rerunning the candidate with the revised pacer. Use
+`protocol_work=protocol-controls` and `only='.*/paced'` in the workflow;
+`only` matches `protocol/cell/load`. Control-only outputs are not candidate
+artifacts. A closed client with no spare physical CPU still gets no verdict;
+do not turn a sixteen-lane closed cell into a paced or lower-concurrency cell.
 
 ### Rule of the free runners
 

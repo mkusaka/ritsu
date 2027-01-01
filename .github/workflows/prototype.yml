@@ -9,7 +9,7 @@ on:
         description: JSON list of groups (micro, echo, skew, any, swap, quota, quota-trace, capacity, busy-trace or overload). [] for checks alone
         default: '["micro", "echo", "skew"]'
       only:
-        description: Regular expression for the scenarios
+        description: Scenario regex (protocol timing uses protocol/cell/load)
         default: '.*'
       runner:
         description: x64, ARM64 using ARM_RUNNER if set, or GitHub-hosted ARM64 regardless of ARM_RUNNER
@@ -36,9 +36,9 @@ on:
         description: Exact replacement commit for the selected three-core protocol job; leave empty to skip
         default: ''
       protocol_work:
-        description: Three-core job (protocol load, memory, overload, or untimed plumbing smoke)
+        description: Protocol load, controls-only calibration, memory, overload, or untimed smoke
         type: choice
-        options: [protocol, memory, overload, smoke]
+        options: [protocol, protocol-controls, memory, overload, smoke]
         default: protocol
       protocol_prototype:
         description: Use the opt-in candidate on this exact checkout instead of a public replacement archive
@@ -368,6 +368,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CANDIDATE: ${{ inputs.protocol_candidate }}
       PROTOCOL_WORK: ${{ inputs.protocol_work }}
+      PROTOCOL_ONLY: ${{ inputs.only }}
       PROTOCOL_PROTOTYPE: ${{ inputs.protocol_prototype }}
       PROTO_CANDIDATE_LAYOUT: ${{ inputs.candidate_layout }}
       WIDTH: ${{ matrix.width }}
@@ -406,13 +407,18 @@ jobs:
             mode+=(--prototype)
           fi
           case "$PROTOCOL_WORK" in
-            protocol) python3 perf/protocells.py "${mode[@]}" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --out results ;;
+            protocol|protocol-controls)
+              calibration=()
+              if [[ $PROTOCOL_WORK == protocol-controls ]]; then calibration+=(--controls); fi
+              python3 perf/protocells.py "${mode[@]}" "${calibration[@]}" --candidate "$CANDIDATE" \
+                --only "$PROTOCOL_ONLY" --host "$HOST" --rounds "$ROUNDS" --out results
+              ;;
             memory|overload)
               ulimit -n 16384 || refuse 'The runner could not provide the 16384-descriptor limit required by the census'
               python3 perf/gatecensus.py "$PROTOCOL_WORK" "${mode[@]}" --candidate "$CANDIDATE" --host "$HOST" --rounds "$ROUNDS" --workers "$WIDTH" --out results
               ;;
             smoke) python3 perf/protocells.py --smoke "${mode[@]}" --candidate "$CANDIDATE" --host "$HOST" --out results ;;
-            *) refuse 'Unsupported protocol_work; choose protocol, memory, overload or smoke' ;;
+            *) refuse 'Unsupported protocol_work; choose protocol, protocol-controls, memory, overload or smoke' ;;
           esac
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
