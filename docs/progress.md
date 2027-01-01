@@ -4604,3 +4604,11 @@ stream slot order and credit rules are proved; the ready cursor and HTTP
 projection are tested. The unchanged h2spec expectations matched, including
 seven known differences. Next measure allocation sites and full-turn row
 visits and run the paired two-architecture screen before promotion.
+
+## HTTP/2 integration and screen history
+
+The [verification review](http2-shape.md#verification) restored a lookup
+negative control and traced a fuzz timeout to the scripted peer. The first
+[screen under the revised rule](http2-shape.md) passed 27 cells and left
+all three burst100-paced metrics undecided. The repeat must be judged with
+that run; neither times the merge with newer main.

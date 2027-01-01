@@ -45,6 +45,10 @@ the Rust tests. Each row is the action followed by the fields named in
 refinement. A model step may stand for a whole critical section, and several
 steps may fit inside a single production call.
 
+The `.trace` files need LF line endings, which `.gitattributes` sets. Git once checked them out with
+CRLF on Windows. The tests then found no blank line between two paths and panicked on the first
+one. macOS failed in the same way with CRLF, so this was the fixture and not Windows.
+
 ## What the checks cover
 
 - [Core](../scripts/models/Core.tla): three publishers, three workers, one hot queue

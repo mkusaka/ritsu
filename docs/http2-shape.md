@@ -6,7 +6,16 @@ Hyper/h2 in the first replay. Its excess above target is 2,875 instructions
 per request. The [profile](#where-the-gap-remains) now points to allocation,
 byte handling and driver work rather than grant searches. The train is close
 to the line and one upload repeat misses it. Do not infer CPU or p99 from
-these counts. Run the paired screen before deciding whether to adopt.
+these counts. The paired screen [52935601035](https://github.com/mkusaka/ritsu/actions/runs/52935601035)
+gave no verdict, and [52976756504](https://github.com/mkusaka/ritsu/actions/runs/52976756504)
+failed its original rule on ARM64 reply1k-paced CPU/request and post16k-paced
+p99. The [revised rule](https://github.com/mkusaka/ritsu/blob/2841a283158fec363b2616172795ea362354d1d5fc13accfec3a8234296c8860/docs/http2-measure.md#rules)
+has an estimated 90% detection threshold of 10% for p99 losses. Run
+[53044209220](https://github.com/mkusaka/ritsu/actions/runs/53044209220) passed 27
+of 30 cells, missed none, and left all three burst100-paced metrics undecided
+with 19 of 25 valid ARM64 hosts. The
+[repeat](https://github.com/mkusaka/ritsu/actions/runs/53089023203) will be judged
+together with the first run.
 
 ## Criteria before counting
 
@@ -250,7 +259,17 @@ tests. `scripts/h2spec.py` separately exercised the ignored listener: 139/146
 passed, all seven documented differences matched, no skips, and the live
 6.3/2 check passed. These are not a clean 146/146 or a general proof of
 interoperability. Clippy with warnings denied and workspace formatting
-passed. Full suites, mutation runs, Miri, soaks and timing remain CI work.
+passed. Full suites, Miri and soaks remain separate from this check.
+
+The first review found that `scripts/streams-control.sh` stopped at the lookup
+negative control: the binary search already proved the ID, so the original
+mutation changed nothing and the following 21 rules and 5 controls did not run.
+The mutation now breaks the search; all 47 wrong rules and 5 controls were rejected.
+
+A five-minute `h2_driver` fuzz run timed out after 19,065 inputs. The input took
+246,500 polls before and after the redesign and 0.15 s without instrumentation.
+The [scripted peer](ci.md#current-fuzz-targets), not the redesign, accounted
+for the poll count.
 
 ### Comparison with the code before both changes
 

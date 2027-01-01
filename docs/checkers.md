@@ -304,6 +304,12 @@ Kani, is **not** a proof beyond the stated domain.
 | [Deterministic simulation](../crates/ritsu-check/src/sim.rs) 0.1.0 at `952b045c` (Dec) | Sampled replay, virtual clock, SC Shuttle workers | Seed, turns, injected faults and simulated world | Existing sockets, repeats, short reads and stalls; kernel semantics and real elapsed time absent. |
 | [iRC11 d2b273e8](https://github.com/verus-lang/verus/tree/d2b273e8d5831a607c144597d57e885f8050d34a) (Nov snapshot) | Deductive weak-memory histories and thread views | Relations, order projection, identity and history premises | Existing release chains and new worker token. Not a proof that Rust or hardware generates these histories. |
 
+[Helium](https://github.com/viperproject/helium) is an e-graph backend for Viper, so it could become a second backend for the
+output of Prusti. It does not check Rust itself. We read its README and corpus on 2027-01-01 and did not run it. It is not
+adopted now: only our few Prusti contracts could use it, it does not check termination, and its list of known limitations is long.
+Its corpus for panic freedom records gaps for range arithmetic, as of August 2026 and before Z3 was on by default. Look again when
+Prusti can select it or it has a release.
+
 ## Kani coverage and limits
 
 Provision with `bash scripts/bootstrap.sh --kani` on Linux x86-64 or macOS
