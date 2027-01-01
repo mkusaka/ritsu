@@ -164,10 +164,14 @@ where
 
 #[test]
 fn input_or_an_end_on_a_tokio_socket_prevents_reuse() {
-    for then in [Then::SendMore, Then::Close] {
-        assert_eq!(results(tcp, |socket| socket, then), [[false; 2]; 2]);
-        assert_eq!(results(unix, |socket| socket, then), [[false; 2]; 2]);
-    }
+    // Every case before the first assertion, so that a failure shows them all.
+    let seen = [Then::SendMore, Then::Close].map(|then| {
+        [
+            results(tcp, |socket| socket, then),
+            results(unix, |socket| socket, then),
+        ]
+    });
+    assert_eq!(seen, [[[[false; 2]; 2]; 2]; 2]);
 }
 
 #[test]

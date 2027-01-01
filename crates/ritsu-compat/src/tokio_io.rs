@@ -76,10 +76,10 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
 /// has transferred nothing.
 ///
 /// **An HTTP client of Ritsu reuses a connection only if it can see that no input is
-/// waiting.** It can for `tokio::net::TcpStream` and `UnixStream` (on Unix), which it asks
-/// directly, and for `tokio::io::DuplexStream`, also below TLS. Over any other stream, such
-/// as a wrapper around one of these or a stream of tokio-rustls, a second send on a
-/// `ClientConnection` fails and a pool opens a connection for each request. A stream that
+/// waiting.** It can on Unix for `tokio::net::TcpStream` and `UnixStream`, which it asks
+/// directly, and everywhere for `tokio::io::DuplexStream`, also below TLS. Over any other
+/// stream, such as a wrapper around one of these, their split halves joined again, a stream
+/// of tokio-rustls or a socket on Windows, a second send on a `ClientConnection` fails and a pool opens a connection for each request. A stream that
 /// reads its source in every poll can keep reuse by implementing
 /// [ritsu::io::AsyncRead](ritsu::io::AsyncRead#pending) for a type of your own.
 ///
