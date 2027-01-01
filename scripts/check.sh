@@ -269,6 +269,13 @@ case "${1:-all}" in
     bash scripts/duplex.sh "${RITSU_DUPLEX_SECONDS:-60}"
     ;;
   worker-tcp)
+    # This control requires the real fixed/stealing and reactor/worker topologies.
+    fixed=e27fb6f3377a6346feaf0610bd09aa40412f1e5489afe4c161b852f7e4203922
+    git cat-file -e "$fixed^{commit}" 2>/dev/null || git fetch --no-tags origin "$fixed"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    git archive "$fixed" | tar -xf - -C "$work"
+    cd "$work"
     cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
     python3 scripts/worker-tcp.py perf/target/release/worker_tcp
     python3 scripts/worker-tcp.py --parked

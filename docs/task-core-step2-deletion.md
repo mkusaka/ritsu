@@ -251,7 +251,7 @@ Remove only fixed/mock or rejected-feature registrations, including `inline-read
 
 - `scripts/check.sh` `stress-thread|stress-worker` arm — 5 lines currently; Retire the `stress-thread` alias, keep the shared `stress-worker` seeded histories and remove the duplicated driver setting.
 - `scripts/check.sh` `worker-stress` arm — 5 lines currently; Fold portable release soak into the surviving shared scheduler stress suite; preserve release-mode evidence and driver cleanup tests.
-- `scripts/check.sh` `worker-tcp` arm — 7 lines currently; No successor for the fixed worker driver timing control itself; use public socket/protocol replay and `core-soak` for current progress and loaded delivery.
+- `scripts/check.sh` `worker-tcp` arm — 7 lines at `42a83aa0`; CI now runs the unchanged control from the exact fixed snapshot. No successor for the fixed worker driver timing control itself; use public socket/protocol replay and `core-soak` for current progress and loaded delivery.
 
 Keep `demo-2` and `demo-4`, all captured CSVs and existing measurement reports. In `scripts/ci-select.py` and `.github/workflows/suites.yml`, remove the matching selector and case aliases, never the whole shared workflow. Preserve the fixed tag as a historical benchmark reference, not a shipped backend.
 
