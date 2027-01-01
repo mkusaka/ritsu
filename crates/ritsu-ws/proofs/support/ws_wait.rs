@@ -3,6 +3,7 @@ use super::shutdown::{Outcome, Phase, Shutdown, Stop};
 use super::waits::*;
 use super::outgoing::Frames;
 use super::frame::{Event, Role};
+use super::chunk::Chunk;
 use super::poll::{self, Outcome as Answer, Reason, Sample, Use};
 use vstd::prelude::*;
 
@@ -45,6 +46,34 @@ fn write_wait(start: Instant, limit: Duration, chance: Duration, mut polls: Vec<
             },
         }
     }
+}
+
+// An open undivided sender polls the flush once before the timed wait. If it is done,
+// the commit is exactly that of a successful timed (or untimed) flush. If not, the timed
+// wait starts from the same state, so it arms its full limit or keeps an earlier one.
+fn first_flush(mut chunk: Chunk<Instant>, mut delivered: u64, mut closed: bool, timed: bool, done: bool)
+    requires chunk.sent == chunk.bytes.len(), chunk.unflushed,
+{
+    let ghost before = chunk;
+    let ghost were_closed = closed;
+    let ghost were_delivered = delivered;
+    let mut deadline = chunk.deadline;
+    let mut late = chunk.late;
+    if timed && done {
+        let again = retry_write(&mut deadline,&mut late,true,0,|| 0);
+        assert(!again);
+    }
+    let pending = chunk.flush_pending();
+    assert(pending);
+    let committed = chunk.first_flush(done,timed,&mut delivered,&mut closed);
+    assert(committed == done);
+    assert(chunk.deadline == deadline && chunk.late == late);
+    if !done {
+        assert(chunk == before && delivered == were_delivered && closed == were_closed);
+        return;
+    }
+    assert(chunk.done() && chunk.bytes@ == before.bytes@);
+    assert(delivered == before.messages && closed == (were_closed || before.closes));
 }
 
 // Polls after a limit. The environment may interrupt any number of them in a

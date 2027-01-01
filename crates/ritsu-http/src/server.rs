@@ -69,7 +69,10 @@ pub struct ServerConfig {
     /// Longest total time spent waiting for one request body. Time between
     /// reads belongs to the handler and does not count. The default is 10
     /// minutes, enough for the default of
-    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s.
+    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s. A read already
+    /// running when the total is reached may finish within one cooperative
+    /// budget of ready input. A later read does not touch the transport, but
+    /// data and terminal framing already buffered can still be consumed.
     ///
     /// Raise it together with the size limit. 1 GiB within 10 minutes needs
     /// about 14.3 Mbit/s. [Duration::MAX] disables only this total. The limit for
@@ -293,13 +296,14 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 let shutdown = self.shutdown.clone();
                 let first = timeout(wait::idle(&permit, &self.config), self.io.fill());
                 let input = match either(first, shutdown.cancelled()).await {
-                    Either::Left(result) => result.ok(),
+                    Either::Left(Ok(input)) => Some(input),
+                    Either::Left(Err(_)) => return Ok(None),
                     Either::Right(()) => None,
                 };
                 match wait::arrival(input) {
                     wait::Arrival::Scan => (),
                     wait::Arrival::Close => return Ok(None),
-                    // About to close. Answer a request that has already arrived.
+                    // On shutdown, answer a request that has already arrived.
                     wait::Arrival::Probe => {
                         let last = attempt(Duration::ZERO, || self.io.fill()).await;
                         if !matches!(wait::arrival(last), wait::Arrival::Scan) {
@@ -313,16 +317,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 continue;
             }
             let (limit, scan) = wait::scan(permit, &self.config);
-            let read = async {
-                while wait::refill(&head, parser.is_partial()) {
-                    if self.io.fill().await? == 0 {
-                        return Err(Error::UnexpectedEof);
+            let result = if head.is_some() {
+                Ok(Ok(head))
+            } else {
+                timeout(limit, async {
+                    while wait::refill(&head, parser.is_partial()) {
+                        if self.io.fill().await? == 0 {
+                            return Err(Error::UnexpectedEof);
+                        }
+                        head = self.parse_head(parser)?;
                     }
-                    head = self.parse_head(parser)?;
-                }
-                Ok(head)
+                    Ok(head)
+                })
+                .await
             };
-            let result = timeout(limit, read).await;
             match wait::scanned(scan, result, Error::Timeout("request head"))? {
                 wait::Scanned::Idle(next) => permit = next,
                 wait::Scanned::Parsed(head, parsed) => return Ok(Some((head, parsed))),
@@ -349,8 +357,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.head_only = head.method == Method::Head;
         self.keep_alive = head.wants_keep_alive();
         self.expect = head.version == Version::Http11
-            && head.headers.contains("expect")
-            && !self.body.is_done();
+            && !self.body.is_done()
+            && head.headers.contains("expect");
         self.sending = Sending::NotStarted;
         self.failure = None;
     }
@@ -390,8 +398,19 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         if self.sending == Sending::NotStarted {
             self.io.resume(wait::write(&self.config)).await?;
         }
-        let limit = self.body_limit();
-        let result = {
+        let rate = self
+            .config
+            .min_body_rate
+            .map_or(Duration::MAX, |rate| rate.allowance(self.received));
+        // Expiry stops refills, not delivery of bytes already received.
+        let spent = self.waited >= self.config.body_total_timeout.min(rate)
+            && (self.received != 0 || !self.waited.is_zero());
+        let result = if spent {
+            self.io
+                .take_body(&mut self.body, dst)
+                .and_then(|piece| piece.ok_or(Error::Timeout("body")))
+        } else {
+            let limit = wait::body(&self.config, rate, self.waited);
             let _clock = Stopwatch::start(&mut self.waited);
             self.io.read_body(&mut self.body, dst, limit).await
         };
@@ -420,16 +439,6 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             return Err(Error::BodyTooLarge);
         }
         Ok(())
-    }
-
-    /// Longest wait for the next piece under every configured limit.
-    fn body_limit(&self) -> Duration {
-        let config = &self.config;
-        let rate = match config.min_body_rate {
-            Some(rate) => rate.allowance(self.received),
-            None => Duration::MAX,
-        };
-        wait::body(config, rate, self.waited)
     }
 
     /// Choose the response in case the handler gives up on this request.
@@ -611,6 +620,9 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         drain: wait::Drain,
         mut left: u64,
     ) -> Result<Option<wait::Head>, Error> {
+        if self.body.remaining() == Some(0) {
+            return Ok(wait::resume(drain, true, self.shutdown.is_cancelled()));
+        }
         let drained = timeout(wait::drain_limit(&drain, &self.config), async {
             loop {
                 if let Some(reuse) = self.io.drain_body(&mut self.body, &mut left)? {
@@ -698,8 +710,10 @@ struct Desk<S> {
 }
 impl<S> Desk<S> {
     fn settle(&self, slot: Slot<Box<Core<S>>>) {
-        self.core.lock().unwrap().settle(slot);
-        self.returned.notify_one();
+        let waiting = self.core.lock().unwrap().settle(slot);
+        if waiting {
+            self.returned.notify_one();
+        }
     }
 
     /// Wait for the exchange to end. None if it took the stream.
@@ -709,11 +723,43 @@ impl<S> Desk<S> {
             match slot {
                 Slot::Returned(core) => return Some(core),
                 Slot::Taken => return None,
-                Slot::Lent => (),
+                // The same lock armed the handoff; Notify keeps an early signal.
+                Slot::Lent | Slot::Waiting => (),
             }
             self.returned.notified().await;
         }
     }
+}
+
+#[test]
+fn the_desk_signals_only_after_collection_arms_the_handoff() {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
+    let desk = Desk::<()> {
+        core: Mutex::new(Slot::Lent),
+        returned: Notify::new(),
+    };
+    desk.settle(Slot::Taken);
+    ritsu::LocalExecutor::new().run_until(async {
+        {
+            let mut signal = pin!(desk.returned.notified());
+            poll_fn(|cx| {
+                assert!(signal.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        assert!(desk.collect().await.is_none());
+
+        let mut collect = pin!(desk.collect());
+        poll_fn(|cx| {
+            assert!(collect.as_mut().poll(cx).is_pending());
+            desk.settle(Slot::Taken);
+            assert!(matches!(collect.as_mut().poll(cx), Poll::Ready(None)));
+            Poll::Ready(())
+        })
+        .await;
+    });
 }
 
 /// A request together with the right to answer it.

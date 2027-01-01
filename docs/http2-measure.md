@@ -414,3 +414,147 @@ connection tasks logged broken pipes around teardown (178 panics), not
 propagated by the original client. The client now cancels and joins drivers
 before dropping senders and fails on early exit. This change was smoke-tested,
 not remeasured. A second client process or host is needed for the busy cells. No ranking from incomplete cells.
+
+## Request cost screens: one method for HTTP/1.1 and HTTP/2
+
+The [HTTP/2 run of 2026-12-31](https://github.com/mkusaka/ritsu/actions/runs/52935601035)
+(`763e1a7a` against `af302b81`) has no verdict. By the rules fixed before it, one sample with
+a peer at 80% CPU or a launch lag over 500 µs is enough for that. 664 of 3,000 samples were
+over a limit, on all six hosts (Neoverse N2, EPYC 7763 and 9V74), so another host would
+not have helped:
+
+- Hyper as the peer cost more CPU per request than the server. All closed-loop cells on x64
+  and three of five on ARM64 went over 80%, with post16k on x64 at up to 99.9%.
+- After a sleep of 100 ms the ARM64 peers woke up to 4 ms late, which lost the paced burst.
+
+Eight of 20 cells had no invalid sample, and none of them shows a regression of the candidate.
+Five also had a duplicate within its limits. They are a reading, not a verdict:
+
+| Cell | CPU/request over the control, three hosts | p99 |
+| --- | --- | --- |
+| x64 get30-paced | 0.846 / 0.884 / 0.866 | 0.952 / 1.007 / 0.951 |
+| x64 post16k-paced | 0.953 / 0.969 / 0.939 | 0.962 / 0.998 / 0.985 |
+| ARM64 get30-paced | 0.878 / 0.901 / 0.869 | 0.911 / 0.980 / 0.956 |
+| ARM64 post16k-window | 0.862 / 0.865 / 0.868 | 0.916 / 0.846 / 0.874 |
+| ARM64 reply1k-paced | 0.978 / 0.983 / 0.991 | 0.985 / 0.984 / 0.944 |
+
+In x64 reply1k-paced (CPU), ARM64 post16k-paced (p99) and ARM64 reply1k-window (requests, CPU)
+the duplicate left its limits. In the invalid x64 get1-paced cell the candidate had a p99 of 1.078
+on one host, and 0.978 and 0.955 on the others.
+
+Both HTTP/1.1 runs of the same day ended the same way, with `ad7d22bd` as the candidate.
+[One](https://github.com/mkusaka/ritsu/actions/runs/52933264994) compares only the later cuts
+(control `78540b86`) and has 658 of 3,600 samples over a limit. [The other](https://github.com/mkusaka/ritsu/actions/runs/52933268859)
+compares all cuts (control `27336747`) and has 711 of 3,435. There one ARM64 host stopped at a late start of the
+controller. Twelve hosts were of six models: Neoverse N2 and V3, EPYC 7763 and 9V74, Xeon 6975P-C and
+8573C. The train and one-field window cells were invalid on every host that measured them. In valid window cells
+the candidate used less CPU, in the second run 0.92 to 0.97 of the control. These values are over a
+limit on a host without an invalid sample in the cell and with the duplicate in its limits. Only the p99 of x64
+get10-paced occurs in both runs, so look at that cell first in the next one. The others were on one host only:
+
+| Run | Cell and host | Value |
+| --- | --- | --- |
+| Later cuts | x64 get1-serial, host 1 | 0.955 requests/s |
+| Later cuts | x64 get10-paced, host 2 | 1.062 p99 |
+| Later cuts | x64 reply1k-paced, host 3 | 1.060 p99 |
+| Later cuts | ARM64 get1-paced, host 1 | 1.066 CPU/request |
+| Later cuts | ARM64 reply1k-paced, host 1 | 1.034 CPU/request |
+| All cuts | x64 get10-paced, host 2 | 1.094 p99 |
+
+### Two runs without a sound verdict
+
+With the next method both screens failed and stay failed: [HTTP/2](https://github.com/mkusaka/ritsu/actions/runs/52976756504)
+(`98905d89` against `037f0dba`) in the CPU of ARM64 reply1k-paced and the p99 of ARM64 post16k-paced,
+[HTTP/1.1](https://github.com/mkusaka/ritsu/actions/runs/52976760335) (`de934515` against `c0a322b4`) in the CPU
+of ARM64 get1-paced and post1k-paced. That rule failed a cell for one host over the limit. But the HTTP/2
+run also had a second build of the control's own commit, and by the same rule that build fails too:
+over 3% CPU in 6 of 14 decided results of a host in an ARM64 paced cell. Two sources, measured in the same data:
+
+- **The build on a host.** The second build had other bits, from another source path. On one ARM64 host it cost more
+  CPU in all ten cells, by 0.8% to 8.1%, on another host between -2.3% and 2.0%, with the same two files and the
+  same CPU model. The duplicate, the same file as the control, stayed within 3% there. So this is neither noise of the
+  rounds nor a fixed cost of the layout, and a duplicate cannot show it. The order of the arms does not explain
+  it. Whether the cause is the place of the file in memory is not known.
+  Two builds at one path are identical to the bit. At another path 2,373 of 10,544 functions have another place.
+- **The rounds.** In the ARM64 paced cells of HTTP/1.1 the CPU of one round has a standard deviation of 5% to 16%, and
+  even the duplicate moved by up to 7.6% on a host. A paced p99 also takes any stall of the runner: on one ARM64 host
+  7 to 11 of 40 rounds of every arm had a p99 over 250 µs.
+
+The p99 of post16k-paced (1.114 on that last host, 1.020 and 1.017 on the others) has no cause in the counts.
+In an ARM64 container both servers answered 1,500 paced uploads with the same 6,001 receives, 1,546 sends and
+46 window updates of 512 KiB, all on the connection. The candidate used 48,437 instructions for each upload instead of 57,219.
+
+### Rules
+
+Fixed before the next run of either screen:
+
+1. The server has CPU 0 and one worker. CPU 1, on x64 the other thread of that core, stays idle.
+   The two peers have CPUs 2 and 3. The screens do not measure work between workers.
+2. The HTTP/2 peer sends prepared field blocks and checks each frame of the reply without Hyper.
+   The HTTP/1.1 peer remains the Python one. Its CPU per request was about half of the server's.
+3. A peer sleeps until 5% of the interval before a launch and spins for the rest. The lag counts
+   from the launch time or the end of the reply before, whichever is later. Latency counts from the
+   launch time, so a slow server cannot invalidate its own sample.
+4. A round counts for no arm if a peer uses 80% of its CPU or more, launches over 500 µs late, or if a
+   build of the control misses the offered load by 3%. A candidate that misses it has failed.
+5. A late start of the controller costs that sample, not the host.
+6. There are four arms: two builds of the control and two of the candidate. Every build has its own source path, also
+   on every host, so no result rests on one layout. They take turns, and each odd round mirrors the one before.
+7. On one host the effect is the mean of the two candidate builds over that of the two control builds, each
+   build with its median over the valid rounds. A host counts with 8 valid rounds of 10.
+8. The verdict is per cell, metric and architecture, on the median over the hosts. The limits are as
+   before: 3% for requests and CPU, 5% for p99. Every architecture gets 25 hosts for a paced cell and 10 for another.
+9. No single host may be worse by more than 20%, whatever the median. A paced p99 has no such cap, because a stall of a
+   runner moves it by up to several times.
+10. A cell passes if both architectures are within the limit and the cap with at least 90% of their hosts. With
+    fewer hosts it is undecided, but a median or a host over its limit fails it at once.
+11. Only undecided cells are repeated, on new hosts and at most twice (input `cases`). All results of all
+    runs count together: `python3 -B perf/http1_screen.py judge [--h2] RUN1/*/samples.csv RUN2/*/samples.csv`.
+12. A branch may land when every cell passes. A screen judges candidates only after it passed once with the control's own commit as
+    the candidate.
+
+### What these rules can see
+
+`python3 -B perf/screen_power.py RUN` draws whole screens from the recorded rounds and gives them to the judge. Each
+of the four builds gets the offset that the second build had on a random recorded host, with a random sign, and
+the rounds of a random host. 3,000 screens each:
+
+| Screen | Passes without a change | 5% more CPU in one cell of one architecture is found | 5% fewer requests | p99 loss found in 90% |
+| --- | --- | --- | --- | --- |
+| HTTP/2 | 96.6% | 95.1% | 95.7% | 10% |
+| HTTP/1.1 | 98.8% | 95.6% | 99.2% | 7% |
+| WebSocket | 95.7% | 97.2% | 98.9% | 7% |
+
+Each value is for the worst cell. A p99 loss of 5% lies on its limit, so it is found in about half of the
+screens at any size. With 20 hosts for the paced cells, HTTP/2 and WebSocket passed only 94% of the time.
+
+One screen takes 50 jobs, about 16 hours of runners for HTTP/2, 17 for HTTP/1.1 and 8 for WebSocket, or
+3 hours with six jobs at a time.
+
+The weak points: the offsets come from three hosts of each architecture in one HTTP/2 run. HTTP/1.1 uses its own
+`main` arm, which also has a small change of the source, and WebSocket borrows the HTTP/2 offsets. The number of
+hosts and the median of each build were chosen on the same data. The cap comes from the HTTP/2 run (the largest
+offset of a host in 8,000 was 16%, and 18% in the check on HTTP/1.1). Rule 12 is the test on new data.
+
+The results are not comparable with earlier runs. In a check of the peers in a shared ARM64 VM, not
+a timing of the servers, the HTTP/2 peers used at most 20% of a CPU and the HTTP/1.1 peers 42%.
+### Final paired-screen verdicts
+
+| Pair | Runs | Cells (pass / miss / undecided; judge exit) | Worst median ratios: requests/s / CPU/request / p99 |
+| --- | --- | --- | --- |
+| HTTP/2 calibration | [53006330866](https://github.com/mkusaka/ritsu/actions/runs/53006330866) + [53035291810](https://github.com/mkusaka/ritsu/actions/runs/53035291810) | 30 / 0 / 0; 0 | 0.993 / 1.007 / 1.011 |
+| HTTP/2 candidate | [53044209220](https://github.com/mkusaka/ritsu/actions/runs/53044209220) + [53089023203](https://github.com/mkusaka/ritsu/actions/runs/53089023203) | 30 / 0 / 0; 0 | 1.000 / 0.984 / 0.984 |
+| HTTP/1.1 calibration | [53091914667](https://github.com/mkusaka/ritsu/actions/runs/53091914667) | 36 / 0 / 0; 0 | 0.998 / 1.003 / 1.008 |
+| HTTP/1.1 candidate | [53091915366](https://github.com/mkusaka/ritsu/actions/runs/53091915366) | 36 / 0 / 0; 0 | 1.000 / 0.978 / 0.998 |
+| WebSocket calibration | [53089023210](https://github.com/mkusaka/ritsu/actions/runs/53089023210) | 15 / 0 / 0; 0 | 0.984 / 1.016 / 1.032 |
+| WebSocket candidate `72463da7` | [53121573351](https://github.com/mkusaka/ritsu/actions/runs/53121573351) | 14 / 1 / 0; 1 | 0.999 / 1.001 / 1.005 |
+| WebSocket integration calibration | [53139430200](https://github.com/mkusaka/ritsu/actions/runs/53139430200) | 15 / 0 / 0; 0 | 0.988 / 1.012 / 1.017 |
+| WebSocket repaired candidate `32f659d0` | [53148212025](https://github.com/mkusaka/ritsu/actions/runs/53148212025) | 15 / 0 / 0; 0 | 0.993 / 1.007 / 1.012 |
+
+See the [WebSocket result and its limits](websocket-cost.md#passing-screen-and-integration).
+
+Ratios are candidate divided by control. Worst means the lowest throughput median or the highest CPU or p99 median across cells and architectures, not the largest individual-host loss. Paced p99 has no per-host cap; its largest individual-host ratios were 2.187 (HTTP/2) and 2.946 (HTTP/1.1). The pooled HTTP/2 burst100-paced cell had 50 valid x64 and 42 valid ARM64 hosts; CPU/p99 ratios were 0.715/0.769 on x64 and 0.746/0.778 on ARM64. Artifact environment files identified the expected fixture and pair on all 50 hosts of each of the five newly judged artifact sets.
+
+HTTP/1.1 timed the exact landing tip `8b5a5240d4524a5abf21158915f6fff81867718fa61d346af7e5057abc91f6d8`. HTTP/2 timed `98905d89` against `037f0dba`, not landing tip `cb6745fa71c5b2a88cefdd0b05ad8f123b6adcebe67e3c63e9238d8c2c706031`; the latter preserves native HTTP/2 production paths but adds newer main changes, including TLS, and documentation. Both landing tips passed `affected` (exit 0). Neither screen timed the combined tree.
+
+The estimated 90%-detection thresholds for p99 are 10% for HTTP/2 and 7% for HTTP/1.1 and WebSocket; smaller losses may go undetected. These single-worker screens do not measure work between workers, establish correctness, or settle comparative instruction targets against Hyper or Tungstenite.

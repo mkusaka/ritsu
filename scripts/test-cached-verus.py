@@ -117,6 +117,8 @@ class Store(unittest.TestCase):
         self.assertEqual(self.control('include!("../../src/step.rs"); // mutated'), (0, 1))
         self.assertEqual(self.control(options=["--verify-root", "--verify-function", "f"]), (0, 1))
         self.assertEqual(self.control(options=["--cfg", "broken"]), (0, 1))
+        for calls in (1, 0):
+            self.assertEqual(self.control(options=["--triggers-mode", "silent"]), (0, calls))
         (self.root / "release/vstd.vir").write_text("another library")
         self.assertEqual(self.control(), (0, 1))
         self.assertEqual(self.control(), (0, 0))

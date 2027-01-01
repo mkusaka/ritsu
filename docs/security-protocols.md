@@ -16,7 +16,7 @@ The audit's no-driver status was superseded by the [private replay driver](http2
 | Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
 | Fixed | 6 | Fixed with this audit or a later one. The regression test failed before the fix |
 | Not applicable | 7 | The feature does not exist here |
-| Open | 7 | Left to the application or to the future HTTP/2 driver |
+| Open | 8 | Left to the application or to the future HTTP/2 driver |
 
 **Open items**
 
@@ -24,7 +24,7 @@ The audit's no-driver status was superseded by the [private replay driver](http2
 | --- | --- |
 | HTTP/2 driver | Pass the [driver acceptance tests](http2-design.md#driver-acceptance-tests) before HTTP/2 is enabled |
 | One client address can use every connection | Limit connections per address in the application or in front of it. [Limits of ritsu-http](../crates/ritsu-http/README.md) |
-| A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds each wait, not the sum |
+| A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds the final response head after upload and each response body piece, but has no whole-request deadline |
 | A slow reader can hold a blocked WebSocket `send` | Put `send` into `ritsu::time::timeout`. `send_timeout` bounds each wait, not the sum |
 | `server_config` of ritsu-tls offers no ALPN | Set `alpn_protocols`, so that a client of another protocol fails the handshake |
 | hyper through ritsu-compat | Set the [limits for untrusted clients](../crates/ritsu-compat/README.md#limits-for-untrusted-clients). hyper has no limit for body size, slow bodies or connections |
@@ -97,6 +97,7 @@ Tests are in [frame.rs](../crates/ritsu-ws/tests/frame.rs),
 | Memory for a declared length, length overflow ([RUSTSEC-2022-0035](https://rustsec.org/advisories/RUSTSEC-2022-0035.html), [CVE-2020-27813](https://pkg.go.dev/vuln/GO-2020-0019)) | Covered | 16 MiB per frame and message, checked at the header. `limits_apply_to_headers_and_across_fragments` |
 | Fragmented or large control frames | Covered | `malformed_corpus`, `control_frames_interleave_with_fragments_at_every_split` |
 | Empty messages that nest calls ([RUSTSEC-2026-0694](https://rustsec.org/advisories/RUSTSEC-2026-0694.html)) | Covered | The receiver is a loop. `many_empty_frames_do_not_nest` |
+| Many frames that contribute little message data | Fixed | Receives and blocked sends account for framing work separately from data bytes. `a_turn_takes_less_input_with_many_frames_than_with_much_payload` |
 | Invalid UTF-8 | Covered | Checked as it arrives. `malformed_corpus` |
 | Ping floods without reading | Covered | Only the latest 16 answers wait. `blocked_output_does_not_stop_input`. **New core:** open until `ritsu` uses it |
 | An unfinished message kept open with single bytes or pings | Fixed | 5 minutes of waiting in receives and blocked sends, not extended by progress. `a_peer_cannot_keep_a_message_unfinished`, `a_blocked_send_does_not_keep_a_message_unfinished`. **New core:** open until `ritsu` uses it |
@@ -145,6 +146,7 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 | Extended CONNECT for tunnels ([CVE-2026-73548](https://github.com/envoyproxy/envoy/security/advisories/GHSA-3vhp-c83q-jqc2)) | Not applicable | `:protocol` is refused and CONNECT gets 501 |
 | Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Open | 100 heads of 64 KiB for up to 300 s per connection. The driver has to charge them. D3 |
 | Input after a fatal error ([CVE-2026-27135](https://github.com/nghttp2/nghttp2/security/advisories/GHSA-6933-cjhr-5qg6)) | Open | D7 |
+| Connect, let a handler answer, leave while it still works | Open | If every reply was flushed, the handlers may finish for `ServeConfig::cleanup` (5 s) after the socket is closed. The seat, the charges and the handler count stay taken until then. So with N seats (`max_connections`), a peer that connects and leaves can keep each busy for `cleanup` without an open socket. Handlers that return soon after their reply leave no such gap. A shorter `cleanup` narrows it. `peer_close_after_terminal_write_preserves_only_flushed_reply` |
 | Slow preface, partial frame, idle connection | Open | The machine sees complete frames only. D8 |
 
 ## TLS
@@ -154,7 +156,7 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 | Attack | Verdict | Evidence |
 | --- | --- | --- |
 | Truncation without close_notify | Covered | `eof_without_close_notify_is_an_error_after_the_plaintext`, `a_truncated_connection_is_not_a_clean_end` |
-| Renegotiation, KeyUpdate and alert floods ([CVE-2026-32283](https://pkg.go.dev/vuln/GO-2026-4870)) | Covered | rustls 0.23.49 accepts 1, 32 without data between them, and 4. Read in its source. No test here |
+| Renegotiation, KeyUpdate and alert floods ([CVE-2026-32283](https://pkg.go.dev/vuln/GO-2026-4870)) | Covered | rustls 0.23.49 accepts 1, 32 without data between them, and 4, read in its source. Its count of key updates does not hold against empty records, see below. `key_updates_between_empty_records_are_limited` |
 | Replay of early data | Not applicable | `early_data_configurations_are_refused` |
 | Wrong name, unknown authority | Covered | `a_wrong_host_name_is_refused`, `an_unknown_authority_is_refused`, `the_host_of_the_origin_is_verified` |
 | Silent or oversized handshakes | Covered | 10 s with `serve_with`. A program that calls `accept` itself needs a timeout. `a_silent_client_loses_its_connection_after_the_handshake_timeout`, `an_oversized_client_hello_is_answered_with_an_alert`. **New core:** open until `ritsu` uses it |
@@ -164,7 +166,15 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 
 Revocation is not checked by the helper functions of ritsu-tls.
 
-A direction that never sends data ends after 33 rekeys by the peer, with `InvalidData`.
+rustls bounds consecutive TLS 1.3 key updates and consecutive empty records, 32 each,
+but either kind restarts the count of the other, so it does not stop a peer that
+alternates them. Its maintainer does not consider this a vulnerability. The
+[record allowance of ritsu-tls](../crates/ritsu-tls/README.md#guarantees) holds
+independently of both counts: it charges each key update, only application data pays
+it back, and such a stream fails with `InvalidData` after about 2,900 key updates. The
+empty records themselves cost nothing there, so their number is bounded only through
+the key updates between them. A direction that sends neither data nor empty records
+still ends after 33 rekeys by the peer.
 
 ## Dependencies
 

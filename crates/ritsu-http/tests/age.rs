@@ -7,8 +7,9 @@ use ritsu::{
     LocalExecutor,
 };
 use ritsu_http::{
-    proto::{Headers, ParseError, Status},
-    Error, Exchange, Response, ServerConfig, ServerConnection,
+    proto::{Headers, Method, ParseError, Status},
+    Body, ClientConnection, ConnectionConfig, Error, Exchange, Response, ServerConfig,
+    ServerConnection,
 };
 use std::{future::Future, time::Duration};
 
@@ -123,6 +124,197 @@ fn cancelling_a_read_does_not_refund_elapsed_body_time() {
 }
 
 #[test]
+fn buffered_chunk_end_at_body_deadline_is_not_a_timeout() {
+    let limit = Duration::from_secs(5);
+    for (framing, body, last_byte, trailer) in [
+        ("Content-Length: 2", "xy", Some(b'y'), None),
+        (
+            "Transfer-Encoding: chunked",
+            "1\r\nx\r\n0\r\n\r\n",
+            None,
+            None,
+        ),
+        (
+            "Transfer-Encoding: chunked",
+            "1\r\nx\r\n0\r\nX-Last: yes\r\n\r\n",
+            None,
+            Some("yes"),
+        ),
+    ] {
+        for arrival in [limit - Duration::from_nanos(1), limit] {
+            let head = format!("POST / HTTP/1.1\r\nHost: a\r\n{framing}\r\n\r\n");
+            let arrived = format!("{body}{GET}");
+            let (script, output) = Script::new([data(&head), Step::Pause(arrival), data(&arrived)]);
+            let mut config = ServerConfig::default();
+            config.body_total_timeout = limit;
+            config.min_body_rate = None;
+            let reads = output.clone();
+            let handler = |mut exchange: Exchange<Script>| {
+                let reads = reads.clone();
+                async move {
+                    if exchange.request().method == Method::Post {
+                        let start = now();
+                        let mut byte = [0];
+                        assert_eq!(exchange.read(&mut byte).await?, 1);
+                        assert_eq!(byte, *b"x");
+                        assert_eq!(now() - start, arrival);
+                        let before = reads.reads();
+                        // The remaining payload and terminal framing are already buffered.
+                        if let Some(last_byte) = last_byte {
+                            assert_eq!(exchange.read(&mut byte).await?, 1);
+                            assert_eq!(byte, [last_byte]);
+                        }
+                        assert_eq!(exchange.read(&mut byte).await?, 0);
+                        assert_eq!(reads.reads(), before);
+                        assert_eq!(
+                            exchange.trailers().and_then(|h| h.get_str("x-last")),
+                            trailer
+                        );
+                    }
+                    answer(exchange).await
+                }
+            };
+            let result = TestClock::new().run_until(
+                &LocalExecutor::new(),
+                ServerConnection::new(script, config).run(&handler),
+            );
+            assert!(result.is_ok(), "{arrival:?}: {result:?}");
+            assert_eq!(output.text(), KEPT.repeat(2));
+        }
+    }
+}
+
+#[test]
+fn expired_body_does_not_fetch_missing_terminal_framing() {
+    let limit = Duration::from_secs(5);
+    let (script, output) = Script::new([
+        data("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        Step::Pause(limit),
+        data("1\r\nx\r\n0\r\nX-Last:"),
+        data(" yes\r\n\r\n"),
+    ]);
+    let mut config = ServerConfig::default();
+    config.body_total_timeout = limit;
+    config.min_body_rate = None;
+    let handler = |mut exchange: Exchange<Script>| {
+        let output = output.clone();
+        async move {
+            let mut byte = [0];
+            assert_eq!(exchange.read(&mut byte).await?, 1);
+            let reads = output.reads();
+            let result = exchange.read(&mut byte).await;
+            assert_eq!(output.reads(), reads);
+            assert!(matches!(result, Err(Error::Timeout("body"))));
+            result.map(|_| ())
+        }
+    };
+    let result = TestClock::new().run_until(
+        &LocalExecutor::new(),
+        ServerConnection::new(script, config).run(&handler),
+    );
+    assert!(matches!(result, Err(Error::Timeout("body"))));
+}
+
+/// One body read that is woken by chunk framing at the total deadline, with more
+/// input following each after this long. Returns its result and refills, and the
+/// same for the read after it.
+fn framing_at_expiry(gap: Duration, rest: Vec<&str>) -> [(Result<usize, Error>, usize); 2] {
+    let limit = Duration::from_secs(5);
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let mut steps = vec![data(head), Step::Pause(limit), data("1;e")];
+    for piece in rest {
+        steps.extend([Step::Pause(gap), data(piece)]);
+    }
+    let (script, output) = Script::new(steps);
+    let mut config = ServerConfig::default();
+    config.body_total_timeout = limit;
+    config.min_body_rate = None;
+    let seen = std::cell::RefCell::new(Vec::new());
+    let handler = |mut exchange: Exchange<Script>| {
+        let (output, seen) = (output.clone(), &seen);
+        async move {
+            let start = now();
+            for _ in 0..2 {
+                let before = output.reads();
+                let result = exchange.read(&mut [0]).await;
+                seen.borrow_mut().push((result, output.reads() - before));
+            }
+            assert_eq!(now() - start, limit);
+            Ok(())
+        }
+    };
+    let _ = TestClock::new().run_until(
+        &LocalExecutor::new(),
+        ServerConnection::new(script, config).run(&handler),
+    );
+    seen.into_inner().try_into().expect("two reads")
+}
+
+#[test]
+fn a_running_body_read_ends_within_one_budget_after_expiry() {
+    // Ready input behind the framing is read and returned. The next read is
+    // refused without touching the transport.
+    let [first, next] = framing_at_expiry(Duration::ZERO, vec!["\r\nx", "\r\n0\r\n\r\n"]);
+    assert!(matches!(first, (Ok(1), 2)), "{first:?}");
+    assert!(matches!(next, (Err(Error::Timeout("body")), 0)), "{next:?}");
+    // Input that is not ready is not waited for.
+    let [first, _] = framing_at_expiry(Duration::from_nanos(1), vec!["\r\nx"]);
+    assert!(matches!(first.0, Err(Error::Timeout("body"))), "{first:?}");
+    // A peer cannot stretch the read with ready framing.
+    let [(result, reads), _] = framing_at_expiry(Duration::ZERO, vec!["a"; 1000]);
+    assert!(matches!(result, Err(Error::Timeout("body"))), "{result:?}");
+    assert!(reads <= 1 + ritsu::coop::DEFAULT_BUDGET as usize, "{reads}");
+}
+
+#[test]
+fn client_timeout_is_per_response_piece_and_does_not_age_the_upload() {
+    let piece = Duration::from_secs(5);
+    let delay = 4 * piece;
+    let (script, output) = Script::new([
+        Step::After(
+            "0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n".to_vec(),
+        ),
+        Step::Drip(piece, b"abc".to_vec()),
+        Step::Miss,
+        Step::Stall,
+    ]);
+    let mut config = ConnectionConfig::default();
+    config.response_timeout = piece;
+    config.write_timeout = piece;
+    config.body_timeout = piece;
+    TestClock::new().run_until(&LocalExecutor::new(), async {
+        let mut client = ClientConnection::new(script, config);
+        let host = Headers::from_pairs([("Host", "a")]).unwrap();
+        let body = Body::stream(
+            None,
+            ritsu::stream::unfold(Some(()), move |more| async move {
+                more?;
+                sleep(delay).await;
+                Some((Ok(b"upload".to_vec()), None))
+            }),
+        );
+        let start = now();
+        client.send(&Method::Post, "/", &host, body).await.unwrap();
+        assert_eq!(now() - start, delay);
+        assert_eq!(client.read_to_end(3).await.unwrap(), b"abc");
+        assert_eq!(now() - start, delay + 3 * piece);
+        assert!(client.is_reusable());
+        let next = client.send(&Method::Get, "/next", &host, b"").await;
+        assert!(
+            matches!(next, Err(Error::Timeout("response head"))),
+            "{next:?}"
+        );
+        assert_eq!(now() - start, delay + 4 * piece);
+        assert!(!client.is_reusable());
+        let writes = output.writes();
+        let retry = client.send(&Method::Get, "/retry", &host, b"").await;
+        assert!(matches!(retry, Err(Error::InvalidState(_))), "{retry:?}");
+        assert_eq!(output.writes(), writes);
+    });
+}
+
+#[test]
 fn interrupted_writes_do_not_restart_the_progress_timeout() {
     struct Interrupted(Script, bool);
     impl AsyncRead for Interrupted {
@@ -139,18 +331,27 @@ fn interrupted_writes_do_not_restart_the_progress_timeout() {
             self.0.write(src).await
         }
     }
-    let (script, output) = Script::text(&GET.repeat(2));
-    let mut config = ServerConfig::default();
-    config.write_timeout = Duration::from_secs(5);
-    config.min_response_rate = None;
-    let connection = ServerConnection::new(Interrupted(script, true), config);
-    let result = TestClock::new().run_until(&LocalExecutor::new(), async {
-        connection
-            .run(&|mut exchange| async move { exchange.respond(Response::new(Status::OK)).await })
-            .await
-    });
-    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
-    assert_eq!(output.writes(), 0);
+    // Two attempts take eight seconds. A retry has all that is left, and no more.
+    for (limit, writes) in [(5, 0), (10, 2)] {
+        let (script, output) = Script::text(&GET.repeat(2));
+        let mut config = ServerConfig::default();
+        config.write_timeout = Duration::from_secs(limit);
+        config.min_response_rate = None;
+        let connection = ServerConnection::new(Interrupted(script, true), config);
+        let result = TestClock::new().run_until(&LocalExecutor::new(), async {
+            connection
+                .run(&|mut exchange| async move {
+                    exchange.respond(Response::new(Status::OK)).await
+                })
+                .await
+        });
+        if writes == 0 {
+            assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(output.writes(), writes);
+    }
 }
 
 #[test]

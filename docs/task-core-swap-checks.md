@@ -117,301 +117,9 @@ It exits 0 only if one layout passes every row, 1 if the shared layout has a mis
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.
 
-### Candidate 2 dispatch record
-
-**Attempt 1 did not qualify.** `a7e91fa6` is not the replacement. The branch
-is no longer frozen; the recorded revision and its verdicts are unchanged.
-A pilot can choose a design, not pass a gate. If a design is chosen, put
-it in one commit, run `affected` and full correctness, then repeat every
-stage 1 cell on that exact revision as attempt 2. The limits do not move.
-
-The order and verdict rules below were recorded on 2027-01-01 before
-reading results. The first revision,
-`ddf9a0960897a559313be3c2070a13bb703748260828504ec76a3cf2b4b86a60`,
-failed the Windows toolchain setup. The first retry,
-`da52281d569410fc99f70dfcbe76d6e6774b9cef54d325772ffa0c739e649fd8`,
-passed the prototype checks but failed the Herd source extraction in full
-Checks. The next revision,
-`c586145a51a4d00b6b3f7f4ee082fa3fe27b5361301f25424375ecd09e7a7946`,
-failed the x86-64 protocol smoke when the Tokio reference did not finish
-HTTP/2 teardown. None of those revisions qualifies. The restarted
-`exp/replacement-candidate-2` branch was frozen for attempt 1 at
-`a7e91fa624f75ec4da6a4164a7fa48fc81f7ed3645b176ddef5b8e4b84eacd1c`.
-Only workflow setup, checker or measurement fixtures, tests and records
-changed after the [Linux instruction screen](core-park-proof.md#extracting-the-nap-decision),
-which found no increase in the core. Compiled Herd inputs stayed identical
-and `atomic-cuts` passed. The dispatcher-only control failed, the repaired
-local protocol smoke passed, and `affected` passed on the restarted revision.
-The same verdict rules apply; evidence from earlier revisions is not reused.
-
-1. Dispatch the [full Checks run](https://github.com/mkusaka/ritsu/actions/runs/53146411939)
-   with audit enabled, macOS, Linux x86-64 and arm64 candidate correctness,
-   system models, the 60-second fuzz pass and all seven deep-check parts.
-   Do not replace an older pending fuzz run.
-2. Dispatch the smokes without waiting for correctness to finish: swap and
-   quota, then the shared protocol smoke on each architecture, the multicore
-   rehearsal, and the 60-second core smoke soak. Smoke is a plumbing gate,
-   not a performance result. Only green required jobs on the exact checkout
-   count. A missing, skipped, failed or wrong-revision required job does not
-   qualify; a product failure requires a new commit and a fresh set of runs.
-3. After full Checks, the non-deep correctness checks and the smokes pass,
-   dispatch free stage 1 for shared queues only, with at most six free jobs
-   running at once. Keep the same revision for every cell.
-   Use 10 hosts and 10 rounds per cell and architecture. A host needs eight
-   valid rounds and a cell needs nine qualifying hosts. Compare the median
-   of within-host median ratios separately with present Ritsu and Tokio.
-   In each light-load cell CPU per reply must be at most 1.03× both controls;
-   the two single-arrival p99s must also be at most 1.10× present Ritsu. At
-   depth, CPU and p99 must be at most 1.03× and throughput at least 0.98× both
-   controls. Run the ARM64 power check before reading its verdict. Report a
-   miss or an inconclusive cell as such; neither is a pass. Do not start
-   stage 2, paid or endurance work from this dispatch.
-
-Before seeing any timing from `a7e91fa6`, the integrator changed only the
-order: deep checks no longer block free stage 1. They remain required for
-replacement and for any paid cells. A stage 1 verdict carries over only
-when the product code is identical. If investigation of the stall or a
-survivor leads to a product-code change, repeat stage 1 on the new hash and
-keep the earlier result as an observation only. No acceptance limit changed.
-
-Full Checks and all six smokes passed, and 11 artifact checkout receipts
-matched the frozen revision. All seven deep-check parts have failed jobs,
-with at least 49 new mutation survivors across completed failing jobs, 38
-of them new-core swaps. Those failures remain open and the mutation review
-is separate from stage 1.
-
-The stalls job uses `lazy-role,ritsu-core-shuttle/lazy-role`, two workers,
-a shared event queue and the default 1 ms watch interval. With no adaptive
-lookout in that Shuttle build, a sleeping worker can be the timed watcher.
-Under seed `20819000142`, the failed execution ran all ten naps and read its
-assertion before the parent published the child. Every attempted steal before
-the assertion found no work. This measures a delay in publishing the task,
-not a failure to rescue queued work.
-
-The measured shared candidate also has lazy role handoff, but its default
-1 ms watch delegates timed watching to a separate adaptive lookout. A custom
-non-default `Some` interval can select the old timed-worker path; `None`
-intentionally disables help by watching. With the same seed, the candidate
-explored a different order: the child was already queued during the first
-nap, and the helper stole it on its second eligible observation. That seed
-pass is not evidence about delayed publication. Separate Shuttle controls
-waited for publication before counting naps, or held publication until all
-ten naps had passed and let only the watcher or lookout find the child. Both
-models passed those controls, including late publication with a custom 2 ms
-watch; disabling watching rejected the late-publication control. No product
-change was made.
-
-The 10-host free stage 1 runs for the frozen revision are:
-
-| Screen | x86-64 | ARM64 |
-| --- | --- | --- |
-| Light load | [53153147703](https://github.com/mkusaka/ritsu/actions/runs/53153147703) | [53153153164](https://github.com/mkusaka/ritsu/actions/runs/53153153164) |
-| Depth | [53164310313](https://github.com/mkusaka/ritsu/actions/runs/53164310313) | [53164316585](https://github.com/mkusaka/ritsu/actions/runs/53164316585) |
-
-The depth runs were dispatched when the light-load workflows ended, so no
-more than six matrix jobs could measure at once. The workflow conclusion is
-not the statistical verdict; a late client round does not count, but a host
-with at least eight valid rounds still can. All 40 measurement artifacts had
-receipts for the frozen revision. The ARM64 power check ran before the judge:
-with equal arms, its six light-load checks would pass 97.2–100% of the time;
-it could not estimate depth power because too few rounds qualified. The local
-judge exited 1. Ratios below are the candidate divided by the named control.
-
-Each value is the median of the qualifying host ratios, with the full host
-range in parentheses. Valid hosts are shown as present/Tokio out of 10; `—`
-means no qualifying host. Judge p99 for single arrivals against present
-only. CPU/reply and depth p99 are limited to 1.03; depth rate must be at
-least 0.98. The single-arrival p99 limit is 1.10.
-
-| Architecture | Cell | Metric | Present | Tokio | Hosts | Verdict |
-| --- | --- | --- | ---: | ---: | ---: | --- |
-| x86-64 | `burst-5000` | CPU/reply | 0.945 (0.875–1.012) | 0.993 (0.905–1.006) | 10/10 | Pass |
-| x86-64 | `burst-5000-64` | CPU/reply | 0.984 (0.914–1.040) | 1.003 (0.989–1.037) | 10/10 | Pass |
-| x86-64 | `single-5000` | CPU/reply | 0.958 (0.883–0.969) | 1.011 (0.983–1.038) | 10/10 | Pass |
-| x86-64 | `single-5000-64` | CPU/reply | 0.973 (0.914–1.035) | 1.008 (0.987–1.077) | 10/10 | Pass |
-| ARM64 | `burst-5000` | CPU/reply | 1.102 (1.032–1.142) | 1.074 (1.029–1.133) | 10/10 | Miss |
-| ARM64 | `burst-5000-64` | CPU/reply | 1.126 (1.095–1.177) | 1.093 (1.052–1.150) | 10/10 | Miss |
-| ARM64 | `single-5000` | CPU/reply | 0.956 (0.921–1.010) | 1.017 (0.975–1.233) | 10/10 | Pass |
-| ARM64 | `single-5000-64` | CPU/reply | 0.963 (0.933–1.014) | 1.014 (0.986–1.165) | 10/10 | Pass |
-| x86-64 | `single-5000` | p99 | 0.999 (0.382–1.150) | 1.051 (0.915–5.622) | 10/10 | Pass |
-| x86-64 | `single-5000-64` | p99 | 1.283 (0.906–5.238) | 1.242 (0.873–4.584) | 10/10 | Miss |
-| ARM64 | `single-5000` | p99 | 0.973 (0.952–0.997) | 1.010 (0.966–1.043) | 10/10 | Pass |
-| ARM64 | `single-5000-64` | p99 | 0.962 (0.929–0.973) | 1.009 (0.986–1.014) | 10/10 | Pass |
-| x86-64 | `closed-83-64` | CPU/reply | 0.918 (0.908–0.932) | 0.995 (0.969–1.051) | 10/10 | Pass |
-| x86-64 | `closed-83-64` | p99 | 0.930 (0.909–0.976) | 0.988 (0.942–1.061) | 10/10 | Pass |
-| x86-64 | `closed-83-64` | Rate | 1.089 (1.073–1.102) | 1.005 (0.952–1.032) | 10/10 | Pass |
-| x86-64 | `closed-125-64` | CPU/reply | 0.923 (0.903–0.933) | 1.001 (0.962–1.041) | 10/10 | Pass |
-| x86-64 | `closed-125-64` | p99 | 0.938 (0.914–1.007) | 1.002 (0.952–1.092) | 10/10 | Pass |
-| x86-64 | `closed-125-64` | Rate | 1.083 (1.072–1.107) | 0.999 (0.961–1.039) | 10/10 | Pass |
-| ARM64 | `closed-166-64` | CPU/reply | 0.959 | — | 1/0 | No verdict |
-| ARM64 | `closed-166-64` | p99 | 1.598 | — | 1/0 | No verdict |
-| ARM64 | `closed-166-64` | Rate | 1.044 | — | 1/0 | No verdict |
-| ARM64 | `closed-250-64` | CPU/reply | 0.961 | — | 1/0 | No verdict |
-| ARM64 | `closed-250-64` | p99 | 1.609 | — | 1/0 | No verdict |
-| ARM64 | `closed-250-64` | Rate | 1.040 | — | 1/0 | No verdict |
-
-ARM64 depth placement was disjoint and the two workers were busy in all
-rounds. Client saturation disqualified 97 and 99 of 100 Tokio rounds at the
-two depths, respectively, and 70 and 88 of 100 candidate rounds. Do not use
-those results as a depth comparison. Stage 1 did not pass; no stage 2 or
-paid runs were started.
-
-### Counts and immediate-wake pilot after attempt 1
-
-The untraced timing artifacts explain where to look, not why. On ARM64 `burst-5000-64`,
-all ten host CPU medians and 96 of 100 matched rounds exceeded 1.03× present.
-Each arm completed 50,000 replies per round; the near-arrival share stayed
-about 0.80 and the client was no later in the slower arm. On x86-64
-`single-5000-64`, five of ten host p99 medians and 59 of 100 matched rounds
-exceeded 1.10× present. All four Xeon 6975P-C hosts and one of the two EPYC
-9V45 hosts missed; host-median p50 stayed within 2% on those five hosts.
-The same 64-connection cell on ARM64 was 0.962× (one of 100 individual rounds
-above 1.10); 0.973× was the one-connection median. These artifacts have no
-scheduler or kernel event counts. Do not infer a syscall mechanism from CPU
-or a CPU model mechanism from the host correlation.
-
-**Count comparison, recorded before the new runs.** Reproduce both cells
-with checked replies on Linux x86-64 and ARM64, on the same hosts and
-placement for present and unchanged `a7e91fa6` product code. Compare
-unprofiled scheduler counts with separate strace and perf stat processes;
-never use traced latency. Count scheduler calls, moves, worker sleeps,
-lookout wakes/rests, context switches, and syscalls by name per reply.
-For the fixed core, there is no comparable instrumented move or lookout
-counter. The public [count gate](https://github.com/mkusaka/ritsu/blob/exp/core-switch/docs/task-core-step1.md#public-count-gate)
-reported 4.102 vs a 2.7 budget for a 1 ms sleep and 7.200 vs 6.8 for HTTP.
-Those are different workloads and budgets, not matched controls or a
-breakdown of the extra calls. A related wait mechanism needs a matching
-increase in wait/wake calls, not merely equal totals.
-
-**Only pilot design: immediate delivery calls.** Reverse the production
-runtime part of `0ccb8410` back to the behavior of `1fc174c3`, preserving
-all other product code, watch settings and the post-nap repair. On each
-of three hosts per architecture, rotate present, Tokio, unchanged and
-immediate arms through both cells; use five untraced 10 s rounds, and at
-least four valid common rounds per host. Report on all three qualified
-hosts. For ARM64 bursts the earlier cut report predicts about **+0.10
-calls and +0.10 event-queue writes per reply** when reversed. For x86-64
-singles, predict **at least +0.01 call per reply** if delayed spare-work
-wakes plausibly explain the affected hosts, and at least a **10% p99
-reduction** against unchanged on a host that reproduces the tail. If the
-host mix does not reproduce the original tail, leave that comparison open.
-The wake goes out during delivery rather than at the next turn, so a later
-blocking callback cannot defer that already-offered work to the lookout's
-roughly 20 ms help window. A lone unoffered task still needs the same
-post-nap patrol or lookout. Predict no more than a 10% help p99 increase
-in the report-only first and series blocked-worker probes. The wake order
-is not a wall-clock promise. The pilot can select a design only; it cannot
-pass a gate.
-
-**Counts result.** [Six Linux jobs](https://github.com/mkusaka/ritsu/actions/runs/53178130677)
-checked 50,000 replies per sample. Medians below are per reply; no result
-came from traced timing. The fixed core has no equivalent internal
-move or sample counters. Kernel counts cover the server process including
-startup and shutdown, with warmup omitted; scheduler counts cover the
-steady window in separate instrumented builds.
-
-| Architecture and cell | Syscalls, present → measured prototype | Futex calls | Context switches | Prototype calls / moves / sleeps | Prototype lookout wakes / rests |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| ARM64 burst | 5.440 → 4.305 | <0.001 → 0.541 | 0.431 → 0.429 | 0.206 / 0.396 / 0.616 | 0.0199 / 0 |
-| ARM64 singles | 6.040 → 5.052 | <0.001 → 0.047 | 1.022 → 1.026 | 0.0011 / 0.0002 / 1.001 | 0.0199 / 0 |
-| x86-64 burst | 5.441 → 4.428 | <0.001 → 0.775 | 0.424 → 0.427 | 0.201 / 0.397 / 0.620 | 0.0203 / 0 |
-| x86-64 singles | 6.039 → 4.585 | <0.001 → 0.050 | 1.022 → 1.024 | 0.0015 / 0.0006 / 1.001 | 0.0199 / 0 |
-
-The ARM64 burst shares work: about one spare-worker call per burst of five,
-roughly two moved tasks, and an extra futex path. The cost is consistent
-with worker handoff and queue contention, not extra total calls or lookout
-rest/wake churn. The same count pattern on x86-64 without a burst CPU miss
-means these counts do not isolate the ARM64-specific cost. On x86-64
-singles there is virtually no task transfer and no excess context switches;
-a bulk syscall or steal explanation does not fit the p99 outliers. None of
-the count jobs ran on a Xeon 6975P-C. Rare scheduling delays can disappear
-in these aggregates.
-
-The [public moving-core count log](https://github.com/mkusaka/ritsu/actions/runs/53172017865/job/164656406434)
-shows 2.10 futex calls per 1 ms sleep and 2.21 per HTTP request; the
-[fixed-core log](https://github.com/mkusaka/ritsu/actions/runs/53146411939/job/164575964334)
-has no material futex component in either operation. The sleep still uses
-about one `timerfd_settime` and one `epoll_pwait`. The burst shares a
-futex-wait signature, but deletes more receives and epoll waits than it
-adds futex calls. Neither miss is the public *net syscall-count* regression;
-the logs alone cannot establish an identical wake site or cause.
-
-**Local alarm attendance is a separate repair.** In both 64-connection
-cells the server uses `plain` mode: accept, read and echo, without an
-application alarm. There were zero `timerfd_settime` calls in all 24
-50,000-reply server traces, and there is no timer enrollment in that
-server path: zero first-local-alarm rings per reply. The public trial at
-`ea294dd9` removes a real futex wait/wake pair on timer workloads. It is
-not an arm for these echo misses. Prepare a deadline-safe version for the
-next candidate; do not copy the unqualified no-ring rule.
-
-If a queue waiter already holds the role, an earlier alarm must still
-rearm or wake it via `hasten`. If the owner parks or completes bounded
-poll turns, the visible `used` mark lets it or an active peer look for due
-events (the busy check uses 50 µs or 64 turns, with overrun from the current
-turn). If the owner blocks in a poll with no queue waiter and the only
-peer already waits on its private bell, the lookout's next mixed sample
-calls `attend(None)`. That request can wait up to the remaining 10 ms
-nominal slow interval, then needs a scheduled peer. With all workers
-blocked and no sleeper, the first sample can be a baseline; collection
-needs a later unchanged-turn sample, nominally up to two 10 ms waits.
-Leaving indefinite rest signals the lookout, but does not itself service
-the timer. These are observation bounds under the clock and scheduling
-premises, not wall-clock guarantees. The [nap and patrol proofs](core-park-proof.md#one-task-behind-a-blocked-turn)
-cover a due look for movable tasks, not timer publication or park-role
-acquisition; the [timer cut](core-timers-proof.md#coverage-through-a-wait)
-protects an already-waiting queue.
-
-The [lookout model](../crates/ritsu-core-proto/tests/lookout_park.rs)
-executes the production cadence and gate at demotion. Register a 1 ms
-alarm 1 µs after the slow wait begins. The immediate-ring control meets
-the deadline with ideal handoff; suppressing it fails the deadline check
-by 8,999 µs even with ideal scheduling. This refutes using the current
-lookout as the only replacement for the ring under a 3 ms held-wait
-requirement. Keep the ring or prove an earlier service path; a deadline
-notification must shorten the timed wait, not merely signal a loop that
-waits out its original interval. Recheck the existing held p99 ≤3 ms
-separately. The model is not a measurement of that p99.
-
-**Immediate delivery pilot.** The [first run](https://github.com/mkusaka/ritsu/actions/runs/53182263562)
-returned all five valid timing rounds on each of six hosts. The help
-probes passed a pair of CPU lists instead of the server list to `taskset`
-and did not start; one traced write sample also missed a reply and was
-excluded. The timing arms completed before these failures, and remain
-report-only. Repeat just the missing help probes with corrected placement,
-including the existing one-CPU held-wait probe as a 3 ms report-only
-check. Neither run clears an adoption gate.
-
-| Cell | Architecture | Unchanged vs present / Tokio | Immediate vs present / Tokio | Immediate vs unchanged, host range |
-| --- | --- | ---: | ---: | ---: |
-| Burst CPU/reply | ARM64 | 1.130 / 1.055 | 1.124 / 1.049 | 0.994 (0.979–1.010) |
-| Burst CPU/reply | x86-64 | 0.989 / 0.998 | 1.004 / 1.002 | 0.998 (0.984–1.015) |
-| Single p99 | x86-64 | 1.098 / 1.084 | 0.993 / 1.015 | 0.899 (0.525–1.050) |
-| Single p99 | ARM64 | 0.957 / 0.971 | 0.991 / 0.990 | 1.036 (0.990–1.046) |
-
-On the one Xeon 6975P-C host that reproduced the x86-64 tail, p99 dropped
-from 1.929× present to 1.012×. This supports the wake-order explanation on
-that host but does not isolate the delayed path. Calls rose by only 0.0014
-per reply on that host (prediction: at least 0.01). ARM64 burst calls rose
-by a median 0.0037 per reply and eventfd writes were effectively unchanged
-(prediction: +0.10 each). Removing the cut did not fix ARM64 burst CPU.
-Do not select a replacement on these results.
-
-The [help-only retry](https://github.com/mkusaka/ritsu/actions/runs/53184685204)
-passed all six jobs. Median first-help p99 was 11.120 → 11.103 ms on x86-64
-and 11.600 → 11.973 ms on ARM64 (unchanged → immediate). Series p99 was
-1.076 → 1.073 ms and 1.117 → 1.122 ms. The highest per-host one-CPU held p99
-was 1.997 ms with immediate calls, below 3 ms; all 200 short tasks per arm
-and host ran. This covers neither the half-CPU gate nor the local-alarm
-trial. The latter still needs a deadline-safe design and its own replay.
-
-No product code or proof changed. Making the immediate arm a candidate
-would require relinking the delivery source guards and removing the
-now-unused held attendance proof step without dropping its replacement
-coverage. The park, queue ownership and post-nap patrol invariants do not
-need a new rule from this pilot. The [one-worker ARM64 depth
-calibration](#depth-reviews-and-small-loads) is integrated for the next
-attempt; attempt 1 keeps its original verdict.
+The [attempt 1 dispatch and host ranges](https://github.com/mkusaka/ritsu/blob/efaa370b/docs/task-core-swap-checks.md#candidate-2-dispatch-record)
+and [immediate-wake count details](https://github.com/mkusaka/ritsu/blob/efaa370b/docs/task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1)
+remain in the archived branch record. See the [attempt 1 result](#stage-1-attempt-1-no-replacement) below.
 
 ### Deadline-aware alarm attendance for the attempt 2 base
 
@@ -963,6 +671,54 @@ limits. If the owner wants one combined HTTP-plus-upgrades limit, review a
 transferable admission permit at the handoff boundary separately; the current
 HTTP shutdown and reporting behavior must not change implicitly.
 
+## Public switch counts and coverage
+
+The public shared-core rehearsal at `912316a0` is not on `main`. Its
+[step 1 ledger (same text at `1e475e3f`)](https://github.com/mkusaka/ritsu/blob/1e475e3f5984ea52eb65454a56724ad03cf7c575289efed8f6fd9da80b461130/docs/task-core-step1.md)
+compares contracts and call sites; a shared scheduler loop does not imply
+identical public costs. `spawn_on`, `spawn_preferred` and Hyper `on_worker`
+validate the index, then submit like `spawn`; a valid index does not place
+the task. An invalid index still rejects (and Hyper counts it). Admission
+reserves FIFO seats and returns the original unpolled future on refusal.
+The outside cursor now chooses the listing home once, not twice. Explicit
+shutdown joins the worker after cleanup; `Drop` need not wait for a thread
+outside the runtime. These changes are not shipped contracts.
+
+Full Checks at `3ae9feab` exceeded seven unchanged count limits. Compact
+wrappers at `42a83aa0` recovered all five size cells in the ARM64 replica.
+The paired syscall attribution used fixed `e27fb6f3` and moving `43cf6c08`;
+replica observations are not CI receipts.
+
+| Count | CI observed / limit | Repair or finding |
+| --- | ---: | --- |
+| Sleep future, bytes | 88 / 80 | 72 after using the deadline in the registered alarm key |
+| 1 KiB timeout, bytes | 1,088 / 1,080 | 1,072 with the same timer repair |
+| 1 KiB `spawn_wait`, bytes | 1,160 / 1,096 | 1,096 after retaining the room ticket instead of a nested coroutine |
+| 1 KiB shield, bytes | 1,168 / 1,104 | 1,104 from the same admission repair |
+| Local sleeping task, live bytes | 319.452 / 314 | 303.452 from the 16-byte timer saving |
+| Syscalls per HTTP request | 7.200 / 6.8 | First-local-alarm attendance adds a worker futex path; the separate no-ring trial `ea294dd9` lowered 6.692 → 5.352 on the replica, without qualifying delivery |
+| Syscalls per 1 ms sleep | 4.102 / 2.7 | Same bell wait/wake pair; `ea294dd9` lowered 4.594 → 2.208, but the no-ring rule has the counterexample above |
+
+`912316a0` also removes the single-stock-part retirement allocation (8,192
+allocations over 4,096 refused submissions → zero in the probe). Its Miri
+adapter sets nonblocking mode via `fcntl` instead of the unsupported ioctl
+shim, and its idle-peer test checks cancellation and one destructor without
+requiring a particular worker to drop the future. Public Checks at
+`1e475e3f` were still red. The count and native replay gates need receipts on
+the final public hash.
+
+The [step 2 deletion ledger](https://github.com/mkusaka/ritsu/blob/1e475e3f5984ea52eb65454a56724ad03cf7c575289efed8f6fd9da80b461130/docs/task-core-step2-deletion.md)
+counts 21,532 proposed whole-file lines across 88 files at `42a83aa0`;
+mixed-file review envelopes are not deletion credit. Keep the fixed inputs
+until live successors cover their obligations or the old contract is
+explicitly retired. The branch checks locked seat refunds (assuming seats
+return), collects reports and due timers before callbacks (assuming fair
+visits and callback return), and projects a single submit-to-join chain
+with GenMC. None proves native delivery, the new alarm path, or universal
+shutdown. Keep native migrated-callback and sealed-roll shutdown tests,
+platform and protocol coverage, the fixed benchmark control and the
+contiguous-range rollback check. No deletion or rollback was authorized.
+
 ## Coverage to carry over
 
 Use `git diff --name-status "$BASE..$SHA" -- 'crates/*/proofs/*' 'crates/*/temporal/*' 'crates/*/irc11/*' '*loom*' 'fuzz/*' 'scripts/*'` and the changes to `scripts/check.sh`, `scripts/ci-select.py`, `docs/proof-gaps.txt` and `docs/mutation-gaps.txt` as the file inventory. Compare with the same command for the historical rehearsals (`421b9879^..c67a2972` and `bfcf662a..08e05a30`). A removed mechanism may retire its implementation-specific proof; the invariant it enforced still needs a disposition. Review mixed roots per claim, not per file.
@@ -984,9 +740,9 @@ Classify every source/API delta as preserve, approved change with migration, or 
 
 | Surface | What callers need to know |
 | --- | --- |
-| Admission, placement and sizing | `Runtime::{new,builder,with_work_stealing}` and `RuntimeBuilder::{capacity,workers,work_stealing,io_driver,build}`: runtime-wide `workers × capacity` instead of per-worker seats; cap default at 64, reject counts outside `1..=64` and overflow at build. Work can move after first poll, with no same-thread cleanup/order promise; use `spawn_local` for owner-affine work. `Spawner::{spawn_on,spawn_preferred,spawn_on_wait,spawn_preferred_wait}` and `HyperExecutor::on_worker` validate a worker but don't place work in the first rehearsal; retire together only as approved, with ordinary submission as migration. `outstanding_tasks`/`outstanding_on` describe listed work, not where the task runs. Keep `SpawnError::{kind,into_inner}` and the `SpawnErrorKind::{Full,Closed,InvalidWorker}` dispositions until approved otherwise. Preserve retry forwarding after callback panic and rejection before cancellation; the first two trials did not establish that contract. The [first-in, first-out handoff](progress.md#capacity-handoff-during-waker-replacement) passes ports of the ten failed cases, and the [third rehearsal](progress.md#2026-12-31--third-public-core-rehearsal) passed the public failed-waker regression. That is not an exact-candidate pass. It can return `Full` for a last seat that is assigned to a waiter, which the [owner has to decide](task-core-stage2.md#owner-decision-capacity-handoff). Later handle-returning `spawn`, fallible `try_spawn` and public scopes are separate decisions. |
+| Admission, placement and sizing | `Runtime::{new,builder,with_work_stealing}` and `RuntimeBuilder::{capacity,workers,work_stealing,io_driver,build}`: runtime-wide `workers × capacity` instead of per-worker seats; cap default at 64, reject counts outside `1..=64` and overflow at build. Work can move after first poll, with no same-thread cleanup/order promise; use `spawn_local` for owner-affine work. `Spawner::{spawn_on,spawn_preferred,spawn_on_wait,spawn_preferred_wait}` and `HyperExecutor::on_worker` validate a worker but don't place work in the first rehearsal; retire together only as approved, with ordinary submission as migration. `outstanding_tasks`/`outstanding_on` describe listed work, not where the task runs. Keep `SpawnError::{kind,into_inner}` and the `SpawnErrorKind::{Full,Closed,InvalidWorker}` dispositions until approved otherwise. Preserve retry forwarding after callback panic and rejection before cancellation; the first two trials did not establish that contract. The [first-in, first-out handoff](progress.md#capacity-handoff-during-waker-replacement) passes ports of the ten failed cases, and the [third rehearsal](progress.md#2026-12-31--third-public-core-rehearsal) passed the public failed-waker regression. That is not an exact-candidate pass. At the switch, [immediate submission must report `Full`](task-core-stage2.md#owner-decision-capacity-handoff) when all free seats are reserved for waiters; verify that an unpolled waiter holds only its own seat and that dropping it releases or forwards the seat. This contract does not require renaming `spawn` in the swap; later API changes and public scopes are separate decisions. |
 | Driving and I/O | `LocalExecutor::new` uses a lazy caller-owned driver; `LocalExecutor::with_io_driver`/`RuntimeBuilder::io_driver` no longer select one (`IoDriver::{ReactorThread,Worker}` compatibility spellings). Check `LocalExecutor::polls_io`, `Runtime::polling_workers`, `LocalExecutor` type/auto traits, `tick` and `run_until_with_spin_budget`. `Runtime::block_on`, `Spawner::current` and `NoRuntime` must preserve documented caller context, borrowing root and same-runtime worker refusal; do not confuse nested local polls with nested Tokio `block_on`. Cross-owner socket waits transfer a watch, not the existing waiter; timer/source ordering follows observed events, not fixed-owner priority. Explicit `EMFILE` during setup may replace fallback; test retry and partial cleanup. Audit `inline-readiness` feature removal and, even though unstable, removal of `internal::shutdown_idle_reactor`, `internal::shutdown_idle_timer` and signature changes to internal `local_executor`/`LocalPoller`/`LocalQueue`. |
-| Handles, shutdown and protocol defaults | `RemoteTask` changes from alias to wrapper; recheck `AbortHandle`, `DetachOnDrop`, `JoinSet` keys, auto traits and result/error propagation. `RemoteTask::compact_abort_handle` and `JoinSet::compact_abort_handle` have no special relay advantage; use `abort_handle` if eventually removed. Keep drop-cancels vs detach, pin identity, panic reporting, and exactly-once result/disposal. `Runtime::{shutdown,shutdown_timeout,shutdown_background,shutdown_graceful}` and `ShutdownTimeout::workers` / `RunningWorker::{index,task_name}` must report actual stuck workers and preserve documented diagnostics (one trial lost names), not a selected index. Document worker-initiated self-exclusion and close-before-cancel without promising preemption. `serve`, `serve_with`, `serve_requests`: default connection scope, limits and cancellation of detached work including upgrades would change lifetime; decide and document explicitly, with compat, TLS, WS and HTTP tests. Unrelated API changes in the comparison log (including rustls identity) must not slip into the swap range. |
+| Handles, shutdown and protocol defaults | `RemoteTask` changes from alias to wrapper; recheck `AbortHandle`, `DetachOnDrop`, `JoinSet` keys, auto traits and result/error propagation. `RemoteTask::compact_abort_handle` and `JoinSet::compact_abort_handle` have no special relay advantage; use `abort_handle` if eventually removed. Keep drop-cancels vs detach, pin identity, panic reporting, and exactly-once result/disposal. `Runtime::{shutdown,shutdown_timeout,shutdown_background,shutdown_graceful}` and `ShutdownTimeout::workers` / `RunningWorker::{index,task_name}` must report actual stuck workers and preserve documented diagnostics (one trial lost names), not a selected index. Document worker-initiated self-exclusion and close-before-cancel without promising preemption. `serve`, `serve_with`, `serve_requests`: preserve shipped limits and independent detached work; do not add a default connection scope or hard age cutoff in the switch. Check HTTP/1.1 retirement and upgrade lifetimes with compat, TLS, WS and HTTP tests. Native HTTP/2's [age-based drain](http2-api.md#limits-that-applications-meet) gates public exposure separately. Unrelated API changes in the comparison log (including rustls identity) must not slip into the swap range. |
 
 ## Rollback
 
@@ -1004,3 +760,132 @@ cargo +stable test --locked -p ritsu --test spawn --test shutdown
 ```
 
 After adoption the integrator can commit that revert as one change. Hold dependent API changes for one week; after that there is no claim that later commits revert without adaptation. No public feature switch or dual-backend release. Keep the tagged fixed source available as a benchmark control for as long as these comparisons are maintained; build it in the same job from `git archive` as a path dependency, with fixed 0.1.0 and moved 0.2.0. The first rehearsal's `BASELINE_FIXED="$BASE" python3 perf/baseline.py micro --runtimes fixed,tokio,ritsu --only spawn-outside-1 --rounds 1` builds paired bench/server binaries; port that path to the swap probe and other harnesses before using those rows to approve the candidate. Check source revision and dependencies in the artifact. The last full test of the fixed runtime is at its tag; side-by-side benchmarking is not support for two production cores.
+
+<a id="candidate-2-dispatch-record"></a>
+
+## Stage 1 attempt 1: no replacement
+
+Attempt 1 tested the shared prototype at `a7e91fa6`, not on `main`. Full
+Checks and six plumbing smokes passed, but the stage 1 judge exited 1 and
+all seven Deep checks parts had failing jobs. The earlier checkouts
+`ddf9a096`, `da52281d` and `c586145a` stopped at Windows toolchain setup,
+Herd extraction and Tokio HTTP/2 teardown, respectively; none supplied an
+acceptance receipt. No paid screen or stage 2 acceptance run followed.
+
+For this screen, the predeclared rule superseded the generic short-screen
+rule above: ten rounds on ten hosts per cell and architecture; at least
+8 valid rounds per host and 9 valid hosts per comparison. Take the median
+of within-host medians of paired ratios. CPU/reply and depth p99 must be at
+most 1.03× each control; depth rate must be at least 0.98× each; single p99
+must be at most 1.10× present Ritsu only. Cells without enough data do not
+pass. See the raw artifacts: light load [x86-64](https://github.com/mkusaka/ritsu/actions/runs/53153147703)
+and [ARM64](https://github.com/mkusaka/ritsu/actions/runs/53153153164), depth
+[x86-64](https://github.com/mkusaka/ritsu/actions/runs/53164310313) and
+[ARM64](https://github.com/mkusaka/ritsu/actions/runs/53164316585).
+
+Each pair is **prototype / present Ritsu; prototype / Tokio**. All judged rows had 10/10
+hosts for both controls except ARM64 depth (1/0 qualifying hosts per cell).
+The ARM64 light-load power check estimated 97.2–100% pass rates for equal
+arms; it could not estimate depth power.
+
+| Cell | Metric | x86-64: present / Tokio | ARM64: present / Tokio |
+| --- | --- | --- | --- |
+| `burst-5000` | CPU/reply | 0.945 / 0.993 pass | **1.102 / 1.074 miss** |
+| `burst-5000-64` | CPU/reply | 0.984 / 1.003 pass | **1.126 / 1.093 miss** |
+| `single-5000` | CPU/reply | 0.958 / 1.011 pass | 0.956 / 1.017 pass |
+| `single-5000-64` | CPU/reply | 0.973 / 1.008 pass | 0.963 / 1.014 pass |
+| `single-5000` | p99 | 0.999 / 1.051 pass | 0.973 / 1.010 pass |
+| `single-5000-64` | p99 | **1.283 / 1.242 miss** | 0.962 / 1.009 pass |
+| `closed-83-64` / `closed-166-64` | CPU/reply; p99; rate | 0.918 / 0.995; 0.930 / 0.988; 1.089 / 1.005 pass | 0.959 / —; 1.598 / —; 1.044 / —; **no verdict** |
+| `closed-125-64` / `closed-250-64` | CPU/reply; p99; rate | 0.923 / 1.001; 0.938 / 1.002; 1.083 / 0.999 pass | 0.961 / —; 1.609 / —; 1.040 / —; **no verdict** |
+
+### ARM64 depth calibration
+
+At `a7e91fa6`, busiest-client use reached 90% in 97/99 of 100 Tokio rounds
+and 70/88 of 100 prototype rounds at 166/250 connections; every two-worker
+server round met its CPU floor. The x86-64 single-worker run lost none to
+client saturation. For ARM64, `0e77171c` tested only present, its same-binary
+repeat and Tokio, with one server worker at 83/125 closed connections and
+client threads on two other cores. Both cells qualified 10/10 common rounds
+on each of three hosts ([artifacts](https://github.com/mkusaka/ritsu/actions/runs/53176872384)).
+`perf/replacement_power.py --depth-controls --revision "$SHA" artifacts`
+centered each arm and resampled ten-host screens with assumed build spread:
+
+| Connections | Equal arms pass | Loss detected 90% of the time: CPU / p99 / rate |
+| --- | ---: | --- |
+| 83 | 96.9% | 3.9% / 4.2% / 2.9% |
+| 125 | 82.9% | 3.7% / 4.1% / 2.8% |
+
+This calibrates placement, not the prototype. Keep the same limits and
+`@h32` duplicate, positive progress on every connection, <90% busiest-client
+use and ≥0.90 server CPUs per worker. A single worker cannot exercise
+handoff or qualify the paid 8/12-worker screen. Do not rejudge attempt 1.
+
+<a id="counts-and-immediate-wake-pilot-after-attempt-1"></a>
+
+### Why the light-load cells missed
+
+The [matched counts](https://github.com/mkusaka/ritsu/actions/runs/53178130677)
+at `f5b44045` used unchanged `a7e91fa6` product code. ARM64 burst CPU
+missed on all ten host medians and 96/100 rounds, despite matched replies
+and arrival shape. It cost 1.339 µs/reply more than present; parity with
+1.03× requires saving 1.016 µs/reply. ARM64 had fewer total syscalls
+(5.440 → 4.305), similar context switches (0.431 → 0.429), 0.541 added
+futex calls and 0.396 queue moves per reply. x86-64 had more futex calls
+(0.775/reply) and comparable moves without the CPU miss. ARM64 had more
+changed poll workers (0.504 vs 0.408/reply) and sampled queue contention
+(0.0184 vs 0.0039/reply); neither assigns CPU time to a cause.
+
+At `cc605db1`, the ARM64 cause is still unproved. Handoff, allocation under
+the victim lock, cache transfers and the private bell are hypotheses. The
+first collector omitted the paced client and qualified no samples. The
+[retry at `f31b6baf`](https://github.com/mkusaka/ritsu/actions/runs/53192406584)
+reproduced ARM64 burst CPU at 1.076–1.179× present and 1.028–1.073× Tokio
+(three hosts, three matched rounds). Separate ARM64 PMU rounds against
+present counted 1,346–2,371 more userspace cycles and 701–2,263 more kernel
+cycles per reply despite fewer instructions in both; these totals do not
+attribute a path and the thread tick split was inconsistent. Two x86-64
+Callgrind captures lacked the prototype instruction total. Reusing a steal
+buffer and taking one task on a shallow ordinary steal are trials, not
+established savings. A descriptor
+bell is a proposal, not a result. The echo cells did not arm local timers
+(zero `timerfd_settime` calls across 24 traces); the public
+[alarm-count regression](#public-switch-counts-and-coverage) is separate.
+
+For x86-64 singles, five of ten host medians missed (all four sampled Xeon
+6975P-C hosts and one EPYC 9V45); p50 was within 2% on those five. The count
+hosts had almost no moves or extra switches and did not include that Xeon.
+The [immediate-wake pilot](https://github.com/mkusaka/ritsu/actions/runs/53182263562)
+at `191d0009` moved p99 from 1.929× to 1.012× present on the one host that
+reproduced the tail; it did not isolate the cause. Added calls there were
+0.0014/reply (predicted ≥0.01). ARM64 burst CPU stayed outside the limit
+(1.130× → 1.124× present); calls rose only 0.0037/reply and eventfd writes
+were flat (predicted +0.10 each). The first help probes had invalid CPU
+placement; the [corrected retry](https://github.com/mkusaka/ritsu/actions/runs/53184685204)
+at `5a0120bd` ran all tasks and held p99 to at most 1.997 ms on one CPU,
+not a half-CPU or local-alarm result. `24c3defc` restores the immediate
+calls and relinks the guards on the experiment branch, not on `main`.
+
+### Local alarm attendance in the next trial
+
+At `5a0120bd`, the production-cadence model enrolled a 1 ms alarm 1 µs
+after the lookout entered its slow wait. Immediate ringing met the deadline
+with ideal handoff; suppressing the ring missed it by **8.999 ms**, even
+with ideal scheduling. Retain immediate attendance unless a published
+lookout wait can record and shorten for an earlier deadline. `e07db46b`
+serializes that decision with the wait, keeps the existing queue waiter's
+rearm, and collects due alarms before callbacks. Models reject the no-ring
+and split-wait orders; the production-to-model link is open (`2eb1628d`).
+These are not native held-wait results. Remeasure serial sleep and public
+HTTP counts, both echo workloads, and held p99 ≤3 ms on one and half CPU.
+`cbd027b9` prepares that pilot, not an attempt 2 acceptance screen.
+
+### Stage 2 rehearsal passes nothing
+
+`aa19860e` planned fault finding against failed attempt 1. Its preflight
+checked shell syntax and enumerated 220 planned timed jobs (88 at rehearsal
+widths); it ran no timed rehearsal at that revision. The 60-second smoke at
+`a7e91fa6` finished 303 rounds, not the required final-revision 9,000-second
+soak. Keep all rehearsal results out of the adoption ledger. Run the real
+stage 2 only after stage 1 qualifies, with unchanged limits and production
+sample sizes on the final hash.

@@ -45,9 +45,9 @@ logic or generated code. Inspect safety comments on every change.
 - [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
   may remove plaintext, exactly the returned prefix, and return zero only
   on authenticated close for a nonempty destination. `process` and `deferred`
-  must report errors faithfully. The poll and stream tests exercise these
-  premises; Verus does not check rustls, the mutex guards or the implementation
-  of the trait. `Records` and `Writer` similarly describe `Batch` under the
+  must report errors faithfully. The [adapter links](tls-proof.md#production-adapter-links)
+  check the local conversion and source order, not rustls, native mutex
+  guards or the generic input stream. `Records` and `Writer` describe `Batch` under the
   exclusive sender loan. The guarded case of FIFO collection projects the
   queue of the same session guard returned by `accept`; `drain` checks its
   exact append under the `Queue` contract. `Batch` drops that guard before
@@ -64,23 +64,23 @@ logic or generated code. Inspect safety comments on every change.
   delivery. The single-byte transfer and repeated shutdown tests cover those
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
-- TLS `flight` takes the same locked rustls completion, version, role and sticky failure observations. The verified steps preserve the observed handle through flush, retry and publication. We trust the observer to read its argument, `Arc` clones to share one allocation, the lock holders never to replace the rustls connection, and the driver to check failure after flush and build the batch from the completed handle. `single_byte_progress_completes_handshake_transfer_and_shutdown` and `a_reader_finishes_a_cancelled_writers_close` exercise this link. `encoded` denotes the actual queue under the returned guard after rustls accepts the prefix, not a cryptographic specification. Only `write_tls` drains it into the sender. See `application_bytes_do_not_reach_the_wire_in_clear`, `a_dropped_handshake_closes_the_stream` and `both_orders_singletons_and_missing_alpn`.
+- TLS `flight` takes the same locked rustls completion, version, role and sticky failure observations. The verified steps preserve the observed handle through flush, retry and publication. The source link checks the observer's argument and post-flush fault check; it still trusts `Arc` identity, native lock ownership and the foreign session state. `single_byte_progress_completes_handshake_transfer_and_shutdown` and `a_reader_finishes_a_cancelled_writers_close` exercise this link. `encoded` denotes the actual queue under the returned guard after rustls accepts the prefix, not a cryptographic specification. Only `write_tls` drains it into the sender. See `application_bytes_do_not_reach_the_wire_in_clear`, `a_dropped_handshake_closes_the_stream` and `both_orders_singletons_and_missing_alpn`.
 - [TLS sender loan](tls-proof.md): `Gate` models a single caller's lock
   observations, not a shared mutable snapshot after unlocking. Its adapter
   must lock the same mutex, expose its exact value, drop the guard on unlock,
   clone the same task identity and perform each indicated callback once.
   `SendState` supplies the actual idle flag and a callback-free fan-out Arc
   clone. Rust supplies two exclusive halves, no leaked loan, synchronous drop,
-  and exclusive `into_inner` after both halves stop. The `push`/poll and Drop
-  wrappers, poisoning, panic cleanup and eventual executor delivery are not
-  verified. See `return_wakes_only_the_latest_poll_and_forwards_failure`,
+  and exclusive `into_inner` after both halves stop. The links check selected
+  acquire/return and callback call sites; implicit Drop, poisoning, panic
+  cleanup and eventual executor delivery are not verified. See `return_wakes_only_the_latest_poll_and_forwards_failure`,
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
-- [Unsplit TLS](tls-proof.md#unsplit-turn) assumes the adapter selects one
-  of the two live sides, holds the right lock during each exchange, and
-  retires and delivers detached wakers after unlocking. Callback progress
-  and unwinding are not verified by the no-unwind locked steps.
+- [Unsplit TLS](tls-proof.md#unsplit-turn) links the side and home at the
+  turn and loan call sites and checks explicit unlock before detachment
+  is delivered or retired. Callback progress, unwinding and implicit Drop
+  are not verified by the no-unwind locked steps.
 - [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
   word and strong CAS semantics, with no weak-memory theorem for stock
   publication. The adapter supplies the matching role owner, the foreign
@@ -99,7 +99,7 @@ logic or generated code. Inspect safety comments on every change.
   dispatch without unwinding. Atomic readiness and eventual service remain
   external. See Loom `both_halves_observe_a_send_wake`,
   `completion_wakes_the_latest_other_half` and the synchronous reentry test.
-- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. These projections of the pinned `perform` future and the underlying writer are not verified. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The adapter still trusts registration, panic cleanup and `poll_idle` passing the actual result to `fault::record` before another caller can borrow the sender. See `a_failed_send_is_permanent_but_received_data_stays_readable`.
+- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. The links check the reported cursor and the pinned operation's call sites, not physical progress inside the foreign writer or async lowering. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The normal completion cut checks that `poll_idle` records the actual result before the completion wake. Registration and panic cleanup remain premises. See `a_failed_send_is_permanent_but_received_data_stays_readable`.
 - TLS `Packets` interprets `read_tls` as a bounded count or oversized-input
   error, then `process_new_packets` as the observed optional protocol error.
   The adapter must map only WouldBlock to absent plaintext and preserve the
@@ -112,26 +112,35 @@ logic or generated code. Inspect safety comments on every change.
 ### WebSocket mask append
 
 [`append_blocks`](../crates/ritsu-ws/src/frame/mask.rs) is a safe Rust
-`external_body`. For input divisible by 16, assuming successful allocation,
-we trust it to preserve the prefix and append the masked input in order.
-Pinned Verus lacks specifications for `as_chunks`, `FlatMap` and `Vec::extend`.
-Each copied block uses the verified XOR routine; its invocation and iterator
-composition are trusted. The caller proves alignment, phase and tail handling.
+`external_body`. For input divisible by 16, assuming successful allocation, we trust it to preserve the prefix and
+append the masked input in order. Pinned Verus lacks specifications for
+`as_chunks`, `FlatMap` and `Vec::extend`. The 16-byte XOR is
+verified separately. Its invocation and iterator composition are trusted. The
+caller proves the split, phase and tail handling.
 `append_matches_in_place` checks lengths 0–300, four phases and four prefix
 and capacity pairs against verified in-place masking. `ws_frames` compares
 encoded payloads with that same oracle for arbitrary keys and bytes.
+The Kani harness `websocket_mask_blocks` checks two blocks for every payload, key
+and one-byte prefix.
 
 ### WebSocket transport
 
 The [session clients](websocket-proof.md#session-obligations) assume a
 serialized port slot, normal destructor execution (no leaked leases), and
 no stream effect on cancellation of a pending operation. Successful writes
-report exactly the consumed prefix. `Signals` counts calls after unlock:
+report exactly the consumed prefix. An undivided send polls a flush once before
+its timed wait and relies on the same rule when that poll is pending.
+`Signals` counts calls after unlock:
 `released` and `residue` broadcast on the corresponding events, and `pending`
 observes work at the new lock acquisition, not necessarily at unlock. Event
 registration, delivery, fair repoll and non-panicking callbacks are trusted.
 `a_waiting_receiver_takes_over_a_cancelled_send`, `random_cancellation_with_both_forms`
 and `a_blocked_sender_learns_how_the_connection_ended` exercise these adapters.
+[Session links](websocket-proof.md#session-links) check the session's own
+bookkeeping and the turn bound. That both pumps and the undivided send record a
+completion before they can suspend, the checkpoints before each decode step, the
+order in `Lease::drop`, listening before the recheck, the roles, the decoder's
+limits and the clearing of the read buffer are pinned as text only.
 
 For [split waits](websocket-proof.md#suspension-boundaries), `Signals::changed`
 counts one request to `changed.notify_all`, not a receipt. `watch` assumes
@@ -180,6 +189,10 @@ priority and timer delivery are not verified. `each_wait_has_its_own_timeout`,
 `ready_pipeline_wins_even_with_no_wait_budget` and
 `slow_but_steady_bodies_hit_the_total_and_rate_limits` test that boundary.
 
+The [keep-alive link](http-server-proof.md#production-adapter-links) checks how
+`prepare`, `conclude`, `drain` and `read_piece` use these decisions, over
+models of the decoder, the stream and the response writes.
+
 The adapter must call `first` only at connection start, advance permits
 on the same connection, report a caught poll panic as `None`, return the core
 once, preserve send order and pass the actual flush result and retained
@@ -222,6 +235,12 @@ borrow with the decision across pool checkout. The adapter inside `client` must
 use that borrow immediately in `transact`. Pinning, cancellation-safe reads and
 accurate buffer observations are outside Verus.
 
+The [checkout link](http-client-proof.md#production-adapter-links) also checks
+`on_pending_look` and the branches of `look_at`, over a modeled receive.
+
+The proof takes **a pending poll in `coop::look` without a wake for a stream that has no input**.
+An ordinary poll says less: it may answer from a record of earlier events. That is the [rule for a pending read](../crates/ritsu/src/io.rs) and holds for.
+
 The [new-core attempt](core-readiness-proof.md#fresh-read-evidence) now
 proves a fresh WouldBlock receipt for marked read Pending *after* budget
 admission. The [composed client](http-client-proof.md#one-poll-input-check)
@@ -230,17 +249,26 @@ production async path. A thread-local mark passes through a synchronous
 nested poll, not a deferred, offloaded or substituted poll. Neither a mark
 alone nor the absence of a wake certifies arbitrary input.
 
+
 | Stream | Mark, result and wake | Checked by |
 | --- | --- | --- |
-| New core sockets | The same-thread mark reaches the checked attempt; budget deferral is outside it and self-wakes. The native adapter supplies genuine OS error classification. | `a_marked_cached_miss_attempts_this_poll` |
-| Present Ritsu sockets | Separate source; native reads attempt or wake for interruption or budget. The fallback depends on async-io. No receipt is exported. | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
-| TLS | The read usually polls the lower stream on the marked thread and passes its wake through. It must also account for TLS plaintext, close, errors and any suspension that does not poll the lower stream. No socket receipt is forwarded in the type. | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
-| `Compat` to Tokio or futures-io | The adapter polls the lower Ritsu stream inline, so a mark installed by an enclosing Ritsu probe is visible. Neither target trait conveys a receipt. | `a_look_reaches_a_cached_reader_through_both_adapters` checks the futures-io round trip; Tokio forwarding is a source observation. |
-| `FromTokio` | **Unknown on Pending**, even with a Ritsu mark. Tokio may answer from its own readiness cache. Reissuing a wake on budget deferral covers only budget, not cached reads. The generic HTTP adapter on this branch still assumes more; the production repair is separate. | `foreign_pending` proves the policy, not wiring. A main-branch replay reproduced the gap in 20 of 20 attempts; the duplex budget test cannot rule it out. |
-| TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. The idle call assumes there is no outstanding output operation; no general propagation theorem. | `a_blocked_write_cannot_starve_probes_of_an_unsplit_stream` and the [turn checks](tls-proof.md#unsplit-turn) cover the loan, not idle emptiness. |
-| `FromFutures`, streams of the user | Inline forwarding preserves the dynamic mark if the inner stream recognizes it. An uncooperative reader can answer silently from a cache. Generic `AsyncRead` must satisfy the documented rule or reuse can admit a connection with unread input. | `a_look_reaches_a_cached_reader_through_both_adapters` and `idle_probe_forwards_the_mark_past_a_cached_miss` exercise mark-sensitive readers, not arbitrary streams. |
+| Ritsu sockets | An interrupted read and a checkpoint wake in the poll. `AsyncRead` of the present core asks the system in every read, the core prototype in a look | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
+| TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
+| `FromTokio` over a `tokio::net::TcpStream` or `UnixStream`, on Unix | Tokio answers a read from its record of readiness. In a look the adapter therefore asks the socket itself | `input_or_an_end_on_a_tokio_socket_prevents_reuse`, `an_empty_tokio_socket_is_reused` |
+| `FromTokio` over a `tokio::io::DuplexStream` | Every poll looks into the buffer. Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
+| `FromTokio` over any other stream | Nothing is known, so a pending look wakes the task and the connection is not reused | `a_stream_that_cannot_be_asked_is_not_reused` |
+| TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
+| `FromFutures` | Nothing is known, so a pending look wakes the task and the connection is not reused | `an_idle_connection_is_not_reused` |
+| Streams of the user that implement `AsyncRead` | Nothing. The two cases look the same from outside | The documented rule only |
 
-No probe predicts what arrives after it.
+Until 2027-01-01 `FromTokio` passed on the pending poll of a Tokio socket. Tokio
+had recorded that a short read left the socket empty, so a second response that
+had arrived since then was not seen, and the client could take it for the
+answer to its next request. A stream of your own that keeps such a record has
+to follow [`coop::look`](../crates/ritsu/src/coop.rs) as well.
+
+No probe predicts what arrives after it. A server can send unasked bytes between
+the check and its answer, and the client cannot tell them from the answer.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
 pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_does_not_hide_stray_bytes`
 varies body reads. `an_unconstrained_probe_ignores_and_preserves_the_budget`
@@ -249,6 +277,11 @@ checks the runtime boundary itself.
 ### HTTP pool adapters
 
 The [queue proof](http-client-proof.md#idle-checkout) assumes a single locked queue for the requested key, distinct stream ownership, an accurate opening key carried by the response URL, monotone insertion times and exact elapsed nanoseconds. `Instant`, `duration_since`, `as_nanos` and mutable map lookup have no usable contracts here. `the_pool_reuses_only_finished_connections_of_the_same_origin`, `idle_limits_and_expiry_hold` and `an_idle_connection_makes_room_for_another_origin` sample these boundaries. The connector must resolve the supplied host and port, authenticate HTTPS for that host and keep its TLS identity policy stable across reuse. Scripted connectors do not prove peer authentication.
+
+The [checkout link](http-client-proof.md#production-adapter-links) checks that
+`exchange` and the drop of a response use the key of the request. That the map
+lookups use that key, that only a return inserts and that equality of a key
+covers scheme, host and port are compared as source text only.
 
 The indexed proof treats entries as stable connection identities, with one immutable opening key each. The locked adapter must provide the matching queue and leave the others unchanged at the checkout or insertion step. Expiry and global eviction must only remove entries. The loan set must include every borrower, and fresh streams must not alias any live identity. `limits_hold_under_concurrent_and_cancelled_requests` and the reuse tests above sample these obligations.
 
@@ -597,7 +630,10 @@ that induction. `Payload` borrows immutable
 command bytes. `Transport` accepts exactly the reported prefix of the five
 slices (the adapter skips only empty slices), none on Pending or error,
 and reports successful local flushes
-truthfully. A terminal transport error precludes replay even if a lower layer
+truthfully. [Driver links](http2-output-proof.md#driver-links) check the
+adapter around that stream, DATA delivery and the accounting of written pages;
+the stream itself, the mutex and the identity of each `Mail` remain assumed or
+pinned as text. A terminal transport error precludes replay even if a lower layer
 buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
@@ -698,8 +734,11 @@ The [body cuts](http2-proof.md#request-body-cuts) assume the driver forwards
 one DATA event once to its keyed mailbox, including the same bytes at the
 front of the wire buffer on a nonempty direct install. The table bounds
 cumulative accepted bytes by `u32::MAX`. Allocation and the budget callback
-must return normally; failed direct reservation must clear and reset rather
-than publish. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
+must return normally; a failed reservation must clear rather than publish. The
+driver then resets the stream, unless that DATA frame ended it and the reply
+had already closed its side: nothing is left to reset, and the reader gets its
+error when the flush covers the reply.
+`a_refused_last_page_of_a_closed_stream_ends_the_read_at_the_flush` checks it. `split_data_moves_the_read_page_and_preserves_the_next_frame`,
 `shared_page_pressure_resets_only_the_upload` and
 `body_count_survives_window_replenishment_and_never_wraps` exercise these links.
 Assume exclusive mailbox access per cut, no reuse after terminal discard,

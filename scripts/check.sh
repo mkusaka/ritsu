@@ -304,6 +304,7 @@ case "${1:-all}" in
     bash "$0" fast
     ;;
   windows)
+    cargo +stable check --locked -p ritsu-compat --all-features
     cargo +stable clippy --locked -p ritsu --all-targets -- -D warnings
     cargo +stable test --locked -p ritsu -p verus-async -p verus-memory
     # The tests of the new core without sockets of its own. The models of Loom and Shuttle run elsewhere.
@@ -343,7 +344,7 @@ case "${1:-all}" in
       scripts/h3-control.sh scripts/qpack-control.sh scripts/h3-fields-control.sh \
       scripts/timer-control.sh scripts/lookout-control.sh scripts/h2-output-control.sh scripts/h2-refunds-control.sh \
       scripts/blocking-control.sh scripts/history-control.sh \
-      scripts/ws-session-control.sh scripts/tls-control.sh scripts/tls-send-control.sh
+      scripts/ws-session-control.sh scripts/tls-control.sh scripts/tls-send-control.sh scripts/tls-links.py
     ;;
   storage-controls)
     bash crates/verus-memory/check-controls.sh
@@ -359,7 +360,7 @@ case "${1:-all}" in
       roots+=("$model")
     done
     # Source checks need no build. The runner names the production lines that changed when one fails.
-    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof,gapclose-control}.py); fi
+    if [[ $1 != runtime-proofs ]]; then roots+=(scripts/{future-cuts,ordered-set,shared-driver,observer-cuts,fair-queue,duty-proof,queue-proof,room-proof,token-proof,readiness-proof,tls-links,children-proof,rights-proof,place-proof,closing-proof,scopes-proof,http-client-proof,http-server-proof,http-links,ws-links,gapclose-control}.py); fi
     python3 scripts/run-proofs.py "${roots[@]}"
     ;;
   all)

@@ -4,7 +4,7 @@
 
 | Condition | State and evidence | Next step |
 | --- | --- | --- |
-| New task core | **Open** — [candidate](status.md#the-new-task-core), not the default | Run the replacement screens, resolve any changed contracts with the owner and keep a rollback point for the [single replacement](task-core-stage2.md). |
+| New task core | **Open** — [no qualified replacement](status.md#the-new-task-core) | Run the replacement screens, resolve any changed contracts with the owner and keep a rollback point for the [single replacement](task-core-stage2.md). |
 | File I/O | **Open** — [shared cancellation and teardown tests](files.md#before-core-replacement) passed on the present runtime and prototype (pool and strict Linux ring) | Repeat cancellation and teardown on the replacement, separately for the pool and [strict ring](uring.md). |
 | Network I/O | **Open** — [readiness checks](io.md#registration-proof-boundary) stop at the kernel | Exercise cancellation, stale events and shutdown on each driver after migration. |
 | HTTP/1.1 | **Open** — [client and server](../crates/ritsu-http/README.md) work today | Replay framing, body limits, pool reuse and graceful drain on the candidate. |

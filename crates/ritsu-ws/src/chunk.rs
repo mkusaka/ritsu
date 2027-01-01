@@ -42,6 +42,11 @@ impl<T> Chunk<T> {
         self.sent == self.bytes.len() && !self.unflushed
     }
 
+    #[cfg_attr(verus_only, verus_spec(r => ensures r == (self.unflushed && self.sent == self.bytes.len())))]
+    pub(crate) fn flush_pending(&self) -> bool {
+        self.unflushed && self.sent == self.bytes.len()
+    }
+
     #[cfg_attr(verus_only, verus_spec(r => requires self.sent <= self.bytes.len(), ensures r@ == self.rest()))]
     pub(crate) fn remaining(&self) -> &[u8] {
         &self.bytes[self.sent..]
@@ -95,11 +100,42 @@ impl<T> Chunk<T> {
 
     #[cfg_attr(verus_only, verus_spec(requires old(self).sent == old(self).bytes.len(), ensures
         final(self).done(), final(self).bytes@ == old(self).bytes@,
+        *final(self) == (Self { unflushed: false, ..*old(self) }),
         *final(delivered) == old(self).messages, *final(closed) == (*old(closed) || old(self).closes),
     ))]
     pub(crate) fn flushed(&mut self, delivered: &mut u64, closed: &mut bool) {
         self.unflushed = false;
         *delivered = self.messages;
         *closed |= self.closes;
+    }
+
+    /// Take the result of a flush that was polled once without a limit. If it is done,
+    /// this is the commit of a timed flush, which also retires its stall wait. Otherwise
+    /// nothing changes and the timed wait goes on with it.
+    #[cfg_attr(verus_only, verus_spec(r => requires old(self).sent == old(self).bytes.len(), ensures
+        r == done,
+        !done ==> *final(self) == *old(self) && *final(delivered) == *old(delivered) && *final(closed) == *old(closed),
+        done ==> *final(self) == (Self { unflushed: false,
+            deadline: if timed { None } else { old(self).deadline },
+            late: !timed && old(self).late, ..*old(self) }),
+        done ==> *final(delivered) == old(self).messages,
+        done ==> *final(closed) == (*old(closed) || old(self).closes),
+    ))]
+    pub(crate) fn first_flush(
+        &mut self,
+        done: bool,
+        timed: bool,
+        delivered: &mut u64,
+        closed: &mut bool,
+    ) -> bool {
+        if !done {
+            return false;
+        }
+        if timed {
+            self.deadline = None;
+            self.late = false;
+        }
+        self.flushed(delivered, closed);
+        true
     }
 }

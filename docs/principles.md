@@ -96,6 +96,44 @@ A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct fa
 
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 
+**Time the result, not each step toward it.** A timeout that lets a ready
+operation win will never stop a loop of individually timed, ready reads.
+Wrap the whole operation and let its existing cooperative yield expose the
+clock. A cumulative allowance needs a separate check before another
+operation can enter a zero-duration race. [HTTP deadlines](http-deadlines.md)
+
+No alarm is needed for a ready operation with a known absolute system deadline.
+[Deferring its construction](websocket-cost.md#cut-2-a-ready-absolute-timeout-does-not-need-a-timer)
+removed about 260 timer instructions from a short WebSocket echo, not 260
+instructions of registration work: ready operations already did not enroll.
+Keep the clock identity and initial time sample if they can change during
+poll, and preserve the final operation-first attempt. Counts do not decide
+CPU or tail latency.
+
+Poll an operation that is usually ready [once before building its timed wait](websocket-cost.md#cut-8-poll-the-flush-once-before-building-the-timed-wait).
+For the WebSocket flush this kept the gain of a constant that declared it a no-op, without
+an API. Keep the cooperative checkpoint and commit delivery at the same cut. The operation
+must have no effect when dropped while pending. Skip this for a turn that might need to
+service another deadline.
+
+Set up an async wait [after the buffered decode](websocket-cost.md#cut-10-enter-the-receive-future-for-waiting-only-after-buffered-decode).
+Even when LLVM inlines a child coroutine, it can keep state setup and a
+second result dispatch. A [ready write result](websocket-cost.md#cut-11-poll-the-write-chunk-directly-inside-the-receive-pump)
+can be committed without a wrapper coroutine only if the commit still
+precedes timer retirement. An enrolled timer may own a waker whose
+destructor panics; absence of another await is not sufficient.
+
+A buffered parser may skip intermediate decisions only when they cannot
+reject or complete earlier. The [short WebSocket header path](websocket-cost.md#cut-3-admit-an-already-buffered-short-data-header-once)
+checks this against the bytewise rule: valid header prefixes still wait for
+the whole key, while invalid lengths still fail before it arrives.
+Move [role-specific setup](websocket-cost.md#cut-12-reserve-masking-keys-only-on-the-client)
+under the role check: even computing the arguments to a no-op helper can
+leave a division and call on the ready path. Inlining [both decoder boundaries](websocket-cost.md#cut-13-inline-the-short-binary-dispatch-into-buffered-receive)
+removes packaging on the eligible path but can grow the frame for fallback.
+Inspect both paths rather than assuming the annotation helps them equally.
+
+
 **Count the wait as well as the operation.** [Server-only echo counts](echo-cost.md#forced-park-changes-the-instruction-bill) differed by at most 3.0% between adjacent sample slopes when the peer verified a park, but by up to 30.6% in unforced short trains. An instruction budget that spans a wait needs an explicit batching and parking condition. Run the actual CPU and tail screen separately.
 
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
@@ -127,7 +165,20 @@ on every report.
   take what has already arrived, commit once. A burst of eight had paid for eight chains of `fsync`, about 4 ms each. Merging at the sender was tried there and gained nothing, because no queue forms on that side.
 - [ffwd](https://www.cs.uic.edu/~jakob/papers/sosp17_draft.pdf) sends operations to one thread that owns the data, in place of a lock.
 
+**Inspect the emitted loop.** In the [WebSocket mask loop](websocket-cost.md#cut-9-reuse-the-wide-xor-lanes-for-in-place-text-masking),
+checking the last valid start exposed the range bound to the compiler;
+checking remaining length emitted an extra bounds check. The wider step
+still gives the same bytes and phase. In the [short append tail](websocket-cost.md#cut-15-apply-masking-to-four-byte-tail-groups-as-a-word),
+explicitly packing four bytes emits a word XOR, where adjacent byte XORs
+stayed scalar. The one-byte path gains checks rather than losing work;
+static instruction counts do not bound p99 for short offers. Read the loop in the
+shipped object, not only in a probe: a [wider append](websocket-cost.md#cut-6-group-the-fused-mask-copy-in-four-lanes)
+halved the loop when compiled as one unit, but went through the stack in the library.
+
 **Count work done for others during a wait.** A worker can drain the same queue depth more slowly if it also delivers large batches. In a [closed-loop replay](busy-tail.md), spreading the same CPU budget over polls instead of charging the batch winner cut p99 by 204 / 167 µs. A model, not a measured cause: compare the same requests at equal depth, not separate phase percentiles.
+
+**Count lookups that return nothing.** In the [HTTP/2 control](http2-request-cost.md#baseline-server-only-instruction-slopes), the coalesced grant function rose from 166 instructions per serial request to 11,547 in the 100-stream replay. A scan for an eligible window can cost more than sending a grant. Count attempted lookups separately from selected updates before replacing the table or changing fairness; the burst slope itself was unstable. In the [indexed replay](http2-shape.md#where-the-gap-remains), the two grant bodies together fell to 72 instructions per burst request, but allocating and handling bytes still left the server above target. Charge index maintenance too: clearing already empty bits during collection cost more than choosing the next ready row.
+
 
 **A nonblocking wait can still consume someone else's wake.** Before letting another worker scan a kernel queue, separate transferable readiness from private park and retirement bells. A bounded drain also needs a way to observe the remainder without another arrival. The [Linux trial](few-cpus.md) uses level readiness of an inner epoll set; it assumes kernel progress and does not protect against a blocking poll.
 
@@ -164,6 +215,11 @@ and a safeguard that does not depend on the signal. The CockroachDB authors also
 how many tasks a thief takes, and the size of an io_uring batch. The safeguard for the first is a separate limit for timers and for stuck workers.
 
 Check that yesterday's signal predicts the next decision. In a [ready-burst replay](mixed-task-sizes.md), one deferral cut short p99 by 58% with repeatable polls but lost the gain after shuffling their costs. A bound on overtakes is not a time bound when the next poll can stop.
+
+**Calibrate the worst-host veto, not just the median.** [One WebSocket calibration](websocket-cost.md#fragment-tail-miss-and-next-pilot)
+passed with the assigned labels, but crossing 1.20 was possible on three of its ten x64
+hosts by relabeling unchanged builds. Report host models, within-host paired rounds and
+power for host-local losses before changing a future screen; never rescore a recorded miss.
 
 For a sampling clock, test gaps on both sides of the last fast look. Separate fixed start periods from delays after a find, and active gaps from all-asleep gaps. A longer hold can shift the next slow look past an arrival, and rest can hide the difference between holds ([schedules](lookout-schedules.md)).
 
@@ -216,6 +272,21 @@ down can preserve local depth but removes the very handoffs a wider test measure
 | [Bun](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/event_loop/DeferredTaskQueue.rs) | A streamed write goes out at the end of the turn, unless the buffer is full or the program flushes |
 
 Separate receiving bytes from acting on them. A [header in a short read's spare space](http2-native-turns.md#ready-upload-bursts) saved a receive without moving the point where the driver collects credit. Readiness alone does not mean two pages can be decoded in the same turn.
+
+A proved terminal boundary can also avoid preparing for a wait. In
+[HTTP/1.1](http1-request-cost.md#cut-1-no-watchdog-for-an-already-complete-head-or-fixed-body),
+a parsed head and the end of a fixed body need no timer; a partial head or
+unfinished body does. Count timer construction separately from registration
+and compare whole-server CPU and p99 before adopting: changing pipeline depth
+alone substantially changed the instruction gap against Hyper.
+
+Batching ready I/O is not the same as running more application code before
+committing earlier output. In [HTTP/1.1](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler),
+read-ahead cannot guarantee that the next handler will return, even on its
+first poll. Keep the earlier flush before entering it. A loan that comes
+back before collection starts needs no notification; have the same lock
+record both the intent to wait and the settlement so a genuinely pending
+collector cannot miss the signal.
 
 **Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
 Neither may weaken what a completed call promises today.

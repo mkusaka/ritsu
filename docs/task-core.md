@@ -2,7 +2,14 @@
 
 The goal is to let a started task move when its worker stalls, while keeping
 local futures on their owner. The prototype has to earn its place against
-both current Ritsu and Tokio. **Current Ritsu remains the default.**
+both current Ritsu and Tokio. **Current Ritsu remains the default.** The
+[stage 1 screen](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
+rejected `a7e91fa6`: ARM64 burst CPU and x86-64 single-arrival p99 missed;
+ARM64 depth was inconclusive. The wake and alarm changes are branch trials,
+not on `main`. No successor has qualified. Keep all conditions below:
+repeat stage 1 on one exact revision, then validate the public switch,
+including counts, coverage, changed contracts, rollback and final-hash soak.
+A rehearsal passes none of these gates.
 
 - [Goals](#goals-for-stages-1-and-2) and [replacement criteria](#conditions-for-replacing-the-present-core) define success.
 - [Queue model](task-core-queues.md) → [measured p99 gap](task-core-tail.md) → [per-worker experiment](task-core-shards.md) traces the hypothesis and the results.
@@ -44,10 +51,11 @@ and catching a panic does not repair that.
 - One allocation for a task that can move, `Arc<Task<F>>` with the standard `Wake`.
   No own reference count and no raw waker. The standard library then also guards
   against overflow of the count. Replace it only if a measurement asks for it.
-- The unsafe code is one private module: storage of the pinned future, exclusive
-  projection, destruction in place and the `Sync` implementation. Queues, policy,
-  join and scopes stay safe. Address stability and aliasing are checked by Miri and
-  review, because Verus [cannot check a pin into a shared cell](task-core-prototype.md#pins-in-verus).
+- Keep unsafe task storage and pin projection private. Queues, policy, join
+  and scopes stay safe. The [task cell trials](task-core-prototype.md#six-native-send-task-cells)
+  distinguish exclusive access, address stability and in-place destruction.
+  Address stability and aliasing are sampled by Miri and reviewed; Verus
+  [cannot check a pin into a shared cell](task-core-prototype.md#pins-in-verus).
 - A future that is not Send stays in storage of its worker behind a header that is
   Send. It may take a second allocation.
 - A socket stays registered with the driver that has it. A task that moved is
@@ -254,6 +262,9 @@ and report the gap rather than replacing it.
 **How the better one is chosen,** fixed before any result is seen: for each cell and each value, take the median of the rounds on each host, then the median over the hosts, for the present core and for
 Tokio only. The better of these two is the measure for that value in that cell, on all hosts. Our own arms are read after that choice. For condition 2 and the depth calibration the free runners compare our arm with each of the two [on the same host](task-core-swap-checks.md#rule-of-the-free-runners) instead, and both comparisons have to hold, from the second candidate on.
 
+- The [free stage 1 rule](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
+  for condition 2 and depth instead pairs on each host and requires both
+  control comparisons; it also judges single-arrival p99 against present.
 - The numbers for bursts in the second row are ratios to the present core. The [later two-worker comparison](task-core-shards.md#controlled-comparison-with-two-workers) also measures single requests.
 - **If all connections start on one worker,** the measure is Tokio. In Tokio and in the new core one task accepts all connections in any case, so the usual cell with busy connections already is that
   load. It is measured and judged once for both.
@@ -270,8 +281,10 @@ gives 538 and 381, which is above the limit. The [paid comparison](task-core-tai
 
 ## Route to replacement
 
-**Keep the current core.** The next experiment joins an event queue per worker
-with one adaptive lookout. Per-worker queues alone remove shared fetch and
+**Keep the current core.** The next step is to resolve the shared prototype's
+[stage 1 misses](task-core-swap-checks.md#stage-1-attempt-1-no-replacement).
+The earlier joined experiment used an event queue per worker with one
+adaptive lookout. Per-worker queues alone remove shared fetch and
 redistribution from the ordinary path but leave periodic patrols; that design
 missed the light-load CPU target in the [controlled trial](task-core-shards.md).
 A slower shared lookout alone saved light-load CPU but missed the
@@ -304,10 +317,10 @@ on both hosts. It is not a verdict on the repaired cadence.
    547/368 µs at 8/12 workers against limits of about 530/357 µs. This is a
    model, not a measured miss; the fit relies on one qualified two-worker
    high-connection host. Do not close the design on a roughly 3% miss with
-   that calibration. Refit using free two-worker cells at 166 and 250
-   connections (roughly matching connections per worker) and check both
-   Linux architectures. No qualified recalibrated projection is available
-   yet. Require both first-stall and recurring-stall checks, active gaps and
+   that calibration. The later [free depth calibration](task-core-swap-checks.md#arm64-depth-calibration)
+   uses one worker on both architectures because two saturated the client.
+   It cannot recalibrate cross-worker handoff; a qualified projection is
+   still open. Require both first-stall and recurring-stall checks, active gaps and
    rest, and light-load CPU, not only a busy average. The joined lane records
    the experiment at `70b06424`.
 2. **Close correctness gaps and run free screens first.** Settle sleep, wake

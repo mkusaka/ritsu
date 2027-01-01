@@ -168,6 +168,69 @@ fn large_body_advances_beside_siblings_that_always_have_a_piece() {
     }
 }
 
+// Admit n streams without a reply. Every row is one step after the last winner.
+fn waiting(n: u32) -> (Runtime, Driver<Socket>, Vec<Endpoint>) {
+    let (rt, mut d, first, _) = replay(MIB as u32);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = Arc::new(move |x: Endpoint| {
+        tx.send(x).unwrap();
+        async { Ok(()) }
+    });
+    let mut owners = vec![first];
+    for i in 1..n {
+        d.wire.io.frame(1, 5, 2 * i + 1, GET);
+        d.turn(&mut cx(), 0, &h).unwrap();
+        join(&rt, &mut d);
+        owners.push(rx.try_recv().unwrap());
+    }
+    (rt, d, owners)
+}
+
+#[test]
+fn a_small_batch_and_a_refill_cost_no_large_body_its_place() {
+    let (_rt, mut d, owners) = waiting(4);
+    let mut producers = Vec::new();
+    for (i, x) in owners.iter().enumerate() {
+        let piece = vec![1; if i == 0 { 64 } else { PAGE }];
+        producers.push(Box::pin(async move {
+            while x.send(false, false, &piece).await.is_ok() {}
+        }));
+    }
+    for turn in 0..12 {
+        for p in &mut producers {
+            assert!(p.as_mut().poll(&mut cx()).is_pending());
+        }
+        d.wire.io.out.clear();
+        d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+        let frames = d.wire.io.frames();
+        let pages = [3, 5, 7].map(|id| frames.iter().filter(|f| f.2 == id).count());
+        // The first turn only fills the batch.
+        assert!(turn == 0 || pages == [1; 3], "turn {turn}: {pages:?}");
+    }
+}
+
+#[test]
+fn a_reply_that_retires_in_a_turn_moves_no_sibling() {
+    let (_rt, mut d, mut owners) = waiting(8);
+    // Without its endpoint, this row gets the built-in 500 and leaves with the flush.
+    drop(owners.remove(1));
+    let mut producers = Vec::new();
+    for x in &owners {
+        producers.push(Box::pin(async move {
+            while x.send(false, false, &[1; PAGE]).await.is_ok() {}
+        }));
+    }
+    for p in &mut producers {
+        assert!(p.as_mut().poll(&mut cx()).is_pending());
+    }
+    d.wire.io.out.clear();
+    for _ in 0..4 {
+        d.turn(&mut cx(), 0, &Arc::new(hang)).unwrap();
+    }
+    let order: Vec<_> = d.wire.io.frames().iter().map(|f| f.2).collect();
+    assert_eq!(order[..8], [3, 5, 7, 9, 11, 13, 15, 1]);
+}
+
 #[test]
 fn accepted_bytes_still_need_a_successful_flush() {
     for fail in [true, false] {

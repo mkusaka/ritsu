@@ -109,7 +109,9 @@ fn replay(removal: Removal, abandoned: bool) {
 fn final_removal_unlists_the_socket_before_retiring_abandoned_reads() {
     struct Observe(Arc<Reactor>, mpsc::Sender<bool>);
     impl Wake for Observe {
-        fn wake(self: Arc<Self>) {}
+        fn wake(self: Arc<Self>) {
+            self.1.send(false).unwrap();
+        }
     }
     impl Drop for Observe {
         fn drop(&mut self) {
@@ -131,7 +133,7 @@ fn final_removal_unlists_the_socket_before_retiring_abandoned_reads() {
             .abandon(&mut Context::from_waker(&waker));
         drop(waker);
         drop(socket);
-        assert_eq!(seen.try_recv(), Ok(true));
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), [true]);
     });
 }
 

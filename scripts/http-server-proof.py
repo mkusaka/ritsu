@@ -4,7 +4,9 @@ from wrong_rules import ROOT, refuse
 
 SERVER = [
     ("lose the returned connection", "*self = value;", "*self = Self::Taken;"),
-    ("report a transfer twice", "let mut slot = Self::Lent;", "let mut slot = Self::Taken;"),
+    ("report a transfer twice", "Self::Lent\n        };\n        std::mem::swap", "Self::Taken\n        };\n        std::mem::swap"),
+    ("leave a collector without a signal", "Self::Waiting\n        } else", "Self::Lent\n        } else"),
+    ("notify a collector that never waited", "*self = value;\n        wake", "*self = value;\n        true"),
     ("reset rate credit on overflow", "before.saturating_add(added)", "before.wrapping_add(added)"),
     ("ignore announced length", "&& remaining <= max - *received,", ","),
     ("forgive a body counter overflow", "&& added <= max - before &&", "&& *received <= max &&"),

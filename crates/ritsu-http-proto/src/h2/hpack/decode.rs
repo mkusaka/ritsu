@@ -1,7 +1,7 @@
 use super::bits::{self, Error, Tree};
-use super::bounds::{append, insert, integer, lookup, updates, Field};
+use super::bounds::{append, insert, integer, lookup, updates, Arena};
 #[cfg(verus_only)]
-use super::bounds::{cost, parsed, size};
+use super::bounds::{bytes, charge_of, cost, parsed, size, Field, Item};
 #[cfg(verus_only)]
 use super::{
     change, history, instruction,
@@ -37,7 +37,9 @@ impl Block {
 /// at 4096 bytes; the peer may select a smaller size at a block boundary.
 #[cfg_attr(verus_only, verus_verify)]
 pub struct Decoder {
-    pub(super) entries: Vec<Field>,
+    pub(super) entries: Arena,
+    pub(super) spare: Arena,
+    pub(super) scratch: Arena,
     pub(super) used: usize,
     pub(super) limit: usize,
     pub(super) failure: Option<Error>,
@@ -50,7 +52,7 @@ verus! {
     }
 
     pub(super) open spec fn valid(d: Decoder) -> bool {
-        d.used == size(d.entries@) && d.used <= d.limit <= 4096
+        d.entries.valid() && d.used == bytes(d.entries@) && d.used <= d.limit <= 4096
     }
 
     pub(super) open spec fn unchanged(d: Decoder, before: Decoder) -> bool {
@@ -76,6 +78,11 @@ verus! {
         }
     }
 
+    pub(super) open spec fn decoded(fields: Seq<Item>, b: Block) -> bool {
+        fields.len() <= 100 && bytes(fields) <= budget(b) &&
+            forall|i: int| 0 <= i < fields.len() ==> charge_of(#[trigger] fields[i]) <= 8224
+    }
+
     pub(super) open spec fn bounded(fields: Seq<Field>, b: Block) -> bool {
         fields.len() <= 100 && size(fields) <= budget(b) &&
             forall|i: int| 0 <= i < fields.len() ==> cost(#[trigger] fields[i]) <= 8224
@@ -84,10 +91,12 @@ verus! {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Decoder {
-    #[cfg_attr(verus_only, verus_spec(d => ensures valid(d), d.failure.is_none(), d.entries.len() == 0, d.limit == 4096))]
+    #[cfg_attr(verus_only, verus_spec(d => ensures valid(d), d.failure.is_none(), d.entries@.len() == 0, d.limit == 4096))]
     pub(super) fn new() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: Arena::new(),
+            spare: Arena::new(),
+            scratch: Arena::new(),
             used: 0,
             limit: 4096,
             failure: None,
@@ -101,7 +110,7 @@ impl Decoder {
             old(self).failure.is_none() && needed(*fixed, block, input@) ==>
                 r.is_ok() && unchanged(*final(self), *old(self)) && track(*fixed, block, input@, r.unwrap()@, Seq::empty()),
             match r {
-                Ok(v) => final(self).failure.is_none() && input.len() <= 65536 && bounded(v@, block) &&
+                Ok(v) => final(self).failure.is_none() && input.len() <= 65536 && v.valid() && decoded(v@, block) &&
                     history(*old(self), input@, *fixed, *tree, block, v@, Seq::empty(), final(self).entries@, final(self).limit),
                 Err(e) => final(self).failure == Some(e),
             },
@@ -112,7 +121,7 @@ impl Decoder {
         input: &[u8],
         fixed: &Fixed,
         tree: &Tree,
-    ) -> Result<Vec<Field>, Error> {
+    ) -> Result<Arena, Error> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -128,7 +137,7 @@ impl Decoder {
         ensures valid(*final(self)), final(self).failure == old(self).failure,
             needed(*fixed, block, input@) ==> r.is_ok() && unchanged(*final(self), *old(self)) &&
                 track(*fixed, block, input@, r.unwrap()@, Seq::empty()),
-            r.is_ok() ==> input.len() <= 65536 && bounded(r.unwrap()@, block) &&
+            r.is_ok() ==> input.len() <= 65536 && r.unwrap().valid() && decoded(r.unwrap()@, block) &&
                 history(*old(self), input@, *fixed, *tree, block, r.unwrap()@, Seq::empty(), final(self).entries@, final(self).limit),
     ))]
     fn fields(
@@ -137,7 +146,7 @@ impl Decoder {
         input: &[u8],
         fixed: &Fixed,
         tree: &Tree,
-    ) -> Result<Vec<Field>, Error> {
+    ) -> Result<Arena, Error> {
         #[cfg(verus_only)]
         proof! { start(*fixed, *tree, block, input@, self.limit); }
         if input.len() > 65536 {
@@ -145,12 +154,14 @@ impl Decoder {
         }
         let mut wire = updates(&mut self.entries, &mut self.used, &mut self.limit, input)
             .ok_or(Error::Compression)?;
-        let mut fields = Vec::new();
+        let mut fields = Arena::new();
+        std::mem::swap(&mut fields, &mut self.scratch);
+        fields.clear();
         let mut used = 0;
         let mut scratch = [0; 8192];
         #[cfg_attr(verus_only, verus_spec(
             invariant valid(*self), self.failure == old(self).failure, wire.len() <= input.len() <= 65536,
-                used == size(fields@), bounded(fields@, block),
+                fields.valid(), fields.text.len() <= used, used == bytes(fields@), decoded(fields@, block),
                 needed(*fixed, block, input@) ==>
                     unchanged(*self, *old(self)) && track(*fixed, block, input@, fields@, wire@),
                 history(*old(self), input@, *fixed, *tree, block, fields@, wire@, self.entries@, self.limit),
@@ -212,8 +223,8 @@ impl Decoder {
                 if needed(*fixed, block, input@) {
                     advance(*fixed, *tree, block, input@, fields@, before, s, wire@);
                 }
-                assert forall|j: int| 0 <= j < fields.len() implies cost(#[trigger] fields@[j]) <= 8224 by {
-                    if j < fields.len() - 1 {
+                assert forall|j: int| 0 <= j < fields@.len() implies charge_of(#[trigger] fields@[j]) <= 8224 by {
+                    if j < fields@.len() - 1 {
                         assert(fields@[j] == fields@.drop_last()[j]);
                     } else {
                         assert(fields@[j] == fields@.last());
@@ -224,9 +235,10 @@ impl Decoder {
                 // The name may refer to an entry this insertion will evict.
                 insert(
                     &mut self.entries,
+                    &mut self.spare,
                     &mut self.used,
                     self.limit,
-                    fields.last().unwrap(),
+                    fields.get(fields.len() - 1),
                 );
             }
             #[cfg(verus_only)]

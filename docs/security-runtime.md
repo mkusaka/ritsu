@@ -43,29 +43,51 @@ Open:
 
 ## Rows checked again on the new core
 
-Checked on 2027-01-01 at `a7e91fa6`, the candidate for the replacement, with
-the shared queue layout only. A row was checked again if its evidence or its
-"not applicable" depended on the present scheduler, tasks, driver, timers or
-process and socket code, or says something about `proto`: 33 rows below, each
-marked **New core**. 32 hold, and inherited descriptors stay open. The other rows
-are about channels, locks,
-`FutureSet`, io_uring, files, the blocking pool, TLS and dependencies, which the
-replacement keeps.
+The [audit record at `bd583d05`](https://github.com/mkusaka/ritsu/blob/bd583d05786533377bc9c1cb0219226a22c8854c8ef778ba21fc88c07e740e3c/docs/security-runtime.md)
+rechecked 33 runtime rows affected by the shared prototype at `a7e91fa6`.
+32 held at their stated scope; descriptor inheritance on macOS remains open.
+The tests used macOS ARM64 and the Linux stable/Ohm jobs; this was not a
+Windows or public-runtime audit. The moving core is not selected by `ritsu`
+on `main`. Repeat the audit on the exact public replacement.
 
-The tests named after **New core** passed on:
-
-- macOS arm64, with `RUST_BACKTRACE=0`: `cargo +stable nextest run --locked -p ritsu-core-proto --features
-  counters,diagnostics,test-clock --lib` with the test files of `proto` named here.
-- Linux: job `suites / stable ohm` of
-  [Checks run 53146411939](https://github.com/mkusaka/ritsu/actions/runs/53146411939).
-
-The job `macos` of that run tests `proto` with all features, which builds other
-variants in (a wake slot, a lazy event role, an adaptive lookout). It is not
-evidence for this layout. The same run passed Miri
-(`suites / miri-proto`, both borrow models) on the test files that
-`scripts/check.sh miri-proto` listed then. [Miri](#miri) now runs more.
-Windows was not checked. `ritsu` does not use the new core yet, so the rehearsal
-[selectors](audit-rehearsal.md) still apply.
+- **Code review and verification:** no memory safety defect was found in
+  the reviewed task path. Its `Sync`, mutable access and pin projection
+  still depend on exclusive rights, allocation lifetime and in-place drop.
+  Verus checks the rights under sequential consistency with a cell/atomic
+  model; the Kani pin case covers one owner, two polls and one drop, not
+  cross-worker transfer or unwind. Local routing is tested, not proved.
+  A listed-task index also assumes fewer than `u32::MAX` entries per worker.
+- **Executable tests:** Both Miri borrow models passed the selected task,
+  readiness and limit cases including a self-borrow across workers. The
+  expanded audit selection skips unsupported native calls (including urgent
+  event registration, process operations and parts of socket setup), tests
+  that depend on real time, and cases with process-wide threads still live.
+  One deliberate-forget case disables leak checking. These runs do not
+  establish native kernel delivery or universal pin safety.
+- **Protocol and design:** at `bd583d05`, two compatibility cases for HTTP
+  reuse and WebSocket over TLS passed on prototype tasks and streams; neither
+  reaches a limit. Of the 14 protocol rows sensitive to the runtime, three
+  were already open and the other 11 need public-core replays. Preserve
+  detached lifetimes and shipped admission limits and deadlines; the
+  prototype's opt-in scope tests do not establish public defaults.
+- **Deep checks follow-up:** `25ac8038` rejudged the seven `a7e91fa6` parts.
+  Of 64 unlisted outcomes, the scanner import accounted for 28; the other
+  36 had 22 behavioral rejections, four source guards, four executable
+  Verus controls and six equivalence arguments. The first Linux swap replay
+  did not reach the swaps because the owned-sleep test lacked a model
+  context; moved into Loom, the reversed order failed and the original
+  passed. The fixed replay completed 348 swaps; the sole unlisted result
+  moved the optional counter across an internal wake. With its disposition,
+  the 14 archived artifacts had no new unlisted survivors. The shared
+  Shuttle test still did not distinguish offer-before-delivery; a source
+  guard did. These tests and guards are not a native queue proof.
+- **Stalls seed `20819000142`:** at `a7e91fa6`, the lazy-role workload
+  consumed all ten simulated naps before the parent queued its child.
+  The assertion measured publication delay, not failure to rescue queued
+  work. `25ac8038` records the repaired test: wait for publication, then
+  count naps. The seed and 400-seed workload passed under both layouts
+  tested; a separate late-publication control failed with watching disabled.
+  No production scheduler repair follows from this seed.
 
 ## Entries
 

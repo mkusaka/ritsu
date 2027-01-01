@@ -323,6 +323,35 @@ pub(crate) proof fn final_data(s: State, w: Seq<u8>, b: Seq<u8>, text: bool)
     if w.len() == 0 { assert(b =~= seq![]); }
 }
 
+// An admitted short binary frame needs no resumable frame or message state if
+// the current offer includes the entire body.
+pub(crate) proof fn short_binary(s: State, w: Seq<u8>, len: usize, key: [u8;4], data: Seq<u8>)
+    requires s.role == Role::Server, !s.closed,
+        s.h == Seq::<u8>::empty(), s.frame.is_none(), s.data.is_none(), s.size <= s.limits.max_message,
+        w.len() >= 6 + len, w[0] == 130, w[1] & 128u8 != 0,
+        len == (w[1] & 127u8), len < 126,
+        len <= s.limits.max_frame, len <= s.limits.max_message,
+        key == [w[2], w[3], w[4], w[5]],
+        data =~= plain(Frame { fin: true, opcode: Opcode::Binary, length: len, received: 0, key: Some(key) },w.subrange(6,6+len)),
+    ensures run(s,w.take(6+len)) == emit(State { size: len, ..s },Item::Data(false,data)),
+        run(s,w.take(5+len)).out.len() == 0,
+{
+    header::short_data(w,s.size,limits(s));
+    let f = Frame { fin: true, opcode: Opcode::Binary, length: len, received: 0, key: Some(key) };
+    assert(f.key.unwrap()@ =~= w.subrange(2,6));
+    assert(scan(s,w) == (6int,Ok(Some(f))));
+    read(s,w);
+    reveal(prepared);
+    let pstate = prepared(s,s.h+w.take(6),Some(f));
+    assert(run(s,w.take(6)) == settle(pstate));
+    link(s,w,6,6+len,pstate);
+    reveal(window); reveal(settle); reveal(finish);
+    let payload = w.subrange(6,6+len);
+    assert(plain(f,payload) =~= data);
+    assert(seq![] + data =~= data);
+    if len == 0 { assert(data =~= seq![]); }
+}
+
 pub(crate) proof fn silent(s: State, w: Seq<u8>)
     requires s.closed,
     ensures run(s,w) == quiet(s),

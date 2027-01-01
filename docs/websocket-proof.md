@@ -18,7 +18,43 @@
 | Same payload, oldest displaced only on overflow, bounded reply work | `Outbound::apply`, `load` | Proved from decoder event through FIFO replacement and encoding while open; service conditional | A ping flood can exhaust memory or suppress a reply |
 | First close wins, status-only echo, no later data, terminal outcome | `start_close`, `apply`, `halt`, `phase`, `receive` | Proved latch, reply and outcome order; termination conditional on serviced cuts | Data crosses shutdown or a connection stays live |
 | One port, restored on cancellation with wake owed to waiters | `Shared::lease`, `Lease::drop`, `has_residue` | Arbitrary transfers and wake requests proved; actual drop and wake delivery tested | Concurrent writes or a stranded half |
-| A single budget per wait, including keepalive | `Chunk::send`, `advance`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
+| A single budget per wait, including keepalive | `Chunk::send`, `wait_for_input`, `Link::wait`, `finish`, `wait_for_server` | Deadline selection and retention proved in ticks; timer registration and polling tested | A peer can retain a connection indefinitely |
+
+### Session links
+
+`scripts/ws-links.py` puts
+`Outbound::{stopped,has_room,queue,queue_checked,load,sent,first_flush,halt,end,arm_close,start_close,apply_control}`
+and `Inbound::{checkpoint,step,received}`, and the poll of
+`ritsu::coop::yield_now`, with foreign calls replaced by models, into
+[a template](../crates/ritsu-ws/proofs/support/link_outbound.rs) over the real
+frame queue, chunk, shutdown, waits and decoder, and requires 25 wrong edits
+to fail. It shows that a message is queued behind everything accepted before it
+or not at all, that nothing is loaded over an unsent suffix or an unfinished
+flush, that a completion moves the cursor by what the stream took, that a stop
+abandons unscheduled frames and keeps its first reason, that both kinds of
+close start the close limit, and that the time limit of a message is restarted
+only when the decoder is idle.
+
+For the turn bound it shows that one step offers the decoder at most 16 KiB,
+moves on or leaves the open phase, and adds at least what it took and did not
+turn into payload to the turn's count; that the checkpoint before a step yields
+and starts a new count once it reached 16 KiB, and spends budget every time;
+and that a poll of `yield_now` is pending once, only after it woke its task.
+So a connection with input left gives up its turn and asks to be polled again.
+That the executor then polls it is not part of this link, and neither is
+elapsed time.
+
+Premises: a server's key list stays empty (encoding only takes keys, which the
+contract of `append` does not repeat), the unread offset stays within the
+input, and buffers are at most `isize::MAX` bytes long. `step` assumes an
+unfailed decoder in the open phase and preserves that: a decode error records a
+failure that leaves the phase. That no caller decodes after it rests on the two
+pinned open-phase checks. The projections model `&mut bytes[..end]`, the length
+of a message and `mem::take`, write the derived equality of `Role` as a pattern
+and drop the diagnostics count from the yield. The script also pins as text the calls around
+`Chunk::send` and the one poll of a flush, the checkpoints before both callers
+of `step`, the port lease, listener order, roles and limits. None of this runs
+the async loops.
 
 ### Suspension boundaries
 
@@ -139,7 +175,13 @@ This is not unconditional termination if a future is never driven again.
 
 `write_wait` preserves the first absolute deadline across cancellation and
 interruption. First expiry allows the documented 10 ms chance, never a
-second one. Only completion clears the slot. `quiet` proves that a ping
+second one. Only completion clears the slot. `first_flush` uses the successful
+`retry_write` transition to check that an undivided sender's commit of a flush done at the first poll
+clears the stall wait when enabled and records the same delivery and close
+state without changing output bytes, and that a flush not done changes nothing. The caller retains the checkpoint and
+falls back for closing, outstanding read-ahead turns and
+unfinished input; the poll and the caller wiring
+are trusted. `quiet` proves that a ping
 uses the later of the last receive and last ping, does not move the idle
 limit, and that charging continuous waits preserves the message deadline
 until expiration. For an unfinished message outside closing, the blocked
@@ -164,7 +206,10 @@ so resuming a cancelled shutdown takes both from one observation. In the
 undivided reader `receive_expired` rejects an earlier output retry even if
 service is late enough that the receive deadline has now passed. Equal
 instants count for receive. These checks cover the production decisions,
-not timer registration.
+not timer registration. The undivided no-repeat guarantee also depends on
+committing a ready chunk before the enclosing timeout retires its timer.
+`write_order` exercises that order with a virtual clock and an observer
+whose destructor panics. It is not a proof about arbitrary unwinding.
 
 `Outcome::report` and `usable` return the [public enum](../crates/ritsu-ws/src/public_error.rs).
 The `distinguish` client proves equality of reports **iff** the inputs are
@@ -212,7 +257,7 @@ fn cancel(b: &mut bool) ensures *final(b) { let _l = Lease(b); }
 
 ## Decoder invariant and scope
 
-[The codec root](../crates/ritsu-ws/proofs/codec.rs) loads [frame.rs](../crates/ritsu-ws/src/frame.rs), the message types, mask, UTF-8 and admission code by path. The production `advance` loop starts each iteration with room for another header byte or a payload with bytes remaining. A successful header consumes at least one byte. A payload completed in that same iteration needs no extra trigger, even at length zero. A nonfinal frame may loop without delivering an event; the remaining input strictly decreases. Every returned event consumes a positive prefix, the suffix is unchanged, and a successful call without an event consumes all input.
+[The codec root](../crates/ritsu-ws/proofs/codec.rs) loads [frame.rs](../crates/ritsu-ws/src/frame.rs), the message types, mask, UTF-8 and admission code by path. The production `advance` loop starts each iteration with room for another header byte or a payload with bytes remaining. A successful header consumes at least one byte. A payload completed in that same iteration needs no extra trigger, even at length zero. A nonfinal frame may loop without delivering an event; the remaining input strictly decreases. Every returned event consumes a positive prefix, the suffix is unchanged, and a successful call without an event consumes all input. A returned data message also leaves the decoder between messages: no partial message, active frame or header prefix. `Inbound::step` uses this result to reset the completed message's wait charge and return it without touching control state.
 
 The size field charges announced bytes, not allocated bytes. While data is in flight,
 
@@ -223,9 +268,21 @@ size = binary bytes or (encoded text bytes + pending UTF-8 bytes)
 
 The second term is zero between fragments and during a control frame. The live charge never exceeds the message limit, and each data frame fits the frame limit. A control has a separate buffer of at most 125 bytes. After delivery `partial` is empty; `size` may still describe the previous message and is replaced, not accumulated, on a new data header. For example `82 03` charges three and holds zero. Neither capacity nor memory after failure is characterized by that equation. Errors latch: later calls return that same error. After a peer close, calls discard all input and deliver nothing. The sender rejects all later attempts without changing output. This says nothing about previously queued writes or a required close reply in `session.rs`.
 
+`Decoder::gathered` proves its result equals the retained payload in this
+invariant. On a successful session decode step, the change in retained or
+returned payload separates data bytes from headers and controls. An offer
+covers at most 16 KiB even for a larger read or handshake suffix. Before
+another step, either receive path yields if non-data work reached 16 KiB;
+the last step can cross that threshold by less than 16 KiB. The tests check
+yielding during both ordinary receives and blocked sends, and accounting on
+a buffered 64 KiB message. The generated futures, their scheduler effects
+and elapsed poll time are not proved by the decoder invariant. The
+[session links](#session-links) check the step, the checkpoint and the wake of
+`yield_now`.
+
 [The trace client](../crates/ritsu-ws/proofs/support/trace.rs) repeatedly calls production `decode` and bounds event count by bytes consumed, with close last. It compares total consumption when both runs succeed. Summing successful counts on failed runs is **not** split invariant: as a client, `81 01 ff` fails with `InvalidUtf8` without a count, but the first two bytes alone return `Ok((2, None))` before the same failure. See `an_error_has_no_consumption_count`. Do not treat `Err` as a zero-byte step.
 
-[Header collection](../crates/ritsu-ws/proofs/support/ws_header.rs) records the first decision other than pending. `prefixes` proves every earlier nonempty prefix was pending. `split_header` calls `read_header` on both partitions and compares the live header, charge, stopping byte and exact result, even on malformed input. The byte count on error is private to the header proof.
+[Header collection](../crates/ritsu-ws/proofs/support/ws_header.rs) records the first decision other than pending. `prefixes` proves every earlier nonempty prefix was pending. `split_header` calls `read_header` on both partitions and compares the live header, charge, stopping byte and exact result, even on malformed input. The byte count on error is private to the header proof. `short_masked` is also the admission for a buffered final binary frame that can be finished without constructing resumable state. The `short_binary` client composes the same header-prefix decision and payload fold, proving the same event, charge, and first delivery position; an incomplete offer or a frame that does not qualify stays on the streaming path.
 
 [The byte fold](../crates/ritsu-ws/proofs/support/ws_stream.rs) projects the live prefix, frame, charge, partial message (including pending text), control bytes, limits, side and close state. It ignores allocation identity and unused scratch. `read` advances this fold to header admission; `payload` proves bulk consumption agrees with repeated bytes at the current key offset. An impossible text prefix stays impossible. `settle` finishes on the last byte, including an empty frame's last header byte. A failure absorbs the suffix; close discards it. Production `decode` proves the fold on its successful prefix or the first error on the offer, not merely a relation between two model executions.
 
@@ -237,7 +294,7 @@ The second term is zero between fragments and during a control frame. The live c
 
 [The fragmented client](../crates/ritsu-ws/proofs/support/ws_fragments.rs) runs `encode` and drains the opposite production decoder for each frame in an arbitrary legal list. The expected events come from the original unmasked fragments. A continuation appends to the previous bytes, while ping and pong deliver their own bytes and leave the message open. Text prefixes must be repairable and complete at FIN; a nonfinal fragment can end inside a scalar. The same length, reservation, side and data-limit premises apply per frame and cumulative message. A legal list may end with a pending message. Close terminates rather than interrupts a message, and is covered by the split theorem, not this round trip.
 
-[The mask client](../crates/ritsu-ws/proofs/websocket.rs) checks two in-place applications and append after in-place masking. The specification indexes the four-byte key with mathematical `(offset + i) % 4`; the code reduces the offset before adding. It assumes no slice alignment. Explicit 16-byte blocks replace unsupported chunk, array and iterator adapters. A simple indexed byte loop gave scalar XOR only. In the stable arm64 release object, `objdump -d --demangle` shows `eor.16b` in both production loops before and after, not a timing or cost-equivalence result. The first verified append loop still had a capacity check per block. The [two-pass trial](http-framing.md#mask-and-chunk-follow-up-obligations) missed the CPU gate. The current proof uses the [trusted whole-block iterator](tcb.md#websocket-mask-append) and proves that the initialized prefix of the stack buffer equals the masked remainder before appending that slice once. Codec and session proofs that use masked append inherit this assumption.
+[The mask client](../crates/ritsu-ws/proofs/websocket.rs) checks two in-place applications and append after in-place masking. The specification indexes the four-byte key with mathematical `(offset + i) % 4`; the code reduces the offset before adding. It assumes no slice alignment. Explicit 16-byte blocks replace unsupported chunk, array and iterator adapters. A simple indexed byte loop gave scalar XOR only. In the stable arm64 release object, `objdump -d --demangle` shows `eor.16b` in both production loops before and after, not a timing or cost-equivalence result. The first verified append loop still had a capacity check per block. The [two-pass trial](http-framing.md#mask-and-chunk-follow-up-obligations) missed the CPU gate. The current proof uses the [trusted whole-block iterator](tcb.md#websocket-mask-append) for the complete 16-byte blocks. The caller proves that the append keeps the order and the mask phase. The proof also establishes that the initialized prefix of the stack buffer equals the masked remainder before appending that slice once. `xor_word` proves all four packed byte lanes using bit-vector arithmetic, and the remainder loops prove the accumulated tail and final zero to three bytes at the same mask phase. No additional trusted conversion is needed. Codec and session proofs that use masked append inherit the iterator assumption.
 
 [The text client](../crates/ritsu-ws/proofs/text.rs) checks an arbitrary split. `push` preserves the ordered concatenation of text and pending bytes on every successful call. The pending part has at most three bytes, can be completed, and has no nonempty complete prefix. An error means no suffix can repair the input. Cancellation of a valid prefix follows from vstd, not a decoder axiom. `finish` rejects a pending scalar at data FIN, including continuation FIN. Close payloads require zero bytes or a legal code followed by complete UTF-8. The [trusted std contracts](tcb.md#standard-collections-and-guards) and their differential test cover checked conversion and its two error accessors. No production logic is assumed. Allocation success, Rust, Verus, vstd, transport, clocks and caller behavior remain outside the proof.
 

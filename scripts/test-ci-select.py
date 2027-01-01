@@ -85,32 +85,36 @@ class Table(unittest.TestCase):
     def test_records_that_code_reads(self):
         # These pages are included in the crate documentation, so they hold doc tests.
         # The counts measure the HTTP and WebSocket crates.
-        both = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
+        both = WHOLE | STRESS | DEMO | {"counts", "fuzz", "windows"}
         self.check(both | {"miri-io"}, edit=["crates/ritsu-http/README.md"])
         self.check(both, edit=["crates/ritsu-ws/README.md"])
-        self.check(WHOLE | STRESS | DEMO | {"fuzz"}, edit=["crates/ritsu-tls/README.md"])
+        self.check(WHOLE | STRESS | DEMO | {"fuzz", "windows"}, edit=["crates/ritsu-tls/README.md"])
         self.check({"stable"}, edit=["docs/unsafe-sites.txt"])
         self.check({"uring"}, edit=["perf/uring-recovery-39692a19.txt"])
 
     def test_one_crate(self):
-        # Nothing below the HTTP crate depends on it.
-        http = WHOLE | STRESS | DEMO | {"counts", "fuzz"}
-        self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
-        self.check(http | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
-        self.check(WHOLE | DEMO, edit=["crates/ritsu-demo/src/server.rs"])
+        # The Windows build tracks ritsu-compat's Cargo dependency closure, including dev dependencies.
+        http = WHOLE | STRESS | DEMO | {"counts", "fuzz", "windows"}
+        http_links = {"library-proofs", "runtime-proofs"}
+        self.check(WHOLE | http_links | {"fuzz", "windows"}, edit=["crates/ritsu-compat/src/tokio_io.rs"])
+        self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/serve.rs"])
+        self.check(http | http_links | {"miri-io"}, edit=["crates/ritsu-http/src/h2/pipeline.rs"])
+        # The suite selector conservatively matches the HTTP server.rs by basename.
+        self.check(WHOLE | DEMO | http_links, edit=["crates/ritsu-demo/src/server.rs"])
         self.check(WHOLE | STRESS, edit=["crates/ritsu-stress/tests/runtime.rs"])
         # The in-memory transport is shared by tests and fuzz targets.
         for name in ("mod", "client"):
             self.check(WHOLE | {"fuzz", "miri-io"}, edit=[f"crates/ritsu-http/tests/common/{name}.rs"])
-        self.check(WHOLE | {"fuzz", "miri-io"}, edit=["fuzz/corpus/" + min(p for p in FILES if p.startswith("fuzz/corpus/"))[12:]])
+        self.check(WHOLE | {"fuzz", "miri-io", "windows"}, edit=["fuzz/corpus/compat_budget/closed"])
         # A proof and a benchmark include this file.
         self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
-        self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
-        tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz"}
-        self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
+        self.check(http | http_links | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
+        tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz", "windows"}
+        # The TLS link checks read wire.rs and loan.rs as well as the proof bodies.
+        links = {"library-proofs", "runtime-proofs", "io-controls"}
+        self.check(tls | links, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        # Control scripts read this file, among them the real lock-to-wake wrapper.
-        self.check(tls | {"models", "library-proofs", "runtime-proofs", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        self.check(tls | links | {"models", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED | COMPILED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
@@ -184,6 +188,8 @@ class Table(unittest.TestCase):
         # Three suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "io-controls", "stable"}, edit=["scripts/run-proofs.py"])
         self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/vacancy-proof.py"])
+        self.check({"runtime-proofs", "library-proofs", "io-controls"}, edit=["scripts/tls-links.py"])
+        self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/http-links.py"])
         controls = runpy.run_path(str(SCRIPT.with_name('run-proofs.py')))['SUITES']['io-controls']
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
         self.assertCountEqual(controls, re.findall(r'scripts/[\w-]+-control.sh', source.commands('io-controls')))

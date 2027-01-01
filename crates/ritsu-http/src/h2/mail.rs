@@ -209,6 +209,7 @@ impl State {
     ) -> Result<(), ()> {
         let Some(charge) = budget.reserve(PAGE, false) else {
             self.pages.clear();
+            self.offset = 0;
             return Err(());
         };
         ledger::install(&mut self.pages, buf, vec![0; PAGE], len, charge);
@@ -216,9 +217,14 @@ impl State {
         Ok(())
     }
     pub fn push(&mut self, budget: &Arc<Budget>, bytes: &[u8], end: bool) -> Result<(), ()> {
-        request_pages::push(&mut self.pages, self.offset, bytes, || {
+        let stored = request_pages::push(&mut self.pages, self.offset, bytes, || {
             budget.reserve(PAGE, false)
-        })?;
+        });
+        if stored.is_err() {
+            // The pages are gone, and a reader can still come before the stream ends.
+            self.offset = 0;
+        }
+        stored?;
         self.eof = end;
         Ok(())
     }
@@ -241,19 +247,16 @@ pub(crate) struct Mail {
     _charge: Charge,
 }
 impl Mail {
-    pub fn new(mut charge: Charge, request: Option<&mut Request>, end: bool) -> Arc<Self> {
-        // Compact the header arena. Include the 12-byte entry prefix and allow every
+    pub fn new(mut charge: Charge, request: Option<&Request>, end: bool) -> Arc<Self> {
+        // The packed decoder already compacts. Include the 12-byte prefix and allow every
         // name to have a separately owned sensitivity mark. Reserve trailers up front.
         // A built-in 501 never creates an Endpoint to drop.
         let returned = request.is_none();
         let mut retained = 32 * 1024;
         if let Some(r) = request {
-            r.headers = r.headers.clone();
-            retained += r.target.capacity()
-                + r.scheme.capacity()
-                + r.authority.capacity()
-                + r.method.as_str().len();
-            for (name, value) in r.headers.iter() {
+            retained +=
+                r.target().len() + r.scheme().len() + r.authority().len() + r.method.as_str().len();
+            for (name, value) in r.headers().iter() {
                 retained += 12 + name.len() * 2 + value.len() + size_of::<String>();
             }
         }
@@ -509,7 +512,10 @@ pub(crate) fn block(
     // Reuse exactly the H1 managed and forbidden-name checks, including future changes.
     let mut scratch = vec![];
     if let Some((status, len)) = status {
-        encode_response(&mut scratch, status, headers, BodyLength::None, None).map_err(|_| ())?;
+        if !headers.is_empty() {
+            encode_response(&mut scratch, status, headers, BodyLength::None, None)
+                .map_err(|_| ())?;
+        }
         fields.push(Field {
             name: b":status".to_vec(),
             value: status.code().to_string().into_bytes(),
@@ -531,6 +537,8 @@ pub(crate) fn block(
                 sensitive: false,
             });
         }
+    } else if headers.is_empty() {
+        return Ok(Vec::new());
     } else {
         encode_last_chunk(&mut scratch, headers).map_err(|_| ())?;
     }

@@ -125,6 +125,13 @@ fn connected_udp_and_partial_stream_shutdown() {
         let slices = [std::io::IoSlice::new(b"te"), std::io::IoSlice::new(b"st")];
         let n = client.write_vectored(&slices).await.unwrap();
         client.write_all(&b"test"[n..]).await.unwrap();
+        assert_eq!(
+            client
+                .write_vectored(&[std::io::IoSlice::new(b"!")])
+                .await
+                .unwrap(),
+            1
+        );
         client.shutdown(Shutdown::Write).unwrap();
         let mut total = 0;
         while total < bytes.len() {
@@ -133,6 +140,8 @@ fn connected_udp_and_partial_stream_shutdown() {
             total += count;
         }
         assert_eq!(&bytes, b"test");
+        assert_eq!(peer.read(&mut bytes).await.unwrap(), 1);
+        assert_eq!(bytes[0], b'!');
         assert_eq!(peer.read(&mut bytes).await.unwrap(), 0);
     }))
     .unwrap()
@@ -251,6 +260,54 @@ fn wrappers_store_their_future_once_and_drop_it_on_completion() {
         assert_eq!(free.as_mut().await, 2);
         assert_eq!(Arc::strong_count(&held), 1);
     });
+}
+
+// Without test-clock an absolute limit has no timer yet when the operation runs.
+#[test]
+fn both_limits_count_the_time_inside_the_first_poll() {
+    let limit = Duration::from_millis(5);
+    let slow = || {
+        std::future::poll_fn(move |_| {
+            std::thread::sleep(limit * 2);
+            std::task::Poll::<()>::Pending
+        })
+    };
+    let expired = std::task::Poll::Ready(Err(time::Elapsed));
+    let mut cx = Context::from_waker(Waker::noop());
+    let relative = std::pin::pin!(time::timeout(limit, slow()));
+    assert_eq!(relative.poll(&mut cx), expired);
+    let absolute = std::pin::pin!(time::timeout_at(Instant::now() + limit, slow()));
+    assert_eq!(absolute.poll(&mut cx), expired);
+}
+
+#[test]
+fn a_relative_limit_counts_the_first_poll() {
+    // Without test-clock only this limit starts its timer before the operation.
+    let mut limited = std::pin::pin!(time::timeout(
+        Duration::from_millis(5),
+        std::future::poll_fn(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            std::task::Poll::<()>::Pending
+        })
+    ));
+    assert_eq!(
+        limited
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        std::task::Poll::Ready(Err(time::Elapsed))
+    );
+}
+
+#[test]
+fn an_unlimited_operation_can_suspend_and_resume() {
+    let future = async {
+        ritsu::coop::yield_now().await;
+        7
+    };
+    assert_eq!(
+        LocalExecutor::new().run_until(time::timeout_at(None, future)),
+        Ok(7)
+    );
 }
 
 #[test]

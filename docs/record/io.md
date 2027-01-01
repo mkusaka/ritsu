@@ -900,6 +900,28 @@ Tokio rely on the rule in those traits that a pending poll transfers nothing.
 Helpers such as read_exact and write_all call these operations repeatedly. Use
 Transfer or CopyState to resume them after cancellation.
 
+### Checking counts from stream implementations
+
+`append_some` checks both the offered limit and the vector's net growth on
+success. It will not retry `Interrupted` after a length change. The old prefix
+is still the stream's responsibility: inspecting the allocation address would
+reject valid reallocations and would not detect in-place edits. Checking the
+prefix contents would require preserving a copy on each read.
+
+`read_some`, `poll_read_some`, the default `read_append`, `BufReader`,
+`Transfer` and `CopyState` check before using counts as slice bounds or cursor
+increments. TLS checks its ciphertext reads and writes through those helpers;
+WebSocket checks appends and the write cursor. HTTP/1 validates its appends and
+both its buffered write path and client upload cursor. HTTP/2 bounds counts by
+the actual scalar or vectored offer before passing them to the output cursor.
+The compatibility adapters reject oversized counts when passing them between
+trait families. A zero read remains EOF for a nonempty offer and a zero write
+is rejected by the loops that require progress, not by a single-write adapter.
+There is no `sendfile` implementation to validate.
+
+These checks validate counts, not which bytes the stream actually delivered.
+No instruction counts were measured.
+
 ### Loaded epoll placement
 
 Run `python3 scripts/worker-tcp.py --loaded` on Linux. Compare the shared

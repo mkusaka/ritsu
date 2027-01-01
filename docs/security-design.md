@@ -15,7 +15,7 @@ long as it liked, and hold a blocked send past its limit. Both are fixed.
 | [What a program has to do itself](#what-a-program-has-to-do-itself) | Open. Each row has a workaround |
 | [Limits still to come](#limits-still-to-come) | Planned |
 | [Fixed](#fixed) | A test or check for each defect |
-| [Before the planned features](#before-the-planned-features) | Conditions for the new core, limits for each client, HTTP/2 and HTTP/3 |
+| [Before the planned features](#before-the-planned-features) | Conditions for the new core, opt-in limits for each client, HTTP/2 and HTTP/3 |
 
 ## What a program has to do itself
 
@@ -101,10 +101,10 @@ for this page.
 The conditions are in [security at rehearsal](task-core-stage2.md#security-at-rehearsal).
 Three points add to them:
 
-- If `spawn` returns only a handle, it never fails. Then every caller needs a scope with
-  limits around untrusted input. The owner decided that detached work is not cancelled with
-  its connection and that `max_connection_age` stays one hour, so no default scope that
-  does either ships with the replacement. Which limits a connection gets by default is open.
+- If a later `spawn` returns only a handle, preserve fallible submission and
+  require applications to bound work from untrusted input. The switch does not
+  add a default per-connection scope or cancel detached tasks. [Opt-in limits
+  and what remains unbounded](accept-scope.md#what-is-bounded-today) are separate.
 - Started tasks move between workers. Every proof and test that relied on "only the owner
   polls or destroys" needs its new argument first, with Miri and Loom on the moved code.
   The runtime rows on this are checked again. The code has not moved yet.
@@ -112,6 +112,9 @@ Three points add to them:
   core a hidden path of its own. **New core:** open, ritsu-core-proto/Cargo.toml still does.
 
 ### Limits for each connection, and tenants
+
+The [accept-scope prototype](accept-scope.md) is an opt-in design candidate,
+not a planned default. The following rules still apply to limits a server adds.
 
 - **A key must be an authenticated identity.** An address is not one: it is shared behind
   NAT, an IPv6 client owns a /64, and over UDP it can be forged before validation.
@@ -130,8 +133,8 @@ In addition to the [driver tests](http2-design.md#driver-acceptance-tests):
 | --- | --- |
 | One handler for several protocols | It must get the same validated head whatever the protocol. One rule for `:authority`, Host and the name of the certificate, and 421 for a name that the server does not serve (RFC 9113 section 9.1) |
 | Routing on raw paths | `:path` is not limited by the grammar of a request line. Ship an iterator over decoded segments first |
-| Age of a connection | A greatest age, ended with GOAWAY |
-| Work after a reset | A blocking job or a child that the handler started must end with the scope of the stream, or a reset is free work for the peer |
+| Age of a connection | Before exposure, [drain after one hour by default](http2-api.md#limits-that-applications-meet): send GOAWAY, refuse new streams and let admitted streams finish under existing limits |
+| Work after a reset | Cancel the driver-owned stream handler. Detached tasks and already-running blocking jobs can outlive it, so applications must bound and track them explicitly |
 | TLS | A helper that offers `h2` and `http/1.1` together, and a decision on ALPN by default |
 | Compression of responses | Off by default, and never for a response with a credential, since the length of a body with secrets and input of a peer leaks (BREACH) |
 | Fuzzing | A target for the driver, with inputs up to a whole field block |

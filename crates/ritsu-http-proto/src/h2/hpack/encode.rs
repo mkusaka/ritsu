@@ -130,9 +130,16 @@ pub(super) fn encode(block: Block, fields: &[Field], fixed: &Fixed) -> Result<Ve
 ))]
 fn emit(out: &mut Vec<u8>, field: &Field, fixed: &Fixed, never: bool) {
     let mut index = 0;
-    let mut i = 0;
+    // The native response adapter supplies these two ordinary names by default.
+    let mut i = if field.name.as_slice() == b"content-length" {
+        27
+    } else if field.name.as_slice() == b"date" {
+        32
+    } else {
+        0
+    };
     #[cfg_attr(verus_only, verus_spec(invariant
-        i <= 61, index <= i, out@ == old(out)@, field.sensitive ==> never,
+        i <= 61, index <= 61, out@ == old(out)@, field.sensitive ==> never,
         index > 0 ==> fixed@[index - 1].0@ == field.name@,
         decreases fixed.len() - i,
     ))]
@@ -154,6 +161,10 @@ fn emit(out: &mut Vec<u8>, field: &Field, fixed: &Fixed, never: bool) {
                     assert(reference(*fixed, *field, never, out@.skip(old(out).len() as int), (i + 1) as usize));
                 }
                 return;
+            }
+            // Appendix A repeats names only for pseudo-fields.
+            if field.name.first() != Some(&b':') {
+                break;
             }
         }
         i += 1;

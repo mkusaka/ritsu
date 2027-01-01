@@ -75,6 +75,91 @@ fn examples_from_the_rfc() {
 }
 
 #[test]
+fn short_masked_headers_leave_the_next_frame_and_keep_both_limits() {
+    let payload = [42; 125];
+    let mut bytes = encode(
+        Role::Client,
+        &[(true, Opcode::Binary, &payload), (true, Opcode::Text, b"")],
+    );
+    assert_eq!(
+        check_all_splits(Role::Server, &bytes),
+        (
+            vec![
+                Event::Message(Message::Binary(payload.into())),
+                Event::Message(Message::Text(String::new())),
+            ],
+            None,
+            true,
+        )
+    );
+    for (max_frame, max_message, error) in
+        [(124, 125, E::FrameTooBig), (125, 124, E::MessageTooBig)]
+    {
+        let mut limits = limits();
+        limits.max_frame = max_frame;
+        limits.max_message = max_message;
+        // Reject as soon as the length is known, whether or not the key is here.
+        for end in [2, bytes.len()] {
+            assert_eq!(
+                Decoder::new(Role::Server, limits).decode(&mut bytes[..end]),
+                Err(error)
+            );
+        }
+    }
+}
+
+#[test]
+fn complete_short_binary_keeps_the_next_error_and_fragment_state() {
+    let mut bytes = encode(
+        Role::Client,
+        &[
+            (true, Opcode::Binary, b"\0\xff\0\xff"),
+            (true, Opcode::Binary, b""),
+        ],
+    );
+    bytes.extend_from_slice(b"\x89\x00"); // An unmasked ping, after both data messages.
+    let (events, error, _) = check_all_splits(Role::Server, &bytes);
+    assert_eq!(
+        events,
+        [
+            Event::Message(Message::Binary(b"\0\xff\0\xff".to_vec())),
+            Event::Message(Message::Binary(Vec::new())),
+        ]
+    );
+    assert_eq!(error, Some(E::Unmasked));
+
+    let mut fragmented = encode(Role::Client, &[(false, Opcode::Binary, b"part")]);
+    fragmented.extend_from_slice(&bytes);
+    let (events, error, _) = check_all_splits(Role::Server, &fragmented);
+    assert!(events.is_empty());
+    assert_eq!(error, Some(E::UnfinishedMessage));
+}
+
+#[test]
+fn a_complete_short_binary_frame_cannot_follow_a_close_or_an_error() {
+    let binary = b"\x82\x81\0\0\0\0x";
+    let mut decoder = Decoder::new(Role::Server, limits());
+    assert_eq!(
+        decoder.decode(&mut b"\x88\x80\0\0\0\0".to_vec()),
+        Ok((6, Some(Event::Close(None))))
+    );
+    assert!(matches!(
+        decoder.decode(&mut binary.to_vec()),
+        Ok((_, None))
+    ));
+    // One error from the header and one from the payload.
+    for (bytes, error) in [
+        (&b"\x89\x00"[..], E::Unmasked),
+        (b"\x81\x81\0\0\0\0\xff", E::InvalidUtf8),
+    ] {
+        let mut decoder = Decoder::new(Role::Server, limits());
+        for bytes in [bytes, binary] {
+            assert_eq!(decoder.decode(&mut bytes.to_vec()), Err(error));
+        }
+    }
+}
+
+#[test]
 fn control_frames_interleave_with_fragments_at_every_split() {
     for (from, to) in [(Role::Client, Role::Server), (Role::Server, Role::Client)] {
         let text = "a\u{20ac}\u{1f600}".as_bytes();
@@ -268,9 +353,9 @@ fn encoder_refuses_invalid_sequences_without_output() {
 #[test]
 fn mask_phase_is_independent_of_storage_alignment() {
     for start in 0..16 {
-        for len in 0..=33 {
+        for len in 0..=145 {
             for offset in [0, 1, 2, usize::MAX] {
-                let plain = std::array::from_fn::<_, 50, _>(|i| i as u8);
+                let plain = std::array::from_fn::<_, 161, _>(|i| i as u8);
                 let mut bytes = plain;
                 let mut expected = plain;
                 for (i, byte) in expected[start..start + len].iter_mut().enumerate() {

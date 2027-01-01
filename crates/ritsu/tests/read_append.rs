@@ -1,7 +1,7 @@
 //! Reads that append to a vector and writes from several buffers, through every
 //! kind of stream half.
 use ritsu::{
-    io::{AsyncRead, AsyncWrite, TcpListener, TcpStream},
+    io::{append_some, AsyncRead, AsyncWrite, TcpListener, TcpStream},
     time::timeout,
     LocalExecutor,
 };
@@ -102,6 +102,48 @@ fn the_default_leaves_nothing_behind() {
     assert_eq!(out, [1, 7, 7]);
 }
 
+/// Appends and reports numbers of its own.
+struct Claims {
+    change: fn(&mut Vec<u8>),
+    result: Result<usize, io::ErrorKind>,
+}
+impl AsyncRead for Claims {
+    async fn read<'a>(&'a mut self, _: &'a mut [u8]) -> io::Result<usize> {
+        unreachable!()
+    }
+    async fn read_append<'a>(&'a mut self, dst: &'a mut Vec<u8>, _: usize) -> io::Result<usize> {
+        (std::mem::replace(&mut self.change, |_| {}))(dst);
+        std::mem::replace(&mut self.result, Ok(1)).map_err(Into::into)
+    }
+}
+
+#[test]
+fn append_some_rejects_a_count_that_is_not_what_was_appended() {
+    type Case = (&'static str, fn(&mut Vec<u8>), Result<usize, io::ErrorKind>);
+    let cases: [Case; 8] = [
+        ("false progress", |_| {}, Ok(3)),
+        ("false EOF", |dst| dst.push(7), Ok(0)),
+        ("short growth", |dst| dst.extend([7; 2]), Ok(3)),
+        ("extra growth", |dst| dst.extend([7; 3]), Ok(2)),
+        ("over limit", |dst| dst.extend([7; 6]), Ok(6)),
+        ("shrink", Vec::clear, Ok(0)),
+        ("replace with shorter vector", |dst| *dst = vec![7], Ok(1)),
+        (
+            "interrupted growth",
+            |dst| dst.push(7),
+            Err(io::ErrorKind::Interrupted),
+        ),
+    ];
+    for (case, change, result) in cases {
+        let mut claims = Claims { change, result };
+        let mut out = vec![1, 2];
+        let Poll::Ready(Err(error)) = poll_once(append_some(&mut claims, &mut out, 5)) else {
+            panic!("accepted {case}");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{case}");
+    }
+}
+
 #[test]
 fn a_limit_beyond_the_memory_is_an_error() {
     for limit in [usize::MAX, isize::MAX as usize + 1] {
@@ -116,14 +158,14 @@ fn a_limit_beyond_the_memory_is_an_error() {
 
 #[test]
 fn the_default_writes_from_the_first_buffer_with_data() {
-    struct Sink(Vec<u8>);
+    struct Sink(Vec<u8>, usize);
     impl AsyncWrite for Sink {
         async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
             self.0.extend_from_slice(src);
-            Ok(src.len())
+            Ok(src.len() + self.1)
         }
     }
-    let mut sink = Sink(Vec::new());
+    let mut sink = Sink(Vec::new(), 0);
     assert!(!sink.is_write_vectored());
     let parts = [&b""[..], b"ab", b"cd"].map(io::IoSlice::new);
     let written = poll_once(sink.write_vectored(&parts));
@@ -133,4 +175,10 @@ fn the_default_writes_from_the_first_buffer_with_data() {
         Poll::Ready(Ok(0))
     ));
     assert_eq!(sink.0, b"ab");
+    // The count fits the concatenation, but not the slice the fallback gave write.
+    sink.1 = 1;
+    let Poll::Ready(Err(error)) = poll_once(sink.write_vectored(&parts)) else {
+        panic!("accepted a count beyond the first slice");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }

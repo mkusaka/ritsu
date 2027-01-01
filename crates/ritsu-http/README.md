@@ -102,12 +102,13 @@ connection. Requests on one connection are handled strictly in order.
 | CONNECT | 501, then close |
 
 Closing an idle connection races with a request on its way, which HTTP/1.1
-cannot prevent. nginx and hyper close at once, without looking for a request
-that has arrived. This server looks once more, and protects the last response
-for the rest of `drain_timeout`, so a connection that was idle for longer adds
-no delay. nginx offers `keepalive_min_timeout` for a similar purpose. A client
-whose request was lost sees the connection end without a response, and may repeat
-an idempotent one. `Client` does so.
+cannot prevent. A first-byte read that completes in the poll that observes idle
+expiry wins; an elapsed idle timer does not trigger a separate look. Graceful
+shutdown still looks once more for an arrived request. The server protects the
+last response for the rest of `drain_timeout`, so a connection that was idle
+for longer adds no delay. nginx offers `keepalive_min_timeout` for a similar
+purpose. A client whose request was lost sees the connection end without a
+response and may repeat an idempotent one. `Client` does so.
 
 Timeouts cover the wait for a request, the whole head, each body read and
 each write. A request body is limited to 1 MiB by `max_body_bytes`. It must
@@ -287,6 +288,10 @@ of an https origin itself.
 
 - A connection returns to the pool when its response is dropped after the body
   was read to the end. Extra bytes after a response retire it
+- A used connection sends again only if its stream can tell that no input is
+  waiting. Some adapted streams cannot, among them most of those of
+  `ritsu-compat`; over them every request of the pool opens a connection, and a
+  second send on a `ClientConnection` fails
 - A request is repeated once at most, on a new connection, and only if the
   method is idempotent and a reused connection closed before any response byte
 - Redirects are returned unless `max_redirects` allows following them. Only an

@@ -59,13 +59,13 @@ fn exact_frame_and_split_cookie() {
         };
         assert_eq!(tail, &stream[bytes.len()..]);
         assert_eq!(h.method, Method::Post);
-        assert_eq!(h.scheme, "https");
-        assert_eq!(h.target, "/a?q");
-        assert_eq!(h.authority, "example.org");
+        assert_eq!(h.scheme(), "https");
+        assert_eq!(h.target(), "/a?q");
+        assert_eq!(h.authority(), "example.org");
         assert_eq!(h.content_length, Some(2));
-        assert_eq!(h.headers.get_str("cookie"), Some("a=1; b=2"));
-        assert_eq!(h.headers.get_str("x-empty"), Some(""));
-        assert!(!format!("{:?}", h.headers).contains("hidden"));
+        assert_eq!(h.headers().get_str("cookie"), Some("a=1; b=2"));
+        assert_eq!(h.headers().get_str("x-empty"), Some(""));
+        assert!(!format!("{:?}", h.headers()).contains("hidden"));
         let Some((data, None, tail)) = r.receive(tail).unwrap() else {
             panic!()
         };
