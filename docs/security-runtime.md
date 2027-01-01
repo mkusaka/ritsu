@@ -63,12 +63,8 @@ The job `macos` of that run tests `proto` with all features, which builds other
 variants in (a wake slot, a lazy event role, an adaptive lookout). It is not
 evidence for this layout. The same run passed Miri
 (`suites / miri-proto`, both borrow models) on the test files that
-`scripts/check.sh miri-proto` lists. Those leave out the unit tests of the crate
-and, among others, the tests of limits, sockets, readiness and groups of sources.
-Windows was not checked. With `RUST_BACKTRACE=1`, which is not the setting of
-those runs, `hostile_replacement_two_waiters` and `hostile_replacement_three_waiters`
-of ritsu-core-proto/tests/room_loom.rs abort: printing the backtrace of their
-scripted panic overflows the stack of a Loom thread. Both pass without it. `ritsu` does not use the new core yet, so the rehearsal
+`scripts/check.sh miri-proto` listed then. [Miri](#miri) now runs more.
+Windows was not checked. `ritsu` does not use the new core yet, so the rehearsal
 [selectors](audit-rehearsal.md) still apply.
 
 ## Entries
@@ -103,7 +99,7 @@ crates deny `unsafe_code`; the few exceptions are in
 | [async-lock#50](https://github.com/smol-rs/async-lock/pull/50) | A guard gives out its source, so the value drops on another thread | No such accessor. `Mutex<T>` is `Send` only if `T` is, see the same test | not applicable |
 | tokio [2025-0023](https://rustsec.org/advisories/RUSTSEC-2025-0023.html) | Broadcast clones a value in parallel without `Sync` | Receivers share an `Arc<T>` and nothing clones `T`. `Send` needs `T: Sync`, same test | covered |
 | tokio [2021-0124](https://rustsec.org/advisories/RUSTSEC-2021-0124.html), oneshot [2026-0005](https://rustsec.org/advisories/RUSTSEC-2026-0005.html) | Oneshot: send, close and cancelled receive race | Value and waker are behind one `Mutex` (ritsu/src/channel/oneshot.rs, `Shared`), without unsafe code | covered |
-| crossbeam [2018-0009](https://rustsec.org/advisories/RUSTSEC-2018-0009.html), crossbeam [2022-0020](https://rustsec.org/advisories/RUSTSEC-2022-0020.html), crossbeam [2022-0029](https://rustsec.org/advisories/RUSTSEC-2022-0029.html), crossbeam-channel [2020-0052](https://rustsec.org/advisories/RUSTSEC-2020-0052.html), crossbeam-channel [2022-0019](https://rustsec.org/advisories/RUSTSEC-2022-0019.html), crossbeam-channel [2025-0024](https://rustsec.org/advisories/RUSTSEC-2025-0024.html), crossbeam-queue [2022-0021](https://rustsec.org/advisories/RUSTSEC-2022-0021.html), crossbeam-deque [2021-0093](https://rustsec.org/advisories/RUSTSEC-2021-0093.html), ringbuf [2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293.html), heapless [2026-0577](https://rustsec.org/advisories/RUSTSEC-2026-0577.html), [crossbeam#1295](https://github.com/crossbeam-rs/crossbeam/pull/1295) | Queue over raw memory: double drop, zeroed values, weak orderings | `unsafe_code` is denied, and none of the [exceptions](unsafe-sites.txt) is a queue of values. None of these crates is in a lock file. **New core:** Read again: run queues are `VecDeque` under a lock. The cell of a task holds one future or output behind an exclusive right: `there_is_one_right_at_a_time`, `only_the_rights_make_an_access` (ritsu-core-proto/tests/rights.rs), `histories_agree_with_the_model` (ritsu-core-proto/tests/task_history.rs). Models of the orderings: `a_wake_makes_its_data_visible_and_the_handle_gets_the_output`, `abort_races_with_the_last_wake` (ritsu-core-proto/tests/task_loom.rs). task/rights.rs and task/word.rs were not read | not applicable |
+| crossbeam [2018-0009](https://rustsec.org/advisories/RUSTSEC-2018-0009.html), crossbeam [2022-0020](https://rustsec.org/advisories/RUSTSEC-2022-0020.html), crossbeam [2022-0029](https://rustsec.org/advisories/RUSTSEC-2022-0029.html), crossbeam-channel [2020-0052](https://rustsec.org/advisories/RUSTSEC-2020-0052.html), crossbeam-channel [2022-0019](https://rustsec.org/advisories/RUSTSEC-2022-0019.html), crossbeam-channel [2025-0024](https://rustsec.org/advisories/RUSTSEC-2025-0024.html), crossbeam-queue [2022-0021](https://rustsec.org/advisories/RUSTSEC-2022-0021.html), crossbeam-deque [2021-0093](https://rustsec.org/advisories/RUSTSEC-2021-0093.html), ringbuf [2026-0293](https://rustsec.org/advisories/RUSTSEC-2026-0293.html), heapless [2026-0577](https://rustsec.org/advisories/RUSTSEC-2026-0577.html), [crossbeam#1295](https://github.com/crossbeam-rs/crossbeam/pull/1295) | Queue over raw memory: double drop, zeroed values, weak orderings | `unsafe_code` is denied, and none of the [exceptions](unsafe-sites.txt) is a queue of values. None of these crates is in a lock file. **New core:** Read again: run queues are `VecDeque` under a lock. The cell of a task holds one future or output behind an exclusive right: `there_is_one_right_at_a_time`, `only_the_rights_make_an_access` (ritsu-core-proto/tests/rights.rs), `histories_agree_with_the_model` (ritsu-core-proto/tests/task_history.rs). Models of the orderings: `a_wake_makes_its_data_visible_and_the_handle_gets_the_output`, `abort_races_with_the_last_wake` (ritsu-core-proto/tests/task_loom.rs). task/rights.rs and task/word.rs were read on 2027-01-02, see [unsafe code of the task path](#unsafe-code-of-the-task-path-in-the-new-core) | not applicable |
 | spin [2019-0013](https://rustsec.org/advisories/RUSTSEC-2019-0013.html), spin [2023-0031](https://rustsec.org/advisories/RUSTSEC-2023-0031.html), once_cell [2019-0017](https://rustsec.org/advisories/RUSTSEC-2019-0017.html) | Lock or once cell: weak ordering, or a panic in the initializer | `OnceCell` stores into `std::sync::OnceLock` after the initializer has ended (ritsu/src/sync/initialization.rs) | not applicable |
 | [tokio#8542](https://github.com/tokio-rs/tokio/pull/8542) | Semaphore: use after free and lost permit on a panic | `delivery_drop_returns_a_credit_before_exposing_an_owned_permit` (ritsu/src/primitives.rs) | covered |
 | [tokio#1898](https://github.com/tokio-rs/tokio/pull/1898), [tokio#3652](https://github.com/tokio-rs/tokio/pull/3652), [tokio#2135](https://github.com/tokio-rs/tokio/pull/2135), [async-lock#42](https://github.com/smol-rs/async-lock/pull/42) | A cancelled waiter keeps the permit or the notification | `granted_credit_skips_cancelled_waiters_and_cannot_be_stolen`, `concurrent_grant_and_cancellation_conserve_capacity` (ritsu/tests/primitives.rs) | covered |
@@ -186,15 +182,80 @@ crates deny `unsafe_code`; the few exceptions are in
 | rustix [2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486.html), rustix [GHSA-c827-hfw6-qwvm](https://github.com/bytecodealliance/rustix/security/advisories/GHSA-c827-hfw6-qwvm), rustix [GHSA-f5c4-f93f-qm56](https://github.com/bytecodealliance/rustix/security/advisories/GHSA-f5c4-f93f-qm56), rustix [GHSA-86qc-xh4f-cmm7](https://github.com/bytecodealliance/rustix/security/advisories/GHSA-86qc-xh4f-cmm7), rustix [GHSA-2q8x-hw2c-gjj5](https://github.com/bytecodealliance/rustix/security/advisories/GHSA-2q8x-hw2c-gjj5) | Extended attributes, `Dir`, fd sets, clocks and futex wrappers | Locked rustix 1.1.7 has all fixes | not applicable |
 | std [CVE-2018-25008](https://nvd.nist.gov/vuln/detail/CVE-2018-25008), std [CVE-2020-36317](https://nvd.nist.gov/vuln/detail/CVE-2020-36317), std [CVE-2020-36318](https://nvd.nist.gov/vuln/detail/CVE-2020-36318), std [CVE-2021-28876](https://nvd.nist.gov/vuln/detail/CVE-2021-28876), std [CVE-2021-28877](https://nvd.nist.gov/vuln/detail/CVE-2021-28877), std [CVE-2021-28878](https://nvd.nist.gov/vuln/detail/CVE-2021-28878), std [CVE-2021-28879](https://nvd.nist.gov/vuln/detail/CVE-2021-28879), std [CVE-2021-31162](https://nvd.nist.gov/vuln/detail/CVE-2021-31162), std [CVE-2015-20001](https://nvd.nist.gov/vuln/detail/CVE-2015-20001) | Unsound or panic-unsafe std collections | Fixed in std. The measured toolchain is Rust 1.101, the manifests state no minimum version | not applicable |
 
+## Unsafe code of the task path in the new core
+
+Read on 2027-01-02 at `b9519326`: `task.rs`, `task/`, `state.rs`, `local.rs`, `slab.rs`,
+`runtime.rs` without its builder, `runtime/queue.rs`, `runtime/lookout.rs`,
+`runtime/patrol.rs`, `closing.rs`, `closing_steps.rs`, the task limit in
+`scope.rs` and the choice of a queue in `place.rs`. No memory safety defect was
+found. `main` has since changed `source.rs`, `room.rs` and tests of this
+crate, not the files of the task path. The scheduler has no unsafe code. The path has three unsafe places, and
+none rests on reading alone.
+
+| Place | Needs | Who keeps it | Checked by |
+| --- | --- | --- | --- |
+| `unsafe impl<T: Send> Sync for Cell<T>` (task/cell.rs) | At most one `Owned` for a cell at a time | task/rights.rs makes each one right after the operation on the word that hands the cell over, and gives it up before the next | [task_rights](../crates/ritsu-core-proto/proofs/task_rights.rs) proof, under sequential consistency and with a model of the cell and the atomic; `scripts/rights-proof.py`; tests/rights.rs, tests/task_loom.rs, tests/task_history.rs; Miri |
+| `&mut *value` in `Owned::with` (task/cell.rs) | The same, and the cell outlives the access | `with` borrows the right exclusively, and the right borrows the cell | The same |
+| `Pin::new_unchecked` (task.rs) | The future is never moved, and is dropped where it is | `clear_future` assigns over it; `take` moves a stage only once it holds an output; no reference to the future leaves the closure | [Kani harness](../crates/ritsu-core-proto/src/task/kani_pin.rs) for one owner, two polls and one drop, without a handoff or a panic. A handoff between workers and a panicking destructor are only sampled, by Miri on tests/runtime.rs, among them `a_future_that_borrows_from_itself_moves_between_workers`. No proof covers them |
+
+Outside this path the crate has one more unsafe call, `kevent` in
+sys/kqueue.rs, which has native tests and review only, and a raw waker in a test
+of room.rs.
+
+The other questions of the review:
+
+- **A right used twice.** `begin` takes the right with a compare and swap, and a
+  `Runnable` cannot be copied. A state that should not be ends the process.
+- **Wrap of a counter.** The word of a task holds bits and no count. A late
+  wake of a finished task finds DONE. One limit is not checked: a list of tasks
+  numbers them with `u32`, where `u32::MAX` also means "not listed", and the
+  proofs of `admit` and `pin_member` ask for fewer entries than that. It takes
+  2^32 live tasks of one worker.
+- **A panic.** The future is destroyed under `catch_unwind`, and the assignment
+  still leaves an empty stage. The callback `finished` of the scheduler runs no
+  code of a user. Reading only: a panic there is a fault of this crate.
+- **Memory order.** Every operation on the word of a task is SeqCst. The number
+  of a task in its list is Relaxed and reaches a worker through the lock of its
+  queue.
+- **Pinned tasks.** Only their worker runs and destroys them, which the number
+  of a local task in `local.rs` relies on. No proof covers the routing; tests in
+  tests/runtime.rs and tests/limit.rs do.
+
+## Miri
+
+`scripts/check.sh miri-proto` runs both borrow models. Since 2027-01-02 it also
+runs the unit tests of the crate, tests/limit.rs, tests/readiness.rs,
+tests/readiness_check.rs, and from the files with sockets the tests that pass.
+One of them forgets two futures and runs without the leak check. Reduced counts under `cfg(miri)` are
+in the tests. Left out, as seen with the nightly of 2026-12-28 on the Linux
+target:
+
+| Left out | Why |
+| --- | --- |
+| Unit tests `source::polling::attempt_tests` (9) | Miri does not support the `EPOLLPRI` flag of `epoll_ctl` |
+| Unit tests `process::tests` (3) | No `posix_spawn_file_actions_adddup2` or `waitpid` |
+| Unit test `unix::receiver_pressure_is_not_a_sender_drain` | `socketpair` of datagrams is unsupported |
+| Unit test `io::socket_builder`, all of tests/socket_builder.rs and most of tests/split.rs | Miri does not accept an `ioctl` call that they make |
+| The other socket tests of tests/sockets.rs, net.rs, split.rs, hostile_wakers.rs and inspect.rs | The `EPOLLPRI` flag, that `ioctl`, or Unix sockets |
+| Two tests of tests/ritsu_sockets.rs with connections | No `ppoll` |
+| Two tests of tests/ritsu_sockets.rs that end a runtime with waiting sockets | Threads of `ritsu` are still there when the test process ends |
+| `a_waker_that_blocks_does_not_hold_a_ready_task`, `a_waker_that_blocks_does_not_hide_other_tasks` (ritsu-core-proto/tests/net.rs) | They judge real durations, and fail on the clock of Miri |
+| `shutdown_drains_tasks_but_not_the_bytes_of_a_queued_job` | The idle threads of the shared pool outlive the test |
+
+So Miri runs two tests that open a socket, both about errors. Readiness from
+the kernel, connections and child processes have no Miri run. Test files that
+`miri-proto` does not name were not tried here.
+
 ## Limits
 
 - This is a comparison with known bugs, not a search for new ones. Tests show
   the cases they run, not the absence of a race.
 - Not read in full: `pipe`, `priority`, `actor`, `many` and `fair` channels,
   `sync/groups.rs`, `sync/phaser.rs`, `supervisor.rs`, `join_set.rs`, `sim`, the
-  fallback backend on Windows, and in `proto` `duty.rs`, `marks.rs` and `place.rs`. The recheck of the new core read most of `task.rs`, `local.rs`
-  and `source/key.rs`, `task/cell.rs`, `slab.rs`, the registration in `driver.rs` and
-  where `runtime.rs` queues local tasks, not the rest of the scheduler.
+  fallback backend on Windows, and in `proto` `duty.rs` and `marks.rs`. The
+  recheck of the new core also read `source/key.rs` and the registration in
+  `driver.rs`; the [task path](#unsafe-code-of-the-task-path-in-the-new-core)
+  was read later.
 - The changelogs of io-uring and tokio-uring were not read.
 - Fixes of hangs without a described mechanism have no verdict, for example
   tokio #1892, #4867, #8057 and #8408, event-listener #139, async-executor #136
