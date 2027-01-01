@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from defaults import Failure
+from replacement_burst_trial import collect as collect_trial
 from replacement_cost import PMU, futex_wakes, perf_values, thread_deltas
 from replacement_pilot import collect, stat_counts
 
@@ -63,6 +64,27 @@ class BurstCost(unittest.TestCase):
                              ['proto-candidate', 'ritsu', 'tokio'])
             self.assertEqual([call.args[1] for call in counted.call_args_list if call.args[4] == 'scheduler'],
                              ['proto-candidate', 'tokio'])
+
+
+class BurstTrial(unittest.TestCase):
+    def test_covers_four_cells_and_keeps_held_miss(self):
+        def timing(case, *_args, **_kwargs):
+            return dict(replies=50_000, max_us=100, per_second=5000, client_lag_us=10,
+                        near=.8 if case[0].startswith('burst') else .01)
+
+        def help_probe(*_args, probes):
+            arm, _ = probes[0]
+            return [('help-one-cpu', arm, 200, {'held_p99_us': 3001 if arm == 'reuse-steal' else 2000})]
+
+        with tempfile.TemporaryDirectory() as path, \
+             patch('replacement_burst_trial.b.socket_sample', side_effect=timing) as untraced, \
+             patch('replacement_burst_trial.count_sample', return_value=(50_000, {'alloc_ops': 1})) as counted, \
+             patch('replacement_burst_trial.help_rows', side_effect=help_probe):
+            out = Path(path)
+            self.assertTrue(collect_trial(out, out, ([0, 2], [1, 3]), 1, 'reuse-steal'))
+            self.assertEqual(untraced.call_count, 4 * 5 * 4)
+            self.assertEqual([call.args[1] for call in counted.call_args_list], ['proto-candidate', 'reuse-steal'])
+            self.assertIn('exceeds 3000 us', (out / 'failures.log').read_text())
 
 
 class HelpPlacement(unittest.TestCase):

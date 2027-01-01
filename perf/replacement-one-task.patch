@@ -1,0 +1,36 @@
+--- a/crates/ritsu-core-proto/src/runtime.rs
++++ b/crates/ritsu-core-proto/src/runtime.rs
+@@ -1078,12 +1078,13 @@
+     }
+
+     /// Take half of the movable tasks of another worker, or its only one.
+-    fn steal(&self, thief: usize, victim: usize) -> bool {
++    fn steal(&self, thief: usize, victim: usize, ordinary: bool) -> bool {
+         let mut locked = self.workers[victim].lock();
+         if !locked.has_offer(&self.driver.duty) {
+             return false;
+         }
+-        let taken = locked.queue.take_half(self.haul);
++        let cap = if ordinary && locked.queue.movable() <= 4 { 1 } else { self.haul };
++        let taken = locked.queue.take_half(cap);
+         // The last one ends the offer.
+         locked.has_offer(&self.driver.duty);
+         drop(locked);
+@@ -1112,7 +1113,7 @@
+             while offers != 0 {
+                 let peer = offers.trailing_zeros() as usize;
+                 offers &= offers - 1;
+-                if self.steal(me, peer) {
++                if self.steal(me, peer, true) {
+                     return true;
+                 }
+             }
+@@ -1142,7 +1143,7 @@
+             let turns = self.workers[peer].turns.load(Relaxed);
+             let stuck = patrol::note_turn(&mut own.seen[peer], turns);
+             if stuck || idle {
+-                self.steal(own.me, peer);
++                self.steal(own.me, peer, false);
+             }
+             if !stuck && !idle {
+                 if self.level {

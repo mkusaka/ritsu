@@ -47,6 +47,9 @@ def build_immediate(scratch, *, with_counts=True):
 
 
 def server_command(arm, scratch, counted=False):
+    trial = scratch / arm / ('counts' if counted else 'timing')
+    if trial.is_file():
+        return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', trial, 'proto']
     if arm == IMMEDIATE:
         return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / ('immediate-counts' if counted else 'immediate-timing'), 'proto']
     if arm == b.CANDIDATE and (scratch / 'timing').exists():
@@ -173,11 +176,13 @@ def count_sample(case, arm, cpus, scratch, tool, raw, *, pmu=(), validate=False)
     return replies, {**values, **arrivals}
 
 
-def help_rows(out, scratch, server_cpus):
+def help_rows(out, scratch, server_cpus, *, probes=None):
     from swap_checks import help_sample
 
-    for arm, exe in ((b.CANDIDATE, 'probe'), (IMMEDIATE, 'immediate-probe')):
-        command = ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / exe, 'proto']
+    if probes is None:
+        probes = ((b.CANDIDATE, scratch / 'probe'), (IMMEDIATE, scratch / 'immediate-probe'))
+    for arm, exe in probes:
+        command = ['env', 'PROTO_CANDIDATE_LAYOUT=shared', exe, 'proto']
         for scene in b.BLOCKED_HELP:
             yield scene, arm, b.RESCUE_STARTS, b.rescue_probe(scene, arm, server_cpus, command=command)
         row = help_sample(command, None, server_cpus[:1], b.WORKERS, b.HELP_BLOCKS, out / f'{arm}-held.log')

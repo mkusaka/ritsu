@@ -52,7 +52,7 @@ on:
       replacement_pilot:
         description: Diagnose attempt 1 or pilot changes; never a gate
         type: choice
-        options: [none, counts, burst-cost, pilot, help]
+        options: [none, counts, burst-cost, reuse-steal, one-task, pilot, help]
         default: none
 permissions:
   contents: read

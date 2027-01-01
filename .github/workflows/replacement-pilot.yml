@@ -53,7 +53,11 @@ jobs:
             perf version
             if [[ "$GROUP" == burst-cost ]]; then valgrind --version; fi
           } > environment.txt
-          python3 perf/replacement_pilot.py "$GROUP" --host "$HOST" --out results
+          case "$GROUP" in
+            reuse-steal|one-task) script=replacement_burst_trial.py ;;
+            *) script=replacement_pilot.py ;;
+          esac
+          python3 "perf/$script" "$GROUP" --host "$HOST" --out results
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

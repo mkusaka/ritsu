@@ -1,0 +1,22 @@
+--- a/perf/baseline/src/bin/server.rs
++++ b/perf/baseline/src/bin/server.rs
+@@ -27,6 +27,10 @@
+ #[path = "server/quota_trace.rs"]
+ mod quota_trace;
+
++#[cfg(feature = "proto-counters")]
++#[global_allocator]
++static PILOT_ALLOC: &stats_alloc::StatsAlloc<std::alloc::System> = &stats_alloc::INSTRUMENTED_SYSTEM;
++
+ const SLICE: Duration = Duration::from_micros(100);
+ const BLOCK: Duration = Duration::from_millis(50);
+
+@@ -98,6 +102,8 @@
+             }
+             #[cfg(feature = "proto-counters")]
+             "counts" => {
++                let stats = PILOT_ALLOC.stats();
++                println!("count alloc_ops {}", stats.allocations + stats.reallocations);
+                 for (name, value) in ritsu_core_proto::runtime::counts() {
+                     println!("count {name} {value}");
+                 }
