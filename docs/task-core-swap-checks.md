@@ -297,7 +297,41 @@ HTTP/1.1 with only the alarm path moved into the fixed public overlay. The
 screen requires ≤2.7 calls per 1 ms sleep and ≤6.8 per request; 2.1 and 6.2 are
 stretch goals. In both echo cells require zero timer arms and no increase
 outside the same-host before arm's three-repeat spread. Require every held
-probe p99 ≤3 ms with no lost work and actual half-CPU throttling. A missing arm or control gives no verdict. This is not stage 1.
+probe p99 ≤3 ms with no lost work and actual half-CPU throttling. A missing
+arm or control gives no verdict. This is not stage 1.
+
+**Result:** [six free hosts](https://github.com/mkusaka/ritsu/actions/runs/53209767988)
+at `af74facc` (Rust 1.101.0) rejected the event-cover trial. Each entry is
+x86-64 / ARM64. Call and CPU columns are medians of the three host medians;
+last service is the latest observed task resumption after its deadline across
+all nine 1,000-sleep samples per architecture, not a bound on native service.
+
+| Alarm policy | Calls / 1 ms sleep | Calls / HTTP request | CPU µs / sleep | Latest service, µs late |
+| --- | ---: | ---: | ---: | ---: |
+| Registration attendance | 4.134 / 4.102 | 7.194 / 7.220 | 20.044 / 10.015 | 1,028 / 992 |
+| Deadline-aware lookout | 5.538 / 5.402 | 5.216 / 5.222 | 15.947 / 6.954 | 72 / 32 |
+| Private timed bell | Not built | — | — | Missing handoff can add 8,999 µs in the model |
+| Event wait with handoff | 8.302 / 7.362 | 5.228 / 5.230 | 27.847 / 11.573 | 308 / 54 |
+| Present core (control) | 2.104 / 2.102 | 6.216 / 6.214 | 8.887 / 3.520 | 115 / 39 |
+| Tokio (control) | 3.032 / 3.028 | — | 10.272 / 4.240 | 1,276 / 1,181 |
+
+The event-cover sleep calls ranged from 7.800–8.630 / 7.212–8.130 by host.
+The timerfd cost stayed at one arm per sleep on every host; median futex
+calls rose 3.372 → 5.682 / 2.994 → 4.884, and epoll waits also rose. These
+counts do not tell which futex call sites account for the increase. The
+trial cost 1.058–1.774× deadline-aware CPU/sleep across the six paired
+hosts and 1.862–3.423× present. The HTTP overlay was under 6.8 on all six
+hosts, but six of twelve host echo comparisons exceeded the before repeat
+spread (by at most 0.021 calls/reply), despite zero timer arms. Held p99
+peaked at 2.002 ms on one CPU and 1.929 ms at half quota, with no losses.
+
+**Recommendation:** use deadline-aware attendance as the next comparison,
+not as a freeze choice. It used less CPU/sleep than event-cover on all six
+hosts and than registration attendance on five of six, kept HTTP within
+the limit, and had the lowest latest observed wake on both architectures
+among the moving-core arms. It still misses 2.7 calls/sleep. The only
+measured arm within both count limits was the present core. The failed
+trial and the unbuilt private-bell decision stay in the record.
 
 ### Rule of the free runners
 

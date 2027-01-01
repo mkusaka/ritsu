@@ -203,7 +203,7 @@ for a checked shared pinned slot with in-place cleanup on every exit, or a
 safe way to amortize the allocation. None of these trials went to timing.
 
 
-For the full procedure and compiler observations, see the [archived task-cell review](https://github.com/mkusaka/ritsu/blob/d13c00e3/docs/task-core-prototype.md#task-cell-comparison-2027-01-02). The final-waker and suspended self-borrow tests are carried here; none of the trial implementations is included.
+For the full procedure and compiler observations, see the [archived task-cell review](https://github.com/mkusaka/ritsu/blob/ff6df953/docs/task-core-prototype.md#task-cell-comparison-2027-01-02). The final-waker and suspended self-borrow tests are carried here; none of the trial implementations is included.
 
 ### Pins in Verus
 

@@ -5754,3 +5754,24 @@ box handoff. These are counts, not a timing verdict. The erased Verus cell misse
 implicit drop at last release. The four control `task_history` tests passed under
 strict-provenance Miri with both borrow models; they do not prove pinning. Can a shared
 pinned slot carry exclusive access and in-place cleanup all the way to last release?
+
+## 2027-01-02 — Reject the event-waiter alarm cover trial
+
+The unfrozen branch incorporated the out-of-lock steal buffer (`46c693e2`),
+new-core audit (`ba578871`), task-cell review without its trial code (`ff6df953`)
+and main at `82d49303` (`b87043e8`). `affected` passed 52/52 at `af74facc`.
+The extra Loom rest-handoff control at `a368ab97` passed with the original
+alarm controls; `affected` passed 33/33 there. The integrated local
+`bash scripts/check.sh` passed: 2,880 workspace tests passed (five skipped),
+all seven expected h2spec differences matched, 227/227 proof checks passed,
+and Kani accepted the harnesses and rejected the controls. The alarm model
+assumes that a scheduled handoff and committed wait can serve at their
+deadline. Neither the model nor the native and Shuttle tests bound timings.
+
+The [six-host pilot and four-way decision](task-core-swap-checks.md#event-waiter-alarm-cover-pilot)
+keep the original controls and limits. Event-waiter cover kept HTTP counts
+and held help below their limits but increased sleep calls and CPU on every
+host versus deadline-aware attendance. Zero echo timer arms does not show
+unchanged echo calls. Next: keep deadline-aware attendance as the comparison,
+find a cheaper alarm handoff, and do not freeze or start replacement work on
+this evidence. The Xeon tail and ARM64 burst CPU remain separate questions.
