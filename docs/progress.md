@@ -4621,3 +4621,13 @@ Focused macOS runs tried both restored runtime inventories. Three new tests
 reject their exact swaps, and eight mutations fail source-order checks,
 four added here. These are generated swaps, tests and source controls, not
 proofs of callback order. Next: check the repartition with the full Linux suites.
+
+## 2027-01-01 — All seven Linux swap parts
+
+[All 14 shard artifacts](checking.md#full-linux-swap-campaign) reconcile
+against the scanner's 340 candidates. Eight previously unlisted swaps now
+fail behavioral tests, and 26 have documented dispositions. The event-role
+regression needed a parked-worker precondition and read-only descriptors
+to distinguish the two orders on Linux. The TLS fuzz harness is inherited
+from main. The regression trials are tests of exact mutations, not proofs;
+next, run Full Checks on the integrated branch.

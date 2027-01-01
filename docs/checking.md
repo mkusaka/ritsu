@@ -223,6 +223,44 @@ python3 scripts/swap-calls.py run crates/ritsu/src/runtime.rs -- \
   --test spawn --test stealing --test worker_cleanup --test future_set
 ```
 
+### Full Linux swap campaign
+
+[Part 1](https://github.com/mkusaka/ritsu/actions/runs/53132515025) reported
+one new survivor in each core. The parked-worker test above rejects the
+prototype swap on Linux as well as macOS. On the present core, a new test
+observes the stream word from the reader's inline wake: the read report must
+clear the drained bit before waking it. Linux passed the original and
+restored cases (exit 0) and rejected the reversed order (exit 101).
+
+Parts [0](https://github.com/mkusaka/ritsu/actions/runs/53138262881),
+[2](https://github.com/mkusaka/ritsu/actions/runs/53138267650),
+[3](https://github.com/mkusaka/ritsu/actions/runs/53138271167),
+[4](https://github.com/mkusaka/ritsu/actions/runs/53138274834),
+[5](https://github.com/mkusaka/ritsu/actions/runs/53138278395) and
+[6](https://github.com/mkusaka/ritsu/actions/runs/53138281973) use the same
+scanner and production inputs. The merge of `317bd740` brings in the TLS
+stream fuzz-harness correction but does not change any candidate or shard.
+The artifacts report all 340 candidates: 79 failed tests, 15 hangs, 109
+unviable and 137 survivors. Of 34 previously unlisted swaps, eight are now
+rejected by tests and 26 have reasons in the
+[survivor inventory](mutation-gaps.txt). No wall-time cutoff was counted as
+a survivor. The budget reset before dropping a task lost its exception:
+`a_task_that_is_cut_off_without_units_has_them_in_its_destructor` caught it.
+
+The other six exact swaps rejected locally cover the three fresh `Room::take`
+dispositions (success after a missed fast path, a closed room, and exhausted
+tickets), two descriptor deregistration orders, and scope admission
+cancellation. Each original and restored test passed on Linux (exit 0),
+each mutant failed its assertion (exit 101); the unmodified tests also ran
+on macOS. One restored Docker trial reused the mutated binary. Cleaning
+only the isolated test package before every replay forced distinct builds.
+
+Repeated swap lines can attach the following source line to their inventory
+key. The lookout's harmless copy and atomic-hint scan are now distinct from
+its rescued-batch detachment and callback. The same distinction keeps the
+known harmless room-wait and final-unlock swaps from covering other swaps
+that hung in the campaign.
+
 ### Callback order results
 
 The [Linux recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)

@@ -703,3 +703,31 @@ impl Drop for Sleep {
         self.cancel();
     }
 }
+
+#[cfg(all(test, unix, not(ritsu_model), not(miri)))]
+mod tests {
+    use super::*;
+    use std::{os::unix::net::UnixStream, sync::mpsc, task::Wake};
+
+    #[test]
+    fn final_removal_unlists_the_source_before_waking() {
+        struct Observe(Owner, mpsc::Sender<usize>);
+        impl Wake for Observe {
+            fn wake(self: Arc<Self>) {
+                self.1.send(self.0.count_sources()).unwrap();
+            }
+        }
+        let runtime = runtime::Builder::new(1).build().unwrap();
+        let (fd, _peer) = UnixStream::pair().unwrap();
+        fd.set_nonblocking(true).unwrap();
+        let socket = Io::new(fd);
+        runtime.block_on(async { socket.watch_if_possible().unwrap() });
+        let place = socket.place.get().unwrap();
+        let (send, seen) = mpsc::channel();
+        assert_eq!(place.home.count_sources(), 1);
+        let waker = Waker::from(Arc::new(Observe(place.home.clone(), send)));
+        assert!(place.readiness.wait_alone(Side::Read, waker));
+        drop(socket);
+        assert_eq!(seen.try_recv(), Ok(0));
+    }
+}
