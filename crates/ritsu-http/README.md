@@ -406,6 +406,9 @@ direction once and then waits in the one that moved last, switching after 2 to
 and a dropped write accepted no bytes, and where a read can finish while output
 is blocked. Ritsu sockets qualify. A stream that sends blocked output before
 reading, as some TLS implementations do, can still stall.
+`ConnectionConfig::write_stall_timeout` bounds inactivity in both directions
+while writing. It does not limit a productive upload or time spent waiting for
+its body source.
 
 ## Current limits
 

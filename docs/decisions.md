@@ -502,6 +502,7 @@ row itself only when new evidence confirms or refines it.
 | 0468 | 2027-01-02 | Give both data inputs first polls in the Mini-Redis subscription loop | adopted | The command-first loop returned two command replies ahead of an already queued publication, so the port gives the other input first poll after every completed command or publication without changing Ritsu's select order. | [Flood test](mini-redis-port.md#follow-up) |
 | 0469 | 2027-01-02 | Separate owned and borrowed cursor writes | open | Two names let a borrowed copy use one cursor job and preserve the owned path without a byte copy. | [Caller comparison](api-review.md#five-first-programs-ranked-proposals) |
 | 0470 | 2027-01-02 | Use a typed HTTP timeout phase | open | Eight protocol phases retain their display text while `Application` keeps dependency labels distinct from protocol errors. | [Phase comparison](api-review.md#five-first-programs-ranked-proposals) |
+| 0471 | 2027-01-02 | Name the HTTP client's write stall limit separately | open | The 30-second default counts inactivity in both directions, not the duration of any one write or the upload. | [Client and server limits](api-review.md#owner-choices) |
 
 ## Core experiment decisions by branch
 

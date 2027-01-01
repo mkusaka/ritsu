@@ -41,7 +41,7 @@ pub struct ConnectionConfig {
     pub body_timeout: Duration,
     /// Longest time with a blocked write and no progress in either
     /// direction. Waiting for a streamed request body has no limit.
-    pub write_timeout: Duration,
+    pub write_stall_timeout: Duration,
 }
 impl Default for ConnectionConfig {
     fn default() -> Self {
@@ -49,7 +49,7 @@ impl Default for ConnectionConfig {
             limits: Limits::default(),
             response_timeout: Duration::from_secs(30),
             body_timeout: Duration::from_secs(30),
-            write_timeout: Duration::from_secs(30),
+            write_stall_timeout: Duration::from_secs(30),
         }
     }
 }
@@ -373,7 +373,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
     }
 
     async fn receive(&mut self, read: bool) -> Result<Option<usize>, Error> {
-        let limit = self.config.write_timeout;
+        let limit = self.config.write_stall_timeout;
         let Self {
             io,
             upload,

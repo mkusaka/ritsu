@@ -291,7 +291,7 @@ fn client_timeout_is_per_response_piece_and_does_not_age_the_upload() {
     ]);
     let mut config = ConnectionConfig::default();
     config.response_timeout = piece;
-    config.write_timeout = piece;
+    config.write_stall_timeout = piece;
     config.body_timeout = piece;
     TestClock::new().run_until(&LocalExecutor::new(), async {
         let mut client = ClientConnection::new(script, config);

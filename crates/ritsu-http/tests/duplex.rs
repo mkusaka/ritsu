@@ -324,7 +324,7 @@ fn response_timeout_starts_after_the_request_is_flushed() {
 #[test]
 fn blocked_writes_time_out_but_a_slow_source_does_not() {
     let mut config = ConnectionConfig::default();
-    config.write_timeout = Duration::from_millis(20);
+    config.write_stall_timeout = Duration::from_millis(20);
     config.response_timeout = Duration::from_millis(20);
     within(async {
         let (near, _far) = pipe(100);
@@ -378,7 +378,7 @@ fn streamed_requests_reuse_a_pooled_connection() {
 fn a_stalled_upload_looks_for_an_early_response_before_failing() {
     use ritsu::coop::{checkpoint, yield_now, DEFAULT_BUDGET};
     let mut config = ConnectionConfig::default();
-    config.write_timeout = Duration::ZERO;
+    config.write_stall_timeout = Duration::ZERO;
     within(async {
         for spent in 0..=DEFAULT_BUDGET {
             let (mut script, _) = Script::text(OK);
@@ -428,7 +428,7 @@ fn interrupted_output_does_not_restart_the_write_timeout() {
     }
 
     let mut config = ConnectionConfig::default();
-    config.write_timeout = Duration::from_millis(20);
+    config.write_stall_timeout = Duration::from_millis(20);
     config.response_timeout = Duration::from_millis(20);
     for flush in [false, true] {
         let until = Instant::now() + Duration::from_millis(300);
@@ -505,7 +505,7 @@ fn an_already_available_response_wins_despite_one_interrupted_read() {
 
     within(async {
         let mut config = ConnectionConfig::default();
-        config.write_timeout = Duration::ZERO;
+        config.write_stall_timeout = Duration::ZERO;
         for interruptions in [0, 1, 2, 4] {
             let (stream, output) = Script::new(
                 [Step::Miss] // The peer has not replied on the probe after the head write.
@@ -568,7 +568,7 @@ fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
     }
 
     let mut config = ConnectionConfig::default();
-    config.write_timeout = Duration::from_millis(10);
+    config.write_stall_timeout = Duration::from_millis(10);
     for interrupts in [0, 1, 2, 3, 50, 1000] {
         within(async {
             let stream = Opens {

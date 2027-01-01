@@ -178,7 +178,7 @@ fn timeouts_and_cancellation_retire_the_connection() {
     let mut config = ConnectionConfig::default();
     config.response_timeout = short;
     config.body_timeout = short;
-    config.write_timeout = short;
+    config.write_stall_timeout = short;
     within(async {
         let mut c = ClientConnection::new(Script::new([Step::Stall]).0, config.clone());
         let result = c.send(&Method::Get, "/", &host(), b"").await;
