@@ -256,6 +256,53 @@ two depths, respectively, and 70 and 88 of 100 candidate rounds. Do not use
 those results as a depth comparison. Stage 1 did not pass; no stage 2 or
 paid runs were started.
 
+### Counts and immediate-wake pilot after attempt 1
+
+The untraced timing artifacts explain where to look, not why. On ARM64 `burst-5000-64`,
+all ten host CPU medians and 96 of 100 matched rounds exceeded 1.03× present.
+Each arm completed 50,000 replies per round; the near-arrival share stayed
+about 0.80 and the client was no later in the slower arm. On x86-64
+`single-5000-64`, five of ten host p99 medians and 59 of 100 matched rounds
+exceeded 1.10× present. All four Xeon 6975P-C hosts and one of the two EPYC
+9V45 hosts missed; host-median p50 stayed within 2% on those five hosts.
+The same 64-connection cell on ARM64 was 0.962× (one of 100 individual rounds
+above 1.10); 0.973× was the one-connection median. These artifacts have no
+scheduler or kernel event counts. Do not infer a syscall mechanism from CPU
+or a CPU model mechanism from the host correlation.
+
+**Count comparison, recorded before the new runs.** Reproduce both cells
+with checked replies on Linux x86-64 and ARM64, on the same hosts and
+placement for present and unchanged `a7e91fa6` product code. Compare
+unprofiled scheduler counts with separate strace and perf stat processes;
+never use traced latency. Count scheduler calls, moves, worker sleeps,
+lookout wakes/rests, context switches, and syscalls by name per reply.
+For the fixed core, there is no comparable instrumented move or lookout
+counter. The public [count gate](https://github.com/mkusaka/ritsu/blob/exp/core-switch/docs/task-core-step1.md#public-count-gate)
+reported 4.102 vs a 2.7 budget for a 1 ms sleep and 7.200 vs 6.8 for HTTP.
+Those are different workloads and budgets, not matched controls or a
+breakdown of the extra calls. A related wait mechanism needs a matching
+increase in wait/wake calls, not merely equal totals.
+
+**Only pilot design: immediate delivery calls.** Reverse the production
+runtime part of `0ccb8410` back to the behavior of `1fc174c3`, preserving
+all other product code, watch settings and the post-nap repair. On each
+of three hosts per architecture, rotate present, Tokio, unchanged and
+immediate arms through both cells; use five untraced 10 s rounds, and at
+least four valid common rounds per host. Report on all three qualified
+hosts. For ARM64 bursts the earlier cut report predicts about **+0.10
+calls and +0.10 event-queue writes per reply** when reversed. For x86-64
+singles, predict **at least +0.01 call per reply** if delayed spare-work
+wakes plausibly explain the affected hosts, and at least a **10% p99
+reduction** against unchanged on a host that reproduces the tail. If the
+host mix does not reproduce the original tail, leave that comparison open.
+The wake goes out during delivery rather than at the next turn, so a later
+blocking callback cannot defer that already-offered work to the lookout's
+roughly 20 ms help window. A lone unoffered task still needs the same
+post-nap patrol or lookout. Predict no more than a 10% help p99 increase
+in the report-only first and series blocked-worker probes. The wake order
+is not a wall-clock promise. The pilot can select a design only; it cannot
+pass a gate.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

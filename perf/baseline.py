@@ -567,7 +567,7 @@ def load_client(cpus, address, conns, payload, load, window, trace=None):
     return defaults.Child(cpus, *command, f"tcp:{address}", conns, payload, load, WARM, window)
 
 
-def socket_sample(case, runtime, cpus, quota=None, *, trace=None, settings=()):
+def socket_sample(case, runtime, cpus, quota=None, *, trace=None, settings=(), server_command=None):
     from swap_checks import quota_command, quota_stats, rates, snapshot
 
     _, conns, payload, load, mode = case
@@ -577,7 +577,7 @@ def socket_sample(case, runtime, cpus, quota=None, *, trace=None, settings=()):
     own, workers = placed(runtime, cpus[0])
     try:
         counted = trace is not None and is_prototype(runtime)
-        command = program("server", runtime, counters=counted, trace=trace is not None or bool(settings))
+        command = server_command or program("server", runtime, counters=counted, trace=trace is not None or bool(settings))
         if trace is not None:
             settings = (*settings, f"QUOTA_TRACE_DIR={trace.path}")
         if settings:
@@ -711,13 +711,13 @@ def capacity_report(root):
         print(f"**{scenario}: {'qualified subject to checks' if passed else 'no verdict'}**\n")
 
 
-def rescue_probe(scene, runtime, cpus, counters=False):
+def rescue_probe(scene, runtime, cpus, counters=False, *, command=None):
     own, workers = placed(runtime, cpus)
     if workers != 2:
         raise defaults.Failure("blocked-worker help requires two workers")
     prefix = ["taskset", "-c", ",".join(map(str, own))] if own else []
-    text = run(*prefix, *program("probe", runtime, counters=counters), BLOCKED_HELP[scene],
-               RESCUE_STARTS, timeout=120)
+    command = command or program("probe", runtime, counters=counters)
+    text = run(*prefix, *command, BLOCKED_HELP[scene], RESCUE_STARTS, timeout=120)
     p50, p99, p999, looks, calls = map(float, text.strip().split(","))
     if not 0 < p50 <= p99 <= p999 < math.inf:
         raise defaults.Failure(f"invalid rescue percentiles: {text.strip()}")
