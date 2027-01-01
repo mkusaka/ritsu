@@ -66,8 +66,10 @@ rows show behaviour that the owner did not adopt: detached work is not cancelled
 with its connection, and `max_connection_age` stays one hour. "Peer ownership and
 disconnect" and "Connection deadline" are therefore not evidence for a default.
 The owner also decided that `try_spawn` returns `Full` while free places are
-promised to waiters: `lib: an_idle_receiver_holds_only_its_own_seat` and
-`room_loom: retry_return_drop_and_immediate_submission_cannot_steal` pass.
+promised to waiters. In the prototype,
+`limit: waiting_spawns_are_served_in_order_and_pass_a_place_on` refuses such a
+spawn, and `lib: an_idle_receiver_holds_only_its_own_seat` checks the same for
+a place.
 
 | Row | Present check | Prototype counterpart and result |
 | --- | --- | --- |

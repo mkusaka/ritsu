@@ -109,7 +109,7 @@ Three points add to them:
   polls or destroys" needs its new argument first, with Miri and Loom on the moved code.
   The runtime rows on this are checked again. The code has not moved yet.
 - `ritsu-core-proto` enables `internals` of `ritsu` for whoever depends on it. Give the
-  core a hidden path of its own.
+  core a hidden path of its own. **New core:** open, ritsu-core-proto/Cargo.toml still does.
 
 ### Limits for each connection, and tenants
 
