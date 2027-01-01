@@ -54,9 +54,9 @@ memory.
 | --- | --- | --- |
 | 1 | Bound the shutdown of HTTP services and the demo | Done. The limit of 100 ms holds on Linux (3 ms at worst) and macOS (37 ms) |
 | 2 | One [performance baseline](baseline.md) against Tokio, smol and Go | Done, and CI guards the counts. The HTTP rows of the [optimization list](optimization.md) are done as well, except the accept path |
-| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built, see the [report](task-core-report.md). Its missed limits are measured again, and its conditions are worked on |
+| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built; see the [report](task-core-report.md) and the [replacement candidate's status](status.md#the-new-task-core) |
 | 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests | On main. Types without a specification remain in the list of its gate |
-| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | Reduce periodic checks under light load while preserving p99 and blocked-worker help. See the [next experiments](task-core-shards.md#next-experiments) |
+| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | A candidate exists. Its replacement screens have not begun; see [open conditions](status.md#the-new-task-core) |
 | 5 | Stage 2: replace the present core directly, in one range of commits that can be reverted, see the [plan](task-core-stage2.md). No second backend beside it | After the [conditions](task-core.md#conditions-for-replacing-the-present-core) are met. The owner decides |
 | 6 | Delete what only the present core used | With step 5 |
 
@@ -117,7 +117,7 @@ The [design review](security-design.md) compares the code with these rules.
 | Every resource that a client can hold has a limit and a deadline by default | Tests that exceed each limit. Unlimited is an explicit choice |
 | Cancellation at any await loses and repeats nothing, or the type says otherwise | Cancellation injection |
 | Dependencies are checked for advisories, licenses and sources | cargo-deny in CI |
-| Problems can be reported in private | SECURITY.md before the first release |
+| Problems can be reported in private | [Security policy](../SECURITY.md) |
 
 These rules shape the design. The prototype of the task core must follow them. Its
 [requirements](task-core.md) are written down in advance.
@@ -166,7 +166,7 @@ puts shipped behavior ahead of further abstract clients.
 
 The macOS driver now uses [kqueue](io.md#macos-readiness), which removes the
 cost of idle connections found in the same review. Track macro and include
-growth in production sources during items 1 to 4. It makes review harder.
+growth in production sources; it makes review harder.
 
 ### Usability backlog
 
@@ -309,7 +309,7 @@ clients need a stable interface and its dependency direction is clear.
 | 3 Runtime performance | Parallel with phase 2. [Targeted wakes](fanout.md) and [metadata reuse](recycler.md) exist | Cold-path measurements, safe reclamation evidence and a documented keep or reject decision on each queue or storage candidate |
 | 4 Native I/O | Independent primary track. [Readiness](io.md), blocking pool, [simulation](completion.md) and optional [Linux ring](uring.md) exist | A common operation contract, native and fallback conformance, verified ownership through teardown |
 | 5 Runtime completeness | Owned task groups and basic timeouts exist | Cancellation-safe composition, timers, scopes, process and signal handling, diagnostics and clean shutdown under load |
-| 6 Protocols | Future work above stable byte I/O | Runtime-independent HTTP/1.1 client and server with framing and incremental parsing checks before multiplexed protocols |
+| 6 Protocols | HTTP/1.1, TLS and WebSocket exist; native HTTP/2 is private and HTTP/3 is experimental | [Protocol proofs](proof-roadmap.md#security-and-isolation-first) and [release gates](one-zero.md) |
 | 7 Production readiness | Collect evidence from phase 1 onward | Published support matrix, versioned APIs, reproducible application and soak results, explicit residual risks and proof coverage |
 
 ### Logical module boundaries
@@ -431,12 +431,10 @@ allocations per 8,192 tasks. Fresh includes one new executor per batch of
    task, excluding executor setup and user allocations. Report exceptions
    and retained memory. Verify address stability for pinned non-Send futures,
    owner-thread destruction and last-waker release on another thread.
-3. The optional [inline worker](runtime.md) adds one trusted Pin projection to
-   the Strong, BoxQueue and Linux SQ boundaries. A private Arc allocation,
-   a unique runner and in-place destruction preserve the pinned address.
-   Keep this opt-in pending a proof of aliasing and destruction. Exercise
-   cancellation, panic, and worker migration in Miri and Loom.
-   Never trade a stale-waker bug or unbounded retention for the target.
+3. The optional inline worker was removed; see the [backend decision](decisions/0005-worker-backends.md).
+   Any new trial must check aliasing and destruction, including cancellation,
+   panic and migration. Never trade a stale-waker bug or unbounded retention
+   for the target.
 
 ## Component backlog
 

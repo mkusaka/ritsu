@@ -476,6 +476,7 @@ row itself only when new evidence confirms or refines it.
 | 0442 | 2027-01-01 | Require a confirmed observation for idle checkout without changing AsyncRead | adopted | A zero-sized private result guards reuse and the native cut checks the receipt, but enforcing it for arbitrary streams would change the public trait or disable reuse for transports with no evidence. | [Idle checkout](http-client-proof.md#one-poll-input-check) |
 | 0443 | 2027-01-01 | Extract a nap callback or pass the deadline before testing queue ownership | rejected | The stable arm64 counter build added 44 instructions with the callback and 39 with eager predicate arguments in the worker loop. | [Code counts](core-park-proof.md#extracting-the-nap-decision) |
 | 0444 | 2027-01-01 | Keep the shared-queue guard before the checked nap decision | adopted | No symbol grows in three paired stable arm64 builds, and Verus checks due selection and at most two eligible looks at a fixed turn. | [Nap decision](core-park-proof.md#extracting-the-nap-decision) |
+| 0445 | 2027-01-01 | Allow a single HTTP mutation slice on dispatch, mark ambiguous operators in mutation keys, and enable retained readiness when swapping that file | adopted | The fifth nightly failed six gates with 28 new survivors, including a swap hidden by a feature and a separate caught operator sharing a survivor key, so a narrow rerun and a precise exception are preferable to four HTTP shards and a whole-line exception. | [Triage](checking.md#nightly-mutation-triage-2027-01-01) |
 
 ## Sources that disagree
 

@@ -1060,6 +1060,42 @@ mod budget_tests {
     }
 
     #[test]
+    fn an_immediate_receive_does_not_clone_its_waker() {
+        let (tx, rx) = bounded(1);
+        tx.try_send(1).unwrap();
+        let observer = Arc::new(Count::default());
+        let waker = Waker::from(observer.clone());
+        let mut receive = rx.0.recv::<false>();
+        let result = receive.retry(&mut Context::from_waker(&waker), |shared, state, (), _| {
+            let references = Arc::strong_count(&observer);
+            shared.pop(state).map(|(value, _)| (value, references))
+        });
+        assert_eq!(result, Poll::Ready(Ok((1, 2))));
+    }
+
+    #[test]
+    fn cancelling_a_selected_receive_on_empty_does_not_wake_the_next() {
+        let (tx, rx) = bounded(1);
+        let mut first = Box::pin(rx.recv());
+        let mut next = std::pin::pin!(rx.recv());
+        let observer = Arc::new(Count::default());
+        let waker = Waker::from(observer.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(first
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        tx.try_send(1).unwrap();
+        assert_eq!(rx.try_recv(), Ok(1));
+        drop(first);
+        assert_eq!(observer.0.load(Ordering::Relaxed), 0);
+        tx.try_send(2).unwrap();
+        assert_eq!(observer.0.load(Ordering::Relaxed), 1);
+        assert_eq!(next.as_mut().poll(&mut cx), Poll::Ready(Ok(2)));
+    }
+
+    #[test]
     fn batch_deferral_keeps_then_passes_the_turn() {
         let (tx, rx) = bounded(2);
         let mut out = vec![0];

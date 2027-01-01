@@ -62,6 +62,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/channel/rendezvous.rs | retirement | `signal.0.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel/rendezvous.rs | cancelling_a_deferred_acceptance_transfers_the_offer | `signal.0.load(Ordering::Relaxed)` | Relaxed | 2 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel.rs | wake | `self.0.fetch_add(1, Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel.rs | cancelling_a_selected_receive_on_empty_does_not_wake_the_next | `observer.0.load(Ordering::Relaxed)` | Relaxed | 2 | GenMC test Usize +handoff | The test invokes the wake inline and reads on the same thread, not while it races a callback. |
 | ritsu/channel.rs | batch_deferral_keeps_then_passes_the_turn | `next.0.load(Ordering::Relaxed)` | Relaxed | 2 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel.rs | immediate_retry_notifications_cannot_spin_past_the_poll_budget | `signal.0.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel.rs | suspended_retry_preserves_the_resuming_turns_last_unit | `signal.0.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
@@ -134,6 +135,8 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/io/readiness.rs | deferred_observer_withdraws_while_a_detached_callback_runs | `pause.returned.load(Ordering::SeqCst)` | SeqCst | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/io/readiness.rs | wake | `self.completed.store(true, Ordering::SeqCst)` | SeqCst | 1 | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/io/readiness.rs | deferred_observer_reenters_before_detached_peer_delivery | `nested.completed.load(Ordering::SeqCst)` | SeqCst | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
+| ritsu/io/readiness.rs | wake | `self.1.store(self.0.generation(false), Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Records the generation the inline wake observes on the test thread. |
+| ritsu/io/readiness.rs | the_report_is_visible_to_a_woken_future | `observer.1.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Reads the observation after the inline wake returns on the same thread. |
 | ritsu/io/readiness.rs | exhausted_reports_force_a_real_recheck | `source.reports.store(usize::MAX - 1, Ordering::Release)` | Release | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/io/readiness_steps.rs | publish_stop | `flag.store(true,Ordering::Release)` | Release | 1 | iRC11 driver_stop; herd7 stop | Publish shutdown before stop is observed; not delivery. |
 | ritsu/io/readiness_steps.rs | stop_requested | `flag.load(Ordering::Acquire)` | Acquire | 1 | iRC11 driver_stop; herd7 stop | Publish shutdown before stop is observed; not delivery. |

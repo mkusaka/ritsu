@@ -104,6 +104,67 @@ production callback order. Unexplained survivors fail the
 need a reason in [mutation-gaps.txt](mutation-gaps.txt). See the
 [original costs](record/checking.md#mutations-on-a-push).
 
+### Nightly mutation triage, 2027-01-01
+
+[Run 53081618274](https://github.com/mkusaka/ritsu/actions/runs/53081618274)
+failed six gates at `d8a9cb7e`. The failure logs and all ten artifacts agree:
+28 new survivors out of 44, with no incomplete shards or timeouts classified
+as survivors. The four earlier scheduled runs also failed, but none reported
+these same source-and-mutation keys. The December 31 `Room::poll` swap
+with the same description moved a different statement.
+
+| Job | Test gap | Equivalent | Accepted difference | Build or tool scope |
+| --- | ---: | ---: | ---: | ---: |
+| Time | 1 | 1 | 0 | 0 |
+| Channel | 4 | 5 | 5 | 0 |
+| Sync | 0 | 2 | 0 | 0 |
+| HTTP slice 2 | 0 | 0 | 0 | 1 |
+| Swaps, new core | 0 | 3 | 2 | 2 |
+| Swaps, present core | 1 | 0 | 0 | 1 |
+
+The channel regressions check cancellation after a selected receiver loses
+its value and the absence of a cloned observer on an immediate receive.
+The time regression checks the oversized-request error text. The readiness
+swap survived with `retained-readiness` disabled; the nightly swap suite now
+enables it for that file and checks that the woken future sees the report.
+The packer's overflow-clamp mutation already fails the
+[HTTP/1 Verus control](../scripts/http1-control.sh). A large-allocation Cargo
+test was not added for that proof-covered boundary. No Ritsu defect was found.
+
+On stable Rust on macOS, apply each exact mutation separately and filter
+`cargo test --locked -p ritsu` to the corresponding test (`--lib` for
+channel and readiness, `--test time` for the error text, and
+`--features retained-readiness` for readiness). All six mutations failed
+with exit 101; after restoring the original sources each test exited 0.
+The first fast-path test asserted inside the mutex and aborted during
+unwind, so it now samples the reference count there and asserts after
+unlocking. The targeted `head_size` proof passed unmodified (exit 0), then
+rejected the exact clamp change at the size postcondition (exit 1).
+
+Two listed cases stopped surviving: the test-clock swap no longer compiles
+in the nightly feature build, and only the second `|` in `copy_plain`
+survives replacement by `^`. The inventory now marks that specific operator
+instead of sharing a key with the caught one. The Linux dispatch swap moved
+from a direct reader notification to the read arm containing `report_read`;
+the generator now names it from the write arm. Four old HTTP entries refer
+to deleted or replaced code in `Incoming` and `Head::read_head`. No miss
+was caused by a line number changing without a source change.
+
+The swap generator also stops at an external test module declaration in
+both `runtime.rs` files, so this run does not measure swap coverage of the
+later code in those files. The older runtime rows are not caught mutants;
+leave them in the ledger until that scan and the repartition are checked.
+
+To rerun only the six mutation workloads on a pushed branch (the unused
+matrix entries skip the work):
+
+```sh
+for area in time channel sync swaps; do
+  gh workflow run deep-checks.yml --ref "$branch" -f area="$area" -f part=1
+done
+gh workflow run deep-checks.yml --ref "$branch" -f area=http -f part=1 -f http_slice=2
+```
+
 ### Callback order results
 
 The [Linux recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)

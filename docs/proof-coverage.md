@@ -2,9 +2,10 @@
 
 To write or connect a proof, start with the [guide](proof-guide.md).
 
-Production code and its checkers share source text through `include!`.
-`scripts/proof-coverage.py` follows those includes and records which client
-expands which shared macro. Run it without arguments for the full table.
+Production code and its checkers share source through `include!` and modules
+loaded by `#[path]`. `scripts/proof-coverage.py` follows these edges and records
+shared macro expansions and plain source files by client. Run it without arguments
+for the full table.
 The table is not committed. CI prints it in the summary of the coverage job.
 
 ```sh

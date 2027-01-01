@@ -1,8 +1,9 @@
 # A native HTTP/2 server after the task core
 
-Proposal, not a change to defaults. Start after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
-Until then use hyper through `ritsu-compat` ([decision 0119](decisions.md)); keep it
-as the fallback and for clients. No scheduler changes, new unsafe or production
+Proposal for public support after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
+The [private replay driver](http2-api.md) already runs the native server in checks.
+For applications use hyper through `ritsu-compat` ([decision 0119](decisions.md));
+keep it as the fallback and for clients. No scheduler changes, new unsafe or production
 HTTP dependencies. Numbers below are starting budgets, not measurements.
 
 ## The unit a handler owns is one request

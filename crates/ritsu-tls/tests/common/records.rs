@@ -23,6 +23,9 @@ const MOST: usize = 256 * 1024;
 /// input could cost millions of calls.
 const SHORT: usize = 10_000;
 
+/// rustls refuses the next key update after this many without data in between.
+const UPDATES: u8 = 32;
+
 type Configs = (Arc<ClientConfig>, Arc<ServerConfig>);
 
 /// Made once. Without resumption, no input depends on an earlier one.
@@ -78,6 +81,10 @@ struct Peer {
     refused: Option<rustls::Error>,
     /// The other side has announced its end.
     left: bool,
+    /// TLS 1.3 key updates since the last plaintext.
+    updates: u8,
+    /// More key updates arrived without data in between than rustls accepts.
+    flooded: bool,
 }
 
 impl Peer {
@@ -115,6 +122,7 @@ impl Peer {
             return;
         };
         let mut next = || self.script.pop_front().unwrap_or(0);
+        let mut update = false;
         match operation & 7 {
             kind @ 0..=2 => {
                 let count = usize::from(next()) * [1, 64, 257][usize::from(kind)];
@@ -124,9 +132,12 @@ impl Peer {
                 let text: Vec<u8> = text.collect();
                 self.conn.writer().write_all(&text).unwrap();
                 self.sent.extend(text);
+                if count > 0 {
+                    self.updates = 0;
+                }
             }
             // TLS 1.2 has no such message.
-            3 => drop(self.conn.refresh_traffic_keys()),
+            3 => update = self.conn.refresh_traffic_keys().is_ok() && self.tls13,
             4 => {
                 let at = usize::from(next()) * 256 + usize::from(next());
                 self.harm = Some(Harm::Flip { at, bit: next() });
@@ -147,7 +158,12 @@ impl Peer {
             }
         }
         self.flush(before);
-        self.ended |= self.closed || self.harmed.is_some();
+        // A cut update does not arrive.
+        if update && !self.cut {
+            self.updates += 1;
+            self.flooded = self.updates > UPDATES;
+        }
+        self.ended |= self.closed || self.harmed.is_some() || self.flooded;
     }
 
     fn receive(&mut self, mut bytes: &[u8]) {
@@ -323,6 +339,8 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
         closed: false,
         refused: None,
         left: false,
+        updates: 0,
+        flooded: false,
     }));
 
     let halves = (Reader(peer.clone()), Writer(peer.clone()));
@@ -363,8 +381,9 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
                     // A read can find a damaged record behind the plaintext that it
                     // returns. Then only writes fail before the next read.
                     if let Err(error) = echoed {
-                        let harmed = peer.lock().unwrap().harmed.is_some();
-                        assert!(harmed, "a write failed with {error:?}");
+                        let peer = peer.lock().unwrap();
+                        let expected = peer.harmed.is_some() || peer.flooded;
+                        assert!(expected, "a write failed with {error:?}");
                         mute = true;
                     }
                 }
@@ -391,6 +410,10 @@ pub fn exercise(data: &[u8]) -> Vec<&'static str> {
                 assert!(kind.is_err_and(|kind| expected.contains(&kind)), "{end:?}");
                 assert_eq!(received.len(), before, "plaintext of a damaged record");
                 seen.push("damaged");
+            } else if peer.flooded {
+                assert_eq!(kind, Err(io::ErrorKind::InvalidData));
+                assert_eq!(received.len(), peer.sent.len(), "lost plaintext");
+                seen.push("key updates");
             } else if peer.cut || !peer.closed {
                 assert_eq!(kind, Err(io::ErrorKind::UnexpectedEof));
                 assert!(peer.cut || received.len() == peer.sent.len());

@@ -33,10 +33,10 @@ side effects.
   input buffer. Submitted position-independent operations can outlive
   this handle and run concurrently with cursor operations. Do not use
   append mode for positioned writes or race conflicting operations.
-- resolve runs the platform resolver on the shared resolver pool or the
-  instance's private pool.
-  A slow resolver can occupy a worker. Use a separate FileSystem for
-  competing classes of blocking work.
+- `resolve` runs the platform resolver on the shared resolver pool or the
+  instance's private pool. Its 30 s system-clock deadline includes admission;
+  it cannot interrupt a lookup that has already started. A slow lookup can
+  continue occupying its worker after the caller times out.
 
 The [integration tests](../crates/ritsu/tests/fs.rs) cover path lifecycle,
 failed lookups, vector transfer, positional saturation and cursor isolation.
