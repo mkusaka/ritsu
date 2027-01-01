@@ -46,9 +46,12 @@ elapsed time.
 
 Premises: a server's key list stays empty (encoding only takes keys, which the
 contract of `append` does not repeat), the unread offset stays within the
-input, buffers are at most `isize::MAX` bytes long, `&mut bytes[..end]` is the
-prefix of the buffer, and the decoder has not failed in the open phase, which
-`step` preserves. The script also pins as text the calls around
+input, and buffers are at most `isize::MAX` bytes long. `step` assumes an
+unfailed decoder in the open phase and preserves that: a decode error records a
+failure that leaves the phase. That no caller decodes after it rests on the two
+pinned open-phase checks. The projections model `&mut bytes[..end]`, the length
+of a message and `mem::take`, write the derived equality of `Role` as a pattern
+and drop the diagnostics count from the yield. The script also pins as text the calls around
 `Chunk::send` and the one poll of a flush, the checkpoints before both callers
 of `step`, the port lease, listener order, roles and limits. None of this runs
 the async loops.

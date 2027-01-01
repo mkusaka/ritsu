@@ -142,6 +142,8 @@ def pins():
          ("Phase::Open =>", "Phase::Failed(_) =>"), "a receive decodes only in the open phase"),
         (session_rs, "while self.reads_ahead() && matches!(out.shutdown.phase(), Phase::Open) {",
          ("Phase::Open", "_"), "a blocked send decodes only in the open phase"),
+        (flat((ROOT / "crates/ritsu/src/coop.rs").read_text()), "let mut first = true; poll_fn(|cx| {",
+         ("true", "false"), "a yield starts unpolled"),
         (session_rs, "const TURN: usize = 16 * 1024;", ("16 * 1024", "usize::MAX"), "the bound of a turn"),
         (session_rs, "let result = match self.remaining() { [] => unconstrained(writer.flush()).await.map(|()| "
          "Sent::Flushed), rest => unconstrained(writer.write(rest)).await.map(Sent::Bytes), };",

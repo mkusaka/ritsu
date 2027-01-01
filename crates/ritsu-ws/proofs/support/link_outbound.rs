@@ -353,7 +353,8 @@ impl Inbound {
             old(self).work < TURN,
         ensures
             // A decoder error latches the connection out of the open phase.
-            final(self).decoder.failed() is None && final(self).wf() || final(out).shutdown.failure is Some,
+            final(self).wf(),
+            final(self).decoder.failed() is None || final(out).shutdown.failure is Some,
             final(out).wf(&chunk),
             final(self).ended == old(self).ended, final(out).frames.queue == old(out).frames.queue,
             (r is NeedInput) == (old(self).input.start == old(self).input.bytes@.len()),

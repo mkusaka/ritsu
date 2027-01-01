@@ -83,7 +83,8 @@ verified: the gather loop and vectored call, the order of the collected frame in
 `next`, new-mailbox and endpoint identity, receipts, window consumption, the
 admission gate, the clean-end conditions, two refunds, the other places that
 owe the connection credit, both callers of `joined` and the arm of `collect`
-that retires a row.
+that retires a row. The delivery model assumes that live rows have distinct
+stream IDs, and the task count drops inside `join_next`, which is trusted.
 
 ## Terminal command
 

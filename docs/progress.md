@@ -5353,7 +5353,7 @@ reader's error arriving with the flush. An assertion of RST_STREAM fails there.
 
 Trusted: streams, mutexes, the identity of each mailbox, wake delivery,
 destructors and the lowering of `async`. Source cuts only compare text. The
-projections rewrite two comparisons that the verifier cannot specify.
+projections rewrite comparisons that the verifier cannot specify.
 
 The turn bound from `perf/websocket-fragments` is merged and the WebSocket
 links follow it. They now also cover the
