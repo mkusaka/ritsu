@@ -122,6 +122,37 @@ def watch():
     ])
 
 
+def patrol():
+    order = block("runtime.rs", "fn others(&self, me: usize) -> impl Iterator<Item = usize>")
+    prefix = "(1..count).map(move |offset| "
+    head, at = order.split(prefix)
+    if " ".join(head.split()) != "{ let count = self.workers.len();" or not at.rstrip().endswith(")\n    }"):
+        raise ValueError("review the cyclic iterator range")
+    cyclic = at.rstrip().removesuffix("\n    }").removesuffix(")")
+    body = block("runtime.rs", "fn patrol(&self, own: &mut Own, now: Instant, idle: bool) -> bool")
+    step = group_after(body, "for peer in self.others(own.me) {")
+    step = replace(step, "self.driver.duty.is_asleep(peer)", "asleep[peer]")
+    step = replace(step, "continue;", "assert(offset < end); offset += 1; continue;")
+    step = replace(step, "count(Count::Reads, 1);", "")
+    step = replace(step, "let turns = self.workers[peer].turns.load(Relaxed);", "let sample = turns[peer];")
+    step = replace(step, "let stuck = patrol::note_turn(&mut own.seen[peer], turns);", """
+            let mut previous = seen[peer];
+            let stuck = patrol::note_turn(&mut previous, sample);
+            seen.set(peer, previous);""")
+    step = replace(step, "self.steal(own.me, peer);", "if offset == end { return true; }")
+    step = replace(step, "if self.level {\n                    self.level(own.me, peer);\n                }\n                break;", """
+                proof {
+                    prime_row(old(seen)@, turns@, me as int, end as nat, offset as int);
+                    assert(seen@ =~= old(seen)@.update(peer as int, Some(sample)));
+                }
+                return false;""")
+    verify("patrol", {"CYCLIC": cyclic, "PATROL": step}, [
+        ("start all patrols at worker zero", cyclic, "offset - 1"),
+        ("stop at an unchanged peer", "if !stuck && !idle {", "if stuck && !idle {"),
+        ("attempt without a confirming visit", "if stuck || idle {", "if true {"),
+    ])
+
+
 def stock():
     room = "room.rs"
     change = block(room, "fn change(&self, next: impl Fn(u64) -> Option<u64>) -> u64")
@@ -252,7 +283,7 @@ def timers():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    cuts = {"watch": watch, "stock": stock, "timers": timers}
+    cuts = {"watch": watch, "patrol": patrol, "stock": stock, "timers": timers}
     parser.add_argument("cuts", choices=cuts, nargs="*", default=None)
     options = parser.parse_args()
     for cut in options.cuts or cuts:
