@@ -57,8 +57,8 @@ Each result below is a **test on `ritsu-core-proto`**, stable 1.101.0 on macOS,
 not a proof or a run of the moved server. The present runtime has no per-peer
 scope. Its closest checks are in HTTP and the blocking pool. The prototype
 uses the [test connection owner](research-isolation.md), not a default at
-accept. It accounts for explicit charges, not all allocations. No production
-limit changed.
+accept. Its automatic cancellation and hard age were [withdrawn as defaults](accept-scope.md).
+It accounts for explicit charges, not all allocations. No production limit changed.
 
 Run `cargo +stable test --locked -p ritsu-core-proto` with `--test FILE NAME`
 for `FILE: NAME` below, or `--features test-clock --lib NAME` for `lib: NAME`.

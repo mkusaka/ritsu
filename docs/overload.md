@@ -81,7 +81,7 @@ These remove the bound:
 | `min_body_rate = None` and `body_total_timeout = MAX` | Send one byte before each `body_timeout` | One of the two is enough |
 | `max_connection_age = MAX` | Send requests for ever | Keep an age |
 | An upgraded connection | Nothing ends it but the handler | Limit it there, see [upgrades](../crates/ritsu-http/README.md#upgrades) |
-| HTTP/2, not public yet | A stream ends after 300 s, but a new one can follow | [Open](http2-api.md#limits-that-applications-meet) |
+| HTTP/2, not public yet | A stream is subject to its 300 s limit, but a new one can follow | [Before exposure](http2-api.md#limits-that-applications-meet), send GOAWAY at the default one-hour age, refuse new streams and let admitted ones finish |
 
 What stands behind this: [a model](system-models.md) in which the client picks any
 event at any time, where TLC reaches B exactly, a [proof](http-server-proof.md#longest-hold)

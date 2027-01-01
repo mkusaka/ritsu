@@ -38,7 +38,7 @@ Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) 
 | --- | --- |
 | Every named runtime test passes on the moved core, or the audit names its successor and that test passes. The [list of missing counterparts](audit-gaps.txt) is empty | Open |
 | Recheck each verdict that relied on the present core, including code readings and “not applicable”. Resolve open findings | Open |
-| The default connection scope enforces finite resource limits and deadlines. Tests exceed each limit and deadline | [Prototype tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) at 128 tasks, one job, 16 MiB and 900 seconds. Open: [accept prototype and owner decision](#connection-ownership-at-accept); not wired into the server. |
+| Preserve shipped connection admission limits, phase deadlines and detached lifetimes. Recheck them on the exact candidate | Open. [Prototype scope tests](audit-rehearsal.md#resource-bounds-and-shutdown) are evidence for opt-in limits, not a default scope or a hard lifetime requirement. See [connection ownership](#connection-ownership-at-accept). |
 | Miri passes on the new core itself, including its unsafe task paths | Open |
 | Settle the [shutdown obligations](task-core-shutdown.md) and the source, waiter and event counter findings. Record regression tests for exhaustion and reuse | [Shutdown, exhaustion and reuse tests passed](audit-rehearsal.md#resource-bounds-and-shutdown) on macOS. Open beyond the [generation windows](core-readiness-proof.md) and for the remaining proof obligations. |
 
@@ -46,20 +46,12 @@ Repeat the [runtime](security-runtime.md) and [protocol](security-protocols.md) 
 
 ## Connection ownership at accept
 
-**Owner question:** Should `serve`, `serve_with` and `serve_requests` on the
-new core automatically cancel even detached connection work and impose a
-900-second lifetime, including upgrades and long transfers, rather than keep
-today's independent child lifetimes and one-hour HTTP/1 reuse check?
-
-The step 1 branch does not change this behavior. [The accepted connection
-future](../crates/ritsu-http/src/serve.rs) is the point where to attach the
-scope if approved. **Recommend yes after integration tests and the performance gate**, with one
-scope per accept, 128 tasks including the driver, one queued or running job
-and 16 MiB of explicitly charged storage. Keep the call unchanged. Report
-stuck work rather than promise preemption. The [design, alternatives, costs
-and five tests](accept-scope.md) cover a prototype driver, not the public
-default. Pool routing, buffer charges and permit retention through drain must
-land before switching.
+**Settled 2027-01-01: preserve the existing lifetimes at the switch.** Work a
+handler detaches outlives the connection. Keep the one-hour HTTP/1.1 reuse
+policy and no HTTP age limit on WebSockets. Native HTTP/2 must drain at the
+same age before it becomes public, not as part of the core switch. The
+[accept-scope decision](accept-scope.md) explains the rejected 900 s cutoff,
+the remaining unbounded work, and which prototype limits could be opt-in.
 
 ## Before it, each step green on main
 
@@ -177,18 +169,31 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 
 ### Owner decision: capacity handoff
 
-**Open:** Should `try_spawn` return `Full` when the last seat has been handed to
-a waiting submission that has not polled yet? The present core allows an
-immediate submission to take it. The revised prototype still reserves only
-that seat: the [FIFO bound](core-park-proof.md#retry-admission) is independent
-of immediate traffic, but the waiter can hold its seat indefinitely by neither
-polling nor dropping it. Other free seats remain available. The
-[refused trial and its repair](progress.md#capacity-handoff-during-waker-replacement)
-do not decide the public behavior. Public `spawn` still takes any free
-seat. [`RetryAdmission`](../crates/ritsu/src/runtime/public.rs) notifies a
-waiter to retry rather than charging its seat before it polls. Adopting the
-reserved policy would move that adapter to `retry_seat`; it would also change
-the progress of an immediate submission racing a notified waiter.
+**Settled 2027-01-01, effective at replacement:** `try_spawn` returns `Full`
+when all free seats are already promised to waiting submissions. The
+[present core](../crates/ritsu/src/runtime/vacancy.rs) only notifies a waiter;
+an immediate submission can still take the slot before the waiter polls.
+The new rule reserves only the assigned seats: a waiter that is neither
+polled nor dropped can hold its seat indefinitely, but other free seats
+stay usable. The [FIFO bound](core-park-proof.md#retry-admission) does not
+depend on immediate traffic. The [failed trial and repair](progress.md#capacity-handoff-during-waker-replacement)
+are prototype evidence; verify the behavior on the exact public candidate.
+
+Source comparison checked 2027-01-01; dates are commit dates:
+
+- Go `x/sync` (2026-02-23): [`semaphore.TryAcquire`](https://github.com/golang/sync/blob/ec11c4a93de22cde2abe2bf74d70791033c2464c/semaphore/semaphore.go#L109-L119)
+  requires enough capacity and no queued waiters. With a positive group limit,
+  [`errgroup.TryGo`](https://github.com/golang/sync/blob/ec11c4a93de22cde2abe2bf74d70791033c2464c/errgroup/errgroup.go#L104-L126)
+  tries a nonblocking send to the [buffered token channel](https://github.com/golang/sync/blob/ec11c4a93de22cde2abe2bf74d70791033c2464c/errgroup/errgroup.go#L134-L150).
+  When a receive frees a slot in a full buffer, the [Go runtime (2026-02-10)](https://github.com/golang/go/blob/d90b98e65320778f3b1f99a6951ab20f04d218b3/src/runtime/chan.go#L688-L739)
+  moves a waiting sender's token into that slot under the channel lock, before
+  a `TryGo` can take it.
+- Tokio (2026-12-20): [`batch_semaphore`](https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/src/sync/batch_semaphore.rs#L329-L384)
+  assigns released permits to queued waiters first; [`try_acquire`](https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/src/sync/batch_semaphore.rs#L294-L323)
+  can take only the available stock.
+- Plain [`go`](https://github.com/golang/go/blob/d90b98e65320778f3b1f99a6951ab20f04d218b3/src/runtime/proc.go#L5290-L5308)
+  and [`tokio::spawn`](https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/src/task/spawn.rs#L174-L202)
+  have no task-count admission limit, so there is no last seat to hand off.
 
 ## What falls away from the earlier plan
 

@@ -77,8 +77,8 @@ What is in work now is on the [status page](status.md). Each row starts when wha
 | Long [soak](core-soak.md) and [overload](overload.md) with 32 cores, about $0.66 | The version that will replace | No leak, no hang, recovery reported |
 | Replacement of the present core | All of the above, and the owner | See the [plan](task-core-stage2.md) |
 | Admission, placement and cancellation ([API review](api-review.md), 1–3) | After the replacement; accepted by the owner on 2026-12-29 | Preserve fallible submission with future recovery, retire explicit worker placement in the runtime and hyper adapter together, and keep only `abort_handle` |
-| Limits for tasks, bytes, jobs and time for each connection by default | The replacement and an owner decision on [fair admission](fair-admission.md) | One client cannot use up the server, by the [rules for keys and refusals](security-design.md#limits-for-each-connection-and-tenants). The owner decides on the defaults |
-| HTTP/2: a server that is switched on by hand | The replacement. The driver of step 6 exists before it, for tests only, as the owner accepted on 2026-12-29 | Step 7 of the [design](http2-design.md), then its gate against hyper |
+| Opt-in limits for tasks, bytes, jobs and time per connection, if pursued | The replacement and a decision on [fair admission](fair-admission.md) | Bound explicitly charged work by the [rules for keys and refusals](security-design.md#limits-for-each-connection-and-tenants). The [accept-scope trial](accept-scope.md) is not planned as a default |
+| HTTP/2: a server that is switched on by hand | The replacement. The driver of step 6 exists before it, for tests only, as the owner accepted on 2026-12-29 | Step 7 of the [design](http2-design.md), including [age-based drain](http2-api.md#limits-that-applications-meet), then its gate against hyper |
 | Soak for 24 hours and more | The replacement | Place and cost are agreed with the owner first |
 
 ### After the task core
@@ -114,7 +114,7 @@ The [design review](security-design.md) compares the code with these rules.
 | Unsafe code stays in few small modules with a written contract | Proof, Loom and Miri, see [unsafe sites](unsafe-sites.txt) |
 | Every parser of untrusted bytes is fuzzed. HTTP/1.1 and WebSocket first, then the TLS adapter and file formats | cargo-fuzz targets with a stored corpus. A short run on each push, a long one on a schedule. A crash becomes a regression test |
 | Properties are tested with generated inputs wherever a property can be stated | proptest or a similar crate. See below |
-| Every resource that a client can hold has a limit and a deadline by default | Tests that exceed each limit. Unlimited is an explicit choice |
+| Bound resources a client can hold by default | Tests that exceed each limit. [Open bounds](accept-scope.md#what-is-bounded-today) include active HTTP/1.1 exchanges and application-owned work; connection retirement is not a task deadline |
 | Cancellation at any await loses and repeats nothing, or the type says otherwise | Cancellation injection |
 | Dependencies are checked for advisories, licenses and sources | cargo-deny in CI |
 | Problems can be reported in private | [Security policy](../SECURITY.md) |
