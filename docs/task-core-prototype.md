@@ -99,8 +99,9 @@ driver and the channels, and is examined with them.
 
 ### Unsafe code and its alternatives
 
-**In use: typed rights.** Who may touch a cell of a task is a value. Three unsafe places
-remain, but more than three places have to be trusted. This is the whole list for tasks:
+**In use: typed rights.** Who may touch a cell of a task is a value. The native Send
+path uses three unsafe sites by design, not because Rust requires three. The trusted
+boundary is larger than those sites:
 
 | Trusted | What it has to do | Covered by |
 | --- | --- | --- |
@@ -170,6 +171,36 @@ In the first complete runs they were slower than now, with 328 and 192 ns agains
 cause:** spawn, each wake and the end took the lock of the queue, although no other thread may
 touch such a task. Now they use a queue of the worker without a lock, and only a wake from another
 thread takes it.
+
+#### Six native Send task cells
+
+Keep the typed-rights control at `24c3defc`. The review at `d13c00e3`
+compared five independent alternatives; their patches are not on `main`.
+The branch's `perf/task-cell/count.py` reproduces the counts.
+These are Linux ARM64 counts with stable Rust 1.101.0 and Callgrind, not
+server timings. Bytes are per small sleeper; work pairs are serial spawn/join
+and a self-wake turn. RMW counts exclude plain atomic loads and stores.
+
+| Form (branch decision) | Own unsafe sites | Allocations | Live / resident B | RMW | Instructions | Disposition |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Typed rights | 3 | 1 | 112.8 / 129.3 | 32 / 7 | 2,130 / 394 | Control |
+| Concrete pinned box (`0452`) | 2 | 2 | 120.8 / 144.7 | 32 / 7 | 2,337 / 395 | Same turn RMW, but a second allocation and 11.9% more RSS |
+| Erased Verus `PCell` (`0453`) | 1 | 1 | 112.8 / 128.7 | 32 / 7 | 2,121 / 394 | Last waker dropped the abandoned future zero times, not once |
+| Mutex take/restore (`0454`) | 0 | 2 | 136.8 / 161.7 | 48 / 11 | 2,704 / 488 | No lock across poll, but 25% more RSS and four more RMW per turn |
+| `AtomicCell` pointer (`0455`) | 2 | 1 | 112.8 / 129.3 | 32 / 7 | 2,130 / 394 | Delegates `Sync` to a direct dependency, still needs our exclusive access |
+| Atomic pinned box take (`0456`) | 0 | 2 | 144.8 / 162.3 | 45 / 9 | 2,607 / 419 | Lock-free future slot only; output and waker use locks; spawn work +22%, RSS +26% |
+
+A stable address, an exclusive poll right and in-place destruction are
+separate obligations. A shared pinned `Arc` cannot supply exclusive access;
+boxing can supply it without moving the future, at a cost. Delegating raw
+access does not discharge the right, and erasing a proof cell does not supply
+its missing finalizer. A pending task not listed in a runtime can lose its
+last waker, so final release must destroy the future in place even without
+`Finish`. On the control, strict-provenance Miri under both borrow models
+sampled this path and a real suspended mutable self-borrow resumed on a
+second worker. It did not prove aliasing, unwinding or reclamation. Reopen
+for a checked shared pinned slot with in-place cleanup on every exit, or a
+safe way to amortize the allocation. None of these trials went to timing.
 
 ### Pins in Verus
 

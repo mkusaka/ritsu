@@ -1,22 +1,26 @@
 # Where the work stands
 
-Updated 2027-01-01. One page for what is open now. Finished work leaves this page: the reasons are in the
+Updated 2027-01-02. One page for what is open now. Finished work leaves this page: the reasons are in the
 [decision log](decisions.md), the order of the work in the [roadmap](plan.md), the evidence on the linked pages.
 
 ## The new task core
 
-**The current runtime is still the default.** There is a replacement candidate,
-but its replacement screens have not begun.
+**The current runtime is still the default.** [Attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record)
+missed stage 1. No replacement has been selected. Diagnose the two light-load
+misses before choosing another revision; ARM64 depth calibration is separate.
 
 | [Replacement condition](task-core.md#conditions-for-replacing-the-present-core) | What remains |
 | --- | --- |
-| CPU/reply under light load | The new core uses more CPU than the present one. Resting sooner and fewer locks were not enough. The regular looks at the workers are the cost: without them serial CPU/reply was 0.72 of the experimental base on x64 and 0.85 on ARM, where Tokio had 0.71 and 0.84 ([curve](https://github.com/mkusaka/ritsu/blob/exp/direct-handoff/docs/price-of-help.md), measured before a fix, so only a direction). A [trial](https://github.com/mkusaka/ritsu/blob/exp/direct-handoff-2/docs/direct-handoff.md#confirmation-at-3c8925d2) that polls a ready task without the queue saved about 10% on x64 in the [longer repeat](research-light-load.md#result-of-the-repeat) but stayed 4% above Tokio at 64 connections. The ARM run was too noisy to judge. Most of the rest on x64 pays for the help to blocked workers, which Tokio does not give. |
-| p99 and throughput with 8 and 12 workers | Check client capacity at 16 KiB. Defer the paid run until the CPU gap has a credible remedy. A [replay](busy-tail.md) of the busy p99 refused two more designs. It names a sufficient cause in a model, not the measured one. |
+| Light-load CPU and p99 | `a7e91fa6` missed ARM64 burst CPU (up to 1.126× present) and x86-64 64-connection single p99 (1.283× present). The [wake pilot](task-core-swap-checks.md#why-the-light-load-cells-missed) helped one reproducing x86-64 host but left the ARM64 cause open. |
+| Depth, p99 and throughput | ARM64 depth had no verdict at `a7e91fa6`; controls qualified at one worker on `0e77171c`. Use the [calibration](task-core-swap-checks.md#arm64-depth-calibration) for the next free screen; 8/12-worker verification remains open. |
+| Public counts and compatibility | Recheck [seven count misses and proposed repairs](task-core-swap-checks.md#public-switch-counts-and-coverage) from the public rehearsal. Review indexed placement behavior with the owner, retain live coverage before deleting fixed paths, and verify rollback on the replacement. |
 | Sockets and timers within 20 ms when all workers block | The [prototype met this condition](task-core-blocked.md#small-form-screen-2026-12-30-before-measurement); recheck on the replacement candidate. |
 | Shutdown proof and long soak | The [proof](task-core-shutdown.md) found that a successful shutdown could leave a future to another thread, now fixed. That a sealed worker [drains and wakes every closer](core-delivery.md) is proved if tasks retire and callbacks run. Links to the runtime are tested, not proved. The [earlier soak](core-soak.md) used a different version. |
-| [Security at rehearsal](task-core-stage2.md#security-at-rehearsal) | Every cited test has a counterpart or a [named way to run it](audit-rehearsal.md). [Resource tests](audit-rehearsal.md#resource-bounds-and-shutdown) pass on the prototype. Recheck shipped connection limits and lifetimes and rerun the audit on the replacement |
+| [Security at rehearsal](task-core-stage2.md#security-at-rehearsal) | [Prototype audit and survivor evidence](security-runtime.md#rows-checked-again-on-the-new-core) at `bd583d05` and `25ac8038` do not clear the public gate. Recheck shipped limits, lifetimes, native delivery and Miri on the replacement. |
 
-The [smoke and soak runs](progress.md#2026-12-31--rounds-28-and-29-on-main-and-a-candidate-for-the-core) are separate from the replacement screens. Paid runs wait for the screens.
+The [alarm wait trial](task-core-swap-checks.md#local-alarm-attendance-in-the-next-trial)
+needs native counts, held help and a production-to-model link. A [stage 2 rehearsal](task-core-swap-checks.md#stage-2-rehearsal-passes-nothing)
+cannot pass a gate. Paid work waits for the free screen; the long soak waits for the final public hash.
 Twelve [further checks](task-core-swap-checks.md) stand beside these conditions.
 Rerun the adjusted overload check on x64 and ARM. With two workers on one CPU
 the prototype [missed the p99 limit](task-core-swap-checks.md#later-screen-and-fixture-evidence) on the one valid host.

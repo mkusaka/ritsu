@@ -9,7 +9,9 @@ existing defaults still require approval. The earlier plan, both cores
 behind a feature, is in the history of this page.
 What its [trial](#what-the-trial-showed) found still holds.
 
-The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime has not switched.
+The prototype now drives [threads without a runtime](#open-a-thread-without-a-runtime), including `LocalExecutor` (used in 203 files). The public runtime on `main` has not switched. The [public switch rehearsal](task-core-swap-checks.md#public-switch-counts-and-coverage)
+at `912316a0` documents count misses, partial repairs and test successors;
+it does not qualify the replacement.
 
 ## Conditions
 
