@@ -4721,4 +4721,31 @@ regression test fail. These are executable tests, not proofs of stream
 implementations. Existing bytes in an append buffer remain the responsibility
 of the source. No instruction counts were measured.
 
-Next: run full Checks on the integrated revision.
+## 2027-01-01 — Round 28 integration review
+
+The HTTP/1.1 and HTTP/2 changes share the stream count checks. HTTP/1.1
+bounds buffered appends and the write cursor; HTTP/2 checks each scalar or
+vectored offer before updating its cursor, and checks the actual read slice
+before publishing a page count or a lookahead header. The added wire test
+exercises both the narrow header read and the DATA lookahead read.
+
+The HTTP/1.1 handoff arms under the same lock as settlement and relies on
+`Notify` retaining an early signal. A complete head or exhausted fixed body
+can skip a watchdog without waiting; the drain still checks shutdown before
+reuse, and a blocked write still has its own deadline and progress check.
+HTTP/2 collects consumption and endpoint cancellation before selecting
+output, rearms stream grants on receipt or consumption, and holds terminal
+receipts through flush. Its cursor walks stable rows until receipts can
+retire them. The stream, compressed/decoded field, control and reset-rate
+limits still apply before admission or selection. These are source-review
+observations, not proofs of wake delivery or transport behavior.
+
+The HTTP/2 rearm can make at most one extra transport read before yielding.
+Both reads go through the TLS poll adapter when TLS is selected; neither
+feeds ciphertext around the record meter. A TLS `Pending` with no plaintext
+leaves no new input to parse and retains the adapter's wake obligation.
+HTTP/2's maximum connection age and independent progress beside unread bodies
+remain open; neither is introduced by these cuts.
+
+Next: full Checks on the integrated revision. The [paired screens](http2-measure.md#final-paired-screen-verdicts)
+did not time this tree.
