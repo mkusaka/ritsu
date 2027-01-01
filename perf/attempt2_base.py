@@ -17,9 +17,9 @@ from swap_checks import help_sample
 ARMS = ('ritsu', 'tokio', 'before', 'after')
 
 
-def built_pair(scratch):
+def built_pair(scratch, *, with_counts=True):
     def build(arm):
-        for counter in (False, True):
+        for counter in (False, True) if with_counts else (False,):
             b.build_prototypes((b.CANDIDATE,), counters=counter)
             root = b.built(b.CANDIDATE, counter) / 'release'
             if counter:
@@ -41,7 +41,7 @@ def built_pair(scratch):
     subprocess.run(['git', 'diff', '--exit-code', '--', src], check=True)
 
 
-def report(out, scratch, cpus, host):
+def report(out, scratch, cpus, host, *, half_only=False):
     def cmd(arm, binary):
         if arm in ('before', 'after'):
             return ['env', 'PROTO_CANDIDATE_LAYOUT=shared', scratch / f'{arm}-{binary}', 'proto']
@@ -66,7 +66,7 @@ def report(out, scratch, cpus, host):
                 failed = True
             file.flush()
 
-        for case in (c for c in b.EVERY if c[0] in CELLS):
+        for case in (c for c in b.EVERY if not half_only and c[0] in CELLS):
             cell = case[0]
             for arm in rotate(('ritsu', 'before', 'after'), 0):
                 tools = ('strace', 'perf', 'bell') + (('scheduler',) if arm != 'ritsu' else ())
@@ -86,7 +86,7 @@ def report(out, scratch, cpus, host):
                             return int(row['replies']), row
                         run(cell, arm, n, 'timing', timing)
 
-        for work in ('sleep', 'http'):
+        for work in () if half_only else ('sleep', 'http'):
             for n in range(3):
                 for arm in rotate(('ritsu', 'before', 'after'), n):
                     exe = [scratch / f'http-{arm}', 'ritsu'] if work == 'http' and arm != 'ritsu' else cmd(arm, 'probe')
@@ -99,7 +99,8 @@ def report(out, scratch, cpus, host):
                     run(work, arm, n, 'strace-residual', calls)
 
         quota = Path(os.environ['BASELINE_SERVER_CGROUP'])
-        for cell, path in (('help-one-cpu', None), ('help-half-cpu', quota)):
+        cells = (('help-half-cpu', quota),) if half_only else (('help-one-cpu', None), ('help-half-cpu', quota))
+        for cell, path in cells:
             for arm in rotate(('before', 'after'), 0):
                 def held():
                     row = help_sample(cmd(arm, 'probe'), None, cpus[0][:1], 2, b.HELP_BLOCKS,
@@ -115,6 +116,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', choices=range(1, 4), type=int, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--half-only', action='store_true', help='retry only the half-CPU hold diagnostic')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     cpus = b.processors()
@@ -123,13 +125,15 @@ def main():
         raise SystemExit('need disjoint physical server and client CPUs')
     (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1], physical_disjoint=True)) + '\n')
     b.PACED_WINDOW = WINDOW
-    b.build()
-    b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
+    if not args.half_only:
+        b.build()
+        b.run('cargo', f'+{b.RUST}', 'build', '--locked', '--release', '--bin', 'defaults_client', cwd=b.ROOT)
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory)
-        built_pair(scratch)
-        attempt2_http.build_pair(scratch)
-        return report(args.out, scratch, cpus, args.host)
+        built_pair(scratch, with_counts=not args.half_only)
+        if not args.half_only:
+            attempt2_http.build_pair(scratch)
+        return report(args.out, scratch, cpus, args.host, half_only=args.half_only)
 
 
 if __name__ == '__main__':
