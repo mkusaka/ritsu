@@ -43,6 +43,44 @@ handle need not have been reclaimed.
    (safety), not necessarily observed. No drain or join is promised. Eventual
    worker cleanup is conditional liveness, not a bound on return or cleanup.
 
+## Combined retirement, join, and shutdown
+
+The fixed core's linked shutdown proof checks the reported workers and the
+selection for joining (`scripts/shutdown-proof.py`); its close/receipt and
+result proofs are separate. Its unbounded external `Runtime::drop` calls
+`Thread::join` on the other workers. It did not prove that every retired
+value is physically dropped by the runtime or that a bounded shutdown joins
+an OS thread whose thread-local destructor fails to return.
+
+`retire-join-links.py` checks the shared-core composition for any finite
+sealed workload and one selected retirement, not just a bounded execution
+schedule. With fair cleanup, publication, consuming observation (or discard),
+worker departure, roll release, and reporting, the selected future is
+cleared once and the result cell is consumed once. A retained, fairly polled
+join receives the result; abandonment transfers disposal to the unique
+runtime right holder. The external successful report cannot precede zero
+remaining rolls and zero unannounced workers. With no deadline the worker
+join loop additionally waits for the OS threads. A finite deadline can
+return `Stuck`, or return `Ok` after logical worker departure but before
+thread-local destruction finishes. `Runtime::drop` joins workers but does
+not wait for work already held by an outside thread. These are distinct
+returns, and the proof does not make shutdown wait for a caller to consume
+its join output.
+
+The seam is `Retired` passed by `Running::end` to `Header::finished`.
+`task_rights` verifies ownership through `Finish`, `Join`, and `Detach`;
+the projection checks the production future clear, result take, and
+publication ordering. The runtime's hook returns seats (`room` verifies
+reservation conservation) and unlists via the retirement receipt; for a
+home worker that physical removal can be deferred. `closing` supplies the
+verified `account` call, and `core_delivery::shutdown` supplies the finite
+roll/worker drain argument. Native lock/slot identity, the worker exit
+snapshot, standard drop/replace and thread join semantics, and fairness
+across callbacks and the join poll are composition premises. Neither
+`mem::forget`, a permanently blocked or aborting destructor, nor native
+alarm/lookout delivery is proved fair here. Transferring a result ends
+runtime ownership; disposal by the receiver is outside the theorem.
+
 ## Premises and proof boundary
 
 Use Rust mutex exclusion and unlock/lock visibility. Serialize roll operations

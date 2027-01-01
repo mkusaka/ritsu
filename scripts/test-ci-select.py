@@ -185,7 +185,8 @@ class Table(unittest.TestCase):
 
     def test_scripts(self):
         self.check({"liveness"}, edit=["scripts/temporal.sh"])
-        self.check({"liveness"}, edit=["scripts/core-service-links.py"])
+        for link in ("core-service-links", "retire-join-links"):
+            self.check({"liveness"}, edit=[f"scripts/{link}.py"])
         self.check({"storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-controls.sh"])
         self.check({"runtime-proofs", "library-proofs", "storage-controls", "stable"} | WEAK, edit=["crates/verus-memory/check-arena.py"])
         self.check({"uring"}, edit=["scripts/soak-report.py"])

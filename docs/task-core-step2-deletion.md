@@ -37,8 +37,10 @@ before removing the old input. A missing successor is a coverage gap, not a pass
   real sealed roll: it keeps the task listed and the join pending during
   destruction, observes cancellation while the join waker is held, and
   checks that external shutdown only returns after that worker leaves.
-  Together with the outside-thread retirement tests this covers native
-  orderings; it does not replace the fixed universal temporal proof.
+  The [linked composition](task-core-shutdown.md#combined-retirement-join-and-shutdown)
+  adds an unbounded conditional argument across the rights, receipt, and
+  worker-report cuts. It does not establish fairness of native alarm or
+  lookout delivery, or of a caller that does not poll the join.
 - GenMC `task_join` projects one locked movable queue entry through the
   production task `Begin`, `Finish`, and `Join` atomics, from a submitter's
   payload to a join observer. Its independent controls weaken Linux mutex
@@ -107,7 +109,7 @@ Successors and changed assertions are named in the [step 1 ledger](task-core-ste
 
 ### Fixed queue, admission and shutdown projections — 2,783 whole-file lines
 
-Successors: `room`, `queue`, `place`, `term`, `closing`, `task_rights`, `closing-proof.py`, and the shared-core conditional vacancy proof above. **No equivalent proof** for transfer/publication history or the universal actual-slot retirement and final worker join claim; see the bounded and native successors above.
+Successors: `room`, `queue`, `place`, `term`, `closing`, `task_rights`, `closing-proof.py`, and the shared-core conditional vacancy proof above. The linked retirement/join composition covers the latter at the named seams above. **No equivalent proof** for the full transfer/publication history.
 
 - `crates/ritsu/proofs/return_handshake.rs` — 289
 - `crates/ritsu/proofs/returns.rs` — 60
