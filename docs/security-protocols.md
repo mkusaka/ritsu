@@ -149,6 +149,8 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 
 Revocation is not checked by the helper functions of ritsu-tls.
 
+A direction that never sends data ends after 33 rekeys by the peer, with `InvalidData`.
+
 ## Dependencies
 
 | Locked | Newest fix that it needs | Advisories |

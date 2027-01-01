@@ -364,6 +364,9 @@ The [record-work meter](../crates/ritsu-tls/src/stream/meter.rs) is outside
 these proofs. [Turn tests](../crates/ritsu-tls/tests/turns.rs) cover yielding
 and the non-application-data allowance in the async and poll adapters. The
 meter does not prove rustls processing or a wall-clock bound for a poll.
+The [record harness](../crates/ritsu-tls/tests/fuzz_records.rs) checks a separate
+rustls refusal for consecutive TLS 1.3 key updates: the adapter returns
+`InvalidData` after delivering earlier plaintext.
 
 ## Narrow external contracts and witnesses
 
