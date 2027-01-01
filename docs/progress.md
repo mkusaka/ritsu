@@ -5309,5 +5309,8 @@ source guards, four rejecting Verus controls, and six equivalence arguments.
 The failed stalls seed was a workload precondition, not a confirmed product
 fault. No scheduler production code changed. The restored offer-before-delivery
 swap survived the existing Shuttle test and still needs a behavioral check;
-the adapted source cut rejects it. Next: repeat the affected Deep checks on
-the merged revision, where the repaired scanner changes the shard membership.
+the adapted source cut rejects it. The first `affected` attempt stopped at the
+unlisted one-shot test counter load; its atomic-access row now records that
+the check runs on the same thread as the callback. Next: repeat the affected
+Deep checks on the merged revision, where the repaired scanner changes the
+shard membership.

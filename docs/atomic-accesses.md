@@ -50,6 +50,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu/blocking/shared.rs | jobs_racing_idle_exits_all_run | `ran.load(Ordering::SeqCst)` | SeqCst | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/blocking.rs | failed_worker_sets_error_before_last_drain_wake | `group.failed.load(Ordering::Acquire)` | Acquire | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel/oneshot.rs | wake | `self.1.fetch_add(1, Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
+| ritsu/channel/oneshot.rs | slot_observer_notifies_and_consumes_its_registration | `signal.1.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | The callback and the count assertion run synchronously on the same thread. |
 | ritsu/channel/oneshot.rs | exhausted_receiver_defers_a_racing_send_or_close | `signal.1.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu/channel/oneshot.rs | drop | `self.0.fetch_add(1, Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu/channel/oneshot.rs | discarded_preparation_cannot_interrupt_the_self_wake | `drops.load(Ordering::Relaxed)` | Relaxed | 1 | GenMC test Usize +handoff | Test access after transfer; no claim about a racing sample. |
