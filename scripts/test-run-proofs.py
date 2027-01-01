@@ -254,6 +254,48 @@ thread panicked at x'
                            cwd=self.root, capture_output=True, check=True)
             self.assertIn('scripts/helper.py', json.loads((self.root / 'reads.json').read_text())['files'])
 
+    def test_generated_root_tracks_modules_only_verus_opens(self):
+        (self.root / 'scripts').mkdir()
+        for name in ('run-proofs.py', 'proof_inputs.py', 'kani_checks.py', 'mutate.py', 'cached-verus.py'):
+            shutil.copy(Path(__file__).with_name(name), self.root / 'scripts')
+        self.write('templates/proof.rs', '#[path = "tree/step.rs"] mod step;')
+        module = 'crates/a/src/step.rs'
+        self.write('scripts/check.py', '''from pathlib import Path
+import os, subprocess, tempfile
+with tempfile.TemporaryDirectory(dir='.tools') as folder:
+    root = Path(folder) / 'proof.rs'
+    root.write_text(Path('templates/proof.rs').read_text())
+    (root.parent / 'tree').symlink_to(Path('crates/a/src').resolve())
+    subprocess.run([os.environ['VERUS'], root], check=True)
+''')
+        self.write('tools/verus', '''#!/usr/bin/env python3
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+module = root.parent / 'tree/step.rs'
+report = Path(sys.argv[2].split('=', 2)[2])
+report.write_text(f'out: {root} {module}\\n')
+sys.exit('BROKEN' in module.read_text())
+''')
+        name = 'scripts/check.py'
+
+        def run():
+            return subprocess.run([sys.executable, 'scripts/run-proofs.py', name], cwd=self.root,
+                                  env=self.fresh().environment, capture_output=True, text=True)
+
+        first = run()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn('already passed', run().stdout)
+        # A cached verifier answer must report dependencies just like a new one.
+        self.fresh().trace(name).unlink()
+        rebuilt = run()
+        self.assertEqual(rebuilt.returncode, 0, rebuilt.stderr)
+        self.assertIn(module, self.fresh().inputs(name))
+        self.write(module, 'BROKEN')
+        last = run()
+        self.assertEqual(last.returncode, 1, last.stdout + last.stderr)
+        self.assertNotIn('already passed', last.stdout)
+
     def test_empty_error_message_is_still_a_failure(self):
         script = self.root / 'exit.py'
         for message in ('', 'specific reason'):

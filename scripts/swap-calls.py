@@ -18,6 +18,8 @@ import signal
 import subprocess
 import sys
 
+from rust_source import blank, close
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "swaps.out"
 LIMIT = 400
@@ -26,6 +28,12 @@ CALL = re.compile(
     r"\b(?:call|discard|isolated|run_batch|finish_observer|retire_\w+)\(|crate::task::(?:call|discard)\b"
     r"|\.(?:wake|deliver|leave_seat|give_back\w*|finished|released|offered|notify_guarded|answer_waiters|expire|evict)\("
     r"|\b(?:driver|seats|vacancy|pinned)\.closed?\(|\bdrop\((?!locked|state|guard|inbox|pending|pair|waiting|sources)"
+)
+
+# A test module has a body to skip; a declaration of a separate file does not.
+TEST_MODULE = re.compile(
+    r"(?m)^#\[cfg\(\s*(?:all\(\s*)?test(?=[\s,)])[^\]]*\]\s*"
+    r"(?:#\[[^\]]*\]\s*)*mod \w+\s*\{"
 )
 
 
@@ -71,9 +79,15 @@ def swaps(path, text):
     if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
         return
     lines = text.splitlines(keepends=True)
-    cut = next((n for n, line in enumerate(lines) if line.startswith("#[cfg(") and "test" in line and n + 1 < len(lines) and lines[n + 1].startswith("mod ")), len(lines))
+    code = blank(text)
+    tests = set()
+    for module in TEST_MODULE.finditer(code):
+        end = close(code, module.end() - 1)
+        tests.update(range(code.count("\n", 0, module.start()), code.count("\n", 0, end) + 1))
     done, function = set(), "?"
-    for at, line in enumerate(lines[:cut]):
+    for at, line in enumerate(lines):
+        if at in tests:
+            continue
         if named := re.search(r"\bfn (\w+)", line):
             function = named[1]
         if line.lstrip().startswith(("//", "#[", "use ")) or not CALL.search(line) or re.search(r"\bfn ", line):

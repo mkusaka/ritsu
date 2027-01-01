@@ -653,45 +653,78 @@ mod tests {
 
     #[test]
     #[allow(unsafe_code)]
-    fn claiming_a_served_ticket_retires_the_unused_waker_after_unlocking() {
+    fn a_take_retires_the_unused_waker_after_unlocking() {
         use std::{
             cell::RefCell,
             task::{RawWaker, RawWakerVTable},
         };
 
+        struct Probe {
+            room: Arc<Room>,
+            refund_on_clone: bool,
+            unlocked: bool,
+        }
         thread_local! {
-            static PROBE: RefCell<Option<(Arc<Room>, bool)>> = const { RefCell::new(None) };
+            static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
         }
         fn clone(_: *const ()) -> RawWaker {
+            // Model a return after the fast path missed but before taking the lock again.
+            let refund = PROBE.with_borrow_mut(|probe| {
+                probe.as_mut().and_then(|probe| {
+                    std::mem::take(&mut probe.refund_on_clone).then(|| probe.room.clone())
+                })
+            });
+            if let Some(room) = refund {
+                room.give_back(1).run();
+            }
             RawWaker::new(std::ptr::null(), &OPS)
         }
         fn retire(_: *const ()) {
             PROBE.with_borrow_mut(|probe| {
-                if let Some((room, unlocked)) = probe {
-                    *unlocked = room.state.try_lock().is_ok();
+                if let Some(probe) = probe {
+                    probe.unlocked = probe.room.state.try_lock().is_ok();
                 }
             });
         }
         static OPS: RawWakerVTable = RawWakerVTable::new(clone, |_| {}, |_| {}, retire);
 
-        let room = Arc::new(Room::new(1));
-        assert!(room.try_take(1));
-        let mut take = std::pin::pin!(room.take(1));
-        assert!(take
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending());
-        room.give_back(1).run();
-        // A raw waker can run code on every drop, not just when its last clone is gone.
-        PROBE.set(Some((room.clone(), false)));
-        // SAFETY: the vtable ignores the pointer and uses only thread-local state.
-        let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
-        assert_eq!(
-            take.as_mut().poll(&mut Context::from_waker(&waker)),
-            Poll::Ready(Ok(()))
-        );
-        let (_, unlocked) = PROBE.take().unwrap();
-        assert!(unlocked, "unused waker retired under the room lock");
+        for (served, refund_on_clone, closed, expected) in [
+            (false, true, false, Ok(())),
+            (true, false, false, Ok(())),
+            (false, false, true, Err(NoRoom::Closed)),
+            (false, false, false, Err(NoRoom::Closed)),
+        ] {
+            let room = Arc::new(Room::new(1));
+            assert!(room.try_take(1));
+            let mut take = std::pin::pin!(room.take(1));
+            if served {
+                assert!(take
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending());
+                room.give_back(1).run();
+            } else if closed {
+                room.close().run();
+            } else if !refund_on_clone {
+                room.state.lock().unwrap().next = u64::MAX;
+            }
+            // SAFETY: the vtable ignores the pointer and uses only thread-local state.
+            let waker = unsafe { Waker::from_raw(clone(std::ptr::null())) };
+            // A raw waker can run code on every drop, not just when its last clone is gone.
+            PROBE.set(Some(Probe {
+                room: room.clone(),
+                refund_on_clone,
+                unlocked: false,
+            }));
+            assert_eq!(
+                take.as_mut().poll(&mut Context::from_waker(&waker)),
+                Poll::Ready(expected)
+            );
+            assert!(
+                PROBE.take().unwrap().unlocked,
+                "unused waker retired under the room lock"
+            );
+        }
     }
 
     #[test]

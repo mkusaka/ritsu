@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Check the HTTP/1 adapter decisions of production; foreign effects are models.
+
+A proof template receives production text with its awaits removed. A source cut
+pins what a template cannot hold, such as a map lookup under a lock.
+"""
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from rust_source import Source, blank, close
+from wrong_rules import REFUSED, ROOT
+
+HTTP = ROOT / "crates/ritsu-http"
+
+
+def flat(text):
+    return " ".join(re.sub(r"//[^\n]*", "", text).split())
+
+
+def replace(text, old, new, count=1):
+    if text.count(old) != count:
+        raise ValueError(f"review the projection of {old!r}")
+    return text.replace(old, new)
+
+
+def body(path, signature, after=""):
+    """The inside of one function, without comments and line breaks."""
+    path = ROOT / path if path.startswith("crates/") else HTTP / "src" / path
+    text = path.read_text()
+    first = text.index(after)
+    matches = [(a, b) for _, start, a, b, _ in Source(path).functions
+               if start >= first and flat(text[start:a]) == signature]
+    if after:
+        matches = matches[:1]
+    if len(matches) != 1:
+        raise ValueError(f"expected one body for {path.name}: {signature}")
+    a, b = matches[0]
+    return flat(text[a:b])[1:-1].strip()
+
+
+def group(text, head):
+    """The inside of the braces that `head` opens."""
+    if text.count(head) != 1 or not head.endswith("{"):
+        raise ValueError(f"review the boundary at {head!r}")
+    start = text.index(head) + len(head) - 1
+    return text[start + 1:close(blank(text), start) - 1].strip()
+
+
+def cut(text, expected, wrong, label):
+    """The source has this text once, and a wrong edit of it does not."""
+    if text.count(expected) != 1:
+        raise ValueError(f"review the source cut: {label}: {expected}")
+    old, new = wrong
+    if expected.count(old) != 1 or expected.replace(old, new) in text:
+        raise ValueError(f"vacuous source cut: {label}")
+    print(f"Pinned: {label}", flush=True)
+
+
+def verify(name, parts, controls):
+    layout = (HTTP / "proofs/support" / f"link_{name}.rs").read_text()
+    for key, part in parts.items():
+        layout = replace(layout, "/* " + key + " */", part)
+    with tempfile.TemporaryDirectory(dir=ROOT / ".tools") as folder:
+        folder = Path(folder)
+        (folder / "crates").symlink_to(ROOT / "crates", target_is_directory=True)
+        proof = folder / f"link_{name}.rs"
+        verus = os.getenv("VERUS", ".tools/verus-x86-linux/verus")
+        proof.write_text(layout)
+        subprocess.run([verus, proof, "--triggers-mode", "silent"], check=True)
+        for label, before, after in controls:
+            proof.write_text(replace(layout, before, after))
+            result = subprocess.run([verus, proof, "--triggers-mode", "silent"], text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+            if result.returncode != 1 or "verification results::" not in result.stdout or not any(
+                    message in result.stdout for message in REFUSED):
+                raise SystemExit(f"not refused: {label}\n{result.stdout}")
+            print(f"Rejected: {label}", flush=True)
+
+
+def checkout():
+    exchange = body("pool.rs", "fn exchange( &self, method: &Method, sent: &Sent, ticket: Ticket, "
+                    "body: Body, ) -> Result<(ClientResponse<C::Stream>, Issued), Error>")
+    loop = "while let Some(mut pooled) = pool.take(origin) {"
+    reuse = group(exchange, loop)
+    for old, new in [
+        ("let connection = &mut pooled.connection;", ""),
+        ("connection.check_idle().await", "pooled.check_idle()"),
+        ("prepare(body.replay(), method.is_idempotent())", "prepare(body.replay(), idempotent)"),
+        ("checked.attempt(method, url.target(), &headers, body)", "pooled.attempt(checked, origin, body)"),
+        ("result.await", "result"),
+        ("(answered(head, pooled, lease), issued)", "answered(url, head, pooled)"),
+    ]:
+        reuse = replace(reuse, old, new)
+    opening = exchange[exchange.index("let stream = timeout("):]
+    for old, new in [
+        ('timeout(config.connect_timeout, connector.connect(origin)) .await .map_err(|_| Error::Timeout("connect"))??',
+         "connector.connect(origin)?"),
+        ("Pooled { connection: ClientConnection::new(stream, config.connection.clone()), opened, }", "stream"),
+        ("pooled .connection .send(method, url.target(), &headers, body) .await?", "pooled.send(body)?"),
+        ("(answered(head, pooled, lease), issued)", "answered(url, head, pooled)"),
+    ]:
+        opening = replace(opening, old, new)
+    drop = body("pool.rs", "fn drop(&mut self)", after="impl<S: AsyncRead + AsyncWrite> Drop for ClientResponse<S>")
+    for old, new in [
+        ("idle_steps::take_reusable", "take_reusable"),
+        ("|p| p.connection.is_reusable()", "|p: &Pooled| -> (r: bool) ensures r == p.clean@ { p.is_reusable() }"),
+        ("pooled.connection.relax()", "pooled.relax()"),
+        ("self.url.origin().clone()", "self.url.origin()"),
+    ]:
+        drop = replace(drop, old, new)
+
+    # One key feeds the lease, the queue, the place and the connector.
+    for expected, wrong, label in [
+        ("let origin = url.origin(); let mut headers", ("url.origin()", "sent.origin()"), "the key is the URL's"),
+        ("pool.acquire(origin))", ("origin", "other"), "the lease is for the key"),
+        ("pool.open(origin, &lease.slots)", ("origin", "other"), "the place is for the key"),
+        ("connector.connect(origin))", ("origin", "other"), "the stream is opened for the key"),
+        ("head, url: url.clone(), pooled: Some(pooled),", ("url.clone()", "next.clone()"),
+         "the response keeps the URL of the key"),
+    ]:
+        cut(exchange, expected, wrong, label)
+    take = body("pool.rs", "fn take(&self, origin: &Origin) -> Option<Pooled<S>>")
+    cut(take, "self.update(|idle, _| idle_steps::checkout(idle.get_mut(origin)?)) .map(|idle| idle.pooled)",
+        ("idle.get_mut(origin)?", "idle.values_mut().next()?"), "checkout reads the queue of the key")
+    put = body("pool.rs", "fn put(&self, origin: Origin, pooled: Pooled<S>)")
+    cut(put, "let queue = idle.entry(origin).or_default(); idle_steps::insert(",
+        ("entry(origin)", "entry(Default::default())"), "a return goes to the queue of the key")
+    update = body("pool.rs", "fn update<T>(&self, change: impl FnOnce(&mut IdleMap<S>, &mut Vec<Idle<S>>) -> T) -> T")
+    cut(update, "let mut idle = self.idle.lock().unwrap(); let now = Instant::now(); "
+        "for queue in idle.values_mut() { idle_steps::expire(",
+        ("idle_steps::expire(", "drop(("), "expired entries leave under the lock of every change")
+    pool = flat((HTTP / "src/pool.rs").read_text().split("#[cfg(test)]")[0])
+    if pool.count("idle.entry(") != 1 or "idle.insert(" in pool:
+        raise ValueError("review who inserts into the idle map")
+    cut(pool, "let queue = idle.entry(origin).or_default();", ("entry(origin)", "entry(other)"),
+        "only a return inserts a connection")
+    key = flat((HTTP / "src/origin_steps.rs").read_text())
+    cut(key, "#[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(verus_only, verus_verify)] pub struct Origin { "
+        "pub(super) scheme: Scheme, pub(super) host: String, pub(super) port: u16, }",
+        ("PartialEq, Eq, Hash", "Default"), "a key is equal by scheme, host and port together")
+    new = body("pool.rs", "fn new(connector: C, config: ClientConfig) -> Self")
+    cut(new, "Self(Arc::new(Shared { connector, config, pool, }))",
+        ("pool, }", "pool: other, }"), "a pool has one connector and so one TLS setting")
+
+    pending = body("crates/ritsu-compat/src/compat.rs", "fn on_pending_look<T>(result: Poll<T>, look: impl FnOnce() -> Poll<T>) -> Poll<T>")
+    for old, new in [("result.is_pending() && ritsu::coop::looks()", "matches!(result, Poll::Pending) && looks"),
+                     ("look()", "look_at(stream)")]:
+        pending = replace(pending, old, new)
+    look_at = body("crates/ritsu-compat/src/tokio_io.rs",
+                   "fn look_at(stream: &dyn Any, cx: &mut Context<'_>, dst: &mut ReadBuf<'_>) -> Poll<io::Result<()>>")
+    arms = group(look_at, "return match recv(socket, dst.initialize_unfilled(), RecvFlags::DONTWAIT) {")
+    for old, new in [
+        ("Ok((count, _)) => { dst.advance(count); Poll::Ready(Ok(())) }", "Recv::Count(count) => Poll::Ready,"),
+        ("Err(Errno::WOULDBLOCK)", "Recv::WouldBlock"),
+        ("Err(Errno::INTR) => { cx.waker().wake_by_ref();", "Recv::Interrupted => { stream.wake();"),
+        ("Err(error) => Poll::Ready(Err(error.into())),", "Recv::Failed => Poll::Ready,"),
+    ]:
+        arms = replace(arms, old, new)
+    unknown = look_at[look_at.index("if !stream.is::<DuplexStream>() {"):]
+    for old, new in [("!stream.is::<DuplexStream>()", "!stream.duplex"), ("cx.waker().wake_by_ref()", "stream.wake()")]:
+        unknown = replace(unknown, old, new)
+    read = body("crates/ritsu-compat/src/tokio_io.rs", "fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize>",
+                after="ritsu::io::AsyncRead for FromTokio<T>")
+    cut(read, "on_pending_look(result, || look_at(&self.0, cx, &mut dst))",
+        ("look_at(&self.0,", "look_at(&self.1,"), "FromTokio looks at its stream")
+
+    verify("checkout", {"REUSE": reuse, "OPEN": opening, "DROP": drop, "PENDING": pending,
+                        "ARMS": arms, "UNKNOWN": unknown}, [
+        ("take a stale Pending of FromTokio for silence",
+         "if matches!(result, Poll::Pending) && looks { look_at(stream) } else { result }", "result"),
+        ("trust a pending stream that FromTokio does not know", "stream.wake(); } Poll::Pending", "} Poll::Pending"),
+        ("lend an unprobed connection", "if !checked.is_idle() { continue; }", ""),
+        ("check out another origin", "pool.take(origin)", "pool.take(0)"),
+        ("return a connection under another origin", "self.url.origin()", "0"),
+        ("return an unfinished connection", "ensures r == p.clean@ { p.is_reusable() }", "{ true }"),
+        ("open a connection for another origin", "connector.connect(origin)?", "connector.connect(0)?"),
+    ])
+
+
+def exchange():
+    client = "client.rs"
+    reusable = body(client, "fn is_reusable(&self) -> bool")
+    for old, new in [("self.upload.is_complete()", "self.sent"), ("self.io.is_unflushed()", "self.unflushed"),
+                     ("self.body.is_done()", "self.body.done"), ("self.io.buffered().is_empty(),", "self.empty,")]:
+        reusable = replace(reusable, old, new)
+
+    transact = body(client, "fn transact( &mut self, idle: Option<steps::Idle>, purpose: Purpose, method: &Method, "
+                    "target: &str, headers: &Headers, body: Body, ) -> Result<ResponseHead, Failed>")
+    begin = "self.phase = advance(self.phase, Event::Begin);"
+    gate, rest = transact.split("if *method == Method::Connect", 1)
+    middle, tail = rest.split(begin)
+    # Nothing before the request begins changes the connection.
+    if "self." in middle:
+        raise ValueError("review what a refused request changes")
+    for old, new in [("steps::ready", "ready"),
+                     ('Error::InvalidState("the connection cannot be reused").into()', "Error")]:
+        gate = replace(gate, old, new)
+    failed = group(tail, "Err(error) => {")
+    tail = replace(tail, "{ " + failed + " }", "return Err(error),")
+    for old, new in [
+        ("self.upload = Upload::new(out, body);", "self.start_upload();"),
+        ("let mut received = false;", ""),
+        ("self.next_head(purpose, &mut received).await", "self.next_head()"),
+        ("response_framing(method, &head).map_err(Error::from)?", "self.framing(&head)?"),
+        ("head.wants_keep_alive() && framing != Framing::UntilClose", "head.keep && !framing.until_close"),
+        ("BodyDecoder::new(framing, self.config.limits)", "self.decoder()"),
+    ]:
+        tail = replace(tail, old, new)
+    transact = f"{gate.strip()} {begin} {tail.strip()}"
+
+    read = body(client, "fn read(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    read = replace(read, "self.read_body(dst).await", "self.read_body()")
+    read_body = body(client, "fn read_body(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    message = read_body[read_body.index(".read_message("):read_body.index("if count == 0 {")]
+    read_body = replace(read_body, "self " + message, "self.read_message()?; ")
+    for old, new in [('Error::InvalidState("the response body is not complete")', "Error"),
+                     ("self.upload.check_end().await?", "self.check_end()?")]:
+        read_body = replace(read_body, old, new)
+    finish = body(client, "fn finish_request(&mut self) -> Result<(), Error>")
+    for old, new in [("!self.body.is_done()", "!self.body.done"), ("!self.io.buffered().is_empty()", "!self.empty"),
+                     ('Error::InvalidState("the response has not been read")', "Error"),
+                     ("self.send_rest().await", "self.send_rest()")]:
+        finish = replace(finish, old, new)
+    check = body(client, "fn check_idle(&mut self) -> Result<steps::Checked<&mut Self>, Error>")
+    for old, new in [
+        ("steps::Checked { connection: self, idle: None, }", "Checked { connection: (), idle: None }"),
+        ("self.io.probe().await", "self.probe()"),
+        ("steps::observe( self.phase, reusable, self.io.buffered().is_empty(), read, self, )",
+         "observe(self.phase, reusable, self.empty, read, ())"),
+        ("let connection = checked.connection; connection.phase = advance(connection.phase, Event::Fail);",
+         "self.phase = advance(self.phase, Event::Fail);"),
+        ('Error::InvalidState( "the idle connection ended or cannot be checked", )', "Error"),
+    ]:
+        check = replace(check, old, new)
+
+    receive = body("duplex.rs", "fn receive<S: AsyncRead + AsyncWrite>( io: &mut Transport<S>, upload: &mut Upload, "
+                   "reading: &mut bool, read: bool, write_timeout: Duration, ) -> Result<Option<usize>, Error>")
+    blocked = receive[receive.index("if written.is_none() {") + len("if written.is_none() {"):].strip()
+    first = blocked[:blocked.index("let left =")]
+    last = group(blocked, "if left.is_zero() {")
+    first = replace(first, "now(|| io.fill()).await", "io.fill_now()")
+    for old, new in [("now(|| io.fill()).await", "io.fill_now()"),
+                     ("timeout(left, push_through(io, data)).await.ok().flatten()", "io.push_last()"),
+                     ('Error::Timeout("write")', "Error")]:
+        last = replace(last, old, new)
+
+    head = body(client, "fn next_head( &mut self, purpose: Purpose, received: &mut bool, ) -> Result<ResponseHead, Error>")
+    cut(head, "let (used, head) = parser.parse(this.io.buffered())?; this.io.consume(used);",
+        ("consume(used)", "consume(this.io.buffered().len())"), "only the parsed head is consumed")
+    if "this.body" in head or "this.lost" in head or "this.phase" in head:
+        raise ValueError("review what an interim response changes")
+    all_of = body(client, "fn read_to_end(&mut self, limit: usize) -> Result<Vec<u8>, Error>")
+    cut(all_of, "self.lost |= !body.is_empty(); return Err(error);",
+        ("self.lost |= !body.is_empty();", "self.lost = false;"), "a failed collection retires the rest of the body")
+    cut(all_of, "self.lost |= !body.is_empty(); self.phase = advance(self.phase, Event::Fail); Err(Error::BodyTooLarge)",
+        ("advance(self.phase, Event::Fail)", "self.phase"), "a collection over its limit closes")
+    trailers = body(client, "fn trailers(&self) -> Option<&Headers>", after="async fn send_rest")
+    cut(trailers, "self.body.trailers().filter(|_| !self.lost)", ("!self.lost", "true"),
+        "trailers belong to the present exchange")
+
+    verify("exchange", {"REUSABLE": reusable, "TRANSACT": transact, "READ_BODY": read_body, "READ": read,
+                        "FINISH": finish, "CHECK_IDLE": check, "FIRST_PROBE": first, "LAST": last}, [
+        ("send on a connection that is not ready",
+         "if !ready(self.phase, self.is_reusable(), idle) { return Err(Error); }", ""),
+        ("stay reusable while the head is awaited", "self.phase = advance(self.phase, Event::Begin); self.lost = true;",
+         "self.lost = true;"),
+        ("read the decoder of an earlier response", "self.lost = true; self.start_upload();", "self.start_upload();"),
+        ("keep the old decoder for the new response", "self.body = self.decoder();", ""),
+        ("read after a lost response", "if self.lost { return Err(Error); }", ""),
+        ("reuse after a failed read", read, replace(read, "self.phase = advance(self.phase, Event::Fail);", "")),
+        ("send the rest before the response is read", "|| !self.body.done", ""),
+        ("accept a probe that saw input", "if !checked.is_idle() {", "if false {"),
+        ("drop the retry of the last look", last, replace(last, "if read { if let Some(filled) = io.fill_now() "
+         "{ *reading = true; return Ok(Some(filled?)); } }", "")),
+    ])
+
+
+def server():
+    source = "server.rs"
+    prepare = body(source, "fn prepare(&mut self, head: &RequestHead)")
+    for old, new in [
+        ("BodyDecoder::new(head.framing, self.config.limits)", "Decoder::new(head)"),
+        ("self.io.pace.restart()", "self.restart_pace()"), ("Duration::ZERO", "0"),
+        ("self.version = head.version; self.head_only = head.method == Method::Head;", ""),
+        ("head.wants_keep_alive()", "head.keep"),
+        ('head.version == Version::Http11 && !self.body.is_done() && head.headers.contains("expect")',
+         "head.expect && !self.body.done"),
+    ]:
+        prepare = replace(prepare, old, new)
+
+    drain = body(source, "fn drain( &mut self, drain: wait::Drain, mut left: u64, ) -> Result<Option<wait::Head>, Error>")
+    short = drain[:drain.index("let drained =")]
+    loop = group(drain, "loop {")
+    end = drain[drain.index("let done ="):]
+    for old, new in [("self.shutdown.is_cancelled()", "self.shutdown")]:
+        short = replace(short, old, new)
+    for old, new in [("self.io.drain_body(&mut self.body, &mut left)?", "self.drain_body(&mut left)?"),
+                     ("self.io.fill().await?", "self.fill()?"), ("Ok::<_, Error>(false)", "Ok(false)")]:
+        loop = replace(loop, old, new)
+    for old, new in [("wait::drained(drained.await)?", "wait::drained(drained)?"),
+                     ("self.shutdown.is_cancelled()", "self.shutdown")]:
+        end = replace(end, old, new)
+
+    conclude = body(source, "fn conclude( &mut self, clean: Option<wait::Clean>, ) -> Result<Option<wait::Head>, (Stage, Error)>")
+    failed = group(conclude, "if let Err(error) = self.finish(&Headers::new()).await {")
+    conclude = replace(conclude, failed, "return Err(error);")
+    for old, new in [
+        ("Status::INTERNAL_SERVER_ERROR", "500"), ("self.refuse(status).await", "self.refuse(status)"),
+        ("self.finish(&Headers::new()).await", "self.finish()"),
+        ("self.io.is_broken(), self.io.is_unflushed()", "self.broken, self.unflushed"),
+        ("self.answered = Some(Instant::now());", ""),
+        ("self.drain(drain, left).await", "self.drain(drain, left, expired)"),
+        ("Err(error @ Error::Parse(_)) => { self.lost = true; result = Err((Stage::Body, error)); }",
+         "Err(error @ Error::Parse) => { self.lost = true; result = Err(error); }"),
+        ("self.close(wait::linger(&self.config, Some(Duration::ZERO))) .await;", "self.close();"),
+    ]:
+        conclude = replace(conclude, old, new)
+
+    piece = body(source, "fn read_piece(&mut self, dst: &mut [u8]) -> Result<usize, Error>")
+    spent = piece[piece.index("let spent ="):piece.index("let result = if spent {")]
+    spent = replace(spent, "self.waited >= self.config.body_total_timeout.min(rate)",
+                    "self.waited >= (if self.config.body_total_timeout < rate { self.config.body_total_timeout } else { rate })")
+    spent = replace(spent, "!self.waited.is_zero()", "self.waited != 0")
+    result = piece[piece.index("let result = if spent {"):piece.index("if let Err(error) = &result {")]
+    for old, new in [
+        ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout("body")))',
+         "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }"),
+        ("let _clock = Stopwatch::start(&mut self.waited);", ""),
+        ("self.io.read_body(&mut self.body, dst, limit).await", "self.read_body(limit)"),
+    ]:
+        result = replace(result, old, new)
+    failed = piece[piece.index("if let Err(error) = &result {"):piece.rindex("result")]
+    failed = replace(failed, failed[failed.index("match error {"):failed.index("self.keep_alive = false;")],
+                     "self.failed(error); ")
+
+    # The counters of a request are reset here and nowhere else.
+    text = flat((HTTP / "src" / source).read_text().split("#[test]")[0])
+    for name in ["self.received = ", "self.waited = "]:
+        cut(text, name, (name, name.replace("self", "other")), f"one reset of {name.split()[0]}")
+    run = body(source, "fn run_staged<H, F>(self, handler: &H) -> Result<(), (Stage, Error)> "
+               "where H: Fn(Exchange<S>) -> F, F: Future<Output = Result<(), Error>>,")
+    cut(run, "core.prepare(&head);", ("&head", "&previous"), "every request is prepared")
+    cut(run, "let Some(next) = core.conclude(Some(clean)).await? else { return Ok(()); }; permit = next;",
+        ("permit = next;", "permit = wait::first();"), "the next head needs the permit of conclude")
+    transport = body("transport.rs", "fn drain_body( &mut self, body: &mut BodyDecoder, left: &mut u64, ) "
+                     "-> Result<Option<bool>, Error>")
+    cut(transport, "server_input::drain_buffer( body, &self.input, &mut self.start, left, )?",
+        ("&mut self.start", "&mut 0"), "the drain consumes the connection's input")
+
+    # Places and byte charges are returned by ownership. Pin who owns them.
+    serve = body("serve.rs", "fn accept_loop<A: Accept, C, F>( listener: A, spawner: Spawner, config: ServeConfig, "
+                 "shutdown: CancellationToken, connect: C, ) -> io::Result<ServeReport> where "
+                 "C: Fn(A::Stream, SocketAddr, CancellationToken) -> F + Clone + Send + 'static, "
+                 "F: Future<Output = Result<(), (Stage, Error)>> + Send + 'static,")
+    cut(serve, "Err(error) => { drop(permit);", ("drop(permit)", "std::mem::forget(permit)"),
+        "a failed accept returns its place")
+    cut(serve, "ended: false, _permit: permit, };", ("_permit: permit", "_permit: other"),
+        "the seat of a connection owns its place")
+    cut(serve, "seat.monitor.report(Event::Failed { peer, stage, error }); } drop(seat); });",
+        ("drop(seat)", "std::mem::forget(seat)"), "the connection task destroys its seat")
+    dropped = body("h2/charges.rs", "fn drop(&mut self)")
+    cut(dropped, "settlement::refund( &mut Tally(&self.budget.server.0), &mut Tally(&self.budget.used), "
+        "&mut Tally(&self.budget.output), &mut self.amount, );", ("&mut self.amount", "&mut other"),
+        "a dropped charge refunds the counters that it charged")
+
+    verify("server", {"PREPARE": prepare, "DRAIN_SHORT": short, "DRAIN_LOOP": loop, "DRAIN_END": end,
+                      "CONCLUDE": conclude, "SPENT": spent, "RESULT": result, "FAILED": failed}, [
+        ("keep the body charge of the last request", "self.received = 0;", ""),
+        ("keep the waiting time of the last request", "self.waited = 0;", ""),
+        ("keep the last request's body", "self.body = Decoder::new(head);", ""),
+        ("reuse with an unread body", "self.body.remaining() == Some(0)", "true"),
+        ("reuse after an unfinished drain", "let done = wait::drained(drained)?;", "let done = true;"),
+        ("await another head without a drain", "self.drain(drain, left, expired)", "Ok(Some(wait::first()))"),
+        ("drop a buffered end at the deadline", "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }",
+         "Err(Error::Other)"),
+        ("read again after the allowance", "let result = if spent {", "let result = if false {"),
+        ("keep a connection after a failed read", "self.keep_alive = false; } ", "} "),
+    ])
+
+
+if __name__ == "__main__":
+    checkout()
+    exchange()
+    server()

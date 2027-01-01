@@ -215,6 +215,57 @@ fn expired_body_does_not_fetch_missing_terminal_framing() {
     assert!(matches!(result, Err(Error::Timeout("body"))));
 }
 
+/// One body read that is woken by chunk framing at the total deadline, with more
+/// input following each after this long. Returns its result and refills, and the
+/// same for the read after it.
+fn framing_at_expiry(gap: Duration, rest: Vec<&str>) -> [(Result<usize, Error>, usize); 2] {
+    let limit = Duration::from_secs(5);
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let mut steps = vec![data(head), Step::Pause(limit), data("1;e")];
+    for piece in rest {
+        steps.extend([Step::Pause(gap), data(piece)]);
+    }
+    let (script, output) = Script::new(steps);
+    let mut config = ServerConfig::default();
+    config.body_total_timeout = limit;
+    config.min_body_rate = None;
+    let seen = std::cell::RefCell::new(Vec::new());
+    let handler = |mut exchange: Exchange<Script>| {
+        let (output, seen) = (output.clone(), &seen);
+        async move {
+            let start = now();
+            for _ in 0..2 {
+                let before = output.reads();
+                let result = exchange.read(&mut [0]).await;
+                seen.borrow_mut().push((result, output.reads() - before));
+            }
+            assert_eq!(now() - start, limit);
+            Ok(())
+        }
+    };
+    let _ = TestClock::new().run_until(
+        &LocalExecutor::new(),
+        ServerConnection::new(script, config).run(&handler),
+    );
+    seen.into_inner().try_into().expect("two reads")
+}
+
+#[test]
+fn a_running_body_read_ends_within_one_budget_after_expiry() {
+    // Ready input behind the framing is read and returned. The next read is
+    // refused without touching the transport.
+    let [first, next] = framing_at_expiry(Duration::ZERO, vec!["\r\nx", "\r\n0\r\n\r\n"]);
+    assert!(matches!(first, (Ok(1), 2)), "{first:?}");
+    assert!(matches!(next, (Err(Error::Timeout("body")), 0)), "{next:?}");
+    // Input that is not ready is not waited for.
+    let [first, _] = framing_at_expiry(Duration::from_nanos(1), vec!["\r\nx"]);
+    assert!(matches!(first.0, Err(Error::Timeout("body"))), "{first:?}");
+    // A peer cannot stretch the read with ready framing.
+    let [(result, reads), _] = framing_at_expiry(Duration::ZERO, vec!["a"; 1000]);
+    assert!(matches!(result, Err(Error::Timeout("body"))), "{result:?}");
+    assert!(reads <= 1 + ritsu::coop::DEFAULT_BUDGET as usize, "{reads}");
+}
+
 #[test]
 fn client_timeout_is_per_response_piece_and_does_not_age_the_upload() {
     let piece = Duration::from_secs(5);

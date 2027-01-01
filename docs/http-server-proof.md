@@ -266,3 +266,19 @@ python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/http_server.rs cr
 cargo +stable test --locked -p ritsu-http --test server --test server_cuts --test close --test upgrade --test duplex
 cargo +stable test --locked -p ritsu-http --features test-clock --test age --test recovery
 ```
+
+## Production adapter links
+
+**Keep-alive** (`link_server.rs` of `python3 scripts/http-links.py`). Each
+head starts a new body decoder and fresh byte, time and length allowances. The
+connection awaits another head only after a complete response, with nothing
+unsent or broken, and after the request body was consumed to its end. A body
+whose allowance is spent is read no further from the transport and still yields
+buffered data, and a failed read closes the connection. The decoder and the
+response writes are models with the contracts of their own proofs.
+
+Source cuts, which compare text only: both counters are reset in one place, the
+drain consumes the connection's own input, the seat of `max_connections` owns
+its permit and is destroyed with its task, a failed accept drops the permit, and
+a dropped HTTP/2 charge refunds the counters that it charged. That these return
+exactly once rests on Rust ownership and destructors.
