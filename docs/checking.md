@@ -150,10 +150,9 @@ the generator now names it from the write arm. Four old HTTP entries refer
 to deleted or replaced code in `Incoming` and `Head::read_head`. No miss
 was caused by a line number changing without a source change.
 
-The swap generator also stops at an external test module declaration in
-both `runtime.rs` files, so this run does not measure swap coverage of the
-later code in those files. The older runtime rows are not caught mutants;
-leave them in the ledger until that scan and the repartition are checked.
+The swap generator stopped at an external test module declaration in both
+`runtime.rs` files, so this run did not measure swap coverage of the later
+code in those files. See the [scanner repair](#runtime-swap-scan).
 
 To rerun only the six mutation workloads on a pushed branch (the unused
 matrix entries skip the work):
@@ -164,6 +163,26 @@ for area in time channel sync swaps; do
 done
 gh workflow run deep-checks.yml --ref "$branch" -f area=http -f part=1 -f http_slice=2
 ```
+
+### Runtime swap scan
+
+A `#[cfg(test)] mod name;` declaration used to cut off the rest of its parent
+file, just like an inline test module. The scanner now skips the body of an
+inline test module and resumes scanning at its end. An external declaration
+has no body to skip. The regression also includes a brace inside a raw string
+and a `#[cfg(not(test))]` module that must still be scanned.
+
+Compare `python3 scripts/swap-calls.py list` at `e5083251` and after this
+repair, using the present and new source lists from `deep-checks.yml`.
+The inventories rose from 196 to 215 (present) and 92 to 125 (new), with
+nothing removed. All 52 restored candidates were absent from the January 1
+night. To distinguish absent from never tried, compare the paths, directions,
+and swapped statements in the [December 29 recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)
+and the archived scheduled swap results through January 1: all 19 present
+candidates and 2 new candidates have an exact older trial; 31 new candidates
+do not. An unsuccessful compile still counts as an attempt. The same repair
+also exposes two swaps in the optional Linux `uring.rs`, which is outside
+both nightly source lists.
 
 ### Callback order results
 

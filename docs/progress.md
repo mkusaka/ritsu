@@ -4583,3 +4583,12 @@ its opt-in feature; the existing Verus control covers the large HTTP header
 estimate. Neither the sampled shards nor their tests constitute a proof of
 the whole system. Next: rerun the six workloads on Linux and check the swap
 generator's early stop at external test modules before repartitioning.
+
+## 2027-01-01 — Runtime swap scanner
+
+[The scanner repair](checking.md#runtime-swap-scan) restores 52 runtime swap
+candidates hidden by external test module declarations. Of those, 31 have
+no exact trial in the earlier archived campaigns. The scanner regression
+fails at the old cutoff and passes when only inline test bodies are skipped.
+These are counts of generated swaps and observed trials, not a proof of
+callback order. Next: check the repartition on Linux.

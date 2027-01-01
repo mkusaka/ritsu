@@ -36,6 +36,39 @@ class Swap(unittest.TestCase):
             self.assertEqual(list(swaps(Path(path), SOURCE)), [])
         self.assertTrue(list(swaps(Path("io/test_clock.rs"), SOURCE)))
 
+    def test_test_module_does_not_hide_later_production(self):
+        source = '''\
+#[cfg(test)]
+mod outside;
+#[cfg(all(test, not(miri)))]
+mod inline {
+    fn ignored() {
+        discard(r#"
+}
+"#);
+        touch();
+    }
+}
+fn kept() {
+    touch();
+    discard(value);
+}
+'''
+        found = [(line, name) for line, name, _ in swaps(Path("runtime.rs"), source)]
+        self.assertEqual(found, [(14, "swap with the statement before in kept")])
+
+    def test_not_test_module_is_production(self):
+        source = '''\
+#[cfg(not(test))]
+mod production {
+    fn kept() {
+        touch();
+        discard(value);
+    }
+}
+'''
+        self.assertEqual(len(list(swaps(Path("runtime.rs"), source))), 1)
+
     def test_neighbors(self):
         found = [(line, name.split()[-3]) for line, name, _ in swaps(Path("room.rs"), SOURCE)]
         self.assertEqual(found, [(8, "before"), (8, "after"), (10, "after")])
