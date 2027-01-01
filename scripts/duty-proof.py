@@ -171,7 +171,12 @@ def check_delivery():
             "if !self.phase.seems_open() && self.has_to_end(current) { again = next; break; }",
             "if shared.owns_events() { shared.lookout.enter_owner(own.me); } else { shared.lookout.enter(); } Self { shared, current, own, }",
             "Asleep::new(self, current, own); if owned { self.driver.duty.sleep_owned(place, &mut sleeper, false); } "
-            "else { self.driver.duty.sleep(place, &mut sleeper); }",
+            "else { self.driver.duty.sleep(place, &mut sleeper); } (turns, looked) = (0, sys::time::now()); "
+            "if !owned && patrol::after_nap(looked, own.patrol) { let idle = !lookout_watches(self.watch); "
+            "count(Count::Looks, usize::from(idle && self.watch.is_some())); self.patrol(own, looked, idle); } } continue;",
+            "own.patrol = later(now, watch); for peer in self.others(own.me) { if self.driver.duty.is_asleep(peer) { continue; } "
+            "count(Count::Reads, 1); let turns = self.workers[peer].turns.load(Relaxed); "
+            "let stuck = patrol::note_turn(&mut own.seen[peer], turns); if stuck || idle { self.steal(own.me, peer); }",
             "Asleep::new(self, current, own); if self.owns_events() { self.driver.duty.sleep_owned(place, &mut sleeper, true); } "
             "else { self.driver.duty.sleep_at_end(place, &mut sleeper); }",
             "let (duty, places) = Duty::new( self.workers, !owned && self.watch.is_some() && !lookout_watches(self.watch), );",
@@ -320,6 +325,9 @@ def check_delivery():
             "else { self.bells[ring.worker].0.ring(); } }",
         ],
     }
+    runtime = (CRATE / "src/runtime.rs").read_text()
+    if runtime.count("own.patrol =") != 1:
+        raise SystemExit("review all writes to the patrol deadline")
     for file, paths in cuts.items():
         lines = (CRATE / "src" / file).read_text().splitlines()
         source = " ".join(" ".join(line.partition("//")[0] for line in lines).split())
@@ -331,6 +339,11 @@ def check_delivery():
 def main():
     check_pushes()
     check_delivery()
+    refuse("crates/ritsu-core-proto", "src/runtime/patrol.rs", "proofs/nap_patrol.rs", [
+        ("end a nap without looking", "    now >= deadline", "    false"),
+        ("skip a nap that ends exactly at its deadline", "    now >= deadline", "    now > deadline"),
+        ("forget the first observation", "*seen = Some(turn);", "*seen = None;"),
+    ], expected=("postcondition not satisfied",))
     # The rules and the shared memory do not change, and proofs/watch.rs is checked on its own.
     files = ("crates", "ritsu-core-proto/src/duty.rs", "ritsu-core-proto/proofs/watch.rs")
     also = ("ritsu-core-proto/src/runtime/queue.rs", "ritsu-core-proto/src/publication.rs",

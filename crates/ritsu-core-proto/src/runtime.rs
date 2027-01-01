@@ -52,6 +52,7 @@ mod arming;
 mod inspect;
 #[cfg(not(ritsu_model))]
 mod lookout;
+mod patrol;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
 mod retirement;
@@ -1139,8 +1140,7 @@ impl Shared {
             }
             count(Count::Reads, 1);
             let turns = self.workers[peer].turns.load(Relaxed);
-            let before = own.seen[peer].replace(turns);
-            let stuck = before == Some(turns);
+            let stuck = patrol::note_turn(&mut own.seen[peer], turns);
             if stuck || idle {
                 self.steal(own.me, peer);
             }
@@ -1317,7 +1317,7 @@ impl Shared {
                     }
                     // The sleep was a look as well.
                     (turns, looked) = (0, sys::time::now());
-                    if !owned && looked >= own.patrol {
+                    if !owned && patrol::after_nap(looked, own.patrol) {
                         // The lookout sees no sleeper if each nap falls between two of its looks. So the
                         // end of a nap is one of the two looks at a turn that does not end. It is not in
                         // `Count::Looks`: whoever the lookout calls ends a sleep, and the call has helped.

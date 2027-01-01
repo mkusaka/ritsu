@@ -4782,3 +4782,13 @@ miss, HTTP mark, stray bytes, TLS interruption, Tokio budget and a hostile
 read through both futures-io adapters. These are executions, not wrapper
 proofs. Next: decide how adapters that can preserve evidence should pass it
 through async reads without blessing opaque foreign Pending.
+
+The [nap decision](core-park-proof.md#extracting-the-nap-decision) now proves
+that a due shared-queue worker must start a patrol and that two eligible
+observations of a fixed awake turn suffice to attempt a steal. The call and
+sole deadline write are source checked. The nap regression and the bounded
+model passed; neither gives a wall-clock bound. On stable arm64 macOS all
+symbol instruction counts stayed equal in three paired builds. Callback and
+eager-deadline alternatives grew the loop by up to 44 and 39 instructions,
+respectively, and were dropped. Next: native clock and service remain
+assumptions; evaluate the integrated candidate on its replacement screens.
