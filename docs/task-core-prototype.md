@@ -171,6 +171,60 @@ cause:** spawn, each wake and the end took the lock of the queue, although no ot
 touch such a task. Now they use a queue of the worker without a lock, and only a wake from another
 thread takes it.
 
+#### Task cell comparison, 2027-01-02
+
+**Control:** `24c3defc`, ordinary Send tasks. The three sites are not the whole safety
+argument. `task/cell.rs:39–61` allows `Send` but not necessarily `Sync` payloads: it is
+only the container that can be shared. `Owned::new` does not check uniqueness itself.
+The callers in `task/rights.rs` grant access after Begin and end it before Pause or Finish;
+`task/word.rs:25–43` supplies the SeqCst handoff. A waker aliases the Arc, not the future:
+`task.rs:394–403` touches the word and schedules only on the idle edge. Neither a wake
+nor cancellation during poll can acquire a second stage. Never turn that into a shared
+reference to the stage to inspect its tag. `UnsafeCell` permits mutation through a shared
+container, not two mutable references to the payload. A suspended future can still borrow
+its own fields; the `!Unpin` case depends on Rust's pin and alias rules, not just the
+address staying equal. See Rust 1.101 `core/src/marker.rs:920–933,1021–1034` and the
+similar poll in Tokio 1.55.0 `runtime/task/core.rs:365–376`.
+
+The Arc never unwraps the stage. Poll and clearing it have separate unwind boundaries
+(`task.rs:180–196,358–370,454–466`). Assignment drops in place and installs Empty even
+on unwind; only a finished output is moved out. The poll panic wins if drop also panics.
+This is not protection from two panics during a single unwind. Nor is Finish the only
+possible destructor: a detached task made directly with `task::new`, outside the runtime
+roll, may lose its last waker while pending. The last Arc must then drop the live future
+in place, possibly on another thread. See `the_last_waker_drops_an_unregistered_future_in_place`
+in [task_history.rs](../crates/ritsu-core-proto/tests/task_history.rs). This review and
+that test do not prove unwinding, provenance, Arc lifetime or eventual reclamation.
+
+**Screen fixed before running:** keep the public API, one ordinary allocation and the
+existing correctness checks. Compare small sleeper bytes and task work with a 10% budget;
+only a viable reduction in trusted code goes to free-host timing (10% task, 3% server).
+Counts cannot pass a timing gate. One Linux ARM64 container on a development Mac,
+official rustc 1.101.0 `4fe83d837`, Valgrind 3.24.0, `proto-lazy`. No elapsed times.
+Use a fresh archive per arm, not an extra backend in the runtime. On Linux:
+
+```sh
+out=$(mktemp -d)
+git archive HEAD | tar -x -C "$out"
+cd "$out"
+# Apply one trial here, or none for the control.
+CARGO_INCREMENTAL=0 RUSTUP_TOOLCHAIN=1.101.0 python3 perf/task-cell/count.py
+cargo +1.101.0 test --locked -p ritsu-core-proto --test task_history --test runtime --test task_cost -- --test-threads 1 --nocapture
+```
+
+[Counts](../perf/task-cell/count.py): live allocator bytes per trivial sleeper from
+`counts memory proto`; median RSS growth over 999,000 tasks in three `bench` processes
+(range in parentheses). Cold allocations from `spawn_and_join_costs` with its small test
+header, not runtime RSS. Each work pair is **spawn-1 / yield-1**. Subtract 10,000 from
+20,000 operations inside one worker. Ir includes userspace libraries; RMW counts only
+executed read-modify-write instructions in the executable, not plain atomic loads,
+stores or fences. Round to the nearest operation. A second control gave 2,130 / 394 Ir
+and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
+
+| Arm | Own unsafe sites | Live B | RSS B | Allocations | RMW | Ir |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Typed rights | 3 | 112.8 | 129.3 (129.1–129.3) | 1 | 32 / 7 | 2,130 / 394 |
+
 ### Pins in Verus
 
 Tried with 0.2026.12.20.7c69201 on 2026-12-29:

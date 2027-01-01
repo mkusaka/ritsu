@@ -98,6 +98,52 @@ impl Wake for Bell {
 }
 
 #[test]
+fn the_last_waker_drops_an_unregistered_future_in_place() {
+    // No runtime roll keeps this detached task alive after its first pending poll.
+    struct Unlisted;
+    impl Schedule for Unlisted {
+        fn schedule(_: Runnable<Self>) {
+            unreachable!()
+        }
+    }
+    struct Pending {
+        address: std::cell::Cell<usize>,
+        waker: Arc<Mutex<Option<Waker>>>,
+        dropped: Arc<AtomicUsize>,
+        _pin: std::marker::PhantomPinned,
+    }
+    impl Future for Pending {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.address.set(std::ptr::from_ref(&*self).addr());
+            *self.waker.lock().unwrap() = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            assert_eq!(self.address.get(), std::ptr::from_ref(self).addr());
+            self.dropped.fetch_add(1, Relaxed);
+        }
+    }
+    let waker = Arc::new(Mutex::new(None));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let future = Pending {
+        address: Default::default(),
+        waker: waker.clone(),
+        dropped: dropped.clone(),
+        _pin: std::marker::PhantomPinned,
+    };
+    let (task, handle) = task::new(future, Unlisted);
+    handle.detach();
+    assert!(task.run().is_none());
+    let last = waker.lock().unwrap().take().unwrap();
+    assert_eq!(dropped.load(Relaxed), 0);
+    std::thread::spawn(move || drop(last)).join().unwrap();
+    assert_eq!(dropped.load(Relaxed), 1);
+}
+
+#[test]
 fn wakes_place_waiters_before_dropping_detached_output() {
     struct Place(Arc<Bell>);
     impl Schedule for Place {
