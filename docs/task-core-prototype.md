@@ -227,6 +227,7 @@ and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
 | Concrete box | 2 | 120.8 | 144.7 (144.6–144.7) | 2 | 32 / 7 | 2,337 / 395 |
 | Proof PCell (missed drop) | 1 | 112.8 | 128.7 (128.6–132.3) | 1 | 32 / 7 | 2,121 / 394 |
 | Mutex take and restore | 0 | 136.8 | 161.7 (161.4–162.2) | 2 | 48 / 11 | 2,704 / 488 |
+| AtomicCell pointer | 2 | 112.8 | 129.3 (128.7–130.4) | 1 | 32 / 7 | 2,130 / 394 |
 
 **0452 — Box only the future.** `git apply perf/task-cell/boxed.patch`. Expected a
 second allocation, ≥16 B more resident, unchanged RMW and ≤10% extra turn instructions.
@@ -274,6 +275,16 @@ The mutex replaces our sharing and dereference with std's checked guard. In 1.10
 guard, unsafe lock body and guard constructor, mutable dereference and unlock on drop
 (lines 238, 257, 297, 497, 725, 742, 750). These seven sites and the two pin sites are
 not a transitive count of the allocator, platform lock or other shared dependencies.
+
+**0455 — Move only Sync.** `git apply perf/task-cell/pointer.patch` adds a direct
+experiment dependency on crossbeam-utils 0.8.23, already in both lockfiles. Predicted
+no extra bytes or RMW; counts agree. The 23 runtime, three history and six cost tests
+passed. `AtomicCell::as_ptr` is safe but gives no exclusive access. Nothing calls its
+atomic update methods here. Three relevant unsafe sites in `src/atomic/atomic_cell.rs`
+are the Send and Sync impls (47–48) and in-place drop (346–347); the raw borrow and
+pin are still ours. The model keeps the original instrumented cell. This is a real
+two-site, one-allocation build but **relocation, not a stronger invariant**. Do not add
+a production dependency and a second model adapter for it.
 
 ### Pins in Verus
 

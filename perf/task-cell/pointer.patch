@@ -1,0 +1,64 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1106,6 +1106,7 @@
+ name = "ritsu-core-proto"
+ version = "0.1.0"
+ dependencies = [
++ "crossbeam-utils",
+  "loom",
+  "pin-project-lite",
+  "ritsu",
+--- a/crates/ritsu-core-proto/Cargo.toml
++++ b/crates/ritsu-core-proto/Cargo.toml
+@@ -48,6 +48,7 @@
+ required-features = ["counters"]
+
+ [dependencies]
++crossbeam-utils = "=0.8.23"
+ pin-project-lite = "0.2"
+ # Named in src/base.rs only.
+ ritsu = { version = "0.1.0", path = "../ritsu", features = ["internals"] }
+--- a/crates/ritsu-core-proto/src/task/cell.rs
++++ b/crates/ritsu-core-proto/src/task/cell.rs
+@@ -1,7 +1,9 @@
+-//! The memory of a task that is neither atomic nor constant. The access to a cell and its
+-//! `Sync` are two of the three unsafe places of a task.
++//! Measurement only. Keep instrumented cells for the models.
+ #![allow(unsafe_code)]
++#[cfg(ritsu_model)]
+ use crate::sys::cell::UnsafeCell;
++#[cfg(not(ritsu_model))]
++use crossbeam_utils::atomic::AtomicCell as UnsafeCell;
+
+ /// The place of a value, to tell tasks apart.
+ pub(crate) fn address<T>(of: &T) -> usize {
+@@ -36,6 +38,7 @@
+
+ // SAFETY: the value is reached through `Owned` only. That exists once at a time, on
+ // any thread, so the value moves between threads but is never shared.
++#[cfg(ritsu_model)]
+ unsafe impl<T: Send> Sync for Cell<T> {}
+
+ impl<T> Cell<T> {
+@@ -58,7 +61,10 @@
+     pub(crate) fn with<R>(&mut self, access: impl FnOnce(&mut T) -> R) -> R {
+         // SAFETY: this is the only right to the cell, and it is borrowed exclusively
+         // until `access` returns. The cell lives as long as the right.
+-        (self.0).0.with_mut(|value| access(unsafe { &mut *value }))
++        #[cfg(ritsu_model)]
++        return (self.0).0.with_mut(|value| access(unsafe { &mut *value }));
++        #[cfg(not(ritsu_model))]
++        access(unsafe { &mut *(self.0).0.as_ptr() })
+     }
+
+     /// Give the cell up.
+--- a/perf/baseline/Cargo.lock
++++ b/perf/baseline/Cargo.lock
+@@ -413,6 +413,7 @@
+ name = "ritsu-core-proto"
+ version = "0.1.0"
+ dependencies = [
++ "crossbeam-utils",
+  "pin-project-lite",
+  "ritsu",
+  "rustix",
