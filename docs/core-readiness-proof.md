@@ -8,12 +8,43 @@ schedules, native tests and assumptions.
 
 | Property | Production functions | Evidence and open boundary | What a peer could gain if it fails |
 | --- | --- | --- | --- |
-| A quiet waiter has an observation of empty after the last report, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: [quiet row and generation boundary](#observed-empty), exact ticketed store at unlock. Tested: both moves. Open: observation provenance across the poll loop. | Leave a request asleep with data queued. |
+| A quiet waiter has an observation of empty after the last report, including replacement, cancellation and migration | `Readiness::{may_try,nothing_left,wait,wait_alone,edge,leave}`, `Io::{attempt,place_after,poll_registered}`, `Operation::poll` | Proved: [quiet row and generation boundary](#observed-empty), exact ticketed store at unlock. Tested: both moves. Proved separately: a [marked read](#fresh-read-evidence) cannot wait on cached readiness alone. Open: native driver and poll adapter composition. | Leave a request asleep with data queued. |
 | A short transfer cannot hide a terminal event | `Seen::trusts_short`, `is_short`, `split::{poll_read,poll_write,read_append}` | Proved: short-count bound and sticky closed, urgent and broken indications. Tested on sockets and halves. Open: syscall and stream preconditions. | Delay EOF or strand a partial transfer. |
 | A stale ticket cannot remove or replace another waiter; both rows refine numbered sequences through promotion | `Table::{lines,put,put_alone,remove,take_all}`, `Registration::drop`, `Operation::leave` | Proved: both row representations, promotion and stale-ticket preservation before long-number exhaustion. Tested by `a_table_is_two_plain_rows`. Open: binding tickets to the right source and side across migration. | Cancel an unrelated wait or divert a wake. |
 | A stale key cannot wake, read for or remove a replacement source | `Driver::{add_with_limit,deliver,remove_with}`, `Io::unregister` | Proved: key separation before a full period. Generation boundary tested. Open: slab ownership, lifetime and lookup through delivery. | Interfere with another connection after slot reuse. |
 | Refusal or driver close wakes every live waiter on both sides | `Io::enter`, `Driver::close`, `Readiness::{set,report,edge}`, `Woken::wake` | Proved: `report` appends both selected batches and `deferred` calls each deque position. Tested: hostile refusal, shutdown, migration. Open: source enumeration and conversion into `Later`. | Keep tasks and their resources alive after failure. |
 | At most one call per registration, never under a lock | `Readiness::{edge,wait,wait_alone,leave}`, `Table::take_all`, `Woken::wake` | Proved: exact transfer at unlock and ordered direct requests for the scratch drain. Tested: order, replacement and panicking drop. Open: driver lock scopes, destructors and panic recovery. | Amplify wakes or block the driver by reentry. |
+
+## Fresh read evidence
+
+The readiness word predicts when retrying is worthwhile; its cached miss
+is not a receipt for an attempt in the current poll. The [attempt root](../crates/ritsu-core-proto/proofs/source_attempt.rs)
+loads the [production loop](../crates/ritsu-core-proto/src/source/attempt.rs).
+At its entry there is no receipt. The loop can consume the need for a fresh
+look only in the WouldBlock arm of a call to `run`. That arm creates a
+private tracked receipt. On a pending return from `Io::attempt`, a marked
+read has the receipt and an unmarked read does not, even if it happened
+to call the operation. No previous poll or readiness generation can supply
+it. A ready result, including EOF, provides no receipt. Removing the extra
+attempt or treating Interrupted as WouldBlock fails verification.
+
+The [projection](../crates/ritsu-core-proto/proofs/support/source_attempt.rs)
+abstracts the clock-free mark, error kinds, driver queries, promotion and
+wake identity. In particular it does not establish that a native callback
+actually reads the indicated descriptor, that the mark survives all wrappers,
+or that a successful wait stores the expected waker; the readiness proof
+checks registration separately. `poll_until` can defer *before* `attempt` if
+its budget is exhausted. That branch self-wakes; HTTP's idle probe disables
+that budget. `a_marked_cached_miss_attempts_this_poll` tests an existing miss,
+Interrupted followed by a genuine WouldBlock, and restoration of the mark.
+
+The present `ritsu` uses different code (`Attempt::run`, `poll_retry`, and
+the non-Linux/macOS fallback), not this loop. On Linux/macOS its ordinary
+native poll path attempts or self-wakes; the `retained-readiness` async
+shortcut retains a miss only from the subscribe/recheck in the same poll.
+These are source observations, not applications of the new proof. The
+[caller composition](http-client-proof.md#one-poll-input-check) starts at the
+new core's attempt cut and lists the boundaries through HTTP.
 
 ## Which reports can a clear consume?
 

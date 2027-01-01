@@ -4784,3 +4784,35 @@ selection, and the expanded model shutdown guard. No theorem, control,
 or native wait and shutdown order changed.
 
 Next: does the repaired candidate keep its CPU at 5,000 replies/s on the judged hosts?
+
+## 2027-01-01 — Probe evidence on the replacement candidate
+
+The old idle proof gave cached Pending the same meaning as an empty read.
+The [new-core attempt](core-readiness-proof.md#fresh-read-evidence) now proves
+that a marked read cannot return Pending past budget admission without its own
+WouldBlock receipt. The [HTTP evidence client](http-client-proof.md#one-poll-input-check)
+checks reuse from that receipt and denies unconfirmed or foreign Pending.
+This is a proof of two production cuts, not of the async path between them.
+The generic `AsyncRead` API still erases the receipt. The reported FromTokio
+reproduction (20 of 20) is an unchecked producer boundary; its product fix
+is separate. [Other such premises](observation-assumptions.md) are classified
+by whether their producer can be linked to our implementation.
+
+With the pinned Verus, `source_attempt`, `idle_evidence`, `client` and
+`http_server` verified (23, 46, 28 and 75 items, respectively, zero errors).
+The readiness and HTTP controls reject skipped attempts, interruption,
+Unknown admission and loss of the mark. Native tests pass for the cached
+miss, HTTP mark, stray bytes, TLS interruption, Tokio budget and a hostile
+read through both futures-io adapters. These are executions, not wrapper
+proofs. Next: decide how adapters that can preserve evidence should pass it
+through async reads without blessing opaque foreign Pending.
+
+The [nap decision](core-park-proof.md#extracting-the-nap-decision) now proves
+that a due shared-queue worker must start a patrol and that two eligible
+observations of a fixed awake turn suffice to attempt a steal. The call and
+sole deadline write are source checked. The nap regression and the bounded
+model passed; neither gives a wall-clock bound. On stable arm64 macOS all
+symbol instruction counts stayed equal in three paired builds. Callback and
+eager-deadline alternatives grew the loop by up to 44 and 39 instructions,
+respectively, and were dropped. Next: native clock and service remain
+assumptions; evaluate the integrated candidate on its replacement screens.

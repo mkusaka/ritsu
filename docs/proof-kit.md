@@ -9,15 +9,13 @@ production step and a bad edit that must fail. Neither rule needs fairness.
 `Sample` from the caller's `Outcome`. Prove `checked(current,sample,report)`
 from the result **and** the post-state. Call `safety` before acting. Input
 is not empty. Both kinds of Pending mean **Unknown**: neither a wait nor a
-budget interruption permits reuse, idle or end. If the contract of a source says
-that Pending without a wake has looked and found nothing, its adapter may project
-that case to `ConfirmedEmpty`. It must name the contract as an assumption, as the
-[idle probe](tcb.md#http-idle-probe) does; `checked` cannot establish it. Show the current observer
-is stored or its wake already committed. `permits` is necessary, not
-sufficient: even confirmed TLS EOF does not make a connection reusable.
-The idle probe of the HTTP client is not a client of this rule. It takes a
-wait without a wake as leave to try the connection, which input arriving just
-after the probe can still spoil, and it refuses repeated interruption.
+budget interruption permits reuse, idle or end. Prefer a receipt from the
+current attempt to a rule about `Pending`; the [HTTP/native cut](http-client-proof.md#one-poll-input-check)
+checks that composition. Where the interface erases the receipt, name the
+adapter contract as an assumption, as the [generic idle probe](tcb.md#http-idle-probe)
+does; `checked` cannot establish it. Show the current observer is stored or
+its wake already committed. `permits` is necessary, not sufficient: even
+a confirmed empty read says nothing about bytes that arrive after it.
 
 At each suspension, project every outstanding resource by identity. Prove
 `returned` at cancellation from the actual receipt and remaining ownership.

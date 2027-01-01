@@ -3,8 +3,6 @@
 /// Names in the interface of this crate.
 #[cfg(feature = "diagnostics")]
 pub(crate) use ritsu::internal::Labels;
-#[cfg(all(test, unix, not(ritsu_model)))]
-pub(crate) use ritsu::time::timeout;
 #[cfg(feature = "test-clock")]
 pub use ritsu::time::{AutoAdvanceHold, TestClock};
 pub use ritsu::{
@@ -17,6 +15,8 @@ pub use ritsu::{
     sync::CancellationToken,
     JoinError as Panic,
 };
+#[cfg(all(test, unix, not(ritsu_model)))]
+pub(crate) use ritsu::{coop::look, time::timeout};
 pub(crate) use ritsu::{
     coop::{checkpoint, yield_now},
     internal::{

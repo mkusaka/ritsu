@@ -339,6 +339,7 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/seat.rs | parked | `token.load(SeqCst)` | SeqCst | 1 | Loom call_loom; → GenMC | Total order for competing sleep, duty and wake decisions; no OS guarantee. |
 | ritsu-core-proto/sleep.rs | make_bed | `bed.store(in_queue, SeqCst)` | SeqCst | 1 | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
 | ritsu-core-proto/sleep.rs | find | `bed.load(SeqCst)` | SeqCst | 1 | Loom call_loom; herd7 seat; GenMC park | Choice before PARKED; notifier reads after claiming that seat. |
+| ritsu-core-proto/source/attempt.rs | attempt | `self.promoted.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu-core-proto/source/attempt_tests.rs | wake | `self.0.store(true, Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test update visible after transfer; no concurrent overwrite. |
 | ritsu-core-proto/source/attempt_tests.rs | pending | `target.0.load(Relaxed)` | Relaxed | 1 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
 | ritsu-core-proto/source/attempt_tests.rs | remove_after_edge | `target.0.load(Relaxed)` | Relaxed | 2 | GenMC test Bool +handoff | Test access after transfer; no claim about a racing sample. |
@@ -357,7 +358,6 @@ not check the surrounding test, actual timing or whether a handoff occurs.
 | ritsu-core-proto/source.rs | expose | `self.shared.store(true, Relaxed)` | Relaxed | 1 | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
 | ritsu-core-proto/source.rs | promote | `self.promoted.store(true, Relaxed)` | Relaxed | 1 | herd7 +handoff; GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu-core-proto/source.rs | leave | `self.shared.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Exclusive teardown follows all completed descriptor borrows. |
-| ritsu-core-proto/source.rs | attempt | `self.promoted.load(Relaxed)` | Relaxed | 1 | herd7 +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu-core-proto/source.rs | unregister | `self.promoted.load(Relaxed)` | Relaxed | 1 | GenMC promotion +handoff | Promotion hint under owner/registration transfer; does not order kernel operations. |
 | ritsu-core-proto/task/word.rs | load | `self.bits.load(SeqCst)` | SeqCst | 1 | Loom task_loom; Miri; → GenMC | RMW passes cell ownership and visibility; retry uses actual word. |
 | ritsu-core-proto/task/word.rs | apply | `self.bits.fetch_or(bits, SeqCst)` | SeqCst | 1 | Loom task_loom; Miri; → GenMC | RMW passes cell ownership and visibility; retry uses actual word. |

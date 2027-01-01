@@ -118,5 +118,5 @@ pub(super) fn failure<E>(read: (E, bool), write: Option<(E, bool)>, received: bo
     !out <==> empty && read is Empty,
 ))]
 pub(super) fn stale<E>(empty: bool, read: Look<Result<usize, E>>) -> bool {
-    !empty || !matches!(read, Look::Empty)
+    !empty || !matches!(read, Look::Empty(_))
 }

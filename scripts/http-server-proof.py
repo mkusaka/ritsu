@@ -104,7 +104,7 @@ if __name__ == "__main__":
                              ("lose rejection status", "*failure = Some(status);", "*failure = None;")]),
         ("transport_steps", "end_send", [("release on failed resume", "result?;", "let _ = result;")]),
         ("transport_steps", "look", [
-            ("close on an interrupted look", "Poll::Pending if woken => Look::Unknown", "Poll::Pending if woken => Look::Empty"),
+            ("close on an interrupted look", "Poll::Pending if !fresh || woken => Look::Unknown", "Poll::Pending if !fresh => Look::Unknown"),
         ]),
         ("transport_steps", "buffered", [("replay old input", "&input[start..]", "&input[..]")]),
     ]:

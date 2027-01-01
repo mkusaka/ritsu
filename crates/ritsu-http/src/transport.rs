@@ -60,9 +60,10 @@ pub(crate) async fn attempt<F: Future>(
     for _ in 0..REPEATS {
         // Bound first, because the context may not live across the wait.
         let poll = coop::look(|| future.as_mut().poll(&mut Context::from_waker(&waker)));
-        match look(poll, woken.0.swap(false, Ordering::AcqRel)) {
+        // The last look relies on the operation honoring the scope installed above.
+        match look(poll, woken.0.swap(false, Ordering::AcqRel), true) {
             Look::Done(output) => return Some(output),
-            Look::Empty => return None,
+            Look::Empty(_) => return None,
             Look::Unknown => yield_now().await,
         }
     }
@@ -191,8 +192,9 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         for _ in 0..2 {
             // A wake that came late, after the poll before, says nothing about this one.
             woken.0.store(false, Ordering::Release);
+            // Generic AsyncRead erases evidence; this path still relies on its marked-read contract.
             let poll = coop::look(|| fill.as_mut().poll(&mut Context::from_waker(&waker)));
-            seen = look(poll, woken.0.load(Ordering::Acquire));
+            seen = look(poll, woken.0.load(Ordering::Acquire), true);
             if !matches!(seen, Look::Unknown) {
                 break;
             }
@@ -442,6 +444,30 @@ fn idle_buffers_keep_at_most_one_kib_but_never_discard_a_suffix() {
     io.consume(1);
     io.relax();
     assert_eq!(io.input.capacity(), 0);
+}
+
+#[test]
+fn idle_probe_forwards_the_mark_past_a_cached_miss() {
+    struct CachedMiss;
+    impl AsyncRead for CachedMiss {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            if !ritsu::internal::budget::looks() {
+                std::future::pending().await // The ordinary path never observes the byte.
+            } else {
+                dst[0] = b'x';
+                Ok(1)
+            }
+        }
+    }
+    impl AsyncWrite for CachedMiss {
+        async fn write<'a>(&'a mut self, _: &'a [u8]) -> io::Result<usize> {
+            panic!("an idle probe must not write")
+        }
+    }
+    let mut transport = Transport::new(CachedMiss);
+    let result = ritsu::LocalExecutor::new().run_until(transport.probe());
+    assert!(matches!(result, Look::Done(Ok(1))));
+    assert_eq!(transport.buffered(), b"x");
 }
 
 #[test]

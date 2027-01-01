@@ -122,6 +122,39 @@ fn cold_attempt() {
     });
 }
 
+#[test]
+fn a_marked_cached_miss_attempts_this_poll() {
+    let (fd, _peer) = UnixStream::pair().unwrap();
+    fd.set_nonblocking(true).unwrap();
+    LocalExecutor::new().run_until(async {
+        let mut io = Io::new(fd);
+        let at = &io.place().unwrap().readiness;
+        report(at);
+        compete(&io);
+        let calls = std::cell::Cell::new(0);
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut poll = || {
+            io.poll_io(&mut cx, Side::Read, None, |fd| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                blocked(fd)
+            })
+        };
+        assert!(poll().is_pending());
+        assert_eq!(calls.get(), 0, "the ordinary poll uses the cached miss");
+        assert!(crate::base::look(&mut poll).is_pending());
+        assert_eq!(
+            calls.get(),
+            2,
+            "interruption must not certify an empty read"
+        );
+        assert!(poll().is_pending());
+        assert_eq!(calls.get(), 2, "the mark must not outlive its poll");
+    });
+}
+
 // Stop just after the syscall, before its WouldBlock reaches the poll loop.
 fn replay(registered: bool, drain: bool, migrate: bool) {
     let (fd, _peer) = UnixStream::pair().unwrap();

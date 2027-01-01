@@ -130,6 +130,11 @@ def main(only_empty=False):
     observed_empty(reject)
     if only_empty:
         return
+    refuse("crates/ritsu-core-proto", "src/source/attempt.rs", "proofs/source_attempt.rs", [
+        ("skip the fresh attempt on a cached miss", "if look && self.looking() {", "if false {"),
+        ("let an interruption stand for WouldBlock", "matches!(error.kind(), io::ErrorKind::WouldBlock)",
+         "matches!(error.kind(), io::ErrorKind::Interrupted)"),
+    ], also=["proofs/support/source_attempt.rs"])
     for path, controls in checks.items():
         reject(path, controls)
     refused = "proof! { *store = Ghost(None); }\n        let Some(mut table) = self.enter(side) else {"

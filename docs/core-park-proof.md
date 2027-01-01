@@ -261,7 +261,9 @@ without help.** The model repeats the clock rules, assumes an eligible
 look observes a fixed turn and abstracts a lookout request as immediate
 help; it does not check the Rust text, wake routing or queue locking. `a_worker_whose_naps_hide_from_the_lookout_still_helps` in
 [lookout.rs](../crates/ritsu-core-proto/src/runtime/lookout.rs) runs the production loop with a lookout that never sees a sleeper: 100 naps
-brought no help before the repair.
+brought no help before the repair. The test is not a Verus proof. The
+[extracted decision](#extracting-the-nap-decision) checks when the worker must
+start a look and the eligible-observation bound, not the clock or scheduler.
 
 **Runtime model.** With `ritsu-core-shuttle/replacement-candidate` the general Shuttle suite uses
 shared queues, the candidate's adaptive cadence and `Duty::new(.., false)` at the default `watch`.
@@ -292,6 +294,54 @@ contains the load of the host, so it is no verdict.
 | 10 / 10 | Timer | 1.2 / 9.5 | 2.9 / 20.2 | 1.9 / 22.1 |
 | 990 / 10 | None | 1.0 / 12.4 | 7.5 / 63.4 | 3.2 / 26.1 |
 | 990 / 10 | Timer | 1.9 / 18.0 | 2.9 / 21.0 | 2.3 / 29.3 |
+
+#### Extracting the nap decision
+
+The acceptance rule was unchanged runtime decisions and no rise in emitted
+instructions on the local default and replacement-candidate builds, also with
+counters enabled. These are static instruction counts, not timings. The trial
+used stable Rust 1.101.0 on arm64 macOS and the exact `dca4e3bd` sources, changing
+only `runtime.rs` and its new `runtime/patrol.rs` in each trial. Count the
+instruction lines in paired assembly from the same source and target paths;
+keep directives, labels and exception data out of the count. Use a scratch
+target and retain each assembly file before building the next arm and feature
+set:
+
+```sh
+cargo +stable rustc --locked --release -p ritsu-core-proto --lib \
+    --features "$features" -- --emit=asm -Ccodegen-units=1
+find target/release -name 'ritsu_core_proto-*.s'
+# Use the assembly from the indicated build; count by function as well as in total.
+awk '/^__R[[:alnum:]_]+:$/ { f=$1 } /^[\t][a-z]/ { n[f]++ } END { for (f in n) print f,n[f] }' "$asm" | sort
+```
+
+| Build | Baseline | Callback extraction | Predicate with eager deadline argument | Shared-queue guard before predicate |
+| --- | ---: | ---: | ---: | ---: |
+| Default | 69,508 | 69,518 | 69,508 | 69,508 |
+| `replacement-candidate` | 71,033 | 71,037 | 71,032 | 71,033 |
+| `replacement-candidate,counters` | 73,942 | 73,986 | 73,981 | 73,942 |
+
+The callback and eager-predicate forms are rejected. The growth is in the
+worker loop, not `Shared::patrol`. The pinned Verus also rejected both
+`std::mem::replace` and `Option::replace`; the trial copies the old turn and
+stores the new one explicitly rather than introducing an assumed contract.
+The final form keeps the shared-queue guard in the caller so it does not
+load an owned queue's deadline before the guard. Instruction counts match
+for every emitted symbol in all three builds; byte equality, other targets
+and timing were not checked.
+
+The [Verus root](../crates/ritsu-core-proto/proofs/nap_patrol.rs) checks the
+[production predicate and turn update](../crates/ritsu-core-proto/src/runtime/patrol.rs).
+The predicate orders a patrol at or after the deadline. Its two-observation
+client starts from any previous turn and proves that a first equal sample
+already asks for help; otherwise the second equal sample does. The source
+checks in `scripts/duty-proof.py` tie the predicate's true arm to actual
+`Shared::patrol`, pin the sole deadline write inside that scan, and tie a
+matching eligible observation to a steal attempt. They are not a proof of
+native clock sampling, visibility, worker service or acquiring the queue
+lock. Verus refuses skipping a due look, missing equality at the deadline,
+and forgetting the first observation. The existing native nap test and
+bounded help model still run separately.
 
 #### Light-load counts for the nap repair
 

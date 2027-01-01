@@ -458,77 +458,9 @@ impl<S: Watch> Io<S> {
         Poll::Ready(result)
     }
 
-    /// `is_drained` says of a result that the next attempt would block.
-    fn attempt<R, F>(
-        &self,
-        waker: &Waker,
-        side: Side,
-        mut wait: impl FnMut(&Arc<Readiness>, &Waker) -> bool,
-        (operation, run): (&mut F, impl Fn(&mut F, &S) -> io::Result<R>),
-        is_drained: impl Fn(&R) -> bool,
-    ) -> Poll<io::Result<R>> {
-        if self.place.get().is_none() {
-            // Often a request has arrived with its connection. Then this saves the registration
-            // and an event. If not, the kernel reports the present state after the registration,
-            // so nothing that comes in between is lost.
-            loop {
-                match run(operation, self.get_ref()) {
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    result => return Poll::Ready(result),
-                }
-            }
-        }
-        let first = self.place()?;
-        let mut moved = None;
-        let mut look = side == Side::Read;
-        loop {
-            let place = moved.as_deref().unwrap_or(first);
-            let readiness = &place.readiness;
-            let Some(seen) = readiness.may_try(side) else {
-                // The record is as old as the last events that were collected. A caller that
-                // judges by this poll needs the source itself, once before the wait. The wait
-                // is refused if an event came meanwhile.
-                if look && budget::looks() {
-                    match run(operation, self.get_ref()) {
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => look = false,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        result => return Poll::Ready(result),
-                    }
-                    continue;
-                }
-                #[cfg(not(ritsu_model))]
-                if away(&place.home) && !self.promoted.load(Relaxed) {
-                    self.promote(place)?;
-                }
-                if wait(readiness, waker) {
-                    return Poll::Pending;
-                }
-                continue;
-            };
-            if seen.is_broken() {
-                return Poll::Ready(Err(io::Error::other("the source cannot be watched")));
-            }
-            match run(operation, self.get_ref()) {
-                Ok(result) => {
-                    if is_drained(&result) && seen.trusts_short() {
-                        readiness.nothing_left(side, seen);
-                    }
-                    return Poll::Ready(Ok(result));
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if place.home.kind == Kind::Worker && place.home.is_closed() {
-                        // It counts as ready for good, so every later poll comes here too.
-                        let next = self.place_after(place)?;
-                        moved = Some(next);
-                        continue;
-                    }
-                    readiness.nothing_left(side, seen);
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Poll::Ready(Err(error)),
-            }
-        }
+    #[inline]
+    fn looking(&self) -> bool {
+        budget::looks()
     }
 }
 
@@ -564,6 +496,7 @@ impl<S: Watch> Io<S> {
     }
 }
 
+mod attempt;
 pub(crate) mod key;
 mod polling;
 pub use polling::PollState;

@@ -56,6 +56,43 @@ fn an_idle_connection_is_reused() {
 }
 
 #[test]
+fn a_look_reaches_a_cached_reader_through_both_adapters() {
+    use ritsu::io::{PollRead, PollState};
+    use std::{
+        io,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    struct CachedMiss;
+    impl PollRead for CachedMiss {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<io::Result<usize>> {
+            if !ritsu::internal::budget::looks() {
+                return Poll::Pending;
+            }
+            dst[0] = b'x';
+            Poll::Ready(Ok(1))
+        }
+    }
+
+    let mut stream = FromFutures::new(Compat::new(CachedMiss));
+    let mut byte = [0];
+    let mut cx = Context::from_waker(Waker::noop());
+    {
+        let mut read = pin!(AsyncRead::read(&mut stream, &mut byte));
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        let observed = ritsu::coop::look(|| read.as_mut().poll(&mut cx));
+        assert!(matches!(observed, Poll::Ready(Ok(1))));
+    }
+    assert_eq!(byte, *b"x");
+}
+
+#[test]
 fn transient_read_errors_schedule_a_retry() {
     use ritsu::io::{PollRead, PollState};
     use std::task::{Context, Poll};

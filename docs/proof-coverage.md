@@ -54,6 +54,14 @@ The [ledger](p0.md) distinguishes three boundaries identified in review.
 - [Registry operations](../crates/ritsu/proofs/registry.rs) now include the
   actual insert, remove and lookup bodies and macOS descriptor reservation.
   The driver lock and OS deletion are still trusted.
+- The [new-core attempt](core-readiness-proof.md#fresh-read-evidence) and
+  [HTTP reuse](http-client-proof.md#one-poll-input-check) now have a composed
+  Verus cut on two production bodies, with a private tracked receipt. The
+  production async adapters, wake observation and descriptor binding remain
+  outside that cut. These roots do not remove a row from `proof-gaps.txt`.
+- The [post-nap deadline and turn decisions](core-park-proof.md#extracting-the-nap-decision)
+  now have a production proof cut. Source checks connect it to the worker
+  loop; the physical schedule and clock remain outside it.
 - Edge refresh and reentrant detach refer to inline-readiness. The default
   driver uses BorrowedEvent.
 - Credit subtraction and the wake handshake have separate proofs. See
