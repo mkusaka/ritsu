@@ -67,7 +67,7 @@ def scheduler_counts(server):
     return {line[1]: int(line[2]) for line in server.expect('counted')[1] if line[0] == 'count'}
 
 
-def count_sample(case, arm, cpus, scratch, tool, raw, *, command=None):
+def count_sample(case, arm, cpus, scratch, tool, raw, *, command=None, events=None):
     _, conns, payload, load, mode = case
     command = command or server_command(arm, scratch, counted=tool == 'scheduler')
     if tool == 'strace':
@@ -75,7 +75,7 @@ def count_sample(case, arm, cpus, scratch, tool, raw, *, command=None):
     elif tool == 'bell':
         command = ['strace', '-f', '-qq', '-yy', '-e', 'trace=write', '-o', raw, *command]
     elif tool == 'perf':
-        command = ['perf', 'stat', '--no-big-num', '-x,', '-o', raw, '-e', 'context-switches,cpu-migrations', '--', *command]
+        command = ['perf', 'stat', '--no-big-num', '-x,', '-o', raw, '-e', events or 'context-switches,cpu-migrations', '--', *command]
     server = defaults.Child(cpus[0], *command, b.WORKERS, payload, mode)
     client = None
     try:
@@ -90,6 +90,11 @@ def count_sample(case, arm, cpus, scratch, tool, raw, *, command=None):
         after = scheduler_counts(server) if tool == 'scheduler' else {}
         _, lines = client.expect('done')
         replies = next(int(line[1]) for line in lines if line[0] == 'replies')
+        if events:
+            near = next(float(line[2]) for line in lines if line[0] == 'arrivals')
+            lag = next(float(line[3]) for line in lines if line[0] == 'lag')
+            if near < .75 or lag > 100:
+                raise defaults.Failure(f'invalid burst capture: near={near}, p99={lag}')
         if replies != 50_000:
             raise defaults.Failure(f'expected 50000 checked replies, got {replies}')
         server.send('quit')

@@ -52,7 +52,7 @@ on:
       replacement_pilot:
         description: Count attempt 1, pilot immediate delivery, or diagnose the attempt 2 base; never a gate
         type: choice
-        options: [none, counts, pilot, help, base, base-half, sleep-trace]
+        options: [none, counts, pilot, help, base, base-half, sleep-trace, sticky-cost]
         default: none
 permissions:
   contents: read

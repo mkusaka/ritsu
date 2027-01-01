@@ -485,6 +485,7 @@ row itself only when new evidence confirms or refines it.
 | 0450 | 2027-01-01 | Allow a following source line to disambiguate a repeated swap key | adopted | The lookout has two identical `drop(gate)` keys in one function, but only the local-copy swap is harmless, so that exception must not also cover the caught callback swap. | [Full Linux swap campaign](checking.md#full-linux-swap-campaign) |
 | 0451 | 2027-01-02 | Restore immediate calls for spare work during event delivery in the attempt 2 base | adopted | The one host that reproduced the x86-64 tail moved from 1.929× to 1.012× present, while ARM64 burst CPU still missed and one-CPU help p99 stayed below 3 ms in the three-host pilot. | [Immediate pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1) |
 | 0452 | 2027-01-02 | Let a published lookout wait cover a local alarm in the shared attempt 2 base | open | Recording and shortening under the wait gate rejects the 8,999 µs late schedule and split-wait update, but the pilot raised 1 ms sleep to 6.350 calls on x86-64 and 5.328 on ARM64, against about 2.10 for present. | [Deadline-aware attendance](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base) |
+| 0453 | 2027-01-02 | Isolate connection movement before changing recruitment | open | About 0.50 poll-worker changes per reply coexist with 3,071 extra cycles, so compare zero with 49,936 changes at fixed socket work before attributing the gap. | [Control](task-core-sticky.md) |
 
 ## Sources that disagree
 
