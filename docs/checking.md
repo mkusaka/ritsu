@@ -190,6 +190,12 @@ Three [unit tests](../crates/ritsu-core-proto/src/runtime/retry_tests.rs)
 cover combined scope/runtime admission, event-role handoff without a
 lookout, and a refused future's destruction outside the worker lock.
 Each original passed (exit 0); each exact swap failed its test (exit 101).
+The first event-role test let the reversed order pass on Linux: epoll can
+report a writable socket as soon as it is registered, and the other worker
+was not required to be parked. The regression now registers only pipe read
+ends and waits for both workers to park with the event role assigned before
+triggering the first callback. On Linux and macOS, five original runs and a
+restored run passed, and three exact mutated runs failed on each platform.
 Eight exact swaps are rejected by the
 [adapter source checks](../scripts/gapclose-control.py) (exit 1, original 0),
 including four newly checked orders. Two are equivalent and four affect

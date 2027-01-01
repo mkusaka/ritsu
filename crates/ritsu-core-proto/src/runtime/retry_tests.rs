@@ -135,10 +135,12 @@ fn a_refused_task_drops_its_future_outside_the_worker_lock() {
 #[test]
 fn the_event_role_moves_before_a_callback_can_block() {
     use crate::source::{Io, Side};
-    use std::{io, io::Write, os::unix::net::UnixStream};
+    use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+    use std::{io, io::Write, time::Instant};
 
     let runtime = Builder::new(2).watch(None).build().unwrap();
-    runtime.spawner.shared().lookout.stop();
+    let shared = runtime.spawner.shared();
+    shared.lookout.stop();
     let (done, blocked) = mpsc::channel();
     let (release, gate) = mpsc::channel::<()>();
     let first = callback(move || {
@@ -148,8 +150,9 @@ fn the_event_role_moves_before_a_callback_can_block() {
     let (done, observed) = mpsc::channel();
     let second = callback(move || done.send(()).unwrap());
     let pair = || {
-        let (read, write) = UnixStream::pair().unwrap();
-        read.set_nonblocking(true).unwrap();
+        // Register only read ends: epoll would announce a fresh socket's write side.
+        let (read, write) = io::pipe().unwrap();
+        fcntl_setfl(&read, fcntl_getfl(&read).unwrap() | OFlags::NONBLOCK).unwrap();
         (Io::new(read), write)
     };
     let mut ends = [pair(), pair()];
@@ -161,6 +164,13 @@ fn the_event_role_moves_before_a_callback_can_block() {
             assert!(result.is_pending());
         }
     });
+    let started = Instant::now();
+    while shared.driver.duty.waiter().is_none()
+        || !(0..2).all(|worker| shared.driver.duty.is_parked(worker))
+    {
+        assert!(started.elapsed() < LIMIT / 4, "workers did not park");
+        std::thread::yield_now();
+    }
     ends[0].1.write_all(&[1]).unwrap();
     blocked.recv_timeout(LIMIT / 4).unwrap();
     ends[1].1.write_all(&[1]).unwrap();
