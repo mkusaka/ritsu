@@ -6,6 +6,7 @@
 A line of the list holds, separated by two spaces, a verdict, a file, the mutation, the
 source line and a reason. The line stands in for its number, which changes too often.
 Mark an operator as [op] to distinguish it from another identical operator on the line.
+For repeated swap lines, append the next non-comment source line in [brackets] to narrow the key.
 
     same             The behavior that anyone can observe is the same.
     accepted         A difference that is not worth a test. The reason says why.
@@ -46,12 +47,17 @@ def listed(text):
 def survivor(line, root=ROOT, mark=False):
     """Identify a mutant by source, optionally marking the changed operator."""
     path, number, column, mutation = re.fullmatch(r"(.+?):(\d+):(\d+): (.+)", line).groups()
-    source = (root / path).read_text().splitlines()[int(number) - 1]
+    lines = (root / path).read_text().splitlines()
+    source = lines[int(number) - 1]
     at = int(column) - 1
     if mark and (match := re.match(r"replace ([^\w\s]+) with ", mutation)):
         op = match[1]
         if source.startswith(op, at):
             source = f"{source[:at]}[{op}]{source[at + len(op):]}"
+    elif mark and mutation.startswith("swap with the statement "):
+        next_code = next((s for line in lines[int(number):] if (s := line.strip()) and not s.startswith("//")), "")
+        if next_code:
+            source = f"{source.rstrip()} [{next_code}]"
     return path, mutation, re.sub(r"\s+", " ", source.strip())
 
 

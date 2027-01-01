@@ -4835,6 +4835,26 @@ estimate. Neither the sampled shards nor their tests constitute a proof of
 the whole system. Next: rerun the six workloads on Linux and check the swap
 generator's early stop at external test modules before repartitioning.
 
+## 2027-01-01 — Link the TLS adapter observations
+
+`python3 scripts/tls-links.py` checks the `Source`, record/flight and
+turn groups in that order. The observation inventory was not imported;
+[the TLS proof page](tls-proof.md#production-adapter-links) records the
+three groups and their remaining contracts. Verus checked 11 receive,
+8 send, 13 turn and 10 meter items. Fourteen semantic mutants were
+rejected, including erased EOF/error, reset or missing ciphertext
+progress, lower-side substitution, stale allowance and early wake before
+fault publication. Source-cut controls also reject foreign guard/window
+selection and different batches and epochs.
+
+The record allowance from `0479f939` is an accepted-record bound; a
+rejected debit may remain over the threshold in the failed session.
+A record that produces plaintext earns credit and cannot hit this
+rejection branch. Rustls observations, the physical progress of a
+suspended lower write, native mutexes, implicit Drop and delivery remain
+premises. No production or dependency input changed. Next: link physical
+foreign progress only where the transport's contract can supply it.
+
 ## 2027-01-01 — Independent HTTP deadline review
 
 The [review](http-deadlines.md#independent-deadline-review) records the timeout
@@ -4918,3 +4938,90 @@ All exited 0. These are regression tests and source readings, not proofs or
 measurements. The tests rely on cooperative polls and do not establish the
 future HTTP/2 age path or the final public adapter. Next: check the public
 candidate's reserved-seat behavior and implement and test HTTP/2 age-based drain.
+
+## 2027-01-01 — Runtime swap scanner
+
+[The scanner repair](checking.md#runtime-swap-scan) restores 52 runtime swap
+candidates hidden by external test module declarations. Of those, 31 have
+no exact trial in the earlier archived campaigns. The scanner regression
+fails at the old cutoff and passes when only inline test bodies are skipped.
+Focused macOS runs tried both restored runtime inventories. Three new tests
+reject their exact swaps, and eight mutations fail source-order checks,
+four added here. These are generated swaps, tests and source controls, not
+proofs of callback order. Next: check the repartition with the full Linux suites.
+
+## 2027-01-01 — All seven Linux swap parts
+
+[All 14 shard artifacts](checking.md#full-linux-swap-campaign) reconcile
+against the scanner's 340 candidates. Eight previously unlisted swaps now
+fail behavioral tests, and 26 have documented dispositions. The event-role
+regression needed a parked-worker precondition and read-only descriptors
+to distinguish the two orders on Linux. The TLS fuzz harness is inherited
+from main. The regression trials are tests of exact mutations, not proofs;
+next, run Full Checks on the integrated branch.
+
+## 2027-01-01 — TLS links and swap scan integration
+
+[Checks 53144923762](https://github.com/mkusaka/ritsu/actions/runs/53144923762)
+failed two selector cases: `wire.rs` and `stream/loan.rs` are inputs to the
+new TLS links, but the expected suites still described the old proof inputs.
+The tests now require the affected proof and control suites; selection is
+unchanged. All 44 selector tests passed locally.
+
+The four-worker demo job failed before reaching its load run. The service
+fixture treated a WebSocket close during the first drain as a missing text
+line. Its burst can already cause a fourth lag episode, depending on when TCP
+accepts writes. The test checks the order of every delivered line and requires
+three lag notices and the exact policy close if the room evicts the reader
+before that drain ends. In either case it still checks that the fast client
+keeps receiving and the room records exactly one eviction. The 21 release
+library and service tests passed on macOS. No runtime policy or limit changed.
+[Full Checks on the merge](https://github.com/mkusaka/ritsu/actions/runs/53147904925)
+passed quick and both demo sizes. Stable, features and uring each failed
+Clippy: two swap regressions used wakers with empty wake methods so they
+could observe when the last reference was dropped. The fixtures now record
+unexpected wakes as well as retirement; a static no-op waker would remove
+the retirement check. Targeted Linux cross-target Clippy and the scope
+regression on macOS both exited 0. Next: repeat full Checks with the fixed
+fixtures.
+
+## 2027-01-01 — Projected proof cache inputs
+
+Editing `stream/fault.rs` was not a reproducer: the runner already found it
+through `stream.rs`. A temporary TLS turn template module under a different
+name, reached only by the generated root, reproduced one reused script pass
+after editing that module. The new runner test makes that edit break the
+proof and expects exit 1; the old runner returned 0 without invoking Verus.
+The first common repair could still hit an old script key after a trace had
+been refreshed for a different template. Versioning script keys and traces
+excludes those entries without discarding the independently audited verifier
+answers. With the fix, the unchanged generated root reuses its pass and a
+module-only edit reruns the TLS checks and passes for the harmless edit.
+
+This checks cache invalidation, not any TLS protocol property. Complete proof
+results still depend on the verifier and its dependency report. Next: run
+full Checks with both layers of reuse disabled on the merged TLS and HTTP links.
+
+## 2027-01-01 — HTTP/1 adapter links
+
+`python3 scripts/http-links.py` checks production text of the
+[pool checkout and client exchange](http-client-proof.md#production-adapter-links)
+and of [server keep-alive](http-server-proof.md#production-adapter-links) with
+Verus and rejects 25 wrong edits. No production code changed. The
+[body deadline](http-deadlines.md#review-follow-up) is now stated as one
+cooperative budget after expiry and tested as that bound.
+
+Trusted: streams, parser, connector, kernel `WouldBlock`, Rust ownership and
+destructors, and the source cuts, which only compare text. Not linked: HTTP/2,
+WebSocket, TLS and the lowering of `async`. Next: a fixed row for the
+observation assumptions once that page is merged.
+
+The common launcher initially ran the HTTP script without reporting inputs
+because its trigger-reporting option was unknown. The option now goes into the
+verifier key like other value options. A fresh check stored the projected HTTP
+inputs and the unchanged repeat reused its pass. The 15 HTTP age tests and
+Clippy for that target passed locally. The first `affected` run stopped at
+three old selector expectations: the HTTP links now depend on Tokio I/O and
+HTTP serving code, and suite selection conservatively matches the demo's
+`server.rs` by basename as well. The targeted selector tests passed with
+the corrected expectations.

@@ -69,9 +69,10 @@ pub struct ServerConfig {
     /// Longest total time spent waiting for one request body. Time between
     /// reads belongs to the handler and does not count. The default is 10
     /// minutes, enough for the default of
-    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s. Expiry prevents
-    /// another transport read, but data and terminal framing already buffered
-    /// can still be consumed.
+    /// [max_body_bytes](Self::max_body_bytes) at 14 kbit/s. A read already
+    /// running when the total is reached may finish within one cooperative
+    /// budget of ready input. A later read does not touch the transport, but
+    /// data and terminal framing already buffered can still be consumed.
     ///
     /// Raise it together with the size limit. 1 GiB within 10 minutes needs
     /// about 14.3 Mbit/s. [Duration::MAX] disables only this total. The limit for

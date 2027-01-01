@@ -16,6 +16,32 @@ accepts a prefix, not a promise of delivery after failure or stream destruction.
 | Terminal failures persist for both halves | `fault::check`, `Session::{feed,writable}`, `poll_input` | Send latch and session failure decisions proved under packet and error contracts (D) | Continue a failed exchange |
 | No lost wake between halves | `Wakers`, `poll_idle`, `Turn`, `Loan`, `next_read`, `read_done` | [Locked turn](#unsplit-turn) proved, bounded Loom runs, delivery open | Stall both directions |
 
+## Production adapter links
+
+`python3 scripts/tls-links.py` checks the three TLS observation groups in
+risk order. Verus executes source-sliced decisions; separate source checks
+pin the actual guard, side and call order. The adapter models receive the
+foreign result as input; they do not verify a TLS implementation.
+
+| Cut | Linked property | Still required |
+| --- | --- | --- |
+| Receive and packet results | Only WouldBlock becomes absent plaintext. The same session's supplied plaintext count, zero result or error is preserved; the first later fault cannot erase a returned prefix. The real poll uses its receiver, state and context, feeds before returning Ready, and stores the deferred error on that half. | FIFO plaintext and authenticated EOF from the session; actual bytes deposited and the bounded count or error from the lower operation; native guard behavior. |
+| Record and flight output | Each reported write advances the cursor by its bounded count and extends the prefix without restarting. Pending retains the same boxed operation in the checked slot. The guarded write and collection use the same session, then the same moved batch and writer; flight selection rechecks the original handle after flush. | The external write accounts for its reported prefix, and the retained future remains alive. An `Unsplit` inner write that is dropped must make no unreported progress. The queue-to-Vec FIFO and the vectored acceptance count remain dependency contracts. |
+| Halves and failure | The actual side goes to `poll_turn`, and the same home and side go into the loan. Source checks pin lock release before retiring and notifying; the completion footer installs the actual failure before notifying the other half. The same sender lock is used for acquisition and return. | Native mutex, Arc and destructor semantics, no unwind in the normal return cut, lawful callbacks and executor service. |
+
+The allowance introduced in `0479f939` (256 Ki work units at 16 plaintext
+bytes per credit) is checked at the completed-record decision. A completed
+record charges 64 units of turn work; charged quiet records add their
+length. The application read adapters end their turn at 16 Ki units
+(at most 256 completed records); yielding resets turn work, not debt.
+The handshake loop does not establish this same per-turn bound. Every **accepted**
+quiet debit fits the allowance. A rejecting debit can leave the stored
+debt above the limit, but latches failure before accepting further work.
+A record that produces plaintext is credited, not rejected by this
+allowance; a stream sending occasional data can still exhaust the
+allowance on intervening quiet records. This is not a bound on wall
+clock time or a claim about the behavior of foreign packet processing.
+
 ## Loopback release checks
 
 The [request tests](../crates/ritsu-compat/tests/common/tls_requests.rs) use
@@ -360,10 +386,9 @@ not a second implementation. No new allocation, syscall or public API is needed.
   A dropped single `write` differs from a dropped `write_all`: the latter
   can have completed calls already. Keep `Transfer` to resume a whole slice.
 
-The [record-work meter](../crates/ritsu-tls/src/stream/meter.rs) is outside
-these proofs. [Turn tests](../crates/ritsu-tls/tests/turns.rs) cover yielding
-and the non-application-data allowance in the async and poll adapters. The
-meter does not prove rustls processing or a wall-clock bound for a poll.
+The [adapter links](#production-adapter-links) check the record-work meter's
+local allowance and turn decisions separately. [Turn tests](../crates/ritsu-tls/tests/turns.rs)
+cover yielding and the allowance in the async and poll adapters.
 The [record harness](../crates/ritsu-tls/tests/fuzz_records.rs) checks a separate
 rustls refusal for consecutive TLS 1.3 key updates: the adapter returns
 `InvalidData` after delivering earlier plaintext.
