@@ -1,6 +1,6 @@
 //! `futures_io` traits in both directions.
 use crate::{
-    compat::{bounded, offered},
+    compat::{bounded, offered, on_pending_look},
     Compat,
 };
 use futures_io::{AsyncRead, AsyncWrite};
@@ -108,12 +108,11 @@ impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromFutures<T> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
         poll_fn(|cx| {
             let result = bounded(Pin::new(&mut self.0).poll_read(cx, dst), || dst.len());
-            // Nothing says that this stream has looked, so in a look its pending poll
-            // counts as interrupted.
-            if result.is_pending() && ritsu::coop::looks() {
+            // Nothing says that this stream has looked, so its pending look is interrupted.
+            on_pending_look(result, || {
                 cx.waker().wake_by_ref();
-            }
-            result
+                Poll::Pending
+            })
         })
         .await
     }

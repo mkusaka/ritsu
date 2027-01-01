@@ -4883,3 +4883,19 @@ socket check, or removed a deadline guard. The untimed write control alone
 still passed because the explicit retry budget held; disabling both guards
 failed the expected test. These are replay and real-socket tests, not proofs
 of reactor or timer delivery. Next: full Checks on the integration branch.
+
+The [first full Checks](https://github.com/mkusaka/ritsu/actions/runs/53139004745)
+passed the new Windows build but found three stale lockfiles, a duplicated
+pending-read condition, two Clippy errors in shared HTTP/2 fixtures and two
+HTTP/1 allocation byte limits exceeded. A struct literal fixed Clippy in the
+native fixture but could not construct the non-exhaustive type in the compat
+fixture; both now set the same fields through the enclosing `ServeConfig`.
+The adapters share the pending-look condition without sharing their reads.
+
+With Rust 1.101.0 in x86-64 Linux Docker, the `counts http` fixture reproduced
+1,403 and 1,857 allocated bytes per request for one and ten fields. Removing
+the spent-rate check recovered 16 bytes but failed its regression. Keeping the
+check and ending the allowance's scope before the write await gave the same
+1,387 and 1,841 bytes, below the unchanged 1,395 and 1,851 limits. Both still
+used five allocations per request. These are allocation counts, not timings;
+the full counters and remaining suites are checked by CI.

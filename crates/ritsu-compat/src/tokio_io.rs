@@ -1,6 +1,6 @@
 //! `tokio::io` traits in both directions. No Tokio runtime is needed.
 use crate::{
-    compat::{bounded, offered},
+    compat::{bounded, offered, on_pending_look},
     Compat,
 };
 use ritsu::io::{PollRead, PollWrite};
@@ -158,10 +158,7 @@ impl<T: AsyncRead + Unpin + Send + 'static> ritsu::io::AsyncRead for FromTokio<T
         let mut dst = ReadBuf::new(dst);
         polled(|cx| {
             let result = Pin::new(&mut self.0).poll_read(cx, &mut dst);
-            if result.is_pending() && ritsu::coop::looks() {
-                return look_at(&self.0, cx, &mut dst);
-            }
-            result
+            on_pending_look(result, || look_at(&self.0, cx, &mut dst))
         })
         .await?;
         Ok(dst.filled().len())

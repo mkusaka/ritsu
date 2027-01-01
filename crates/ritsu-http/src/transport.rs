@@ -391,11 +391,14 @@ async fn write_once<S: AsyncWrite>(
     loop {
         // The result must be gone before the wait below, for the same reason.
         {
-            let allowance = pace.limit(Duration::MAX);
-            if allowance.is_zero() && !pace.blocked.is_zero() {
-                return Err(Error::Timeout("write"));
-            }
-            let left = allowance.min(limit.saturating_sub(pace.blocked));
+            // Do not retain the remaining rate allowance across the write poll.
+            let left = {
+                let allowance = pace.limit(Duration::MAX);
+                if allowance.is_zero() && !pace.blocked.is_zero() {
+                    return Err(Error::Timeout("write"));
+                }
+                allowance.min(limit.saturating_sub(pace.blocked))
+            };
             let written = {
                 let clock = Stopwatch::start(&mut pace.blocked);
                 // Use the same start for the deadline and for the blocked-time charge.

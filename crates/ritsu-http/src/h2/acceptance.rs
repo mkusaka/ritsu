@@ -1677,10 +1677,10 @@ fn staggered_stream_alarms_rearm_even_when_the_first_expires_during_registration
 #[test]
 fn expired_upload_returns_credit_and_the_connection_serves_another_request() {
     let (rt, mut d) = setup();
-    let mut config = crate::ServerConfig::default();
-    config.body_timeout = Duration::from_millis(50);
-    config.min_body_rate = None;
-    d.configure(&config);
+    let mut config = ServeConfig::default();
+    config.connection.body_timeout = Duration::from_millis(50);
+    config.connection.min_body_rate = None;
+    d.configure(&config.connection);
     let h = Arc::new(hang);
     let base = d.budget.used.load(Relaxed);
     d.turn(&mut cx(), 0, &h).unwrap();
@@ -1731,9 +1731,9 @@ fn decoded_body_end_remains_available_at_the_upload_deadline() {
             tx.send(endpoint).unwrap();
             async { Ok(()) }
         });
-        let mut config = crate::ServerConfig::default();
-        config.body_timeout = Duration::from_millis(50);
-        d.configure(&config);
+        let mut config = ServeConfig::default();
+        config.connection.body_timeout = Duration::from_millis(50);
+        d.configure(&config.connection);
         d.turn(&mut cx(), 0, &h).unwrap();
         d.wire.io.frame(4, 1, 0, &[]);
         d.wire.io.frame(1, 4, 1, GET);
