@@ -400,6 +400,8 @@ fn scripted_peers_see_only_legal_output() {
         "late",
         "refusals",
         "resets",
+        "retired",
+        "cut by age",
         "trailers",
     ] {
         assert!(total.contains_key(what), "no {what} in {total:?}");

@@ -628,6 +628,32 @@ def h2_delivery():
     ]:
         cut(whole, expected, wrong, label)
 
+    # The age of a connection. The peer reaches one argument of routes::retire, and what
+    # the driver does once nothing is owed does not wait for it.
+    for expected, wrong, label in [
+        ("let mut age = Some(millis(config.connection.max_connection_age));",
+         ("max_connection_age", "idle_timeout"), "the age is the configured one"),
+        ("let now = clock.ticks(); if let Some(age) = age.take() { "
+         "self.age = routes::Age::Young(now.saturating_add(age)); }",
+         ("age.take()", "age"), "it counts from the first turn and is set once"),
+        ("if matches!(self.age, routes::Age::Cut) && self.live.is_empty() { "
+         "let drain = millis(config.connection.drain_timeout); grace.get_or_insert(now.saturating_add(drain)); }",
+         ("now.saturating_add(drain)", "u64::MAX"), "a retired connection with no stream ends"),
+        (".min(routes::age_due(self.age, self.stopped));", ("self.age,", "routes::Age::Cut,"),
+         "a parked connection wakes for its age"),
+    ]:
+        cut(whole, expected, wrong, label)
+    for expected, wrong, label in [
+        ("self.ponged |= f.flags & 1 != 0 && matches!(f.payload, Payload::Ping(b) if b == AGE_PING);",
+         ("f.flags & 1 != 0", "true"), "only the reply to our PING ends the round trip"),
+        ("self.input(cx, now)?; routes::retire( &mut self.age, &mut self.streams, &mut self.stopped, "
+         "&mut self.goaway, now, std::mem::take(&mut self.ponged), );", ("now,", "0,"),
+         "every turn looks at the age with its own tick"),
+        ("self.wire.goaway(last, Error::NoError); if last == routes::NOTICE { self.wire.send(6, 0, 0, &AGE_PING); }",
+         ("self.wire.send(6, 0, 0, &AGE_PING);", ""), "the PING follows the notice"),
+    ]:
+        cut(whole, expected, wrong, label)
+
     # The connection's returned credit and the reaping of a handler's seat.
     select = body(source, "fn select(&mut self, remaining: &mut usize, ready: &mut Ready) -> Result<bool, Error>")
     hand_over = select[select.index("if credit::grant("):select.index("let mut last = None;")]

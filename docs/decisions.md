@@ -515,3 +515,4 @@ None of these is in the available logs. Remove a line once the reason is known.
 - 0009: why there is no shared run queue.
 - 0025: whether sockets on io_uring were considered.
 - 0048: why 32 threads for files and 8 for name resolution.
+| 0465 | 2027-01-02 | The private HTTP/2 driver retires a connection at `max_connection_age` with the two GOAWAYs of RFC 9113 and waits at most 10 s for the round trip | adopted | One GOAWAY loses nothing but makes a client repeat what crossed it, and a fixed bound keeps a silent peer from holding the final one back; 10 s is the driver's other wait for a reply. | [limits](http2-api.md#limits-that-applications-meet), [proof](http2-output-proof.md#connection-age), [tests](../crates/ritsu-http/src/h2/acceptance.rs) |

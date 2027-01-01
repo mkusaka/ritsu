@@ -461,6 +461,28 @@ The async caller still has to pair a live key with its own command and
 remove it on retirement. No proof here covers dispatch fairness,
 clock progress, application callbacks, allocation failure or unwind.
 
+## Connection age
+
+`routes::retire` is the whole rule of [connection age](http2-api.md#limits-that-applications-meet).
+Its contract says for each state what a turn does: at the age it queues the notice
+and fixes the deadline of the final cut at that tick plus 10 s, and at that
+deadline or on the reply to the PING it calls the stream machine's `stop`. No
+other state changes anything. `age_cannot_be_postponed` composes two turns
+around arbitrary stream machines: after a turn at the age and another a round
+trip later the connection is cut, whatever the peer had sent, and the last
+GOAWAY names the last admitted stream. The [history](http2-proof.md) of that
+machine opens no stream above the cut.
+
+[Source links](../scripts/http-links.py) bind the driver to it: the age counts
+from the first turn and is set once, only a PING acknowledgement with the
+driver's payload is reported as the reply, every turn passes its own tick, the
+PING follows the notice, a parked connection wakes for either deadline and an
+empty retired connection gets `drain_timeout`. The negative controls refuse a
+deadline that waits for the peer, that moves, or that is one tick late.
+Not proved: that the driver task is scheduled, that the clock advances, and the
+end of the connection after the cut, which also needs the stream ages, the joins
+and the transport.
+
 ## Replay evidence
 
 `pipeline::` counts one write and one wait for 64 bytes, 34 writes

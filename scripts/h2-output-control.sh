@@ -49,6 +49,11 @@ for rule in count_cleanup replace_reply; do
 done
 reject routes '*last = Some(s.stop());' 's.stop(); *last = Some(0);' '*final(last) == Some(streams::dispatched' '' stop
 reject routes 'if !*closed {' 'if true {' '*final(last) == *old(last)' '' stop
+reject routes 'Age::Noticed(due) if ack || now >= due' 'Age::Noticed(due) if ack' 'match *old(age)' '' retire
+reject routes 'Age::Young(due) if !*closed && now >= due' 'Age::Young(due) if !*closed && now > due' 'match *old(age)' '' retire
+reject routes 'now.saturating_add(ROUND_TRIP)' 'now.saturating_add(ROUND_TRIP + 1)' 'match *old(age)' '' retire
+reject routes '*age = Age::Cut;' '*age = Age::Noticed(due);' 'match *old(age)' '' retire
+reject routes 'Age::Young(due) if !closed => due,' 'Age::Young(due) => due,' 'r == match age' '' age_due
 reject routes 'Some(t) if now >= t' 'Some(t) if now > t' 'r == (abort ||' '' expired
 reject routes 'return First::GoAway(id);' 'return First::GoAway(0);' 'r == First::GoAway' '' first
 reject routes 'q.pop_front()' 'q.pop_back()' 'r == Some(old(q)@[0])' '' dequeue

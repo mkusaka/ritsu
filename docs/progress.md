@@ -5369,3 +5369,16 @@ Late instructions per request, medians before and after: `post16k-serial`
 then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
 the first run the charge and page functions counted the same on both sides: no
 difference is established beyond the scheduling noise.
+
+## 2027-01-02 — The private HTTP/2 driver retires old connections
+
+At `max_connection_age` the driver sends GOAWAY with the largest stream ID and a
+PING, and on the reply or 10 s later the final GOAWAY. Proved: the two deadlines
+and the cut, for any state of the stream machine ([proof](http2-output-proof.md#connection-age)).
+Tested only: a client that crosses the notice is served, and one that never
+answers and keeps sending requests, resets, PING, SETTINGS and WINDOW_UPDATE is
+closed by the age plus 10 s, 300 s, a patrol and `drain_timeout` (virtual time).
+The `h2_driver` fuzz target now reaches the notice and the cut, with the rule that
+the server sends that one PING behind it. Trusted: the clock, wake delivery,
+handlers that return from a poll. No timing was measured. Open before exposure:
+[unread bodies](http2-window-sharing.md) and the owner's [questions](http2-design.md#questions-for-the-owner).

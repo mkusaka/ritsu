@@ -141,6 +141,84 @@ pub(super) fn stop(s: &mut Streams, closed: &mut bool, last: &mut Option<u32>) {
     }
 }
 
+/// The identifier of the first GOAWAY of a retiring connection. It refuses nothing.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const NOTICE: u32 = 0x7fff_ffff;
+/// The longest wait for the reply to the PING behind that GOAWAY, in milliseconds.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) const ROUND_TRIP: u64 = 10_000;
+
+#[cfg_attr(verus_only, verus_verify)]
+#[derive(Clone, Copy)]
+pub(super) enum Age {
+    /// The tick at which the connection is too old.
+    Young(u64),
+    /// Told to leave. The final cut is due at this tick at the latest.
+    Noticed(u64),
+    Cut,
+}
+
+// RFC 9113, section 6.8: announce, allow one round trip, then cut. The peer only
+// supplies `ack`, which can shorten the round trip and nothing else.
+#[cfg_attr(verus_only, verus_spec(
+    requires streams::valid(*old(s)), *old(closed) == streams::stopped(*old(s)),
+    ensures streams::valid(*final(s)), *final(closed) == streams::stopped(*final(s)),
+        match *old(age) {
+            Age::Young(due) => *final(s) == *old(s) && *final(closed) == *old(closed)
+                && if !*old(closed) && now >= due {
+                    *final(last) == Some(NOTICE) && *final(age) == Age::Noticed(
+                        if now + ROUND_TRIP <= u64::MAX { (now + ROUND_TRIP) as u64 } else { u64::MAX })
+                } else { *final(last) == *old(last) && *final(age) == *old(age) },
+            Age::Noticed(due) => if ack || now >= due {
+                    *final(age) == Age::Cut && *final(closed)
+                        && (*old(closed) ==> *final(s) == *old(s) && *final(last) == *old(last))
+                        && (!*old(closed) ==> *final(last) == Some(streams::dispatched(*old(s)))
+                            && *final(last) == Some(streams::cut(*final(s))))
+                } else {
+                    *final(age) == *old(age) && *final(s) == *old(s) && *final(closed) == *old(closed)
+                        && *final(last) == *old(last)
+                },
+            Age::Cut => *final(age) == *old(age) && *final(s) == *old(s)
+                && *final(closed) == *old(closed) && *final(last) == *old(last),
+        },
+))]
+pub(super) fn retire(
+    age: &mut Age,
+    s: &mut Streams,
+    closed: &mut bool,
+    last: &mut Option<u32>,
+    now: u64,
+    ack: bool,
+) {
+    match *age {
+        Age::Young(due) if !*closed && now >= due => {
+            *last = Some(NOTICE);
+            *age = Age::Noticed(now.saturating_add(ROUND_TRIP));
+        }
+        Age::Noticed(due) if ack || now >= due => {
+            stop(s, closed, last);
+            *age = Age::Cut;
+        }
+        _ => (),
+    }
+}
+
+// The next tick at which the age needs a turn. A closed connection is not announced.
+#[cfg_attr(verus_only, verus_spec(r => ensures
+    r == match age {
+        Age::Young(due) => if closed { u64::MAX } else { due },
+        Age::Noticed(due) => due,
+        Age::Cut => u64::MAX,
+    },
+))]
+pub(super) fn age_due(age: Age, closed: bool) -> u64 {
+    match age {
+        Age::Young(due) if !closed => due,
+        Age::Noticed(due) => due,
+        _ => u64::MAX,
+    }
+}
+
 #[cfg_attr(verus_only, verus_spec(r => ensures
     r == (abort || (grace.is_some() && now >= grace.unwrap())),
 ))]
