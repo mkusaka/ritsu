@@ -22,11 +22,13 @@ hyper = ["dep:hyper", "dep:ritsu"]
 futures-io = { version = "0.3", optional = true }
 hyper = { version = "1", optional = true }
 ritsu = { version = "0.1.0", path = "../ritsu", optional = true }
+# The I/O traits, "rt" to ask for the budget of a Tokio task, and "net" and "io-util" to know
+# its sockets and its duplex stream.
+tokio = { version = "1.44", default-features = false, features = ["io-util", "net", "rt"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
 # One call that asks a socket of Tokio whether input is waiting.
 rustix = { version = "1", features = ["net"], optional = true }
-# The I/O traits, "rt" to ask for the budget of a Tokio task, and "net" and "io-util" to know
-# its socket and its duplex stream.
-tokio = { version = "1.44", default-features = false, features = ["io-util", "net", "rt"], optional = true }
 
 [dev-dependencies]
 bytes = "1"

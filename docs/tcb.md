@@ -227,7 +227,7 @@ An ordinary poll says less: it may answer from a record of earlier events. That 
 | --- | --- | --- |
 | Ritsu sockets | An interrupted read and a checkpoint wake in the poll. The present core asks the system in every read, the core prototype in a look | `unconstrained_reads_wake_in_their_poll_only_if_interrupted` |
 | TLS | The session passes on the wake of the stream below | `an_interrupted_idle_check_still_sees_the_end_of_a_tls_connection` |
-| `FromTokio` over a `tokio::net::TcpStream` | Tokio answers a read from its record of readiness. In a look the adapter therefore asks the socket itself | `input_on_a_tokio_socket_prevents_reuse`, `an_empty_tokio_socket_is_reused` |
+| `FromTokio` over a `tokio::net::TcpStream` or `UnixStream`, on Unix | Tokio answers a read from its record of readiness. In a look the adapter therefore asks the socket itself | `input_or_an_end_on_a_tokio_socket_prevents_reuse`, `an_empty_tokio_socket_is_reused` |
 | `FromTokio` over a `tokio::io::DuplexStream` | Every poll looks into the buffer. Tokio wakes a task without budget after the poll, so the adapter wakes it as well | `an_idle_connection_is_reused_unless_input_may_be_waiting` |
 | `FromTokio` over any other stream | Nothing is known, so a pending look wakes the task and the connection is not reused | `a_stream_that_cannot_be_asked_is_not_reused` |
 | TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |

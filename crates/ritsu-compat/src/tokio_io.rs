@@ -1,10 +1,6 @@
 //! `tokio::io` traits in both directions. No Tokio runtime is needed.
 use crate::Compat;
 use ritsu::io::{PollRead, PollWrite};
-use rustix::{
-    io::Errno,
-    net::{recv, RecvFlags},
-};
 use std::{
     any::Any,
     future::{poll_fn, Future},
@@ -12,10 +8,7 @@ use std::{
     pin::Pin,
     task::{ready, Context, Poll},
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf},
-    net::TcpStream,
-};
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 
 // Without budget a Tokio stream is pending before it looks, and Tokio wakes the
 // task only after the poll. Ritsu takes a pending poll without a wake for a stream
@@ -111,7 +104,12 @@ impl<T> FromTokio<T> {
 // Tokio answers a read from its record of readiness, which a short read clears. A pending
 // poll then does not say that a socket is empty, and one in `coop::look` has to.
 fn look_at(stream: &dyn Any, cx: &mut Context<'_>, dst: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-    if let Some(socket) = stream.downcast_ref::<TcpStream>() {
+    #[cfg(unix)]
+    if let Some(socket) = socket(stream) {
+        use rustix::{
+            io::Errno,
+            net::{recv, RecvFlags},
+        };
         return match recv(socket, dst.initialize_unfilled(), RecvFlags::DONTWAIT) {
             Ok((count, _)) => {
                 dst.advance(count);
@@ -125,12 +123,23 @@ fn look_at(stream: &dyn Any, cx: &mut Context<'_>, dst: &mut ReadBuf<'_>) -> Pol
             Err(error) => Poll::Ready(Err(error.into())),
         };
     }
+    // No direct question here.
+    #[cfg(not(unix))]
+    let _ = dst;
     // A duplex stream looks into its buffer in every poll. Of any other stream nothing
     // is known, so its pending poll counts as interrupted.
     if !stream.is::<DuplexStream>() {
         cx.waker().wake_by_ref();
     }
     Poll::Pending
+}
+
+#[cfg(unix)]
+fn socket(stream: &dyn Any) -> Option<std::os::fd::BorrowedFd<'_>> {
+    use std::os::fd::AsFd;
+    use tokio::net::{TcpStream, UnixStream};
+    let tcp = stream.downcast_ref::<TcpStream>().map(AsFd::as_fd);
+    tcp.or_else(|| stream.downcast_ref::<UnixStream>().map(AsFd::as_fd))
 }
 
 impl<T: AsyncRead + Unpin + Send + 'static> ritsu::io::AsyncRead for FromTokio<T> {
