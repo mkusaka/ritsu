@@ -141,9 +141,13 @@ publication and scans anew, even if the worker number repeats. A nonblocking
 look does not sleep. With no holder, `used` and `attend` cover the need to
 look, not a particular alarm. Checked addition uses a finite, refundable
 registration credit; the native driver must supply a distinct credit for
-each live or provisional timer or source. The lookout below is not a
-substitute for a missing wake. The source checks pin the add, retry, fresh scan and fallback
-calls; they do not transfer the tracked borrow between proof roots.
+each live or provisional timer or source. The lookout is not a substitute for a missing wake of the current queue
+waiter. A shared adaptive runtime may instead [schedule timer-only service](task-core-swap-checks.md#deadline-aware-alarm-attendance-for-the-attempt-2-base)
+when no worker holds that role and the lookout has published a timed wait.
+The alarm enrollment and short-wait decision share the park gate. That
+protocol is modeled separately, not included in the queue-waiter theorem.
+The source checks pin the add, retry, fresh scan and fallback calls; they
+do not transfer the tracked borrow between proof roots.
 
 ## Rest and rescue on the shared event queue
 

@@ -413,6 +413,37 @@ need a new rule from this pilot. The [one-worker ARM64 depth
 calibration](#depth-reviews-and-small-loads) is integrated for the next
 attempt; attempt 1 keeps its original verdict.
 
+### Deadline-aware alarm attendance for the attempt 2 base
+
+Before measuring: preserve the present queue waiter's rearm and outside
+registration paths. For a local timer whose store minimum changed with
+no queue waiter, defer only while the adaptive shared lookout has a
+published wait. Record the earliest deferred deadline under the same
+mutex as the wait. Shorten and signal only for a deadline earlier than
+that published wait. Without a published wait, keep the existing
+attendance path: in particular do not rely on a lookout running foreign
+code. Like a kernel timer driver that shortens its park when a new
+minimum is registered, the decision and the transition into sleep must
+serialize with enrollment. Unlike the kernel, there is no scheduling
+latency guarantee, and the mutex cannot span callbacks.
+
+A requested look must service **due alarms** even in mixed worker states;
+counting a look that only samples turns cannot establish a deadline.
+Under the same clock, visibility and scheduler premises, the deferred
+path must not add time after the alarm is due, and the existing path
+must not be removed when the program has no such request. This is a
+service-deadline claim, not a claim that an already-ready peer could not
+have discovered a future timer earlier. Do not carry a pending request
+across shutdown as a callback obligation.
+
+Keep the old arm and compare wake counts, both echo cells, serial 1 ms
+sleep and real HTTP/1.1 requests on three free hosts per architecture.
+The count goal is no more syscalls per sleep or HTTP request than present;
+never read timing from strace. The separate untraced B screen uses the
+same workload and controls as the pilot, and the held p99 limit stays
+3 ms on one CPU and with a half-CPU quota. An inconclusive or missed
+pilot does not remove a gate or freeze attempt 2.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

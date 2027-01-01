@@ -1,8 +1,11 @@
 //! Two workers leave on either side of the lookout's last sample. Track the
 //! condition variable's registration explicitly so a lost signal fails without hanging.
 #![cfg(not(miri))]
+#[path = "../src/runtime/alarm_look.rs"]
+mod alarm_look;
 #[path = "../src/runtime/arming.rs"]
 mod arming;
+use alarm_look::{AlarmLook, Enroll};
 use arming::{waiting_work, Action, Cadence, State, Work, FAST_MS, SLOW_MS};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -218,6 +221,94 @@ fn a_local_alarm_can_give_a_sleeping_peer_the_event_role_before_its_deadline() {
 #[should_panic(expected = "waited past alarm deadline by 8999 us")]
 fn dropping_the_local_alarm_ring_can_miss_its_deadline() {
     local_alarm_at_demotion(false);
+}
+
+#[derive(Clone, Copy)]
+enum AlarmFault {
+    None,
+    Silent,
+    Split,
+}
+
+fn alarm_registration_race(fault: AlarmFault) {
+    loom::model(move || {
+        use loom::{
+            sync::{Arc, Mutex},
+            thread,
+        };
+        // The second field is the wait the OS has committed; the third records direct attendance.
+        let gate = Arc::new(Mutex::new((AlarmLook::new(), None, false)));
+        let waiting = gate.clone();
+        let look = thread::spawn(move || {
+            let mut gate = waiting.lock().unwrap();
+            let deadline = gate.0.wait_until(10_000);
+            if matches!(fault, AlarmFault::Split) {
+                // Publish the wait, then wrongly leave a gap before actually waiting.
+                drop(gate);
+                thread::yield_now();
+                gate = waiting.lock().unwrap();
+            }
+            gate.1 = Some(deadline);
+        });
+        let scheduler = gate.clone();
+        let enroll = thread::spawn(move || {
+            let mut gate = scheduler.lock().unwrap();
+            match gate.0.enroll(1_001) {
+                Enroll::Direct => gate.2 = true,
+                Enroll::Waiting => panic!("the existing look is too late"),
+                Enroll::Shorten if !matches!(fault, AlarmFault::Silent) && gate.1.is_some() => {
+                    gate.1 = Some(gate.0.wait_until(10_000));
+                }
+                Enroll::Shorten => {}
+            }
+        });
+        look.join().unwrap();
+        enroll.join().unwrap();
+        let mut gate = gate.lock().unwrap();
+        if !gate.2 {
+            let next = gate.1.unwrap();
+            assert!(
+                next <= 1_001,
+                "waited past a deferred alarm by {} us",
+                next - 1_001
+            );
+            assert!(gate.0.take_due(next));
+            gate.0.leave_wait();
+            gate.0.follow(None);
+        }
+    });
+}
+
+#[test]
+fn an_alarm_enrollment_is_seen_before_the_wait_or_shortens_it() {
+    alarm_registration_race(AlarmFault::None);
+    let mut alarm = AlarmLook::new();
+    assert_eq!(alarm.wait_until(500), 500);
+    assert_eq!(alarm.enroll(1_001), Enroll::Waiting);
+    alarm.leave_wait();
+    assert!(!alarm.take_due(500));
+    let mut clock = State::new();
+    clock.enter();
+    clock.enter();
+    for _ in 0..2 {
+        if alarm.pending() {
+            clock.quiet = false;
+        }
+        assert_eq!(clock.look(&[1, 1], &[1, 1]), Action::Wait);
+    }
+    assert_eq!(alarm.wait_until(10_000), 1_001);
+}
+
+#[test]
+#[should_panic(expected = "waited past a deferred alarm by 8999 us")]
+fn publishing_without_signalling_misses_an_earlier_alarm() {
+    alarm_registration_race(AlarmFault::Silent);
+}
+
+#[test]
+#[should_panic(expected = "waited past a deferred alarm by 8999 us")]
+fn publishing_a_wait_before_entering_it_loses_an_alarm_update() {
+    alarm_registration_race(AlarmFault::Split);
 }
 
 #[test]

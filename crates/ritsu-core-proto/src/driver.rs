@@ -137,6 +137,8 @@ pub(crate) struct Driver {
     sources: Mutex<Sources>,
     descriptors: Option<Descriptors>,
     timers: Timers<Use>,
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    alarm_lookout: Option<Arc<crate::runtime::Lookout>>,
     bells: Box<[OwnLine<Bell>]>,
     closed: AtomicBool,
     /// Where sources went on after this was closed, by their keys here.
@@ -173,6 +175,12 @@ impl Driver {
         Self::build(Kind::Worker, workers, workers, duty)
     }
 
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    pub(crate) fn with_alarm_lookout(mut self, lookout: Arc<crate::runtime::Lookout>) -> Self {
+        self.alarm_lookout = Some(lookout);
+        self
+    }
+
     pub(crate) fn owned(duty: Duty, descriptors: Descriptors) -> io::Result<Self> {
         let mut driver = Self::build(Kind::Worker, 0, 0, duty)?;
         driver.descriptors = Some(descriptors);
@@ -195,6 +203,8 @@ impl Driver {
             }),
             descriptors: None,
             timers: Timers::new(workers),
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+            alarm_lookout: None,
             bells: (0..bells)
                 .map(|_| Bell::new().map(OwnLine))
                 .collect::<io::Result<_>>()?,
@@ -249,6 +259,16 @@ impl Driver {
                 }
             }
         }
+        self.collect_timers(scratch);
+    }
+
+    #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+    pub(crate) fn rescue_alarms(&self, scratch: &mut Scratch) -> Option<Instant> {
+        self.collect_timers(scratch);
+        self.timers.first()
+    }
+
+    fn collect_timers(&self, scratch: &mut Scratch) {
         let end = |one| self.duty.remove(one);
         #[cfg(feature = "counters")]
         let before = scratch.wakers.len();
@@ -541,7 +561,17 @@ impl Driver {
                 self.unpark(waiter);
             }
         }
-        // Only the first timer of a store can be the first thing that needs a waiter.
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        if first
+            && current.is_some()
+            && self
+                .alarm_lookout
+                .as_ref()
+                .is_some_and(|lookout| self.duty.waiter().is_none() && lookout.enroll_alarm(due))
+        {
+            return alarm;
+        }
+        // Without a lookout deadline, keep the original route to a worker.
         if by.is_some() {
             self.attend(by);
         }

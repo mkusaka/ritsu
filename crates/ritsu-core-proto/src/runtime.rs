@@ -48,10 +48,14 @@ use std::{
 };
 
 #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+mod alarm_look;
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 mod arming;
 mod inspect;
 #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
 mod lookout;
+#[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+pub(crate) use lookout::Lookout;
 mod patrol;
 mod queue;
 #[cfg(all(test, not(ritsu_model)))]
@@ -226,7 +230,7 @@ pub(crate) struct Shared {
     #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
     parks: Box<[std::os::fd::OwnedFd]>,
     #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
-    lookout: lookout::Lookout,
+    lookout: Arc<Lookout>,
     /// The next worker for a task from outside.
     turn: AtomicUsize,
     phase: Phase,
@@ -2034,6 +2038,8 @@ impl Builder {
             self.workers,
             !owned && self.watch.is_some() && !lookout_watches(self.watch),
         );
+        #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+        let lookout = Arc::new(Lookout::new());
         let (driver, shards) = if owned {
             let descriptors = crate::driver::Descriptors::default();
             let first = Arc::new(Driver::owned(duty, descriptors.clone())?);
@@ -2044,7 +2050,14 @@ impl Builder {
                 .collect::<io::Result<Box<[_]>>>()?;
             (first, shards)
         } else {
-            (Arc::new(Driver::new(self.workers, duty)?), Box::default())
+            let driver = Driver::new(self.workers, duty)?;
+            #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
+            let driver = if lookout_watches(self.watch) {
+                driver.with_alarm_lookout(lookout.clone())
+            } else {
+                driver
+            };
+            (Arc::new(driver), Box::default())
         };
         #[cfg(all(feature = "few-cpus", target_os = "linux", not(ritsu_model)))]
         let parks = if std::thread::available_parallelism().is_ok_and(|n| self.workers > n.get()) {
@@ -2068,7 +2081,7 @@ impl Builder {
             shards,
             next_source: AtomicUsize::new(0),
             #[cfg(any(not(ritsu_model), feature = "adaptive-lookout"))]
-            lookout: lookout::Lookout::new(),
+            lookout,
             turn: AtomicUsize::new(0),
             phase: Phase::default(),
             bell: Bell::default(),

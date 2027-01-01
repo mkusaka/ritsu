@@ -1,6 +1,7 @@
 //! Rescue stalled runtimes without taking a worker seat. The adaptive clock
 //! also asks sleepers to help when a peer's turn stops making progress.
 use super::{
+    alarm_look::{AlarmLook, Enroll},
     arming::{waiting_work, Action, Cadence, State, Work},
     *,
 };
@@ -50,10 +51,10 @@ fn since(start: Instant) -> Duration {
 // Shuttle has no timed condition wait. Allow an early return while exposing the deadline to the clock.
 #[cfg(ritsu_model = "shuttle")]
 fn wait_timeout<'a>(
-    state: &'a Mutex<State>,
-    gate: MutexGuard<'a, State>,
+    state: &'a Mutex<Gate>,
+    gate: MutexGuard<'a, Gate>,
     deadline: Instant,
-) -> MutexGuard<'a, State> {
+) -> MutexGuard<'a, Gate> {
     let due = ritsu_check::sim::Due::new(deadline);
     drop(gate);
     sys::thread::yield_now();
@@ -61,8 +62,13 @@ fn wait_timeout<'a>(
     state.lock().unwrap()
 }
 
-pub(super) struct Lookout {
-    state: Mutex<State>,
+struct Gate {
+    clock: State,
+    alarm: AlarmLook<Instant>,
+}
+
+pub(crate) struct Lookout {
+    state: Mutex<Gate>,
     bell: Condvar,
     // Mutated and sampled only with the state lock held.
     parked_owners: AtomicU64,
@@ -71,7 +77,10 @@ pub(super) struct Lookout {
 impl Lookout {
     pub(super) fn new() -> Self {
         Self {
-            state: Mutex::new(State::new()),
+            state: Mutex::new(Gate {
+                clock: State::new(),
+                alarm: AlarmLook::new(),
+            }),
             bell: Condvar::new(),
             parked_owners: AtomicU64::new(0),
         }
@@ -80,14 +89,14 @@ impl Lookout {
     pub(super) fn enter(&self) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
-        self.state.lock().unwrap().enter();
+        self.state.lock().unwrap().clock.enter();
     }
 
     pub(super) fn leave(&self) {
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
         let mut state = self.state.lock().unwrap();
-        if state.leave() {
+        if state.clock.leave() {
             #[cfg(feature = "counters")]
             crate::metrics::add(68, 1);
             self.bell.notify_one();
@@ -98,7 +107,7 @@ impl Lookout {
         let mut state = self.state.lock().unwrap();
         self.parked_owners
             .store(self.parked_owners.load(Relaxed) | (1 << worker), Relaxed);
-        state.enter();
+        state.clock.enter();
         drop(state);
         #[cfg(feature = "counters")]
         crate::metrics::add(67, 1);
@@ -110,16 +119,29 @@ impl Lookout {
         let mut state = self.state.lock().unwrap();
         self.parked_owners
             .store(self.parked_owners.load(Relaxed) & !(1 << worker), Relaxed);
-        if state.leave() {
+        if state.clock.leave() {
             #[cfg(feature = "counters")]
             crate::metrics::add(68, 1);
             self.bell.notify_one();
         }
     }
 
+    pub(crate) fn enroll_alarm(&self, due: Instant) -> bool {
+        let mut gate = self.state.lock().unwrap();
+        match gate.alarm.enroll(due) {
+            Enroll::Direct => false,
+            Enroll::Waiting => true,
+            Enroll::Shorten => {
+                self.bell.notify_one();
+                true
+            }
+        }
+    }
+
     pub(super) fn stop(&self) {
         let mut state = self.state.lock().unwrap();
-        state.stop();
+        state.alarm.leave_wait();
+        state.clock.stop();
         self.bell.notify_one();
     }
 }
@@ -137,7 +159,7 @@ impl Shared {
         crate::metrics::add(73, 1);
         // As for rescue, stop acknowledges the last detach before closing drivers.
         let gate = self.lookout.state.lock().unwrap();
-        if gate.stopped {
+        if gate.clock.stopped {
             return;
         }
         for driver in self.event_drivers() {
@@ -183,7 +205,7 @@ impl Shared {
             state,
             bell,
             parked_owners,
-        } = &self.lookout;
+        } = &*self.lookout;
         let mut scratch = None;
         let mut before = vec![0; self.workers.len()];
         let mut now = before.clone();
@@ -200,25 +222,48 @@ impl Shared {
                 // Do not charge scanning or a callback against the short observation gap.
                 start = watch_now();
             }
-            while !gate.stopped {
-                // No absolute deadline to overflow. Ignore spurious wakes.
-                let left = interval.saturating_sub(since(start));
-                if left.is_zero() {
+            let regular = later(start, interval);
+            while !gate.clock.stopped {
+                let at = watch_now();
+                if gate.alarm.take_due(at) {
+                    gate.alarm.leave_wait();
+                    let batch = scratch.get_or_insert_with(|| Scratch::new(self.batch));
+                    let next = self.driver.rescue_alarms(batch);
+                    gate.alarm.follow(next);
+                    drop(gate);
+                    // An earlier callback can block; do not leave a later alarm to it alone.
+                    if next.is_some() {
+                        self.driver.attend(None);
+                    }
+                    task::deliver(batch.pending_wakers());
+                    gate = state.lock().unwrap();
+                    continue;
+                }
+                if at >= regular {
                     break;
                 }
+                let due = gate.alarm.wait_until(regular);
                 #[cfg(not(ritsu_model))]
-                let next = bell.wait_timeout(gate, left).unwrap().0;
+                let next = bell
+                    .wait_timeout(gate, due.saturating_duration_since(at))
+                    .unwrap()
+                    .0;
                 #[cfg(ritsu_model = "shuttle")]
-                let next = wait_timeout(state, gate, start + interval);
+                let next = wait_timeout(state, gate, due);
                 gate = next;
                 #[cfg(feature = "counters")]
                 crate::metrics::Lookout::Wake.record();
             }
+            gate.alarm.leave_wait();
             start = watch_now();
             for (turn, worker) in now.iter_mut().zip(&self.workers) {
                 *turn = worker.turns.load(Relaxed);
             }
-            let action = gate.look(&before, &now);
+            // A deadline promised before the last worker parked is still owed.
+            if gate.alarm.pending() {
+                gate.clock.quiet = false;
+            }
+            let action = gate.clock.look(&before, &now);
             #[cfg(feature = "counters")]
             if action != Action::Stop {
                 crate::metrics::Lookout::Look.record();
@@ -232,7 +277,7 @@ impl Shared {
                     #[cfg(feature = "counters")]
                     crate::metrics::Lookout::Rest.record();
                     cadence.sampled(false, false, hold);
-                    while gate.resting {
+                    while gate.clock.resting {
                         gate = bell.wait(gate).unwrap();
                         #[cfg(feature = "counters")]
                         crate::metrics::Lookout::Wake.record();
@@ -281,7 +326,9 @@ impl Shared {
                     }
                     gate = state.lock().unwrap();
                 }
-                Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => {
+                Action::Wait
+                    if adaptive && gate.clock.sleepers > 0 && gate.clock.sleepers < now.len() =>
+                {
                     let asleep = self.driver.duty.sleepers();
                     for worker in &self.workers {
                         let w = worker.number;
