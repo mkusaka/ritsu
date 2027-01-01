@@ -100,7 +100,11 @@ An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can
 Queue transfers, changes in a task's polling worker, OS CPU migrations,
 and cache-line transfers count different things. In the [ARM64 burst recount](task-core-arm-burst.md#recount-of-the-existing-runs),
 queue-transfer rates matched x86-64 while changes of polling worker did
-not; neither count assigns the CPU cost.
+not; neither count assigns the CPU cost. [Removing the victim's allocation](task-core-arm-burst.md#reuse-pilot)
+reduced measured allocations to almost zero without closing the CPU gap,
+and reducing one steal's size did not reduce the total moves. Verify the
+proposed count actually changes before treating a timing result as a test
+of the mechanism.
 
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.

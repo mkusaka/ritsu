@@ -4947,3 +4947,20 @@ same offer order, and the verifier now refuses losing the slot in
 insertion. No control was removed. Next: the separate buffer reuse pilot
 on both architectures, then the separate shallow-steal comparison. No
 measurement gate or clock changed.
+
+## 2027-01-02 — Two burst pilots did not close the ARM64 CPU gap
+
+Buffer reuse removed 0.333 allocation operations per ARM64 burst reply
+without reducing moves materially; measured CPU was 1.145× present and
+1.052× Tokio. Separate one-task theft increased moves by 0.021/reply rather
+than removing 0.10 and left CPU at 1.079× present and 1.082× Tokio. Both
+probes kept held p99 under 2 ms, and neither passed a replacement gate.
+The [pilot receipts and rejected rounds](task-core-arm-burst.md#reuse-pilot)
+include the late-client host and the x86-64 single-arrival p99 miss with
+reuse. The optional private-bell arm did not run: unresolved kernel stacks
+prevent its attribution. `affected` passed on the pilot checkout (29/29),
+including the revised queue controls and unchanged duty controls. This is
+proof of the stated queue cut and the source links, not proof of CPU or
+native wake latency. Next: decide whether to take buffer reuse alone and
+seek comparable placement and symbolized attribution before another
+replacement attempt.

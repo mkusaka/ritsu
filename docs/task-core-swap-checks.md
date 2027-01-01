@@ -415,8 +415,10 @@ attempt; attempt 1 keeps its original verdict.
 
 The [ARM64 burst recount](task-core-arm-burst.md) finds more contended queue
 locks and more changes of poll worker than on x86-64, despite similar queue
-moves and fewer futex calls. It does not allocate the CPU gap. The next
-comparison includes Tokio and splits native thread time before any new pilot.
+moves. The [three-arm retry](task-core-arm-burst.md#native-readout) split
+native cycles but could not assign the gap to a path. The [reuse and
+one-task pilots](task-core-arm-burst.md#reuse-pilot) did not close the gap
+and did not qualify a replacement.
 
 ### Rule of the free runners
 

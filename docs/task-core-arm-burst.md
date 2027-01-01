@@ -282,3 +282,74 @@ if the predicted count changes hold and the paired host medians reach the
 existing 1.03 CPU and 1.10 single-p99 bounds without a held miss. The pilot
 cannot qualify the replacement. The pre-dispatch collector check was
 local. The failed dispatch had no accepted workload samples.
+
+## Reuse pilot
+
+The [six-host pilot](https://github.com/mkusaka/ritsu/actions/runs/53198742094)
+used `05686e68`; the product change is `881d4b47`. All six receipts matched.
+ARM64 had five common rounds per cell and host. One x86-64 host lost three
+`burst-5000` rounds and one `burst-5000-64` round to client launch p99
+above 100 µs. The former cell has only two qualifying hosts on x86-64 and
+no pilot verdict; the latter still has three. Both single cells have all
+three hosts. The failed job still recorded its valid comparisons and help.
+
+| Architecture and cell | CPU vs present / Tokio | CPU vs unchanged | Single p99 vs present |
+| --- | ---: | ---: | ---: |
+| ARM64 `burst-5000` | 1.103 / 1.050 | 0.988 | — |
+| ARM64 `burst-5000-64` | 1.145 / 1.052 | 0.993 | — |
+| ARM64 `single-5000` | 0.937 / 0.995 | 0.998 | 0.963 |
+| ARM64 `single-5000-64` | 0.959 / 1.004 | 0.994 | 0.981 |
+| x86-64 `burst-5000` (two hosts) | 0.942 / 1.002 | 1.010 | — |
+| x86-64 `burst-5000-64` | 0.973 / 0.998 | 1.002 | — |
+| x86-64 `single-5000` | 0.950 / 0.995 | 1.003 | 1.142 |
+| x86-64 `single-5000-64` | 0.969 / 1.001 | 0.973 | 1.062 |
+
+Separate allocator-instrumented runs saw ARM64 allocation operations
+fall from 0.33326 to 0.00018/reply and x86-64 from 0.39642 to 0.00016.
+The ARM64 paired move change was −0.0057/reply (−0.0099 to +0.0057).
+This clears the count prediction, not the CPU prediction: the ARM64
+64-connection CPU ratio to unchanged was 0.993 (0.981–1.006). That does
+not account for the original gap. All held tasks ran and trial held p99
+was at most 2.000 ms; ARM64 first-help median was 11.553 → 11.930 ms and
+series 1.057 → 1.055 ms. One ARM64 host had about 61 ms first-help p99 in
+both arms. The x86-64 `single-5000` p99 missed the limit against present;
+relative to unchanged its host ratios were 0.528–1.126 (median 1.015).
+Keep the lock-allocation patch separately reviewable, but do not select it
+as a replacement or claim that single-arrival latency is settled. Depth
+was not run; the one-worker case would not exercise stealing.
+
+## One-task pilot and recommendation
+
+The [six-host pilot](https://github.com/mkusaka/ritsu/actions/runs/53202580888)
+used the same `05686e68` checkout but applied only the shallow ordinary
+steal patch to stock, not the buffer reuse change. All six receipts matched;
+each of 24 host-cell comparisons had five common four-arm rounds (120
+in total). No help task was lost.
+
+| Architecture and cell | CPU vs present / Tokio | CPU vs unchanged | Single p99 vs present |
+| --- | ---: | ---: | ---: |
+| ARM64 `burst-5000` | 1.106 / 1.033 | 0.990 | — |
+| ARM64 `burst-5000-64` | 1.079 / 1.082 | 0.986 | — |
+| ARM64 `single-5000` | 0.961 / 1.011 | 1.006 | 0.961 |
+| ARM64 `single-5000-64` | 0.959 / 1.076 | 0.994 | 0.956 |
+| x86-64 `burst-5000` | 0.942 / 0.998 | 0.999 | — |
+| x86-64 `burst-5000-64` | 0.974 / 0.987 | 0.989 | — |
+| x86-64 `single-5000` | 0.934 / 0.989 | 1.001 | 1.034 |
+| x86-64 `single-5000-64` | 0.982 / 1.012 | 0.980 | 1.000 |
+
+The ARM64 paired change was **+0.0214 moves/reply** (−0.0197 to +0.0532),
+**+0.0058 changed poll workers/reply**, and −0.0003 run-queue lock attempts
+per reply. The first two went in the wrong direction; a cap on the size of
+one steal did not reduce total transfers across the burst. Held p99 was at
+most 1.996 ms. ARM64 first and series medians were 11.127 → 11.035 ms and
+1.055 → 1.056 ms. This rejects the count prediction, so it does not test
+how much CPU a real reduction of moves would save. Do not take this patch.
+
+**No design qualifies for another replacement attempt on this evidence.**
+Keep `881d4b47` independently reviewable as a critical-section cleanup,
+not a stage 1 remedy. Keep the current private bell until a symbolized
+profile can attribute its kernel work; do not equate all futex activity
+with private-bell work. To separate topology from architecture, the next
+attribution needs comparable two-physical-core placement and enough
+symbolized samples to bound the transfer and wake paths. No depth or paid
+screen was run, and the load and help limits were unchanged.
