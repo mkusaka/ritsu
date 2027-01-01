@@ -9,6 +9,8 @@ state machine had three gaps, now fixed. No shipped server uses it yet, because
 `ritsu-http-proto::h2` has no driver. The later [design review](security-design.md) led to two gaps
 in the time limits of WebSocket connections and one in those of HTTP/1.1 connections, now fixed.
 
+The audit's no-driver status was superseded by the [private replay driver](http2-api.md); its public acceptance gate remains open.
+
 | Verdict | Rows | Meaning |
 | --- | ---: | --- |
 | Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |

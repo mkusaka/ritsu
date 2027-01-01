@@ -225,20 +225,17 @@ The runner checks that exclusive bodies sum to the raw trace total for every
 input count. Inlined bodies move between symbols, and Linux scheduling,
 allocation placement and poll boundaries vary even under Callgrind.
 
-Use the [dispatchable screen](../.github/workflows/http2-cost.yml), with
-separate full commit IDs for matched `present` (before the cuts) and `main`.
-It reuses `perf/http1_screen.py`; the HTTP/2 mode replaces only the fixture
-and cases. Each of six host jobs builds the same fixture for the candidate,
-control and main, verifies both separate peers, then rotates native present,
-candidate, Hyper/h2 on Ritsu, main and the byte-identical duplicate control
-for ten rounds per cell. It reports server process CPU/request, verified
-throughput and the worse of the two peer p99s. The paced cell offers 1,000
-requests per second per peer (100 at once per 100 ms for the burst); the
-windowed cell starts each next batch as replies complete. The first pass
-is a wire-only smoke and takes no timings. The timing and adoption verdict
-are deliberately left to Actions.
+Use the [dispatchable screen](../.github/workflows/http2-cost.yml) with full
+commit IDs for `candidate` and its matched ancestral control `present`. The
+workflow ref supplies the fixture and rules, not the code that each arm
+measures. For calibration, supply the control as both commits. Each host
+rotates two builds of each commit; use `cases` for repeats of undecided
+cells. The screen reports native throughput, CPU/request and worse-peer p99.
+See the [rules](http2-measure.md#rules) and [recorded verdicts](http2-measure.md#final-paired-screen-verdicts).
+The earlier Hyper reference is an instruction-count comparison, not an arm
+of the current timing screen.
 
-The first follow-up is to count credit eligibility attempts and selected
-updates per row at equal burst depth. Do not infer the win from a serial
-benchmark, replace the stream table without a proof, or change handler and
-reply retirement to make the benchmark cheaper.
+The [indexed output follow-up](http2-shape.md#b-ready-rows) removed repeated
+grant scans without changing handler and reply retirement. Its 100-stream
+burst still misses the 1.2× Hyper instruction target; a timing-screen pass
+does not settle that comparison.

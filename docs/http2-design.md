@@ -1,8 +1,9 @@
 # A native HTTP/2 server after the task core
 
-Proposal, not a change to defaults. Start after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
-Until then use hyper through `ritsu-compat` ([decision 0119](decisions.md)); keep it
-as the fallback and for clients. No scheduler changes, new unsafe or production
+Proposal for public support after the [stage 2 replacement](task-core.md#goals-for-stages-1-and-2).
+The [private replay driver](http2-api.md) already runs the native server in checks.
+For applications use hyper through `ritsu-compat` ([decision 0119](decisions.md));
+keep it as the fallback and for clients. No scheduler changes, new unsafe or production
 HTTP dependencies. Numbers below are starting budgets, not measurements.
 
 ## The unit a handler owns is one request
@@ -469,8 +470,9 @@ establish a production ALPN or clock policy.
 ## HPACK implementation boundary
 
 [The codec](../crates/ritsu-http-proto/src/h2/hpack/mod.rs) takes one complete
-block. Give `Decoder::decode` the concatenated fragments in wire order, even
-for refused streams. The caller still has to cap fragments **before** buffering,
+block. The stream machine borrows an unsplit HEADERS block and buffers only
+fragmented blocks. Both go through the packed decoder in wire order, including
+refused streams. The caller still has to cap fragments **before** buffering,
 charge retained capacities, enforce deadlines and validate HTTP. A failed
 context cannot be reused. The advertised table size stays at 4096. Store newest
 first: insertion shifts at most 127 other entries, eviction pops the oldest.
@@ -481,10 +483,10 @@ dynamic references. Preserve `Field::sensitive` when forwarding.
 [Verus](../crates/ritsu-http-proto/proofs/hpack.rs) checks production index
 translation, maximal prefix retention on eviction, insertion and decoded list
 accounting against the sum of actual field lengths plus 32, and checked integer
-arithmetic and consumption. The proofs assume the caller supplies matching
-counters and limits; they do not cover representation dispatch, the contents of
-the static and Huffman tables, or the encoder. The tests check all 257 Appendix B
-codes at every bit offset against the RFC bit strings, and Appendix C in order.
+arithmetic and consumption. The [codec ledger](hpack-proof.md) also describes
+the checked encoder/decoder round trip. The static and Huffman table contents
+remain trusted; the tests check all 257 Appendix B codes at every bit offset
+against the RFC bit strings, and Appendix C in order.
 No claim about the HTTP/2 server follows from these checks.
 
 ## Evidence before enabling

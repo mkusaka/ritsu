@@ -140,9 +140,10 @@ def run(names, arguments, part=0, parts=1):
             raise SystemExit(f"The tests fail without a change, see {log}")
 
     baseline(arguments, "baseline.log")
-    clocks = {
-        ROOT / "crates/ritsu/src/io/test_clock.rs": "ritsu",
-        ROOT / "crates/ritsu-core-proto/src/probe.rs": "ritsu-core-proto",
+    features = {
+        ROOT / "crates/ritsu/src/io/test_clock.rs": ("ritsu", "test-clock"),
+        ROOT / "crates/ritsu/src/io/readiness.rs": ("ritsu", "retained-readiness"),
+        ROOT / "crates/ritsu-core-proto/src/probe.rs": ("ritsu-core-proto", "test-clock"),
     }
     count = 0
     for path in sources(names):
@@ -154,13 +155,12 @@ def run(names, arguments, part=0, parts=1):
             count += 1
         if not chosen:
             continue
-        # A rebuild alone does not mean that the changed block was compiled. Both
-        # clocks and their panic recovery tests are behind the same feature.
+        # A rebuild alone does not mean that the changed block was compiled.
         tests = arguments
-        clock = clocks.get(path)
-        if clock and clock in arguments:
-            tests = ["--features", f"{clock}/test-clock", *arguments]
-            baseline(tests, f"baseline-{clock}-clock.log")
+        if (selection := features.get(path)) and selection[0] in arguments:
+            package, feature = selection
+            tests = ["--features", f"{package}/{feature}", *arguments]
+            baseline(tests, f"baseline-{package}-{feature}.log")
         # The next change has to be built. If it is not, this system does not use the file.
         with open(OUTPUT / "log/clean.log", "w") as log:
             cargo(["test", "--no-run", *tests], log, 1800)
