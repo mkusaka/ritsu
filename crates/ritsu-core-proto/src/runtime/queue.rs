@@ -137,13 +137,10 @@ impl<T, R> Queue<T, R> {
         (next, self.closed)
     }
 
-    #[cfg_attr(verus_only, verus_spec(out => requires old(self).size() <= usize::MAX,
-        ensures final(self).frame(old(self)), final(self).fixed() == old(self).fixed(),
-            final(self).bag().add(out@.to_multiset()) =~= old(self).bag(),
-            final(self).size() + out@.len() == old(self).size(), out@.len() <= most))]
-    pub(super) fn take_half(&mut self, most: usize) -> Vec<T> {
+    #[cfg_attr(verus_only, verus_spec(out => requires self.size() <= usize::MAX, ensures out <= most))]
+    pub(super) fn half(&self, most: usize) -> usize {
         let n = self.movable();
-        self.take((n / 2 + n % 2).min(most))
+        (n / 2 + n % 2).min(most)
     }
 
     #[cfg_attr(verus_only, verus_spec(out => ensures
@@ -151,9 +148,19 @@ impl<T, R> Queue<T, R> {
         final(self).bag().add(out@.to_multiset()) =~= old(self).bag(),
         final(self).size() + out@.len() == old(self).size(), out@.len() <= count))]
     pub(super) fn take(&mut self, count: usize) -> Vec<T> {
+        let mut taken = Vec::new();
+        self.take_into(count, &mut taken);
+        taken
+    }
+
+    #[cfg_attr(verus_only, verus_spec(requires old(taken)@.len() == 0,
+        ensures final(self).frame(old(self)), final(self).fixed() == old(self).fixed(),
+        final(self).bag().add(final(taken)@.to_multiset()) =~= old(self).bag(),
+        final(self).size() + final(taken)@.len() == old(self).size(), final(taken)@.len() <= count))]
+    pub(super) fn take_into(&mut self, count: usize, taken: &mut Vec<T>) {
+        debug_assert!(taken.is_empty());
         let from_queue = count.min(self.movable.len());
-        #[allow(unused_mut)]
-        let mut taken: Vec<_> = self.movable.drain(..from_queue).collect();
+        taken.extend(self.movable.drain(..from_queue));
         #[cfg(verus_only)]
         proof! { assert(old(self).free() =~= taken@ + self.movable@); }
         #[cfg(feature = "wake-slot")]
@@ -162,7 +169,6 @@ impl<T, R> Queue<T, R> {
                 taken.push(task);
             }
         }
-        taken
     }
 
     #[cfg_attr(verus_only, verus_spec(out => ensures out.target() == worker,
@@ -212,6 +218,7 @@ impl<T, R> Queue<T, R> {
 
     #[cfg_attr(verus_only, verus_spec(out => ensures out.target() == worker, final(self).frame(old(self)),
         final(group)@.len() == 0, final(self).bag() =~= old(self).bag().add(old(group)@.to_multiset()),
+        final(self).free() == old(self).free() + old(group)@,
         final(self).size() == old(self).size()+old(group)@.len()))]
     pub(super) fn keep(&mut self, worker: usize, group: &mut Vec<T>) -> Queued {
         self.movable.extend(group.drain(..));

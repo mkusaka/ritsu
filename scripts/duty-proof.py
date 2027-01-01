@@ -176,7 +176,8 @@ def check_delivery():
             "count(Count::Looks, usize::from(idle && self.watch.is_some())); self.patrol(own, looked, idle); } } continue;",
             "own.patrol = later(now, watch); for peer in self.others(own.me) { if self.driver.duty.is_asleep(peer) { continue; } "
             "count(Count::Reads, 1); let turns = self.workers[peer].turns.load(Relaxed); "
-            "let stuck = patrol::note_turn(&mut own.seen[peer], turns); if stuck || idle { self.steal(own.me, peer); }",
+            "let stuck = patrol::note_turn(&mut own.seen[peer], turns); "
+            "if stuck || idle { self.steal(own.me, peer, &mut own.stolen); }",
             "Asleep::new(self, current, own); if self.owns_events() { self.driver.duty.sleep_owned(place, &mut sleeper, true); } "
             "else { self.driver.duty.sleep_at_end(place, &mut sleeper); }",
             "let (duty, places) = Duty::new( self.workers, !owned && self.watch.is_some() && !lookout_watches(self.watch), );",
@@ -190,8 +191,15 @@ def check_delivery():
             "} self.exits.destroy(task);",
             "if group.is_empty() || self.hand(peer, group) { return; } let mut locked = self.workers[me].lock(); "
             "debug_assert!(!locked.queue.closed); locked.keep(group);",
-            "let taken = locked.queue.take_half(self.haul); locked.has_offer(&self.driver.duty); drop(locked); "
-            "count(Count::Moves, taken.len()); let mut own = self.workers[thief].lock(); own.haul(taken);",
+            "taken.reserve(self.haul.min(HAUL)); loop { let mut locked = self.workers[victim].lock(); "
+            "if !locked.has_offer(&self.driver.duty) { return false; } let half = locked.queue.half(self.haul); "
+            "if taken.capacity() < half { drop(locked); taken.reserve(half); continue; } "
+            "locked.queue.take_into(half, taken); locked.has_offer(&self.driver.duty); break; } "
+            "count(Count::Moves, taken.len()); let mut own = self.workers[thief].lock(); own.keep(taken); "
+            "let pile = own.pile(); drop(own); self.offer(pile);",
+            "fn keep(&mut self, group: &mut Vec<Runnable<Header>>) { "
+            "self.queue.keep(self.worker.number, group).by_itself(); }",
+            "if self.steal(me, peer, taken) { return true; }",
             "let mut locked = self.workers[worker].lock(); let queued = locked.give(task)?; "
             "let movable = locked.queue.movable(); self.tell(queued.after_unlock(locked), movable); Ok(())",
             "let Some(queued) = locked.hand(group) else { return false; }; count(Count::Pushed, moved); "
@@ -207,7 +215,7 @@ def check_delivery():
             "if self.watch.is_some() { let before = current.held.take().flatten(); current.held.set(Some(before)); } self.measure();",
             "if let Some(mut held) = current.held.take() { self.driver.duty.hold(&mut held, need.take()); "
             "current.held.set(Some(held)); } } self.call(need);",
-            "let Some(task) = next else { self.call_held(current, None); if !self.search(place) {",
+            "let Some(task) = next else { self.call_held(current, None); if !self.search(place, &mut own.stolen) {",
             "let more = self.driver.duty.offer(Pile::behind(me, left)); self.call_held(current, more); budget::reset();",
             "loop { self.call_held(current, None); worker .turns .store(worker.turns.load(Relaxed).wrapping_add(1), Relaxed); "
             "let mut locked = worker.lock(); let forgotten = locked.queue.forget(current.ended.take()); let (next, done) = locked",

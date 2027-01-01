@@ -18,6 +18,31 @@ use std::{
 };
 
 #[test]
+fn half_transfer_reuses_the_buffer_and_keeps_the_victim_order() {
+    let mut victim = Queue::new(());
+    let mut thief = Queue::new(());
+    let mut scratch = Vec::with_capacity(3);
+    let base = scratch.as_ptr();
+    victim.enqueue(0, 99, true, false).by_itself();
+    for task in 0..5 {
+        victim.enqueue(0, task, false, false).by_itself();
+    }
+    for want in [&[0, 1, 2][..], &[3][..], &[4][..]] {
+        victim.take_into(victim.half(5), &mut scratch);
+        assert_eq!(scratch, want);
+        thief.keep(1, &mut scratch).by_itself();
+        assert!(scratch.is_empty());
+        assert_eq!(scratch.as_ptr(), base);
+    }
+    assert_eq!(victim.pop(), Some(99));
+    assert_eq!(victim.pop(), None);
+    assert_eq!(
+        thief.movable.into_iter().collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4]
+    );
+}
+
+#[test]
 fn system_model_core() {
     for path in include_str!("../../../../scripts/models/Core.trace")
         .trim()
@@ -91,7 +116,9 @@ fn system_model_core() {
                 "Poll" => completed.push(queue.pop().unwrap()),
                 "Steal" => {
                     let mut thief = Queue::new(());
-                    thief.haul(1, queue.take_half(1)).by_itself();
+                    let mut taken = Vec::with_capacity(1);
+                    queue.take_into(queue.half(1), &mut taken);
+                    thief.keep(1, &mut taken).by_itself();
                     completed.push(thief.pop().unwrap());
                 }
                 "Ready" => {

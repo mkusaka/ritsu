@@ -7,7 +7,7 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | Obligation | Production path | Evidence at baseline | Consequence of failure |
 | --- | --- | --- | --- |
 | A publication prevents sleep or leaves a call outstanding | `runtime::give` → `tell`, `Marks::take_asleep`, `Duty::park`, `Marks::{try_park,set_token,take_token}` | `watch.rs` proves duty with substitute marks; `runtime_loom` tests production races | A request can strand a worker indefinitely |
-| Exactly one queue or hand owns each live runnable until poll or retirement | `push`, `push_woken`, `take_half`, `steal`, `hand_or_keep`, `distribute`, pinned push/pop | Runtime tests; task rights cover poll authority, not location | Lost requests or duplicate execution attempts |
+| Exactly one queue or hand owns each live runnable until poll or retirement | `push`, `push_woken`, `take_into`, `steal`, `hand_or_keep`, `distribute`, pinned push/pop | Runtime tests; task rights cover poll authority, not location | Lost requests or duplicate execution attempts |
 | Free, stocked, reserved and held units sum to capacity; serve eligible waiters in order | `Room::{try_take,refill,settle}`, `line::release`, `Take::leave` and drop | `room_check` and `room_loom` tests | Capacity bypass or starvation under cancellation |
 | Each placement charges exactly one destination; no exclusive slot issued twice | `Batch::place`, runtime `place` | `proofs/place.rs` proves choice and saturating update, not reservation | Overcommit if a load estimate is used as a permit |
 
@@ -18,6 +18,16 @@ value read elsewhere, [the audit](core-skipped-wakes.md) names who is responsibl
 | A transfer preserves the multiset of all queues, groups and hands, including refusal | `Queue::take`, `Locked::push_woken`, `place`, `hand_or_keep`, `steal`, `pop` | Placement proved, transfers tested; try vstd iterators with a drain contract | Lose a request or run one candidate twice |
 | Unlock of a nonlocal push owes a tell; from an empty observation to take, a sleeping seat is covered through ring selection | `give`, `hand`, `has_work`, `tell`, `Marks::wake`, `find` | SC seat proved, guard and routing tested; try induction across guard and atomic steps | Indefinitely strand queued work |
 | Constant capacity and ordered single service across cancellation, stop and restart | `line::serve`, `Take::leave`, `Room::refill`, `Part::clear`, `go_on` | Locked prefix proved; stock-word steps tested | Bypass a limit or starve the head |
+
+The steal-buffer trial reserves outside the victim lock, then `take_into`
+transfers into the empty buffer. `keep` empties it into the thief queue
+before the offer or another callback. The [queue proof](../crates/ritsu-core-proto/proofs/queue.rs)
+checks this collect/deliver multiset cut and FIFO insertion at `keep`.
+Its controls reject dropping a collected prefix or rotating the retained
+buffer. The delivery source guard pins the lock boundaries and offer
+order; neither check verifies the allocator. For a custom large haul a
+failed capacity check drops the lock before reserving and retries from the
+queue's new state.
 
 ## Park: what one seat guarantees
 
