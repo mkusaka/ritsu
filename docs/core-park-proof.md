@@ -222,22 +222,43 @@ Worker-owned event queues have no busy look and [no help](task-core-swap-checks.
 
 ### One task behind a blocked turn
 
-**The wait is at most two looks.** One look records the turn, the next one finds it unchanged and takes the task:
+**Two eligible looks by the same helper** suffice for a lone movable task
+behind a fixed, visible turn. The first records the turn; the second takes
+from its queue if the task is still there. An eligible look reaches the
+worker and observes it as awake. A task already taken by someone else no
+longer waits in that queue.
 
-`2 × (1 ms + c × T + S)`, where c is 1 while a socket or timer is in use and 32 otherwise, T is the longest turn and S the
-longest sleep of the helper. With turns of 100 µs and short naps that is about 2.2 ms, or 8.4 ms without a socket and a timer.
+For two workers, the nominal bound to the clock read for the deciding
+look is `2 × (1 ms + c × T + S)`. Here `c` is 1 if each turn checks the
+clock and at most 32 otherwise, `T` bounds one loop turn including event
+delivery and returning callbacks, and `S` bounds a helper's call to sleep.
+This assumes that the stalled turn and awake mark are visible by the
+first look and remain so, and that the helper gets CPU. With 100 µs turns
+and negligible naps the nominal estimates are 2.2 ms or 8.4 ms,
+respectively. Finishing the deciding look adds any remaining delivery,
+lock and transfer time. This does not bound time to the task's first poll.
 
-- **The helper** is the nearest worker before the blocked one, in cyclic order, that is not blocked itself. It passes a sleeper and a
-  worker whose turn it has seen twice. So each further blocked worker between them adds one look.
-- **S has a limit of its own:** a sleep that covers two samples of the lookout ends the wait. They are 10 ms apart, or 1 ms after a
-  first sample of a waiting task.
-- **It ends** when the helper has the task in its queue. The tasks before it there run first.
-- **Premises:** the thread of the helper gets a CPU, its turns and the wakers it calls return, a changed turn word becomes
-  visible within a look, and the clock runs. A helper without a CPU adds that time.
+- A scan skips sleepers and in busy mode stops at the first awake peer
+  whose turn changed. In a wider runtime, a changing set of awake peers
+  can stop the scans or split the observations between helpers. The
+  two-worker bound is not a bound for that case.
+- The lookout requests help when a mixed sample sees an unchanged awake
+  turn with movable work. Its requested interval is at most 10 ms, but
+  samples are not a bound on `S`: the lookout and the helper also need CPU,
+  callback return, successful routing and service of the offer.
+- A turn advances at the top of the loop, not at the wake. A peer can
+  therefore become visible as awake before its turn advances. The scan
+  can mistake this peer for a stalled one and take queued movable work.
+  Neither the sleep mark nor the turn is a reservation; the queue lock
+  serializes that transfer with a pop, and pinned work is not moved.
 
-Evidence: [a search of every state](../scripts/models/help_bound.py) of the clock rules, in which turns, naps and samples are chosen by an
-adversary. The wait stays within the bound in 15 cells of small numbers. **The wrong rule, a nap that moves the deadline, gives a cycle without help.** The
-model repeats the rules, it does not read the Rust text. `a_worker_whose_naps_hide_from_the_lookout_still_helps` in
+Evidence: [a search of every state](../scripts/models/help_bound.py) of a
+two-worker model, in which turns, naps and samples are chosen by an
+adversary. The wait stays within the modeled bound in 15 cells of small
+numbers. **The wrong rule, a nap that moves the deadline, gives a cycle
+without help.** The model repeats the clock rules, assumes an eligible
+look observes a fixed turn and abstracts a lookout request as immediate
+help; it does not check the Rust text, wake routing or queue locking. `a_worker_whose_naps_hide_from_the_lookout_still_helps` in
 [lookout.rs](../crates/ritsu-core-proto/src/runtime/lookout.rs) runs the production loop with a lookout that never sees a sleeper: 100 naps
 brought no help before the repair. This is not a Verus proof, because the looks are in the loop of the runtime and not in `duty.rs`, and
 the claim needs time and a fair scheduler.
@@ -258,6 +279,36 @@ contains the load of the host, so it is no verdict.
 | 10 / 10 | Timer | 1.2 / 9.5 | 2.9 / 20.2 | 1.9 / 22.1 |
 | 990 / 10 | None | 1.0 / 12.4 | 7.5 / 63.4 | 3.2 / 26.1 |
 | 990 / 10 | Timer | 1.9 / 18.0 | 2.9 / 21.0 | 2.3 / 29.3 |
+
+#### Light-load counts for the nap repair
+
+On macOS arm64 with stable 1.101.0, use `server` and `multicore_client`
+from `perf/baseline` with `proto-candidate,proto-counters` on the server.
+Compare `0c6446dd` to `4a1f97a8`, with two shared-queue workers, 64-byte
+messages, 500 ms warmup and 2 s of 5,000 requests/s. Use fresh processes;
+alternate the arm order over three paired rounds per cell. Snapshot `counts`
+at the client's `begin` and `end`. For this probe only, include the
+post-nap patrol in `Count::Looks` on the repaired arm. Count `moves`
+(scheduler transfers, not all placement), `locks` (task-queue acquisitions)
+and `wake_*` (classified returns from worker waits, not rings issued or
+lookout wakes). A pair counts only if both arms have matching client
+arrival and reply counts. These are counts per reply, not timings.
+
+| Cell | Pairs | Patrols | Moves | Queue locks | Worker wait returns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `single-5000` | 2/3 | 0.030 → 0.202 | 0.011 → 0.032 | 6.053 → 6.164 | 1.943 → 1.884 |
+| `single-5000-64` | 3/3 | 0.033 → 0.201 | 0.029 → 0.026 | 5.745 → 5.902 | 1.831 → 1.825 |
+| `burst-5000` | 2/3 | 0.067 → 0.283 | 0.153 → 0.191 | 5.213 → 5.674 | 1.295 → 1.337 |
+| `burst-5000-64` | 2/3 | 0.100 → 0.318 | 0.299 → 0.292 | 5.564 → 5.665 | 1.260 → 1.215 |
+
+Medians over the matched rounds, before → after. Four arms in the second
+round had mismatched counts across three pairs; those pairs were dropped,
+not treated as lost requests or zero progress. Added patrols ranged from
+0.155 to 0.254 per reply, below the predicted ceiling of 0.4 for two
+workers. Queue-lock deltas ranged from −0.169 to +0.789 and worker wait
+returns from −0.147 to +0.183 per reply. The repair schedules no new wake,
+but it can transfer work and publish spare work. These samples do not
+establish unchanged wakes, stable migration rates or a CPU cost.
 
 ## Placement: a fresh position in a batch
 

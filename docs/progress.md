@@ -4742,3 +4742,21 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## 2027-01-01 — Independent review of the candidate's nap look
+
+Keep the nap look in the shared-queue candidate. The existing
+`a_worker_whose_naps_hide_from_the_lookout_still_helps` test failed at its
+help assertion with only the old post-nap behavior restored (101), and
+passed with the repair (0). Run it with `cargo +stable test --locked -p
+ritsu-core-proto --lib --features replacement-candidate
+ a_worker_whose_naps_hide_from_the_lookout_still_helps`. The separate
+`python3 scripts/models/help_bound.py` bounded model passed (0), including
+its old-rule control. Neither checks a deadline for threads or delivery.
+
+The [review and paired counts](core-park-proof.md#one-task-behind-a-blocked-turn)
+limit the two-look argument to eligible observations by one helper. A
+just-woken worker can be mistaken for a stalled one without transferring
+ownership twice. Nine matched pairs on one Mac added 0.155–0.254 patrols
+per reply; three pairs were inconclusive. No timing was judged. Next:
+check the exact integrated candidate on the staged replacement screens.
