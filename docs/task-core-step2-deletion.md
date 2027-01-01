@@ -315,17 +315,31 @@ role, queue and park checks above for the portable invariants.
 - `crates/ritsu-core-proto/src/sys/epoll.rs:scans_leave_private_bells_and_partial_batches_visible` — 26
 - `crates/ritsu-core-proto/src/sys/epoll.rs:owned_wait_arms_a_timer_after_an_empty_wait` — 13
 
-### Rollback rehearsal (command only)
+### Adoption gates still open
+
+The linked retirement proof and native steal schedule are successors at their
+stated scope. They do not certify the final alarm/lookout/wake policy, native
+kernel fairness, or all fixed weak-memory and receipt witnesses. Keep those
+inputs, the intentionally retired affinity and advisory-vacancy witnesses,
+and the rejected-policy controls until their disposition is approved. The
+exact candidate still needs the stage 1 latency, CPU, throughput and count
+replay, and the public workload and rollback checks. This branch is not an
+adoption decision or authorization to delete.
+
+### Rollback rehearsal
 
 Set `BASE` to the green fixed parent and `SWAP` to the end of the future
 contiguous, non-merge adoption range. Do not use this branch's historical
-merge range. Use a disposable checkout on the CI/rehearsal host:
+merge range. Use a disposable clone on the CI/rehearsal host:
 
 ```sh
 set -eu
-wt add --porcelain -b test/core-rollback "$SWAP"
-# Enter the checkout printed by wt before executing the following commands.
-test "$(git branch --show-current)" = test/core-rollback
+mkdir -p target
+clone=$(mktemp -d "$PWD/target/core-rollback.XXXXXXXX")
+git clone --shared --no-checkout . "$clone"
+cd "$clone"
+git remote remove origin
+git switch --detach "$SWAP"
 test "$(git rev-parse HEAD)" = "$SWAP"
 test -z "$(git status --porcelain)"
 git merge-base --is-ancestor "$BASE" "$SWAP"
@@ -335,6 +349,13 @@ git diff --cached --exit-code "$BASE" --
 git diff --exit-code --
 cargo +stable test --locked -p ritsu --test spawn --test shutdown
 ```
+
+Before an adoption cut exists, `scripts/public-core-rehearsal.sh` builds a
+synthetic one-commit cut in a disposable clone below `target/`, using the
+exact fixed Mini-Redis predecessor and the exact rehearsal tree. It checks
+both tree identities before and after revert, builds and tests the reverted
+predecessor, and runs the same public probe against both cores. It does not
+revert the historical merge range, push, or tag.
 
 The CI rehearsal exposed fixtures that assumed the old topology or a stoppable
 process driver. `worker-tcp` keeps the original topology checks on the fixed

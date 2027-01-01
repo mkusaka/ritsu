@@ -167,8 +167,17 @@ Kept: `JoinSet`, groups, supervisor, channels, locks, files, io_uring, the block
 | `work_stealing`, `io_driver` | Ignored, until they go |
 | More than 64 workers | An error from `build`. The default stops at 64 |
 | `outstanding_tasks`, `outstanding_on` | Tasks that live, by the worker that has listed them |
-| The order of two sources, or of a source and a time limit | That of the events. A source is ready once its driver has seen the event, so code that promises more asks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does |
+| The order of two sources, or of a source and a time limit | Do not infer event chronology from which future wakes or returns first. A source is ready once its driver has seen the event; code that promises more rechecks the system, as [signal.rs](../crates/ritsu/src/signal.rs) does. |
+| `Full` and queued admissions | Match `SpawnErrorKind::Full`, not its message. A notified waiter now owns a reservation; immediate submission cannot take it. A rejected future is still returned unpolled. |
+| Join wake, drop, cancellation and shutdown | Do not infer a global wake order from one job. Join stays pending until future cleanup, cancellation keeps its typed error, and a panicked poll preserves its cause. Unbounded shutdown joins runtime workers, not an unrelated thread already holding cleanup. Use explicit `shutdown_timeout` when that cleanup must be accounted for. |
 | CPU and p99 | No worse than now where the [conditions](#conditions) look. Other loads can be, see the [report](task-core-report.md) |
+
+The fixed and switched builds run the same [public lifecycle probe](../crates/ritsu/tests/public_rehearsal.rs).
+It reports the join and capacity wake order for one gated cancellation, the
+result of a competing submission, panic cause, handle drop and shutdown.
+It does not generalize that wake order to independent I/O or to every user
+callback. The workload check also runs the demo, file and process work, and
+both Mini-Redis backends in CI; a soak is not a timing comparison.
 
 ### Owner decision: capacity handoff
 
