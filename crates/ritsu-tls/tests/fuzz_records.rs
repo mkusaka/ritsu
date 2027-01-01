@@ -28,6 +28,7 @@ fn plaintext_is_whole_or_the_stream_fails() {
         "cut",
         "damaged",
         "echo",
+        "key updates",
         "no handshake",
         "truncated",
     ] {

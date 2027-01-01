@@ -44,8 +44,9 @@ pub(crate) mod window;
 /// # Records without data
 ///
 /// Records that carry no application data, such as session tickets or only padding,
-/// are limited. About 256 KiB of them without data in between fail the stream with
-/// `InvalidData`. Each 16 bytes of data make up for one byte of them.
+/// are limited: each costs its size plus 64 bytes out of 256 KiB, so small records
+/// fail the stream with `InvalidData` after about 69 KB of them without data in
+/// between. Each 16 bytes of data make up for one byte of that cost.
 ///
 /// # Full duplex
 ///
