@@ -130,6 +130,11 @@ def read():
 
 
 def meter():
+    checkpoint = body("stream/poll.rs", "fn checkpoint_and_push(&mut self) -> bool")
+    glue(checkpoint, "if self.0.meter.rest() { self.2.waker().wake_by_ref(); return false; }",
+         ("self.2.waker().wake_by_ref();", ""), "drop the self-wake when a record turn ends")
+    stream = (TLS / "src/stream.rs").read_text()
+    bound(stream, "if self.meter.rest() { ritsu::coop::yield_now().await; } ritsu::coop::checkpoint().await;")
     path = "stream/meter.rs"
     text = (TLS / "src" / path).read_text()
     parts = {name: text.split(f"const {name}: usize = ")[1].split(";", 1)[0]

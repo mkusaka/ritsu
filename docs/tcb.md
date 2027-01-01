@@ -43,9 +43,9 @@ logic or generated code. Inspect safety comments on every change.
 - [TLS transport](tls-proof.md): both poll loops use `Source`. Only `take`
   may remove plaintext, exactly the returned prefix, and return zero only
   on authenticated close for a nonempty destination. `process` and `deferred`
-  must report errors faithfully. The poll and stream tests exercise these
-  premises; Verus does not check rustls, the mutex guards or the implementation
-  of the trait. `Records` and `Writer` similarly describe `Batch` under the
+  must report errors faithfully. The [adapter links](tls-proof.md#production-adapter-links)
+  check the local conversion and source order, not rustls, native mutex
+  guards or the generic input stream. `Records` and `Writer` describe `Batch` under the
   exclusive sender loan. The guarded case of FIFO collection projects the
   queue of the same session guard returned by `accept`; `drain` checks its
   exact append under the `Queue` contract. `Batch` drops that guard before
@@ -62,23 +62,23 @@ logic or generated code. Inspect safety comments on every change.
   delivery. The single-byte transfer and repeated shutdown tests cover those
   calls. Fault reporting assumes `io::ErrorKind` survives conversion to
   `io::Error`. The unbounded loops prove safety, not termination.
-- TLS `flight` takes the same locked rustls completion, version, role and sticky failure observations. The verified steps preserve the observed handle through flush, retry and publication. We trust the observer to read its argument, `Arc` clones to share one allocation, the lock holders never to replace the rustls connection, and the driver to check failure after flush and build the batch from the completed handle. `single_byte_progress_completes_handshake_transfer_and_shutdown` and `a_reader_finishes_a_cancelled_writers_close` exercise this link. `encoded` denotes the actual queue under the returned guard after rustls accepts the prefix, not a cryptographic specification. Only `write_tls` drains it into the sender. See `application_bytes_do_not_reach_the_wire_in_clear`, `a_dropped_handshake_closes_the_stream` and `both_orders_singletons_and_missing_alpn`.
+- TLS `flight` takes the same locked rustls completion, version, role and sticky failure observations. The verified steps preserve the observed handle through flush, retry and publication. The source link checks the observer's argument and post-flush fault check; it still trusts `Arc` identity, native lock ownership and the foreign session state. `single_byte_progress_completes_handshake_transfer_and_shutdown` and `a_reader_finishes_a_cancelled_writers_close` exercise this link. `encoded` denotes the actual queue under the returned guard after rustls accepts the prefix, not a cryptographic specification. Only `write_tls` drains it into the sender. See `application_bytes_do_not_reach_the_wire_in_clear`, `a_dropped_handshake_closes_the_stream` and `both_orders_singletons_and_missing_alpn`.
 - [TLS sender loan](tls-proof.md): `Gate` models a single caller's lock
   observations, not a shared mutable snapshot after unlocking. Its adapter
   must lock the same mutex, expose its exact value, drop the guard on unlock,
   clone the same task identity and perform each indicated callback once.
   `SendState` supplies the actual idle flag and a callback-free fan-out Arc
   clone. Rust supplies two exclusive halves, no leaked loan, synchronous drop,
-  and exclusive `into_inner` after both halves stop. The `push`/poll and Drop
-  wrappers, poisoning, panic cleanup and eventual executor delivery are not
-  verified. See `return_wakes_only_the_latest_poll_and_forwards_failure`,
+  and exclusive `into_inner` after both halves stop. The links check selected
+  acquire/return and callback call sites; implicit Drop, poisoning, panic
+  cleanup and eventual executor delivery are not verified. See `return_wakes_only_the_latest_poll_and_forwards_failure`,
   `blocked_halves_do_not_keep_waking_each_other`,
   `a_synchronous_transport_wake_can_reenter_the_other_half` and
   `a_panicking_writer_releases_the_reader_and_is_never_polled_again`.
-- [Unsplit TLS](tls-proof.md#unsplit-turn) assumes the adapter selects one
-  of the two live sides, holds the right lock during each exchange, and
-  retires and delivers detached wakers after unlocking. Callback progress
-  and unwinding are not verified by the no-unwind locked steps.
+- [Unsplit TLS](tls-proof.md#unsplit-turn) links the side and home at the
+  turn and loan call sites and checks explicit unlock before detachment
+  is delivered or retired. Callback progress, unwinding and implicit Drop
+  are not verified by the no-unwind locked steps.
 - [Scheduler marks and room stock](core-park-proof.md) assume native SeqCst
   word and strong CAS semantics, with no weak-memory theorem for stock
   publication. The adapter supplies the matching role owner, the foreign
@@ -97,7 +97,7 @@ logic or generated code. Inspect safety comments on every change.
   dispatch without unwinding. Atomic readiness and eventual service remain
   external. See Loom `both_halves_observe_a_send_wake`,
   `completion_wakes_the_latest_other_half` and the synchronous reentry test.
-- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. These projections of the pinned `perform` future and the underlying writer are not verified. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The adapter still trusts registration, panic cleanup and `poll_idle` passing the actual result to `fault::record` before another caller can borrow the sender. See `a_failed_send_is_permanent_but_received_data_stays_readable`.
+- TLS `Operation::progress` assumes a fresh operation starts at zero with the exact moved batch (empty for flush and close). Pending preserves operation identity and appends precisely the next physical prefix, including hidden writes. Ready returns the same batch and success accounts for its full tail. The links check the reported cursor and the pinned operation's call sites, not physical progress inside the foreign writer or async lowering. `every_operation_can_be_dropped_after_every_poll`, `a_dropped_write_accepts_nothing_at_any_cut` and `single_bytes_and_hesitation_lose_nothing` exercise short, suspended and resumed I/O. The normal completion cut checks that `poll_idle` records the actual result before the completion wake. Registration and panic cleanup remain premises. See `a_failed_send_is_permanent_but_received_data_stays_readable`.
 - TLS `Packets` interprets `read_tls` as a bounded count or oversized-input
   error, then `process_new_packets` as the observed optional protocol error.
   The adapter must map only WouldBlock to absent plaintext and preserve the

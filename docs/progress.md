@@ -4797,3 +4797,23 @@ its opt-in feature; the existing Verus control covers the large HTTP header
 estimate. Neither the sampled shards nor their tests constitute a proof of
 the whole system. Next: rerun the six workloads on Linux and check the swap
 generator's early stop at external test modules before repartitioning.
+
+## 2027-01-01 — Link the TLS adapter observations
+
+`python3 scripts/tls-links.py` checks the `Source`, record/flight and
+turn groups in that order. The observation inventory was not imported;
+[the TLS proof page](tls-proof.md#production-adapter-links) records the
+three groups and their remaining contracts. Verus checked 11 receive,
+8 send, 13 turn and 10 meter items. Fourteen semantic mutants were
+rejected, including erased EOF/error, reset or missing ciphertext
+progress, lower-side substitution, stale allowance and early wake before
+fault publication. Source-cut controls also reject foreign guard/window
+selection and different batches and epochs.
+
+The record allowance from `0479f939` is an accepted-record bound; a
+rejected debit may remain over the threshold in the failed session.
+A record that produces plaintext earns credit and cannot hit this
+rejection branch. Rustls observations, the physical progress of a
+suspended lower write, native mutexes, implicit Drop and delivery remain
+premises. No production or dependency input changed. Next: link physical
+foreign progress only where the transport's contract can supply it.
