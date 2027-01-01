@@ -169,6 +169,91 @@ impl AsyncWrite for Buffered {
     }
 }
 
+const TWO_HEADS: &[u8] =
+    b"GET /first HTTP/1.1\r\nHost: a\r\n\r\nGET /second HTTP/1.1\r\nHost: a\r\n\r\n";
+
+#[test]
+fn a_finished_reply_is_visible_before_the_next_handler_is_called() {
+    let log = Log::default();
+    let stream = Buffered {
+        input: TWO_HEADS.to_vec(),
+        pending: Vec::new(),
+        log: log.clone(),
+        half_close: true,
+    };
+    let entered = std::cell::Cell::new(false);
+    let handler = |mut exchange: Exchange<Buffered>| {
+        let second = exchange.request().target.as_str() == "/second";
+        if second {
+            let log = log.0.lock().unwrap();
+            entered.set(log.0.ends_with(b"\r\n\r\nfirst"));
+        }
+        async move {
+            if second {
+                std::future::pending().await
+            } else {
+                exchange
+                    .respond(Response::new(Status::OK).body("first"))
+                    .await
+            }
+        }
+    };
+    let connection = ServerConnection::new(stream, ServerConfig::default());
+    within(async {
+        let mut serving = std::pin::pin!(connection.run(&handler));
+        std::future::poll_fn(|cx| {
+            use std::future::Future;
+            assert!(serving.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    });
+    assert!(
+        entered.get(),
+        "second handler did not see the flushed reply"
+    );
+}
+
+#[test]
+fn a_stalled_write_or_flush_never_admits_the_next_handler() {
+    struct Stalled(Buffered, bool);
+    impl AsyncRead for Stalled {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl AsyncWrite for Stalled {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            if self.1 {
+                std::future::pending().await
+            } else {
+                self.0.write(src).await
+            }
+        }
+        async fn flush(&mut self) -> io::Result<()> {
+            std::future::pending().await
+        }
+    }
+    for stall_write in [false, true] {
+        let log = Log::default();
+        let stream = Buffered {
+            input: TWO_HEADS.to_vec(),
+            pending: Vec::new(),
+            log: log.clone(),
+            half_close: true,
+        };
+        let mut config = ServerConfig::default();
+        config.write_timeout = Duration::ZERO;
+        let connection = ServerConnection::new(Stalled(stream, stall_write), config);
+        let result = within(connection.run(&|mut exchange| async move {
+            assert_eq!(exchange.request().target.as_str(), "/first");
+            exchange.respond(Response::new(Status::OK)).await
+        }));
+        assert!(matches!(result, Err(Error::Timeout("write"))));
+        assert!(log.0.lock().unwrap().0.is_empty());
+    }
+}
+
 #[test]
 fn complete_output_is_flushed_and_closed_but_a_truncated_one_is_not() {
     let run = |half_close: bool, fail: bool, input: &str| {

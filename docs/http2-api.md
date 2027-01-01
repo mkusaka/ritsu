@@ -2,7 +2,8 @@
 
 **The native HTTP/2 interface is still private.** The earlier bulk paths did
 not clear the [bulk replay screen](http2-measure.md#bulk-replay) against hyper on
-Tokio. The later request-cost redesign passed its screen and is [in integration](status.md#in-work).
+Tokio. The later request-cost candidate passed its [paired screen](http2-measure.md#final-paired-screen-verdicts),
+which compared native versions, not Hyper. The combined integration branch was not timed.
 The [replay manifest](../perf/h2-server/Cargo.toml) builds the same server sources
 with HTTP/2 for tests and benchmarks. The user-facing `ritsu-http` manifest
 has no `unstable-h2` feature. The proposal would expose `ritsu_http::requests` on opt-in only.
@@ -17,16 +18,21 @@ no change. It does not establish the [performance or adoption gate](http2-design
 HTTP/2 follows these fields of `ServerConfig` (`ServeConfig::connection`):
 `max_body_bytes`, `body_timeout`, `min_body_rate`, `write_timeout`,
 `min_response_rate`, `idle_timeout` and `drain_timeout`. A slow body or
-response loses its stream, a stuck transport the connection. Deadlines are
-checked at least once per second.
+response loses its stream, a stuck transport the connection. The driver checks
+before each bounded I/O turn and arms its timer for the earliest wire,
+protocol-stream or shutdown deadline when it parks, with millisecond
+resolution. After both wire halves finish, a still-live handler is canceled
+on the first turn at or past the 300 s age limit. The parked driver's patrol
+adds at most one second of alarm slack for that retained seat; scheduler
+service and joining the canceled handler can take longer. See the
+[deadline review](http-deadlines.md#review-follow-up).
 
 **The deadlines of a frame and of an idle connection are checked before input
 is read.** If the worker was blocked past one, input that has arrived meanwhile
 is not read, and the connection ends. After `idle_timeout` GOAWAY names the
 last stream that was admitted, so a client can safely repeat a later request
-(RFC 9113, section 6.8). HTTP/1.1 has no such message and therefore looks once
-more. One more look here needs a state that keeps a peer from extending the
-limit with PING frames.
+(RFC 9113, section 6.8). HTTP/1.1 instead lets a ready first-byte read win the
+poll that observes idle expiry. No extra look follows an elapsed idle timer.
 
 These values are **fixed**. No field changes them:
 
@@ -39,14 +45,23 @@ These values are **fixed**. No field changes them:
 | Queued output | 32 KiB per stream, 1 MiB per connection | The sender waits |
 | Protocol memory of a connection | 16 MiB | New work is refused |
 
-`body_total_timeout`, `header_timeout`, `max_connection_age`,
-`max_drain_bytes` and the parser `limits` have no effect on HTTP/2.
-**Open, and a condition before this driver becomes public:** without a greatest age a
-client that opens one stream after the other keeps its
-[seat for ever](overload.md#how-long-a-connection-keeps-its-seat).
+`body_total_timeout`, `header_timeout`, `max_drain_bytes` and the parser
+`limits` have no effect on HTTP/2. The private driver also ignores
+`max_connection_age` today, so successive streams can keep the connection's
+[seat indefinitely](overload.md#how-long-a-connection-keeps-its-seat).
+**Before public exposure**, honor `max_connection_age` (one hour by default):
+send GOAWAY, refuse new streams at that age and let admitted streams finish
+under their existing limits. Age alone does not stop an admitted stream or
+cancel detached work. See the [connection decision](accept-scope.md).
+
 Unlike HTTP/1.1, `body_timeout` and `min_body_rate` count real time, not just
 time in a read: a handler that leaves a full window unread for 30 s loses its
-stream by default. Relax both for such handlers.
+stream by default. Relax both for such handlers. An already decoded END_STREAM
+ends upload pacing: buffered DATA and trailers remain readable after the former
+stall deadline, subject to the separate stream age limit. The rate check starts after
+its grace but averages from the start of demand; grace is not added to time
+earned by transferring bytes as it is in HTTP/1.1. The driver truncates stall
+and rate grace durations to whole milliseconds with a minimum of one tick.
 
 ## Bulk results
 
@@ -517,10 +532,10 @@ remain. No new runtime dependency, client, HTTP/3 support or change to the stabl
    h2 for HTTP/2. Keep cleartext prior knowledge on a dedicated listener.
 3. Add RPC profiles? **Not yet.** Start with bounded web requests and test
    saturation and idle timer cost in CI.
-4. Which H1 settings should H2 still follow? **Open, for the owner.**
-   `header_timeout` could replace the fixed 10 s, but would then also bound
-   control frames. `body_total_timeout` counts only waiting, the 300 s
-   lifetime everything. `max_connection_age` needs a GOAWAY, not a header.
-   `body_timeout` could stop while a full window waits for the handler.
+4. Which H1 settings should H2 still follow? **Connection age settled; the
+   other settings are open.** `header_timeout` could replace the fixed 10 s,
+   but would then also bound control frames. `body_total_timeout` counts only
+   waiting, the 300 s lifetime everything. `body_timeout` could stop while a
+   full window waits for the handler.
 5. Is parity enough? **Only for a demonstrated resource guarantee.** Apply
    the linked gate against both hyper arms and unchanged H1 before shipping.

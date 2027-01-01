@@ -4,11 +4,11 @@ mod steps;
 use crate::{
     body::{Body, Content, Source},
     proto::{encode_chunk, encode_last_chunk, Headers},
-    transport::{attempt, now, Transport},
+    transport::{now, Transport},
     Error,
 };
 use ritsu::{
-    coop::{checkpoint, yield_now},
+    coop::{checkpoint, DEFAULT_BUDGET},
     future::{either, Either},
     io::{AsyncRead, AsyncWrite},
     stream,
@@ -73,9 +73,9 @@ impl Upload {
         Some(std::mem::replace(failure, kind.into()))
     }
 
-    /// Time since the end of the request, zero while it is being sent.
-    pub fn since_end(&self) -> Duration {
-        self.ended.map_or(Duration::ZERO, |ended| ended.elapsed())
+    /// When the request ended, after its output was flushed or discarded.
+    pub fn ended(&self) -> Option<Instant> {
+        self.ended
     }
 
     fn settle(&mut self, written: io::Result<usize>) {
@@ -94,7 +94,7 @@ impl Upload {
             }
         }
         if self.failure.is_some() {
-            self.ended = Some(Instant::now());
+            self.ended = Some(ritsu::time::now());
         }
     }
 
@@ -148,7 +148,7 @@ impl Upload {
         if !out.is_empty() {
             self.queue.push_back(Arc::new(out));
         } else if self.is_over() {
-            self.ended = Some(Instant::now());
+            self.ended = Some(ritsu::time::now());
         }
         Ok(())
     }
@@ -157,18 +157,6 @@ impl Upload {
 /// An interrupted call moved nothing, so it must not extend a limit.
 fn moved_on(written: &io::Result<usize>) -> bool {
     !matches!(written, Err(error) if error.kind() == io::ErrorKind::Interrupted)
-}
-
-/// Which limit applies once the request has been sent.
-#[derive(Clone, Copy)]
-pub(crate) enum Wait {
-    /// Send the rest of the request without reading past the response.
-    Sent,
-    /// Input within this time of the end of the request.
-    Head(Duration),
-    /// Input within this time of a common start or, if later, the end of
-    /// the request.
-    Body(Duration, Instant),
 }
 
 /// Write some of this data, or flush without any.
@@ -186,18 +174,19 @@ async fn push<S: AsyncRead + AsyncWrite>(
 async fn push_through<S: AsyncRead + AsyncWrite>(
     io: &mut Transport<S>,
     data: Option<&[u8]>,
-) -> io::Result<usize> {
-    loop {
+) -> Option<io::Result<usize>> {
+    for _ in 0..DEFAULT_BUDGET {
         let written = push(io, data).await;
         if moved_on(&written) {
-            return written;
+            return Some(written);
         }
-        yield_now().await;
+        checkpoint().await;
     }
+    None
 }
 
 /// Continue sending until some input arrives, and return its length. Zero is
-/// the end of the stream. The input buffer must be empty.
+/// EOF; None means the upload ended. The input buffer must be empty.
 ///
 /// Both directions borrow the whole stream, so only one can wait at a time.
 /// Each is first tried once without waiting. If neither can proceed, wait
@@ -212,11 +201,9 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
     io: &mut Transport<S>,
     upload: &mut Upload,
     reading: &mut bool,
-    wait: Wait,
+    read: bool,
     write_timeout: Duration,
 ) -> Result<Option<usize>, Error> {
-    // A peer can finish its output while it continues to read our request.
-    let read = !matches!(wait, Wait::Sent);
     let mut moved = Instant::now();
     let mut slice = SLICE;
     loop {
@@ -224,16 +211,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
         let front = steps::front(&upload.queue);
         let settled = front.is_none() && !io.is_unflushed();
         if settled && upload.source.is_none() {
-            let (limit, what) = match wait {
-                Wait::Sent => return Ok(None),
-                Wait::Head(limit) => (limit.saturating_sub(upload.since_end()), "response head"),
-                Wait::Body(limit, start) => {
-                    let spent = start.elapsed().min(upload.since_end());
-                    (limit.saturating_sub(spent), "body")
-                }
-            };
-            let filled = attempt(limit, || io.fill()).await;
-            return Ok(Some(filled.ok_or(Error::Timeout(what))??));
+            return Ok(None);
         }
         if let Some(source) = upload.source.as_mut().filter(|_| settled) {
             // Only the application delays the request now, so no limit applies.
@@ -266,15 +244,16 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             let hold = slice.min(left);
             slice = (slice * 2).min(MAX_SLICE);
             if left.is_zero() {
-                // The looks above may have been interrupted.
-                written = attempt(left, || push_through(io, data)).await;
-                if written.is_none() {
-                    if read {
-                        if let Some(filled) = attempt(left, || io.fill()).await {
-                            *reading = true;
-                            return Ok(Some(filled?));
-                        }
+                // The nonblocking look may have been interrupted. Retry once
+                // without waiting or starting another timeout race.
+                if read {
+                    if let Some(filled) = now(|| io.fill()).await {
+                        *reading = true;
+                        return Ok(Some(filled?));
                     }
+                }
+                written = timeout(left, push_through(io, data)).await.ok().flatten();
+                if written.is_none() {
                     return Err(Error::Timeout("write"));
                 }
             } else if read && *reading {
@@ -290,7 +269,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             match written {
                 Ok(_) if data.is_none() => {
                     if upload.is_over() {
-                        upload.ended = Some(Instant::now());
+                        upload.ended = Some(ritsu::time::now());
                     }
                 }
                 written => upload.settle(written),

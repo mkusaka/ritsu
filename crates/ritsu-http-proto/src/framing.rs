@@ -255,6 +255,13 @@ framing! {
     pub(super) fn write_length(out: &mut Vec<u8>, length: BodyLength) {
         match length {
             BodyLength::None => (),
+            BodyLength::Fixed(0) => {
+                #[cfg(verus_only)]
+                proof! { assert(render(0,10) =~= seq![48u8]); }
+                out.extend_from_slice("Content-Length: ".as_bytes());
+                out.extend_from_slice(&[48u8, 13, 10, 13, 10]);
+                return;
+            }
             BodyLength::Fixed(n) => {
                 out.extend_from_slice("Content-Length: ".as_bytes());
                 write_number(out, n, 10);

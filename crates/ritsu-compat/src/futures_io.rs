@@ -1,5 +1,8 @@
 //! `futures_io` traits in both directions.
-use crate::Compat;
+use crate::{
+    compat::{bounded, offered, on_pending_look},
+    Compat,
+};
 use futures_io::{AsyncRead, AsyncWrite};
 use ritsu::io::{PollRead, PollWrite};
 use std::{
@@ -33,7 +36,7 @@ impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let result = this.inner.poll_read(&mut this.state, cx, dst);
-        retry(cx, result)
+        retry(cx, bounded(result, || dst.len()))
     }
 }
 
@@ -43,8 +46,7 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        let result = this.inner.poll_write(&mut this.state, cx, src);
+        let result = self.get_mut().write_checked(cx, src);
         retry(cx, result)
     }
     fn poll_write_vectored(
@@ -52,8 +54,7 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         cx: &mut Context<'_>,
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        let result = this.inner.poll_write_vectored(&mut this.state, cx, src);
+        let result = self.get_mut().write_vectored_checked(cx, src);
         retry(cx, result)
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -73,10 +74,14 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
 /// The inner stream keeps its own requirements. If it needs a particular
 /// reactor or runtime, that must be running. Dropping a pending read or write
 /// transfers nothing, provided the inner stream follows the `futures_io` rule
-/// that a pending poll has transferred nothing. It must also follow the rule of
-/// [ritsu::io::AsyncRead](ritsu::io::AsyncRead#pending) for a poll that gives way.
-/// A Tokio stream behind `futures_io` does not, in a Tokio task without budget. Wrap
-/// that one in `FromTokio`.
+/// that a pending poll has transferred nothing. A pending poll may also come from a
+/// record of earlier events, and this adapter cannot tell. **An HTTP client of Ritsu
+/// therefore never reuses a connection over it**: a second send on a `ClientConnection`
+/// fails, and a pool opens a connection for each request. A stream that reads its source
+/// in every poll can keep reuse by implementing
+/// [ritsu::io::AsyncRead](ritsu::io::AsyncRead#pending) for a type of your own.
+/// A Tokio stream behind `futures_io` can be pending without a wake in a Tokio task
+/// without budget. Wrap that one in `FromTokio`.
 #[derive(Debug)]
 pub struct FromFutures<T>(T);
 
@@ -101,18 +106,31 @@ impl<T> FromFutures<T> {
 
 impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromFutures<T> {
     async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_read(cx, dst)).await
+        poll_fn(|cx| {
+            let result = bounded(Pin::new(&mut self.0).poll_read(cx, dst), || dst.len());
+            // Nothing says that this stream has looked, so its pending look is interrupted.
+            on_pending_look(result, || {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            })
+        })
+        .await
     }
 }
 
 impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromFutures<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
+        poll_fn(|cx| bounded(Pin::new(&mut self.0).poll_write(cx, src), || src.len())).await
     }
     // The trait cannot say whether the stream takes several buffers, so
     // is_write_vectored stays false.
     async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
-        poll_fn(|cx| Pin::new(&mut self.0).poll_write_vectored(cx, parts)).await
+        poll_fn(|cx| {
+            bounded(Pin::new(&mut self.0).poll_write_vectored(cx, parts), || {
+                offered(parts)
+            })
+        })
+        .await
     }
     async fn flush(&mut self) -> io::Result<()> {
         poll_fn(|cx| Pin::new(&mut self.0).poll_flush(cx)).await

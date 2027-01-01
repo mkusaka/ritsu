@@ -54,7 +54,7 @@ The [production loop](../crates/ritsu-http/src/idle_steps.rs) moves an expired p
 
 `checkout` in the [client root](../crates/ritsu-http/proofs/client.rs) starts at the actual `Poll` values and the wakes during them. [`look`](../crates/ritsu-http/src/transport_steps.rs) has three answers: done, empty and unknown. A pending poll that woke its own task is **unknown**, because it was interrupted or gave way before it could tell. The [production steps](../crates/ritsu-http/src/client_steps.rs) issue a non-copyable `Idle` permit only for an answered, reusable connection with an empty look and empty input after it. EOF, data, errors and unknown all fail. The return gate checks upload, flush, decoder end and empty input before polling. Direct sends and the pool both call `check_idle`; the pool requires a permit, and `transact` consumes it and checks reuse again. Only fresh connections can start without one.
 
-The environment may interrupt any number of polls. `checked` and `safety` of the [proof kit](proof-kit.md) then give that reuse needs a confirmed empty sample. The converse is proved too: a clean connection whose first look is empty is reused, so the rule does not hold by refusing everything. The proof projects a pending poll without a wake to that sample. This is a [trusted rule for streams](tcb.md#http-idle-probe), not a result. Controls take an interruption for silence, let the policy permit unknown and break the return gate, the observation and the permit check, each independently.
+The environment may interrupt any number of polls. `checked` and `safety` of the [proof kit](proof-kit.md) then give that reuse needs a confirmed empty sample. The converse is proved too: a clean connection whose first look is empty is reused, so the rule does not hold by refusing everything. The proof projects a pending poll without a wake, made in `coop::look`, to that sample. This is a [trusted rule for streams](tcb.md#http-idle-probe), not a result. Controls take an interruption for silence, let the policy permit unknown and break the return gate, the observation and the permit check, each independently.
 
 In `bytes_sent_between_requests_never_answer_the_next_one`, after spending the entire budget an ordinary checkpoint returns Pending but the very first poll of a second send rejects waiting input. The pooled POST gets a fresh connection. `observe` returns the supplied owner unchanged with its decision. In Rust, `Checked` holds the exclusive connection borrow; the pool cannot rebind it or pass a separate connection to `attempt`. This excludes intervening pool reads but does not prove that the input poll came from that borrow.
 
@@ -117,3 +117,33 @@ Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/pool_deliver
 - **URL normal form.** The verifier rejects `str::Split`, `Peekable` and `eq_ignore_ascii_case` in the iterator stack and encoded-dot classifier. Connect the segment invariant to a byte-span contract for splitting and joining, prove the encoded-dot classification and query preservation, then compose graphic-byte validation with every parse and join exit.
 
 Assume successful allocation, standard collection and string semantics, monotonic time, Rust ownership and destructor execution, correct connector identity, cancellation-safe stream operations and conforming user callbacks. Tests in `tests/client.rs` and `src/url.rs` sample executions, not all schedules or inputs. `pool::tests::cancellation_passes_on_both_stages_of_admission` observes a waiting task's waker after cancellation between the two permits and after release of the total permit. It cancels again before consuming the grant and checks immediate reacquisition.
+
+## Production adapter links
+
+`python3 scripts/http-links.py` puts production bodies, without their awaits,
+into templates under `crates/ritsu-http/proofs/support/` and requires Verus to
+refuse a wrong edit of each. Production code is unchanged, so its instructions
+are too. Source cuts hold what a template cannot, such as a map lookup under a
+lock. A cut compares text and proves nothing about what the text does.
+
+**Checkout** (`link_checkout.rs`). A request is sent over a pooled connection
+only after an idle check of that connection, and only if it was opened for the
+origin of the request. A response returns its connection to the queue of that
+origin, and only if `is_reusable` says so. A new connection is opened for the
+same origin. One pool has one connector, so the TLS settings are not part of
+the key. Whether the connector verifies the peer and keeps its settings is a
+premise. A pending look through `FromTokio` that did not wake its task means
+that nothing waited: a socket is asked with a non-blocking receive, a duplex
+stream reads its buffer in every poll and any other stream wakes. The kernel's
+`WouldBlock` and the duplex stream are premises. Ownership, which Rust
+enforces, is what lends a connection at most once.
+
+**Exchange** (`link_exchange.rs`). A send waits for its response head only
+with a connection that is not reusable and that refuses a body read, so a
+dropped send leaves it retired. A body is read only with the decoder that the
+head of the present exchange announced. A failed read or collection closes the
+connection, the rest of a request goes out only after its response was read,
+and a probe that saw input, an end, an error or nothing certain closes it. The
+final write of a blocked upload still finds a response that one interruption
+hid. The parser, the stream and the request source are models; that an interim
+response leaves the decoder alone is a source cut.

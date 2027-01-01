@@ -16,7 +16,7 @@ The audit's no-driver status was superseded by the [private replay driver](http2
 | Covered | 57 | The code refuses or bounds it. The code was read, and a test is named unless the row says otherwise |
 | Fixed | 6 | Fixed with this audit or a later one. The regression test failed before the fix |
 | Not applicable | 7 | The feature does not exist here |
-| Open | 7 | Left to the application or to the future HTTP/2 driver |
+| Open | 8 | Left to the application or to the future HTTP/2 driver |
 
 **Open items**
 
@@ -24,7 +24,7 @@ The audit's no-driver status was superseded by the [private replay driver](http2
 | --- | --- |
 | HTTP/2 driver | Pass the [driver acceptance tests](http2-design.md#driver-acceptance-tests) before HTTP/2 is enabled |
 | One client address can use every connection | Limit connections per address in the application or in front of it. [Limits of ritsu-http](../crates/ritsu-http/README.md) |
-| A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds each wait, not the sum |
+| A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds the final response head after upload and each response body piece, but has no whole-request deadline |
 | A slow reader can hold a blocked WebSocket `send` | Put `send` into `ritsu::time::timeout`. `send_timeout` bounds each wait, not the sum |
 | `server_config` of ritsu-tls offers no ALPN | Set `alpn_protocols`, so that a client of another protocol fails the handshake |
 | hyper through ritsu-compat | Set the [limits for untrusted clients](../crates/ritsu-compat/README.md#limits-for-untrusted-clients). hyper has no limit for body size, slow bodies or connections |
@@ -131,6 +131,7 @@ Tests are in [streams](../crates/ritsu-http-proto/src/h2/streams/tests.rs),
 | Extended CONNECT for tunnels ([CVE-2026-73548](https://github.com/envoyproxy/envoy/security/advisories/GHSA-3vhp-c83q-jqc2)) | Not applicable | `:protocol` is refused and CONNECT gets 501 |
 | Decoded heads held by stalled streams ([CVE-2026-54340](https://github.com/h2o/h2o/security/advisories/GHSA-qcrr-wrhc-pgq9), [CVE-2026-49975](https://httpd.apache.org/security/vulnerabilities_24.html)) | Open | 100 heads of 64 KiB for up to 300 s per connection. The driver has to charge them. D3 |
 | Input after a fatal error ([CVE-2026-27135](https://github.com/nghttp2/nghttp2/security/advisories/GHSA-6933-cjhr-5qg6)) | Open | D7 |
+| Connect, let a handler answer, leave while it still works | Open | If every reply was flushed, the handlers may finish for `ServeConfig::cleanup` (5 s) after the socket is closed. The seat, the charges and the handler count stay taken until then. So with N seats (`max_connections`), a peer that connects and leaves can keep each busy for `cleanup` without an open socket. Handlers that return soon after their reply leave no such gap. A shorter `cleanup` narrows it. `peer_close_after_terminal_write_preserves_only_flushed_reply` |
 | Slow preface, partial frame, idle connection | Open | The machine sees complete frames only. D8 |
 
 ## TLS

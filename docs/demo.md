@@ -27,7 +27,7 @@ in workspace builds.
 | Sizes | Announced lengths are refused before the body is read, chunked bodies while they arrive. Paste, store and paste count are limited |
 | Browsers | Unknown Host or a foreign Origin gets 421. This covers DNS rebinding and forged requests |
 | Network | Loopback by default. Another address needs `--allow-host`. There is no authentication |
-| Chat | Numbered lines from a broadcast channel with 256 messages of history. A gap is announced. The fourth gap, or 10 s without taking a byte, ends the connection |
+| Chat | Numbered lines from a broadcast channel with 256 messages of history. The first three gaps are announced. The fourth gap closes the connection with `POLICY`; a blocked send times out after 10 s without taking a byte |
 | Limits | One token bucket per address for requests and another for chat messages. IPv6 clients share one per /64 |
 | Command | `--hook` runs once per stored paste, without a shell, with an empty environment except PATH, PASTE_NAME and PASTE_SIZE. After the timeout, SIGKILL for the command and all descendants in its process group. A background process that keeps stderr open counts as running. The first 512 bytes of stderr are logged. A full queue delays uploads |
 | Cleanup | A supervised task deletes files of abandoned uploads and expired pastes |

@@ -470,8 +470,9 @@ establish a production ALPN or clock policy.
 ## HPACK implementation boundary
 
 [The codec](../crates/ritsu-http-proto/src/h2/hpack/mod.rs) takes one complete
-block. Give `Decoder::decode` the concatenated fragments in wire order, even
-for refused streams. The caller still has to cap fragments **before** buffering,
+block. The stream machine borrows an unsplit HEADERS block and buffers only
+fragmented blocks. Both go through the packed decoder in wire order, including
+refused streams. The caller still has to cap fragments **before** buffering,
 charge retained capacities, enforce deadlines and validate HTTP. A failed
 context cannot be reused. The advertised table size stays at 4096. Store newest
 first: insertion shifts at most 127 other entries, eviction pops the oldest.
@@ -482,10 +483,10 @@ dynamic references. Preserve `Field::sensitive` when forwarding.
 [Verus](../crates/ritsu-http-proto/proofs/hpack.rs) checks production index
 translation, maximal prefix retention on eviction, insertion and decoded list
 accounting against the sum of actual field lengths plus 32, and checked integer
-arithmetic and consumption. The proofs assume the caller supplies matching
-counters and limits; they do not cover representation dispatch, the contents of
-the static and Huffman tables, or the encoder. The tests check all 257 Appendix B
-codes at every bit offset against the RFC bit strings, and Appendix C in order.
+arithmetic and consumption. The [codec ledger](hpack-proof.md) also describes
+the checked encoder/decoder round trip. The static and Huffman table contents
+remain trusted; the tests check all 257 Appendix B codes at every bit offset
+against the RFC bit strings, and Appendix C in order.
 No claim about the HTTP/2 server follows from these checks.
 
 ## Evidence before enabling
@@ -555,7 +556,7 @@ opt-in; each step brings its own tests, proof boundary and decision log entries.
 | 4 | HPACK decoder and literal encoder, vectors, budget proofs and fuzzing | 2,000 |
 | 5 | Stream machine, field checks, limits, credit proofs and trace simulator | 2,500 |
 | 6 | Scoped mailbox and driver on simulated transport, race and cleanup checks | 1,600 |
-| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm | 1,200 |
+| 7 | Opt-in TCP/TLS server, h2spec, differential and soak runs, native benchmark arm. Before exposure, verify [connection-age drain](http2-api.md#limits-that-applications-meet): GOAWAY, no admission after expiry, and an already-admitted stream can finish under its own limits | 1,200 |
 
 ## Questions for the owner
 

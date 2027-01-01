@@ -26,11 +26,12 @@ async fn pair() -> (TcpStream, TcpStream) {
     (client, listener.accept().await.unwrap().0)
 }
 
+// The peer has sent nothing more, but nothing says that a futures_io stream has looked.
 #[test]
-fn an_idle_connection_is_reused() {
+fn an_idle_connection_is_not_reused() {
     use ritsu_http::{
         proto::{Headers, Method},
-        ClientConnection, ConnectionConfig,
+        ClientConnection, ConnectionConfig, Error,
     };
     within(async {
         let (near, mut far) = pair().await;
@@ -38,20 +39,20 @@ fn an_idle_connection_is_reused() {
         let mut client = ClientConnection::new(stream, ConnectionConfig::default());
         let mut host = Headers::new();
         host.append("Host", "a").unwrap();
-        for _ in 0..3 {
-            let answer = async {
-                let mut request = [0; 256];
-                assert!(far.read(&mut request).await.unwrap() > 0);
-                far.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                    .await
-                    .unwrap();
-            };
-            let ask = async {
-                client.send(&Method::Get, "/", &host, b"").await.unwrap();
-                assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
-            };
-            ritsu::future::join(answer, ask).await;
-        }
+        let answer = async {
+            let mut request = [0; 256];
+            assert!(far.read(&mut request).await.unwrap() > 0);
+            far.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        };
+        let ask = async {
+            client.send(&Method::Get, "/", &host, b"").await.unwrap();
+            assert_eq!(client.read_to_end(2).await.unwrap(), b"ok");
+        };
+        ritsu::future::join(answer, ask).await;
+        let second = client.send(&Method::Get, "/", &host, b"").await;
+        assert!(matches!(second, Err(Error::InvalidState(_))));
     });
 }
 
@@ -233,4 +234,29 @@ fn vectored_writes_reach_the_futures_stream_in_one_call() {
         server.read_exact(&mut bytes).await.unwrap();
         assert_eq!(&bytes, b"abcde");
     });
+}
+
+#[test]
+fn a_count_beyond_the_buffer_is_an_error() {
+    use ritsu::io::{PollRead, PollState};
+    use std::{
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+    struct TooMuch;
+    impl PollRead for TooMuch {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(dst.len() + 1))
+        }
+    }
+    let mut stream = Compat::new(TooMuch);
+    let cx = &mut Context::from_waker(Waker::noop());
+    let mut bytes = [0; 8];
+    let read = futures_io::AsyncRead::poll_read(Pin::new(&mut stream), cx, &mut bytes);
+    assert!(matches!(read, Poll::Ready(Err(e)) if e.kind() == ErrorKind::InvalidData));
 }

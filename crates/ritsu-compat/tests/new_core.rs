@@ -96,6 +96,45 @@ fn http_requests_reuse_their_connections() {
 }
 
 #[test]
+fn expired_http_response_cannot_reuse_a_prototype_socket() {
+    run(async {
+        use ritsu_http::Error;
+
+        let (listener, address) = listen();
+        let spawner = Spawner::current().unwrap();
+        let server = spawner.spawn(async move {
+            let mut socket = listener.accept().await.unwrap();
+            // Keep output open but never send a response to the first request.
+            let mut input = Vec::new();
+            let mut buf = [0; 256];
+            loop {
+                let count = socket.read(&mut buf).await.unwrap();
+                if count == 0 {
+                    break;
+                }
+                input.extend_from_slice(&buf[..count]);
+            }
+            assert!(input.starts_with(b"GET /first HTTP/1.1\r\n"));
+            assert!(!input.windows(b"/retry".len()).any(|w| w == b"/retry"));
+        });
+        let mut config = ConnectionConfig::default();
+        config.response_timeout = Duration::from_millis(10);
+        let mut client = ClientConnection::new(connect(address), config);
+        let host = Headers::from_pairs([("Host", "a")]).unwrap();
+        let result = client.send(&Method::Get, "/first", &host, b"").await;
+        assert!(
+            matches!(result, Err(Error::Timeout("response head"))),
+            "{result:?}"
+        );
+        assert!(!client.is_reusable());
+        let result = client.send(&Method::Get, "/retry", &host, b"").await;
+        assert!(matches!(result, Err(Error::InvalidState(_))), "{result:?}");
+        drop(client);
+        server.await.unwrap();
+    });
+}
+
+#[test]
 fn websockets_run_over_tls() {
     run(async {
         let spawner = Spawner::current().unwrap();

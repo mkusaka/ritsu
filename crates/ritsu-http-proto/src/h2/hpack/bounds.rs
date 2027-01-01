@@ -27,6 +27,149 @@ verus! {
     }
 }
 
+// Each occurrence occupies an HTTP/1 prefix followed by name and value.
+// Only the offsets move on dynamic insertion. Bytes stay in append order.
+#[cfg_attr(verus_only, verus_verify)]
+pub(super) struct Span {
+    start: u16,
+    mid: u16,
+    end: u16,
+    sensitive: bool,
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+pub(crate) struct Arena {
+    pub(crate) text: Vec<u8>,
+    pub(super) spans: Vec<Span>,
+}
+
+#[cfg(verus_only)]
+verus! {
+    pub struct Item {
+        pub name: Seq<u8>,
+        pub value: Seq<u8>,
+        pub sensitive: bool,
+    }
+
+    pub open spec fn charge_of(f: Item) -> nat { f.name.len() + f.value.len() + 32 }
+    pub open spec fn bytes(s: Seq<Item>) -> nat
+        decreases s.len(),
+    {
+        if s.len() == 0 { 0 } else { bytes(s.drop_last()) + charge_of(s.last()) }
+    }
+
+    impl View for Arena {
+        type V = Seq<Item>;
+        closed spec fn view(&self) -> Seq<Item> {
+            Seq::new(self.spans.len() as nat, |i: int| {
+                let p = self.spans@[i];
+                Item { name: self.text@.subrange(p.start + 12, p.mid as int),
+                    value: self.text@.subrange(p.mid as int, p.end as int), sensitive: p.sensitive }
+            })
+        }
+    }
+    impl Arena {
+        pub closed spec fn storage_len(&self) -> nat { self.text@.len() }
+
+        pub closed spec fn valid(&self) -> bool {
+            forall|i: int| 0 <= i < self.spans.len() ==> {
+                let p = #[trigger] self.spans@[i];
+                p.start + 12 <= p.mid <= p.end <= self.text.len()
+            }
+        }
+    }
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl Arena {
+    #[cfg_attr(verus_only, verus_spec(r => requires self.valid(),
+        ensures r <= self.storage_len(), (i < self@.len()) == (r < self.storage_len()),
+    ))]
+    pub(crate) fn start(&self, i: usize) -> usize {
+        if i < self.spans.len() {
+            self.spans[i].start as usize
+        } else {
+            self.text.len()
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(a => ensures a.valid(), a@ == Seq::<Item>::empty(), a.text.len() == 0))]
+    pub(super) fn new() -> Self {
+        Self {
+            text: Vec::new(),
+            spans: Vec::new(),
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(ensures final(self).valid(), final(self)@ == Seq::<Item>::empty(), final(self).text.len() == 0))]
+    pub(super) fn clear(&mut self) {
+        self.text.clear();
+        self.spans.clear();
+    }
+
+    #[cfg_attr(verus_only, verus_spec(n => ensures n == self@.len()))]
+    pub(crate) fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    #[cfg_attr(verus_only, verus_spec(r => requires self.valid(), i < self@.len(),
+        ensures r.0@ == self@[i as int].name, r.1@ == self@[i as int].value, r.2 == self@[i as int].sensitive,
+    ))]
+    pub(crate) fn get(&self, i: usize) -> (&[u8], &[u8], bool) {
+        let p = &self.spans[i];
+        let mid = p.mid as usize;
+        (
+            &self.text[p.start as usize + 12..mid],
+            &self.text[mid..p.end as usize],
+            p.sensitive,
+        )
+    }
+
+    #[cfg_attr(verus_only, verus_spec(
+        requires old(self).valid(), old(self).text.len() + name.len() + value.len() + 32 <= 65536,
+        ensures final(self).valid(), final(self).text.len() == old(self).text.len() + name.len() + value.len() + 12,
+            final(self)@ == old(self)@.insert(if front { 0 } else { old(self)@.len() as int },
+                Item { name: name@, value: value@, sensitive }),
+    ))]
+    fn store(&mut self, name: &[u8], value: &[u8], sensitive: bool, front: bool) {
+        let start = self.text.len();
+        let len = 12 + name.len() + value.len();
+        let prefix = super::packed::prefix(len, name.len(), value.len()).unwrap();
+        self.text.reserve(len);
+        self.text.extend_from_slice(&prefix);
+        self.text.extend_from_slice(name);
+        self.text.extend_from_slice(value);
+        let span = Span {
+            start: start as u16,
+            mid: (start + 12 + name.len()) as u16,
+            end: self.text.len() as u16,
+            sensitive,
+        };
+        let at = if front { 0 } else { self.spans.len() };
+        self.spans.insert(at, span);
+        #[cfg(verus_only)]
+        proof! {
+            let expected = old(self)@.insert(at as int, Item { name: name@, value: value@, sensitive });
+            assert forall|i: int| 0 <= i < self.spans.len() implies {
+                let p = #[trigger] self.spans@[i];
+                p.start + 12 <= p.mid <= p.end <= self.text.len() && self@[i] == expected[i]
+            } by {
+                let p = self.spans@[i];
+                if i == at {
+                    assert(self.text@.subrange(p.start + 12, p.mid as int) =~= name@);
+                    assert(self.text@.subrange(p.mid as int, p.end as int) =~= value@);
+                } else {
+                    let j = if i < at { i } else { i - 1 };
+                    assert(p == old(self).spans@[j]);
+                    assert(self.text@.subrange(p.start + 12, p.mid as int) =~= old(self).text@.subrange(p.start + 12, p.mid as int));
+                    assert(self.text@.subrange(p.mid as int, p.end as int) =~= old(self).text@.subrange(p.mid as int, p.end as int));
+                }
+            }
+            assert(self@ =~= expected);
+        }
+    }
+}
+
 // Index 62 is the newest dynamic entry. Return offsets in the respective
 // tables, never the one-based wire index.
 #[cfg_attr(verus_only, verus_verify)]
@@ -55,26 +198,27 @@ pub(super) fn slot(index: usize, count: usize) -> Option<Slot> {
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
+    requires entries.valid(),
     ensures match r {
-        None => index == 0 || index > 61 + entries.len(),
+        None => index == 0 || index > 61 + entries@.len(),
         Some((name, value)) => if index <= 61 {
             index > 0 && (name, value) == fixed@[index - 1]
         } else {
-            index < 62 + entries.len() && name@ == entries@[index - 62].name@ &&
-                value@ == entries@[index - 62].value@
+            index < 62 + entries@.len() && name@ == entries@[index - 62].name &&
+                value@ == entries@[index - 62].value
         },
     },
 ))]
 pub(super) fn lookup<'a>(
     index: usize,
-    entries: &'a [Field],
+    entries: &'a Arena,
     fixed: &[(&'a [u8], &'a [u8]); 61],
 ) -> Option<(&'a [u8], &'a [u8])> {
     match slot(index, entries.len())? {
         Slot::Static(i) => Some(fixed[i]),
         Slot::Dynamic(i) => {
-            let field = &entries[i];
-            Some((&field.name, &field.value))
+            let (name, value, _) = entries.get(i);
+            Some((name, value))
         }
     }
 }
@@ -105,19 +249,20 @@ pub(crate) fn charge(
 
 // Do not copy even an indexed field until this occurrence has been charged.
 #[cfg_attr(verus_only, verus_spec(ok =>
-    requires *old(used) == size(old(fields)@), *old(used) <= limit, old(fields)@.len() <= 100,
-    ensures
-        *final(used) == size(final(fields)@), *final(used) <= limit, final(fields)@.len() <= 100,
+    requires *old(used) == bytes(old(fields)@), *old(used) <= limit <= 65536, old(fields)@.len() <= 100,
+        old(fields).valid(), old(fields).text.len() <= *old(used),
+    ensures final(fields).valid(), final(fields).text.len() <= *final(used),
+        *final(used) == bytes(final(fields)@), *final(used) <= limit, final(fields)@.len() <= 100,
         ok ==> final(fields)@.len() == old(fields)@.len() + 1 &&
             *final(used) == *old(used) + name.len() + value.len() + 32 && name.len() + value.len() <= 8192,
         ok ==> final(fields)@.drop_last() == old(fields)@ &&
-            final(fields)@.last().name@ == name@ && final(fields)@.last().value@ == value@ &&
+            final(fields)@.last().name == name@ && final(fields)@.last().value == value@ &&
             final(fields)@.last().sensitive == sensitive,
         !ok ==> final(fields)@ == old(fields)@ && (old(fields)@.len() >= 100 ||
             name.len() + value.len() > 8192 || *old(used) + name.len() + value.len() + 32 > limit),
 ))]
 pub(super) fn append(
-    fields: &mut Vec<Field>,
+    fields: &mut Arena,
     used: &mut usize,
     limit: usize,
     name: &[u8],
@@ -127,19 +272,12 @@ pub(super) fn append(
     let Some(total) = charge(*used, fields.len(), name.len(), value.len(), limit) else {
         return false;
     };
-    let mut field = Field {
-        name: Vec::new(),
-        value: Vec::new(),
-        sensitive,
-    };
-    field.name.extend_from_slice(name);
-    field.value.extend_from_slice(value);
-    fields.push(field);
+    fields.store(name, value, sensitive, false);
     *used = total;
     #[cfg(verus_only)]
     proof! {
         assert(fields@.drop_last() =~= old(fields)@);
-        reveal_with_fuel(size, 2);
+        reveal_with_fuel(bytes, 2);
     }
     true
 }
@@ -163,19 +301,19 @@ verus! {
         }
     }
 
-    pub open spec fn retained(before: Seq<Field>, after: Seq<Field>, room: usize) -> bool {
+    pub open spec fn retained(before: Seq<Item>, after: Seq<Item>, room: usize) -> bool {
         &&& after.len() <= before.len()
         &&& after == before.take(after.len() as int)
-        &&& size(after) <= room
-        &&& after.len() < before.len() ==> size(before.take(after.len() as int + 1)) > room
+        &&& bytes(after) <= room
+        &&& after.len() < before.len() ==> bytes(before.take(after.len() as int + 1)) > room
     }
 }
 
 // A second update may grow the limit but cannot restore evicted entries.
 #[cfg_attr(verus_only, verus_spec(r =>
-    requires *old(used) == size(old(entries)@), *old(used) <= *old(limit) <= 4096,
-    ensures
-        *final(used) == size(final(entries)@), *final(used) <= *final(limit) <= 4096,
+    requires old(entries).valid(), *old(used) == bytes(old(entries)@), *old(used) <= *old(limit) <= 4096,
+    ensures final(entries).valid(),
+        *final(used) == bytes(final(entries)@), *final(used) <= *final(limit) <= 4096,
         leading(input@, *old(limit), 0) == match r {
             Some(rest) => Some((rest@, *final(limit))), None => None,
         },
@@ -185,7 +323,7 @@ verus! {
             retained(old(entries)@, final(entries)@, parsed(input@, 31).unwrap().0),
 ))]
 pub(super) fn updates<'a>(
-    entries: &mut Vec<Field>,
+    entries: &mut Arena,
     used: &mut usize,
     limit: &mut usize,
     input: &'a [u8],
@@ -195,7 +333,7 @@ pub(super) fn updates<'a>(
     #[cfg_attr(verus_only, verus_spec(
         invariant
             0 <= count <= 2, rest.len() <= input.len(),
-            *used == size(entries@), *used <= *limit <= 4096,
+            entries.valid(), *used == bytes(entries@), *used <= *limit <= 4096,
             leading(input@, *old(limit), 0) == leading(rest@, *limit, count as nat),
             count == 0 ==> rest@ == input@ && entries@ == old(entries)@,
             count > 0 ==> rest.len() < input.len() && parsed(input@, 31).is_some() &&
@@ -218,61 +356,102 @@ pub(super) fn updates<'a>(
 
 // Pop only the oldest entries. The last pop, if any, was necessary.
 #[cfg_attr(verus_only, verus_spec(
-    requires *old(used) == size(old(entries)@),
-    ensures
-        *final(used) == size(final(entries)@),
+    requires old(entries).valid(), *old(used) == bytes(old(entries)@),
+    ensures final(entries).valid(),
+        *final(used) == bytes(final(entries)@),
         retained(old(entries)@, final(entries)@, room),
         *old(used) <= room ==> final(entries)@ == old(entries)@,
 ))]
-pub(super) fn evict(entries: &mut Vec<Field>, used: &mut usize, room: usize) {
+pub(super) fn evict(entries: &mut Arena, used: &mut usize, room: usize) {
     #[cfg_attr(verus_only, verus_spec(
         invariant
-            *used == size(entries@),
+            entries.valid(), *used == bytes(entries@),
             *old(used) <= room ==> entries@ == old(entries)@ && *used == *old(used),
             entries@.len() <= old(entries)@.len(),
             entries@ == old(entries)@.take(entries@.len() as int),
             entries@.len() < old(entries)@.len() ==>
-                size(old(entries)@.take(entries@.len() as int + 1)) > room,
+                bytes(old(entries)@.take(entries@.len() as int + 1)) > room,
         decreases entries@.len(),
     ))]
     while *used > room {
         #[cfg(verus_only)]
         proof! {
-            reveal_with_fuel(size, 2);
+            reveal_with_fuel(bytes, 2);
             assert(entries@.drop_last() =~= old(entries)@.take(entries@.len() - 1));
         }
-        let last = entries.pop().unwrap();
-        *used -= last.name.len() + last.value.len() + 32;
+        #[cfg(verus_only)]
+        proof_decl! { let ghost prior = *entries; }
+        let last = entries.spans.pop().unwrap();
+        #[cfg(verus_only)]
+        proof! {
+            assert(last == prior.spans@[prior.spans.len() - 1]);
+            assert(entries@ =~= prior@.drop_last());
+            assert(charge_of(prior@.last()) == last.end - last.start + 20);
+        }
+        *used -= (last.end - last.start) as usize + 20;
     }
 }
 
+// Reclaim evicted bytes in batches. The alternate arena keeps its capacity.
 #[cfg_attr(verus_only, verus_spec(
-    requires *old(used) == size(old(entries)@), cost(*field) <= 8224,
-    ensures
-        *final(used) == size(final(entries)@),
-        *final(used) <= limit,
-        cost(*field) > limit ==> final(entries)@.len() == 0,
-        cost(*field) <= limit ==> final(entries)@.len() > 0 && final(entries)@[0].name@ == field.name@ &&
-            final(entries)@[0].value@ == field.value@ && final(entries)@[0].sensitive == field.sensitive &&
-            retained(old(entries)@, final(entries)@.drop_first(), (limit - cost(*field)) as usize),
+    requires old(entries).valid(), bytes(old(entries)@) <= 4096,
+    ensures final(entries).valid(), final(entries)@ == old(entries)@,
+        final(entries).text.len() <= bytes(final(entries)@),
 ))]
-pub(super) fn insert(entries: &mut Vec<Field>, used: &mut usize, limit: usize, field: &Field) {
-    let bytes = field.name.len() + field.value.len() + 32;
+fn repack(entries: &mut Arena, spare: &mut Arena) {
+    spare.clear();
+    let mut i = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant *entries == *old(entries), entries.valid(), bytes(entries@) <= 4096,
+            i <= entries@.len(), spare.valid(), spare@ == entries@.take(i as int),
+            spare.text.len() <= bytes(spare@),
+        decreases entries@.len() - i,
+    ))]
+    while i < entries.len() {
+        let (name, value, sensitive) = entries.get(i);
+        #[cfg(verus_only)]
+        proof! { super::next_bytes(entries@, i as int); }
+        spare.store(name, value, sensitive, false);
+        #[cfg(verus_only)]
+        proof! { assert(spare@ =~= entries@.take(i + 1)); }
+        i += 1;
+    }
+    #[cfg(verus_only)]
+    proof! { assert(spare@ =~= entries@); }
+    std::mem::swap(entries, spare);
+}
+
+#[cfg_attr(verus_only, verus_spec(
+    requires old(entries).valid(), *old(used) == bytes(old(entries)@), limit <= 4096,
+        field.0.len() + field.1.len() <= 8192,
+    ensures final(entries).valid(), *final(used) == bytes(final(entries)@),
+        *final(used) <= limit,
+        field.0.len() + field.1.len() + 32 > limit ==> final(entries)@.len() == 0,
+        field.0.len() + field.1.len() + 32 <= limit ==> final(entries)@.len() > 0 && final(entries)@[0].name == field.0@ &&
+            final(entries)@[0].value == field.1@ && final(entries)@[0].sensitive == field.2 &&
+            retained(old(entries)@, final(entries)@.drop_first(), (limit - field.0.len() - field.1.len() - 32) as usize),
+))]
+pub(super) fn insert(
+    entries: &mut Arena,
+    spare: &mut Arena,
+    used: &mut usize,
+    limit: usize,
+    field: (&[u8], &[u8], bool),
+) {
+    let bytes = field.0.len() + field.1.len() + 32;
     if bytes > limit {
         evict(entries, used, 0);
         #[cfg(verus_only)]
-        proof! { reveal_with_fuel(size, 2); }
+        proof! { reveal_with_fuel(self::bytes, 2); }
         return;
     }
     evict(entries, used, limit - bytes);
-    let copy = Field {
-        name: field.name.clone(),
-        value: field.value.clone(),
-        sensitive: field.sensitive,
-    };
+    if entries.text.len() > 8192 - bytes {
+        repack(entries, spare);
+    }
     #[cfg(verus_only)]
-    proof! { super::prepend(entries@, copy); }
-    entries.insert(0, copy);
+    proof! { super::prepend(entries@, Item { name: field.0@, value: field.1@, sensitive: field.2 }); }
+    entries.store(field.0, field.1, field.2, true);
     *used += bytes;
 }
 

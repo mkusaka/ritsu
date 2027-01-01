@@ -203,9 +203,50 @@ impl Progress {
     }
 }
 
+impl Progress {
+    pub(super) fn deadline(&self, pace: Pace, bound: u64) -> u64 {
+        let due = bound.min(self.last.saturating_add(pace.stall));
+        if pace.rate == 0 || due <= self.start.saturating_add(pace.grace) {
+            return due;
+        }
+        // The average must be strictly below the rate, after the grace.
+        let age = u128::from(self.bytes) * 1000 / u128::from(pace.rate) + 1;
+        let age = u64::try_from(age).unwrap_or(u64::MAX).max(pace.grace);
+        due.min(self.start.saturating_add(age))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Cost::*, *};
+
+    #[test]
+    fn progress_alarm_reaches_the_first_slow_tick() {
+        for pace in [
+            Pace {
+                stall: 50,
+                grace: 0,
+                rate: 0,
+            },
+            Pace {
+                stall: 1000,
+                grace: 0,
+                rate: 3000,
+            },
+            Pace {
+                stall: 1000,
+                grace: 50,
+                rate: 2000,
+            },
+        ] {
+            let mut progress = Progress::begin(2);
+            progress.record(4, 10);
+            let due = progress.deadline(pace, u64::MAX);
+            assert_eq!(progress.deadline(pace, due - 1), due - 1);
+            assert!(!progress.slow(due - 1, pace));
+            assert!(progress.slow(due, pace));
+        }
+    }
 
     #[test]
     fn separate_bursts_and_fractional_refill() {

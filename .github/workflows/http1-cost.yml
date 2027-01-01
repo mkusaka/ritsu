@@ -1,14 +1,19 @@
 name: Screen HTTP/1.1 request cost
 on:
+  # The ref of the run gives the fixture, peers and rules. Each server comes from its own commit.
   workflow_dispatch:
     inputs:
-      present:
-        description: Full commit ID of the matched control for the candidate cuts
+      candidate:
+        description: Full commit ID of the candidate
         required: true
         type: string
-      main:
-        description: Full commit ID of the current main reference
+      present:
+        description: Full commit ID of the matched control, an ancestor of the candidate. The same commit checks the screen itself
         required: true
+        type: string
+      cases:
+        description: Only these cells, separated by commas, to repeat undecided ones
+        default: ''
         type: string
 permissions:
   contents: read
@@ -22,10 +27,11 @@ jobs:
   measure:
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
-        host: [1, 2, 3]
+        # Hosts after the tenth measure only the paced cells.
+        host: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
         include:
           - runner: ubuntu-24.04
             arch: x86_64
@@ -39,57 +45,57 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$SCREEN_RUST" --profile minimal
-      - name: Build the candidate, matched control and main with the same fixture
+      - name: Build the candidate and the matched control twice with the same fixture
         env:
+          CANDIDATE: ${{ inputs.candidate }}
           PRESENT: ${{ inputs.present }}
-          MAIN: ${{ inputs.main }}
           EXPECTED_ARCH: ${{ matrix.arch }}
+          HOST: ${{ matrix.host }}
         run: |
           test "$(uname -m)" = "$EXPECTED_ARCH"
-          [[ "$PRESENT" =~ ^[0-9a-f]{64}$ && "$MAIN" =~ ^[0-9a-f]{64}$ ]]
-          git merge-base --is-ancestor "$PRESENT" HEAD
-          git merge-base --is-ancestor "$MAIN" origin/main
-          mkdir -p control/{present-src,main-src} results
+          for rev in "$CANDIDATE" "$PRESENT"; do [[ "$rev" =~ ^[0-9a-f]{64}$ ]]; done
+          git merge-base --is-ancestor "$PRESENT" "$CANDIDATE"
+          mkdir -p control results
           {
-            git rev-parse HEAD "$PRESENT" "$MAIN"
+            git rev-parse HEAD "$CANDIDATE" "$PRESENT"
             rustc "+$SCREEN_RUST" -Vv
             uname -srm
             lscpu
             taskset -pc $$
           } > results/environment.txt
           src=perf/connmem
-          for arm in present main; do
-            rev=$PRESENT
-            if [[ $arm == main ]]; then rev=$MAIN; fi
-            tree="control/$arm-src"
+          # A build at another path has other bits. So the layout differs by arm and by host.
+          for arm in present candidate present2 candidate2; do
+            case $arm in
+              candidate*) rev=$CANDIDATE ;;
+              present*) rev=$PRESENT ;;
+            esac
+            tree="control/$HOST-$arm-src"
+            mkdir -p "$tree"
             git archive "$rev" | tar -x -C "$tree"
             mkdir -p "$tree/$src/src/bin"
             cp "$src/src/bin/h1_screen.rs" "$tree/$src/src/bin/"
-            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target/$arm"
-            cp "screen-target/$arm/release/h1_screen" "control/$arm"
+            cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$tree/$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target/$HOST-$arm"
+            cp "screen-target/$HOST-$arm/release/h1_screen" "control/$arm"
           done
-          cmp "$src/Cargo.lock" "control/present-src/$src/Cargo.lock"
-          cargo "+$SCREEN_RUST" build --release --locked --manifest-path "$src/Cargo.toml" --bin h1_screen --target-dir "$PWD/screen-target"
-          sha256sum control/{present,main} screen-target/release/h1_screen >> results/environment.txt
-          if cmp -s control/present screen-target/release/h1_screen; then
-            echo 'Present and candidate unexpectedly produced the same binary' >&2
-            exit 1
-          fi
+          cmp "control/$HOST-candidate-src/$src/Cargo.lock" "control/$HOST-present-src/$src/Cargo.lock"
+          sha256sum control/{present,candidate,present2,candidate2} >> results/environment.txt
       - name: Verify the fixture and rotate within each host
         env:
           HOST: ${{ matrix.host }}
+          CASES: ${{ inputs.cases }}
         run: |
           python3 -B perf/test_http1_screen.py
-          args=(control/present screen-target/release/h1_screen control/main "$HOST")
-          python3 -B perf/http1_screen.py measure "${args[@]}" --smoke
-          python3 -B perf/http1_screen.py measure "${args[@]}" > results/samples.csv
+          args=(control/{present,candidate,present2,candidate2} "$HOST")
+          python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" --smoke
+          python3 -B perf/http1_screen.py measure "${args[@]}" --cases "$CASES" > results/samples.csv
       - name: Count server work outside the timing window
         if: matrix.arch == 'aarch64' && matrix.host == 1
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y valgrind strace
           { valgrind --version; strace --version; } >> results/environment.txt
-          python3 -B perf/http1_profile.py control/present screen-target/release/h1_screen results/profile \
+          python3 -B perf/http1_profile.py control/present control/candidate results/profile \
             | tee -a "$GITHUB_STEP_SUMMARY" results/instructions.md
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -108,4 +114,6 @@ jobs:
         with:
           pattern: h1-screen-*
           path: results
-      - run: python3 -B perf/http1_screen.py judge results/h1-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"
+      - env:
+          CASES: ${{ inputs.cases }}
+        run: python3 -B perf/http1_screen.py judge --cases "$CASES" results/h1-screen-*/samples.csv | tee -a "$GITHUB_STEP_SUMMARY"

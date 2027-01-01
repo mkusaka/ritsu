@@ -9,7 +9,7 @@ decides which suites a commit can affect and groups them by setup and duration.
 | `first` | [Decides](../scripts/ci-select.py) which checks to start |
 | `quick` | Selection tests, proof coverage, the decision log and local Markdown links, unused dependencies, copied functions, and advisories if a manifest changed |
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
-| `windows` | Clippy and tests on Windows |
+| `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
 
 A page in docs normally ends with `quick`. The other jobs wait only for the
@@ -514,9 +514,14 @@ the same verifier on a mutated copy. The script still makes the copy and checks
 the message, so a control that no longer finds its line fails as before.
 
 The files come from a scan of includes and modules. The compiler lists what it
-really read, and an answer is stored only if the scan had all of it. Crashes
-and exceeded resource limits are never stored. `RITSU_PROOF_FRESH=1` ignores
-stored answers, and `RITSU_VERUS_LOG=file` notes what happened to each call.
+really read, and an answer is stored only if the scan had all of it. For a
+projected proof, the launcher also reports repository inputs to the proof
+runner before temporary roots and symlinks disappear. The runner combines that
+report with the script's own reads, and does not store a script pass if a
+verifier invocation could not account for its inputs. Crashes and exceeded
+resource limits are never stored as verifier answers. `RITSU_PROOF_FRESH=1`
+ignores both kinds of stored result; full Checks set it. `RITSU_VERUS_LOG=file`
+notes what happened to each launcher call.
 
 ## The daily runs
 

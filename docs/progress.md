@@ -3859,8 +3859,8 @@ tickets at most `a` returned seats pass, regardless of immediate traffic.
 [Proof premises and static counts](core-park-proof.md#retry-admission):
 stock hits still take 33 instructions to acquire and 25 to return on arm64
 macOS. No timing claim or proof of the stock atomics or wake delivery.
-Open: [accept Full for an already assigned seat](task-core-stage2.md#owner-decision-capacity-handoff)
-at replacement.
+At this point the public `Full` rule was open; it was later [settled for
+replacement](task-core-stage2.md#owner-decision-capacity-handoff).
 
 ## Capacity handoff during waker replacement
 
@@ -3899,9 +3899,9 @@ callback execution or liveness.
 The Verus [room proof](core-park-proof.md#retry-admission) verified 21
 obligations (`verus --cfg verus_only crates/ritsu-core-proto/proofs/room.rs`).
 It includes withdrawal and refund of the watched number and counts refunds
-of other tickets toward the service bound. Public adapter wiring and
-[the last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
-remain open.
+of other tickets toward the service bound. Public adapter wiring still needs
+rehearsal. The [last assigned seat's `Full` behavior](task-core-stage2.md#owner-decision-capacity-handoff)
+was later settled for the replacement.
 
 The integration review found the same loss one level up. `Scope::reserve`
 registers one waker with the line and then with the close observer. If the
@@ -4854,6 +4854,73 @@ have no result yet. Proofs, bounded models, tests and timings are kept apart on 
 Next: do the smoke jobs and then the screens of exactly this candidate meet the
 [replacement conditions](task-core.md#conditions-for-replacing-the-present-core)?
 
+## WebSocket echo cost
+
+2026-12-31 — Server-only Linux arm64 counts put a 4-byte binary echo at
+3,356 instructions/message versus 1,775 for Tokio/Tungstenite. The verified
+short mask append skips its empty block iterator; system absolute timeouts
+build the same timer only after Pending. The staged late slopes are
+3,356 → 3,270 → 3,034 Ir/message. Text, four fragments and payloads up to 64 KiB
+were also counted. The [function ranks and HTTP/1.1 follow-ups](websocket-cost.md)
+separate codec, I/O, allocation and timer state; some large-message samples
+are sensitive to the read boundary. The WebSocket codec specification and
+trusted whole-block iterator contract are unchanged; timeout selection still
+trusts the transport's pending/cancellation rules and the underlying clock.
+
+No throughput, CPU or p99 gain has been established. Next run the paired
+[free-runner screen](websocket-cost.md#deciding-screen-on-free-linux-runners)
+with a matched control on x64 and ARM64, keeping the interrupted-close repair
+on both arms if it is included.
+
+## HTTP/1.1 request cost
+
+2026-12-31 — The [server-only instruction ranks](http1-request-cost.md) put
+one serial GET/empty reply at 9,779 versus 7,625 for Hyper/Tokio on Linux
+ARM64; the 32-request train gives 8,008 versus 4,169. At 30 ordinary fields
+Hyper performs more name conversion and allocation, and that instruction
+comparison reverses. Three cuts leave complete heads and exhausted fixed
+bodies out of waits, avoid redundant packed-field passes, and prepare the
+common status and zero body length. The combined late slope is 8,545 for the
+one-field GET and 34,084 versus 35,951 at 30 fields. Some intermediate slopes
+are unstable; these are work counts, not CPU or latency results.
+
+`python3 -B scripts/run-proofs.py crates/ritsu-http-proto/proofs/framing.rs
+crates/ritsu-http/proofs/http_server.rs` checks the fixed end, packed-list
+suffix, and length emission in context. The dated status adapter and peer
+waits have wire/corpus and scripted peer tests; proofs still assume the
+allocator, the transport poll contracts and the wall clock. Next use the
+[paired free screen](http1-request-cost.md#what-stays-and-what-decides) to
+choose whether to land the cuts; keep all slow-peer deadlines and stop if the
+duplicate drifts.
+
+## HTTP/1.1 serial and train shape
+
+2026-12-31 — [The follow-up](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler)
+separates the one-request and 32-request shapes. The measured Hyper builder
+has pipeline flush deferral off. Do not adopt that option: a completed reply
+must be flushed before a later handler or input wait. The candidate instead
+uses a scalar socket write for one slice, clocks the write/flush deadlines
+from their existing pacing samples, and only signals exchange return after
+collection has armed the wait. The number of ready writes and flushes is not
+cut. No parser, corpus, reuse gate or output-retention policy changed. The
+boxed-handler trial was reverted: `cargo +stable test --locked -p ritsu-http
+--test idle_memory -- --nocapture` reported 15,728 live idle bytes per HTTP/1.1
+connection with the trial, 15,209 without it, and 15,224 at the matched control.
+This is an allocation count, not timing.
+
+`python3 -B scripts/run-proofs.py crates/ritsu-http/proofs/http_server.rs
+crates/ritsu-http-proto/proofs/framing.rs` passes (57 and 291 verified,
+respectively). The shared handoff steps cover both settlement orders; the
+proof trusts the mutex and sticky notification contract. Existing output
+cursor and framing checks still trust the I/O and clock boundaries. Stable
+`ritsu-http` peer replay (`server_cuts`, `fuzz_server`), `ritsu-http-proto`
+`corpus`, and the flush-before-handler and partial-write tests passed. These
+are separate from the proof. The new paired screen retains the old control
+cells, adds explicit serial and train cells, and records separate ARM64
+Callgrind and syscall samples. No post-cut ratio, throughput or p99 has been
+measured. Next: run the screen and test the per-function predictions against
+a stable same-fixture control, not historical totals.
+
 ## 2026-12-31 — How long a hostile client can hold a connection
 
 The time after an overload is no longer a list of cases: a [model](system-models.md) picks
@@ -4863,7 +4930,164 @@ every event, order and time, and requires each of 266 combinations to occur. The
 and met to the tick by 12 replayed paths on the server in virtual time. The proof
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
-Next: which greatest age does HTTP/2 need before its driver becomes public?
+Next at the time: choose an age for public HTTP/2. The [one-hour drain
+policy](http2-api.md#limits-that-applications-meet) is now settled; implementation
+and acceptance tests remain.
+
+## Native HTTP/2 request cost
+
+The [server-only count](http2-request-cost.md#baseline-server-only-instruction-slopes)
+compares the native driver and Hyper/h2 over the same Ritsu runtime. On
+Linux ARM64 with Callgrind, the native control spent 103,298 instructions
+per late serial 30-field GET vs 49,491 for Hyper/h2. In the native 100-stream
+burst, the coalesced grant routine accounted for 11,547 late instructions per
+request, including searches that did not select credit; the burst slope was
+unstable. The candidate removes redundant assembly, serialization, field
+validation and HPACK table probes without changing request bounds or reply
+retirement. Stream refinement checks the same input bytes at the decoder
+boundary; the HPACK proof checks codec semantics separately. The next
+question is whether the matched [x64/ARM64 screen](http2-request-cost.md#reproduce-and-decide)
+finds a CPU or throughput gain without a p99 regression. Instruction slopes
+and checked wire replays are not timings.
+
+## Native HTTP/2 packed fields and indexed output
+
+The [shape replay](http2-shape.md#server-instruction-results) compares
+`e888620e`, packed fields `1da34914` and indexed output `d7e00b69` with
+Hyper/h2 on Ritsu. Median late ratios in three Linux ARM64 Callgrind runs
+are 1.187, 1.156, 1.133, 1.152, 1.188 and 1.325. The 100-stream case
+misses 1.2 on all three; one upload repeat misses and the early train also
+exceeds the target. The [exclusive profile](http2-shape.md#where-the-gap-remains)
+accounts for the remaining cost. These are not timings or adoption evidence.
+
+`bash scripts/check.sh affected` passed. HPACK span and table refinement,
+stream slot order and credit rules are proved; the ready cursor and HTTP
+projection are tested. The unchanged h2spec expectations matched, including
+seven known differences. Next measure allocation sites and full-turn row
+visits and run the paired two-architecture screen before promotion.
+
+## HTTP/2 integration and screen history
+
+The [verification review](http2-shape.md#verification) restored a lookup
+negative control and traced a fuzz timeout to the scripted peer. The first
+[screen under the revised rule](http2-shape.md) passed 27 cells and left
+all three burst100-paced metrics undecided. The repeat must be judged with
+that run; neither times the merge with newer main.
+
+## HTTP/1.1 integration and screen history
+
+The [planted-fault review](http1-request-cost.md#review-with-planted-faults)
+found tests for 29 of 30 faults on the candidate. This is test evidence, not
+an extension of the proof. The surviving fault cannot be distinguished by
+moving the test clock within one poll.
+
+Two earlier request-cost screens had no verdict and a third failed under its
+original rule. The [repeatable paired screen](http1-request-cost.md#what-stays-and-what-decides)
+used a matched ancestral control for the candidate. The instruction
+counts do not establish the 1.10× Hyper target for the train.
+
+## 2026-12-31 — Peers that cost less than the server
+
+The first HTTP/2 screen has no verdict, because its peers and not the servers were at their
+limit on every host. Both HTTP screens now follow [one method](http2-measure.md#request-cost-screens-one-method-for-http11-and-http2):
+one CPU for the server, a cheap HTTP/2 peer, and a judge that lists every invalid cell. Tests of
+the judge, the wire format and the fixtures pass. On the runners the peers stayed under their limits in all but a few rounds.
+
+Both runs failed, but so would a second build of the control's own commit have. The
+[new rules](http2-measure.md#rules) use two builds of each commit and the median over 25 or 10 hosts. Redrawn from
+the recorded rounds, a screen without a change passes in at least 95% of the cases and a CPU loss of 5% is found
+in at least 95%. The [final verdicts](http2-measure.md#final-paired-screen-verdicts)
+record the control calibrations and the candidate results separately.
+
+## 2027-01-01 — Validate counts at stream boundaries
+
+The [count review](record/io.md#checking-counts-from-stream-implementations)
+checked where caller-provided stream counts become buffer positions. The scalar
+fallback for a vectored write now checks against the single slice it actually
+passed, and an interrupted append that changed the length is not retried.
+Adapters check counts at the trait boundary, and HTTP/2 checks before advancing
+its output cursor.
+
+On stable Rust, 127 focused tests passed across `read_append`, `transfer`,
+`buffered`, the HTTP client and server, the two HTTP/2 write-count tests and the
+compatibility adapters. Removing each of eight count guards in turn made its
+regression test fail. These are executable tests, not proofs of stream
+implementations. Existing bytes in an append buffer remain the responsibility
+of the source. No instruction counts were measured.
+
+Next: run full Checks on the integrated revision.
+
+## 2027-01-01 — HTTP deadlines under ready I/O
+
+[HTTP deadlines](http-deadlines.md) records the call-site inventory, conditions
+for a completion to win at expiry, the loopback observation and paired
+instruction counts. Ready HTTP/1.1 head and trailer fragments and a ready
+upload reproduced the bug in scripted tests. An HTTP/2 virtual clock exposed a
+50 ms upload waiting for the one-second patrol. The unchanged shared timeout
+checks on `Pending`, so the fix keeps it around the complete operation instead
+of renewing a zero-duration race. HTTP/2 now arms the next deadline when it parks.
+
+The tests and counts are not a real-time proof. The bounds assume cooperative
+polls, eventual scheduler service and a progressing clock. Next: repeat the
+socket observation on an independent Linux host if the size of the old overrun
+matters for deployment.
+
+## 2027-01-01 — Round 28 integration review
+
+The HTTP/1.1 and HTTP/2 changes share the stream count checks. HTTP/1.1
+bounds buffered appends and the write cursor; HTTP/2 checks each scalar or
+vectored offer before updating its cursor, and checks the actual read slice
+before publishing a page count or a lookahead header. The added wire test
+exercises both the narrow header read and the DATA lookahead read.
+
+The HTTP/1.1 handoff arms under the same lock as settlement and relies on
+`Notify` retaining an early signal. A complete head or exhausted fixed body
+can skip a watchdog without waiting; the drain still checks shutdown before
+reuse, and a blocked write still has its own deadline and progress check.
+HTTP/2 collects consumption and endpoint cancellation before selecting
+output, rearms stream grants on receipt or consumption, and holds terminal
+receipts through flush. Its cursor walks stable rows until receipts can
+retire them. The stream, compressed/decoded field, control and reset-rate
+limits still apply before admission or selection. These are source-review
+observations, not proofs of wake delivery or transport behavior.
+
+The HTTP/2 rearm can make at most one extra transport read before yielding.
+Both reads go through the TLS poll adapter when TLS is selected; neither
+feeds ciphertext around the record meter. A TLS `Pending` with no plaintext
+leaves no new input to parse and retains the adapter's wake obligation.
+These cuts do not implement [HTTP/2 age-based drain](http2-api.md#limits-that-applications-meet)
+or settle independent progress beside unread bodies.
+
+Next: full Checks on the integrated revision. The [paired screens](http2-measure.md#final-paired-screen-verdicts)
+did not time this tree.
+
+## 2027-01-01 — Deadline repair on round 28
+
+Merged `b92c78ea` and audited [every ready-I/O loop and its deadline](http-deadlines.md#ready-io-loop-audit-after-round-28).
+Incomplete heads and chunked drains still use whole-operation watchdogs;
+HTTP/2's new rearm, selection and receipt paths return to the same bounded
+turn. Search for an earlier H2 alarm only when actually parking and skip
+rate division when grace is already beyond the alarm.
+
+Nine guard-removal controls compiled and failed the intended tests on the
+merged sources. The [paired ARM64 Linux instruction counts](http-deadlines.md#round-28-instruction-counts)
+put the largest fixture median increase at 0.68% against `b92c78ea`. These are
+request instruction counts and executable tests, not a latency or scheduling
+proof. Next: reproduce on a separate Linux host if a deployment needs a
+CPU or wall-clock verdict.
+
+All eight stream count controls failed their expected test assertions on
+this tree (each test command exited 101, control driver exited 0). Focused
+HTTP/1.1, HTTP/2, TLS record-turn and HTTP/2 over TLS tests exited 0.
+The [paired screens](http2-measure.md#final-paired-screen-verdicts) did not
+time this tree. Next: full Checks and the fuzz workflow, including the TLS
+stream target with its updated harness.
+
+The first full Checks run rejected a test fixture's tuple type in Clippy
+and duplicate checked writes in the Hyper and Tokio adapters. A local type
+alias keeps the fixture cases unchanged, and one internal implementation
+now checks writes for all three adapters. Futures I/O still maps interruptions
+and would-block errors to a wake and retry. No transfer rules changed.
 
 ## 2027-01-01 — Retire the December handoff
 
@@ -4916,5 +5140,196 @@ tests preserve exact echo bytes, reads, writes and task turns. The Linux
 ARM64 local loopback count shows +0.05% late instructions for 64 KiB binary
 fragments and −41% for the four-byte train. These tests and counts are not
 hosted timings, and do not prove async scheduling. The [decoder proof](websocket-proof.md#decoder-invariant-and-scope)
-checks the held-data measurement. Next: the predeclared calibration pilot,
-then the repaired pair only if the calibration passes.
+checks the held-data measurement. The [repaired candidate](websocket-cost.md#passing-screen-and-integration)
+passed 15 of 15 cells after both pilots and the full calibration.
+
+## 2027-01-01 — Link the TLS adapter observations
+
+`python3 scripts/tls-links.py` checks the `Source`, record/flight and
+turn groups in that order. The observation inventory was not imported;
+[the TLS proof page](tls-proof.md#production-adapter-links) records the
+three groups and their remaining contracts. Verus checked 11 receive,
+8 send, 13 turn and 10 meter items. Fourteen semantic mutants were
+rejected, including erased EOF/error, reset or missing ciphertext
+progress, lower-side substitution, stale allowance and early wake before
+fault publication. Source-cut controls also reject foreign guard/window
+selection and different batches and epochs.
+
+The record allowance from `0479f939` is an accepted-record bound; a
+rejected debit may remain over the threshold in the failed session.
+A record that produces plaintext earns credit and cannot hit this
+rejection branch. Rustls observations, the physical progress of a
+suspended lower write, native mutexes, implicit Drop and delivery remain
+premises. No production or dependency input changed. Next: link physical
+foreign progress only where the transport's contract can supply it.
+
+## 2027-01-01 — Independent HTTP deadline review
+
+The [review](http-deadlines.md#independent-deadline-review) records the timeout
+contracts, two HTTP/1 completion regressions and an HTTP/2 handler-seat alarm
+omission. Stable Rust passed 201 native HTTP tests, 101 compatibility tests
+and nine prototype test-clock cases on macOS. The three opt-in counterexamples
+fail on `318ce63d`; both HTTP/1 cases pass on `893a3e00` and the handler-seat
+alarm fails there too. The new checks cover registration-time expiry, rearming
+at different stream deadlines, credit and seat return, and HTTP/1 reuse on the
+prototype socket. They depend on the scripted transport and sampled clock,
+not an end-to-end scheduling proof or a CPU measurement. No product code
+changed in the review.
+
+Next: preserve buffered and interrupted completions within the stated work
+budget, and decide whether retained handler seats need an exact alarm or a
+separately documented patrol bound.
+
+## 2027-01-01 — Deadline review follow-up
+
+The three review reproducers exited 101 before the fix and now pass as normal
+cases. Expiry prevents a refill, not consumption of buffered body data or
+terminal fields; a blocked upload gets one nonblocking read retry before its
+last write attempt. An already decoded HTTP/2 END_STREAM still allows the
+handler to read buffered DATA and trailers after the stall deadline.
+
+The retained-seat test checks cancellation by the documented patrol bound.
+The exact-alarm scan raised the one-header H2 GET count by 0.28% median and was
+not kept. [Counts and checks](http-deadlines.md#review-follow-up) are
+userspace instruction measurements and executable replays, not a proof of
+OS scheduling or timer delivery. Next: revisit exact seat alarms only if their
+bookkeeping can be shared without charging the request path.
+
+## 2027-01-01 — HTTP deadline and idle probe integration
+
+The [HTTP/1.1 idle check](tcb.md#http-idle-probe) now asks known Tokio streams
+for current input and refuses reuse for other adapted streams. `FromFutures`
+keeps the checked transfer count from round 28 as well as the wake that marks
+an inconclusive idle check. The [deadline and reuse rules](http-deadlines.md#interaction-with-http11-connection-reuse)
+remain separate. HTTP/2 routes frames to live streams and does not require an
+empty wire before opening another stream.
+
+Stable `cargo test --locked -p ritsu-http --features test-clock` and
+`cargo test --locked -p ritsu-compat --all-features` passed on macOS, as did
+`cargo test --locked -p ritsu-compat --all-features --test tokio_idle` in an
+ARM64 Linux container. Merged-source controls each exited 101 when they let
+stale readiness or unknown adapters stand for emptiness, omitted the Unix
+socket check, or removed a deadline guard. The untimed write control alone
+still passed because the explicit retry budget held; disabling both guards
+failed the expected test. These are replay and real-socket tests, not proofs
+of reactor or timer delivery. Next: full Checks on the integration branch.
+
+The [first full Checks](https://github.com/mkusaka/ritsu/actions/runs/53139004745)
+passed the new Windows build but found three stale lockfiles, a duplicated
+pending-read condition, two Clippy errors in shared HTTP/2 fixtures and two
+HTTP/1 allocation byte limits exceeded. A struct literal fixed Clippy in the
+native fixture but could not construct the non-exhaustive type in the compat
+fixture; both now set the same fields through the enclosing `ServeConfig`.
+The adapters share the pending-look condition without sharing their reads.
+
+With Rust 1.101.0 in x86-64 Linux Docker, the `counts http` fixture reproduced
+1,403 and 1,857 allocated bytes per request for one and ten fields. Removing
+the spent-rate check recovered 16 bytes but failed its regression. Keeping the
+check and ending the allowance's scope before the write await gave the same
+1,387 and 1,841 bytes, below the unchanged 1,395 and 1,851 limits. Both still
+used five allocations per request. These are allocation counts, not timings;
+the full counters and remaining suites are checked by CI.
+
+## 2027-01-01 — Connection retirement and the last seat
+
+The [default accept-scope proposal](accept-scope.md) was withdrawn. Keep
+independent detached work and the one-hour HTTP/1.1 retirement policy; require
+GOAWAY and drain at that age before native HTTP/2 is public. The new core
+[reserves assigned seats](task-core-stage2.md#owner-decision-capacity-handoff)
+at replacement, not before. Both pages link to the pinned sources used for
+comparison.
+
+On the unchanged source, stable `cargo test --locked` passed all three targets:
+`-p ritsu-http --features test-clock --test age` (14),
+`-p ritsu-core-proto --lib retry_tests` (25), and `-p ritsu --test spawn` (41).
+All exited 0. These are regression tests and source readings, not proofs or
+measurements. The tests rely on cooperative polls and do not establish the
+future HTTP/2 age path or the final public adapter. Next: check the public
+candidate's reserved-seat behavior and implement and test HTTP/2 age-based drain.
+
+## 2027-01-01 — Runtime swap scanner
+
+[The scanner repair](checking.md#runtime-swap-scan) restores 52 runtime swap
+candidates hidden by external test module declarations. Of those, 31 have
+no exact trial in the earlier archived campaigns. The scanner regression
+fails at the old cutoff and passes when only inline test bodies are skipped.
+Focused macOS runs tried both restored runtime inventories. Three new tests
+reject their exact swaps, and eight mutations fail source-order checks,
+four added here. These are generated swaps, tests and source controls, not
+proofs of callback order. Next: check the repartition with the full Linux suites.
+
+## 2027-01-01 — All seven Linux swap parts
+
+[All 14 shard artifacts](checking.md#full-linux-swap-campaign) reconcile
+against the scanner's 340 candidates. Eight previously unlisted swaps now
+fail behavioral tests, and 26 have documented dispositions. The event-role
+regression needed a parked-worker precondition and read-only descriptors
+to distinguish the two orders on Linux. The TLS fuzz harness is inherited
+from main. The regression trials are tests of exact mutations, not proofs;
+next, run Full Checks on the integrated branch.
+
+## 2027-01-01 — TLS links and swap scan integration
+
+[Checks 53144923762](https://github.com/mkusaka/ritsu/actions/runs/53144923762)
+failed two selector cases: `wire.rs` and `stream/loan.rs` are inputs to the
+new TLS links, but the expected suites still described the old proof inputs.
+The tests now require the affected proof and control suites; selection is
+unchanged. All 44 selector tests passed locally.
+
+The four-worker demo job failed before reaching its load run. The service
+fixture treated a WebSocket close during the first drain as a missing text
+line. Its burst can already cause a fourth lag episode, depending on when TCP
+accepts writes. The test checks the order of every delivered line and requires
+three lag notices and the exact policy close if the room evicts the reader
+before that drain ends. In either case it still checks that the fast client
+keeps receiving and the room records exactly one eviction. The 21 release
+library and service tests passed on macOS. No runtime policy or limit changed.
+[Full Checks on the merge](https://github.com/mkusaka/ritsu/actions/runs/53147904925)
+passed quick and both demo sizes. Stable, features and uring each failed
+Clippy: two swap regressions used wakers with empty wake methods so they
+could observe when the last reference was dropped. The fixtures now record
+unexpected wakes as well as retirement; a static no-op waker would remove
+the retirement check. Targeted Linux cross-target Clippy and the scope
+regression on macOS both exited 0. Next: repeat full Checks with the fixed
+fixtures.
+
+## 2027-01-01 — Projected proof cache inputs
+
+Editing `stream/fault.rs` was not a reproducer: the runner already found it
+through `stream.rs`. A temporary TLS turn template module under a different
+name, reached only by the generated root, reproduced one reused script pass
+after editing that module. The new runner test makes that edit break the
+proof and expects exit 1; the old runner returned 0 without invoking Verus.
+The first common repair could still hit an old script key after a trace had
+been refreshed for a different template. Versioning script keys and traces
+excludes those entries without discarding the independently audited verifier
+answers. With the fix, the unchanged generated root reuses its pass and a
+module-only edit reruns the TLS checks and passes for the harmless edit.
+
+This checks cache invalidation, not any TLS protocol property. Complete proof
+results still depend on the verifier and its dependency report. Next: run
+full Checks with both layers of reuse disabled on the merged TLS and HTTP links.
+
+## 2027-01-01 — HTTP/1 adapter links
+
+`python3 scripts/http-links.py` checks production text of the
+[pool checkout and client exchange](http-client-proof.md#production-adapter-links)
+and of [server keep-alive](http-server-proof.md#production-adapter-links) with
+Verus and rejects 25 wrong edits. No production code changed. The
+[body deadline](http-deadlines.md#review-follow-up) is now stated as one
+cooperative budget after expiry and tested as that bound.
+
+Trusted: streams, parser, connector, kernel `WouldBlock`, Rust ownership and
+destructors, and the source cuts, which only compare text. Not linked: HTTP/2,
+WebSocket, TLS and the lowering of `async`. Next: a fixed row for the
+observation assumptions once that page is merged.
+
+The common launcher initially ran the HTTP script without reporting inputs
+because its trigger-reporting option was unknown. The option now goes into the
+verifier key like other value options. A fresh check stored the projected HTTP
+inputs and the unchanged repeat reused its pass. The 15 HTTP age tests and
+Clippy for that target passed locally. The first `affected` run stopped at
+three old selector expectations: the HTTP links now depend on Tokio I/O and
+HTTP serving code, and suite selection conservatively matches the demo's
+`server.rs` by basename as well. The targeted selector tests passed with
+the corrected expectations.

@@ -389,9 +389,12 @@ pub use buffers::{BufferPool, OwnedBuffer};
 /// # Pending
 ///
 /// A poll may be pending although input is there, for example to give way to other
-/// tasks. It must then wake its task before it returns, not later. Callers take a
-/// pending poll without a wake for a stream that has no input. An HTTP client that
-/// reuses a connection on that evidence could take old bytes for its next response.
+/// tasks. It must then wake its task before it returns, not later. In
+/// [`coop::look`](crate::coop::look) callers take a pending poll without a wake for a
+/// stream that has no input, so a source that remembers its readiness asks the system there,
+/// see [`coop::looks`](crate::coop::looks).
+/// An HTTP client that reuses a connection on that evidence could take old bytes for its
+/// next response.
 pub trait AsyncRead: Send {
     /// Wait for bytes, read some and return their number, which can be less than the
     /// buffer holds. Zero means the end, unless the buffer is empty.
@@ -400,8 +403,9 @@ pub trait AsyncRead: Send {
         dst: &'a mut [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
     /// Append at most `limit` bytes to the vector and return their number. Zero
-    /// means EOF, unless the limit is zero. Dropping the future leaves the
-    /// vector as it was and loses no input that [read](Self::read) would keep.
+    /// means EOF, unless the limit is zero. Existing bytes must be preserved.
+    /// Dropping the future leaves the vector as it was and loses no input that
+    /// [read](Self::read) would keep; `Interrupted` also leaves it unchanged.
     ///
     /// Sockets take memory only once input has arrived, and only for what has
     /// arrived. A connection that waits like this holds no buffer. The default
@@ -455,8 +459,17 @@ pub trait AsyncWrite: Send {
         &'a mut self,
         parts: &'a [io::IoSlice<'a>],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
-        let first = parts.iter().find(|part| !part.is_empty());
-        self.write(first.map_or(&[], |part| part))
+        async move {
+            let first = parts
+                .iter()
+                .find(|part| !part.is_empty())
+                .map_or(&[][..], |part| &**part);
+            let n = self.write(first).await?;
+            if n > first.len() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(n)
+        }
     }
     /// Whether [write_vectored](Self::write_vectored) takes more than one buffer
     /// at once. If not, it is better to copy small parts together. Wrappers must
@@ -644,7 +657,10 @@ macro_rules! byte_stream {
             /// Like `write` from several buffers, one after the other.
             pub async fn write_vectored(&mut self, src: &[io::IoSlice<'_>]) -> io::Result<usize> {
                 self.0
-                    .write_with(|mut socket| socket.write_vectored(src))
+                    .write_with(|mut socket| match src {
+                        [part] if !part.is_empty() => socket.write(part),
+                        _ => socket.write_vectored(src),
+                    })
                     .await
             }
         }

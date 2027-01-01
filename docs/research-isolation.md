@@ -1,12 +1,12 @@
 # What should end with a connection?
 
-**Try next: one owner at accept, one shared `Scope`, no waiting for capacity.**
-Disconnect must end the work, not just close admission. In the test, close alone
-left 128 tasks and 16 MiB charged; the owner's cancellation sweep drained both
-without runtime shutdown. A running blocking job still held its place and bytes
-until it returned. That distinction matters more than the cost: **five extra
-allocations to open, none extra per warm serial submission** (run, below).
-This is a proposal for the owner, not a new API or a change to defaults.
+**Trial only: one owner at accept, one shared `Scope`, no waiting for capacity.**
+The [default proposal was withdrawn](accept-scope.md): disconnect does not end
+independent detached work, and there is no hard connection deadline. In the
+opt-in trial, close alone left 128 tasks and 16 MiB charged; the owner's sweep
+drained both without runtime shutdown. A running blocking job still held its
+place and bytes until it returned. Opening all four limits cost **five extra
+allocations, none extra per warm serial submission** (run, below).
 
 ## What would rule each design out?
 
@@ -21,7 +21,7 @@ then healthy p99 and blocked-worker help, then CPU/goodput, then extra machinery
 | A burst can exceed a hard bound before feedback | Adaptive credits or priorities alone. Could save wasted work but adds feedback and scheduling policy. Revisit above hard caps if useful throughput collapses. | reject |
 | We cannot tell what cancelling will free or undo | Cancel the largest holder under pressure. Could rescue neighbours; needs continuous attribution and application semantics. Revisit for explicitly cancellable, side-effect-free work. | reject |
 
-## Proposed contract (inference)
+## Trial contract (inference, not defaults)
 
 - At accept, reserve under the server ceiling before TLS. Keep the existing
   backlog policy; after a validated HTTP/1 request use a bounded 503 and close
@@ -34,7 +34,8 @@ then healthy p99 and blocked-worker help, then CPU/goodput, then extra machinery
   threads for others if that pool is otherwise idle. Age is a trial of three
   five-minute request windows, not a measured optimum. Keep shorter stage,
   idle and request deadlines; cap each by remaining age, send GOAWAY before
-  expiry. Test long downloads and upgrades separately before choosing defaults.
+  expiry. The hard cutoff was not kept as a default; long downloads and
+  upgrades would still need separate coverage for an opt-in form.
 - Take bytes **before** growth, transfer the charge with the backing storage
   through replies and cleanup. Reject on any failed try; unwind earlier charges.
   Do not count a slice length, a body hint, arbitrary user heap or TLS as covered.
@@ -118,11 +119,11 @@ Pins from [Cargo.lock](../Cargo.lock) and [the baseline](../perf/baseline/Cargo.
 
 ## Next cost and gate (proposal)
 
-After [replacement and the owner decision](plan.md#planned-and-not-started), keep
-`Scope::close` intact. Add a private owner, fallible job submission returning the
-unrun closure and a drain signal, then wire the driver, stream resets and buffer
-owners. One timer and three rooms per live connection, no timer per spawn.
-No new public knob in this trial. Prove no entry after end and conservation
+If an [opt-in form](accept-scope.md) is pursued after replacement, keep
+`Scope::close` intact. The trial design uses a private owner, fallible job
+submission returning the unrun closure, and a drain signal wired to the driver,
+stream resets and buffer owners. One timer and three rooms per opted-in
+connection, no timer per spawn. No new public knob in this trial. Prove no entry after end and conservation
 across reservation, rejection, cancellation and last drop; model concurrent expiry,
 disconnect and pool refusal. Timer service, terminating user code and kernel
 completion remain assumptions. The tests above are not proofs.

@@ -744,7 +744,7 @@ Neither the six assignments nor the ten rounds are independent host samples;
 the estimate assumes exchangeability and may not transfer to other runner
 pools. It is not the observed failure rate of unchanged builds.
 
-**Prospective rule for a separately approved screen, not this pilot.** Keep
+**Proposal for future screens only; neither verdict is changed.** Keep
 1.20 but confirm a host cap crossing in a second independently built and
 rotated block on that host; a disagreement is undecided, never a pass. Retain
 the architecture median rule. On the fixed calibration mix the independent
@@ -845,3 +845,41 @@ combination is enough for the micro gate, not for adopting the candidate.
    candidate screen with those same immutable revisions and the original
    15-cell rules. Check the other 14 cells again; their historical passes
    do not transfer to the repaired revision.
+
+### Passing screen and integration
+
+Under the unchanged rules both pilots passed 3/3 ([calibration](https://github.com/mkusaka/ritsu/actions/runs/53134597485),
+[candidate](https://github.com/mkusaka/ritsu/actions/runs/53136951755)). The
+[full calibration](https://github.com/mkusaka/ritsu/actions/runs/53139430200)
+and [repaired candidate](https://github.com/mkusaka/ritsu/actions/runs/53148212025)
+each passed 15/15. The screened revisions were `32f659d0` against `317bd740`.
+Four-byte throughput rose 5.4% on x64 and 11.8% on ARM64. The 64 KiB fragment
+p99 was 1.012× median and 1.075× worst on x64, 1.011× and 1.049× on ARM64.
+Only one EPYC 7763 host ran that cell in the passing candidate screen; its
+p99 ratio was 0.732. The old miss still stands and its cause is unknown.
+In the old calibration, unchanged builds crossed the 20% single-host cap in
+5 of 24 relabelings on that CPU, not 5 of 24 independent trials. This
+motivates the future proposal above, not a rule change. The screen may miss
+p99 losses below 7% and does not measure contention between server workers.
+
+The merge of `04394199` keeps the measured paths. Repeating the same ARM64
+micro check against `32f659d0` with separate stable 1.101.0 builds preserved
+four 16 KiB reads plus 32 bytes, one 65,546-byte write, one flush, one poll
+and zero wakes for a ready message. Depth four still takes 17 reads, four
+writes and flushes, and one poll with zero wakes, with identical reply bytes
+and order. At 512 counted plus four warm messages, `strace` saw 2,193
+successful receives before and 2,193–2,194 after, with 516 writes and exact
+byte totals in all trials. Read retries varied on both builds.
+
+| Trial | Fragment Ir/message before → after (early, late) | Four-byte train Ir/message before → after (early, late) |
+| --- | --- | --- |
+| 1 | (66,492, 61,260) → (64,058, 67,399) | (2,112, 2,144) → (2,103, 2,126) |
+| 2 (reverse measurement order) | (63,826, 67,514) → (62,042, 68,026) | (2,093, 2,126) → (2,121, 2,123) |
+| 3 | (67,019, 66,534) → (63,959, 66,714) | (2,112, 2,128) → (2,110, 2,096) |
+
+Trials 1 and 2 have over 5% fragment slope drift on at least one arm.
+The stable paired trial gives +0.27% fragment instructions, and the small
+train's median late count moves from 2,128 to 2,123 (−0.24%). This is within
+the observed micro-check noise, not a new hosted timing result. The main
+change to `again` applies to expiry retries; the ready-path check does not
+compare those schedules. No new timing screen was run for this merge.

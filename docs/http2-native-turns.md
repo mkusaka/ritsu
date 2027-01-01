@@ -92,10 +92,11 @@ position; instead the run loop rearms only when the step has no work left.
 
 An earlier alarm can wake the driver but cannot expire a later deadline.
 Every turn checks the clock. Replace a spent alarm or one later than the
-new minimum of the next one-second tick, frame/idle deadline and shutdown
-grace. Refresh the registration on a waker change. A virtual-clock test
-checks the original wake at 1000 ms and a new 7 ms grace. These are tests,
-not a proof of async wake delivery or evidence about CPU or p99.
+new minimum of the next one-second tick, frame/idle deadline, protocol-stream
+limits and shutdown grace. Refresh the registration on a waker change.
+Virtual-clock tests check the original wake at 1000 ms, a new 7 ms grace and
+[staggered protocol-stream alarms at 50 and 70 ms](http-deadlines.md#independent-deadline-review).
+These are tests, not a proof of async wake delivery or evidence about CPU or p99.
 
 ## Ready upload bursts
 
