@@ -313,16 +313,20 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 continue;
             }
             let (limit, scan) = wait::scan(permit, &self.config);
-            let read = async {
-                while wait::refill(&head, parser.is_partial()) {
-                    if self.io.fill().await? == 0 {
-                        return Err(Error::UnexpectedEof);
+            let result = if head.is_some() {
+                Ok(Ok(head))
+            } else {
+                timeout(limit, async {
+                    while wait::refill(&head, parser.is_partial()) {
+                        if self.io.fill().await? == 0 {
+                            return Err(Error::UnexpectedEof);
+                        }
+                        head = self.parse_head(parser)?;
                     }
-                    head = self.parse_head(parser)?;
-                }
-                Ok(head)
+                    Ok(head)
+                })
+                .await
             };
-            let result = timeout(limit, read).await;
             match wait::scanned(scan, result, Error::Timeout("request head"))? {
                 wait::Scanned::Idle(next) => permit = next,
                 wait::Scanned::Parsed(head, parsed) => return Ok(Some((head, parsed))),
@@ -349,8 +353,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.head_only = head.method == Method::Head;
         self.keep_alive = head.wants_keep_alive();
         self.expect = head.version == Version::Http11
-            && head.headers.contains("expect")
-            && !self.body.is_done();
+            && !self.body.is_done()
+            && head.headers.contains("expect");
         self.sending = Sending::NotStarted;
         self.failure = None;
     }
@@ -611,6 +615,9 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         drain: wait::Drain,
         mut left: u64,
     ) -> Result<Option<wait::Head>, Error> {
+        if self.body.remaining() == Some(0) {
+            return Ok(wait::resume(drain, true, self.shutdown.is_cancelled()));
+        }
         let drained = timeout(wait::drain_limit(&drain, &self.config), async {
             loop {
                 if let Some(reuse) = self.io.drain_body(&mut self.body, &mut left)? {
@@ -698,8 +705,10 @@ struct Desk<S> {
 }
 impl<S> Desk<S> {
     fn settle(&self, slot: Slot<Box<Core<S>>>) {
-        self.core.lock().unwrap().settle(slot);
-        self.returned.notify_one();
+        let waiting = self.core.lock().unwrap().settle(slot);
+        if waiting {
+            self.returned.notify_one();
+        }
     }
 
     /// Wait for the exchange to end. None if it took the stream.
@@ -709,11 +718,43 @@ impl<S> Desk<S> {
             match slot {
                 Slot::Returned(core) => return Some(core),
                 Slot::Taken => return None,
-                Slot::Lent => (),
+                // The same lock armed the handoff; Notify keeps an early signal.
+                Slot::Lent | Slot::Waiting => (),
             }
             self.returned.notified().await;
         }
     }
+}
+
+#[test]
+fn the_desk_signals_only_after_collection_arms_the_handoff() {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
+    let desk = Desk::<()> {
+        core: Mutex::new(Slot::Lent),
+        returned: Notify::new(),
+    };
+    desk.settle(Slot::Taken);
+    ritsu::LocalExecutor::new().run_until(async {
+        {
+            let mut signal = pin!(desk.returned.notified());
+            poll_fn(|cx| {
+                assert!(signal.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        }
+        assert!(desk.collect().await.is_none());
+
+        let mut collect = pin!(desk.collect());
+        poll_fn(|cx| {
+            assert!(collect.as_mut().poll(cx).is_pending());
+            desk.settle(Slot::Taken);
+            assert!(matches!(collect.as_mut().poll(cx), Poll::Ready(None)));
+            Poll::Ready(())
+        })
+        .await;
+    });
 }
 
 /// A request together with the right to answer it.

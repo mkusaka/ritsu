@@ -96,6 +96,14 @@ A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct fa
 
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 
+No alarm is needed for a ready operation with a known absolute system deadline.
+[Deferring its construction](websocket-cost.md#cut-2-a-ready-absolute-timeout-does-not-need-a-timer)
+removed about 260 timer instructions from a short WebSocket echo, not 260
+instructions of registration work: ready operations already did not enroll.
+Keep the clock identity and initial time sample if they can change during
+poll, and preserve the final operation-first attempt. Counts do not decide
+CPU or tail latency.
+
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.
 Count reports even without waiters. Another waiter's clear is not evidence
@@ -198,6 +206,21 @@ Count driver returns separately from task polls: [two event batches per poll](re
 | [Bun](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/event_loop/DeferredTaskQueue.rs) | A streamed write goes out at the end of the turn, unless the buffer is full or the program flushes |
 
 Separate receiving bytes from acting on them. A [header in a short read's spare space](http2-native-turns.md#ready-upload-bursts) saved a receive without moving the point where the driver collects credit. Readiness alone does not mean two pages can be decoded in the same turn.
+
+A proved terminal boundary can also avoid preparing for a wait. In
+[HTTP/1.1](http1-request-cost.md#cut-1-no-watchdog-for-an-already-complete-head-or-fixed-body),
+a parsed head and the end of a fixed body need no timer; a partial head or
+unfinished body does. Count timer construction separately from registration
+and compare whole-server CPU and p99 before adopting: changing pipeline depth
+alone substantially changed the instruction gap against Hyper.
+
+Batching ready I/O is not the same as running more application code before
+committing earlier output. In [HTTP/1.1](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler),
+read-ahead cannot guarantee that the next handler will return, even on its
+first poll. Keep the earlier flush before entering it. A loan that comes
+back before collection starts needs no notification; have the same lock
+record both the intent to wait and the settlement so a genuinely pending
+collector cannot miss the signal.
 
 **Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
 Neither may weaken what a completed call promises today.

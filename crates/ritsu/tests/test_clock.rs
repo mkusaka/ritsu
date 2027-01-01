@@ -102,6 +102,26 @@ fn manual_time_reaches_every_kind_of_timer() {
 }
 
 #[test]
+fn relative_timeout_counts_time_in_the_first_poll() {
+    let clock = TestClock::new();
+    clock.enter(|| {
+        let mut limited = std::pin::pin!(timeout(
+            MS,
+            std::future::poll_fn(|_| {
+                clock.advance(MS);
+                std::task::Poll::<()>::Pending
+            })
+        ));
+        assert_eq!(
+            limited
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            std::task::Poll::Ready(Err(Elapsed))
+        );
+    });
+}
+
+#[test]
 fn a_fractional_advance_is_not_counted_again_when_parking() {
     bounded(|| {
         let clock = TestClock::new();

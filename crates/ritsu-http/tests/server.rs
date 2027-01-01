@@ -197,6 +197,7 @@ fn ready_pipeline_wins_even_with_no_wait_budget() {
     limits.header_timeout = Duration::ZERO;
     limits.body_total_timeout = Duration::ZERO;
     limits.body_timeout = Duration::ZERO;
+    limits.drain_timeout = Duration::ZERO;
     let input = "POST /a HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nxGET /b HTTP/1.1\r\nHost: a\r\n\r\n";
     let (text, result) = run(Script::text(input), limits, echo);
     result.unwrap();
@@ -313,6 +314,8 @@ fn continue_is_sent_only_when_the_body_is_wanted() {
     assert_eq!(run(old, config(), echo).0, last("/a:hi"));
     let other = Script::text(&head.replace("100-continue", "magic"));
     assert!(run(other, config(), echo).0.starts_with("HTTP/1.1 417 "));
+    let empty = Script::text(&head.replace("100-continue", "magic").replace(": 2", ": 0"));
+    assert_eq!(run(empty, config(), echo).0, ok("/a:"));
 }
 
 #[test]
@@ -723,6 +726,36 @@ fn dropping_the_connection_drops_the_handler() {
         assert!(ritsu::time::timeout(limit, serving).await.is_err());
     });
     assert_eq!((drops.load(Ordering::Relaxed), output.text().len()), (1, 0));
+}
+
+#[test]
+fn an_exchange_that_ends_on_another_thread_always_returns() {
+    // The end races with the wait that asks for its signal.
+    const COUNT: usize = 300;
+    let (lend, lent) = std::sync::mpsc::channel::<Exchange<Script>>();
+    let worker = std::thread::spawn(move || {
+        for mut exchange in lent {
+            within(exchange.respond(Response::new(Status::OK).body("a"))).unwrap();
+        }
+    });
+    let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n";
+    let (text, result) = run(Script::text(&input.repeat(COUNT)), config(), |exchange| {
+        lend.send(exchange).unwrap();
+        std::future::ready(Ok(()))
+    });
+    result.unwrap();
+    assert_eq!(text, ok("a").repeat(COUNT));
+    drop(lend);
+    worker.join().unwrap();
+
+    let (text, _) = run(Script::text(input), config(), |exchange| {
+        std::thread::spawn(move || {
+            let _exchange = exchange;
+            panic!("away from its handler");
+        });
+        std::future::ready(Ok(()))
+    });
+    assert!(text.starts_with("HTTP/1.1 500 "), "{text}");
 }
 
 #[test]

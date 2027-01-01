@@ -188,6 +188,12 @@ fn malformed() -> Vec<(Vec<u8>, ParseError)> {
             ConflictingContentLength,
         ),
         (post("Content-Length: +1\r\n\r\n"), InvalidContentLength),
+        (
+            post(
+                "Example: ok\r\nTRANSFER-ENCODING:\r\nExample: value\r\ncOnTeNt-LeNgTh: +1\r\n\r\n",
+            ),
+            InvalidContentLength,
+        ),
         (post("Content-Length: -1\r\n\r\n"), InvalidContentLength),
         (post("Content-Length: 0x1\r\n\r\n"), InvalidContentLength),
         (post("Content-Length: 1 1\r\n\r\n"), InvalidContentLength),
@@ -597,13 +603,28 @@ fn dated_response_supplies_only_a_missing_date() {
         }
         let mut wire = Vec::new();
         encode_dated_response(&mut wire, Status::OK, &headers, BodyLength::Fixed(0), None).unwrap();
+        assert!(wire.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(wire.ends_with(b"Content-Length: 0\r\n\r\n"));
         let (_, head) = ResponseParser::new(Limits::default()).parse(&wire).unwrap();
         let head = head.unwrap();
         let actual = head.headers.get_only("date").unwrap();
         assert_eq!(actual.len(), date.len());
         if supplied {
             assert_eq!(actual, date);
+            // The prepared line of 200 replaces no other status.
+            for status in (100..=599).filter_map(Status::new) {
+                let (mut dated, mut plain) = (Vec::new(), Vec::new());
+                encode_dated_response(&mut dated, status, &headers, BodyLength::Fixed(0), None)
+                    .unwrap();
+                encode_response(&mut plain, status, &headers, BodyLength::Fixed(0), None).unwrap();
+                assert_eq!(dated, plain);
+            }
         }
+        let before = wire.clone();
+        headers.append("Content-Length", "1").unwrap();
+        encode_dated_response(&mut wire, Status::OK, &headers, BodyLength::Fixed(0), None)
+            .unwrap_err();
+        assert_eq!(wire, before);
     }
 }
 

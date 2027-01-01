@@ -4562,6 +4562,73 @@ have no result yet. Proofs, bounded models, tests and timings are kept apart on 
 Next: do the smoke jobs and then the screens of exactly this candidate meet the
 [replacement conditions](task-core.md#conditions-for-replacing-the-present-core)?
 
+## WebSocket echo cost
+
+2026-12-31 — Server-only Linux arm64 counts put a 4-byte binary echo at
+3,356 instructions/message versus 1,775 for Tokio/Tungstenite. The verified
+short mask append skips its empty block iterator; system absolute timeouts
+build the same timer only after Pending. The staged late slopes are
+3,356 → 3,270 → 3,034 Ir/message. Text, four fragments and payloads up to 64 KiB
+were also counted. The [function ranks and HTTP/1.1 follow-ups](websocket-cost.md)
+separate codec, I/O, allocation and timer state; some large-message samples
+are sensitive to the read boundary. The WebSocket codec specification and
+trusted whole-block iterator contract are unchanged; timeout selection still
+trusts the transport's pending/cancellation rules and the underlying clock.
+
+No throughput, CPU or p99 gain has been established. Next run the paired
+[free-runner screen](websocket-cost.md#deciding-screen-on-free-linux-runners)
+with a matched control on x64 and ARM64, keeping the interrupted-close repair
+on both arms if it is included.
+
+## HTTP/1.1 request cost
+
+2026-12-31 — The [server-only instruction ranks](http1-request-cost.md) put
+one serial GET/empty reply at 9,779 versus 7,625 for Hyper/Tokio on Linux
+ARM64; the 32-request train gives 8,008 versus 4,169. At 30 ordinary fields
+Hyper performs more name conversion and allocation, and that instruction
+comparison reverses. Three cuts leave complete heads and exhausted fixed
+bodies out of waits, avoid redundant packed-field passes, and prepare the
+common status and zero body length. The combined late slope is 8,545 for the
+one-field GET and 34,084 versus 35,951 at 30 fields. Some intermediate slopes
+are unstable; these are work counts, not CPU or latency results.
+
+`python3 -B scripts/run-proofs.py crates/ritsu-http-proto/proofs/framing.rs
+crates/ritsu-http/proofs/http_server.rs` checks the fixed end, packed-list
+suffix, and length emission in context. The dated status adapter and peer
+waits have wire/corpus and scripted peer tests; proofs still assume the
+allocator, the transport poll contracts and the wall clock. Next use the
+[paired free screen](http1-request-cost.md#what-stays-and-what-decides) to
+choose whether to land the cuts; keep all slow-peer deadlines and stop if the
+duplicate drifts.
+
+## HTTP/1.1 serial and train shape
+
+2026-12-31 — [The follow-up](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler)
+separates the one-request and 32-request shapes. The measured Hyper builder
+has pipeline flush deferral off. Do not adopt that option: a completed reply
+must be flushed before a later handler or input wait. The candidate instead
+uses a scalar socket write for one slice, clocks the write/flush deadlines
+from their existing pacing samples, and only signals exchange return after
+collection has armed the wait. The number of ready writes and flushes is not
+cut. No parser, corpus, reuse gate or output-retention policy changed. The
+boxed-handler trial was reverted: `cargo +stable test --locked -p ritsu-http
+--test idle_memory -- --nocapture` reported 15,728 live idle bytes per HTTP/1.1
+connection with the trial, 15,209 without it, and 15,224 at the matched control.
+This is an allocation count, not timing.
+
+`python3 -B scripts/run-proofs.py crates/ritsu-http/proofs/http_server.rs
+crates/ritsu-http-proto/proofs/framing.rs` passes (57 and 291 verified,
+respectively). The shared handoff steps cover both settlement orders; the
+proof trusts the mutex and sticky notification contract. Existing output
+cursor and framing checks still trust the I/O and clock boundaries. Stable
+`ritsu-http` peer replay (`server_cuts`, `fuzz_server`), `ritsu-http-proto`
+`corpus`, and the flush-before-handler and partial-write tests passed. These
+are separate from the proof. The new paired screen retains the old control
+cells, adds explicit serial and train cells, and records separate ARM64
+Callgrind and syscall samples. No post-cut ratio, throughput or p99 has been
+measured. Next: run the screen and test the per-function predictions against
+a stable same-fixture control, not historical totals.
+
 ## 2026-12-31 — How long a hostile client can hold a connection
 
 The time after an overload is no longer a list of cases: a [model](system-models.md) picks
@@ -4612,3 +4679,15 @@ negative control and traced a fuzz timeout to the scripted peer. The first
 [screen under the revised rule](http2-shape.md) passed 27 cells and left
 all three burst100-paced metrics undecided. The repeat must be judged with
 that run; neither times the merge with newer main.
+
+## HTTP/1.1 integration and screen history
+
+The [planted-fault review](http1-request-cost.md#review-with-planted-faults)
+found tests for 29 of 30 faults on the candidate. This is test evidence, not
+an extension of the proof. The surviving fault cannot be distinguished by
+moving the test clock within one poll.
+
+Two earlier request-cost screens had no verdict and a third failed under its
+original rule. The [repeatable paired screen](http1-request-cost.md#what-stays-and-what-decides)
+still needs a matched ancestral control for the candidate. The instruction
+counts do not establish the 1.10× Hyper target for the train.
