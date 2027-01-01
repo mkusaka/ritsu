@@ -240,36 +240,38 @@ impl Chunk {
         }
     }
 
-    /// Write or flush once, for at most `limit` since the last progress. Return
-    /// None if the limit passed. Dropping the future keeps the start of the
-    /// wait. Pass the result to [`Outbound::sent`] without suspending.
-    pub(crate) async fn send<W: AsyncWrite>(
+    /// Write or flush once, for at most `limit` since the last progress.
+    /// `finish` receives None if the limit passed. A dropped wait keeps its start.
+    pub(crate) async fn send<W: AsyncWrite, T>(
         &mut self,
         writer: &mut W,
         limit: Option<Duration>,
-    ) -> Option<io::Result<Sent>> {
-        let Some(limit) = limit else {
-            return Some(self.step(writer).await);
+        finish: impl FnOnce(&mut Self, Option<io::Result<Sent>>) -> T + Send,
+    ) -> T {
+        let result = if let Some(limit) = limit {
+            waits::arm(&mut self.deadline, limit, Instant::now);
+            loop {
+                // Each connection keeps room for this. Two steps one after the other share
+                // their memory, which `attempt` cannot do.
+                let mut result = timeout_at(self.deadline, self.step(writer)).await.ok();
+                if result.is_none() {
+                    result = again(|| self.step(writer)).await;
+                }
+                // A caller that was away until now gives the peer one more chance.
+                if !waits::retry_write(
+                    &mut self.deadline,
+                    &mut self.late,
+                    result.is_some(),
+                    CHANCE,
+                    Instant::now,
+                ) {
+                    break result;
+                }
+            }
+        } else {
+            Some(self.step(writer).await)
         };
-        waits::arm(&mut self.deadline, limit, Instant::now);
-        loop {
-            // Each connection keeps room for this. Two steps one after the other share
-            // their memory, which `attempt` cannot do.
-            let mut result = timeout_at(self.deadline, self.step(writer)).await.ok();
-            if result.is_none() {
-                result = again(|| self.step(writer)).await;
-            }
-            // A caller that was away until now gives the peer one more chance.
-            if !waits::retry_write(
-                &mut self.deadline,
-                &mut self.late,
-                result.is_some(),
-                CHANCE,
-                Instant::now,
-            ) {
-                return result;
-            }
-        }
+        finish(self, result)
     }
 }
 
@@ -340,6 +342,58 @@ fn ping_and_message_deadlines_do_not_move_the_idle_limit() {
 }
 
 #[test]
+fn buffered_data_resets_its_wait_but_interleaved_control_does_not() {
+    let config = Config::default();
+    let mut out = Outbound::new(Role::Server, &config);
+    // One byte of a fragmented UTF-8 scalar, masked with a zero key.
+    let mut inbound = Inbound::new(Role::Server, &config, b"\x01\x81\0\0\0\0\xe2".to_vec());
+    assert!(matches!(inbound.step(&mut out), Step::Again));
+    let waited = Duration::from_secs(1);
+    inbound.waited = waited;
+    // Ping, final continuation, then a separate empty binary message in one read.
+    inbound.input.bytes = b"\x89\x80\0\0\0\0\x80\x82\0\0\0\0\x82\xac\x82\x80\0\0\0\0".to_vec();
+    inbound.input.start = 0;
+    assert!(matches!(inbound.step(&mut out), Step::Again));
+    assert!(out.pending());
+    assert_eq!(inbound.waited, waited);
+    assert!(matches!(inbound.step(&mut out), Step::Message(Message::Text(text)) if text == "€"));
+    assert_eq!(inbound.waited, Duration::ZERO);
+    assert!(
+        matches!(inbound.step(&mut out), Step::Message(Message::Binary(bytes)) if bytes.is_empty())
+    );
+    assert!(matches!(inbound.step(&mut out), Step::NeedInput));
+}
+
+#[test]
+fn large_buffered_message_charges_headers_but_not_payload() {
+    let config = Config::default();
+    let mut out = Outbound::new(Role::Server, &config);
+    let mut wire = Vec::new();
+    let mut encoder = crate::frame::Encoder::new(Role::Client);
+    let payload = vec![7; TURN];
+    for part in 0..4 {
+        let opcode = if part == 0 {
+            Opcode::Binary
+        } else {
+            Opcode::Continuation
+        };
+        encoder
+            .encode(part == 3, opcode, &payload, Some([0; 4]), &mut wire)
+            .unwrap();
+    }
+    let mut inbound = Inbound::new(Role::Server, &config, wire);
+    for end in 1..=4 {
+        assert!(matches!(inbound.step(&mut out), Step::Again));
+        assert_eq!(inbound.input.start, end * TURN);
+        assert_eq!(inbound.work, end * 8);
+    }
+    assert!(
+        matches!(inbound.step(&mut out), Step::Message(Message::Binary(bytes)) if bytes == payload.repeat(4))
+    );
+    assert_eq!(inbound.work, 32);
+}
+
+#[test]
 fn interruption_does_not_renew_a_stalled_write_or_flush() {
     struct Interrupted;
     impl AsyncWrite for Interrupted {
@@ -360,7 +414,10 @@ fn interruption_does_not_renew_a_stalled_write_or_flush() {
                 late: true,
                 ..Chunk::empty()
             };
-            assert!(chunk.send(&mut Interrupted, Some(CHANCE)).await.is_none());
+            assert!(chunk
+                .send(&mut Interrupted, Some(CHANCE), |_, result| result)
+                .await
+                .is_none());
         }
     });
 }
@@ -461,10 +518,17 @@ impl Outbound {
     /// Accept a whole message or nothing.
     pub(crate) fn queue(&mut self, payload: Payload<'_>) -> Result<(), Error> {
         self.has_room()?;
+        self.queue_checked(payload)
+    }
+
+    /// Append immediately after `has_room` succeeded, without an intervening state change.
+    pub(crate) fn queue_checked(&mut self, payload: Payload<'_>) -> Result<(), Error> {
         let bytes = payload.as_bytes();
-        let frames = outgoing::needed(bytes.len(), self.fragment_size);
         // The only step that can fail comes before the first change.
-        self.reserve_keys(frames)?;
+        if self.role == Role::Client {
+            self.keys
+                .reserve(outgoing::needed(bytes.len(), self.fragment_size))?;
+        }
         let opcode = match payload {
             Payload::Text(_) => Opcode::Text,
             Payload::Binary(_) => Opcode::Binary,
@@ -473,13 +537,6 @@ impl Outbound {
             .append(&mut self.keys.0, bytes, self.fragment_size, opcode);
         self.accepted += 1;
         Ok(())
-    }
-
-    fn reserve_keys(&mut self, count: usize) -> io::Result<()> {
-        match self.role {
-            Role::Client => self.keys.reserve(count),
-            Role::Server => Ok(()),
-        }
     }
 
     /// Prepare the next frames if the chunk is finished. Return whether there is
@@ -498,9 +555,11 @@ impl Outbound {
             outgoing::Next::Idle => return Ok(false),
             outgoing::Next::Load => {}
         }
-        if let Err(error) = self.reserve_keys(self.frames.pongs.len() + 2) {
-            self.halt(Stop::Io(error.kind()));
-            return Err(error.into());
+        if self.role == Role::Client {
+            if let Err(error) = self.keys.reserve(self.frames.pongs.len() + 2) {
+                self.halt(Stop::Io(error.kind()));
+                return Err(error.into());
+            }
         }
         let mut bytes = chunk.recycle();
         // Do not keep the memory of an unusually large message.
@@ -542,6 +601,15 @@ impl Outbound {
         self.usable()
     }
 
+    pub(crate) fn first_flush(&mut self, chunk: &mut Chunk, done: bool) -> bool {
+        chunk.first_flush(
+            done,
+            self.send_timeout.is_some(),
+            &mut self.delivered,
+            &mut self.close_sent,
+        )
+    }
+
     /// Give up on output. The first reason stays.
     pub(crate) fn halt(&mut self, stop: Stop) {
         if self.shutdown.halt(stop) {
@@ -557,6 +625,11 @@ impl Outbound {
         let least = Instant::now().checked_add(LEAVE);
         self.shutdown
             .decide(outcome, least, self.closing.deadline());
+    }
+
+    #[inline]
+    pub(crate) fn is_closing(&self) -> bool {
+        self.frames.closing
     }
 
     /// The limit on output, once either side started to close.
@@ -583,8 +656,8 @@ impl Outbound {
         self.closing.start(self.close_timeout, Instant::now);
     }
 
-    fn apply(&mut self, event: Event) -> Option<Message> {
-        let (message, started) = self.frames.apply(
+    fn apply_control(&mut self, event: Event) {
+        let (_, started) = self.frames.apply(
             event,
             self.stopped(),
             &mut self.shutdown.peer_closed,
@@ -593,7 +666,6 @@ impl Outbound {
         if started {
             self.arm_close();
         }
-        message
     }
 }
 
@@ -604,6 +676,10 @@ pub(crate) struct Input {
     /// Bytes to ask for at once.
     limit: usize,
 }
+
+/// Received bytes other than payload of data messages in one turn of the task. They
+/// stand for the number of frames, which can be far more than payload explains.
+const TURN: usize = 16 * 1024;
 
 /// Memory that stays while a connection waits, enough for short messages.
 const IDLE: usize = 1024;
@@ -626,6 +702,8 @@ pub(crate) struct Inbound {
     input: Input,
     keepalive: waits::KeepAlive,
     message_timeout: Option<Duration>,
+    /// Bytes counted towards [`TURN`].
+    work: usize,
     /// How long receives and blocked sends that read waited for the rest of the
     /// current frame or message.
     waited: Duration,
@@ -666,6 +744,7 @@ impl Inbound {
                 idle: config.idle_timeout,
             },
             message_timeout: config.message_timeout,
+            work: 0,
             waited: Duration::ZERO,
             probed: false,
             inbox: VecDeque::new(),
@@ -673,6 +752,15 @@ impl Inbound {
             read_ahead: config.read_ahead,
             ended: None,
         }
+    }
+
+    /// Before each step. Many small frames in one read end the turn as well.
+    async fn checkpoint(&mut self) {
+        if self.work >= TURN {
+            self.work = 0;
+            ritsu::coop::yield_now().await;
+        }
+        ritsu::coop::checkpoint().await;
     }
 
     fn take(&mut self) -> Option<Message> {
@@ -693,7 +781,7 @@ impl Inbound {
         }
     }
 
-    fn unfinished(&self) -> bool {
+    pub(crate) fn unfinished(&self) -> bool {
         !self.decoder.is_idle()
     }
 
@@ -720,7 +808,7 @@ impl Inbound {
         let mut progress = false;
         let mut may_read = true;
         while self.reads_ahead() && matches!(out.shutdown.phase(), Phase::Open) {
-            ritsu::coop::checkpoint().await;
+            self.checkpoint().await;
             match self.step(out) {
                 Step::Message(message) => {
                     self.inbox_bytes += cost(&message);
@@ -728,7 +816,7 @@ impl Inbound {
                 }
                 Step::Again => {}
                 Step::NeedInput => {
-                    // As in `advance`, a close has a deadline of its own.
+                    // As in `wait_for_input`, a close has a deadline of its own.
                     let expired = waits::ahead_expired(
                         out.frames.closing,
                         self.unfinished(),
@@ -765,16 +853,31 @@ impl Inbound {
         if *start == bytes.len() {
             return Step::NeedInput;
         }
-        match self.decoder.buffered(bytes, start) {
+        // A large read or handshake suffix must not bypass the turn check.
+        let end = bytes.len().min(*start + TURN);
+        let given = self.decoder.gathered() + (end - *start);
+        let event = self.decoder.buffered(&mut bytes[..end], start);
+        let payload = match &event {
+            Ok(Some(Event::Message(message))) => Payload::from(message).as_bytes().len(),
+            Ok(_) => self.decoder.gathered(),
+            Err(_) => given,
+        };
+        // What the step took and did not turn into payload.
+        self.work += given.saturating_sub(payload + (end - *start));
+        match event {
+            Ok(Some(Event::Message(message))) => {
+                // Delivery proves the decoder is between messages, even with unread input.
+                self.waited = Duration::ZERO;
+                Step::Message(message)
+            }
             Ok(event) => {
-                // The next one may begin in the same input.
                 if self.decoder.is_idle() {
                     self.waited = Duration::ZERO;
                 }
-                match event.and_then(|event| out.apply(event)) {
-                    Some(message) => Step::Message(message),
-                    None => Step::Again,
+                if let Some(event) = event {
+                    out.apply_control(event);
                 }
+                Step::Again
             }
             Err(error) => {
                 if out.frames.reject(&mut out.shutdown, error) {
@@ -837,16 +940,22 @@ pub(crate) async fn receive<L: Link>(
     inbound: &mut Inbound,
 ) -> Result<Option<Message>, Error> {
     loop {
-        ritsu::coop::checkpoint().await;
+        inbound.checkpoint().await;
         if let Some(message) = inbound.take() {
             return Ok(Some(message));
         }
         let outcome = match link.with_out(|out| out.shutdown.phase()) {
-            Phase::Open => match advance(link, inbound).await {
-                Progress::Message(message) => return Ok(Some(message)),
-                Progress::Again => continue,
-                Progress::End(outcome) => outcome,
-            },
+            Phase::Open => {
+                match link.with_out(|out| inbound.step(out)) {
+                    Step::Message(message) => return Ok(Some(message)),
+                    Step::Again => continue,
+                    Step::NeedInput => {}
+                }
+                match wait_for_input(link, inbound).await {
+                    Some(outcome) => outcome,
+                    None => continue,
+                }
+            }
             Phase::Over(outcome) => return outcome.report(io::Error::from),
             Phase::Ending(outcome, end) => {
                 // Without this a TLS stream looks truncated.
@@ -884,21 +993,10 @@ impl Drop for Stopwatch<'_> {
     }
 }
 
-enum Progress {
-    Message(Message),
-    Again,
-    End(Outcome),
-}
-
-/// Decode buffered input or wait for more.
-async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
-    match link.with_out(|out| inbound.step(out)) {
-        Step::Message(message) => return Progress::Message(message),
-        Step::Again => return Progress::Again,
-        Step::NeedInput => {}
-    }
+/// Wait when there is nothing left to decode. Return an outcome only if input ended.
+async fn wait_for_input<L: Link>(link: &mut L, inbound: &mut Inbound) -> Option<Outcome> {
     if let Some(outcome) = inbound.ended {
-        return Progress::End(outcome);
+        return Some(outcome);
     }
     let now = Instant::now();
     let unfinished = inbound.unfinished();
@@ -917,7 +1015,7 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         )
     });
     if waits::exhausted(&mut inbound.probed, expired) {
-        return Progress::End(expiry);
+        return Some(expiry);
     }
     if expired {
         // The application may have been busy until now, so nothing was sent or
@@ -937,5 +1035,5 @@ async fn advance<L: Link>(link: &mut L, inbound: &mut Inbound) -> Progress {
         Waited::Expired => inbound.probed = expired,
         Waited::Changed => {}
     }
-    Progress::Again
+    None
 }

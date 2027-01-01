@@ -20,7 +20,7 @@ use std::{
         Arc,
     },
     task::Poll,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const SMALL: Shape = Shape {
@@ -261,6 +261,185 @@ fn a_delivered_message_is_not_reported_as_failed() {
         assert!(matches!(rx.recv().await, Err(Error::Eof)));
         assert!(matches!(tx.flush().await, Err(Error::Closed)));
         drop(reader);
+    });
+}
+
+#[test]
+fn send_checks_admission_again_after_a_flush_reads_close() {
+    let mut config = quiet();
+    config.write_buffer = 1;
+    config.close_timeout = Duration::from_secs(1);
+    let (mut peer, mut socket) = server(SMALL, config);
+    run(async {
+        feed(&mut peer, CLOSE).await;
+        socket.queue(&BIG[..]).unwrap();
+        {
+            let mut send = std::pin::pin!(socket.send("not accepted"));
+            assert!(common::poll_times(1, send.as_mut()).await.is_none());
+            // Let the blocked write's slice expire before the peer drains it.
+            sleep(Duration::from_millis(25)).await;
+            assert!(common::poll_times(1, send.as_mut()).await.is_none());
+            let mut bytes = [0; BIG.len() + 6];
+            let (result, drained) =
+                join(send, Transfer::new(&mut bytes[..]).read_exact(&mut peer)).await;
+            assert!(matches!(result, Err(Error::Closed)));
+            drained.unwrap();
+            assert_eq!(&bytes[..4], b"\x82\x7e\x03\xe8");
+            assert_eq!(&bytes[4..4 + BIG.len()], &BIG);
+            assert_eq!(&bytes[4 + BIG.len()..], b"\x88\x00");
+        }
+        assert_eq!(socket.accepted(), 1);
+    });
+}
+
+#[test]
+fn buffered_receive_keeps_the_checkpoint_and_unread_suffix() {
+    let (_peer, end) = pipe(SMALL);
+    let binary = b"\x82\x81\0\0\0\0x";
+    let mut socket = WebSocket::new(end, Role::Server, quiet(), [TEXT, binary].concat()).unwrap();
+    run(async {
+        for _ in 1..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        let first = common::poll_times(1, socket.recv()).await.unwrap().unwrap();
+        assert!(is_text(first));
+        assert!(common::poll_times(1, socket.recv()).await.is_none());
+        let second = common::poll_times(1, socket.recv()).await.unwrap().unwrap();
+        assert_eq!(second, Some(Message::Binary(vec![b'x'])));
+    });
+}
+
+#[test]
+fn ready_flush_keeps_the_checkpoint_and_resumes_after_cancellation() {
+    #[derive(Default)]
+    struct Unbuffered(Vec<u8>);
+    impl AsyncRead for Unbuffered {
+        async fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Unbuffered {
+        async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+    }
+    let mut socket = WebSocket::new(
+        Unbuffered::default(),
+        Role::Server,
+        Config::default(),
+        vec![],
+    )
+    .unwrap();
+    run(async {
+        socket.queue("one").unwrap();
+        // Use the last unit to write; delivery still has a checkpoint and can be cancelled.
+        for _ in 1..ritsu::coop::DEFAULT_BUDGET {
+            ritsu::coop::checkpoint().await;
+        }
+        assert!(common::poll_times(1, socket.flush()).await.is_none());
+        assert_eq!(socket.get_ref().0, b"\x81\x03one");
+        socket.flush().await.unwrap();
+        socket.send("two").await.unwrap();
+        assert_eq!(socket.accepted(), 2);
+        assert_eq!(socket.get_ref().0, b"\x81\x03one\x81\x03two");
+    });
+}
+
+#[test]
+fn a_flush_that_is_pending_first_keeps_its_limit_and_survives_cancellation() {
+    #[derive(Default)]
+    struct Slow {
+        bytes: Vec<u8>,
+        attempts: usize,
+        ready_at: usize,
+    }
+    impl AsyncRead for Slow {
+        async fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Slow {
+        async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        async fn flush(&mut self) -> std::io::Result<()> {
+            self.attempts += 1;
+            if self.attempts < self.ready_at {
+                std::future::pending().await
+            }
+            Ok(())
+        }
+    }
+    const LIMIT: Duration = Duration::from_millis(50);
+    let open = |ready_at| {
+        let mut config = quiet();
+        config.send_timeout = Some(LIMIT);
+        let stream = Slow {
+            ready_at,
+            ..Slow::default()
+        };
+        WebSocket::new(stream, Role::Server, config, vec![]).unwrap()
+    };
+    run(async {
+        // The look before the wait and the wait itself, then the flush after a cancellation.
+        let mut socket = open(3);
+        assert!(common::poll_times(1, socket.send("one")).await.is_none());
+        assert_eq!(socket.get_ref().attempts, 2);
+        socket.flush().await.unwrap();
+        assert_eq!(socket.get_ref().attempts, 3);
+        assert_eq!(socket.get_ref().bytes, b"\x81\x03one");
+
+        let mut socket = open(usize::MAX);
+        let start = Instant::now();
+        assert!(matches!(socket.send("two").await, Err(Error::SendTimeout)));
+        assert!(start.elapsed() >= LIMIT);
+        assert_eq!(socket.get_ref().bytes, b"\x81\x03two");
+    });
+}
+
+#[test]
+fn cancelled_receive_keeps_pumped_bytes_and_retries_the_flush() {
+    #[derive(Default)]
+    struct Buffered {
+        bytes: Vec<u8>,
+        attempts: usize,
+    }
+    impl AsyncRead for Buffered {
+        async fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+    }
+    impl AsyncWrite for Buffered {
+        async fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        async fn flush(&mut self) -> std::io::Result<()> {
+            self.attempts += 1;
+            if self.attempts == 1 {
+                std::future::pending().await
+            } else {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+        }
+    }
+    let mut socket = WebSocket::new(Buffered::default(), Role::Server, quiet(), vec![]).unwrap();
+    run(async {
+        socket.queue("one").unwrap();
+        assert!(common::poll_times(1, socket.recv()).await.is_none());
+        // A slow machine can reach the 1 ms retry within the same poll.
+        assert_ne!(socket.get_ref().attempts, 0);
+        for _ in 0..2 {
+            assert!(
+                matches!(socket.flush().await, Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe)
+            );
+        }
+        assert_eq!(socket.get_ref().attempts, 2);
+        assert_eq!(socket.get_ref().bytes, b"\x81\x03one");
     });
 }
 
@@ -776,5 +955,85 @@ fn endless_interruptions_do_not_extend_a_limit_for_long() {
             });
             assert!(matches!(end.await, Ok(Err(Error::IdleTimeout))));
         });
+    }
+}
+
+/// Input is always ready and output never.
+struct Ready {
+    input: Vec<u8>,
+    taken: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for Ready {
+    async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let rest = &self.input[self.taken.load(Ordering::Relaxed)..];
+        if rest.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        let count = rest.len().min(bytes.len());
+        bytes[..count].copy_from_slice(&rest[..count]);
+        self.taken.fetch_add(count, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl AsyncWrite for Ready {
+    async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        std::future::pending().await
+    }
+    async fn flush(&mut self) -> io::Result<()> {
+        std::future::pending().await
+    }
+}
+
+#[test]
+fn a_turn_takes_less_input_with_many_frames_than_with_much_payload() {
+    let read = Config::default().read_buffer;
+    let empty = b"\0\x80\0\0\0\0";
+    let begin = b"\x02\x80\0\0\0\0";
+    let end = b"\x80\x80\0\0\0\0";
+    let large = [&b"\x82\xff\0\0\0\0\0\x08\0\0\0\0\0\0"[..], &[7; 32 * 16384]].concat();
+    let message = [&begin[..], &empty.repeat(2 * read / empty.len()), end].concat();
+    for (input, small) in [
+        ([&begin[..], &empty.repeat(80_000)].concat(), true),
+        // The messages do not end the turn either.
+        (message.repeat(16), true),
+        (large, false),
+    ] {
+        // A blocked send reads as well, but one slice of time also ends its turn.
+        for sends in [false, true] {
+            let taken = Arc::new(AtomicUsize::new(0));
+            let stream = Ready {
+                input: input.clone(),
+                taken: taken.clone(),
+            };
+            let mut socket = WebSocket::new(stream, Role::Server, quiet(), vec![]).unwrap();
+            let mut most = 0;
+            run(async {
+                let mut work = pin!(async {
+                    if sends {
+                        socket.send("x").await.unwrap();
+                    }
+                    while socket.recv().await.unwrap().is_some() {}
+                });
+                let mut last = 0;
+                poll_fn(|cx| {
+                    assert!(work.as_mut().poll(cx).is_pending());
+                    let now = taken.load(Ordering::Relaxed);
+                    most = most.max(now - last);
+                    last = now;
+                    if now == input.len() || (sends && most > 0) {
+                        return Poll::Ready(());
+                    }
+                    Poll::Pending
+                })
+                .await;
+            });
+            if small {
+                assert!(most <= 2 * read, "{most} {sends}");
+            } else if !sends {
+                assert!(most >= 16 * read, "{most}");
+            }
+        }
     }
 }

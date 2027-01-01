@@ -112,21 +112,25 @@ logic or generated code. Inspect safety comments on every change.
 ### WebSocket mask append
 
 [`append_blocks`](../crates/ritsu-ws/src/frame/mask.rs) is a safe Rust
-`external_body`. For input divisible by 16, assuming successful allocation,
-we trust it to preserve the prefix and append the masked input in order.
-Pinned Verus lacks specifications for `as_chunks`, `FlatMap` and `Vec::extend`.
-Each copied block uses the verified XOR routine; its invocation and iterator
-composition are trusted. The caller proves alignment, phase and tail handling.
+`external_body`. For input divisible by 16, assuming successful allocation, we trust it to preserve the prefix and
+append the masked input in order. Pinned Verus lacks specifications for
+`as_chunks`, `FlatMap` and `Vec::extend`. The 16-byte XOR is
+verified separately. Its invocation and iterator composition are trusted. The
+caller proves the split, phase and tail handling.
 `append_matches_in_place` checks lengths 0–300, four phases and four prefix
 and capacity pairs against verified in-place masking. `ws_frames` compares
 encoded payloads with that same oracle for arbitrary keys and bytes.
+The Kani harness `websocket_mask_blocks` checks two blocks for every payload, key
+and one-byte prefix.
 
 ### WebSocket transport
 
 The [session clients](websocket-proof.md#session-obligations) assume a
 serialized port slot, normal destructor execution (no leaked leases), and
 no stream effect on cancellation of a pending operation. Successful writes
-report exactly the consumed prefix. `Signals` counts calls after unlock:
+report exactly the consumed prefix. An undivided send polls a flush once before
+its timed wait and relies on the same rule when that poll is pending.
+`Signals` counts calls after unlock:
 `released` and `residue` broadcast on the corresponding events, and `pending`
 observes work at the new lock acquisition, not necessarily at unlock. Event
 registration, delivery, fair repoll and non-panicking callbacks are trusted.

@@ -547,7 +547,11 @@ a timing of the servers, the HTTP/2 peers used at most 20% of a CPU and the HTTP
 | HTTP/1.1 calibration | [53091914667](https://github.com/mkusaka/ritsu/actions/runs/53091914667) | 36 / 0 / 0; 0 | 0.998 / 1.003 / 1.008 |
 | HTTP/1.1 candidate | [53091915366](https://github.com/mkusaka/ritsu/actions/runs/53091915366) | 36 / 0 / 0; 0 | 1.000 / 0.978 / 0.998 |
 | WebSocket calibration | [53089023210](https://github.com/mkusaka/ritsu/actions/runs/53089023210) | 15 / 0 / 0; 0 | 0.984 / 1.016 / 1.032 |
-| WebSocket candidate `72463da7` | [53121573351](https://github.com/mkusaka/ritsu/actions/runs/53121573351) | Dispatched after calibration; no verdict recorded | — |
+| WebSocket candidate `72463da7` | [53121573351](https://github.com/mkusaka/ritsu/actions/runs/53121573351) | 14 / 1 / 0; 1 | 0.999 / 1.001 / 1.005 |
+| WebSocket integration calibration | [53139430200](https://github.com/mkusaka/ritsu/actions/runs/53139430200) | 15 / 0 / 0; 0 | 0.988 / 1.012 / 1.017 |
+| WebSocket repaired candidate `32f659d0` | [53148212025](https://github.com/mkusaka/ritsu/actions/runs/53148212025) | 15 / 0 / 0; 0 | 0.993 / 1.007 / 1.012 |
+
+See the [WebSocket result and its limits](websocket-cost.md#passing-screen-and-integration).
 
 Ratios are candidate divided by control. Worst means the lowest throughput median or the highest CPU or p99 median across cells and architectures, not the largest individual-host loss. Paced p99 has no per-host cap; its largest individual-host ratios were 2.187 (HTTP/2) and 2.946 (HTTP/1.1). The pooled HTTP/2 burst100-paced cell had 50 valid x64 and 42 valid ARM64 hosts; CPU/p99 ratios were 0.715/0.769 on x64 and 0.746/0.778 on ARM64. Artifact environment files identified the expected fixture and pair on all 50 hosts of each of the five newly judged artifact sets.
 

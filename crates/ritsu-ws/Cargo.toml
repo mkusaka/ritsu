@@ -16,6 +16,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_only)", "cfg(kani)"]
 [features]
 # WebSocket over connections of ritsu-http.
 http = ["dep:ritsu-http"]
+# Only for tests with exact timing.
+test-clock = ["ritsu/test-clock"]
+
+[[test]]
+name = "write_order"
+required-features = ["test-clock"]
 
 [dependencies]
 # Key encoding, masking keys and the accept digest of the handshake.
