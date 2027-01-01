@@ -311,6 +311,55 @@ fn publishing_a_wait_before_entering_it_loses_an_alarm_update() {
     alarm_registration_race(AlarmFault::Split);
 }
 
+fn event_departure_race(skip_rest_wake: bool) {
+    loom::model(move || {
+        use loom::{
+            sync::{Arc, Mutex},
+            thread,
+        };
+        const DUE: u64 = 1_001;
+        const REGULAR: u64 = 10_000;
+        let mut alarm = AlarmLook::new();
+        alarm.begin_event_wait();
+        assert!(alarm.covers(DUE));
+        assert!(!alarm.pending());
+        let gate = Arc::new(Mutex::new((alarm, false, None)));
+        let observer = gate.clone();
+        let look = thread::spawn(move || {
+            let mut g = observer.lock().unwrap();
+            if g.0.event_waiting() {
+                g.1 = true;
+            } else {
+                g.2 = Some(g.0.wait_until(REGULAR));
+            }
+        });
+        {
+            let mut g = gate.lock().unwrap();
+            g.0.end_event_wait();
+            let shortened = g.0.cover(DUE);
+            if (shortened || g.1) && !skip_rest_wake {
+                g.1 = false;
+                g.2 = Some(g.0.wait_until(REGULAR));
+            }
+        }
+        look.join().unwrap();
+        let g = gate.lock().unwrap();
+        let late = g.2.unwrap_or(REGULAR).saturating_sub(DUE);
+        assert_eq!(late, 0, "left a resting lookout {late} us late");
+    });
+}
+
+#[test]
+fn departing_from_event_coverage_rearms_even_if_the_lookout_rests() {
+    event_departure_race(false);
+}
+
+#[test]
+#[should_panic(expected = "left a resting lookout 8999 us late")]
+fn departing_event_coverage_without_waking_a_resting_lookout_loses_the_deadline() {
+    event_departure_race(true);
+}
+
 #[test]
 fn rest_ages_the_hold_and_retries_cannot_refill_it() {
     for hold in [1, 2, 8, 16, 100, u8::MAX] {
