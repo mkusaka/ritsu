@@ -211,6 +211,8 @@ def check_delivery():
             "if self.owns_events() { self.event_driver(ring.worker).interrupt(); } else { self.driver.ring(ring); }",
         ],
         "runtime/lookout.rs": [
+            "use crate::sys::{ sync::{atomic::AtomicU64, Condvar}, time::now as watch_now, };",
+            "#[cfg(not(ritsu_model))] #[inline(always)] fn since(start: Instant) -> Duration { start.elapsed() }",
             "let gate = self.lookout.state.lock().unwrap(); if gate.stopped { return; } "
             "for driver in self.event_drivers() { if driver.duty.is_used() { driver.look_owned(&mut own.scratch); "
             "driver.collect(&mut own.scratch); } } drop(gate); let wakers = own.scratch.pending_wakers();",
@@ -223,12 +225,14 @@ def check_delivery():
             "let mut state = self.state.lock().unwrap(); state.stop(); self.bell.notify_one();",
             "let mut first = true; let mut cadence = Cadence::new(true); let owned = self.owns_events(); "
             "let hold = if owned { 100 } else { FAST_LOOKS }; let adaptive = lookout_watches(self.watch); "
-            "let mut gate = state.lock().unwrap(); let mut start = Instant::now(); loop { "
-            "let interval = Duration::from_micros(cadence.micros()); if interval < Duration::from_millis(1) { start = Instant::now(); } "
+            "let mut gate = state.lock().unwrap(); let mut start = watch_now(); loop { "
+            "let interval = Duration::from_micros(cadence.micros()); if interval < Duration::from_millis(1) { start = watch_now(); } "
             "while !gate.stopped { "
-            "let left = interval.saturating_sub(start.elapsed()); if left.is_zero() { break; } "
-            'gate = bell.wait_timeout(gate, left).unwrap().0; #[cfg(feature = "counters")] '
-            "crate::metrics::Lookout::Wake.record(); } start = Instant::now(); "
+            "let left = interval.saturating_sub(since(start)); if left.is_zero() { break; } "
+            "#[cfg(not(ritsu_model))] let next = bell.wait_timeout(gate, left).unwrap().0; "
+            '#[cfg(ritsu_model = "shuttle")] let next = wait_timeout(state, gate, start + interval); '
+            'gate = next; #[cfg(feature = "counters")] '
+            "crate::metrics::Lookout::Wake.record(); } start = watch_now(); "
             "for (turn, worker) in now.iter_mut().zip(&self.workers) { "
             "*turn = worker.turns.load(Relaxed); } let action = gate.look(&before, &now); "
             '#[cfg(feature = "counters")] if action != Action::Stop { crate::metrics::Lookout::Look.record(); } '
@@ -237,8 +241,8 @@ def check_delivery():
             '#[cfg(feature = "counters")] crate::metrics::Lookout::Rest.record(); '
             "cadence.sampled(false, false, hold); while gate.resting { gate = bell.wait(gate).unwrap();",
             'gate = bell.wait(gate).unwrap(); #[cfg(feature = "counters")] crate::metrics::Lookout::Wake.record(); } '
-            "cadence.after_rest(rested(adaptive, start.elapsed())); first = true; "
-            "std::mem::swap(&mut before, &mut now); start = Instant::now(); continue; }",
+            "cadence.after_rest(rested(adaptive, since(start))); first = true; "
+            "std::mem::swap(&mut before, &mut now); start = watch_now(); continue; }",
             "Action::Wait if adaptive && gate.sleepers > 0 && gate.sleepers < now.len() => { "
             "let asleep = self.driver.duty.sleepers(); for worker in &self.workers { let w = worker.number; "
             "let bit = 1 << w; let available = asleep & bit == 0 && worker.movable.load(Relaxed) != 0; "

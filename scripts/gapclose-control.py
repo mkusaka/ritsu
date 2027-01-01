@@ -32,7 +32,7 @@ def adapters(core, tls):
           "let start = start % count; (start..count).chain(0..start)",
           "for worker in distribution(start, count) { match self.give(worker, task) { Ok(()) => return, Err(back) => task = back, } }",
           "self.exits.destroy(task);",
-          "self.exits.leave(me, self.workers.len(), || { #[cfg(not(ritsu_model))] self.lookout.stop(); self.exits.announce(self.close_events()); });",
+          "self.exits.leave(me, self.workers.len(), || { #[cfg(any(not(ritsu_model), feature = \"adaptive-lookout\"))] self.lookout.stop(); self.exits.announce(self.close_events()); });",
           "let drivers = if self.owns_events() { &self.shards } else { std::slice::from_ref(&self.driver) }; drivers.iter().map(Arc::as_ref)",
           "self.event_drivers().fold(Later::default(), |later, driver| later.and(driver.close()))",
           "self.worker.movable.store(self.queue.movable(), Relaxed); self.worker.queued.store(self.queue.len(), Relaxed);",

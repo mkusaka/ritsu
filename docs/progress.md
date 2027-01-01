@@ -4777,4 +4777,10 @@ printing the nap failure; the nap case now records the outcome and joins before 
 The simulated timed wait and bounded-shutdown join exception are model-only; the native
 clock, condition wait and join behavior are unchanged.
 
+The integration first stopped at two source-text guards, before either
+of those scripts reached its verifier controls. The guards now check the
+renamed clock and elapsed-time calls, the native and simulated wait
+selection, and the expanded model shutdown guard. No theorem, control,
+or native wait and shutdown order changed.
+
 Next: does the repaired candidate keep its CPU at 5,000 replies/s on the judged hosts?
