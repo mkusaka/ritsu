@@ -198,7 +198,15 @@ The first two paired screens ([52933264994](https://github.com/mkusaka/ritsu/act
 original rule in ARM64 CPU/request for get1-paced and post1k-paced. See the
 [screen report and current rule](https://github.com/mkusaka/ritsu/blob/2841a283158fec363b2616172795ea362354d1d5fc13accfec3a8234296c8860/docs/http2-measure.md#request-cost-screens-one-method-for-http11-and-http2).
 The rule uses two builds per arm and requires an ancestral matched control.
-Its estimated 90% detection threshold for p99 losses is 7%, so smaller losses
+For the integration screen, use `9e9858540e8244176c5aa436dda851dbf9359af54e9f68b0a8415d4d489016c6`
+(main) as the control. Dispatch two runs from `perf/screen-client`: one with
+that same commit as the candidate to calibrate the rule and one with the exact
+`integrate/http1-land` commit that passed `check.sh affected`. The runs may
+measure in parallel, but judge the calibration first. The integration verdict
+counts only if the calibration passes. Judge each pair separately, pooling
+only its own repeats of undecided cases.
+
+The estimated 90% detection threshold for p99 losses is 7%, so smaller losses
 may go undetected. Neither local smoke nor instruction counts are timing evidence.
 
 ## Review with planted faults
