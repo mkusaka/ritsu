@@ -1,8 +1,5 @@
 //! hyper 1.x runtime traits: I/O, timer and executor.
-use crate::{
-    compat::{bounded, offered},
-    Compat,
-};
+use crate::Compat;
 use hyper::rt::{Executor, Read, ReadBufCursor, Sleep, Timer, Write};
 use ritsu::{
     io::{lend, PollRead, PollWrite, MOST_LENT},
@@ -87,21 +84,14 @@ impl<T: PollWrite + Unpin> Write for Compat<T> {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        bounded(this.inner.poll_write(&mut this.state, cx, src), || {
-            src.len()
-        })
+        self.get_mut().write_checked(cx, src)
     }
     fn poll_write_vectored(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        bounded(
-            this.inner.poll_write_vectored(&mut this.state, cx, src),
-            || offered(src),
-        )
+        self.get_mut().write_vectored_checked(cx, src)
     }
     fn is_write_vectored(&self) -> bool {
         true
