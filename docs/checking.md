@@ -281,7 +281,7 @@ confirmed.
 | Rejecting check | Count | Evidence |
 | --- | ---: | --- |
 | Imported observations | 7 | The three room unlocks, scope admission cancellation, new-core deregistration, and present-core deregistration and readiness reporting each fail the exact swapped order. |
-| New behavioral observations | 15 | Owned sleep clears its mark before delivery; HTTP/2 keeps the unretired priority IDs and checks length before narrowing; HTTP/3 checks the frame prefix, settings, final request state, declared length and empty field values; the channel observer, reader batch reservation and retry error source retain their contracts. |
+| New behavioral observations | 15 | In Loom, owned sleep clears its mark before delivery. HTTP/2 keeps the unretired priority IDs and checks length before narrowing; HTTP/3 checks the frame prefix, settings, final request state, declared length and empty field values; the channel observer, reader batch reservation and retry error source retain their contracts. |
 | Source guards | 4 | `duty-proof.py` detects the sweep detaching outside the stop gate and each of the three Shuttle deadline/lock order changes. These check the adapter order, not native timed waits. |
 | Executable Verus controls | 4 | `h3-control.sh` rejects all four changes to `varint::encode`'s addressable-length boundary without constructing a huge vector. |
 

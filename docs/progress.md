@@ -5311,6 +5311,14 @@ fault. No scheduler production code changed. The restored offer-before-delivery
 swap survived the existing Shuttle test and still needs a behavioral check;
 the adapted source cut rejects it. The first `affected` attempt stopped at the
 unlisted one-shot test counter load; its atomic-access row now records that
-the check runs on the same thread as the callback. Next: repeat the affected
-Deep checks on the merged revision, where the repaired scanner changes the
-shard membership.
+the check runs on the same thread as the callback. The 10-worker proof run
+then hit the unchanged Kani timeout in two HTTP harnesses; the serial repeat
+passed without raising any limit.
+
+The [first Linux replay](https://github.com/mkusaka/ritsu/actions/runs/53164795650)
+failed before applying new-core swaps: the owned-sleep test was included in
+`call_loom` and `offer_shuttle` without entering an execution model. Move it
+into `call_loom` and reuse its existing sleeper fixture. Both model suites
+passed locally; the exact reversed order now fails inside Loom (101) and
+the restored test passes (0). Next: repeat the Linux swap parts with this
+fixture, keeping the original no-verdict artifacts.
