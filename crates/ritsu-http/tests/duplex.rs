@@ -483,6 +483,51 @@ fn a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn() {
 }
 
 #[test]
+#[ignore = "deadline review: one interrupted read can hide an already available response"]
+fn an_already_available_response_wins_despite_one_interrupted_read() {
+    use ritsu::io::AsyncWrite;
+    use std::{future::pending, io};
+
+    struct HeadOnly(Script, bool);
+    impl AsyncRead for HeadOnly {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl AsyncWrite for HeadOnly {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.1, true) {
+                return pending().await;
+            }
+            self.0.write(src).await
+        }
+    }
+
+    within(async {
+        let mut config = ConnectionConfig::default();
+        config.write_timeout = Duration::ZERO;
+        for interrupted in [false, true] {
+            let (stream, output) = Script::new(
+                [Step::Miss] // The peer has not replied on the probe after the head write.
+                    .into_iter()
+                    .chain(interrupted.then_some(Step::Interrupt))
+                    .chain([Step::After("\r\n\r\n", OK.into())]),
+            );
+            let mut client = ClientConnection::new(HeadOnly(stream, false), config.clone());
+            let head = client
+                .send(&Method::Post, "/", &host(), vec![b'x'; 16 * 1024])
+                .await;
+            let sent = output.text();
+            assert!(sent.contains("Content-Length: 16384\r\n") && sent.ends_with("\r\n\r\n"));
+            assert!(
+                matches!(head, Ok(ref h) if h.status == Status::OK),
+                "{interrupted}: {head:?}"
+            );
+        }
+    });
+}
+
+#[test]
 fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
     use ritsu::io::AsyncWrite;
     use std::{io, time::Instant};
