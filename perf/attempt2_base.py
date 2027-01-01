@@ -112,11 +112,23 @@ def report(out, scratch, cpus, host, *, half_only=False):
     return int(failed)
 
 
+def trace_sleep(out, cpus):
+    """Keep thread names and futex addresses, not timing results, for the serial sleep."""
+    b.build_prototypes((b.CANDIDATE,))
+    command = b.program('probe', b.CANDIDATE)
+    for count in (500, 1000):
+        subprocess.run(['taskset', '-c', ','.join(map(str, cpus)), 'strace', '-ff', '-qq', '-ttt', '-yy',
+                        '-o', out / f'sleep-{count}', *command, 'sleep', str(count)], check=True, timeout=120)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', choices=range(1, 4), type=int, required=True)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--half-only', action='store_true', help='retry only the half-CPU hold diagnostic')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--half-only', action='store_true', help='retry only the half-CPU hold diagnostic')
+    mode.add_argument('--sleep-trace', action='store_true', help='trace thread roles in the original sleep probe')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     cpus = b.processors()
@@ -124,6 +136,8 @@ def main():
     if not (server and client and server.isdisjoint(client)):
         raise SystemExit('need disjoint physical server and client CPUs')
     (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1], physical_disjoint=True)) + '\n')
+    if args.sleep_trace:
+        return trace_sleep(args.out, cpus[0])
     b.PACED_WINDOW = WINDOW
     if not args.half_only:
         b.build()
