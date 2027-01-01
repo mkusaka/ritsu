@@ -22,6 +22,8 @@ use std::{
 };
 use steps::{advance, clean, Event, Phase};
 
+use crate::Phase as TimeoutPhase;
+
 /// Informational responses skipped before one final response.
 const MAX_INTERIM: usize = 16;
 
@@ -309,7 +311,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         self.read_message(
             None,
             self.config.response_timeout,
-            "response head",
+            TimeoutPhase::ResponseHead,
             |this, _| {
                 *received |= !this.io.buffered().is_empty();
                 loop {
@@ -337,7 +339,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         &mut self,
         start: Option<Instant>,
         limit: Duration,
-        what: &'static str,
+        timeout_phase: TimeoutPhase,
         mut parse: impl FnMut(&mut Self, bool) -> Result<Option<T>, Error>,
     ) -> Result<T, Error> {
         loop {
@@ -367,7 +369,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             }
         })
         .await
-        .unwrap_or(Err(Error::Timeout(what)))
+        .unwrap_or(Err(Error::Timeout(timeout_phase)))
     }
 
     async fn receive(&mut self, read: bool) -> Result<Option<usize>, Error> {
@@ -403,7 +405,7 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
             .read_message(
                 Some(now()),
                 self.config.body_timeout,
-                "body",
+                TimeoutPhase::Body,
                 |this, eof| {
                     if eof && !this.body.end_input() {
                         return Err(Error::UnexpectedEof);

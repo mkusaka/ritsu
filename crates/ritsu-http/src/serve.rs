@@ -1,4 +1,5 @@
 //! An accept loop with a connection limit and graceful shutdown.
+use crate::Phase;
 use crate::{
     monitor::{Event, Monitor, Stage},
     transport::{guarded_inline, now},
@@ -219,7 +220,7 @@ pub(crate) async fn prepare<S, G: Future<Output = io::Result<S>>>(
         Either::Left(Ok(Some(Ok(io)))) => return Ok(Some(io)),
         Either::Left(Ok(Some(Err(error)))) => error.into(),
         Either::Left(Ok(None)) => io::Error::other("the setup function panicked").into(),
-        Either::Left(Err(_)) => Error::Timeout("connection setup"),
+        Either::Left(Err(_)) => Error::Timeout(Phase::ConnectionSetup),
         Either::Right(()) => return Ok(None),
     };
     Err((Stage::Setup, error))

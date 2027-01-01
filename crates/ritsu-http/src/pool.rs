@@ -6,6 +6,7 @@ use pool_open::{Lease, Opened, OriginSlots};
 mod idle_steps;
 #[path = "pool_steps.rs"]
 mod steps;
+use crate::Phase;
 use crate::{
     body::Body,
     client::{ClientConnection, ConnectionConfig},
@@ -404,7 +405,7 @@ impl<C: Connect> Client<C> {
         headers.append("Host", host)?;
         let lease = timeout(config.acquire_timeout, pool.acquire(origin))
             .await
-            .map_err(|_| Error::Timeout("connection limit"))?;
+            .map_err(|_| Error::Timeout(Phase::ConnectionLimit))?;
         let answered = |head, pooled, lease| ClientResponse {
             head,
             url: url.clone(),
@@ -439,13 +440,13 @@ impl<C: Connect> Client<C> {
                 break opened;
             }
             if waiting.get_or_insert_with(Instant::now).elapsed() >= config.acquire_timeout {
-                return Err(Error::Timeout("connection limit"));
+                return Err(Error::Timeout(Phase::ConnectionLimit));
             }
             ritsu::coop::yield_now().await;
         };
         let stream = timeout(config.connect_timeout, connector.connect(origin))
             .await
-            .map_err(|_| Error::Timeout("connect"))??;
+            .map_err(|_| Error::Timeout(Phase::Connect))??;
         let mut pooled = Pooled {
             connection: ClientConnection::new(stream, config.connection.clone()),
             opened,

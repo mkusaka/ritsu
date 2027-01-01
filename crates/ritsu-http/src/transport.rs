@@ -1,4 +1,5 @@
 //! A buffered stream shared by both roles, and small future helpers.
+use crate::Phase;
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
     coop::{self, checkpoint, unconstrained, yield_now},
@@ -262,7 +263,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
             let elapsed = ritsu::time::now().saturating_duration_since(start);
             wait::charge(&mut self.pace.blocked, elapsed);
             steps::after_flush(&mut self.broken, matches!(flushed, Ok(Ok(()))));
-            flushed.map_err(|_| Error::Timeout("write"))??;
+            flushed.map_err(|_| Error::Timeout(Phase::Write))??;
         }
         Ok(())
     }
@@ -308,7 +309,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
     /// and an error if the peer is gone or does not accept the output.
     pub async fn close_write(&mut self, limit: Duration) -> Result<bool, Error> {
         match timeout(limit, self.stream.close_write()).await {
-            Err(_) => Err(Error::Timeout("write")),
+            Err(_) => Err(Error::Timeout(Phase::Write)),
             Ok(Err(e)) if e.kind() == io::ErrorKind::Unsupported => Ok(false),
             Ok(result) => {
                 result?;
@@ -373,7 +374,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         };
         timeout(limit, read)
             .await
-            .unwrap_or(Err(Error::Timeout("body")))
+            .unwrap_or(Err(Error::Timeout(Phase::Body)))
     }
 }
 
@@ -395,7 +396,7 @@ async fn write_once<S: AsyncWrite>(
             let left = {
                 let allowance = pace.limit(Duration::MAX);
                 if allowance.is_zero() && !pace.blocked.is_zero() {
-                    return Err(Error::Timeout("write"));
+                    return Err(Error::Timeout(Phase::Write));
                 }
                 allowance.min(limit.saturating_sub(pace.blocked))
             };
@@ -405,7 +406,7 @@ async fn write_once<S: AsyncWrite>(
                 timeout_at(clock.start.checked_add(left), stream.write_vectored(parts)).await
             };
             match written {
-                Err(_) => return Err(Error::Timeout("write")),
+                Err(_) => return Err(Error::Timeout(Phase::Write)),
                 Ok(Err(e)) if e.kind() == io::ErrorKind::Interrupted => {}
                 Ok(Err(e)) => return Err(e.into()),
                 Ok(Ok(0)) => return Err(io::Error::from(io::ErrorKind::WriteZero).into()),
@@ -423,7 +424,7 @@ async fn write_once<S: AsyncWrite>(
             checkpoint().await;
         }
         if pace.limit(limit.saturating_sub(pace.blocked)).is_zero() {
-            return Err(Error::Timeout("write"));
+            return Err(Error::Timeout(Phase::Write));
         }
     }
 }
@@ -483,7 +484,7 @@ fn rate_credit_does_not_wrap_after_a_long_stream() {
         &[IoSlice::new(b"a")],
         Duration::from_secs(1),
     ));
-    assert!(matches!(result, Err(Error::Timeout("write"))));
+    assert!(matches!(result, Err(Error::Timeout(Phase::Write))));
 }
 
 mod futures;

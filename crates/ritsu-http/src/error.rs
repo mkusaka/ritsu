@@ -2,6 +2,46 @@
 use crate::proto::{InvalidHeader, ParseError};
 use std::{fmt, io};
 
+/// The operation whose deadline expired.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Phase {
+    /// A deadline set by the application, with a label for the operation.
+    Application(&'static str),
+    /// Waiting for room in the client's connection pool.
+    ConnectionLimit,
+    /// Opening a client connection.
+    Connect,
+    /// Setting up an accepted connection before serving requests.
+    ConnectionSetup,
+    /// Reading the request head.
+    RequestHead,
+    /// Reading the response head.
+    ResponseHead,
+    /// Reading the request or response body.
+    Body,
+    /// Writing to the stream, including flushing and closing the write half.
+    Write,
+    /// Waiting for an HTTP/2 stream to finish cleanup.
+    StreamCleanup,
+}
+
+impl fmt::Display for Phase {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Application(label) => label,
+            Self::ConnectionLimit => "connection limit",
+            Self::Connect => "connect",
+            Self::ConnectionSetup => "connection setup",
+            Self::RequestHead => "request head",
+            Self::ResponseHead => "response head",
+            Self::Body => "body",
+            Self::Write => "write",
+            Self::StreamCleanup => "stream cleanup",
+        })
+    }
+}
+
 /// A failed operation on an HTTP connection.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -12,8 +52,8 @@ pub enum Error {
     Parse(ParseError),
     /// The application supplied an invalid outgoing field.
     Header(InvalidHeader),
-    /// The named wait exceeded its configured limit.
-    Timeout(&'static str),
+    /// This phase exceeded its configured limit.
+    Timeout(Phase),
     /// The peer closed the stream inside a message or before a response.
     UnexpectedEof,
     /// A body exceeded the limit given to read it.
@@ -43,7 +83,7 @@ impl fmt::Display for Error {
             Self::Io(error) => write!(f, "stream failed: {error}"),
             Self::Parse(error) => error.fmt(f),
             Self::Header(error) => error.fmt(f),
-            Self::Timeout(what) => write!(f, "timed out: {what}"),
+            Self::Timeout(phase) => write!(f, "timed out: {phase}"),
             Self::UnexpectedEof => f.write_str("unexpected end of stream"),
             Self::BodyTooLarge => f.write_str("body exceeds the limit"),
             Self::InvalidState(what) => f.write_str(what),
@@ -78,7 +118,7 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for Error {
 /// From a timeout set by the application itself.
 impl From<ritsu::time::Elapsed> for Error {
     fn from(_: ritsu::time::Elapsed) -> Self {
-        Self::Timeout("application")
+        Self::Timeout(Phase::Application("application"))
     }
 }
 impl From<ParseError> for Error {

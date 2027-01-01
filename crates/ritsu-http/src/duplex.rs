@@ -1,6 +1,7 @@
 //! Sending a request while receiving its response on one unsplit stream.
 #[path = "upload_steps.rs"]
 mod steps;
+use crate::Phase;
 use crate::{
     body::{Body, Content, Source},
     proto::{encode_chunk, encode_last_chunk, Headers},
@@ -254,7 +255,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                 }
                 written = timeout(left, push_through(io, data)).await.ok().flatten();
                 if written.is_none() {
-                    return Err(Error::Timeout("write"));
+                    return Err(Error::Timeout(Phase::Write));
                 }
             } else if read && *reading {
                 if let Ok(filled) = timeout(hold, io.fill()).await {

@@ -6,6 +6,7 @@ use ritsu::{
     time::{now, sleep, TestClock},
     LocalExecutor,
 };
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, Method, ParseError, Status},
     Body, ClientConnection, ConnectionConfig, Error, Exchange, Response, ServerConfig,
@@ -92,7 +93,7 @@ fn split_empty_line_requires_lf_and_bounds_a_lone_cr() {
             .chain(suffix)
             .chain([Step::Stall]);
         let (text, result, time) = run(steps, answer);
-        assert!(matches!(result, Err(Error::Timeout("request head"))));
+        assert!(matches!(result, Err(Error::Timeout(Phase::RequestHead))));
         assert!(text.starts_with(&format!("{KEPT}HTTP/1.1 408 ")), "{text}");
         assert!(time <= Duration::from_secs(11), "{time:?}");
     }
@@ -114,7 +115,7 @@ fn cancelling_a_read_does_not_refund_elapsed_body_time() {
         let first = ritsu::time::timeout(Duration::from_secs(2), exchange.read(&mut byte)).await;
         assert!(first.is_err());
         let second = exchange.read(&mut byte).await;
-        assert!(matches!(second, Err(Error::Timeout("body"))));
+        assert!(matches!(second, Err(Error::Timeout(Phase::Body))));
         assert_eq!(now() - start, Duration::from_secs(5));
         Ok(())
     };
@@ -204,7 +205,7 @@ fn expired_body_does_not_fetch_missing_terminal_framing() {
             let reads = output.reads();
             let result = exchange.read(&mut byte).await;
             assert_eq!(output.reads(), reads);
-            assert!(matches!(result, Err(Error::Timeout("body"))));
+            assert!(matches!(result, Err(Error::Timeout(Phase::Body))));
             result.map(|_| ())
         }
     };
@@ -212,7 +213,7 @@ fn expired_body_does_not_fetch_missing_terminal_framing() {
         &LocalExecutor::new(),
         ServerConnection::new(script, config).run(&handler),
     );
-    assert!(matches!(result, Err(Error::Timeout("body"))));
+    assert!(matches!(result, Err(Error::Timeout(Phase::Body))));
 }
 
 /// One body read that is woken by chunk framing at the total deadline, with more
@@ -256,13 +257,22 @@ fn a_running_body_read_ends_within_one_budget_after_expiry() {
     // refused without touching the transport.
     let [first, next] = framing_at_expiry(Duration::ZERO, vec!["\r\nx", "\r\n0\r\n\r\n"]);
     assert!(matches!(first, (Ok(1), 2)), "{first:?}");
-    assert!(matches!(next, (Err(Error::Timeout("body")), 0)), "{next:?}");
+    assert!(
+        matches!(next, (Err(Error::Timeout(Phase::Body)), 0)),
+        "{next:?}"
+    );
     // Input that is not ready is not waited for.
     let [first, _] = framing_at_expiry(Duration::from_nanos(1), vec!["\r\nx"]);
-    assert!(matches!(first.0, Err(Error::Timeout("body"))), "{first:?}");
+    assert!(
+        matches!(first.0, Err(Error::Timeout(Phase::Body))),
+        "{first:?}"
+    );
     // A peer cannot stretch the read with ready framing.
     let [(result, reads), _] = framing_at_expiry(Duration::ZERO, vec!["a"; 1000]);
-    assert!(matches!(result, Err(Error::Timeout("body"))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Timeout(Phase::Body))),
+        "{result:?}"
+    );
     assert!(reads <= 1 + ritsu::coop::DEFAULT_BUDGET as usize, "{reads}");
 }
 
@@ -302,7 +312,7 @@ fn client_timeout_is_per_response_piece_and_does_not_age_the_upload() {
         assert!(client.is_reusable());
         let next = client.send(&Method::Get, "/next", &host, b"").await;
         assert!(
-            matches!(next, Err(Error::Timeout("response head"))),
+            matches!(next, Err(Error::Timeout(Phase::ResponseHead))),
             "{next:?}"
         );
         assert_eq!(now() - start, delay + 4 * piece);
@@ -346,7 +356,10 @@ fn interrupted_writes_do_not_restart_the_progress_timeout() {
                 .await
         });
         if writes == 0 {
-            assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+            assert!(
+                matches!(result, Err(Error::Timeout(Phase::Write))),
+                "{result:?}"
+            );
         } else {
             result.unwrap();
         }
@@ -472,7 +485,10 @@ fn flushes_share_the_response_rate_budget_with_writes() {
             .await
     });
     // Each flush fits 30 seconds, but the two together exceed the grace period.
-    assert!(matches!(result, Err(Error::Timeout("write"))), "{result:?}");
+    assert!(
+        matches!(result, Err(Error::Timeout(Phase::Write))),
+        "{result:?}"
+    );
 }
 
 fn data(text: &str) -> Step {

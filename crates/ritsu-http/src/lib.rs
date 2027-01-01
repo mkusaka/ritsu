@@ -54,7 +54,7 @@ mod url;
 
 pub use body::Body;
 pub use client::{ClientConnection, ConnectionConfig};
-pub use error::Error;
+pub use error::{Error, Phase};
 pub use monitor::{Event, Events, Monitor, Stage, Stats};
 pub use pool::{Client, ClientConfig, ClientResponse, Connect, TcpConnector};
 pub use serve::{serve, serve_with, ServeConfig, ServeReport};

@@ -29,7 +29,7 @@ Paths without a crate name start at `ritsu`.
 ## First programs
 
 - **TCP chat:** call `subscribe()` for each peer; decide whether to disconnect a lagging reader. Race whole read and write loops, not a fresh `read_until` against each outgoing message.
-- **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. See the `ritsu_http` crate docs for a timed blocking lookup.
+- **HTTP JSON:** set `max_connections` on a mutable `ServeConfig` before `serve`. Its `setup_timeout` does not bound handlers. Label a handler deadline with `Error::Timeout(Phase::Application("lookup"))`. See the `ritsu_http` crate docs for a timed blocking lookup that sends a 504 response.
 - **HTTPS:** enable `http` on **ritsu-tls**, not ritsu-http. See `ritsu_tls::http` for a bounded batch. Pool slots count connections, not unfinished application work.
 - **WebSocket relay:** use `WebSocket::into_split` to drive sending and receiving concurrently. Keep both peers' receivers running; see the `ritsu_ws` crate docs.
 

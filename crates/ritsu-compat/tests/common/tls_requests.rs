@@ -1,5 +1,5 @@
 use super::*;
-use ritsu_http_replay::{Event, Monitor, Stage};
+use ritsu_http_replay::{Event, Monitor, Phase, Stage};
 use ritsu_tls::{rustls, Acceptor};
 use std::{
     io,
@@ -451,7 +451,7 @@ fn setup_deadline_reclaims_the_only_slot() {
                     events.try_recv(),
                     Some(Event::Failed {
                         stage: Stage::Setup,
-                        error: Error::Timeout("connection setup"),
+                        error: Error::Timeout(Phase::ConnectionSetup),
                         ..
                     })
                 ));

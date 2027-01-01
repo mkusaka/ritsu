@@ -96,7 +96,7 @@ def checkout():
         reuse = replace(reuse, old, new)
     opening = exchange[exchange.index("let stream = timeout("):]
     for old, new in [
-        ('timeout(config.connect_timeout, connector.connect(origin)) .await .map_err(|_| Error::Timeout("connect"))??',
+        ('timeout(config.connect_timeout, connector.connect(origin)) .await .map_err(|_| Error::Timeout(Phase::Connect))??',
          "connector.connect(origin)?"),
         ("Pooled { connection: ClientConnection::new(stream, config.connection.clone()), opened, }", "stream"),
         ("pooled .connection .send(method, url.target(), &headers, body) .await?", "pooled.send(body)?"),
@@ -244,7 +244,7 @@ def exchange():
     first = replace(first, "now(|| io.fill()).await", "io.fill_now()")
     for old, new in [("now(|| io.fill()).await", "io.fill_now()"),
                      ("timeout(left, push_through(io, data)).await.ok().flatten()", "io.push_last()"),
-                     ('Error::Timeout("write")', "Error")]:
+                     ('Error::Timeout(Phase::Write)', "Error")]:
         last = replace(last, old, new)
 
     head = body(client, "fn next_head( &mut self, purpose: Purpose, received: &mut bool, ) -> Result<ResponseHead, Error>")
@@ -326,7 +326,7 @@ def server():
     spent = replace(spent, "!self.waited.is_zero()", "self.waited != 0")
     result = piece[piece.index("let result = if spent {"):piece.index("if let Err(error) = &result {")]
     for old, new in [
-        ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout("body")))',
+        ('self.io .take_body(&mut self.body, dst) .and_then(|piece| piece.ok_or(Error::Timeout(Phase::Body)))',
          "match self.take_buffered() { Ok(Some(n)) => Ok(n), _ => Err(Error::Other) }"),
         ("let _clock = Stopwatch::start(&mut self.waited);", ""),
         ("self.io.read_body(&mut self.body, dst, limit).await", "self.read_body(limit)"),

@@ -349,6 +349,8 @@ partial transfers, UDP and Unix sockets.
 For HTTPS, use [`serve_with` and `Acceptor`](../crates/ritsu-tls/README.md#https)
 with a [shutdown token](../crates/ritsu-http/README.md#listening). Only the client
 needs `ritsu-tls/http` for `HttpsConnector`. Bound the [whole GET](../crates/ritsu-http/README.md#bounded-get), including the body and retries.
+HTTP protocol deadlines report `ritsu_http::Error::Timeout(Phase)`; label
+handler deadlines with `ritsu_http::Phase::Application("dependency")`.
 
 [ritsu-ws](../crates/ritsu-ws/README.md) adds WebSocket. With its `http` feature,
 `ritsu_ws::http::accept` turns a request handled by

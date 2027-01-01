@@ -7,6 +7,7 @@ use ritsu::{
     time::timeout,
     Runtime,
 };
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, Method, ParseError, Status},
     serve, Body, Client, ClientConfig, ClientConnection, Connect, ConnectionConfig, Error,
@@ -18,6 +19,23 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+#[test]
+fn application_timeouts_keep_the_label_and_do_not_match_protocol_phases() {
+    let named = Error::Timeout(Phase::Application("connect"));
+    assert!(matches!(
+        named,
+        Error::Timeout(Phase::Application("connect"))
+    ));
+    assert!(!matches!(named, Error::Timeout(Phase::Connect)));
+    assert_eq!(named.to_string(), "timed out: connect");
+
+    let elapsed = Error::from(ritsu::time::Elapsed);
+    assert!(matches!(
+        elapsed,
+        Error::Timeout(Phase::Application("application"))
+    ));
+}
 
 fn host() -> Headers {
     let mut headers = Headers::new();
@@ -1017,7 +1035,7 @@ fn ready_framing_cannot_outlive_the_response_deadline() {
         let mut client = ClientConnection::new(script, config.clone());
         let head = client.send(&Method::Get, "/", &host(), b"").await;
         assert!(
-            matches!(head, Err(Error::Timeout("response head"))),
+            matches!(head, Err(Error::Timeout(Phase::ResponseHead))),
             "{head:?}"
         );
         assert!((1..=budget).contains(&output.reads()));
@@ -1032,7 +1050,7 @@ fn ready_framing_cannot_outlive_the_response_deadline() {
         ritsu::coop::yield_now().await;
         let before = output.reads();
         let body = client.read(&mut [0]).await;
-        assert!(matches!(body, Err(Error::Timeout("body"))), "{body:?}");
+        assert!(matches!(body, Err(Error::Timeout(Phase::Body))), "{body:?}");
         assert_eq!(output.reads() - before, budget);
         assert!(!client.is_reusable());
     });
@@ -1093,7 +1111,7 @@ fn cancelled_and_timed_out_connects_return_both_places() {
         assert_eq!(client.open_connections(), 0);
         assert!(matches!(
             client.get("http://a/").await,
-            Err(Error::Timeout("connect"))
+            Err(Error::Timeout(Phase::Connect))
         ));
         assert_eq!(client.open_connections(), 0);
         let mut next = Box::pin(client.get("http://a/"));
@@ -1176,7 +1194,10 @@ fn a_request_that_is_only_kept_can_hold_a_place() {
         drop(first);
         // The place is free, but it belongs to the one that is not polled.
         let result = client.get("http://a/").await;
-        assert!(matches!(result, Err(Error::Timeout("connection limit"))));
+        assert!(matches!(
+            result,
+            Err(Error::Timeout(Phase::ConnectionLimit))
+        ));
         drop(kept);
         let result = client.get("http://a/").await;
         assert!(!matches!(result, Err(Error::Timeout(_))));
@@ -1214,7 +1235,10 @@ fn waiting_for_a_place_times_out_and_failures_return_places() {
     within(async {
         let held = client.get("http://a/").await.unwrap();
         let result = client.get("http://b/").await;
-        assert!(matches!(result, Err(Error::Timeout("connection limit"))));
+        assert!(matches!(
+            result,
+            Err(Error::Timeout(Phase::ConnectionLimit))
+        ));
         drop(held);
         for _ in 0..3 {
             assert!(matches!(client.get("http://b/").await, Err(Error::Io(_))));

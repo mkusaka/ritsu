@@ -149,18 +149,20 @@ buffer of 8 KiB for each wait.
 
 ### Errors at the handler boundary
 
-Name the dependency before `?` turns an elapsed timer into a generic
-application timeout. Convert the job error separately so it keeps its source.
+Label the dependency with `Phase::Application` before `?` converts an elapsed
+timer to the generic `Phase::Application("application")`. Protocol deadlines
+have their own variants, such as `Phase::ResponseHead`. Match with a fallback
+for future phases. Convert the job error separately so it keeps its source.
 
 ```rust
 use ritsu::{blocking, io::{AsyncRead, AsyncWrite}, time::timeout};
-use ritsu_http::{Error, Exchange, Response, proto::Status};
+use ritsu_http::{Error, Exchange, Phase, Response, proto::Status};
 use std::time::Duration;
 
 async fn quota<S: AsyncRead + AsyncWrite>(mut ex: Exchange<S>) -> Result<(), Error> {
     let job = blocking::spawn(|| std::env::var("QUOTA"));
     let value = timeout(Duration::from_secs(1), job).await
-        .map_err(|_| Error::Timeout("quota lookup"))?
+        .map_err(|_| Error::Timeout(Phase::Application("quota lookup")))?
         .map_err(Error::other)?
         .map_err(Error::other)?;
     ex.respond(Response::text(Status::OK, value)).await

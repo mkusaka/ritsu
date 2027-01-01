@@ -1,5 +1,6 @@
 //! Unstable HTTP/1.1 and HTTP/2 server. Requires `unstable-h2`.
 //! The setup callback selects one protocol before any HTTP bytes are read.
+use crate::Phase;
 use crate::{
     h2::{
         driver::Driver,
@@ -478,7 +479,7 @@ where
                         )
                         .await;
                     if live != 0 {
-                        return Err((Stage::Handler, Error::Timeout("stream cleanup")));
+                        return Err((Stage::Handler, Error::Timeout(Phase::StreamCleanup)));
                     }
                     result
                         .map_err(|_| (Stage::Head, Error::InvalidState("HTTP/2 connection ended")))

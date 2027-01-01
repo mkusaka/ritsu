@@ -8,6 +8,7 @@ use ritsu::{
     sync::CancellationToken,
     LocalExecutor, Runtime,
 };
+use ritsu_http::Phase;
 use ritsu_http::{
     proto::{Headers, Method, Status},
     serve, Body, Client, ClientConfig, ClientConnection, ConnectionConfig, Error, Exchange,
@@ -329,7 +330,7 @@ fn blocked_writes_time_out_but_a_slow_source_does_not() {
         let (near, _far) = pipe(100);
         let mut c = ClientConnection::new(near, config.clone());
         let result = c.send(&Method::Post, "/", &host(), vec![0; 1000]).await;
-        assert!(matches!(result, Err(Error::Timeout("write"))));
+        assert!(matches!(result, Err(Error::Timeout(Phase::Write))));
 
         let (script, _) = Script::new([Step::After("slow", OK.into())]);
         let mut c = ClientConnection::new(script, config);
@@ -437,7 +438,7 @@ fn interrupted_output_does_not_restart_the_write_timeout() {
                 .await
         });
         assert!(
-            matches!(result, Err(Error::Timeout("write"))),
+            matches!(result, Err(Error::Timeout(Phase::Write))),
             "{flush}: {result:?}"
         );
     }
@@ -469,7 +470,7 @@ fn a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn() {
             let head = late(send, Duration::from_millis(30)).await;
             if count == 1000 {
                 assert!(
-                    matches!(head, Err(Error::Timeout("response head"))),
+                    matches!(head, Err(Error::Timeout(Phase::ResponseHead))),
                     "{head:?}"
                 );
             } else {
@@ -519,7 +520,10 @@ fn an_already_available_response_wins_despite_one_interrupted_read() {
             let sent = output.text();
             assert!(sent.contains("Content-Length: 16384\r\n") && sent.ends_with("\r\n\r\n"));
             if interruptions >= 2 {
-                assert!(matches!(head, Err(Error::Timeout("write"))), "{head:?}");
+                assert!(
+                    matches!(head, Err(Error::Timeout(Phase::Write))),
+                    "{head:?}"
+                );
             } else {
                 assert!(
                     matches!(head, Ok(ref h) if h.status == Status::OK),
@@ -578,7 +582,10 @@ fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
             let send = c.send(&Method::Get, "/", &host, Body::empty());
             let head = late(send, Duration::from_millis(30)).await;
             if interrupts == 1000 {
-                assert!(matches!(head, Err(Error::Timeout("write"))), "{head:?}");
+                assert!(
+                    matches!(head, Err(Error::Timeout(Phase::Write))),
+                    "{head:?}"
+                );
             } else {
                 assert!(
                     matches!(head, Ok(ref h) if h.status == Status::OK),
