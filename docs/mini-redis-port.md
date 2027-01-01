@@ -74,5 +74,7 @@ derives (101). The next found that Ctrl-C is opt-in (101). Strict Clippy found
 an inherited redundant iterator conversion and the test wrapper's no-op async
 block in production (101); both were removed. Full-frame write staging was
 not implemented: it would add a bulk copy and retain a larger per-connection
-buffer than the upstream writer. The port still does not test Tokio's optional
-exporter, Windows, or the replacement task core.
+buffer than the upstream writer. The first Linux run passed both port jobs
+but the repository dependency gate rejected the inherited lockfile (1); the
+standalone lock was regenerated without changing gate policy. The port still
+does not test Tokio's optional exporter, Windows, or the replacement task core.
