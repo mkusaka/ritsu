@@ -9,7 +9,7 @@ on:
         description: Scenario regex, or burst100 (paced) or profile (server stacks) for h2-native
         default: closed-1000-64
       group:
-        description: dissect, threads, instructions, profile, prototype-scaling, h2-native (fixed arms, seven rounds, one worker) or h2-counts (instructions against the merge base with main)
+        description: dissect, threads, instructions, profile, prototype-scaling, h2-native (fixed arms, seven rounds, one worker) h2-counts (instructions against the merge base with main) or h2-grant (paired uploads against the merge base on x86-64 and ARM64)
         default: dissect
       runner:
         description: ubuntu-24.04, or ubuntu-24.04-arm for four whole cores
@@ -66,8 +66,43 @@ jobs:
         with:
           name: h2-counts
           path: results
+  # The paired upload gate of docs/http2-window-sharing.md.
+  h2-grant:
+    if: inputs.group == 'h2-grant'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$BASELINE_RUST" --profile minimal
+          base=$(git merge-base origin/main HEAD)
+          mkdir -p results base
+          git archive "$base" | tar -x -C base
+          { echo "control $base"; echo "candidate $(git rev-parse HEAD)"; rustc +"$BASELINE_RUST" -Vv; uname -srm; lscpu; } > results/host.txt
+          for arm in base head; do
+            tree=.
+            if [[ $arm == base ]]; then tree=base; fi
+            cargo +"$BASELINE_RUST" build --release --locked --manifest-path "$tree/perf/receive/Cargo.toml" \
+              --bin h2bench --target-dir "target/h2grant-$arm"
+          done
+          python3 -B perf/h2_grant.py target/h2grant-base/release/h2bench target/h2grant-head/release/h2bench \
+            | tee results/gate.txt
+          grep -E '^(opening|cell)' results/gate.txt >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: h2-grant-${{ matrix.runner }}
+          path: results
   dissect:
-    if: inputs.group != 'h2-counts'
+    if: inputs.group != 'h2-counts' && inputs.group != 'h2-grant'
     runs-on: ${{ inputs.runner == 'ubuntu-24.04-arm' && (vars.ARM_RUNNER || 'ubuntu-24.04-arm') || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
