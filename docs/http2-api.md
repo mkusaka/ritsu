@@ -1,10 +1,11 @@
 # One handler for HTTP/1.1 and HTTP/2
 
-**Keep this proposal out of the library.** The bulk paths narrow the CPU gap
-but do not clear the [screen](http2-measure.md#bulk-replay) against hyper on
-Tokio. Only tests and the benchmark use the [replay manifest](../perf/h2-server/Cargo.toml)
-to compile the same sources with `unstable-h2`. `ritsu-http` declares no such
-feature. The proposal would expose `ritsu_http::requests` on opt-in only.
+**The native HTTP/2 interface is still private.** The earlier bulk paths did
+not clear the [bulk replay screen](http2-measure.md#bulk-replay) against hyper on
+Tokio. The later request-cost redesign passed its screen and is [in integration](status.md#in-work).
+The [replay manifest](../perf/h2-server/Cargo.toml) builds the same server sources
+with HTTP/2 for tests and benchmarks. The user-facing `ritsu-http` manifest
+has no `unstable-h2` feature. The proposal would expose `ritsu_http::requests` on opt-in only.
 Use one owned `RequestExchange` per request
 and keep `serve`, `serve_with`, `Exchange<S>` and typed upgrades as they are.
 The experiment succeeds if one service works over both protocols, the
