@@ -172,9 +172,82 @@ def stock():
     ])
 
 
+def timers():
+    deadline = (CRATE / "src/timers/deadline.rs").read_text()
+    # A proof slot has the native word and its separate store identity. Only
+    # the specification's spelling of the projected sample changes here.
+    deadline = deadline.replace(".sample", ".sample()")
+    publication = block("timers.rs", "fn publication<'a>(&self, store: &'a Store<U>) -> Publication<'a>")
+    publication = replace(publication, "slot: &store.first,", "slot: &store.first, value: store.first.word,")
+    add = block("timers.rs", "fn add( &self, current: Option<usize>, due: Instant, waker: Waker, take: impl FnOnce() -> U, ) -> (Alarm, bool)")
+    add = replace(add, "let mut waiting = store.waiting.lock().unwrap();", "let waiting = &store.waiting;")
+    add = replace(add, "waiting.add(due, waker, take,", "waiting.add(due,")
+    driver = block("driver.rs", "fn alarm(&self, current: Option<usize>, due: Instant, waker: Waker) -> Alarm")
+    head = """let mut by = None;
+        let (alarm, first) = self.timers.add(current, due, waker, || {
+            let (one, attend) = self.duty.add();
+            by = Some(attend);
+            one
+        });"""
+    driver = replace(replace(driver, head, ""), "crate::timers::deadline::hasten", "deadline::hasten")
+    driver = replace(driver, "|| self.duty.waiter()", "|| -> (role: Option<usize>) ensures\n"
+        "            role == if self.duty.marks.role == 0 { None } else { Some((self.duty.marks.role - 1) as usize) },\n"
+        "            { self.duty.waiter() }")
+    driver = replace(driver, "self.queue.set_alarm(|| self.timers.first())", "self.queue.set_alarm(&self.timers, now)")
+    waiter = replace(block("duty.rs", "fn waiter(&self) -> Option<usize>"),
+                     "#[cfg(verus_only)]\n        proof_with! { Tracked(held) }", "")
+    recheck = block("sys/alarm.rs", "fn update( &self, first: impl FnOnce() -> Option<Instant>, set: impl FnOnce(Instant, Duration), )")
+    lock = "let mut current = self.0.lock().unwrap();"
+    if recheck.find(lock) >= recheck.find("first()"):
+        raise ValueError("review the fresh timer scan under the alarm lock")
+    recheck = replace(recheck, lock, "let current = &mut self.target;")
+    recheck = replace(recheck, "first()", "first.first()")
+    recheck = replace(recheck, "arm::update(&mut current, due, time::now(), set);",
+                      "arm::update(current, due, now, |_: Instant, _: Duration| ());")
+    set_alarm = block("sys/epoll.rs", "fn set_alarm(&self, first: impl FnOnce() -> Option<Instant>) -> bool")
+    set_alarm = replace(set_alarm, ".update(first, |_, left| go_off_after(timer, left));", ".update(first, now);")
+    scan = block("timers.rs", "fn take_due(&self, wakers: &mut Vec<Waker>, mut end: impl FnMut(U))")
+    due = group_after(scan, "for store in &self.stores {")
+    if due.count("continue;") != 2:
+        raise ValueError("review the per-store continuation boundaries")
+    due = replace(due.replace("continue;", "return false;"),
+                  "let now = *now.get_or_insert_with(sys::time::now);", "let now = clock;")
+    due = replace(due, "let waiting = store.waiting.lock().unwrap();", "let waiting = &store.waiting;")
+    due = replace(due, "let one = detach::detach(waiting, now, wakers, &mut self.publication(store));\n"
+                       "            one.map(&mut end);",
+                  "detach::detach(waiting, now, wakers, &mut self.publication(store));")
+    parts = {
+        "DEADLINE": deadline,
+        "READ_FIRST": block("timers.rs", "fn read_first(&self) -> u64"),
+        "PUBLICATION": publication,
+        "ADD": add,
+        "FIRST": block("timers.rs", "fn first(&self) -> Option<Instant>"),
+        "ROLE_WORD": block("marks.rs", "fn waiter(&self) -> usize"),
+        "WAITER": waiter,
+        "DRIVER": driver,
+        "RECHECK": recheck,
+        "SET_ALARM": set_alarm,
+        "KQUEUE": block("sys/kqueue.rs", "fn set_alarm(&self, _: impl FnOnce() -> Option<Instant>) -> bool"),
+        "TAKE_DUE": due,
+    }
+    verify("timers", parts, [
+        ("publish the inserted timer in another slot", "waiting.add(due, &mut self.publication(store))",
+         "waiting.add(due, &mut self.publication(&self.stores[0]))"),
+        ("use a different publication at the store recheck", "detach::detach(waiting, now, wakers, &mut self.publication(store))",
+         "detach::detach(waiting, now, wakers, &mut self.publication(&self.stores[0]))"),
+        ("skip a finite due slot", "if !deadline::possibly_due(self.begin, first, now) {", "if true {"),
+        ("return the wrong timer store", "Alarm { key, store: index }", "Alarm { key, store: 0 }"),
+        ("read a different role", "self.role.load(SeqCst)", "0"),
+        ("skip the new store minimum if another hint is earlier (0337)",
+         "deadline::hasten(first, current,", "deadline::hasten(first && self.timers.first() == Some(due), current,"),
+        ("replace the alarm recheck with a cached miss", "let Some(due) = first.first() else {", "let Some(due) = None else {"),
+        ("discard the timer token when the alarm cannot move", "self.unpark(waiter);", "let _ = waiter;"),
+    ])
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    cuts = {"watch": watch, "stock": stock}
+    cuts = {"watch": watch, "stock": stock, "timers": timers}
     parser.add_argument("cuts", choices=cuts, nargs="*", default=None)
     options = parser.parse_args()
     for cut in options.cuts or cuts:

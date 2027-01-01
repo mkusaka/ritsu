@@ -777,8 +777,10 @@ the store lock, a fresh scan after acquisition and no alarm replacement
 outside the scan lock. The runtime must supply the right worker identity,
 finish each first result by rechecking under that lock or setting the token,
 and retain the role through the wait. A completed wake or new scan ends the
-corresponding proof window. There is no joint invariant for these adapters.
-`registration_during_scan` exercises the lock and token paths; `timers_loom`
+corresponding proof window. The [projected timer call sites](core-timers-proof.md#linking-the-native-call-sites)
+now link the selected publication slot, due recheck, sampled role and
+registration tail's recheck/token decision. There is still no joint native
+invariant for the mutex, SC loads and physical wait. `registration_during_scan` exercises the lock and token paths; `timers_loom`
 covers publication and removal, `call_loom` the park race. The kernel must
 honor requests; a cached future target describes an outstanding alarm, not
 an observed expiry. The private local queue has only owner adds; foreign
