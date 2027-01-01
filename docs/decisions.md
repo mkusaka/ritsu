@@ -481,6 +481,9 @@ row itself only when new evidence confirms or refines it.
 | 0447 | 2027-01-02 | Replace the current core with the shared prototype at `a7e91fa6` | rejected | In attempt 1, ARM64 burst CPU/reply was 1.126× present against 1.03 and x86-64 single-arrival p99 was 1.283× present against 1.10; ARM64 depth had no verdict. | [Stage 1](task-core-swap-checks.md#candidate-2-dispatch-record) |
 | 0448 | 2027-01-02 | Calibrate free ARM64 depth with one server worker | adopted | At 166/250 connections the two-worker ARM64 client hit 90% in 97/99 of 100 Tokio rounds despite busy servers, so use the x86-64 placement at 83/125 without changing depth per worker or any limit. | [Depth calibration](task-core-swap-checks.md#depth-reviews-and-small-loads) |
 
+| 0449 | 2027-01-01 | Skip only the inline bodies of test modules when scanning for statement swaps | adopted | Cutting off the whole file at an external test module hid 19 present-core and 33 new-core swaps in the January 1 run, with no exact earlier archived trial for 31 of them. | [Runtime swap scan](checking.md#runtime-swap-scan) |
+| 0450 | 2027-01-01 | Allow a following source line to disambiguate a repeated swap key | adopted | The lookout has two identical `drop(gate)` keys in one function, but only the local-copy swap is harmless, so that exception must not also cover the caught callback swap. | [Full Linux swap campaign](checking.md#full-linux-swap-campaign) |
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.

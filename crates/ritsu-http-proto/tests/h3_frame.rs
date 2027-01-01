@@ -79,6 +79,11 @@ fn request_order_total_and_only_one_delivery() {
     assert_eq!(req.finish(input), Ok(false));
     assert_eq!(req.receive(&[1, 0], None).err(), Some(Error::Unexpected));
     assert_eq!(req.finish(input), Err(Error::Unexpected));
+    let mut req = Request::start();
+    req.receive(&[1, 0], None).unwrap();
+    assert_eq!(req.finish(&[]), Ok(true));
+    // Extensions are ignored before FIN, not after delivery.
+    assert_eq!(req.receive(&[33, 0], None).err(), Some(Error::Unexpected));
     for bad in [&[0, 0][..], &[4, 0], &[7, 1, 0], &[3, 1, 0], &[13, 1, 0]] {
         assert_eq!(
             Request::start().receive(bad, None).err(),
@@ -108,6 +113,11 @@ fn length_mismatch_fin_and_error_scope() {
         }
         assert_eq!(req.finish(&[]), Err(Error::Message));
     }
+    let mut req = Request::start();
+    req.receive(&[1, 0], Some(1)).unwrap();
+    req.receive(&[0, 1, 8], None).unwrap();
+    req.receive(&[0, 0], None).unwrap();
+    assert_eq!(req.receive(&[0, 1, 8], None).err(), Some(Error::Message));
     let mut req = Request::start();
     req.receive(&[1, 0], None).unwrap();
     assert_eq!(req.receive(&[1, 0], Some(0)).err(), Some(Error::Message));
@@ -166,6 +176,7 @@ fn frame_wire_boundaries() {
         assert_eq!(frame::encode(t as u64, &[]), Err(Error::Unexpected));
     }
     for t in [3, 7, 13] {
+        assert_eq!(frame::decode(&[t, 9]).err(), Some(Error::Frame));
         for b in [&[][..], &[64], &[0, 0], &[255; 9]] {
             let wire = [&[t, b.len() as u8][..], b].concat();
             assert_eq!(frame::decode(&wire).err(), Some(Error::Frame));
@@ -186,6 +197,7 @@ fn frame_wire_boundaries() {
 #[test]
 fn settings_count_unknowns_and_compare_decoded_ids() {
     assert_eq!(settings::parse(&[]), Ok(None));
+    assert_eq!(settings::parse(&[0, 0]), Ok(None));
     for id in 2..=5 {
         assert_eq!(settings::parse(&[id, 0]), Err(Error::Settings));
     }

@@ -4916,3 +4916,14 @@ not a scheduler change or proof. It trusts per-thread CPU accounting and
 runner topology. Qualify it with three controls-only ARM64 hosts and
 resample their valid rounds before any candidate screen; the paid
 multi-worker handoff and contention effects remain open.
+
+## 2027-01-02 — Import the survivor coverage for attempt 2
+
+The [survivor inventory](checking.md#replacement-candidate-survivor-replay)
+at `25ac8038` carries a merge from a newer main. Import the scanner,
+regressions, and proof controls rather than changing the candidate's
+production baseline. The production hunks were empty outside test
+modules and test entry points. The Shuttle nap check waits for the child
+to be published before it starts its ten-nap budget. The scanner and
+controls are validation changes, not scheduler changes. Next: relink
+the delivery checks for the immediate wake path.

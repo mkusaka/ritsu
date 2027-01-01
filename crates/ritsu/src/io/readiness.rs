@@ -439,6 +439,29 @@ mod tests {
     }
 
     #[test]
+    fn read_report_clears_the_drain_before_waking() {
+        struct Observe(Arc<Interest>, mpsc::Sender<usize>);
+        impl Wake for Observe {
+            fn wake(self: Arc<Self>) {
+                self.1.send(self.0.stream.load(Ordering::Acquire)).unwrap();
+            }
+        }
+        let interest = Arc::new(Interest {
+            stream: AtomicUsize::new(1),
+            ..Interest::default()
+        });
+        let (send, observed) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Observe(interest.clone(), send)));
+        let mut wait = std::pin::pin!(interest.readers.futures.listen());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        interest.report_read(false);
+        assert_eq!(observed.try_recv(), Ok(2));
+    }
+
+    #[test]
     fn short_tcp_read_cannot_consume_a_new_report_or_terminal_state() {
         use std::net::{TcpListener, TcpStream};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

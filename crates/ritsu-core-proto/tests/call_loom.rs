@@ -69,6 +69,20 @@ struct Called<W, D> {
     waker: Option<D>,
     kept: Option<bool>,
 }
+
+#[test]
+fn owned_sleep_clears_the_sleeping_bit_before_callback() {
+    loom::model(|| {
+        let (duty, mut places) = Duty::new(1, false);
+        let mut nap = Called {
+            wait: Some(|| assert!(duty.is_asleep(0))),
+            waker: Some(|| assert!(!duty.is_asleep(0))),
+            kept: None,
+        };
+        duty.sleep_owned(&mut places[0], &mut nap, false);
+        assert!(nap.wait.is_none() && nap.waker.is_none());
+    });
+}
 impl<W: FnOnce(), D: FnOnce()> Sleeper for Called<W, D> {
     fn ends(&mut self) -> bool {
         false

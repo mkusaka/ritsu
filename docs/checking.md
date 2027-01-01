@@ -150,10 +150,9 @@ the generator now names it from the write arm. Four old HTTP entries refer
 to deleted or replaced code in `Incoming` and `Head::read_head`. No miss
 was caused by a line number changing without a source change.
 
-The swap generator also stops at an external test module declaration in
-both `runtime.rs` files, so this run does not measure swap coverage of the
-later code in those files. The older runtime rows are not caught mutants;
-leave them in the ledger until that scan and the repartition are checked.
+The swap generator stopped at an external test module declaration in both
+`runtime.rs` files, so this run did not measure swap coverage of the later
+code in those files. See the [scanner repair](#runtime-swap-scan).
 
 To rerun only the six mutation workloads on a pushed branch (the unused
 matrix entries skip the work):
@@ -164,6 +163,140 @@ for area in time channel sync swaps; do
 done
 gh workflow run deep-checks.yml --ref "$branch" -f area=http -f part=1 -f http_slice=2
 ```
+
+### Runtime swap scan
+
+A `#[cfg(test)] mod name;` declaration used to cut off the rest of its parent
+file, just like an inline test module. The scanner now skips the body of an
+inline test module and resumes scanning at its end. An external declaration
+has no body to skip. The regression also includes a brace inside a raw string
+and a `#[cfg(not(test))]` module that must still be scanned.
+
+Compare `python3 scripts/swap-calls.py list` at `e5083251` and after this
+repair, using the present and new source lists from `deep-checks.yml`.
+The inventories rose from 196 to 215 (present) and 92 to 125 (new), with
+nothing removed. All 52 restored candidates were absent from the January 1
+night. To distinguish absent from never tried, compare the paths, directions,
+and swapped statements in the [December 29 recount](https://github.com/mkusaka/ritsu/actions/runs/52549651883)
+and the archived scheduled swap results through January 1: all 19 present
+candidates and 2 new candidates have an exact older trial; 31 new candidates
+do not. An unsuccessful compile still counts as an attempt. The same repair
+also exposes two swaps in the optional Linux `uring.rs`, which is outside
+both nightly source lists.
+
+On stable macOS, the focused new-core run tried all 33 restored swaps in
+9m26s: 15 did not compile and 18 survived. One survivor was already listed.
+Three [unit tests](../crates/ritsu-core-proto/src/runtime/retry_tests.rs)
+cover combined scope/runtime admission, event-role handoff without a
+lookout, and a refused future's destruction outside the worker lock.
+Each original passed (exit 0); each exact swap failed its test (exit 101).
+The first event-role test let the reversed order pass on Linux: epoll can
+report a writable socket as soon as it is registered, and the other worker
+was not required to be parked. The regression now registers only pipe read
+ends and waits for both workers to park with the event role assigned before
+triggering the first callback. On Linux and macOS, five original runs and a
+restored run passed, and three exact mutated runs failed on each platform.
+Eight exact swaps are rejected by the
+[adapter source checks](../scripts/gapclose-control.py) (exit 1, original 0),
+including four newly checked orders. Two are equivalent and four affect
+placement, counters, or lock duration without changing the contract.
+The focused present-core run took 84 seconds: 4 caught, 6 did not compile,
+and 9 missed. Eight misses still match their earlier dispositions. The
+ninth, publishing vacancy while holding both queue locks, hung two fixed
+worker-park tests in both the recount and the
+[December 31 nightly](https://github.com/mkusaka/ritsu/actions/runs/52893090689).
+Those tests are outside the focused run; the old exception is removed.
+No unmutated product defect was found.
+
+Run the following focused selections for a local replay. One baseline run
+of the full Linux tests took 166 seconds for the new core and 136 for the
+present core, before rebuilds. The full suites across seven partitions run
+in CI.
+
+```sh
+python3 scripts/swap-calls.py run crates/ritsu-core-proto/src/runtime.rs -- \
+  --locked -p ritsu-core-proto --lib --test blocking_wakers \
+  --test closing_check --test closing_links --test net --test offer_shuttle \
+  --test room_check --test scope_time --test scopes --test shutdown --test shutdown_compat
+python3 scripts/swap-calls.py run crates/ritsu/src/runtime.rs -- \
+  --locked -p ritsu --lib --test observer_order --test runtime --test shutdown \
+  --test spawn --test stealing --test worker_cleanup --test future_set
+```
+
+### Full Linux swap campaign
+
+[Part 1](https://github.com/mkusaka/ritsu/actions/runs/53132515025) reported
+one new survivor in each core. The parked-worker test above rejects the
+prototype swap on Linux as well as macOS. On the present core, a new test
+observes the stream word from the reader's inline wake: the read report must
+clear the drained bit before waking it. Linux passed the original and
+restored cases (exit 0) and rejected the reversed order (exit 101).
+
+Parts [0](https://github.com/mkusaka/ritsu/actions/runs/53138262881),
+[2](https://github.com/mkusaka/ritsu/actions/runs/53138267650),
+[3](https://github.com/mkusaka/ritsu/actions/runs/53138271167),
+[4](https://github.com/mkusaka/ritsu/actions/runs/53138274834),
+[5](https://github.com/mkusaka/ritsu/actions/runs/53138278395) and
+[6](https://github.com/mkusaka/ritsu/actions/runs/53138281973) use the same
+scanner and production inputs. The merge of `317bd740` brings in the TLS
+stream fuzz-harness correction but does not change any candidate or shard.
+The artifacts report all 340 candidates: 79 failed tests, 15 hangs, 109
+unviable and 137 survivors. Of 34 previously unlisted swaps, eight are now
+rejected by tests and 26 have reasons in the
+[survivor inventory](mutation-gaps.txt). No wall-time cutoff was counted as
+a survivor. The budget reset before dropping a task lost its exception:
+`a_task_that_is_cut_off_without_units_has_them_in_its_destructor` caught it.
+
+The other six exact swaps rejected locally cover the three fresh `Room::take`
+dispositions (success after a missed fast path, a closed room, and exhausted
+tickets), two descriptor deregistration orders, and scope admission
+cancellation. Each original and restored test passed on Linux (exit 0),
+each mutant failed its assertion (exit 101); the unmodified tests also ran
+on macOS. One restored Docker trial reused the mutated binary. Cleaning
+only the isolated test package before every replay forced distinct builds.
+
+Repeated swap lines can attach the following source line to their inventory
+key. The lookout's harmless copy and atomic-hint scan are now distinct from
+its rescued-batch detachment and callback. The same distinction keeps the
+known harmless room-wait and final-unlock swaps from covering other swaps
+that hung in the campaign.
+
+### Replacement candidate survivor replay
+
+The seven Deep checks runs at `a7e91fa6` (parts
+[0](https://github.com/mkusaka/ritsu/actions/runs/53146450170),
+[1](https://github.com/mkusaka/ritsu/actions/runs/53146458058),
+[2](https://github.com/mkusaka/ritsu/actions/runs/53146467983),
+[3](https://github.com/mkusaka/ritsu/actions/runs/53146481582),
+[4](https://github.com/mkusaka/ritsu/actions/runs/53146486143),
+[5](https://github.com/mkusaka/ritsu/actions/runs/53146494232) and
+[6](https://github.com/mkusaka/ritsu/actions/runs/53146498760)) reported 64
+unlisted survivors, 38 of them new-core swaps. Rejudge their artifacts against
+the source at that revision and the imported inventory from the repaired
+scanner, not against line numbers in the merged tree. The import already
+accounts for 28. Of the 36 still unlisted, 30 have rejecting checks and six
+have [equivalence arguments](mutation-gaps.txt). No scheduler defect was
+confirmed.
+
+| Rejecting check | Count | Evidence |
+| --- | ---: | --- |
+| Imported observations | 7 | The three room unlocks, scope admission cancellation, new-core deregistration, and present-core deregistration and readiness reporting each fail the exact swapped order. |
+| New behavioral observations | 15 | In Loom, owned sleep clears its mark before delivery. HTTP/2 keeps the unretired priority IDs and checks length before narrowing; HTTP/3 checks the frame prefix, settings, final request state, declared length and empty field values; the channel observer, reader batch reservation and retry error source retain their contracts. |
+| Source guards | 4 | `duty-proof.py` detects the sweep detaching outside the stop gate and each of the three Shuttle deadline/lock order changes. These check the adapter order, not native timed waits. |
+| Executable Verus controls | 4 | `h3-control.sh` rejects all four changes to `varint::encode`'s addressable-length boundary without constructing a huge vector. |
+
+The targeted original tests returned 0 and the viable behavioral mutants
+returned 101 at their assertions on macOS; the source guards and executable
+Verus controls rejected their exact mutants with exit 1. The shared Shuttle
+blocked-waker test did **not** distinguish the candidate's earlier delivery
+before offering spare work. The existing source cut in `gapclose-control.py`
+was updated to the new call signature; it rejects that additional restored
+swap. The repaired scan [part 2](https://github.com/mkusaka/ritsu/actions/runs/53169385116)
+also exposed a swap of the optional call counter and internal wake. The
+counter is a no-op in that build; with counters enabled the changed order
+only affects intermediate samples. The delivery source guard rejects that
+exact swap (exit 1). These controls are not exhaustive scheduler or native
+queue proofs.
 
 ### Callback order results
 

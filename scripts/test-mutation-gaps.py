@@ -45,6 +45,14 @@ class Gaps(unittest.TestCase):
         self.results([first, "a.rs:2:13: replace | with ^ in f"])
         self.assertEqual(self.judge(text)[1], [(first, ("a.rs", "replace | with ^ in f", "a [|] b | c"))])
 
+    def test_a_swap_with_context_does_not_allow_another_identical_line(self):
+        mutation = "swap with the statement after in f"
+        text = f"same  a.rs  {mutation}  drop(gate); [let n = count;]  local copy\n"
+        (self.root / "a.rs").write_text("\n  drop(gate);\n  // the copy\n  let n = count;\n  drop(gate);\n  deliver();\n")
+        other = f"a.rs:5:1: {mutation}"
+        self.results([f"a.rs:2:1: {mutation}", other])
+        self.assertEqual(self.judge(text)[1], [(other, ("a.rs", mutation, "drop(gate); [deliver();]"))])
+
     def test_a_new_survivor_or_a_changed_line_fails(self):
         self.assertEqual(len(self.judge("# nothing\n")[1]), 1)
         changed = "same  a.rs  replace > with < in f  y > 0  x is never 0\n"
