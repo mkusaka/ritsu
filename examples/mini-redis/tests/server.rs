@@ -199,16 +199,6 @@ fn pub_sub() {
         publisher.read_exact(&mut response).await.unwrap();
         assert_eq!(b":2\r\n", &response);
 
-        // Publish a message on `foo`, there is only one subscriber
-        publisher
-            .write_all(b"*3\r\n$7\r\nPUBLISH\r\n$3\r\nfoo\r\n$3\r\nbar\r\n")
-            .await
-            .unwrap();
-
-        let mut response = [0; 4];
-        publisher.read_exact(&mut response).await.unwrap();
-        assert_eq!(b":1\r\n", &response);
-
         // The first subscriber received the message
         let mut response = [0; 39];
         sub1.read_exact(&mut response).await.unwrap();
@@ -224,6 +214,17 @@ fn pub_sub() {
             &b"*3\r\n$7\r\nmessage\r\n$5\r\nhello\r\n$5\r\njazzy\r\n"[..],
             &response[..]
         );
+
+        // Publish to `foo` after both `hello` deliveries. A StreamMap does
+        // not promise a delivery order between two ready channels.
+        publisher
+            .write_all(b"*3\r\n$7\r\nPUBLISH\r\n$3\r\nfoo\r\n$3\r\nbar\r\n")
+            .await
+            .unwrap();
+
+        let mut response = [0; 4];
+        publisher.read_exact(&mut response).await.unwrap();
+        assert_eq!(b":1\r\n", &response);
 
         // The first subscriber **did not** receive the second message
         let mut response = [0; 1];

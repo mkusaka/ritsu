@@ -94,7 +94,11 @@ queues 64 commands in the parser buffer and 64 publications in the active
 subscription before polling the handler. With a fixed command-first order,
 both arms returned two command replies (101); after giving the other input
 first poll on each completed turn, both arms returned one of each (0). This
-change does not preempt a frame write or bound wall time.
+change does not preempt a frame write or bound wall time. The first Linux
+run also exposed an ordering assumption in the port's `pub_sub` wire test:
+`StreamMap` can deliver either of two ready channels first. The test now
+observes the first delivery before publishing to the second channel. The
+byte, subscriber-count and no-extra-delivery assertions are unchanged.
 
 ```sh
 cargo +stable test --locked --manifest-path examples/mini-redis/Cargo.toml --lib publications_get_a_turn_under_a_command_flood
