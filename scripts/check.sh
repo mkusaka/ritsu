@@ -13,6 +13,16 @@ if [[ -n "${IRC11_VERUS:-}" ]]; then
   IRC11_VERUS=$(python3 scripts/cached-verus.py --install "$IRC11_VERUS")
   export IRC11_VERUS
 fi
+run_fixed() (
+  local fixed=e27fb6f3377a6346feaf0610bd09aa40412f1e5489afe4c161b852f7e4203922
+  local work
+  git cat-file -e "$fixed^{commit}" 2>/dev/null || git fetch --no-tags origin "$fixed"
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  git archive "$fixed" | tar -xf - -C "$work"
+  cd "$work"
+  "$@"
+)
 case "${1:-all}" in
   fast)
     cargo +ohm check --workspace --all-targets --locked
@@ -192,7 +202,7 @@ case "${1:-all}" in
     cargo +stable clippy --manifest-path perf/Cargo.toml --release --locked -- -D warnings
     if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin socket_registration
-      timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
+      run_fixed timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin worker_tcp
       timeout 120 cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin shutdown
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --bin network
       cargo +stable run --manifest-path perf/Cargo.toml --release --locked --features inline-readiness --bin network
@@ -270,17 +280,7 @@ case "${1:-all}" in
     ;;
   worker-tcp)
     # This control requires the real fixed/stealing and reactor/worker topologies.
-    fixed=e27fb6f3377a6346feaf0610bd09aa40412f1e5489afe4c161b852f7e4203922
-    git cat-file -e "$fixed^{commit}" 2>/dev/null || git fetch --no-tags origin "$fixed"
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    git archive "$fixed" | tar -xf - -C "$work"
-    cd "$work"
-    cargo +stable build --manifest-path perf/Cargo.toml --locked --release --bin worker_tcp
-    python3 scripts/worker-tcp.py perf/target/release/worker_tcp
-    python3 scripts/worker-tcp.py --parked
-    python3 scripts/worker-tcp.py --loaded
-    python3 scripts/worker-tcp.py perf/target/release/worker_tcp --competing
+    run_fixed bash scripts/check.sh worker-tcp
     ;;
   ohm)
     cargo +ohm --version

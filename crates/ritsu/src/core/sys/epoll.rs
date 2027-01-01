@@ -60,8 +60,11 @@ impl Queue {
     /// Report the edges of a source, starting with its present state. The source leaves
     /// the queue when its descriptor is closed.
     pub fn add(&self, source: &impl AsFd, key: u64) -> io::Result<()> {
-        let flags =
-            EventFlags::IN | EventFlags::OUT | EventFlags::PRI | EventFlags::RDHUP | EventFlags::ET;
+        let mut flags = EventFlags::IN | EventFlags::OUT | EventFlags::RDHUP | EventFlags::ET;
+        // Miri's epoll emulation does not implement urgent data.
+        if !cfg!(miri) {
+            flags |= EventFlags::PRI;
+        }
         epoll::add(&self.epoll, source, EventData::new_u64(key), flags)?;
         Ok(())
     }

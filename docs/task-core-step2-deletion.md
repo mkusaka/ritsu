@@ -295,5 +295,15 @@ git diff --exit-code --
 cargo +stable test --locked -p ritsu --test spawn --test shutdown
 ```
 
+The CI rehearsal exposed fixtures that assumed the old topology or a stoppable
+process driver. `worker-tcp` keeps the original topology checks on the fixed
+snapshot; `remote` measures the public shared core and requires exactly one
+allocation per blocked submission after warmup. The Miri promotion fixture
+still checks live waiter migration and supplies a scoped foreign queue with
+manual edge delivery instead of starting the permanent driver thread. Linux
+Miri cannot register urgent-data interest; the native registration keeps it.
+The supervisor cleanup fixture uses its existing virtual clock without
+changing cleanup or report assertions.
+
 Only the integrator tags `fixed-core` at `BASE`, immediately before
 publishing the final range. Do not publish a tag or perform a revert now.

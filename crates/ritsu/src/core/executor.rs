@@ -51,8 +51,31 @@ pub(crate) fn here(driver: &Arc<Driver>) -> bool {
     .unwrap_or(false)
 }
 
+#[cfg(all(test, miri, unix))]
+thread_local! {
+    static MANUAL_FALLBACK: RefCell<Option<Arc<Driver>>> = const { RefCell::new(None) };
+}
+
+#[cfg(all(test, miri, unix))]
+pub(crate) fn with_manual_fallback<T>(run: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            MANUAL_FALLBACK.take();
+        }
+    }
+    assert!(MANUAL_FALLBACK.with(|slot| slot.borrow().is_none()));
+    MANUAL_FALLBACK.set(Some(Arc::new(Driver::single(Kind::Foreign).unwrap())));
+    let _clear = Clear;
+    run()
+}
+
 /// Foreign loops never enter our wait. One process queue serves those registrations.
 pub(crate) fn fallback() -> io::Result<Arc<Driver>> {
+    #[cfg(all(test, miri, unix))]
+    if let Some(driver) = MANUAL_FALLBACK.with(|slot| slot.borrow().clone()) {
+        return Ok(driver);
+    }
     static DRIVER: OnceLock<io::Result<Arc<Driver>>> = OnceLock::new();
     DRIVER
         .get_or_init(|| {

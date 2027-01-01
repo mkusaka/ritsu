@@ -1,6 +1,4 @@
 //! Measure admission while a single worker is stalled before it can install jobs.
-#[path = "../../../crates/ritsu/tests/support/runtimes.rs"]
-mod runtimes;
 use ritsu::{runtime::AbortHandle, LocalExecutor, Runtime};
 use stats_alloc::{Region, StatsAlloc, INSTRUMENTED_SYSTEM};
 use std::{
@@ -15,8 +13,7 @@ const N: usize = 256;
 
 fn main() {
     println!("runtime,round,phase,tasks,allocations,bytes,ns");
-    run("fixed", runtimes::fixed(1, N + 1).unwrap());
-    run("stealing", runtimes::stealing(1, N + 1).unwrap());
+    run("shared", Runtime::new(1, N + 1).unwrap());
 }
 fn run(name: &str, rt: Runtime) {
     let local = LocalExecutor::new();
@@ -51,10 +48,10 @@ fn run(name: &str, rt: Runtime) {
             assert_eq!(local.run_until(job), Ok(id));
         }
         drop(handles);
-        // The worker cannot install jobs inside either measured window. Each
-        // task has a job and a reply. The queue grows in the first round.
+        // The worker is blocked. One allocation holds the task and reply;
+        // the queue can grow in the first round.
         if round > 0 {
-            assert_eq!(spawn.allocations, 2 * N);
+            assert_eq!(spawn.allocations, N);
         }
         assert_eq!(abort.allocations, 0);
         for (phase, stats, ns) in [("submit", spawn, elapsed), ("split", abort, split)] {

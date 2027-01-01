@@ -219,7 +219,15 @@ fn report_after_refresh() {
 
 #[test]
 fn report_across_promotion() {
-    replay(true, true, true);
+    promotion_test(|| replay(true, true, true));
+}
+
+fn promotion_test(run: impl FnOnce()) {
+    // These tests deliver edges manually; Miri must not inherit the permanent driver thread.
+    #[cfg(miri)]
+    crate::moving_core::executor::with_manual_fallback(run);
+    #[cfg(not(miri))]
+    run();
 }
 
 #[test]
@@ -251,6 +259,10 @@ fn report_between_observation_and_clear_forces_another_read() {
 
 #[test]
 fn promotion_keeps_current_waiters_only() {
+    promotion_test(check_waiters_after_promotion);
+}
+
+fn check_waiters_after_promotion() {
     let (fd, _peer) = UnixStream::pair().unwrap();
     fd.set_nonblocking(true).unwrap();
     let io = Io::new(fd);

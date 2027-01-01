@@ -377,7 +377,7 @@ fn a_group_restart_waits_for_every_member() {
 #[test]
 fn giving_up_stops_siblings_after_their_cleanup() {
     let (probe, external) = (Probe::default(), CancellationToken::new());
-    let group = Supervisor::new(external.clone());
+    let group = Supervisor::with_clock(external.clone(), Clock::default());
     let handle = group.handle();
     let (_kept, start) = probe.child('a');
     let survivor = group.add(ChildSpec::new(Restart::Always), start);
@@ -653,8 +653,7 @@ fn dropping_a_running_supervisor_cancels_and_drops() {
     assert_eq!(*log.lock().unwrap(), [(0, true), (1, true)]);
 }
 
-// These three cases use the process timer instead of the simulated
-// clock. Join the timer after each case without racing a peer's timeout.
+// Serialize the real-clock cases so their deadlines do not race a peer's test.
 static REAL_TIME: Mutex<()> = Mutex::new(());
 
 // These tests need one grace expiry and the task's abort acknowledgement.
