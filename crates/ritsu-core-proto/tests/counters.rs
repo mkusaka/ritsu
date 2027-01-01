@@ -172,6 +172,124 @@ fn busy_workers_do_not_patrol_in_the_join() {
     });
 }
 
+/// A running lookout can be inside a foreign callback when the only helper parks.
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn a_shared_lookout_callback_delays_help_to_a_parked_worker() {
+    use ritsu_core_proto::runtime::Spawner;
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering::Relaxed},
+            Arc,
+        },
+        task::{Context, Wake, Waker},
+    };
+
+    struct HoldsLookout {
+        entered: mpsc::Sender<bool>,
+        release: Mutex<mpsc::Receiver<()>>,
+        steps: Arc<AtomicUsize>,
+    }
+    impl Wake for HoldsLookout {
+        fn wake(self: Arc<Self>) {
+            let is_lookout = thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("-lookout"));
+            let _ = self.entered.send(is_lookout);
+            let release = self.release.lock().unwrap();
+            while release.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                self.steps.fetch_add(1, Relaxed);
+                thread::yield_now();
+            }
+        }
+    }
+
+    alone(|| {
+        const LIMIT: Duration = Duration::from_secs(10);
+        let until = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + LIMIT;
+            while !ready() {
+                assert!(Instant::now() < deadline, "no progress in the fixture");
+                thread::yield_now();
+            }
+        };
+        let sleeps = || count("sleep_work") + count("sleep_event");
+        let before = sleeps();
+        let runtime = Builder::new(2)
+            .replacement_candidate(false)
+            .build()
+            .unwrap();
+        until(&|| sleeps() >= before + 2);
+
+        let (finish_poll, helper_gate) = mpsc::channel::<()>();
+        let (ready, awake) = mpsc::channel();
+        let helper = runtime.spawn(async move {
+            ready.send(thread::current().id()).unwrap();
+            let _ = helper_gate.recv();
+        });
+        let helper_id = awake.recv_timeout(LIMIT).unwrap();
+
+        let steps = Arc::new(AtomicUsize::new(0));
+        let (entered, in_callback) = mpsc::channel();
+        let (finish_callback, release) = mpsc::channel();
+        let waker = Waker::from(Arc::new(HoldsLookout {
+            entered,
+            release: Mutex::new(release),
+            steps: steps.clone(),
+        }));
+        let (publish, publish_now) = mpsc::channel::<()>();
+        let (queued, child) = mpsc::channel();
+        let (finish_owner, owner_gate) = mpsc::channel::<()>();
+        let owner = runtime.spawn(async move {
+            let mut timer = pin!(sleep(Duration::from_millis(20)));
+            assert!(timer
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending());
+            if publish_now.recv().is_ok() {
+                let child = Spawner::current()
+                    .unwrap()
+                    .spawn(async { thread::current().id() });
+                let _ = queued.send((Instant::now(), child));
+                let _ = owner_gate.recv();
+            }
+        });
+        assert!(in_callback.recv_timeout(LIMIT).unwrap(), "not the lookout");
+        let before = sleeps();
+        finish_poll.send(()).unwrap();
+        runtime.block_on(helper).unwrap();
+        until(&|| sleeps() > before);
+
+        let (calls, looks, moves, ticks) = (
+            count("calls"),
+            count("lookout_looks"),
+            count("moves"),
+            steps.load(Relaxed),
+        );
+        publish.send(()).unwrap();
+        let (since, child) = child.recv_timeout(LIMIT).unwrap();
+        // No helper turns or owed resumes occur in this window.
+        let (t, s) = (Duration::from_millis(1), Duration::from_millis(1));
+        let nominal = 2 * (Duration::from_millis(1) + 32 * t + s);
+        thread::sleep(Duration::from_millis(200));
+        assert!(!child.is_finished());
+        assert_eq!(count("calls"), calls);
+        assert_eq!(count("moves"), moves);
+        assert_eq!(count("lookout_looks"), looks);
+        assert!(steps.load(Relaxed) > ticks, "the callback was not running");
+        let elapsed = since.elapsed();
+        assert!(elapsed > nominal);
+        println!("{nominal:?} by the old expression; still queued after {elapsed:?}");
+
+        finish_callback.send(()).unwrap();
+        until(&|| child.is_finished());
+        assert_eq!(runtime.block_on(child).unwrap(), helper_id);
+        assert!(!owner.is_finished());
+        finish_owner.send(()).unwrap();
+        runtime.block_on(owner).unwrap();
+    });
+}
+
 /// The middle worker can patrol without looking past the next changing turn.
 #[cfg(feature = "replacement-candidate")]
 #[test]

@@ -282,18 +282,30 @@ Tokio only. The better of these two is the measure for that value in that cell, 
     offer as immediate help. [Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
     and native timing samples are separate evidence, not an unbounded
     service proof.
-  - **Shared counterexample to the per-helper bound:** with workers ordered
-    0, 1, 2 and worker 0 blocked, a busy patrol by worker 1 stops at worker 2
-    whenever worker 2's turn changed. The [regression](../crates/ritsu-core-proto/tests/counters.rs)
-    runs 16 due patrols by worker 1 without reaching the owner; it then holds
-    worker 2's turn fixed and worker 1 steals. This is a patrol decision, not
-    a delay in resuming a rung thread. It does not rule out a bound that
-    guarantees service by **some** helper, rather than by a given busy one.
-  - **Assumed:** `T` bounds returning helper turns; `S` bounds resumption of
-    rung or napping helpers, with a separate scheduling bound for the
-    lookout. A lookout offer is not a steal attempt. Count helper steps for
-    service, not lookout confirmations; clock progress, mark visibility,
-    wake delivery and lock service remain premises.
+  - **Busy coverage:** once the nearest turning predecessor has `d` stable
+    intervening rows, each row can stop that helper's patrol at most once,
+    on its first observation of the stable turn. Skipping a sleeper does
+    not count as observing it. With visible stable samples, the helper
+    reaches and confirms the owner within `d + 2` due looks. This is an
+    argument for a fixed interval, not a collective proof: responsibility
+    can move back if the nearer helper blocks. The [three-worker regression](../crates/ritsu-core-proto/tests/counters.rs)
+    shows why the farther helper owes no bound of its own; it does not
+    contradict service by the nearer one.
+  - **Parked-path counterexample:** the shared lookout can run a user
+    waker from an all-awake sample and still be in that callback when the
+    only helper parks. The [test](../crates/ritsu-core-proto/tests/counters.rs)
+    queues the child after the helper parks. At 200 ms it is still queued,
+    with no steal or new lookout sample even though the callback is
+    running. The `T = S = 1 ms`, `c = 32` substitution in the old expression
+    gives 68 ms if `S` means resumption delay only. There is no helper turn
+    or owed resume during the wait. Releasing the callback lets the lookout
+    ring the helper, which steals before the owner returns.
+  - **Assumed:** `T` bounds returning helper turns; `S` bounds resumption
+    once a thread is runnable. Neither bounds the time a lookout spends
+    in a user callback before issuing a ring. A wall-time guarantee for
+    parked helpers needs a bound on that work in addition to sample cadence,
+    scheduling, mark visibility, wake delivery and lock service. The
+    small search uses `S` for the whole modeled nap, not just OS resumption.
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.

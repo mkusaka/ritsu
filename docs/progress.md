@@ -4871,3 +4871,38 @@ fixed then lets worker 1 reach the owner and steal while that owner remains
 blocked. This is a controlled schedule, not a timing bound or a temporal
 proof. The open question is a collective service bound that accounts for
 which helper can reach a particular owner.
+
+## 2027-01-01 — Parked help waits for the lookout's callback
+
+The three-worker test does not falsify collective busy help: worker 2
+is the nearer predecessor, and the test deliberately keeps it from taking
+its own due looks. For `d` fixed visible intermediate rows, a responsible
+helper needs at most `d + 2` due looks: each intervening row can cut a scan
+short once, and two visits to the awake owner suffice. A count of cyclic
+distance cannot rank arbitrary handoffs, because a nearer helper can block
+again. A stable zero is an ordinary row, not evidence that a peer was already
+observed. Retirement follows stopping and does not patrol; the scheduler does
+not clear every retired worker's turn counter to zero.
+
+The parked case lacks a wall-time bound under returning helper turns and
+wake-to-resume scheduling bounds alone. In the shared candidate, an
+all-awake sample can deliver a timer by invoking a foreign waker on the
+lookout. The new test holds that callback runnable, parks the only helper,
+and queues a lone child on the other worker without ending its turn. It
+observes at least 200 ms with no new lookout sample, helper call or steal,
+and execution inside the callback. With `c = 32` and `T = S = 1 ms`, the
+old expression gives 68 ms if `S` means only resume latency; no helper turn
+or owed resume occurs in the measured window. The small search instead
+charges the whole nap to `S`. Once the callback returns, the lookout calls
+the helper and steals are possible again. This does not refute a bound that
+also budgets the lookout's time in callbacks, nor the conditional count of
+looks once they occur.
+
+Reproduce with `cargo +stable test --locked -p ritsu-core-proto --features
+replacement-candidate,counters --test counters
+a_shared_lookout_callback_delays_help_to_a_parked_worker -- --exact --nocapture`.
+The test releases the callback and checks that the helper takes the child
+while its owner is still inside the same turn. No scheduler code changed.
+To prove a collective time bound, first bound or remove foreign callbacks
+on the lookout's help path, then compose that bound with patrol and wake
+service.
