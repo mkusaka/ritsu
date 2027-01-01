@@ -130,6 +130,23 @@ class Branches(unittest.TestCase):
             self.assertEqual(self.git("status", "--porcelain"), "")
         return result
 
+    def test_tracked_markdown_links(self):
+        source = self.root / "README.md"
+        target = self.root / "guide.md"
+        source.write_text("[details](guide.md#details)\n")
+        target.write_text('# Guide\n<a id="details"></a>\n')
+        self.commit("add documentation")
+        command = ["python3", self.root / "scripts/decisions.py"]
+        self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        target.write_text("# Guide\n")
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("README.md: no such heading: guide.md#details", result.stderr)
+        target.unlink()
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("README.md: no such file: guide.md#details", result.stderr)
+
     def test_two_branches_take_the_same_numbers(self):
         for branch in ("a", "b"):
             self.git("checkout", "-q", "-b", branch, "main")

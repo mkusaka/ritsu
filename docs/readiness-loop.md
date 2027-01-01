@@ -25,6 +25,9 @@ and `write_with`, including accept. It does not change the hand-poll loop,
 [prototype](core-readiness-proof.md#one-report-without-a-retry), there is
 no shared READY bit for a competing reader to clear. Like Tokio 1.55.0's
 `runtime/io/registration.rs`, the decision uses a pre-call observation.
+The nightly swap check enables `retained-readiness` for `readiness.rs`;
+[the inline wake regression](../crates/ritsu/src/io/readiness.rs) checks that
+notification observes the updated report.
 
 **Invariant.** For one live interest and direction, a wait cannot lose a
 report between the operation's observation and suspension. Either this

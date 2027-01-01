@@ -28,7 +28,7 @@ Ritsu does not enforce these, so the program must.
 | Choose a resource by the path of a request | The server neither decodes nor normalizes a path | Accept known paths and refuse the rest, see [paths](../crates/ritsu-http/README.md#paths) |
 | Log a request | `Debug` hides the usual credentials. It shows other fields, such as an API key, `Sec-WebSocket-Protocol` and the query in `Referer` or `Location` | `Headers::mark_sensitive` for each field that carries a secret |
 | Serve peers from `LocalExecutor` or `#[ritsu::main]` without `workers` | A panic of one task unwinds `run_until`, which ends all of them | Serve on a `Runtime`, which contains the panic. Whether `LocalExecutor` should do the same is open |
-| A WebSocket server that only sends | Pongs, the idle time and the close run only while a receive waits | Always keep a receive pending, on a divided connection if necessary |
+| A WebSocket server that only sends | A blocked send can service control frames, but sending alone does not keep the receive path running | Keep receiving, on a split connection if necessary |
 | Fetch https URLs with `platform_client_config` on macOS | The system may block the thread while it checks a certificate, and no timeout can interrupt that | `webpki_client_config` in a server |
 | Accept connections in a loop of your own | `accept` returns errors that pass, such as a full descriptor table. Ending the loop ends the server, and trying again at once uses a whole CPU | Pause after an error, as `ritsu_http::serve` does |
 | Open files below a directory | No call confines a path to a directory or refuses links | Build names from an allowed alphabet, and keep the directory out of the reach of others |
@@ -48,9 +48,9 @@ default. These do not have one yet.
 
 | Where | Missing | Until then |
 | --- | --- | --- |
-| `Supervisor` | A limit on children, and a grace period by default | Set `ChildSpec::grace`. Do not start a child for each peer |
+| `Supervisor` | A limit on children; the default grace period is already one minute | Set `ChildSpec::grace` as needed. Do not start a child for each peer |
 | `LocalExecutor::spawn_local`, `FutureSet` | A limit on tasks | Take a permit of a `Semaphore` before each one |
-| Name resolution | A deadline. A lookup that timed out keeps one of 8 threads until the system gives up | Limit how many names of peers are looked up at once, below 8 |
+| Name resolution | A bound on how long a running system lookup occupies a thread; the caller's [30 s deadline](dial.md#3-cancellation-and-accounting) does not interrupt it | Limit concurrent peer lookups, counting jobs still running after timeout, not just callers |
 | `SocketBuilder::connect` | A deadline of its own, or a word that there is none | Put it into `ritsu::time::timeout` |
 | New core | Limits are off unless set | It is not used by a shipped crate. A condition of the [replacement](#replacement-of-the-task-core) |
 

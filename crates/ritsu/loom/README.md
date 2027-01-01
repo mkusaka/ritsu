@@ -22,12 +22,13 @@ clear and each publication was either consumed exactly once or retained for the 
   Condition-variable wait registers the waiter and releases the mutex
   atomically, then reacquires it before returning. Notification happens
   after unlocking. An early publication persists in the predicate.
-- There is at most one publication of each kind. A boolean represents
-  the presence of the single task, which the owner can pop once.
-- The model shares the turn selection function with production. Its mutex protocol is a manual abstraction.
-  It checks bounded schedules under Loom's synchronization semantics.
-  It does not inject spurious wakeups, exercise repeated park cycles, or
-  establish production scheduler fairness or end-to-end liveness.
+- The publisher races use at most one publication of each kind. A boolean represents
+  the presence of the single task, which the owner can pop once. A separate test
+  delays notification after releasing a signal and lets the owner wait again.
+- The model shares turn selection and the release-before-notification helper with
+  production. Its mutex protocol is a manual abstraction under Loom's synchronization
+  semantics. It does not cover native readiness waits, arbitrary park cycles,
+  production scheduler fairness or end-to-end liveness.
 
 ## Work-stealing reservation transfer
 
