@@ -486,6 +486,7 @@ row itself only when new evidence confirms or refines it.
 | 0451 | 2027-01-02 | Restore immediate calls for spare work during event delivery in the attempt 2 base | adopted | The one host that reproduced the x86-64 tail moved from 1.929× to 1.012× present, while ARM64 burst CPU still missed and one-CPU help p99 stayed below 3 ms in the three-host pilot. | [Immediate pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1) |
 | 0452 | 2027-01-02 | Keep typed rights but pin every concrete Send future in a box | rejected | It removes the pin site without extra turn RMW, but costs two allocations and 144.7 vs 129.3 resident bytes per small sleeper on ARM64. | [Counts](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 | 0453 | 2027-01-02 | Compile the proof PCell as the native Send task cell | rejected | One allocation and 7 RMW per turn survived erasure, but the final waker dropped the future zero times instead of once. | [Last release](task-core-prototype.md#unsafe-code-and-its-alternatives) |
+| 0454 | 2027-01-02 | Move a pinned box through short task-cell mutex sections | rejected | No task unsafe remained here, but a small sleeper took 161.7 vs 129.3 resident bytes and a turn 11 vs 7 RMW. | [Handoff](task-core-prototype.md#unsafe-code-and-its-alternatives) |
 
 ## Sources that disagree
 

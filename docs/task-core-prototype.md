@@ -226,6 +226,7 @@ and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
 | Typed rights | 3 | 112.8 | 129.3 (129.1–129.3) | 1 | 32 / 7 | 2,130 / 394 |
 | Concrete box | 2 | 120.8 | 144.7 (144.6–144.7) | 2 | 32 / 7 | 2,337 / 395 |
 | Proof PCell (missed drop) | 1 | 112.8 | 128.7 (128.6–132.3) | 1 | 32 / 7 | 2,121 / 394 |
+| Mutex take and restore | 0 | 136.8 | 161.7 (161.4–162.2) | 2 | 48 / 11 | 2,704 / 488 |
 
 **0452 — Box only the future.** `git apply perf/task-cell/boxed.patch`. Expected a
 second allocation, ≥16 B more resident, unchanged RMW and ≤10% extra turn instructions.
@@ -254,6 +255,25 @@ Permissions are erased; ordinary Cargo does not check that the caller has one. T
 transfers permissions, but does not recover one at final Arc release. `into_inner` would
 also move a live pinned future. Require a verified in-place finalizer including abandoned
 and unwind paths, not an assumed token. Reject even if timing were free.
+
+**0454 — Take a concrete box under a short lock.** `git apply perf/task-cell/mutex.patch`.
+Keep the word and rights. After Begin the runner replaces the stage with Empty and owns
+the pinned box locally; no mutex spans a poll, user drop or waker callback. A racing wake
+sets QUEUED while RUNNING prevents a second runner. On Pending put the box back **before**
+Pause, so either the runner requeues or a later wake sees it. Cancellation, readiness and
+panic instead consume it before publishing the result. Keeping the box just in the queue
+entry misses the idle state: there is then no entry and any of many wakers may win.
+Expected two allocations and >10% extra RMW. The allocation test failed (89 B requested);
+the other five cost, 23 runtime, three history, 11 rights and eight Loom tests passed.
+The price was 25% more resident memory and four extra RMW per turn, not a better 0165.
+
+Count unsafe sites on the **native Send path**, not whole libraries or model substitutes.
+The box relies on two std pin operations (creation above and reborrow at `core/src/pin.rs:1418`).
+The mutex replaces our sharing and dereference with std's checked guard. In 1.101
+`std/src/sync/poison/mutex.rs` the relevant sites are Send/Sync for Mutex, Sync for its
+guard, unsafe lock body and guard constructor, mutable dereference and unlock on drop
+(lines 238, 257, 297, 497, 725, 742, 750). These seven sites and the two pin sites are
+not a transitive count of the allocator, platform lock or other shared dependencies.
 
 ### Pins in Verus
 
