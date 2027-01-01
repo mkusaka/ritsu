@@ -745,15 +745,15 @@ impl<S: PollRead + PollWrite> Driver<S> {
             let mut abort = pin!(config.abort.cancelled());
             loop {
                 let now = clock.ticks();
-                if let Some(age) = age.take() {
-                    self.age = routes::Age::Young(now.saturating_add(age));
-                }
                 if stop.is_cancelled() && grace.is_none() {
                     self.stop();
                     grace = Some(now.saturating_add(millis(config.grace)));
                 }
                 if routes::expired(now, grace, config.abort.is_cancelled()) {
                     break Err(Error::Cancel);
+                }
+                if let Some(age) = age.take() {
+                    self.age = routes::Age::Young(now.saturating_add(age));
                 }
                 let turn = poll_fn(|cx| {
                     if self.step(cx, now, &handler)? {

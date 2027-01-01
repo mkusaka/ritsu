@@ -633,9 +633,8 @@ def h2_delivery():
     for expected, wrong, label in [
         ("let mut age = Some(millis(config.connection.max_connection_age));",
          ("max_connection_age", "idle_timeout"), "the age is the configured one"),
-        ("let now = clock.ticks(); if let Some(age) = age.take() { "
-         "self.age = routes::Age::Young(now.saturating_add(age)); }",
-         ("age.take()", "age"), "it counts from the first turn and is set once"),
+        ("if let Some(age) = age.take() { self.age = routes::Age::Young(now.saturating_add(age)); } "
+         "let turn = poll_fn(", ("age.take()", "age"), "it counts from the first turn and is set once"),
         ("if matches!(self.age, routes::Age::Cut) && self.live.is_empty() { "
          "let drain = millis(config.connection.drain_timeout); grace.get_or_insert(now.saturating_add(drain)); }",
          ("now.saturating_add(drain)", "u64::MAX"), "a retired connection with no stream ends"),
