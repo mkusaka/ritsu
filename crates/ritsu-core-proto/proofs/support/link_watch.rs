@@ -84,6 +84,25 @@ impl Driver {
 }
 struct Shared { workers: Vec<Worker> }
 
+struct WorkOwner<T, R> { pinned: Sample<usize>, locked: Locked<T, R> }
+impl<T,R> WorkOwner<T,R> {
+    fn lock(&mut self) -> (out: &mut Locked<T,R>)
+        ensures *out == old(self).locked, *final(out) == final(self).locked,
+            final(self).pinned == old(self).pinned,
+    { &mut self.locked }
+}
+struct QueueDriver { duty: Duty }
+struct WorkQueues<T,R> { workers: Vec<WorkOwner<T,R>>, driver: QueueDriver }
+impl<T,R> WorkQueues<T,R> {
+    fn has_work(&mut self, me: usize) -> (out: bool)
+        requires me < old(self).workers.len(), old(self).workers@[me as int].locked.queue.size() <= usize::MAX,
+        ensures ({ let owner = old(self).workers@[me as int];
+            out == (owner.pinned.value > 0 || owner.locked.queue.size() > 0)
+            && (!out ==> final(self).driver.duty.withdrawn == Some(owner.locked.worker.number))
+        }),
+    /* HAS_WORK */
+}
+
 spec fn bit(w: usize) -> u64 { 1u64 << w }
 spec fn awake(asleep: u64, w: usize) -> bool { asleep & bit(w) == 0 }
 

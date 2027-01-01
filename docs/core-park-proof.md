@@ -207,7 +207,7 @@ running callback nor an OS thread is proved to finish within 20 ms.
 ### Linking candidate observations
 
 `python3 scripts/premise-links.py watch` checks bodies sliced from the actual
-candidate source (58 verified items before adding the other cuts). The
+candidate source (60 verified items in this cut). The
 builder and `lookout_watches` expressions prove that owned queues and the
 shared adaptive default both set `Duty.watched` to false. The old theorem
 about keeping a limited watcher is vacuous there; the non-vacuous obligations
@@ -216,8 +216,10 @@ below concern the separate lookout and worker patrols.
 - `Locked::has_offer` can withdraw only after the physical `Queue::movable`
   count is zero and requests withdrawal for that guard's worker. The actual
   `pile`, `Pile::grown` and `Pile::behind` distinguish a newly queued singleton
-  from a singleton behind a turn. This does not establish that a relaxed
-  movable hint read later equals that locked count.
+  from a singleton behind a turn. `Shared::has_work` cannot return false
+  without a zero pinned sample and an empty physical queue, including its
+  pinned entries, under the matching lock. This does not establish that a
+  relaxed hint is current or that no task enters after the cut.
 - The shared mixed branch uses the same worker number for both turn samples
   and the sleeper bit. A movable, awake worker requests help only if its
   sampled turn is unchanged. The owned branch can also request help with no

@@ -80,7 +80,11 @@ def watch():
     if step.count("continue;") != 2:
         raise ValueError("review the per-owner continuation boundaries")
     step = step.replace("continue;", "return (help, retry, driver.requested);")
+    has_work = block("runtime.rs", "fn has_work(&self, me: usize) -> bool")
+    has_work = replace(replace(has_work, "&self.workers[me]", "&mut self.workers[me]"),
+                       "&self.driver.duty", "&mut self.driver.duty")
     parts = {
+        "HAS_WORK": has_work,
         "HAS_OFFER": block("runtime.rs", "fn has_offer(&mut self, duty: &Duty) -> bool"),
         "PILE": block("runtime.rs", "fn pile(&self) -> Pile"),
         "GROWN": block("marks.rs", "fn grown(worker: usize, movable: usize) -> Self"),
@@ -106,6 +110,7 @@ def watch():
     verify("watch", parts, [
         ("apply the watched-duty theorem to the adaptive candidate", "&& !lookout_watches(watch, adaptive)", "&& true"),
         ("withdraw while this queue still holds a movable task", "if !found {", "if true {"),
+        ("miss pinned work queued under the worker lock", " || locked.queue.len() > 0", ""),
         ("withdraw the wrong worker's offer", "Empty::seen(self.worker.number,", "Empty::seen(0,"),
         ("offer another worker's pile", "Pile::grown(self.worker.number,", "Pile::grown(0,"),
         ("count a lone freshly queued task as spare", "let spare = movable >= 2;", "let spare = movable >= 1;"),
