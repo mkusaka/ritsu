@@ -65,6 +65,24 @@ Run `python3 scripts/run-proofs.py --fresh crates/ritsu-http/proofs/h2_output.rs
 ritsu-http --lib h2::`. The substitutions change production bodies only;
 two separate controls check false conclusions about the outcome.
 
+## Driver links
+
+`scripts/http-links.py` checks these production bodies with the awaits and the
+foreign calls replaced by models, and requires each listed wrong edit to fail.
+
+| Template | Checked |
+| --- | --- |
+| [wire](../crates/ritsu-http/proofs/support/link_h2_wire.rs) | The write adapter accepts a prefix of the five slices, relying on a precondition of `attempt` that no head is offered without its body. A DATA frame that spans reads holds exactly its own bytes, and what follows it leaves the page. End of stream and read errors are errors. A pending write or flush reports no progress. `fail` sends at most one GOAWAY and never inside a committed frame |
+| [mailbox](../crates/ritsu-http/proofs/support/link_h2_mail.rs) | A command owns one charge for its bytes. Queued, slotted and active response bytes stay within 32 KiB, and a written command returns its bytes once. A stored DATA frame extends the unread bytes exactly; a refused store leaves no page |
+| [delivery](../crates/ritsu-http/proofs/support/link_h2_delivery.rs) | DATA reaches only the row of its key. A refused store sets the credit and resets only that stream. Written pages return their bytes to their own streams, also when two writes merge |
+
+The models take one thing each from their foreign side: the stream accepts the
+prefix it reports, a mailbox lock gives exclusive access, and `routes` and
+`output` keep the contracts of the output root. Pinned as text only, not
+verified: the gather loop and vectored call, the order of the collected frame in
+`next`, new-mailbox and endpoint identity, receipts, window consumption, the
+admission gate, the clean-end conditions and two refunds.
+
 ## Terminal command
 
 [Locked queue](../crates/ritsu-http/src/h2/locked.rs) contracts place the

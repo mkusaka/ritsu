@@ -610,7 +610,10 @@ that induction. `Payload` borrows immutable
 command bytes. `Transport` accepts exactly the reported prefix of the five
 slices (the adapter skips only empty slices), none on Pending or error,
 and reports successful local flushes
-truthfully. A terminal transport error precludes replay even if a lower layer
+truthfully. [Driver links](http2-output-proof.md#driver-links) check the
+adapter around that stream, DATA delivery and the accounting of written pages;
+the stream itself, the mutex and the identity of each `Mail` remain assumed or
+pinned as text. A terminal transport error precludes replay even if a lower layer
 buffered data. `owned_data_keeps_the_exact_suffix_through_short_writes_and_reset`,
 `interrupted_write_and_short_final_goaway_keep_the_exact_suffix` and
 `receipt_trace_matches_flushed_prefix` exercise these boundaries.
