@@ -134,8 +134,10 @@ class Table(unittest.TestCase):
         for path in ("docs/atomic-accesses.md", "scripts/checkers/atomics.py", "scripts/checkers/herd.py"):
             self.check({"atomic-cuts", "genmc"}, edit=[path])
         self.check({"atomic-cuts"}, edit=["scripts/checkers/install-herd.sh"])
-        for path in ("scripts/checkers/genmc.rs", "scripts/checkers/genmc_sites.py", ".github/actions/genmc/action.yml"):
+        for path in ("scripts/checkers/genmc.rs", ".github/actions/genmc/action.yml"):
             self.check({"genmc"}, edit=[path])
+        # The atomic-cut tests now import the GenMC extractor.
+        self.check({"atomic-cuts", "genmc"}, edit=["scripts/checkers/genmc_sites.py"])
         self.check({"models", "weak-loom"}, edit=["crates/ritsu/loom/tests/native_sync.rs"])
         self.check(ALL - WATCHING, edit=["crates/ritsu/loom/Cargo.lock"])
         self.check(NONE, edit=[".github/workflows/genmc.yml", ".github/workflows/weak-memory.yml"])
@@ -201,7 +203,7 @@ class Table(unittest.TestCase):
                    texts={"scripts/temporal.sh": "python3 scripts/brand-new.py"})
         self.check({"stable"}, edit=["scripts/tcb.py"])
         self.check(WEAK, edit=["scripts/weak-parallel.sh"])
-        self.check(WEAK | {"models", "genmc"}, edit=["scripts/memory.sh"])
+        self.check(WEAK | {"atomic-cuts", "models", "genmc"}, edit=["scripts/memory.sh"])
         self.check({"fuzz"}, edit=["scripts/fuzz.sh"])
         self.check(DEMO, edit=["scripts/demo.sh"])
         self.check({"deny"}, edit=["scripts/deny.sh"])
