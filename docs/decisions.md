@@ -497,6 +497,35 @@ row itself only when new evidence confirms or refines it.
 | 0463 | 2027-01-01 | Repeat the failed WebSocket pair or waive its worst-host cap | rejected | Three 7763 hosts missed the predefined 1.20 cap, while relabeling unchanged builds could cross it in 5 of 24 comparisons on that CPU; the miss stands and a confirmation rule needs its own future calibration. | [Miss and power](websocket-cost.md#fragment-tail-miss-and-next-pilot) |
 | 0464 | 2027-01-01 | Integrate the screened WebSocket repair after the main merge | adopted | The repaired code passed 15/15 under the unchanged rules and the main merge preserved ready I/O and polls, with a stable ARM64 fragment slope 0.27% higher and small-train counts within the observed noise. | [Screen and merge check](websocket-cost.md#passing-screen-and-integration) |
 
+## Core experiment decisions by branch
+
+These are source-qualified references, not new numbers in the main ledger.
+The parallel branches reused numbers already assigned on `main` and, for
+`0452`, each other. Keep those numbers here with their source so the same
+trial does not get a second number. No branch implementation is accepted
+onto `main` by this record.
+
+| Source | Branch number | Disposition | Reason and evidence |
+| --- | --- | --- | --- |
+| `exp/replacement-candidate-2` | `0447` | Rejected | `a7e91fa6` missed [ARM64 burst CPU and x86-64 single p99](task-core-swap-checks.md#stage-1-attempt-1-no-replacement). |
+| `exp/arm-depth-client` (`0447`); `exp/replacement-candidate-2` (`0448`) | `0447` / `0448` | Calibration only | At `0e77171c`, [one worker preserves depth per worker](task-core-swap-checks.md#arm64-depth-calibration) without saturating the two clients. |
+| `exp/replacement-candidate-2` | `0437` → `0451` | Reversed in the branch | Restore [immediate calls](task-core-swap-checks.md#why-the-light-load-cells-missed) at `24c3defc`: the delayed form missed x86-64 single p99 on attempt 1. |
+| `exp/replacement-candidate-2` | `0452` | Open | `e07db46b` can [shorten a published wait](task-core-swap-checks.md#local-alarm-attendance-in-the-next-trial); the old no-ring rule missed a 1 ms deadline by 8.999 ms in the model. |
+| `exp/task-cell-review` | `0452` | Rejected | Boxing just the future added an allocation and 11.9% resident bytes. |
+| `exp/task-cell-review` | `0453` | Rejected | The erased proof cell skipped last-release destruction. |
+| `exp/task-cell-review` | `0454` | Rejected | The safe mutex handoff added four turn RMW and 25% resident bytes. |
+| `exp/task-cell-review` | `0455` | Rejected | `AtomicCell` relocated `Sync` without supplying the exclusive right. |
+| `exp/task-cell-review` | `0456` | Rejected | The atomic box saved two turn RMW over mutex handoff but cost 22% more spawn instructions than typed rights. |
+| `exp/core-switch` | `0496`–`0498` | Rehearsal only | `912316a0` retains shared queues, selects the listing home once, and isolates a macOS proof that timed out in its batch. |
+| `exp/core-switch` | `0499`–`0500` | Branch repairs | `42a83aa0` removes a duplicate deadline and nested admission suspension, recovering the five size counts without relaxing their limits. |
+| `exp/core-switch` | `0501` | Open | The count-only deferral at `ea294dd9` needs a deadline-safe replay. |
+| `exp/core-switch` | `0502` | Branch repair | Single-part retirement at `912316a0` removes its version vector allocation. |
+
+The cost and correctness comparisons for `0452`–`0456` are on the
+[task-cell page](task-core-prototype.md#six-native-send-task-cells) at
+`d13c00e3`; the public repairs and remaining work are in the
+[public switch summary](task-core-swap-checks.md#public-switch-counts-and-coverage).
+
 ## Sources that disagree
 
 Nobody has resolved these. Both sides say so. Remove a row once the pages agree.

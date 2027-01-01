@@ -5369,3 +5369,22 @@ Late instructions per request, medians before and after: `post16k-serial`
 then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
 the first run the charge and page functions counted the same on both sides: no
 difference is established beyond the scheduling noise.
+
+## 2027-01-02 — Record the core replacement trials
+
+Keep the fixed runtime. [Stage 1](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
+rejected `a7e91fa6`; `0e77171c` calibrated ARM64 depth with controls only
+(`perf/replacement_power.py --depth-controls`). The immediate-wake pilot
+helped one x86-64 host, not ARM64 burst CPU. The `5a0120bd` alarm model
+refuted unconditional ring suppression under ideal scheduling; native
+clock, OS service and the `e07db46b` production-to-model link remain open.
+`aa19860e` rehearsed planning only. None qualifies the next revision.
+
+The [public replay](task-core-swap-checks.md#public-switch-counts-and-coverage)
+at `912316a0` and the [task-cell count trial](task-core-prototype.md#six-native-send-task-cells)
+at `d13c00e3` are branch evidence, not timings of `main`. The [audit and
+mutation replay](security-runtime.md#rows-checked-again-on-the-new-core) at
+`bd583d05` and `25ac8038` separate tests, source controls and executable
+proofs; they do not prove native wake delivery or all pin/drop paths.
+Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
+freeze a revision only for a fresh stage 1 run under the same limits.
