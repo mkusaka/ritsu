@@ -77,7 +77,7 @@ def outbound():
         ("draw masking keys on a server", "if matches!(self.role, Role::Client) { self.keys .reserve(",
          "if true { self.keys .reserve("),
         ("report a pending flush as delivered", "chunk.first_flush( done,", "chunk.first_flush( true,"),
-        ("decode a whole read in one turn", "bytes.len().min(*start + TURN)", "bytes.len()"),
+        ("offer two turns of input at once", "bytes.len().min(*start + TURN)", "bytes.len().min(*start + 2 * TURN)"),
         ("charge no headers to the turn", "self.work += given.saturating_sub(payload + (end - *start));", ""),
         ("keep the turn after its bound", "if self.work >= TURN {", "if false {"),
         ("yield without starting a new turn", "self.work = 0;", ""),
