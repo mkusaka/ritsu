@@ -125,6 +125,7 @@ That revision missed ARM64 burst CPU and x86-64 single-arrival p99 in stage 1.
 2 follows a stage 1 pass and runs on the final hash. Keep rehearsal artifacts
 separate from adoption evidence; do not enter rehearsal observations as passes
 in `replacement-review.json` or reduce the judge's production sample sizes.
+The [rehearsal report](task-core-stage2-rehearsal.md) holds the measured results.
 
 Print the `stage2` plan in `perf/replacement_dispatch.py` for the published,
 immutable ref. For the rehearsal only, use hosts `[1,2,3]` throughout (including
@@ -151,14 +152,9 @@ candidate. Compare counts from separate runs for a near or outside cell:
 lookout calls, alarms, wake and poll counts, CPU availability and checked
 replies distinguish candidate mechanisms from a late or saturated client.
 
-| Workload on both Linux architectures | Rehearsal observation |
-| --- | --- |
-| HTTP/1.1, HTTPS, WS, WSS, HTTP/2 cleartext and TLS; private native HTTP/2 separately | First x86-64 run: 19 of 60 cells inside, one outside (closed HTTPS upload), 40 with no verdict. See [control calibration](#protocol-client-control-trial). |
-| One CPU, half-CPU quota, two CPUs and comparative help | No verdict: no timed rehearsal artifacts or throttle receipts. |
-| Primitives and idle-task heap | No verdict: no rehearsal samples. Spawn, ping-pong and channels are timed reports; contended locks, timers, abort/join, files and processes still lack their matched timing workloads. |
-| Connection memory, quiet idle and lifecycle, at 2 and 8 workers | No verdict: no rehearsal samples. |
-| Arrival overload, admitted slow readers and recovery | No verdict: no rehearsal samples, drain inventories or leak-control results. |
-| Sustained tails, first burst after rest, and confirmation probes | First two x86-64 `tail-busy` hosts had ten valid rounds each, at 2.50× and 5.64× present p99.9. Still no five-host verdict. |
+Spawn, ping-pong and channels are timed reports; contended locks, timers,
+abort/join, files and processes still lack their matched timing workloads.
+Do not infer those timings from the correctness replay.
 
 **Revision.** The preflight found no published ref. The owner then published
 `exp/stage2-subject` at the rehearsal hash, and the first jobs use that ref.

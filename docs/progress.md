@@ -4902,3 +4902,15 @@ The remote had no branch or tag at the intended checkout, so no rehearsal
 workflow was started. The archived one-minute soak supplied only a smoke
 receipt. Next: obtain an immutable published ref for the exact checkout,
 then check paired controls before reading any rehearsal ratios.
+
+## 2027-01-02 — Stage 2 rehearsal first results
+
+The owner published the immutable subject. The [rehearsal report](task-core-stage2-rehearsal.md)
+records original protocol observations, control-only pacing calibration, the
+first resource receipts and the full free-runner soak. Closed-client CPU and
+paced launch lag invalidated many original protocol cells before comparison.
+The first confirmation job refused to compare two different probe trees;
+replace the archived fixture with the exact committed current fixture before
+retrying that comparison. These results are observations, tests or a bounded
+soak, not pass evidence for a public replacement or a shutdown proof. Next:
+complete the remaining host matrices and attribute the qualified tail loss.

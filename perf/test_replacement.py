@@ -78,6 +78,27 @@ class Replacement(unittest.TestCase):
         self.assertIn('proto-candidate,proto-counters,quota-trace', run.call_args.args)
         self.assertIn('--bin', run.call_args.args)
 
+    def test_confirmation_predecessor_builds_the_current_fixture(self):
+        commit = baseline.CONFIRMATION_BASE
+        with TemporaryDirectory() as folder:
+            home = Path(folder)
+            fixture = home / 'target' / 'at' / commit / 'perf' / 'baseline' / 'src'
+
+            def archive(args, **kwargs):
+                if args[:2] == ['git', 'archive']:
+                    return baseline.subprocess.CompletedProcess(args, 0, stdout=args[2].encode())
+                fixture.mkdir(parents=True, exist_ok=True)
+                name = 'current.rs' if kwargs['input'] == b'HEAD' else 'obsolete.rs'
+                (fixture / name).touch()
+
+            with patch.object(baseline, 'HOME', home), patch.object(baseline, 'run') as run, \
+                    patch.object(baseline.subprocess, 'run', side_effect=archive):
+                baseline.build_prototypes((f'{baseline.CANDIDATE}+{commit}',))
+            self.assertEqual([p.name for p in fixture.iterdir()], ['current.rs'])
+            self.assertEqual(run.call_args.kwargs['cwd'], fixture.parent)
+            self.assertIn('perf/baseline/Cargo.lock', run.call_args_list[0].args)
+            self.assertEqual(run.call_args_list[1].args[-3:], ('HEAD', '--', 'perf/baseline/src'))
+
     def test_medians_use_common_rounds_and_choose_controls_only(self):
         limits = dict(p99_us=('<', 1.03, 0))
         arms = ARMS[:3]

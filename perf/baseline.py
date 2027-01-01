@@ -134,13 +134,23 @@ def build_prototypes(runtimes, counters=False, trace=False):
         if commit:
             if variant in HOLD_ARMS and variant != ADAPTIVE:
                 raise SystemExit("hold trial variants use the current source")
-            # The programs have to be the same, or the arms would not do the same work.
-            run("git", "diff", "--exit-code", commit, "HEAD", "--", "perf/baseline/src", cwd=ROOT.parent)
+            # The historical confirmation core predates the quota help probe; build it with the current fixture.
+            source = "perf/baseline/src"
+            confirmation = variant == CANDIDATE and commit == CONFIRMATION_BASE
+            manifests = ("perf/baseline/Cargo.toml", "perf/baseline/Cargo.lock")
+            run("git", "diff", "--exit-code", commit, "HEAD", "--", *manifests,
+                *((source,) if not confirmation else ()), cwd=ROOT.parent)
             tree = HOME / "target" / "at" / commit
             tree.mkdir(parents=True, exist_ok=True)
             archive = subprocess.run(["git", "archive", commit], cwd=ROOT.parent, check=True, stdout=subprocess.PIPE).stdout
             subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
             home = tree / "perf" / "baseline"
+            if confirmation:
+                run("git", "diff", "--exit-code", "HEAD", "--", source, cwd=ROOT.parent)
+                shutil.rmtree(home / "src")
+                archive = subprocess.run(["git", "archive", "HEAD", source], cwd=ROOT.parent,
+                                         check=True, stdout=subprocess.PIPE).stdout
+                subprocess.run(["tar", "-x", "-C", str(tree)], input=archive, check=True)
         features = PROTOTYPES[variant] + (",proto-counters" if counters else "") + (",quota-trace" if trace else "")
         env = os.environ.copy()
         env.pop("RITSU_TRIAL_LOOKOUT_HOLD", None)
