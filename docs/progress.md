@@ -4822,3 +4822,26 @@ role and allocation association, observation freshness, and native service.
 No `watched` theorem gives the adaptive candidate a live helper. Next:
 connect TLS record and turn observations, without treating foreign results,
 implicit destruction, or a wake request as verified delivery.
+
+## 2027-01-01 — Confirmed work without a thief
+
+The universal bound in eligible looks fails. In the worker-owned arm, a
+pinned helper can return from each turn and immediately take its next pinned
+poll. Both workers remain awake, so the lookout repeatedly confirms and
+offers the lone movable task behind the blocked turn but cannot call a
+sleeper. Busy and post-nap patrol are both disabled in that arm. The clock
+advances and the locks are available; neither fact makes the helper search.
+In the shared arm, the sleep gate stays mixed until the rung helper resumes
+and leaves it. Weak fairness allows any finite delay there and therefore any
+finite number of further confirmations before a steal attempt.
+
+Reproduce the owned case with `cargo +stable test --locked -p
+ritsu-core-proto --features replacement-candidate,counters --test counters
+owned_lookout_repeatedly_offers_a_lone_task_without_a_thief -- --exact`.
+The test waits for 16 confirmed finds and helper progress, not for a fixed
+sleep. It then ends the pinned work; the helper takes the child before the
+owner is released. This is a native counterexample to treating a confirmed
+look as service, not a Verus proof. The fixed-turn observation lemma and
+bounded search keep their narrower claims. No scheduler design changed.
+The next question is which candidate service rule guarantees that an offer
+reaches a steal attempt, and what bounds that service in eligible looks.

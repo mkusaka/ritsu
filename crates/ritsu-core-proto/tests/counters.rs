@@ -172,6 +172,86 @@ fn busy_workers_do_not_patrol_in_the_join() {
     });
 }
 
+/// A confirmed offer is not a steal: with both owned-queue workers awake,
+/// the lookout cannot call anyone, and the busy helper never patrols.
+#[cfg(feature = "replacement-candidate")]
+#[test]
+fn owned_lookout_repeatedly_offers_a_lone_task_without_a_thief() {
+    use ritsu_core_proto::runtime::Spawner;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    };
+
+    alone(|| {
+        const LIMIT: Duration = Duration::from_secs(10);
+        const CONFIRMATIONS: u64 = 16;
+        let runtime = Builder::new(2).replacement_candidate(true).build().unwrap();
+        let (stop, running) = mpsc::channel::<()>();
+        let (ready, helper) = mpsc::channel();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let spins = polls.clone();
+        runtime
+            .block_on(runtime.spawn(async move {
+                ritsu_core_proto::local::spawn_local(async move {
+                    ready.send(thread::current().id()).unwrap();
+                    while running.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                        spins.fetch_add(1, Relaxed);
+                        ritsu::coop::yield_now().await;
+                    }
+                })
+                .detach();
+            }))
+            .unwrap();
+        let helper = helper.recv_timeout(LIMIT).unwrap();
+
+        let (release, hold) = mpsc::channel::<()>();
+        let (ready, blocked) = mpsc::channel();
+        // The next outside submission goes to the other worker.
+        let victim = runtime.spawn(async move {
+            let child = Spawner::current()
+                .unwrap()
+                .spawn(async { thread::current().id() });
+            ready.send((thread::current().id(), child)).unwrap();
+            let _ = hold.recv();
+        });
+        let (owner, child) = blocked.recv_timeout(LIMIT).unwrap();
+        assert_ne!(owner, helper);
+
+        let finds = count("lookout_finds");
+        let before = polls.load(Relaxed);
+        let deadline = Instant::now() + LIMIT;
+        while count("lookout_finds") - finds < CONFIRMATIONS || polls.load(Relaxed) <= before {
+            assert!(!child.is_finished(), "the busy helper stole the child");
+            assert!(
+                Instant::now() < deadline,
+                "lookout or helper made no progress"
+            );
+            thread::yield_now();
+        }
+        assert!(
+            !child.is_finished(),
+            "confirmations alone must not count as a steal"
+        );
+
+        // Change only the helper's availability. It can now search instead
+        // of polling its pinned task, and the offered child runs there.
+        stop.send(()).unwrap();
+        let deadline = Instant::now() + LIMIT;
+        while !child.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the searching helper did not take the offer"
+            );
+            thread::yield_now();
+        }
+        assert!(!victim.is_finished());
+        assert_eq!(runtime.block_on(child).unwrap(), helper);
+        release.send(()).unwrap();
+        runtime.block_on(victim).unwrap();
+    });
+}
+
 #[test]
 fn socket_reply_counts_after_idle() {
     alone(|| {

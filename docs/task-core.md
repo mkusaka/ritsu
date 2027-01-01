@@ -264,6 +264,35 @@ Tokio only. The better of these two is the measure for that value in that cell, 
   The adaptive screen uses 12 ms first-child p99 and at most twice the
   fast control's series p99. These are sampling and screen targets, not bounds
   under arbitrary scheduling. CPU is not bought with a worse ordinary p99.
+- **Help for a lone movable task behind a blocked turn is not established.**
+  Keep the current core; the help screen is not a substitute for this check.
+  - **Proved:** the [nap-patrol projection](core-park-proof.md#extracting-the-nap-decision)
+    requires a due look after a nap. Two eligible observations by the same
+    helper suffice to request a steal of an awake peer at a fixed visible
+    turn. The lookout projection proves when to offer, not when another
+    worker attempts a steal. The `watched` theorem gives the candidate no
+    help guarantee because it runs with `watched=false`.
+  - **Searched and sampled:** the [shared two-worker search](core-park-proof.md#one-task-behind-a-blocked-turn)
+    checks small states against `2 × (1 ms + c × T + S)`, with a clock read
+    each turn when a source or timer is used (`c = 1`) and every 32 turns
+    otherwise. `T` and `S` bound a helper turn and nap. The model treats an
+    offer as immediate help. [Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
+    and native timing samples are separate evidence, not an unbounded
+    service proof.
+  - **Counterexample:** with worker-owned queues, one worker blocks after
+    queuing a lone child and the other keeps returning from pinned polls.
+    Both remain awake. Each confirmed lookout sample offers the child,
+    but no sleeper can be called and the busy helper does not patrol. The
+    [regression](../crates/ritsu-core-proto/tests/counters.rs) observes 16
+    confirmations without a steal, then lets the helper search and take the
+    child while its owner is still blocked. The busy phase can repeat
+    indefinitely. In the shared layout, a rung helper can be delayed before
+    it leaves the sleep path for arbitrarily many further confirmations.
+  - **Assumed:** clock progress, returning helper turns and lock grants do
+    not force a busy worker to search or bound the delay before a rung
+    helper runs. A lookout offer is not a steal attempt. To turn such offers
+    into a bound requires a service rule and a bound on its delay in looks;
+    native mark visibility and wake delivery also remain premises.
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.
