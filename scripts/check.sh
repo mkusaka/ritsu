@@ -182,6 +182,7 @@ case "${1:-all}" in
     cargo +stable nextest run --locked -p ritsu --features test-clock --lib io::connect
     cargo +stable test --locked -p ritsu --features test-clock --doc test_clock
     cargo +stable nextest run --locked -p ritsu-http --features test-clock --test age --test recovery
+    cargo +stable nextest run --locked -p ritsu-tls --features http --test https -E 'test(=a_silent_client_loses_its_connection_after_the_handshake_timeout)'
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin publication
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin remote
     cargo +stable run --release --manifest-path perf/Cargo.toml --locked --bin retirement

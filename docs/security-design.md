@@ -25,7 +25,14 @@ Rows marked **New core** in this and the next two sections depended on the
 present core. They were checked again on 2027-01-01 at `a7e91fa6`, shared queue
 layout, with the runs named in the
 [runtime audit](security-runtime.md#rows-checked-again-on-the-new-core). The
-named tests pass there. An "open" row is not closed by the replacement.
+named tests pass there. For public `ritsu` selecting this core, the three
+fixed rows for WebSocket unfinished messages, blocked writes, and HTTP/1.1
+age/body time all passed in the [protocol replay](security-protocols.md#the-new-core).
+`panic_retires_task_and_executor_remains_usable` passed in public CI: it
+checks recovery after unwind, not containment of the initial panic.
+A caller's accept loop still owns its error policy, local work still bypasses
+the shared seat limit, and a direct socket connect still needs the caller's
+deadline. These remain open design choices, not skipped protocol tests.
 
 | Use | What Ritsu does not do | What to do |
 | --- | --- | --- |
@@ -58,7 +65,7 @@ default. These do not have one yet.
 | `LocalExecutor::spawn_local`, `FutureSet` | A limit on tasks | Take a permit of a `Semaphore` before each one. **New core:** open: neither `LocalExecutor` nor local tasks on a worker have a limit, and the limit of a runtime does not count the latter (`local_tasks_need_no_place`) |
 | Name resolution | A bound on how long a running system lookup occupies a thread; the caller's [30 s deadline](dial.md#3-cancellation-and-accounting) does not interrupt it | Limit concurrent peer lookups, counting jobs still running after timeout, not just callers |
 | `SocketBuilder::connect` | A deadline of its own, or a word that there is none | Put it into `ritsu::time::timeout`. **New core:** open: its `SocketBuilder::connect` has none either |
-| New core | Limits are off unless set | It is not used by a shipped crate. A condition of the [replacement](#replacement-of-the-task-core). **New core:** open: still off unless set (`Builder::new` in ritsu-core-proto/src/runtime.rs) |
+| Runtime admission | A default connection-specific limit | Public `RuntimeBuilder::new` defaults to 1,024 shared seats per worker, and public `spawn` is fallible. The prototype builder's optional seat cap is not the public default. This does not add a per-connection scope or charge local tasks. |
 
 ## Fixed
 
@@ -108,7 +115,7 @@ Three points add to them:
   are separate.
 - Started tasks move between workers. Every proof and test that relied on "only the owner
   polls or destroys" needs its new argument first, with Miri and Loom on the moved code.
-  The runtime rows on this are checked again. The code has not moved yet.
+  See the public replay in the [runtime audit](security-runtime.md#rows-checked-again-on-the-new-core).
 - `ritsu-core-proto` enables `internals` of `ritsu` for whoever depends on it. Give the
   core a hidden path of its own. **New core:** open, ritsu-core-proto/Cargo.toml still does.
 

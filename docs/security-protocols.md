@@ -34,18 +34,29 @@ see the [two-year changelog comparison](upstream-fixes.md#http1-and-client-pools
 
 ## The new core
 
-Checked on 2027-01-01 at `a7e91fa6` with the shared queue layout. A verdict
-depended on the present core if its evidence runs a timer or a limit on
-connections there. The 14 rows marked **New core** below do. Three of them were open
-already, and the other 11 are open on the new core. `ritsu` does not use it yet, and ritsu-http, ritsu-ws and
-ritsu-tls take their timers from `ritsu`. Only
-`http_requests_reuse_their_connections` and `websockets_run_over_tls` in
-ritsu-compat/tests/new_core.rs run them on tasks and streams of the new core.
-Both passed in job `suites / stable ohm` of
-[Checks run 53146411939](https://github.com/mkusaka/ritsu/actions/runs/53146411939)
-and reach no limit. Repeat these rows when `ritsu` selects the core. The
-verdicts in the other rows come from parsers and state machines, which the
-replacement does not change.
+At `a7e91fa6`, public `ritsu` still selected the fixed core. The eleven
+rows formerly marked "open until `ritsu` uses it" are superseded by this
+replay. The three protocol limits open on either core are unchanged.
+
+At `ef7400f7`, [Full Checks 53195578453](https://github.com/mkusaka/ritsu/actions/runs/53195578453)
+ran public `ritsu` with the shared queue. `stable ohm` (job `164731058763`)
+ran the default-feature tests; `features` (job `164731058808`) ran HTTP/1.1
+`age` with `test-clock`. This distinguishes protocol limit evidence from the
+parser-only checks included in two rows.
+
+| Row | Public shared-core result and evidence |
+| --- | --- |
+| HTTP chunk extensions | Pass: `each_limit_holds_at_its_boundary` (parser), `framing_bytes_do_not_extend_the_body_timeout` (server and client). |
+| HTTP slow heads | Pass: `each_wait_has_its_own_timeout`. |
+| HTTP slow bodies and readers | Pass: `the_default_configuration_bounds_the_whole_time_of_a_body`, `the_default_configuration_rejects_a_trickled_body`, `a_reader_that_trickles_loses_its_response`, `one_byte_before_each_write_deadline_does_not_hold_a_response`. |
+| HTTP connection age | Pass: `a_connection_that_is_never_idle_ends_with_an_announced_close`. The age applies to reuse, not an active exchange. |
+| HTTP unread body | Pass: `unread_bodies_are_drained_or_close_the_connection`. |
+| WebSocket pending pong limit | Pass: `blocked_output_does_not_stop_input`. |
+| WebSocket unfinished message | Pass: `a_peer_cannot_keep_a_message_unfinished` and `a_blocked_send_does_not_keep_a_message_unfinished`. |
+| WebSocket blocked write | Pass: `input_does_not_extend_the_time_of_a_blocked_write`. |
+| WebSocket close | Pass: `close_is_bounded_and_eof_is_not_a_close`. |
+| WebSocket handshake | Pass: `handshakes_are_bounded` and `rules_beyond_those_of_the_parser`. |
+| TLS handshake | `an_oversized_client_hello_is_answered_with_an_alert` passed. The silent-client timeout test requires `ritsu-tls/http`; it was absent from default-feature CI and is now explicitly selected by `features`. |
 
 ## HTTP/1.1
 

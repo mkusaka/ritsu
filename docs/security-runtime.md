@@ -70,8 +70,20 @@ variants in (a wake slot, a lazy event role, an adaptive lookout). It is not
 evidence for this layout. The same run passed Miri
 (`suites / miri-proto`, both borrow models) on the test files that
 `scripts/check.sh miri-proto` listed then. [Miri](#miri) now runs more.
-Windows was not checked. `ritsu` does not use the new core yet, so the rehearsal
-[selectors](audit-rehearsal.md) still apply.
+That prototype run did not check Windows. Public `ritsu` now selects the
+shared core: [Checks 53195578453](https://github.com/mkusaka/ritsu/actions/runs/53195578453)
+passed native Windows (`164731058532`), public runtime and executor tests
+(`164731058763`), and the public task/sync/I/O Miri suites (`164731058808`).
+For example, the public tests checked stale aborts and wakes against a reused
+seat, exact-once cleanup after cancellation, and panic recovery in the local
+executor. The original 32 covered or inapplicable rows did not depend on
+public selection for their prototype verdict; the table does not promote
+prototype-only tests to public tests.
+
+The inherited-descriptor row is still open: source review of
+`ritsu/src/io/driver.rs` and `ritsu/src/core/sys/kqueue.rs` shows the
+non-Linux socket and kqueue set `CLOEXEC` after allocation. The Windows
+pass does not exercise that Unix fork/exec window.
 
 ## Entries
 
