@@ -1,0 +1,299 @@
+# Core switch: proposed step 2 deletion ledger
+
+Inventory frozen at `42a83aa0`. This is a proposal, not a deletion or release
+authorization. Counts are physical source lines including comments and blank
+lines. Whole-file candidates are disjoint; mixed-file totals are review
+envelopes and can overlap each other. They are not added to the deletion
+subtotal. Require a live test or checker for each applicable named successor
+before removing the old input. A missing successor is a coverage gap, not a pass.
+
+### Fixed runtime — 2,338 whole-file lines
+
+Successor: public `runtime/public.rs` and moving `runtime`, `room`, `task`, and `closing`; run `runtime_loom`, `offer_shuttle`, `spawn`, and `worker_cleanup`. **No successor** for fixed worker affinity or advisory per-worker vacancy; that contract was retired. Verify live references before deleting any extracted step.
+
+- `crates/ritsu/src/runtime.rs` — 1,143
+- `crates/ritsu/src/runtime/context.rs` — 43
+- `crates/ritsu/src/runtime/reply.rs` — 461
+- `crates/ritsu/src/runtime/return_handshake.rs` — 62
+- `crates/ritsu/src/runtime/return_steps.rs` — 16
+- `crates/ritsu/src/runtime/returns.rs` — 23
+- `crates/ritsu/src/runtime/shutdown.rs` — 377
+- `crates/ritsu/src/runtime/vacancy.rs` — 136
+- `crates/ritsu/src/runtime/vacancy_map.rs` — 56
+- `crates/ritsu/src/runtime/vacancy_ticket.rs` — 21
+
+### Fixed native I/O and timer — 6,289 whole-file lines
+
+Successor: `io/driver.rs`, `io/clock.rs`, `core/source`, `core/driver`, `core/timers`, `readiness_check`, `timers_loom`, `alarm_loom`, `local_park`, descriptor census and the public readiness/transfer tests. **No successor** for shutdown of the fixed process threads or the pinned per-worker driver; retain shared test-clock, deadline and Windows fallback code.
+
+- `crates/ritsu/src/io/clock_owner.rs` — 13
+- `crates/ritsu/src/io/deadline_tests.rs` — 437
+- `crates/ritsu/src/io/deadlines.rs` — 100
+- `crates/ritsu/src/io/delayed.rs` — 53
+- `crates/ritsu/src/io/descriptor_tests.rs` — 41
+- `crates/ritsu/src/io/edge.rs` — 224
+- `crates/ritsu/src/io/edge_steps.rs` — 41
+- `crates/ritsu/src/io/interrupt.rs` — 34
+- `crates/ritsu/src/io/kqueue.rs` — 795
+- `crates/ritsu/src/io/linux.rs` — 626
+- `crates/ritsu/src/io/occupancy_access.rs` — 16
+- `crates/ritsu/src/io/parked.rs` — 531
+- `crates/ritsu/src/io/parker.rs` — 104
+- `crates/ritsu/src/io/plain.rs` — 56
+- `crates/ritsu/src/io/readiness.rs` — 1,276
+- `crates/ritsu/src/io/readiness_steps.rs` — 106
+- `crates/ritsu/src/io/removal_tests.rs` — 152
+- `crates/ritsu/src/io/thread_only.rs` — 56
+- `crates/ritsu/src/io/time.rs` — 378
+- `crates/ritsu/src/io/token_access.rs` — 19
+- `crates/ritsu/src/io/worker.rs` — 514
+- `crates/ritsu/src/io/worker_tests.rs` — 717
+
+### Fixed test modules and retained proof-source snapshots — 1,739 whole-file lines
+
+Successors and changed assertions are named in the [step 1 ledger](task-core-step1.md#tests-and-changed-assertions). **No successor** for the old fixed receipt, borrowed-event and executor-root projections as combined public executable proofs; preserve their kept dependencies separately.
+
+- `crates/ritsu/proofs/support/fixed/README.md` — 10
+- `crates/ritsu/proofs/support/fixed/borrowed_event.rs` — 32
+- `crates/ritsu/proofs/support/fixed/executor.rs` — 999
+- `crates/ritsu/proofs/support/fixed/join_set.rs` — 96
+- `crates/ritsu/tests/fixed/clock_shutdown.rs` — 84
+- `crates/ritsu/tests/fixed/driver_timer_thread.rs` — 93
+- `crates/ritsu/tests/fixed/io_driver.rs` — 18
+- `crates/ritsu/tests/fixed/io_driver_shutdown.rs` — 76
+- `crates/ritsu/tests/fixed/runtimes.rs` — 17
+- `crates/ritsu/tests/fixed/spawn.rs` — 167
+- `crates/ritsu/tests/fixed/worker_cleanup.rs` — 7
+- `crates/ritsu/tests/fixed/worker_park.rs` — 140
+
+### Fixed queue, admission and shutdown projections — 2,783 whole-file lines
+
+Successors: `room`, `queue`, `place`, `term`, `closing`, `task_rights`, `closing-proof.py`. **No successor** for temporal vacancy service, transfer/publication history, or the combined actual-slot retirement and final worker join proof.
+
+- `crates/ritsu/proofs/return_handshake.rs` — 289
+- `crates/ritsu/proofs/returns.rs` — 60
+- `crates/ritsu/proofs/shutdown.rs` — 183
+- `crates/ritsu/proofs/steal_dispatch.rs` — 73
+- `crates/ritsu/proofs/support/drive.rs` — 66
+- `crates/ritsu/proofs/vacancy.rs` — 1,621
+- `crates/verus-async/proofs/shared/vacancy.rs` — 80
+- `crates/verus-async/proofs/stealing.rs` — 239
+- `crates/verus-async/temporal/vacancy.rs` — 172
+
+### Fixed driver projections and model roots — 3,577 whole-file lines
+
+Successors: `readiness`, `source_attempt`, `slab`, `timers`, `watch`, `lookout_park`, `readiness-proof.py`, `timer-control.sh`, `readiness_check`, `alarm_loom`. **No successor** for end-to-end temporal driver service and native migration/lookup with hostile callback delivery.
+
+- `crates/ritsu/loom/tests/io_driver.rs` — 725
+- `crates/ritsu/loom/tests/readiness.rs` — 338
+- `crates/ritsu/loom/tests/vacancy.rs` — 375
+- `crates/ritsu/proofs/clock_owner.rs` — 48
+- `crates/ritsu/proofs/edge.rs` — 319
+- `crates/ritsu/proofs/edge_budget.rs` — 30
+- `crates/ritsu/proofs/native_subscription.rs` — 640
+- `crates/ritsu/proofs/readiness.rs` — 208
+- `crates/ritsu/proofs/registry.rs` — 319
+- `crates/ritsu/proofs/registry_delivery.rs` — 152
+- `crates/ritsu/proofs/support/driver_token.rs` — 215
+- `crates/verus-async/temporal/driver.rs` — 165
+- `crates/verus-async/temporal/edge.rs` — 43
+
+### Fixed weak-memory roots — 1,316 whole-file lines
+
+Successors: bounded `runtime_loom`, `call_loom`, `room_loom`, `local_park`, GenMC `park`/`seat`. **No successor** for an equivalent weak-memory proof of the combined queue/stock/interrupt/shutdown chain.
+
+- `crates/verus-memory/irc11/driver_occupancy.rs` — 142
+- `crates/verus-memory/irc11/driver_stop.rs` — 50
+- `crates/verus-memory/irc11/driver_token.rs` — 153
+- `crates/verus-memory/irc11/interrupt.rs` — 50
+- `crates/verus-memory/irc11/vacancy_hint.rs` — 208
+- `crates/verus-memory/irc11/worker_credits.rs` — 215
+- `crates/verus-memory/irc11/worker_returns.rs` — 498
+
+### Fixed-only proof and suite entry scripts — 2,616 whole-file lines
+
+Successors: `room-proof.py`, `closing-proof.py`, `token-proof.py`, `readiness-proof.py`, public admission/shutdown/transfer probes. **No successor** for the exact fixed negative controls wherever the corresponding claim above has no successor. Preserve the shared projections and each live negative control before taking out dispatch entries.
+
+- `scripts/dispatch-cuts.py` — 135
+- `scripts/drive-proof.py` — 122
+- `scripts/driver-token.py` — 557
+- `scripts/edge-control.sh` — 23
+- `scripts/shutdown-proof.py` — 114
+- `scripts/spawn-probe.py` — 158
+- `scripts/subscription.py` — 400
+- `scripts/vacancy-proof.py` — 880
+- `scripts/worker-tcp.py` — 227
+
+### Fixed-only measuring programs — 874 whole-file lines
+
+Successors: baseline public `counts`/`probe`, `perf/swap_checks.py` and the `perf/baseline.py swap` command, and public protocol/soak replay. **No successor** for exact pinned-worker skew, separate worker cold paths and fixed reactor polling intervals; keep all recorded results and fixed-tag compare builds.
+
+- `perf/poll_intervals.py` — 95
+- `perf/poll_probe.py` — 78
+- `perf/src/bin/returns.rs` — 103
+- `perf/src/bin/started_skew.rs` — 156
+- `perf/src/bin/worker_cold.rs` — 40
+- `perf/src/bin/worker_tcp.rs` — 402
+
+Whole-file candidate subtotal: **21,532 lines in 88 files**.
+
+### Mixed dependants — 4,613 input lines to review, **not** deletion credit
+
+Cut only the fixed-core projection after naming and checking its replacement. Keep actual file, buffer, pool, loan, and permit claims. Candidates below come from a conservative transitive `mod`/`include!` scan; this is an upper bound on files to inspect, not proof of a live dependency. `check-arena.py` and `join_arena.rs` additionally need a replacement for the fixed receipt cut; the generic ready-set proof is not that replacement.
+
+- `crates/ritsu/loom/tests/deadline.rs` — 135
+- `crates/ritsu/loom/tests/remote.rs` — 383
+- `crates/ritsu/loom/tests/steal.rs` — 178
+- `crates/ritsu/loom/tests/wait_map.rs` — 590
+- `crates/ritsu/proofs/flight_descriptor.rs` — 100
+- `crates/ritsu/proofs/flight_settlement.rs` — 66
+- `crates/ritsu/proofs/pooled_recovery.rs` — 107
+- `crates/ritsu/proofs/recycle.rs` — 206
+- `crates/ritsu/proofs/shared/buffer_storage.rs` — 34
+- `crates/verus-async/proofs/fleet.rs` — 466
+- `crates/verus-async/proofs/group.rs` — 443
+- `crates/verus-async/proofs/worker.rs` — 123
+- `crates/verus-async/temporal/credit_service.rs` — 286
+- `crates/verus-async/temporal/group.rs` — 382
+- `crates/verus-async/temporal/inventory.rs` — 223
+- `crates/verus-async/temporal/loans.rs` — 86
+- `crates/verus-async/temporal/ownership.rs` — 263
+- `crates/verus-async/temporal/permit.rs` — 282
+- `crates/verus-memory/irc11/file_credit.rs` — 45
+- `crates/verus-memory/irc11/file_pool.rs` — 49
+- `crates/verus-memory/loom/tests/detached_event.rs` — 166
+
+### Worker-owned event layout and rejected scheduler trials — 10,023 input lines (not a deletion count)
+
+Remove the owned queue/epoll path and its `replacement-candidate` owned switch; preserve the measured shared arm and its 100-look hold. Retire the wake slot, one-CPU yield, few-CPU cutoff, and shortest/home spread trial selectors and their named model and harness cells. Keep common queue, lookout, release, proof and measurement paths; do not delete the prototype shell or its model clients as a unit. Shared successor: `ritsu/src/core`, `queue`, `watch`, `lookout_park`, shared `runtime_loom`/`runtime_shuttle` and public `probe swap`/quota/help cells. **No successor** for owned-queue, rejected cutoffs or alternative policies as such. `lazy-role`/`adaptive-lookout` switches go only after fixing the selected behavior in the shared replay. Preserve `exp/sleep-calls` as a separate pending experiment, not a rejected trial. The counts below are complete containing files: exact mixed deletion lines cannot be claimed until the slicing patches and proof retargets exist.
+
+- `.github/workflows/prototype.yml` — 454
+- `crates/ritsu-core-proto/Cargo.toml` — 74
+- `crates/ritsu-core-proto/models/loom/Cargo.toml` — 33
+- `crates/ritsu-core-proto/models/shuttle/Cargo.toml` — 36
+- `crates/ritsu-core-proto/src/driver.rs` — 693
+- `crates/ritsu-core-proto/src/metrics.rs` — 543
+- `crates/ritsu-core-proto/src/runtime.rs` — 2,465
+- `crates/ritsu-core-proto/src/runtime/lookout.rs` — 407
+- `crates/ritsu-core-proto/src/runtime/queue.rs` — 278
+- `crates/ritsu-core-proto/src/sys/epoll.rs` — 275
+- `crates/ritsu-core-proto/tests/active_reader.rs` — 96
+- `crates/ritsu-core-proto/tests/counters.rs` — 325
+- `crates/ritsu-core-proto/tests/lookout.rs` — 313
+- `crates/ritsu-core-proto/tests/sockets.rs` — 796
+- `crates/ritsu-core-proto/tests/split_wait.rs` — 139
+- `crates/ritsu-core-proto/tests/turn_counts.rs` — 89
+- `perf/baseline.py` — 1,639
+- `perf/baseline/Cargo.toml` — 56
+- `perf/baseline/src/lib.rs` — 14
+- `perf/connmem/Cargo.toml` — 41
+- `perf/echo-cost.py` — 174
+- `perf/test_adaptive_baseline.py` — 153
+- `perf/test_few_cpus.py` — 96
+- `perf/test_replacement.py` — 432
+- `scripts/duty-proof.py` — 364
+- `scripts/queue-proof.py` — 38
+
+### Prototype duplicate adapters and comparison-only drivers — 4,770 input lines (not a deletion count)
+
+Retire the production-equivalent copies when fixtures and benchmark arms can use public Ritsu, not the model app or any native/non-native backend still wired through it. Public successors are `ritsu::io`, `LocalExecutor`, `time`, `supervisor` and the `runtime` tests from the shared candidate. Model compilation and the executable proof controls still using these files must be retargeted before counting any removal.
+
+- `crates/ritsu-core-proto/src/executor.rs` — 315
+- `crates/ritsu-core-proto/src/io.rs` — 115
+- `crates/ritsu-core-proto/src/net.rs` — 117
+- `crates/ritsu-core-proto/src/runtime.rs` — 2,465
+- `crates/ritsu-core-proto/src/source.rs` — 696
+- `crates/ritsu-core-proto/src/split.rs` — 533
+- `crates/ritsu-core-proto/src/supervise.rs` — 84
+- `crates/ritsu-core-proto/src/sys.rs` — 105
+- `crates/ritsu-core-proto/src/udp.rs` — 65
+- `crates/ritsu-core-proto/src/unix.rs` — 275
+
+### Mixed checks and controls — 9,318 input lines (not a deletion count)
+
+Remove only fixed/mock or rejected-feature registrations, including `inline-readiness` and `retained-readiness` after promoted-waiter and marked-attempt checks run against the public core. Keep `miri-memory`, `miri-sync`, `miri-proto`, real H2/WS, file and ring tests and shared primitives; in `miri-tasks` and `miri-io`, remove only the fixed selectors and add their named replacements from the step 1 ledger. Preserve the current adapter obligations while `proof/link-ws-h2` and `audit/new-core` work; no assumed proof successor before those land.
+
+- `.github/workflows/macos.yml` — 102
+- `.github/workflows/suites.yml` — 286
+- `crates/ritsu/Cargo.toml` — 82
+- `crates/ritsu/src/executor.rs` — 900
+- `crates/ritsu/src/internal.rs` — 118
+- `crates/ritsu/src/lib.rs` — 95
+- `crates/ritsu/src/primitives.rs` — 947
+- `crates/verus-memory/check-arena.py` — 908
+- `crates/verus-memory/proofs/support/join_arena.rs` — 1,314
+- `scripts/buffer-control.sh` — 341
+- `scripts/channel-control.sh` — 393
+- `scripts/check.sh` — 351
+- `scripts/ci-select.py` — 676
+- `scripts/concurrent-types.py` — 85
+- `scripts/e2e.sh` — 183
+- `scripts/lookout-control.sh` — 37
+- `scripts/lookout-model-control.sh` — 33
+- `scripts/memory.sh` — 326
+- `scripts/observer-cuts.py` — 418
+- `scripts/slot-control.sh` — 46
+- `scripts/sync-control.sh` — 363
+- `scripts/temporal.sh` — 728
+- `scripts/test-ci-select.py` — 586
+
+### Additional measuring and model cuts
+
+| Input | Lines in file | Disposition |
+| --- | ---: | --- |
+| `perf/busy_tail_shards.py` | 346 | Archive the analyzer with the rejected arm; no successor for owned-layout modeling. Shared candidate tails use `perf/busy_tail.py` and the live quota/help cells. |
+| `perf/busy_tail.py`, `perf/cost-map.py` | 228, 478 | Keep shared cost and tail comparisons; remove only rejected arms. Shared candidate measurements are the successor, not a replay of the rejected results. |
+| `perf/lookout_replay.py`, `perf/lookout_schedules.rs`, `perf/lookout_stress.py` | 76, 294, 162 | Keep active shared-lookout schedules; drop obsolete-policy cases only. No successor for those rejected policies. |
+| `perf/test_adaptive_baseline.py`, `scripts/lookout-model-control.sh` | 153, 33 | Retire rejected-arm expectations; keep the selected lookout model and its mutations. No successor for owned-layout expectations. |
+| `perf/poll_report.py` | 73 | Historical rendering only; retain to interpret archived data. Do not delete with the live fixed polling programs. |
+
+### Exact local suite cuts (subset of mixed files, counted separately)
+
+- `scripts/check.sh` `stress-thread|stress-worker` arm — 5 lines currently; Retire the `stress-thread` alias, keep the shared `stress-worker` seeded histories and remove the duplicated driver setting.
+- `scripts/check.sh` `worker-stress` arm — 5 lines currently; Fold portable release soak into the surviving shared scheduler stress suite; preserve release-mode evidence and driver cleanup tests.
+- `scripts/check.sh` `worker-tcp` arm — 7 lines currently; No successor for the fixed worker driver timing control itself; use public socket/protocol replay and `core-soak` for current progress and loaded delivery.
+
+Keep `demo-2` and `demo-4`, all captured CSVs and existing measurement reports. In `scripts/ci-select.py` and `.github/workflows/suites.yml`, remove the matching selector and case aliases, never the whole shared workflow. Preserve the fixed tag as a historical benchmark reference, not a shipped backend.
+
+### Identified owned-layout function cuts — 197 lines
+
+These function spans exclude attributes, documentation and callers. They are
+a lower bound within the mixed-file review envelope, not additional whole-file
+lines. **No successor** for those owned-only mechanisms; use the shared
+role, queue and park checks above for the portable invariants.
+
+- `crates/ritsu-core-proto/src/driver.rs:owned` — 6
+- `crates/ritsu-core-proto/src/driver.rs:wait_private` — 16
+- `crates/ritsu-core-proto/src/driver.rs:look_owned` — 7
+- `crates/ritsu-core-proto/src/duty.rs:sleep_owned` — 21
+- `crates/ritsu-core-proto/src/runtime/lookout.rs:enter_owner` — 10
+- `crates/ritsu-core-proto/src/runtime/lookout.rs:leave_owner` — 13
+- `crates/ritsu-core-proto/src/runtime/lookout.rs:sweep` — 49
+- `crates/ritsu-core-proto/src/sys/epoll.rs:wait_private` — 20
+- `crates/ritsu-core-proto/src/sys/epoll.rs:wait_owned` — 16
+- `crates/ritsu-core-proto/src/sys/epoll.rs:scans_leave_private_bells_and_partial_batches_visible` — 26
+- `crates/ritsu-core-proto/src/sys/epoll.rs:owned_wait_arms_a_timer_after_an_empty_wait` — 13
+
+### Rollback rehearsal (command only)
+
+Set `BASE` to the green fixed parent and `SWAP` to the end of the future
+contiguous, non-merge adoption range. Do not use this branch's historical
+merge range. Use a disposable checkout on the CI/rehearsal host:
+
+```sh
+set -eu
+wt add --porcelain -b test/core-rollback "$SWAP"
+# Enter the checkout printed by wt before executing the following commands.
+test "$(git branch --show-current)" = test/core-rollback
+test "$(git rev-parse HEAD)" = "$SWAP"
+test -z "$(git status --porcelain)"
+git merge-base --is-ancestor "$BASE" "$SWAP"
+test -z "$(git rev-list --merges "$BASE..$SWAP")"
+git revert --no-commit "$BASE..$SWAP"
+git diff --cached --exit-code "$BASE" --
+git diff --exit-code --
+cargo +stable test --locked -p ritsu --test spawn --test shutdown
+```
+
+Only the integrator tags `fixed-core` at `BASE`, immediately before
+publishing the final range. Do not publish a tag or perform a revert now.

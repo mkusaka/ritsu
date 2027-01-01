@@ -139,6 +139,10 @@ One range of commits, pushed together, green at its end. `git revert` of the ran
 
 ## What goes with it
 
+The [step 2 deletion ledger](task-core-step2-deletion.md) inventories the
+current files, mixed cuts, successor checks and gaps. The estimates below
+precede the public rehearsal and are not deletion totals for this tree.
+
 | Part | Goes | Lines |
 | --- | --- | ---: |
 | Scheduler and tasks | runtime.rs, and of `runtime/` reply, vacancy, returns, cleanup, shutdown, context | 2,255 |
