@@ -231,6 +231,12 @@ An ordinary poll says less: it may answer from a record of earlier events. That 
 | TLS over `Unsplit` | **Not while the other direction holds the stream**: the read then wakes the holder, not itself. An idle connection has no output in progress, so no path to this is known | Reading only |
 | `FromFutures`, streams of the user | Nothing. The two cases look the same from outside | The documented rule only |
 
+Before `coop::look` a short read of the core prototype left the socket marked as
+empty, and the idle check did not ask it again. A second response that had
+arrived meanwhile was not seen and could be taken for the answer to the next
+request, on one worker and on worker-owned queues.
+`input_that_has_arrived_prevents_reuse` in ritsu-compat fails without the look.
+
 No probe predicts what arrives after it.
 `bytes_sent_between_requests_never_answer_the_next_one` checks direct and
 pooled sends against an exhausted checkpoint; `a_body_that_spends_the_budget_does_not_hide_stray_bytes`
