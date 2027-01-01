@@ -188,7 +188,7 @@ fn goaway_refusal_and_decode_order() {
     assert_eq!(decoded, 4);
     assert_eq!(s.stop(), 1);
     assert_eq!(s.feed(5, 0, Payload::Data(b"abc")), Ok(Action::None));
-    assert_eq!(s.grant(None), MIB - INITIAL + 3);
+    assert_eq!(s.grant(None), RECEIVE - INITIAL + 3);
     for last in [LAST, 4, 4, 0] {
         assert_eq!(
             s.feed(0, 0, Payload::GoAway(last, 0, &[])),
@@ -224,7 +224,7 @@ fn maximum_padding_returns_all_256_octets_of_credit() {
     s.receive(frame, true).unwrap();
     assert_eq!(s.grant(Some(key)), 256);
     s.cancel(key).unwrap();
-    assert_eq!(s.grant(None), MIB - INITIAL + 257);
+    assert_eq!(s.grant(None), RECEIVE - INITIAL + 257);
     assert_eq!(s.grant(None), 0);
 }
 
@@ -256,7 +256,7 @@ fn wire_padding_discard_and_replayed_consumption() {
     );
     assert_eq!(s.consume(k, 2), 0);
     assert_eq!(s.consume(k, 6), 0);
-    assert_eq!(s.grant(None), MIB - INITIAL + 5);
+    assert_eq!(s.grant(None), RECEIVE - INITIAL + 5);
     assert_eq!(s.feed(1, 5, Payload::Headers(&[])), Ok(Action::Trailers(k)));
     assert_eq!(s.grant(Some(k)), 0);
     assert_eq!(s.cancel(k), Ok(Action::Reset(1, Error::Cancel)));
@@ -265,34 +265,35 @@ fn wire_padding_discard_and_replayed_consumption() {
 }
 
 #[test]
-fn unread_streams_can_fill_the_connection_until_one_retires() {
+fn unread_streams_cannot_take_a_siblings_window_and_refund_it_on_retirement() {
     let mut s = Streams::new(3);
-    assert_eq!(s.grant(None), MIB - INITIAL);
+    assert_eq!(s.grant(None), RECEIVE - INITIAL);
     let chunk = [0; 16_384];
-    for id in (1..32).step_by(2) {
-        s.open(id, false);
-        for _ in 0..3 {
-            s.feed(id, 0, Payload::Data(&chunk)).unwrap();
+    let mut first = None;
+    // The last admitted stream still has a whole window beside 99 full ones.
+    for id in (1..200).step_by(2) {
+        let key = s.open(id, false);
+        first.get_or_insert(key);
+        for n in [16_384, 16_384, 16_384, 16_383] {
+            s.feed(id, 0, Payload::Data(&chunk[..n])).unwrap();
         }
-        s.feed(id, 0, Payload::Data(&chunk[..16_383])).unwrap();
     }
-    let last = s.open(33, false);
-    s.feed(33, 0, Payload::Data(&chunk[..16])).unwrap();
-    s.open(35, false);
-    assert_eq!(s.receive.free, 0);
+    assert_eq!((s.receive.free, s.receive.held), (0, RECEIVE));
     assert_eq!(s.grant_coalesced(None, true), 0);
-    s.cancel(last).unwrap();
-    assert_eq!(s.consume(last, 16), 0);
-    assert_eq!(s.grant_coalesced(None, false), 16);
+    let first = first.unwrap();
+    s.cancel(first).unwrap();
+    assert_eq!(s.consume(first, 16), 0);
+    assert_eq!(s.grant_coalesced(None, false), INITIAL);
     assert_eq!(s.grant(None), 0);
-    s.feed(35, 0, Payload::Data(&chunk[..16])).unwrap();
+    s.open(201, false);
+    s.feed(201, 0, Payload::Data(&chunk)).unwrap();
 }
 
 #[test]
 fn coalescing_keeps_small_releases_until_a_stall_or_forced_grant() {
     let mut s = Streams::new(3);
     let k = s.open(1, false);
-    assert_eq!(s.grant_coalesced(None, false), MIB - INITIAL);
+    assert_eq!(s.grant_coalesced(None, false), RECEIVE - INITIAL);
     let chunk = [0; 16_384];
     for _ in 0..3 {
         s.feed(1, 0, Payload::Data(&chunk)).unwrap();
@@ -313,10 +314,10 @@ fn coalescing_keeps_small_releases_until_a_stall_or_forced_grant() {
     assert_eq!(s.grant_coalesced(None, true), INITIAL - 1);
 }
 
-// Prototype only: enlarge the opening connection grant, not the batching threshold.
+// Another opening grant with the same batching threshold, to compare with RECEIVE.
 fn upload_connection(window: u32) -> Streams {
     let mut s = Streams::new(0);
-    s.receive.pending += window - MIB;
+    s.receive.pending = window - INITIAL;
     assert_eq!(s.grant_coalesced(None, false), window - INITIAL);
     s
 }
@@ -459,7 +460,7 @@ fn cancel_during_trailers_releases_padded_data_once() {
     let mut s = Streams::new(3);
     let key = s.open(1, false);
     let sibling = s.open(3, false);
-    assert_eq!(s.grant(None), MIB - INITIAL);
+    assert_eq!(s.grant(None), RECEIVE - INITIAL);
     let mut padded = event(1, 8, Payload::Data(b"abc"));
     padded.len = 259;
     assert_eq!(
@@ -908,7 +909,7 @@ proptest! {
             }
             let held:u32 = model.iter().filter(|m|m.0||m.1).map(|m|m.2-m.3).sum();
             prop_assert_eq!(s.receive.held,held);
-            prop_assert_eq!(s.receive.pending+s.receive.free+held,MIB);
+            prop_assert_eq!(s.receive.pending+s.receive.free+held,RECEIVE);
             prop_assert_eq!(s.send,INITIAL as i64-sent);
             for (j,m) in model.iter().enumerate() {
                 let found=s.find(s.key(2*j as u32+1));

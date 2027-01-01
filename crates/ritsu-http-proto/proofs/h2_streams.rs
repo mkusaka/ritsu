@@ -136,7 +136,7 @@ pub closed spec fn valid(s: Streams) -> bool {
     &&& s.live.len() + s.idle.len() <= MAX
     &&& table(s.live@, s.high, s.now)
     &&& forall|i: int| 0 <= i < s.idle.len() ==> s.high < s.idle@[i] <= LAST && s.idle@[i] % 2 == 1
-    &&& s.receive.free + s.receive.held + s.receive.pending == MIB
+    &&& s.receive.free + s.receive.held + s.receive.pending == RECEIVE
     &&& total(s.live@, true) == s.receive.held
     &&& total(s.live@, false) == s.queued <= MIB
     &&& 0 <= s.send <= LAST && s.initial <= LAST
@@ -156,7 +156,7 @@ spec fn valid_rates(rates: Rates, now: u64) -> bool {
 
 proof fn input_valid(a: Streams, b: Streams)
     requires valid(a), b == (Streams { block: b.block, rates: b.rates, receive: b.receive, ..a }),
-        b.receive.held == a.receive.held, b.receive.free + b.receive.held + b.receive.pending == MIB,
+        b.receive.held == a.receive.held, b.receive.free + b.receive.held + b.receive.pending == RECEIVE,
         b.block.count <= 16, b.block.bytes.len() <= 65536, b.block.start <= b.now,
         valid_rates(b.rates, b.now),
     ensures valid(b),

@@ -332,7 +332,7 @@ impl World {
                     assert!(n > 0);
                     if f.id == 0 {
                         self.room += n;
-                        assert!(self.room <= MIB as i64);
+                        assert!(self.room <= 100 * 65535);
                     } else {
                         let s = self.streams.get_mut(&f.id).expect("an idle stream");
                         assert!(!s.reset, "credit for a closed stream");

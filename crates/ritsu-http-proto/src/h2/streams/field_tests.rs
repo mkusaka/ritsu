@@ -221,7 +221,7 @@ fn content_length_checked_at_each_possible_end() {
             s.receive(data, true).unwrap().0
         };
         assert_eq!(action, Action::Reset(1, Error::Protocol));
-        assert_eq!(s.grant(None), MIB - INITIAL + n as u32);
+        assert_eq!(s.grant(None), RECEIVE - INITIAL + n as u32);
     }
     for (flags, tail, len) in [
         (4, ("x", "yes"), "0"),
