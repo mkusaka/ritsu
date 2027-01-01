@@ -1,7 +1,6 @@
 # Time
 
-`ritsu::io` provides `Timer`, `sleep`, `timeout`, `timeout_at` (also exported
-as `deadline`) and `Interval`. All deadlines are `std::time::Instant` values.
+`ritsu::time` provides `Timer`, `sleep`, `timeout`, `timeout_at` and `Interval`. All deadlines are `std::time::Instant` values.
 Compute absolute deadlines from `time::now()` so that the same code works with
 the real clock and with a test clock.
 
@@ -24,8 +23,8 @@ elsewhere moves. It is added at the new place before it leaves the old one.
 | Polled on one worker, then on another | It moves to the second, every time |
 | Dropped or reset by another thread | Removed at once. The worker is not woken and may wake up once for nothing. As before, a reset timer must be polled again |
 | Busy worker | It checks its deadlines after a turn, at most every 50 µs. A timer is late by less than that plus one turn, and then waits its turn in the run queue |
-| Worker blocked in one poll | Its own tasks cannot run anyway. For a waker of another thread, the reactor thread checks every 10 ms, so it is late by up to about 20 ms |
-| A foreign block_on inside a task | The same delay of up to 20 ms, for each timer. Use `Runtime::block_on` or a `LocalExecutor` there, which wait with their own driver or the timer thread |
+| Worker blocked in one poll | Its own tasks cannot run. The shared reactor samples active owners every 10 ms and can deliver notifications to other threads; its scheduling and callback delays are not bounded |
+| A foreign block_on inside a task | Timer notifications may rely on the same reactor help. Prefer awaiting in the task rather than blocking its worker |
 | `LocalExecutor::tick` outside of `run_until` | The timer thread, because nobody sleeps for the executor |
 | `run_until` returns, a worker stops, or its task panics | Every timer left is woken. Its next poll registers it at the new place |
 | Setup of the driver fails | The timer thread |
@@ -40,8 +39,9 @@ These hold in both modes:
   been selected can still arrive.
 - A panic in a waker is contained.
 
-`shutdown_idle_timer` only concerns the timer thread. If all timers wait with
-workers, the thread never starts and the function returns false.
+The `internals` feature exposes `ritsu::internal::shutdown_idle_timer` for tests.
+It only concerns the process timer thread; it returns false if no such thread
+is running.
 
 ## Testing with a stopped clock
 
