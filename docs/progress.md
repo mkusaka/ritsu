@@ -4940,3 +4940,21 @@ regression needed a parked-worker precondition and read-only descriptors
 to distinguish the two orders on Linux. The TLS fuzz harness is inherited
 from main. The regression trials are tests of exact mutations, not proofs;
 next, run Full Checks on the integrated branch.
+
+## 2027-01-01 — TLS links and swap scan integration
+
+[Checks 53144923762](https://github.com/mkusaka/ritsu/actions/runs/53144923762)
+failed two selector cases: `wire.rs` and `stream/loan.rs` are inputs to the
+new TLS links, but the expected suites still described the old proof inputs.
+The tests now require the affected proof and control suites; selection is
+unchanged. All 44 selector tests passed locally.
+
+The four-worker demo job failed before reaching its load run. The service
+fixture treated a WebSocket close during the first drain as a missing text
+line. Its burst can already cause a fourth lag episode, depending on when TCP
+accepts writes. The test checks the order of every delivered line and requires
+three lag notices and the exact policy close if the room evicts the reader
+before that drain ends. In either case it still checks that the fast client
+keeps receiving and the room records exactly one eviction. The 21 release
+library and service tests passed on macOS. No runtime policy or limit changed.
+Next: full Checks on the merged HTTP, TLS and swap scanner inputs.

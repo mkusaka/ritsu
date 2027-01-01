@@ -108,10 +108,11 @@ class Table(unittest.TestCase):
         self.check(http | VERIFIED | {"comparison", "autobahn", "miri-io", "kani"}, edit=["crates/ritsu-http-proto/src/framing.rs"])
         self.check(http | {"autobahn"}, edit=["crates/ritsu-ws/src/session.rs"])
         tls = WHOLE | STRESS | DEMO | {"duplex", "fuzz", "windows"}
-        self.check(tls, edit=["crates/ritsu-tls/src/wire.rs"])
+        # The TLS link checks read wire.rs and loan.rs as well as the proof bodies.
+        links = {"library-proofs", "runtime-proofs", "io-controls"}
+        self.check(tls | links, edit=["crates/ritsu-tls/src/wire.rs"])
         self.check(tls | VERIFIED, edit=["crates/ritsu-tls/src/stream/steps.rs"])
-        # Control scripts read this file, among them the real lock-to-wake wrapper.
-        self.check(tls | {"models", "library-proofs", "runtime-proofs", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
+        self.check(tls | links | {"models", "weak-loom"}, edit=["crates/ritsu-tls/src/stream/loan.rs"])
 
     def test_runtime(self):
         self.check(RITSU | VERIFIED | COMPILED, edit=["crates/ritsu/src/runtime/vacancy.rs"])
@@ -185,6 +186,7 @@ class Table(unittest.TestCase):
         # Three suites start the proof runner, and one tests it.
         self.check({"runtime-proofs", "library-proofs", "io-controls", "stable"}, edit=["scripts/run-proofs.py"])
         self.check({"runtime-proofs", "library-proofs"}, edit=["scripts/vacancy-proof.py"])
+        self.check({"runtime-proofs", "library-proofs", "io-controls"}, edit=["scripts/tls-links.py"])
         controls = runpy.run_path(str(SCRIPT.with_name('run-proofs.py')))['SUITES']['io-controls']
         source = select['Tree'](FILES, lambda path: (select['ROOT'] / path).read_text(errors='replace'))
         self.assertCountEqual(controls, re.findall(r'scripts/[\w-]+-control.sh', source.commands('io-controls')))
