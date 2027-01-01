@@ -355,7 +355,10 @@ synthetic one-commit cut in a disposable clone below `target/`, using the
 exact fixed Mini-Redis predecessor and the exact rehearsal tree. It checks
 both tree identities before and after revert, builds and tests the reverted
 predecessor, and runs the same public probe against both cores. It does not
-revert the historical merge range, push, or tag.
+revert the historical merge range, push, or tag. The local tree-only trial
+on `93d4c2dc` reproduced the fixed tree
+`8ccd2b5602a1f4e1b687ed4a68ec6af28fc887a5a6b68c33e47b17b3d80f06a9`;
+the build and paired executions are CI checks.
 
 The CI rehearsal exposed fixtures that assumed the old topology or a stoppable
 process driver. `worker-tcp` keeps the original topology checks on the fixed

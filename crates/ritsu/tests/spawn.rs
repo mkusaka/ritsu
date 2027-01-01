@@ -66,7 +66,7 @@ fn rejected_non_sync_future_reports_a_boxed_kind() {
     let _held = runtime.spawn(pending::<()>()).unwrap();
     let err = submit(&runtime).unwrap_err();
     assert_eq!(err.downcast_ref(), Some(&SpawnErrorKind::Full));
-    assert_eq!(err.to_string(), "every eligible worker is at capacity");
+    assert_eq!(err.to_string(), SpawnErrorKind::Full.to_string());
 }
 
 #[test]
