@@ -4704,3 +4704,21 @@ Both runs failed, but so would a second build of the control's own commit have. 
 the recorded rounds, a screen without a change passes in at least 95% of the cases and a CPU loss of 5% is found
 in at least 95%. The [final verdicts](http2-measure.md#final-paired-screen-verdicts)
 record the control calibrations and the candidate results separately.
+
+## 2027-01-01 — Validate counts at stream boundaries
+
+The [count review](record/io.md#checking-counts-from-stream-implementations)
+checked where caller-provided stream counts become buffer positions. The scalar
+fallback for a vectored write now checks against the single slice it actually
+passed, and an interrupted append that changed the length is not retried.
+Adapters check counts at the trait boundary, and HTTP/2 checks before advancing
+its output cursor.
+
+On stable Rust, 127 focused tests passed across `read_append`, `transfer`,
+`buffered`, the HTTP client and server, the two HTTP/2 write-count tests and the
+compatibility adapters. Removing each of eight count guards in turn made its
+regression test fail. These are executable tests, not proofs of stream
+implementations. Existing bytes in an append buffer remain the responsibility
+of the source. No instruction counts were measured.
+
+Next: run full Checks on the integrated revision.

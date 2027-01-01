@@ -276,3 +276,30 @@ fn a_call_without_tokio_budget_wakes_within_its_poll() {
     let mut near = FromTokio::new(tokio::io::duplex(8).0);
     assert!(look(near.read(&mut [0])).0, "the other end is gone");
 }
+
+#[test]
+fn a_count_beyond_the_buffer_is_an_error() {
+    use ritsu::io::{PollRead, PollState};
+    use std::{
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+    struct TooMuch;
+    impl PollRead for TooMuch {
+        fn poll_read(
+            &mut self,
+            _: &mut PollState,
+            _: &mut Context<'_>,
+            dst: &mut [u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(dst.len() + 1))
+        }
+    }
+    let mut stream = Compat::new(TooMuch);
+    let cx = &mut Context::from_waker(Waker::noop());
+    let mut bytes = [0; 8];
+    let mut dst = tokio::io::ReadBuf::new(&mut bytes);
+    let read = tokio::io::AsyncRead::poll_read(Pin::new(&mut stream), cx, &mut dst);
+    assert!(matches!(read, Poll::Ready(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData));
+    assert!(dst.filled().is_empty());
+}

@@ -205,6 +205,34 @@ fn ready_pipeline_wins_even_with_no_wait_budget() {
 }
 
 #[test]
+fn ready_request_reads_yield_between_polls() {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+
+    let count = 2 * ritsu::coop::DEFAULT_BUDGET as usize;
+    let head = format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {count}\r\n\r\n");
+    let (script, output) = Script::new(
+        [Step::Data(head.into())]
+            .into_iter()
+            .chain((0..count).map(|_| Step::Data(vec![b'x']))),
+    );
+    let mut limits = config();
+    limits.max_body_bytes = Some(count as u64);
+    let (_, result) = run((script, output.clone()), limits, |mut exchange| {
+        let output = output.clone();
+        async move {
+            ritsu::coop::yield_now().await;
+            let reads = output.reads();
+            let mut body = pin!(exchange.read_to_end(count));
+            assert!(poll_fn(|cx| Poll::Ready(body.as_mut().poll(cx).is_pending())).await);
+            assert!((1..=ritsu::coop::DEFAULT_BUDGET as usize).contains(&(output.reads() - reads)));
+            assert_eq!(body.await?, vec![b'x'; count]);
+            Ok(())
+        }
+    });
+    result.unwrap();
+}
+
+#[test]
 fn exchange_drop_requires_a_clean_finish_before_another_handler() {
     let input = "GET / HTTP/1.1\r\nHost: a\r\n\r\n".repeat(2);
     for (length, panic, expected) in [(Some(2), false, 1), (None, true, 1), (None, false, 2)] {

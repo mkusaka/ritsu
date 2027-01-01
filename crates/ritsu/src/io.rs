@@ -400,8 +400,9 @@ pub trait AsyncRead: Send {
         dst: &'a mut [u8],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a;
     /// Append at most `limit` bytes to the vector and return their number. Zero
-    /// means EOF, unless the limit is zero. Dropping the future leaves the
-    /// vector as it was and loses no input that [read](Self::read) would keep.
+    /// means EOF, unless the limit is zero. Existing bytes must be preserved.
+    /// Dropping the future leaves the vector as it was and loses no input that
+    /// [read](Self::read) would keep; `Interrupted` also leaves it unchanged.
     ///
     /// Sockets take memory only once input has arrived, and only for what has
     /// arrived. A connection that waits like this holds no buffer. The default
@@ -455,8 +456,17 @@ pub trait AsyncWrite: Send {
         &'a mut self,
         parts: &'a [io::IoSlice<'a>],
     ) -> impl Future<Output = io::Result<usize>> + Send + 'a {
-        let first = parts.iter().find(|part| !part.is_empty());
-        self.write(first.map_or(&[], |part| part))
+        async move {
+            let first = parts
+                .iter()
+                .find(|part| !part.is_empty())
+                .map_or(&[][..], |part| &**part);
+            let n = self.write(first).await?;
+            if n > first.len() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(n)
+        }
     }
     /// Whether [write_vectored](Self::write_vectored) takes more than one buffer
     /// at once. If not, it is better to copy small parts together. Wrappers must

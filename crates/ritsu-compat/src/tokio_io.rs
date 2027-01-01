@@ -1,5 +1,8 @@
 //! `tokio::io` traits in both directions. No Tokio runtime is needed.
-use crate::Compat;
+use crate::{
+    compat::{bounded, offered},
+    Compat,
+};
 use ritsu::io::{PollRead, PollWrite};
 use std::{
     future::{poll_fn, Future},
@@ -32,6 +35,9 @@ impl<T: PollRead + Unpin> AsyncRead for Compat<T> {
         // ReadBuf remembers what it has initialized across calls.
         let free = dst.initialize_unfilled();
         let n = ready!(this.inner.poll_read(&mut this.state, cx, free))?;
+        if n > free.len() {
+            return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+        }
         dst.advance(n);
         Poll::Ready(Ok(()))
     }
@@ -44,7 +50,9 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        this.inner.poll_write(&mut this.state, cx, src)
+        bounded(this.inner.poll_write(&mut this.state, cx, src), || {
+            src.len()
+        })
     }
     fn poll_write_vectored(
         self: Pin<&mut Self>,
@@ -52,7 +60,10 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        this.inner.poll_write_vectored(&mut this.state, cx, src)
+        bounded(
+            this.inner.poll_write_vectored(&mut this.state, cx, src),
+            || offered(src),
+        )
     }
     fn is_write_vectored(&self) -> bool {
         true
@@ -105,10 +116,15 @@ impl<T: AsyncRead + Unpin + Send> ritsu::io::AsyncRead for FromTokio<T> {
 
 impl<T: AsyncWrite + Unpin + Send> ritsu::io::AsyncWrite for FromTokio<T> {
     async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
-        polled(|cx| Pin::new(&mut self.0).poll_write(cx, src)).await
+        polled(|cx| bounded(Pin::new(&mut self.0).poll_write(cx, src), || src.len())).await
     }
     async fn write_vectored<'a>(&'a mut self, parts: &'a [IoSlice<'a>]) -> io::Result<usize> {
-        polled(|cx| Pin::new(&mut self.0).poll_write_vectored(cx, parts)).await
+        polled(|cx| {
+            bounded(Pin::new(&mut self.0).poll_write_vectored(cx, parts), || {
+                offered(parts)
+            })
+        })
+        .await
     }
     fn is_write_vectored(&self) -> bool {
         self.0.is_write_vectored()
