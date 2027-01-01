@@ -536,6 +536,11 @@ def processors():
     return cpus
 
 
+def physical_cpus(cpus):
+    paths = [Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") for cpu in cpus]
+    return {path.read_text().strip() for path in paths if path.is_file()}
+
+
 def whole_time(pid):
     """Nanoseconds of a process with the threads that have ended, in steps of 10 ms. None if it has ended itself."""
     if not LINUX:
@@ -869,10 +874,7 @@ def measure(options):
         cpus = cpus[0][:WORKERS], cpus[1]
     if LINUX and all(cpus):
         server = cpus[0][:1] if group in ("quota", "quota-trace") else cpus[0]
-        def physical(cpus):
-            paths = [Path(f"/sys/devices/system/cpu/cpu{cpu}/topology/thread_siblings_list") for cpu in cpus]
-            return {p.read_text().strip() for p in paths if p.is_file()}
-        a, b = physical(server), physical(cpus[1])
+        a, b = physical_cpus(server), physical_cpus(cpus[1])
         (options.out / "placement.json").write_text(json.dumps(dict(
             server=server, client=cpus[1], physical_disjoint=bool(a and b and a.isdisjoint(b)),
         )) + "\n")

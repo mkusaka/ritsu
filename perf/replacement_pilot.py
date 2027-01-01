@@ -144,7 +144,8 @@ def collect(out, scratch, cpus, host, pilot):
                             b.WARM = 500 if tool in ('timing', 'scheduler') else 0
                             if tool == 'timing':
                                 row = b.socket_sample(case, arm, cpus, server_command=server_command(arm, scratch))
-                                if not small_load_ok(row, case[0].startswith('burst')):
+                                # main checks the same physical placement before calling collect.
+                                if not small_load_ok({**row, 'isolated': True}, case[0].startswith('burst')):
                                     raise defaults.Failure('invalid light-load round')
                                 replies, values = int(row['replies']), row
                             else:
@@ -189,7 +190,10 @@ def main():
         if pilot:
             build_immediate(scratch)
         cpus = b.processors()
-        (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1])) + '\n')
+        server, client = map(b.physical_cpus, cpus)
+        if not (server and client and server.isdisjoint(client)):
+            raise SystemExit('need disjoint physical server and client CPUs')
+        (args.out / 'placement.json').write_text(json.dumps(dict(server=cpus[0], client=cpus[1], physical_disjoint=True)) + '\n')
         return collect(args.out, scratch, cpus, args.host, pilot)
 
 
