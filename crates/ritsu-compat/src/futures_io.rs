@@ -46,14 +46,16 @@ impl<T: PollWrite + Unpin> AsyncWrite for Compat<T> {
         cx: &mut Context<'_>,
         src: &[u8],
     ) -> Poll<io::Result<usize>> {
-        retry(cx, self.get_mut().write_checked(cx, src))
+        let result = self.get_mut().write_checked(cx, src);
+        retry(cx, result)
     }
     fn poll_write_vectored(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         src: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        retry(cx, self.get_mut().write_vectored_checked(cx, src))
+        let result = self.get_mut().write_vectored_checked(cx, src);
+        retry(cx, result)
     }
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
