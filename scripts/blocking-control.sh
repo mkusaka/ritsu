@@ -9,7 +9,9 @@ trap 'rm -rf "$base"' EXIT
 tmp=$base/ritsu
 mkdir "$tmp"
 cp -R crates/ritsu/{src,proofs} "$tmp/"
-cp -R crates/verus-memory "$base/"
+# Only what the proofs read. A whole copy would open every file of the package.
+mkdir "$base/verus-memory"
+cp -R crates/verus-memory/{src,proofs} "$base/verus-memory/"
 reject() {
     local source=$1 root=$2 module=$3 routine=$4 before=$5 after=$6 reason=$7
     python3 scripts/mutate.py "crates/ritsu/src/$source" "$tmp/src/$source" "$before" "$after"

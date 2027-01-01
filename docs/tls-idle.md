@@ -185,3 +185,25 @@ The five cells use the [paired CPU and p99 method](tls-proof.md#warm-tls-compari
 They exclude setup and the first exchange. They do not test socket wait
 behavior, blocked-worker help or the price of opening a connection. Review
 those separately and decide whether post-bulk retention rules out adoption.
+
+### Result: ARM64 passes, x64 does not
+
+Runs [52875097690](https://github.com/mkusaka/ritsu/actions/runs/52875097690) (ARM64) and [52875085008](https://github.com/mkusaka/ritsu/actions/runs/52875085008) (x64), both at `3cc34dd7`,
+four hosts, six rounds. Neither run left an artifact, so all numbers come from the job logs. Each cell is trial CPU / trial p99 / control CPU, as median
+ratio to the default within the host. A host counts for a cell if the trial is at
+most 1.03 in both and the control is within 3%. A cell needs three hosts.
+
+| x64 | Host 1 | Host 2 | Host 3 | Host 4 | Counting hosts |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Small | 0.997 / 1.003 / 1.007 | 1.031 / 1.071 / 1.018 | 1.003 / 0.993 / 1.002 | 0.986 / 1.003 / 1.009 | 3, pass |
+| 16 KiB | 0.905 / 0.903 / 0.992 | 0.990 / 0.992 / 0.983 | 1.006 / 1.042 / 1.002 | 0.997 / 0.921 / 1.001 | 3, pass |
+| Download | 0.926 / 0.932 / 1.003 | 0.999 / 1.064 / 1.014 | 0.985 / 0.905 / 0.987 | 0.706 / 0.692 / 0.938 | **2, no pass** |
+| Upload | 0.913 / 0.916 / 0.996 | 1.003 / 1.027 / 1.029 | 0.998 / 1.006 / 0.997 | 0.988 / 0.988 / 1.086 | 3, pass |
+| Fragments | 0.941 / 0.938 / 0.979 | 1.027 / 1.015 / 1.001 | 1.009 / 1.005 / 0.995 | 1.014 / 1.013 / 0.997 | 4, pass |
+
+On ARM64 small and fragments have three counting hosts and the other cells four.
+On x64 the download has two: host 2 is over the p99 limit, and the control of host
+4 is 6% off, so its ratio of 0.7 says nothing. The screen is therefore
+**inconclusive on x64** and the default stays. A repeat needs four new x64 hosts with
+all five cells, judged alone and not pooled with these. The review of the first
+exchange, blocked-worker help and memory after bulk traffic is open in any case.
