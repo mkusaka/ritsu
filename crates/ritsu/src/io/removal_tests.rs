@@ -106,6 +106,36 @@ fn replay(removal: Removal, abandoned: bool) {
 }
 
 #[test]
+fn final_removal_unlists_the_socket_before_retiring_abandoned_reads() {
+    struct Observe(Arc<Reactor>, mpsc::Sender<bool>);
+    impl Wake for Observe {
+        fn wake(self: Arc<Self>) {}
+    }
+    impl Drop for Observe {
+        fn drop(&mut self) {
+            self.1.send(self.0.interests().is_empty()).unwrap();
+        }
+    }
+    let driver = Driver::new().unwrap();
+    let queue = driver.queue.clone();
+    let owner = LocalExecutor::with_driver(Some(driver));
+    owner.run_until(async {
+        let (socket, _peer) = pair();
+        // Model a dispatch already holding an upgraded Interest.
+        let _in_flight = queue.interests().pop().unwrap();
+        let (send, seen) = mpsc::channel();
+        let waker = Waker::from(Arc::new(Observe(queue.clone(), send)));
+        socket
+            .interest()
+            .readers
+            .abandon(&mut Context::from_waker(&waker));
+        drop(waker);
+        drop(socket);
+        assert_eq!(seen.try_recv(), Ok(true));
+    });
+}
+
+#[test]
 fn removal_during_delivery() {
     for removal in [
         Removal::Drop,
