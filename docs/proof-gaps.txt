@@ -98,6 +98,7 @@ no-production  crates/ritsu/src/io/descriptor_tests.rs
 no-production  crates/ritsu/src/io/interrupt.rs interrupt_swap!
 no-production  crates/ritsu/src/io/interrupt.rs needs_signal!
 no-proof  crates/ritsu-core-proto/src/marks.rs
+no-proof  crates/ritsu-core-proto/src/runtime/alarm_look.rs
 no-proof  crates/ritsu-core-proto/src/sys/alarm.rs
 no-proof  crates/ritsu-core-proto/src/timers.rs
 no-proof  crates/ritsu-http/src/h2/charges.rs
