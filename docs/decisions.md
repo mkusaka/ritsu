@@ -488,6 +488,8 @@ Nobody has resolved these. Both sides say so. Remove a row once the pages agree.
 | Mutex with 8 bytes, boxed against moved | [in-place](in-place.md#local-timing): the box is faster | [primitives](primitives.md#mutex-value-storage): no difference. Hosts and prototypes differ |
 | Ring against blocking threads at depth 32 | [Run at aa9fae14](files.md#fresh-and-pooled-reads-at-depth): the ring is faster with fresh buffers | [Run at d80c1787](files.md#repeat-on-d80c1787): blocking threads are faster |
 
+| 0447 | 2027-01-02 | Replace the current core with the shared prototype at `a7e91fa6` | rejected | In attempt 1, ARM64 burst CPU/reply was 1.126× present against 1.03 and x86-64 single-arrival p99 was 1.283× present against 1.10; ARM64 depth had no verdict. | [Stage 1](task-core-swap-checks.md#candidate-2-dispatch-record) |
+
 ## No reason recorded
 
 None of these is in the available logs. Remove a line once the reason is known.

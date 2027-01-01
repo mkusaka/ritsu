@@ -54,9 +54,9 @@ memory.
 | --- | --- | --- |
 | 1 | Bound the shutdown of HTTP services and the demo | Done. The limit of 100 ms holds on Linux (3 ms at worst) and macOS (37 ms) |
 | 2 | One [performance baseline](baseline.md) against Tokio, smol and Go | Done, and CI guards the counts. The HTTP rows of the [optimization list](optimization.md) are done as well, except the accept path |
-| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built; see the [report](task-core-report.md) and the [replacement candidate's status](status.md#the-new-task-core) |
+| 3 | Prototype started tasks that can move between workers, outside the runtime. A task normally resumes where it was woken, and an idle worker can take it. `spawn_local` serves futures that are not Send | Built; see the [report](task-core-report.md) and the [replacement work](status.md#the-new-task-core) |
 | 3a | [One specification, every check](checking.md): a development crate that derives model, linearizability, Loom, Shuttle, simulation and mutation tests | On main. Types without a specification remain in the list of its gate |
-| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | A candidate exists. Its replacement screens have not begun; see [open conditions](status.md#the-new-task-core) |
+| 4 | Stage 1: close the gaps of the new core in its own crate, to the [goals of the owner](task-core.md#goals-for-stages-1-and-2). How workers sleep, wake and look after each other comes first, then the proof of shutdown | [Attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record) missed. Diagnose the light-load results before selecting another candidate; see [open conditions](status.md#the-new-task-core) |
 | 5 | Stage 2: replace the present core directly, in one range of commits that can be reverted, see the [plan](task-core-stage2.md). No second backend beside it | After the [conditions](task-core.md#conditions-for-replacing-the-present-core) are met. The owner decides |
 | 6 | Delete what only the present core used | With step 5 |
 

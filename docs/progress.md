@@ -4890,3 +4890,15 @@ The regression holds the transport open after the dispatcher completes. It
 failed with the dispatcher-only wait restored and passed with the repair.
 The local shared-queue smoke checked 720 replies across all three arms
 without timing them. Next: rerun the smoke and correctness gates on one revision.
+
+## 2027-01-02 — Replacement attempt 1 missed stage 1
+
+[Attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record) on `a7e91fa6`
+missed ARM64 burst CPU/reply (1.126× present) and x86-64 single-arrival p99
+(1.283× present) at 64 connections. x86-64 depth passed; ARM64 depth had
+no verdict because the clients saturated. These are paired host results,
+not correctness claims. All 40 checkouts matched the measured revision;
+the local judge exited 1 after the ARM64 power check. The prototype does
+not replace the current core. Deep checks still gate replacement and paid
+work. Next: compare operation counts and pilot removal of the delivery
+wake cut without changing the adoption criteria.

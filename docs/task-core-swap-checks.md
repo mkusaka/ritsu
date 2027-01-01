@@ -85,7 +85,8 @@ queue (`proto-candidate`); `true` selects per-worker queues
 looks after a confirmed find). On Linux with more workers than
 available CPUs, a busy worker [enters the kernel after a missed event role](one-cpu-tail.md#cause-and-a-system-call-that-repairs-it).
 Owned queues have no such repair. The unchanged public `ritsu` and Tokio remain the
-controls. Shared is the main candidate. Owned is a separate alternative for
+controls. Shared is the layout under investigation. The measured revision
+[did not qualify](#candidate-2-dispatch-record). Owned is a separate alternative for
 8 or more workers, not the low-worker default. Small owned jobs are
 correctness checks and calibration, not a recommendation to use it there.
 The [prior joined screen](screen-reading.md) missed x64 busy p99, mixed CPU
@@ -115,6 +116,145 @@ the free allocator pages of each arm without judging them.
 It exits 0 only if one layout passes every row, 1 if the shared layout has a miss,
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.
+
+### Candidate 2 dispatch record
+
+**Attempt 1 did not qualify.** `a7e91fa6` is not the replacement. The branch
+is no longer frozen; the recorded revision and its verdicts are unchanged.
+A pilot can choose a design, not pass a gate. If a design is chosen, put
+it in one commit, run `affected` and full correctness, then repeat every
+stage 1 cell on that exact revision as attempt 2. The limits do not move.
+
+The order and verdict rules below were recorded on 2027-01-01 before
+reading results. The first revision,
+`ddf9a0960897a559313be3c2070a13bb703748260828504ec76a3cf2b4b86a60`,
+failed the Windows toolchain setup. The first retry,
+`da52281d569410fc99f70dfcbe76d6e6774b9cef54d325772ffa0c739e649fd8`,
+passed the prototype checks but failed the Herd source extraction in full
+Checks. The next revision,
+`c586145a51a4d00b6b3f7f4ee082fa3fe27b5361301f25424375ecd09e7a7946`,
+failed the x86-64 protocol smoke when the Tokio reference did not finish
+HTTP/2 teardown. None of those revisions qualifies. The restarted
+`exp/replacement-candidate-2` branch was frozen for attempt 1 at
+`a7e91fa624f75ec4da6a4164a7fa48fc81f7ed3645b176ddef5b8e4b84eacd1c`.
+Only workflow setup, checker or measurement fixtures, tests and records
+changed after the [Linux instruction screen](core-park-proof.md#extracting-the-nap-decision),
+which found no increase in the core. Compiled Herd inputs stayed identical
+and `atomic-cuts` passed. The dispatcher-only control failed, the repaired
+local protocol smoke passed, and `affected` passed on the restarted revision.
+The same verdict rules apply; evidence from earlier revisions is not reused.
+
+1. Dispatch the [full Checks run](https://github.com/mkusaka/ritsu/actions/runs/53146411939)
+   with audit enabled, macOS, Linux x86-64 and arm64 candidate correctness,
+   system models, the 60-second fuzz pass and all seven deep-check parts.
+   Do not replace an older pending fuzz run.
+2. Dispatch the smokes without waiting for correctness to finish: swap and
+   quota, then the shared protocol smoke on each architecture, the multicore
+   rehearsal, and the 60-second core smoke soak. Smoke is a plumbing gate,
+   not a performance result. Only green required jobs on the exact checkout
+   count. A missing, skipped, failed or wrong-revision required job does not
+   qualify; a product failure requires a new commit and a fresh set of runs.
+3. After full Checks, the non-deep correctness checks and the smokes pass,
+   dispatch free stage 1 for shared queues only, with at most six free jobs
+   running at once. Keep the same revision for every cell.
+   Use 10 hosts and 10 rounds per cell and architecture. A host needs eight
+   valid rounds and a cell needs nine qualifying hosts. Compare the median
+   of within-host median ratios separately with present Ritsu and Tokio.
+   In each light-load cell CPU per reply must be at most 1.03× both controls;
+   the two single-arrival p99s must also be at most 1.10× present Ritsu. At
+   depth, CPU and p99 must be at most 1.03× and throughput at least 0.98× both
+   controls. Run the ARM64 power check before reading its verdict. Report a
+   miss or an inconclusive cell as such; neither is a pass. Do not start
+   stage 2, paid or endurance work from this dispatch.
+
+Before seeing any timing from `a7e91fa6`, the integrator changed only the
+order: deep checks no longer block free stage 1. They remain required for
+replacement and for any paid cells. A stage 1 verdict carries over only
+when the product code is identical. If investigation of the stall or a
+survivor leads to a product-code change, repeat stage 1 on the new hash and
+keep the earlier result as an observation only. No acceptance limit changed.
+
+Full Checks and all six smokes passed, and 11 artifact checkout receipts
+matched the frozen revision. All seven deep-check parts have failed jobs,
+with at least 49 new mutation survivors across completed failing jobs, 38
+of them new-core swaps. Those failures remain open and the mutation review
+is separate from stage 1.
+
+The stalls job uses `lazy-role,ritsu-core-shuttle/lazy-role`, two workers,
+a shared event queue and the default 1 ms watch interval. With no adaptive
+lookout in that Shuttle build, a sleeping worker can be the timed watcher.
+Under seed `20819000142`, the failed execution ran all ten naps and read its
+assertion before the parent published the child. Every attempted steal before
+the assertion found no work. This measures a delay in publishing the task,
+not a failure to rescue queued work.
+
+The measured shared candidate also has lazy role handoff, but its default
+1 ms watch delegates timed watching to a separate adaptive lookout. A custom
+non-default `Some` interval can select the old timed-worker path; `None`
+intentionally disables help by watching. With the same seed, the candidate
+explored a different order: the child was already queued during the first
+nap, and the helper stole it on its second eligible observation. That seed
+pass is not evidence about delayed publication. Separate Shuttle controls
+waited for publication before counting naps, or held publication until all
+ten naps had passed and let only the watcher or lookout find the child. Both
+models passed those controls, including late publication with a custom 2 ms
+watch; disabling watching rejected the late-publication control. No product
+change was made.
+
+The 10-host free stage 1 runs for the frozen revision are:
+
+| Screen | x86-64 | ARM64 |
+| --- | --- | --- |
+| Light load | [53153147703](https://github.com/mkusaka/ritsu/actions/runs/53153147703) | [53153153164](https://github.com/mkusaka/ritsu/actions/runs/53153153164) |
+| Depth | [53164310313](https://github.com/mkusaka/ritsu/actions/runs/53164310313) | [53164316585](https://github.com/mkusaka/ritsu/actions/runs/53164316585) |
+
+The depth runs were dispatched when the light-load workflows ended, so no
+more than six matrix jobs could measure at once. The workflow conclusion is
+not the statistical verdict; a late client round does not count, but a host
+with at least eight valid rounds still can. All 40 measurement artifacts had
+receipts for the frozen revision. The ARM64 power check ran before the judge:
+with equal arms, its six light-load checks would pass 97.2–100% of the time;
+it could not estimate depth power because too few rounds qualified. The local
+judge exited 1. Ratios below are the candidate divided by the named control.
+
+Each value is the median of the qualifying host ratios, with the full host
+range in parentheses. Valid hosts are shown as present/Tokio out of 10; `—`
+means no qualifying host. Judge p99 for single arrivals against present
+only. CPU/reply and depth p99 are limited to 1.03; depth rate must be at
+least 0.98. The single-arrival p99 limit is 1.10.
+
+| Architecture | Cell | Metric | Present | Tokio | Hosts | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| x86-64 | `burst-5000` | CPU/reply | 0.945 (0.875–1.012) | 0.993 (0.905–1.006) | 10/10 | Pass |
+| x86-64 | `burst-5000-64` | CPU/reply | 0.984 (0.914–1.040) | 1.003 (0.989–1.037) | 10/10 | Pass |
+| x86-64 | `single-5000` | CPU/reply | 0.958 (0.883–0.969) | 1.011 (0.983–1.038) | 10/10 | Pass |
+| x86-64 | `single-5000-64` | CPU/reply | 0.973 (0.914–1.035) | 1.008 (0.987–1.077) | 10/10 | Pass |
+| ARM64 | `burst-5000` | CPU/reply | 1.102 (1.032–1.142) | 1.074 (1.029–1.133) | 10/10 | Miss |
+| ARM64 | `burst-5000-64` | CPU/reply | 1.126 (1.095–1.177) | 1.093 (1.052–1.150) | 10/10 | Miss |
+| ARM64 | `single-5000` | CPU/reply | 0.956 (0.921–1.010) | 1.017 (0.975–1.233) | 10/10 | Pass |
+| ARM64 | `single-5000-64` | CPU/reply | 0.963 (0.933–1.014) | 1.014 (0.986–1.165) | 10/10 | Pass |
+| x86-64 | `single-5000` | p99 | 0.999 (0.382–1.150) | 1.051 (0.915–5.622) | 10/10 | Pass |
+| x86-64 | `single-5000-64` | p99 | 1.283 (0.906–5.238) | 1.242 (0.873–4.584) | 10/10 | Miss |
+| ARM64 | `single-5000` | p99 | 0.973 (0.952–0.997) | 1.010 (0.966–1.043) | 10/10 | Pass |
+| ARM64 | `single-5000-64` | p99 | 0.962 (0.929–0.973) | 1.009 (0.986–1.014) | 10/10 | Pass |
+| x86-64 | `closed-83-64` | CPU/reply | 0.918 (0.908–0.932) | 0.995 (0.969–1.051) | 10/10 | Pass |
+| x86-64 | `closed-83-64` | p99 | 0.930 (0.909–0.976) | 0.988 (0.942–1.061) | 10/10 | Pass |
+| x86-64 | `closed-83-64` | Rate | 1.089 (1.073–1.102) | 1.005 (0.952–1.032) | 10/10 | Pass |
+| x86-64 | `closed-125-64` | CPU/reply | 0.923 (0.903–0.933) | 1.001 (0.962–1.041) | 10/10 | Pass |
+| x86-64 | `closed-125-64` | p99 | 0.938 (0.914–1.007) | 1.002 (0.952–1.092) | 10/10 | Pass |
+| x86-64 | `closed-125-64` | Rate | 1.083 (1.072–1.107) | 0.999 (0.961–1.039) | 10/10 | Pass |
+| ARM64 | `closed-166-64` | CPU/reply | 0.959 | — | 1/0 | No verdict |
+| ARM64 | `closed-166-64` | p99 | 1.598 | — | 1/0 | No verdict |
+| ARM64 | `closed-166-64` | Rate | 1.044 | — | 1/0 | No verdict |
+| ARM64 | `closed-250-64` | CPU/reply | 0.961 | — | 1/0 | No verdict |
+| ARM64 | `closed-250-64` | p99 | 1.609 | — | 1/0 | No verdict |
+| ARM64 | `closed-250-64` | Rate | 1.040 | — | 1/0 | No verdict |
+
+ARM64 depth placement was disjoint and the two workers were busy in all
+rounds. Client saturation disqualified 97 and 99 of 100 Tokio rounds at the
+two depths, respectively, and 70 and 88 of 100 candidate rounds. Do not use
+those results as a depth comparison. Stage 1 did not pass; no stage 2 or
+paid runs were started.
 
 ### Rule of the free runners
 

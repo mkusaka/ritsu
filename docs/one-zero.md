@@ -1,6 +1,6 @@
 # Ritsu 1.0: release evidence
 
-**Not ready.** The replacement core is a candidate; its screens have not begun and the native HTTP/2 server is private. HTTP/3 remains experimental. This is the release checklist. The [roadmap](plan.md#goal) defines scope and acceptance rules; the linked reports give the detailed tests and thresholds. Packaging steps are release preparation, not new performance or feature requirements.
+**Not ready.** The moving core missed [attempt 1](task-core-swap-checks.md#candidate-2-dispatch-record), and the native HTTP/2 server is private. HTTP/3 remains experimental. This is the release checklist. The [roadmap](plan.md#goal) defines scope and acceptance rules; the linked reports give the detailed tests and thresholds. Packaging steps are release preparation, not new performance or feature requirements.
 
 | Condition | State and evidence | Next step |
 | --- | --- | --- |
