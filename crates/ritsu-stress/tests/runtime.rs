@@ -339,7 +339,7 @@ fn churn(site: &Site, rng: &mut Rng, workers: usize, steps: usize, closing: bool
     tasks
 }
 
-/// Every worker must accept exactly its capacity again.
+/// The runtime must accept exactly its full shared capacity again.
 fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
     let gate = ritsu::sync::ManualResetEvent::new(false);
     let mut tasks = Vec::new();
@@ -357,6 +357,8 @@ fn check_capacity(spawner: &Spawner, workers: usize, capacity: usize) {
                 }
             });
         }
+    }
+    for worker in 0..workers {
         let extra = spawn(spawner, Place::On(worker), async {});
         assert_eq!(extra.err(), Some(Refused::Full), "capacity grew");
     }
