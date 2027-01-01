@@ -8,6 +8,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod base;
+#[cfg(all(test, not(ritsu_core_model)))]
+pub(crate) use ritsu::channel;
 #[path = "../../ritsu/src/core/closing.rs"]
 pub mod closing;
 #[cfg(all(unix, not(ritsu_model)))]

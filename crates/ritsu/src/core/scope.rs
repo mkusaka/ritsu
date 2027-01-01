@@ -801,7 +801,7 @@ mod tests {
         let runtime = Builder::new(2).build().unwrap();
         let spawner = runtime.spawner();
         let (started, running) = mpsc::channel();
-        let (finish, eof) = ritsu::channel::oneshot::channel();
+        let (finish, eof) = crate::channel::oneshot::channel();
         let (budget, driver) = accepted(&runtime, async move {
             spawner
                 .spawn(async move {
