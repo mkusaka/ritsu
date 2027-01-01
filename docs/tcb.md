@@ -822,7 +822,11 @@ worker behind, must stop collection before closing the driver. `shutdown`
 and `a_blocked_lookout_keeps_neither_earlier_tasks_nor_shutdown`
 exercise exit and detached callback lifetime. A timely wake additionally
 requires scheduling, returning callbacks and available resources; none of
-those are verifier contracts.
+those are verifier contracts. The maximum time `W` of one user waker or
+waker destructor is not the cost of a lookout iteration. The timer store
+can detach every due timer into one batch, and the lookout invokes that
+batch serially before its next sample. A wall-time guarantee also needs a
+bound on the whole batch and on native operation service.
 
 ### Recent ownership and service boundaries
 

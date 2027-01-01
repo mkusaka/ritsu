@@ -264,48 +264,18 @@ Tokio only. The better of these two is the measure for that value in that cell, 
   The adaptive screen uses 12 ms first-child p99 and at most twice the
   fast control's series p99. These are sampling and screen targets, not bounds
   under arbitrary scheduling. CPU is not bought with a worse ordinary p99.
-- **The shared queue is the only replacement candidate.** Worker-owned
-  queues cannot be selected until their help path is repaired; see the
-  [layout gate](task-core-swap-checks.md#opt-in-candidate). The help screen is
-  not a substitute for checking service of a lone movable task behind a
-  blocked turn.
-  - **Proved:** the [nap-patrol projection](core-park-proof.md#extracting-the-nap-decision)
-    requires a due look after a nap. Two eligible observations by the same
-    helper suffice to request a steal of an awake peer at a fixed visible
-    turn. The lookout projection proves when to offer, not when another
-    worker attempts a steal. The `watched` theorem gives the candidate no
-    help guarantee because it runs with `watched=false`.
-  - **Searched and sampled:** the [shared two-worker search](core-park-proof.md#one-task-behind-a-blocked-turn)
-    checks small states against `2 × (1 ms + c × T + S)`, with a clock read
-    each turn when a source or timer is used (`c = 1`) and every 32 turns
-    otherwise. `T` and `S` bound a helper turn and nap. The model treats an
-    offer as immediate help. [Shuttle schedules](../crates/ritsu-core-proto/tests/lookout_park.rs)
-    and native timing samples are separate evidence, not an unbounded
-    service proof.
-  - **Busy coverage:** once the nearest turning predecessor has `d` stable
-    intervening rows, each row can stop that helper's patrol at most once,
-    on its first observation of the stable turn. Skipping a sleeper does
-    not count as observing it. With visible stable samples, the helper
-    reaches and confirms the owner within `d + 2` due looks. This is an
-    argument for a fixed interval, not a collective proof: responsibility
-    can move back if the nearer helper blocks. The [three-worker regression](../crates/ritsu-core-proto/tests/counters.rs)
-    shows why the farther helper owes no bound of its own; it does not
-    contradict service by the nearer one.
-  - **Parked-path counterexample:** the shared lookout can run a user
-    waker from an all-awake sample and still be in that callback when the
-    only helper parks. The [test](../crates/ritsu-core-proto/tests/counters.rs)
-    queues the child after the helper parks. At 200 ms it is still queued,
-    with no steal or new lookout sample even though the callback is
-    running. The `T = S = 1 ms`, `c = 32` substitution in the old expression
-    gives 68 ms if `S` means resumption delay only. There is no helper turn
-    or owed resume during the wait. Releasing the callback lets the lookout
-    ring the helper, which steals before the owner returns.
-  - **Assumed:** `T` bounds returning helper turns; `S` bounds resumption
-    once a thread is runnable. Neither bounds the time a lookout spends
-    in a user callback before issuing a ring. A wall-time guarantee for
-    parked helpers needs a bound on that work in addition to sample cadence,
-    scheduling, mark visibility, wake delivery and lock service. The
-    small search uses `S` for the whole modeled nap, not just OS resumption.
+- **Shared only.** Worker-owned queues cannot qualify until their [help path is repaired](task-core-swap-checks.md#opt-in-candidate).
+  **Proved:** with `watched=false`, the nearest turning predecessor with `d` stable intervening rows attempts within `d + 2` due looks.
+  Only an actual observation confirms the owner's unchanged turn. A due nap return enters patrol; the busy clock stride is 1 with a source or timer, otherwise 32.
+  With `m` stability cuts, at most `(m + 1)(d + 1)` responsible due looks can miss, for `d` the maximum across intervals.
+  The [temporal lemma](../crates/verus-async/temporal/patrol_service.rs) gives eventual service in a stable busy suffix under weak fairness of due looks.
+  A continuously mixed lookout confirms in at most two eligible samples; ordinary parking is entered only after a search.
+  **Searched:** the [two-worker clock search](core-park-proof.md#one-task-behind-a-blocked-turn) and selected-helper wake/park orderings are finite models.
+  A confirmation is not a ring: the full link through pending claims, native wake delivery and service of that offer remains open.
+  **Assumed:** `T` bounds a helper turn, `S` runnable-thread resumption, and `W` each foreign callback on the lookout, with fair locks and visible marks.
+  With a bound `G = 1 ms + cT + S` on every responsible due-look gap, the finite-cut patrol estimate is `((m + 1)(d + 1) + 1)G`; that gap premise is not proved across parks and handoffs.
+  **No collective wall-time bound in these parameters:** a [shared test](../crates/ritsu-core-proto/src/runtime/lookout.rs) leaves the child queued through 128 serial timer callbacks.
+  The time between looks must budget the entire batch, not just `W`. See the [proof and counterexample record](progress.md#2027-01-01--shared-patrol-proofs-and-the-lookout-batch-budget).
 
 What a [model](task-core-queues.md) says about the first one: 483 and 317 µs with the shortest queue, and 483 and 322 for the present core. The 322 is a value of the model that the [later replay](busy-tail.md#source-and-the-old-prediction) could not reproduce. By the model equal is possible, with no room to spare. Handing over only the surplus
 gives 538 and 381, which is above the limit. The [paid comparison](task-core-tail.md) found 758 and 553 even with the shortest queue. Neither met the conditions.

@@ -141,7 +141,11 @@ def patrol():
         raise ValueError("review the cyclic iterator range")
     cyclic = at.rstrip().removesuffix("\n    }").removesuffix(")")
     body = block("runtime.rs", "fn patrol(&self, own: &mut Own, now: Instant, idle: bool) -> bool")
-    step = group_after(body, "for peer in self.others(own.me) {")
+    scan = "for peer in self.others(own.me) {"
+    prefix = " ".join(blank(body.split(scan, 1)[0]).split())
+    if prefix != "{ let Some(watch) = self.watch else { return false; }; own.patrol = later(now, watch);":
+        raise ValueError("review the enabled patrol path to the scan")
+    step = group_after(body, scan)
     step = replace(step, "self.driver.duty.is_asleep(peer)", "asleep[peer]")
     step = replace(step, "continue;", "assert(offset < end); offset += 1; continue;")
     step = replace(step, "count(Count::Reads, 1);", "")
@@ -176,8 +180,13 @@ def patrol_due():
     busy = group_after(clock, busy_head)
     busy = replace(busy, "count(Count::Looks, usize::from(self.watch.is_some()));", "")
     busy = replace(busy, "self.patrol(own, now, false);", "attempt = true;")
-    if " ".join(clock.split()).count("let now = sys::time::now();") != 1:
-        raise ValueError("review the busy clock read")
+    before_patrol = blank(clock.split(busy_head, 1)[0])
+    if not " ".join(before_patrol.split()).startswith("let now = sys::time::now();") or any(
+            word.rstrip(";") in ("return", "continue", "break") for word in before_patrol.split()):
+        raise ValueError("review the busy clock read and path to patrol")
+    turn_step = "loop { turn = turn.wrapping_add(1); worker.turns.store(turn, Relaxed); turns += 1;"
+    if " ".join(blank(work).split()).count(turn_step) != 1:
+        raise ValueError("review the clock-read turn counter")
     busy = (clock_head.replace("turn.is_multiple_of(READ_CLOCK)", "turn % READ_CLOCK == 0")
             + busy_head.replace("own.patrol", "due") + busy + "}}")
     sleep = group_after(work, "if !self.search(place) {")

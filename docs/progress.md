@@ -4906,3 +4906,46 @@ while its owner is still inside the same turn. No scheduler code changed.
 To prove a collective time bound, first bound or remove foreign callbacks
 on the lookout's help path, then compose that bound with patrol and wake
 service.
+
+## 2027-01-01 — Shared patrol proofs and the lookout batch budget
+
+- `python3 scripts/premise-links.py patrol patrol-due watch` checks the
+  production cyclic order, busy scan, clock branch and post-nap call site.
+  A failed due look changes exactly one previously unprimed row before or
+  at the owner. There are at most `d + 1` such changes, so the next due look
+  attempts under fixed visible turns. An early break never primes the owner.
+  Over at most `m + 1` such intervals the failed-look budget is
+  `(m + 1)(d + 1)`. The caller supplies the cuts, including backwards
+  handoffs; no bound on the number of handoffs is assumed or inferred.
+  The controls reject scanning from worker zero, giving up on a matching
+  turn, using one sample as confirmation, the old nap rule, disabling busy
+  patrol, and ignoring the budget reset. No production text was replaced.
+- The shared, persistently mixed gate confirms a visible stable owner in
+  one or two observed samples. The ordinary repark edge follows a search.
+  `scripts/models/help_bound.py` additionally exhausts 12 offer/park orders
+  for a selected helper and rejects skipping search. It does not prove
+  selection, service of a specific offer, or physical delivery through a
+  pre-existing search claim. The busy-suffix `verus-tla` proof consumes the
+  projected rank under weak fairness of due looks; it is not collective
+  eventuality when every prospective helper parks or responsibility churns.
+- Bounding one foreign callback by `W` does not bound a lookout iteration.
+  `Waiting::fire` drains every due timer and `task::deliver` invokes the
+  detached wakers serially before the next lookout sample. There is no
+  callback-count limit from `T`, runnable resumption `S`, `W`, `d` or `m`.
+  The native test registers 128 equal-deadline timers, parks the only helper
+  and publishes one child during the first callback. The child remains under
+  its owner's queue lock at the last callback; the worker takes it after
+  the batch. One run took 134 ms from publication through the batch, with
+  the longest individual callback about 3.7 ms. No helper turn or owed
+  resume occurs while the child waits. The first callback's setup wait is
+  included in that observed longest callback. The earlier blocking-waker
+  test stays as a separate boundary case. An elapsed guarantee needs the
+  aggregate batch budget (and quantitative lock/step service), not a
+  larger interpretation of `W`.
+
+Reproduce the native case with `cargo +stable test --locked -p ritsu-core-proto
+--features replacement-candidate,counters --lib
+runtime::lookout::tests::a_due_timer_batch_delays_shared_help_beyond_one_callback_budget
+-- --exact --nocapture`. These timings are from a controlled schedule, not a
+performance benchmark. The [public callback rule](runtime.md#a-waker-must-not-block)
+links the locked Tokio 1.55.0 driver call chain for comparison.

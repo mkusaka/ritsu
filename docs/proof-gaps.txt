@@ -116,4 +116,5 @@ no-proof  crates/verus-memory/src/tickets.rs
 no-source  crates/ritsu-core-proto/proofs/split_wait.rs
 no-source  crates/ritsu/proofs/process.rs
 no-source  crates/ritsu/proofs/shutdown.rs
+no-source  crates/verus-async/temporal/patrol_service.rs
 no-source  crates/verus-memory/irc11/message_passing.rs
