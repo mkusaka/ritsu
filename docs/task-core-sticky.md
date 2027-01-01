@@ -112,7 +112,7 @@ between the ISAs also includes SMT placement.
 
 ## One combined trial, before timing
 
-Try a [direct return](../perf/sticky-direct.patch) instead of paying both
+Try a [direct return](https://github.com/mkusaka/ritsu/blob/398a3656/perf/sticky-direct.patch) instead of paying both
 the local enqueue and a later steal. Record the worker before polling.
 Only for movable wakes on the shared default placement, with work already
 queued here, try the previous worker if different, with fewer than four
@@ -148,3 +148,46 @@ Invalid depth does not pass. Compare separate scheduler and PMU captures
 in three rotated rounds. For each prototype run 200 blocks per held probe,
 with a watch-disabled plant (median ≥25 ms) and require actual throttling for
 half quota. This can reject a design, not qualify a replacement.
+
+## Reject the split without a local offer
+
+[Run 53210956105](https://github.com/mkusaka/ritsu/actions/runs/53210956105)
+at `398a3656` stopped before timing on four hosts in `blocking_wakers`.
+The wrapper captured stdout without printing the failing case. With the
+patch applied, run the following on stable (repeat for different orders):
+
+```sh
+cargo +stable test --locked -p ritsu-core-proto --features replacement-candidate \
+  --test blocking_wakers a_waker_that_blocks_holds_no_task_that_it_has_woken -- --exact --nocapture
+```
+
+Locally the second run failed with `the tasks waited for the waker` when
+`watch(None)` removed the fallback. A callback wakes A locally and sends B
+back to its previous worker. B runs. A is alone on the caller's queue, so
+`grown` never offered it. The callback then waits for A before it returns.
+No timer or queue transfer proof implies that A is visible. This is a defect
+of the fixture, not of the unchanged candidate. The two hosts that ran are
+not a pilot verdict. ARM64 host 3 went from 0.385 to 0.161 steals and 0.507
+to 0.373 changes/reply but added 167 cycles/reply, with CPU 1.098× present,
+held p99 ≤1.974 ms. x86 host 1 had 0.123 steals, 0.307 changes and 1.006×
+present, held ≤1.979 ms. An x86 `burst-5000` round lost to lag (105.7 µs).
+Do not retry an unsafe design just to fill the remaining hosts.
+
+## Second design: offer both sides
+
+[The corrected fixture](../perf/sticky-direct.patch) reads the local movable
+count under its own lock, releases that lock before the remote `give`, then
+publishes `behind` for the local queue before returning even if the peer
+refuses. Thus the first wake is advertised even if the second goes elsewhere.
+The foreign task still goes through the checked tell or returns in hand to
+redistribute. No new hand across user code, no suppression of help, no
+change to the empty observation, search, patrol or lookout. The hint about
+the remote queue is still only a choice of destination. The failing test
+passed locally with both watches and the push and delivery source checks
+passed again. Test output now goes directly to the job log.
+
+Before running: the extra local lock and offer can erase the saving. Predict
+≤0.25 steals and ≤0.40 changed workers per reply, a change of −300 to +600
+cycles/reply on ARM64 versus unchanged and ≤2.3 ms held p99. Repeat the
+same six-host pilot, comparisons and limits. Reject on any help failure;
+stop if a substantial drop in steals still leaves the ARM64 miss.

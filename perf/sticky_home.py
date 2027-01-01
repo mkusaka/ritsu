@@ -110,8 +110,9 @@ def collect(args, scratch, cpus, events, record):
         b.run('git', 'apply', 'perf/sticky-direct.patch')
     try:
         if args.direct:
-            print(b.run('cargo', f'+{b.RUST}', 'test', '--locked', '-p', 'ritsu-core-proto', '--features',
-                        'replacement-candidate', '--test', 'runtime', '--test', 'blocking_wakers', '--', '--test-threads=1'))
+            subprocess.run(['cargo', f'+{b.RUST}', 'test', '--locked', '-p', 'ritsu-core-proto', '--features',
+                            'replacement-candidate', '--test', 'runtime', '--test', 'blocking_wakers', '--',
+                            '--test-threads=1'], check=True)
         b.build_prototypes(prototypes)
         b.build_prototypes(prototypes, counters=True)
     finally:
