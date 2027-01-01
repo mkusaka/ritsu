@@ -793,7 +793,10 @@ under a finite registration credit budget and checks withdrawal after a
 locked zero observation. The native driver must respect that bound and
 provide the matching queue guard. See the [repair evidence](proof-assumptions.md#repaired-and-removed).
 
-The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
+The [candidate observation links](core-park-proof.md#linking-candidate-observations)
+check the unwatched builder path, same-worker empty/pile decisions and each
+lookout decision given its actual sampled inputs. They do not turn a hint into
+ownership or a request into service. The [gate proof](core-park-proof.md#rest-and-rescue-on-the-shared-event-queue)
 requires one enter/leave pair per worker sleep, including failed park and
 retirement; the same mutex through wake request, collection and stop;
 atomic condition-variable registration on unlock; and a wake request that
