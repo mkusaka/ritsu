@@ -75,14 +75,12 @@ impl Sections for Wire {
         if !valid_host(authority) || !valid_target(&method, target) {
             return None;
         }
-        Some(Fields::Head(Request {
+        Some(Fields::Head(Request::new(
             method,
-            scheme: from_utf8(scheme).ok()?.to_owned(),
-            authority: from_utf8(authority).ok()?.to_owned(),
-            target: target.to_owned(),
+            [from_utf8(scheme).ok()?, from_utf8(authority).ok()?, target],
             headers,
-            content_length: slots.length,
-        }))
+            slots.length,
+        )))
     }
 }
 

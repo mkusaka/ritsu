@@ -550,6 +550,7 @@ impl BodyDecoder {
     #[cfg_attr(verus_only, verus_spec(out =>
        requires max > 0, old(self).wf(),
        ensures final(self).wf(), !old(self).chunked() ==> old(self).plain(*final(self), input@, max, out),
+         old(self).left() == Some(0) ==> *final(self) == *old(self) && out == Ok((0, BodyEvent::End)),
          match out {
          Err(_) => old(self).chunked(),
          Ok((n, event)) => n <= input.len() && old(self).consumed(*final(self),input@.take(n as int),

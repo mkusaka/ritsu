@@ -21,11 +21,13 @@ pub(super) struct Socket {
     /// The peer closes once it has seen the end of the output.
     ended: bool,
     pause_read: bool,
+    read_over: bool,
     reads: usize,
     writes: usize,
     vectors: usize,
     fail_write: bool,
     write_zero: bool,
+    write_over: bool,
     interrupt: bool,
     interrupt_read: bool,
     fail_flush: bool,
@@ -41,11 +43,13 @@ impl Default for Socket {
             flushed_bytes: 0,
             ended: false,
             pause_read: false,
+            read_over: false,
             reads: 0,
             writes: 0,
             vectors: 0,
             fail_write: false,
             write_zero: false,
+            write_over: false,
             interrupt: false,
             interrupt_read: false,
             fail_flush: false,
@@ -89,6 +93,9 @@ impl PollRead for Socket {
         if std::mem::take(&mut self.pause_read) {
             return Poll::Pending;
         }
+        if self.read_over {
+            return Poll::Ready(Ok(dst.len() + 1));
+        }
         let n = self.read.min(dst.len()).min(self.input.len());
         if self.ended && self.input.is_empty() {
             return Poll::Ready(Ok(0));
@@ -119,6 +126,9 @@ impl PollWrite for Socket {
         if self.write_zero {
             return Poll::Ready(Ok(0));
         }
+        if self.write_over {
+            return Poll::Ready(Ok(src.len() + 1));
+        }
         if self.write == 0 {
             return Poll::Pending;
         }
@@ -133,6 +143,9 @@ impl PollWrite for Socket {
         v: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         self.vectors += 1;
+        if self.write_over {
+            return Poll::Ready(Ok(v.iter().map(|part| part.len()).sum::<usize>() + 1));
+        }
         let mut n = std::task::ready!(self.poll_write(s, c, &v[0]))?;
         if self.write_zero {
             return Poll::Ready(Ok(0));
@@ -188,6 +201,26 @@ fn connection_limit_applies_at_admission_and_on_growth() {
 }
 
 #[test]
+fn an_oversized_read_count_does_not_advance_the_wire_cursor() {
+    let mut wire = Wire::new(Socket {
+        read_over: true,
+        ..Socket::default()
+    });
+    wire.next_header = true;
+    assert_eq!(wire.read(&mut cx(), 0), Err(Error::Cancel));
+    assert_eq!((wire.pos, wire.end), (0, 0));
+
+    wire.incoming = Some((1, 0, 16, 8));
+    let mut header = [0; 9];
+    assert_eq!(
+        wire.read_into(&mut cx(), 0, &mut header),
+        Err(Error::Cancel)
+    );
+    assert_eq!((wire.pos, wire.end), (0, 0));
+    assert_eq!(header, [0; 9]);
+}
+
+#[test]
 fn a_zero_write_ends_the_connection_without_retry() {
     let mut w = Wire::new(Socket {
         write_zero: true,
@@ -199,6 +232,35 @@ fn a_zero_write_ends_the_connection_without_retry() {
     ));
     assert_eq!(w.io.writes, 1);
     assert!(w.io.out.is_empty());
+}
+
+#[test]
+fn a_write_count_beyond_the_output_ends_the_connection() {
+    let mut w = Wire::new(Socket {
+        write_over: true,
+        ..Socket::default()
+    });
+    assert!(matches!(
+        w.write(&mut cx(), &mut Streams::new(1)),
+        Err(Error::Cancel)
+    ));
+    assert_eq!(w.io.writes, 1);
+}
+
+#[test]
+fn a_vectored_write_count_beyond_the_output_is_rejected() {
+    let mut socket = Socket {
+        write_over: true,
+        ..Socket::default()
+    };
+    let mut state = PollState::new();
+    let mut context = cx();
+    let mut writer = Writer(&mut socket, &mut state, &mut context);
+    assert_eq!(
+        output::Transport::write(&mut writer, [b"a", b"b", b"c", b"", b""]),
+        Err(())
+    );
+    assert_eq!(socket.vectors, 1);
 }
 
 #[test]

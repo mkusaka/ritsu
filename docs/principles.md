@@ -98,6 +98,20 @@ An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can
 
 **Count the wait as well as the operation.** [Server-only echo counts](echo-cost.md#forced-park-changes-the-instruction-bill) differed by at most 3.0% between adjacent sample slopes when the peer verified a park, but by up to 30.6% in unforced short trains. An instruction budget that spans a wait needs an explicit batching and parking condition. Run the actual CPU and tail screen separately.
 
+**Time the result, not each step toward it.** A timeout that lets a ready
+operation win will never stop a loop of individually timed, ready reads.
+Wrap the whole operation and let its existing cooperative yield expose the
+clock. A cumulative allowance needs a separate check before another
+operation can enter a zero-duration race. [HTTP deadlines](http-deadlines.md)
+
+No alarm is needed for a ready operation with a known absolute system deadline.
+[Deferring its construction](websocket-cost.md#cut-2-a-ready-absolute-timeout-does-not-need-a-timer)
+removed about 260 timer instructions from a short WebSocket echo, not 260
+instructions of registration work: ready operations already did not enroll.
+Keep the clock identity and initial time sample if they can change during
+poll, and preserve the final operation-first attempt. Counts do not decide
+CPU or tail latency.
+
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.
 Count reports even without waiters. Another waiter's clear is not evidence
@@ -138,6 +152,8 @@ on every report.
 **Count activations, but trace the wait.** In the [one-CPU screen](one-cpu-tail.md), the lazy arm used the same CPU as the present core with about one eighth the activations and over four times the p99. This does not show whether the event waiter was runnable, asleep or working on other events. Join kernel and user traces by request, then compare additive terms on the same tail requests.
 
 **Separate waking from running.** An epoll waiter can be awake in the kernel while the runtime still counts it as parked. In the [handoff traces](one-cpu-handoff.md), two waiters slept about 10 µs at median but then waited 87 versus 678 µs to run. Count compute boundaries crossed after the wake, and switches without a sleep, before changing who rings a bell. An earlier switch alone need not drain the old backlog.
+
+**Count lookups that return nothing.** In the [HTTP/2 control](http2-request-cost.md#baseline-server-only-instruction-slopes), the coalesced grant function rose from 166 instructions per serial request to 11,547 in the 100-stream replay. A scan for an eligible window can cost more than sending a grant. Count attempted lookups separately from selected updates before replacing the table or changing fairness; the burst slope itself was unstable. In the [indexed replay](http2-shape.md#where-the-gap-remains), the two grant bodies together fell to 72 instructions per burst request, but allocating and handling bytes still left the server above target. Charge index maintenance too: clearing already empty bits during collection cost more than choosing the next ready row.
 
 **Next places:** permits of a semaphore that are given back together, and a scoped start of n tasks that wakes n workers (idea).
 
@@ -210,6 +226,21 @@ Count driver returns separately from task polls: [two event batches per poll](re
 | [Bun](https://github.com/oven-sh/bun/blob/43ab102b1ac9af5b20e06553111791dacedea711/src/event_loop/DeferredTaskQueue.rs) | A streamed write goes out at the end of the turn, unless the buffer is full or the program flushes |
 
 Separate receiving bytes from acting on them. A [header in a short read's spare space](http2-native-turns.md#ready-upload-bursts) saved a receive without moving the point where the driver collects credit. Readiness alone does not mean two pages can be decoded in the same turn.
+
+A proved terminal boundary can also avoid preparing for a wait. In
+[HTTP/1.1](http1-request-cost.md#cut-1-no-watchdog-for-an-already-complete-head-or-fixed-body),
+a parsed head and the end of a fixed body need no timer; a partial head or
+unfinished body does. Count timer construction separately from registration
+and compare whole-server CPU and p99 before adopting: changing pipeline depth
+alone substantially changed the instruction gap against Hyper.
+
+Batching ready I/O is not the same as running more application code before
+committing earlier output. In [HTTP/1.1](http1-request-cost.md#shape-follow-up-flush-before-the-next-handler),
+read-ahead cannot guarantee that the next handler will return, even on its
+first poll. Keep the earlier flush before entering it. A loan that comes
+back before collection starts needs no notification; have the same lock
+record both the intent to wait and the settlement so a genuinely pending
+collector cannot miss the signal.
 
 **Next places** (idea): one flush for all responses that a connection produced in a turn, which HTTP/2 will need, and one `fsync` for all writers that wait for it, as group commit does.
 Neither may weaken what a completed call promises today.

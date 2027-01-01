@@ -44,9 +44,12 @@ impl std::error::Error for Elapsed {}
 /// Limit the time of an operation. Fails with [`Elapsed`] when the time is up and
 /// drops the operation before it returns.
 ///
-/// The time counts from the first poll. The operation is polled first, so it wins
-/// if both are and it gets one poll even with a limit of zero. If the task has no
-/// [budget](crate::coop) left for that poll, the operation gets one more in the next turn.
+/// The time counts from the first poll. The operation is polled first, even with
+/// a limit of zero. Completion wins in the poll that observes expiry; a pending
+/// operation loses. If the task had no [budget](crate::coop) at poll entry, the
+/// operation gets one final poll in the next turn before it can lose.
+/// For operations that yield at cooperative checkpoints, this allows at most
+/// one budget of work after expiry.
 ///
 /// What a drop means depends on the operation. Bytes that were written stay
 /// written, and a blocking job that has started runs on. An operation that never
@@ -119,7 +122,12 @@ impl<F: Future> Future for Limited<F> {
         // Without budget an operation yields, whether or not it is ready. `attempt`
         // in ritsu-http and in ritsu-ws repeat more often, see decision 0386.
         let spent = crate::coop::exhausted() && !matches!(this.limit, Limit::Over);
-        let result = std::task::ready!(poll_race(operation, this.limit.timer(), cx));
+        // Relative waits sample the start, and virtual waits capture their
+        // clock, before the operation runs. System absolute waits need neither.
+        if matches!(this.limit, Limit::After(_)) || cfg!(feature = "test-clock") {
+            this.limit.timer();
+        }
+        let result = std::task::ready!(poll_race(operation, this.limit, cx));
         if spent && result.is_err() {
             *this.limit = Limit::Over;
             return crate::coop::defer(cx);
@@ -140,14 +148,16 @@ race_steps!(race_item);
 
 fn poll_race<F: Future>(
     operation: std::pin::Pin<&mut F>,
-    timer: &mut Timer,
+    limit: &mut Limit,
     cx: &mut std::task::Context<'_>,
 ) -> Poll<Result<F::Output, Elapsed>> {
     let value = match operation.poll(cx) {
         Poll::Ready(v) => Some(v),
         Poll::Pending => None,
     };
-    let expired = value.is_none() && std::pin::Pin::new(timer).poll(cx).is_ready();
+    let expired = value.is_none()
+        && !matches!(limit, Limit::At(None))
+        && std::pin::Pin::new(limit.timer()).poll(cx).is_ready();
     match resolve(value, expired, Elapsed) {
         Some(v) => Poll::Ready(v),
         None => Poll::Pending,

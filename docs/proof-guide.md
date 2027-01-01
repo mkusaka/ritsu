@@ -124,9 +124,10 @@ python3 scripts/run-proofs.py --all           # everything this machine can chec
 
 `affected` compares your commits and edits with the merge base of origin/main.
 It runs each root and source check that reads a changed file, directly or
-through includes. A pass is reused only while the inputs and the verifier are
-identical. Add `--list` to run-proofs.py to see a selection, and `--fresh` to
-ignore stored passes.
+through includes. For a generated root, inputs include repository modules
+read by Verus even if the Python script never opened them. A pass is reused
+only while the inputs and the verifier are identical. Add `--list` to
+run-proofs.py to see a selection, and `--fresh` to ignore stored passes.
 
 Roots in verus-memory/irc11 need the weak-memory verifier. It is found under
 `.tools/weak` of this checkout or of one around it, or name it in

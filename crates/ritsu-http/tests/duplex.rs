@@ -453,10 +453,10 @@ async fn late<T>(call: impl std::future::Future<Output = T>, away: Duration) -> 
 }
 
 #[test]
-fn an_interrupted_read_after_the_limit_does_not_lose_a_response() {
+fn a_ready_response_can_win_the_expiry_poll_but_not_a_later_turn() {
     let mut config = ConnectionConfig::default();
     config.response_timeout = Duration::from_millis(10);
-    for count in [0, 1, 2, 64, 1000] {
+    for count in [0, 1, 2, 1000] {
         let interrupts = std::iter::repeat_with(|| Step::Interrupt).take(count);
         let steps = [Step::Pause(Duration::from_millis(2))]
             .into_iter()
@@ -467,16 +467,72 @@ fn an_interrupted_read_after_the_limit_does_not_lose_a_response() {
             let host = host();
             let send = c.send(&Method::Get, "/", &host, Body::empty());
             let head = late(send, Duration::from_millis(30)).await;
-            assert!(
-                matches!(head, Ok(ref h) if h.status == Status::OK),
-                "{count}: {head:?}"
-            );
+            if count == 1000 {
+                assert!(
+                    matches!(head, Err(Error::Timeout("response head"))),
+                    "{head:?}"
+                );
+            } else {
+                assert!(
+                    matches!(head, Ok(ref h) if h.status == Status::OK),
+                    "{count}: {head:?}"
+                );
+            }
         });
     }
 }
 
 #[test]
-fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
+fn an_already_available_response_wins_despite_one_interrupted_read() {
+    use ritsu::io::AsyncWrite;
+    use std::{future::pending, io};
+
+    struct HeadOnly(Script, bool);
+    impl AsyncRead for HeadOnly {
+        async fn read<'a>(&'a mut self, dst: &'a mut [u8]) -> io::Result<usize> {
+            self.0.read(dst).await
+        }
+    }
+    impl AsyncWrite for HeadOnly {
+        async fn write<'a>(&'a mut self, src: &'a [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.1, true) {
+                return pending().await;
+            }
+            self.0.write(src).await
+        }
+    }
+
+    within(async {
+        let mut config = ConnectionConfig::default();
+        config.write_timeout = Duration::ZERO;
+        for interruptions in [0, 1, 2, 4] {
+            let (stream, output) = Script::new(
+                [Step::Miss] // The peer has not replied on the probe after the head write.
+                    .into_iter()
+                    .chain((0..interruptions).map(|_| Step::Interrupt))
+                    .chain([Step::After("\r\n\r\n", OK.into())]),
+            );
+            let mut client = ClientConnection::new(HeadOnly(stream, false), config.clone());
+            let head = client
+                .send(&Method::Post, "/", &host(), vec![b'x'; 16 * 1024])
+                .await;
+            let sent = output.text();
+            assert!(sent.contains("Content-Length: 16384\r\n") && sent.ends_with("\r\n\r\n"));
+            if interruptions >= 2 {
+                assert!(matches!(head, Err(Error::Timeout("write"))), "{head:?}");
+            } else {
+                assert!(
+                    matches!(head, Ok(ref h) if h.status == Status::OK),
+                    "{interruptions}: {head:?}"
+                );
+            }
+            assert!(output.reads() <= 3);
+        }
+    });
+}
+
+#[test]
+fn an_expired_write_gets_only_one_budget_to_get_past_interruptions() {
     use ritsu::io::AsyncWrite;
     use std::{io, time::Instant};
 
@@ -509,7 +565,7 @@ fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
 
     let mut config = ConnectionConfig::default();
     config.write_timeout = Duration::from_millis(10);
-    for interrupts in [0, 1, 2, 3, 50] {
+    for interrupts in [0, 1, 2, 3, 50, 1000] {
         within(async {
             let stream = Opens {
                 at: Instant::now() + Duration::from_millis(15),
@@ -521,10 +577,14 @@ fn an_interrupted_write_after_the_limit_does_not_prove_a_blocked_peer() {
             let host = host();
             let send = c.send(&Method::Get, "/", &host, Body::empty());
             let head = late(send, Duration::from_millis(30)).await;
-            assert!(
-                matches!(head, Ok(ref h) if h.status == Status::OK),
-                "{interrupts}: {head:?}"
-            );
+            if interrupts == 1000 {
+                assert!(matches!(head, Err(Error::Timeout("write"))), "{head:?}");
+            } else {
+                assert!(
+                    matches!(head, Ok(ref h) if h.status == Status::OK),
+                    "{interrupts}: {head:?}"
+                );
+            }
         });
     }
 }

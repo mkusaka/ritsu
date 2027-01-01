@@ -156,7 +156,9 @@ def check(driver, budget, owner, limit, primitives, blocking, refill, wake, coun
             Poll::Ready(v) => Some(v),
             Poll::Pending => None,
         };
-        let expired = value.is_none() && std::pin::Pin::new(timer).poll(cx).is_ready();
+        let expired = value.is_none()
+            && !matches!(limit, Limit::At(None))
+            && std::pin::Pin::new(limit.timer()).poll(cx).is_ready();
         match resolve(value, expired, Elapsed) {
             Some(v) => Poll::Ready(v),
             None => Poll::Pending,
@@ -662,7 +664,8 @@ def verify():
         (0, "letlistener=event.listen();letchecked=self.snapshot()?;", "letchecked=self.snapshot()?;letlistener=event.listen();"),
         (0, "pending_report(checked.unresolved,listener)", "pending_report(current.unresolved,listener)"),
         (0, "wait.await;self.snapshot()", "wait.await;Some(checked)"),
-        (3, "value.is_none()&&std::pin::Pin::new(timer)", "value.is_some()&&std::pin::Pin::new(timer)"),
+        (3, "value.is_none()&&!matches!(limit,Limit::At(None))", "value.is_some()&&!matches!(limit,Limit::At(None))"),
+        (3, "!matches!(limit,Limit::At(None))", "matches!(limit,Limit::At(None))"),
         (3, "resolve(value,expired,Elapsed)", "resolve(None,expired,Elapsed)"),
         (2, "scans:5,marker:Marker::Absent", "scans:4,marker:Marker::Absent"),
         (2, "backup_step(first,self.marker,", "backup_step(self.marker,first,"),

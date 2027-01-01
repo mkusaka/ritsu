@@ -592,11 +592,19 @@ fn a_client_that_does_not_read_is_disconnected() {
         // Everything the deaf client gets is in order and gaps are announced.
         let (mut last, mut skipped, mut lags) = (0, 0, 0);
         while last < sent {
-            let line = text(&mut deaf).await.unwrap();
+            let Some(line) = text(&mut deaf).await else {
+                // TCP can accept more writes before we drain it. If that lets the
+                // room see a fourth gap, it must evict rather than announce it.
+                let close = deaf.peer_close().expect("slow reader needs a policy close");
+                assert_eq!(close.code(), CloseCode::POLICY);
+                assert_eq!(close.reason(), "too slow");
+                assert_eq!(lags, 3);
+                break;
+            };
             let mut words = line.split(' ');
-            let kind = words.next().unwrap().to_owned();
+            let kind = words.next().unwrap();
             let n = words.next().unwrap().parse::<u64>().unwrap();
-            match &*kind {
+            match kind {
                 "lagged" => (skipped, lags) = (skipped + n, lags + 1),
                 "msg" => {
                     assert_eq!(n, last + 1 + skipped);
@@ -606,7 +614,7 @@ fn a_client_that_does_not_read_is_disconnected() {
             }
         }
         assert!(lags > 0);
-        // It stops again, now for good.
+        // If it is still connected, it stops reading again, now for good.
         loop {
             for _ in 0..100 {
                 fast.send(long.as_str()).await.unwrap();

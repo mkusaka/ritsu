@@ -14,4 +14,7 @@ use super::frame::{Frame, Payload};
 use super::hpack;
 pub use fields::{Fields, Request};
 
+// Allocate the connection arenas only on the first complete block.
+type Decoder = Option<Box<hpack::Decoder>>;
+
 include!("machine.rs");

@@ -164,7 +164,8 @@ thread_local! {
 /// Run a poll whose pending result has to say what a stream holds at this moment.
 ///
 /// A socket may answer an ordinary read from its record of earlier events. In here a read asks
-/// the system each time, which can cost one more call. The budget still applies, see
+/// the system each time, which can cost one more call. A stream of your own that keeps such a
+/// record has to do the same, or wake its task, when [`looks`] says so. The budget still applies, see
 /// [`unconstrained`].
 pub fn look<T>(poll: impl FnOnce() -> T) -> T {
     struct Reset(bool);
@@ -178,9 +179,8 @@ pub fn look<T>(poll: impl FnOnce() -> T) -> T {
 }
 
 /// Whether a poll runs in [`look`].
-#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 #[inline]
-pub(crate) fn looks() -> bool {
+pub fn looks() -> bool {
     LOOK.get()
 }
 

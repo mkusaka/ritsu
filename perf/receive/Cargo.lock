@@ -742,6 +742,7 @@ dependencies = [
  "ritsu-http-replay",
  "ritsu-tls",
  "ritsu-ws",
+ "rustix",
  "stats_alloc",
  "tokio",
  "tokio-rustls",
@@ -779,6 +780,7 @@ version = "0.1.0"
 dependencies = [
  "hyper",
  "ritsu",
+ "rustix",
  "tokio",
 ]
 

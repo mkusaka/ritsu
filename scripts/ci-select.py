@@ -117,7 +117,7 @@ SUITES = {
     "genmc": {"group": "compiled-memory", "sources": (*ATOMIC_SOURCES, "crates/verus-async/src", "crates/verus-memory/src"),
               "scripts": [ATOMIC_REVIEW, "scripts/checkers/genmc.rs", ".github/actions/genmc/action.yml"], "minutes": 0.5},
     "weak-loom": {"group": "compiled-memory", "builds": ["crates/ritsu-core-proto", "crates/ritsu/loom"], "minutes": 1},
-    "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
+    "windows": {"group": "windows", "builds": ["crates/ritsu", "crates/ritsu-compat", "crates/ritsu-core-proto", "crates/verus-async", "crates/verus-memory"], "minutes": 3.5},
     "macos": {"group": "macos", "builds": [WORKSPACE, "perf"], "scripts": ["perf/queue_choice.csv"], "minutes": 6},
 }
 # Suites whose opened files the complete run compares with their inputs.

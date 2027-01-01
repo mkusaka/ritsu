@@ -47,6 +47,17 @@ impl PartialEq for Headers {
 }
 impl Eq for Headers {}
 
+impl Clone for Headers {
+    fn clone(&self) -> Self {
+        // A mutable clone must never expose an HTTP/2 request's private URI suffix.
+        Self {
+            text: self.text[..self.end].to_vec(),
+            end: self.end,
+            sensitive: self.sensitive.clone(),
+        }
+    }
+}
+
 const SECRET: [&str; 5] = [
     "authorization",
     "proxy-authorization",
@@ -74,6 +85,77 @@ impl Headers {
     /// Create an empty list.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // The HPACK writer uses the same prefix. Validate before publishing the
+    // ordinary run, joining Cookie at the end without a temporary crumb list.
+    #[cfg(feature = "unstable-h2")]
+    pub(crate) fn from_hpack(
+        block: &crate::h2::hpack::bounds::Arena,
+        first: usize,
+        cookies: usize,
+        uri_len: usize,
+    ) -> Result<Self, InvalidHeader> {
+        let mut headers = Self::new();
+        let mut start = block.start(first);
+        let len = block.text.len() - start - cookies.saturating_sub(1) * (PREFIX + 6 - 2);
+        let len = len + uri_len;
+        let mut text = Vec::with_capacity(len);
+        for i in first..block.len() {
+            let (name, value, sensitive) = block.get(i);
+            if !is_token(name) {
+                return Err(InvalidHeader::Name);
+            }
+            if !crate::collect::valid_value(value) {
+                return Err(InvalidHeader::Value);
+            }
+            if name == b"cookie" {
+                text.extend_from_slice(&block.text[start..block.start(i)]);
+                start = block.start(i + 1);
+            } else if sensitive {
+                headers.mark_sensitive(as_text(name));
+            }
+        }
+        text.extend_from_slice(&block.text[start..]);
+        if cookies != 0 {
+            let at = text.len();
+            text.extend_from_slice(&[0; PREFIX]);
+            text.extend_from_slice(b"cookie");
+            let mut separator = false;
+            for i in first..block.len() {
+                let (name, value, _) = block.get(i);
+                if name == b"cookie" {
+                    if separator {
+                        text.extend_from_slice(b"; ");
+                    }
+                    text.extend_from_slice(value);
+                    separator = true;
+                }
+            }
+            // As in append(), trim the final join space for an empty last crumb.
+            if text.last() == Some(&b' ') {
+                text.pop();
+            }
+            let size = text.len() - at;
+            text[at..at + PREFIX].copy_from_slice(&prefix(size, 6, size - PREFIX - 6).unwrap());
+        }
+        headers.end = text.len();
+        debug_assert_eq!(text.capacity(), len);
+        debug_assert!(text.len() + uri_len <= len);
+        headers.text = text;
+        Ok(headers)
+    }
+
+    #[cfg(feature = "unstable-h2")]
+    pub(crate) fn store_uri(&mut self, uri: [&str; 3]) {
+        for part in uri {
+            self.text.extend_from_slice(part.as_bytes());
+        }
+    }
+
+    #[cfg(feature = "unstable-h2")]
+    pub(crate) fn uri(&self) -> &str {
+        std::str::from_utf8(&self.text[self.end..]).unwrap()
     }
 
     /// Build a list from names and values in order.
