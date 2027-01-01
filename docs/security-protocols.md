@@ -141,7 +141,7 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 | Attack | Verdict | Evidence |
 | --- | --- | --- |
 | Truncation without close_notify | Covered | `eof_without_close_notify_is_an_error_after_the_plaintext`, `a_truncated_connection_is_not_a_clean_end` |
-| Renegotiation, KeyUpdate and alert floods ([CVE-2026-32283](https://pkg.go.dev/vuln/GO-2026-4870)) | Covered | rustls 0.23.49 accepts 1, 32 without data between them, and 4. Read in its source. No test here |
+| Renegotiation, KeyUpdate and alert floods ([CVE-2026-32283](https://pkg.go.dev/vuln/GO-2026-4870)) | Covered | rustls 0.23.49 accepts 1, 32 without data between them, and 4, read in its source. Its count of key updates does not hold against empty records, see below. `key_updates_between_empty_records_are_limited` |
 | Replay of early data | Not applicable | `early_data_configurations_are_refused` |
 | Wrong name, unknown authority | Covered | `a_wrong_host_name_is_refused`, `an_unknown_authority_is_refused`, `the_host_of_the_origin_is_verified` |
 | Silent or oversized handshakes | Covered | 10 s with `serve_with`. A program that calls `accept` itself needs a timeout. `a_silent_client_loses_its_connection_after_the_handshake_timeout`, `an_oversized_client_hello_is_answered_with_an_alert` |
@@ -151,7 +151,15 @@ ritsu-tls uses rustls. Tests are in [its test directory](../crates/ritsu-tls/tes
 
 Revocation is not checked by the helper functions of ritsu-tls.
 
-A direction that never sends data ends after 33 rekeys by the peer, with `InvalidData`.
+rustls bounds consecutive TLS 1.3 key updates and consecutive empty records, 32 each,
+but either kind restarts the count of the other, so it does not stop a peer that
+alternates them. Its maintainer does not consider this a vulnerability. The
+[record allowance of ritsu-tls](../crates/ritsu-tls/README.md#guarantees) holds
+independently of both counts: it charges each key update, only application data pays
+it back, and such a stream fails with `InvalidData` after about 2,900 key updates. The
+empty records themselves cost nothing there, so their number is bounded only through
+the key updates between them. A direction that sends neither data nor empty records
+still ends after 33 rekeys by the peer.
 
 ## Dependencies
 
