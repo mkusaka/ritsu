@@ -1,0 +1,49 @@
+diff --git a/crates/ritsu-core-proto/src/runtime.rs b/crates/ritsu-core-proto/src/runtime.rs
+index ae4a6368..c6b8d1cc 100644
+--- a/crates/ritsu-core-proto/src/runtime.rs
++++ b/crates/ritsu-core-proto/src/runtime.rs
+@@ -187,2 +187,3 @@ pub(crate) struct Header {
+     slot: AtomicU32,
++    previous: AtomicU32,
+     pinned: bool,
+@@ -805,2 +806,18 @@ impl Shared {
+         };
++        // No extra wake for the first arrival. A stale length only biases placement.
++        if !self.owns_events() && self.spread == Spread::Own && self.workers.len() > 1 {
++            let last = task.header().previous.load(Relaxed) as usize;
++            if last != here && last < self.workers.len() {
++                let local = self.workers[here].queued.load(Relaxed);
++                if local > 0 {
++                    let peer = &self.workers[last];
++                    if peer.queued.load(Relaxed) < 4 && peer.pinned.load(Relaxed) == 0 {
++                        if let Err(back) = self.give(last, task) {
++                            self.distribute(back);
++                        }
++                        return;
++                    }
++                }
++            }
++        }
+         let mut locked = self.workers[here].lock();
+@@ -1732,2 +1749,3 @@ impl Spawner {
+             slot: AtomicU32::new(UNLISTED),
++            previous: AtomicU32::new(UNLISTED),
+             pinned: false,
+@@ -1822,2 +1840,3 @@ where
+         slot: AtomicU32::new(UNLISTED),
++        previous: AtomicU32::new(UNLISTED),
+         pinned: true,
+@@ -1889,2 +1908,5 @@ impl std::error::Error for Stuck {}
+ fn run(current: &Current, task: Runnable<Header>) -> Option<Runnable<Header>> {
++    task.header()
++        .previous
++        .store(current.home.worker as u32, Relaxed);
+     if task.header().limit.is_some() {
+diff --git a/crates/ritsu-core-proto/src/runtime/retirement.rs b/crates/ritsu-core-proto/src/runtime/retirement.rs
+index 81d4b2ba..a6db48d5 100644
+--- a/crates/ritsu-core-proto/src/runtime/retirement.rs
++++ b/crates/ritsu-core-proto/src/runtime/retirement.rs
+@@ -195,2 +195,3 @@ fn held(runtime: &Runtime, end: impl FnOnce() + Send + 'static) -> (Runnable<Hea
+         slot: AtomicU32::new(UNLISTED),
++        previous: AtomicU32::new(UNLISTED),
+         pinned: false,

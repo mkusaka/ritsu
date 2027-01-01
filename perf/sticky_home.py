@@ -11,7 +11,8 @@ import tempfile
 import time
 
 import baseline as b
-from replacement_judge import small_load_ok
+from replacement_judge import PLANT_HELD_US, depth_ok, small_load_ok
+from swap_checks import help_sample
 from replacement_pilot import WINDOW, count_sample
 
 CELL = 'burst-5000-64'
@@ -92,42 +93,82 @@ def replay(exe, arm, cpus, events, raw):
 
 
 def collect(args, scratch, cpus, events, record):
-    exe = scratch / 'replay'
-    b.run('rustc', f'+{b.RUST}', '--edition=2024', '-O', 'perf/sticky_replay.rs', '-o', exe)
-    for n in range(5):
-        for arm in rotate(('fixed', 'alternate'), args.host + n):
-            raw = args.out / f'replay-{arm}-{n}.log'
-            record('replay', arm, n, 'perf', lambda: replay(exe, arm, cpus, events, raw))
+    before = b.CANDIDATE + '+744885b6'
+    arms = (*ARMS, before) if args.direct else ARMS
+    prototypes = tuple(arm for arm in arms if b.is_prototype(arm))
+    if not args.direct:
+        exe = scratch / 'replay'
+        b.run('rustc', f'+{b.RUST}', '--edition=2024', '-O', 'perf/sticky_replay.rs', '-o', exe)
+        os.sched_setaffinity(0, cpus[1])
+        for n in range(5):
+            for arm in rotate(('fixed', 'alternate'), args.host + n):
+                raw = args.out / f'replay-{arm}-{n}.log'
+                record('replay', arm, n, 'perf', lambda: replay(exe, arm, cpus, events, raw))
     b.run('cargo', f'+{b.RUST}', 'build', '--release', '--locked', '--bin', 'server', '--bin', 'multicore_client', cwd=b.HOME)
-    b.build_prototypes((b.CANDIDATE,))
-    b.build_prototypes((b.CANDIDATE,), counters=True)
-    case, = (case for case in b.EVERY if case[0] == CELL)
+    if args.direct:
+        b.run('git', 'diff', '--exit-code', '744885b6', '--', 'crates', 'perf/baseline', 'Cargo.lock', 'Cargo.toml')
+        b.run('git', 'apply', 'perf/sticky-direct.patch')
+    try:
+        if args.direct:
+            print(b.run('cargo', f'+{b.RUST}', 'test', '--locked', '-p', 'ritsu-core-proto', '--features',
+                        'replacement-candidate', '--test', 'runtime', '--test', 'blocking_wakers', '--', '--test-threads=1'))
+        b.build_prototypes(prototypes)
+        b.build_prototypes(prototypes, counters=True)
+    finally:
+        if args.direct:
+            b.run('git', 'apply', '--reverse', 'perf/sticky-direct.patch')
+            b.run('git', 'diff', '--exit-code', '--', 'crates')
+    cases = [case for case in b.EVERY if case[0] in (CELL, 'burst-5000', 'single-5000-64', 'single-5000')]
+    if len(cases) != 4:
+        raise SystemExit('need both burst and both single cells')
+    burst, = (case for case in cases if case[0] == CELL)
     b.WARM = 500
-    for n in range(3):
-        for arm in rotate(ARMS, args.host + n):
-            def timed():
-                row = b.socket_sample(case, arm, cpus)
-                if not small_load_ok(dict(row, isolated=True), True) or row['replies'] != 50_000:
-                    raise b.defaults.Failure('invalid burst timing')
-                return row['replies'], row
-            record(CELL, arm, n, 'timing', timed)
+    for case in cases if args.direct else [burst]:
+        for n in range(5 if args.direct else 3):
+            for arm in rotate(arms, args.host + n):
+                def timed():
+                    row = b.socket_sample(case, arm, cpus)
+                    if not small_load_ok(dict(row, isolated=True), case[0].startswith('burst')) or row['replies'] != 50_000:
+                        raise b.defaults.Failure('invalid light-load timing')
+                    return row['replies'], row
+                record(case[0], arm, n, 'timing', timed)
     for tool in ('scheduler', 'perf'):
         b.WARM = 0 if tool == 'perf' else 500
-        for arm in rotate(ARMS if tool == 'perf' else (b.CANDIDATE,), args.host):
-            raw = args.out / f'{arm}-{tool}.log'
-            def measure():
-                replies, row = count_sample(case, arm, cpus, scratch, tool, raw,
-                                            events=events if tool == 'perf' else None)
-                if tool == 'perf':
-                    row.update(counters(raw))
-                return replies, row
-            record(CELL, arm, 0, tool, measure)
+        for n in range(3 if args.direct else 1):
+            for arm in rotate(prototypes if args.direct or tool == 'scheduler' else arms, args.host + n):
+                raw = args.out / f'{arm}-{tool}-{n}.log'
+                def measure():
+                    replies, row = count_sample(burst, arm, cpus, scratch, tool, raw, command=b.program(
+                        'server', arm, counters=tool == 'scheduler'), events=events if tool == 'perf' else None)
+                    if tool == 'perf':
+                        row.update(counters(raw))
+                    return replies, row
+                record(CELL, arm, n, tool, measure)
+    if not args.direct:
+        return
+    for cell, quota in [('help-one-cpu', None), ('help-half-cpu', Path(os.environ['BASELINE_SERVER_CGROUP']))]:
+        for arm in rotate(prototypes, args.host):
+            def held():
+                row = help_sample(b.program('probe', arm), b.program('probe', arm + '@0'), cpus[0][:1], 2,
+                                  b.HELP_BLOCKS, args.out / f'{cell}-{arm}.log', quota)
+                if row['lost'] or row['plant_held_us'] < PLANT_HELD_US or (quota and not row['throttled_us']):
+                    raise b.defaults.Failure(f'invalid held probe: {row}')
+                return b.HELP_BLOCKS, row
+            record(cell, arm, 0, 'help', held)
+    for cell in (*b.DEPTH_ONE, *b.DEPTH):
+        for n in range(5):
+            for arm in rotate(arms, args.host + n):
+                def depth():
+                    row = b.depth_sample(cell, arm + ('@w1' if cell in b.DEPTH_ONE else ''), cpus)
+                    return round(row['per_second'] * WINDOW / 1000), dict(row, valid=int(depth_ok(dict(row, isolated=True))))
+                record(cell, arm, n, 'depth', depth)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=int, choices=(1, 2, 3), required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--direct', action='store_true', help='pilot the direct return fixture instead of the replay')
     args = parser.parse_args()
     cpus = b.processors()
     server, client = map(b.physical_cpus, cpus)
@@ -152,8 +193,6 @@ def main():
                 print(cell, arm, n, tool, error, flush=True)
                 failed = True
 
-        # The replay's client is the calling thread. Children set their own affinity.
-        os.sched_setaffinity(0, cpus[1])
         collect(args, Path(directory), cpus, events, record)
     return int(failed)
 
