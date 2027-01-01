@@ -1289,55 +1289,6 @@ fn d13_one_goaway_before_settings_ack_and_finish_admitted_requests() {
 }
 
 #[test]
-fn a_reader_keeps_its_window_beside_99_unread_bodies_and_their_pages_are_charged() {
-    let (rt, mut d) = setup();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let h = Arc::new(move |x: Endpoint| {
-        tx.send(x).unwrap();
-        pending::<Result<(), ()>>()
-    });
-    for id in (1..200).step_by(2) {
-        d.wire.io.frame(1, 4, id, GET);
-    }
-    pump(&mut d, &h, |d| d.tasks.len() == 100);
-    let mut endpoints: Vec<_> = (0..100)
-        .map(|_| rx.recv_timeout(Duration::from_secs(5)).unwrap())
-        .collect();
-    // Endpoints arrive in stream order; the last one reads. The other 99 stay parked.
-    let mut reader = endpoints.pop().unwrap();
-    let idle = d.budget.used.load(Relaxed);
-    for id in (1..200).step_by(2) {
-        for n in [PAGE, PAGE, PAGE, PAGE - 1] {
-            d.wire.io.frame(0, 0, id, &[7; PAGE][..n]);
-        }
-    }
-    pump(&mut d, &h, |d| {
-        d.wire.io.input.is_empty() && d.wire.pos == 0
-    });
-    // 100 full windows in 16 KiB pages, on top of the admitted streams.
-    assert_eq!(d.budget.used.load(Relaxed) - idle, 400 * PAGE);
-    // With BASE and 100 admitted requests: 53 such connections exceed 512 MiB.
-    assert!((53 * d.budget.used.load(Relaxed)) > 512 * MIB);
-    assert!((52 * d.budget.used.load(Relaxed)) <= 512 * MIB);
-    let mut read = 0;
-    while read < 65535 {
-        read += rt.block_on(reader.read_chunk()).unwrap().len();
-    }
-    d.wire.io.out.clear();
-    pump(&mut d, &h, |d| {
-        let frames = d.wire.io.frames();
-        [0, 199]
-            .iter()
-            .all(|id| frames.iter().any(|f| f.0 == 8 && f.2 == *id))
-    });
-    d.wire.io.frame(0, 0, 199, &[8]);
-    pump(&mut d, &h, |d| {
-        d.wire.io.input.is_empty() && d.wire.pos == 0
-    });
-    assert_eq!(rt.block_on(reader.read_chunk()).unwrap(), [8]);
-}
-
-#[test]
 fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
     let (rt, mut d) = setup();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1353,7 +1304,7 @@ fn half_window_grants_never_precede_consumption_or_follow_stream_end() {
         .wire
         .io
         .frames()
-        .contains(&(8, 0, 0, &(99 * 65535_u32).to_be_bytes()[..])));
+        .contains(&(8, 0, 0, &((MIB - 65535) as u32).to_be_bytes()[..])));
     for i in 1..=64 {
         d.wire.io.out.clear();
         d.wire.io.frame(0, u8::from(i == 64), 1, &[i; PAGE]);
@@ -2165,7 +2116,7 @@ fn system_model_http2() {
                     d.turn(&mut cx(), now, &h).unwrap();
                     assert_eq!(stream, "Reset");
                     assert!(d.tasks.is_empty());
-                    refunded = credit(&d) - 99 * 65535;
+                    refunded = credit(&d) - (MIB as u32 - 65535);
                     d.wire.io.out.clear();
                 }
                 "LateData" => {

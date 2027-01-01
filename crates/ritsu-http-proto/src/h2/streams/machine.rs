@@ -7,10 +7,6 @@ use vstd::prelude::*;
 const INITIAL: u32 = 65_535;
 #[cfg_attr(verus_only, verus_verify)]
 const MIB: u32 = 1_048_576;
-// One window for each admitted stream: unread bodies cannot take another's credit.
-#[cfg_attr(verus_only, verus_verify)]
-const RECEIVE: u32 = 6_553_500; // A literal: the product costs the solver its limit.
-const _: () = assert!(RECEIVE == MAX as u32 * INITIAL);
 #[cfg_attr(verus_only, verus_verify)]
 const MAX: usize = 100;
 #[cfg_attr(verus_only, verus_verify)]
@@ -113,9 +109,6 @@ impl Streams {
             if !stream.ends.remote {
                 due = stream.upload.deadline(incoming, due);
             }
-            if stream.ends.remote && stream.receive.held != 0 && self.receive.held > MIB {
-                due = due.min(stream.upload.last.saturating_add(incoming.stall));
-            }
             if stream.queued != 0 {
                 due = stream.download.deadline(outgoing, due);
             }
@@ -154,8 +147,8 @@ pub struct Streams {
 
 #[cfg_attr(verus_only, verus_verify)]
 impl Streams {
-    /// Start at time zero. Reserve 100 stream windows of receive space before
-    /// selecting the first connection grant; only 65,535 bytes are spendable initially.
+    /// Start at time zero. Reserve 1 MiB of receive space before selecting
+    /// the first connection grant; only 65,535 bytes are spendable initially.
     #[cfg_attr(verus_only, verus_spec(s => ensures start(s, connection),
     ))]
     pub fn new(connection: u64) -> Self {
@@ -171,7 +164,7 @@ impl Streams {
             receive: Credit {
                 free: INITIAL,
                 held: 0,
-                pending: RECEIVE - INITIAL,
+                pending: MIB - INITIAL,
             },
             send: INITIAL as i64,
             initial: INITIAL,
@@ -364,12 +357,6 @@ impl Streams {
             if now - s.opened >= 300_000
                 || (!s.ends.remote && s.upload.slow(now, incoming))
                 || (s.queued != 0 && s.download.slow(now, outgoing))
-                // A whole upload that nobody reads. Past 1 MiB of unread bytes
-                // on the connection it is paced like an unfinished one.
-                || (s.ends.remote
-                    && s.receive.held != 0
-                    && self.receive.held > MIB
-                    && now - s.upload.last >= incoming.stall)
             {
                 return self.reject(s.id, Error::Cancel);
             }
@@ -505,10 +492,6 @@ impl Streams {
         let s = &mut self.live[i];
         let n = rules::release_count(s.received, s.receive.held, through);
         rules::release(&mut s.receive, n);
-        // Reading restarts the clock of a whole upload.
-        if n != 0 && s.ends.remote {
-            s.upload.last = self.now;
-        }
         rules::release(&mut self.receive, n);
         #[cfg(verus_only)]
         proof! { changed(*old(self), *self, i as int); }
