@@ -1012,20 +1012,29 @@ fn ready_framing_cannot_outlive_the_response_deadline() {
     config.body_timeout = Duration::ZERO;
     let split = |text: String| text.into_bytes().into_iter().map(|b| Step::Data(vec![b]));
     within(async {
-        let mut client = ClientConnection::new(Script::new(split(head)).0, config.clone());
+        let budget = ritsu::coop::DEFAULT_BUDGET as usize;
+        let (script, output) = Script::new(split(head));
+        let mut client = ClientConnection::new(script, config.clone());
         let head = client.send(&Method::Get, "/", &host(), b"").await;
+        assert!(
+            matches!(head, Err(Error::Timeout("response head"))),
+            "{head:?}"
+        );
+        assert!((1..=budget).contains(&output.reads()));
+        assert!(!client.is_reusable());
 
         let input = [Step::Data(chunked.into())]
             .into_iter()
             .chain(split(trailer));
-        let mut client = ClientConnection::new(Script::new(input).0, config);
+        let (script, output) = Script::new(input);
+        let mut client = ClientConnection::new(script, config);
         client.send(&Method::Get, "/", &host(), b"").await.unwrap();
+        ritsu::coop::yield_now().await;
+        let before = output.reads();
         let body = client.read(&mut [0]).await;
-        assert!(
-            matches!(head, Err(Error::Timeout("response head")))
-                && matches!(body, Err(Error::Timeout("body"))),
-            "head: {head:?}, body: {body:?}"
-        );
+        assert!(matches!(body, Err(Error::Timeout("body"))), "{body:?}");
+        assert_eq!(output.reads() - before, budget);
+        assert!(!client.is_reusable());
     });
 }
 

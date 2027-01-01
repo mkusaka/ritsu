@@ -4605,3 +4605,20 @@ The tests and counts are not a real-time proof. The bounds assume cooperative
 polls, eventual scheduler service and a progressing clock. Next: repeat the
 socket observation on an independent Linux host if the size of the old overrun
 matters for deployment.
+
+## 2027-01-01 — Independent HTTP deadline review
+
+The [review](http-deadlines.md#independent-deadline-review) records the timeout
+contracts, two HTTP/1 completion regressions and an HTTP/2 handler-seat alarm
+omission. Stable Rust passed 201 native HTTP tests, 101 compatibility tests
+and nine prototype test-clock cases on macOS. The three opt-in counterexamples
+fail on `318ce63d`; both HTTP/1 cases pass on `893a3e00` and the handler-seat
+alarm fails there too. The new checks cover registration-time expiry, rearming
+at different stream deadlines, credit and seat return, and HTTP/1 reuse on the
+prototype socket. They depend on the scripted transport and sampled clock,
+not an end-to-end scheduling proof or a CPU measurement. No product code
+changed in the review.
+
+Next: preserve buffered and interrupted completions within the stated work
+budget, and decide whether retained handler seats need an exact alarm or a
+separately documented patrol bound.

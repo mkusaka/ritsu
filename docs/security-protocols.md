@@ -22,7 +22,7 @@ in the time limits of WebSocket connections and one in those of HTTP/1.1 connect
 | --- | --- |
 | HTTP/2 driver | Pass the [driver acceptance tests](http2-design.md#driver-acceptance-tests) before HTTP/2 is enabled |
 | One client address can use every connection | Limit connections per address in the application or in front of it. [Limits of ritsu-http](../crates/ritsu-http/README.md) |
-| A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds each wait, not the sum |
+| A slow server can hold a client request | Put the whole request into `ritsu::time::timeout`. The client bounds the final response head after upload and each response body piece, but has no whole-request deadline |
 | A slow reader can hold a blocked WebSocket `send` | Put `send` into `ritsu::time::timeout`. `send_timeout` bounds each wait, not the sum |
 | `server_config` of ritsu-tls offers no ALPN | Set `alpn_protocols`, so that a client of another protocol fails the handshake |
 | hyper through ritsu-compat | Set the [limits for untrusted clients](../crates/ritsu-compat/README.md#limits-for-untrusted-clients). hyper has no limit for body size, slow bodies or connections |
