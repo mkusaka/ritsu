@@ -1,0 +1,80 @@
+diff --git a/perf/baseline/src/bin/server.rs b/perf/baseline/src/bin/server.rs
+index b4b4122c..800b6d6a 100644
+--- a/perf/baseline/src/bin/server.rs
++++ b/perf/baseline/src/bin/server.rs
+@@ -87,7 +87,11 @@ fn answer() {
+ }
+
+ /// Obey the driver. The main thread does nothing else.
+-fn commands(mut noise: impl FnMut()) {
++fn commands(noise: impl FnMut()) {
++    commands_with_metrics(noise, || {});
++}
++
++fn commands_with_metrics(mut noise: impl FnMut(), mut metrics: impl FnMut()) {
+     for line in std::io::stdin().lock().lines() {
+         match line.unwrap().as_str() {
+             "noise" => {
+@@ -116,6 +120,10 @@ fn commands(mut noise: impl FnMut()) {
+                 }
+                 println!("counted");
+             }
++            "tokio-metrics" => {
++                metrics();
++                println!("counted");
++            }
+             "quit" => break,
+             other => panic!("unknown command {other}"),
+         }
+@@ -256,23 +264,36 @@ mod on_tokio {
+         }
+         let runtime = builder.build().unwrap();
+         runtime.spawn(accept(payload));
+-        commands(|| match mode {
+-            "busy" => drop(runtime.spawn(async {
+-                let slice = busy_slice();
+-                loop {
+-                    compute(slice);
+-                    yield_now().await;
+-                }
+-            })),
+-            "block" => drop(runtime.spawn(async {
+-                loop {
+-                    thread::sleep(BLOCK);
+-                    sleep(BLOCK).await;
++        commands_with_metrics(
++            || match mode {
++                "busy" => drop(runtime.spawn(async {
++                    let slice = busy_slice();
++                    loop {
++                        compute(slice);
++                        yield_now().await;
++                    }
++                })),
++                "block" => drop(runtime.spawn(async {
++                    loop {
++                        thread::sleep(BLOCK);
++                        sleep(BLOCK).await;
++                    }
++                })),
++                _ => {}
++            },
++            || {
++                #[cfg(tokio_unstable)]
++                {
++                    let metrics = runtime.metrics();
++                    let moves: u64 = (0..workers).map(|i| metrics.worker_steal_count(i)).sum();
++                    let idle_exits: u64 = (0..workers)
++                        .map(|i| metrics.worker_park_unpark_count(i) / 2)
++                        .sum();
++                    println!("count moves {moves}\ncount idle_exits {idle_exits}");
+                 }
+-            })),
+-            _ => {}
+-        });
++            },
++        );
+     }
+ }
+
+ mod on_smol {

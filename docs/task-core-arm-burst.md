@@ -1,0 +1,175 @@
+# Where the ARM64 burst CPU went
+
+**The excess is not attributed yet.** Attempt 1 on `a7e91fa6` used 12.6%
+more server CPU per reply than present Ritsu and 9.3% more than Tokio in
+`burst-5000-64`. The corresponding x86-64 cell passed. Keep the present
+core and measure the three unchanged arms before changing recruitment.
+
+## Recount of the existing runs
+
+For each host in the [ARM64](https://github.com/mkusaka/ritsu/actions/runs/53153153164)
+and [x86-64](https://github.com/mkusaka/ritsu/actions/runs/53153147703) timing
+artifacts, take the candidate and control medians over the same accepted
+rounds (`small_load_ok` in [`replacement_judge.py`](../perf/replacement_judge.py)).
+Then take the median paired gap over the ten hosts. Values are CPU µs/reply.
+The gap is not the difference of the two cross-host medians.
+
+| Architecture | Candidate / control | Paired gap (host range) | Saving needed for 1.03× |
+| --- | --- | ---: | ---: |
+| ARM64 | 1.126 / present | +1.339 (+1.063 to +1.811) | 1.016 |
+| ARM64 | 1.093 / Tokio | +1.060 (+0.430 to +1.530) | 0.714 |
+| x86-64 | 0.984 / present | −0.175 (−0.770 to +0.709) | none |
+| x86-64 | 1.003 / Tokio | +0.030 (−0.141 to +0.279) | none |
+
+The independent [six-host count run](https://github.com/mkusaka/ritsu/actions/runs/53178130677)
+has present and candidate but not Tokio. Below are medians of `value / replies`
+from `samples.csv`, same cell. The kernel traces and scheduler-counter builds
+are separate processes, not samples of the timing rounds above.
+
+| Per reply | ARM64 present | ARM64 candidate | x86-64 present | x86-64 candidate |
+| --- | ---: | ---: | ---: | ---: |
+| Syscalls | 5.440 | 4.305 | 5.441 | 4.428 |
+| Futex calls, all operations | <0.001 | 0.541 | <0.001 | 0.775 |
+| Context switches | 0.4314 | 0.4293 | 0.4239 | 0.4266 |
+| OS thread CPU migrations | 0.00128 | 0.00108 | 0.00116 | 0.00124 |
+| Tasks taken from another run queue | 0¹ | 0.3960 | 0¹ | 0.3967 |
+| Polls on a different worker than their previous poll | 0¹ | 0.5040 | 0¹ | 0.4075 |
+| Run-queue lock attempts / sampled as contended | — | 4.919 / 0.01842 | — | 4.962 / 0.00394 |
+| Spare-work wake / ended without useful work | — | 0.20614 / 0.00154 | — | 0.20146 / 0.00126 |
+| Lookout wakes / indefinite rests | — | 0.01990 / 0 | — | 0.02026 / 0 |
+
+¹ Source, not a counter: the present server [pins each connection](../perf/baseline/src/bin/server.rs)
+and the [runtime defaults to no stealing](../crates/ritsu/src/runtime/builder.rs).
+
+Fewer total syscalls and no increase in switch count rule out *more calls
+in total* or *more switches* as standalone explanations; cost per operation
+can still differ. x86-64 has more futex calls and the same queue moves but
+no CPU miss. What does differ is **previous-poll worker changes** (+0.097
+per reply on ARM64) and **observed run-queue contention** (+0.0145 per reply,
+4.7×). They point at where to look, not at a CPU model or a cache event.
+A kernel futex wake returning zero means no waiter; a spare-work wake with
+no useful work is a separate scheduler observation. Neither is a CPU idle
+exit, and no OS thread migration measures a cache-line transfer.
+
+For scale, assigning the entire ARM64 median gap to 0.541 added futex calls
+would require 2.47 µs per call; assigning it to 0.396 queue moves would
+require 3.38 µs per move. Assigning it just to the 0.00154 empty spare
+wakes would require about 869 µs each. These are one-cause budgets, not
+estimates, and cannot be added. **0 of 12.6 percentage points are assigned
+by the counts; all 1.339 µs/reply remains unexplained.** User/kernel cycles
+and instructions, kernel wake returns, CPU idle exits, cache transfers and
+Tokio's corresponding counts are absent. On the three-host
+[immediate-delivery pilot](task-core-swap-checks.md#counts-and-immediate-wake-pilot-after-attempt-1),
+ARM64 stayed at 1.124× present, from 1.130× in the paired unchanged arm.
+Calls rose by only 0.0037/reply; the ARM64 changes in moves per reply were
+−0.0083, +0.0809 and −0.0657, from separate counted builds. This was not a
+controlled reduction of moves. Do not repeat it as a burst fix.
+
+## Run the attribution before a scheduler pilot
+
+On three native Linux hosts per architecture, with the same two workers,
+disjoint physical server and client placement, stock product at `a7e91fa6`,
+and official Rust 1.101.0, run:
+
+```sh
+python3 perf/replacement_pilot.py burst-cost --host "$HOST" --out "$EMPTY_RESULTS_DIR"
+```
+
+Use `HOST=1`, `2`, and `3`; record the checkout, Rust, kernel, topology,
+`perf`, `strace` and Valgrind versions beside `samples.csv`. Install Linux
+profiling tools on the runner, not the development Mac. The collector rotates
+present, Tokio and candidate in three 10 s untraced rounds before the
+counter runs, then rotates those arms separately for each available tool. Require 50,000
+checked replies, at least 75% close sends and launch p99 ≤100 µs. Keep
+invalid or unsupported captures and their errors, but never use their
+latency or rank the arms on traced timings.
+
+- `threads` brackets the steady window using per-TID `/proc` user and
+  kernel ticks and `schedstat` CPU time. Keep the worker/main/lookout
+  breakdown and use the host's `SC_CLK_TCK`: on a 100 Hz host one tick is
+  0.20 µs/reply at 50,000 replies. Compare the sum with untraced CPU time
+  and report the tick and sampling residual. `cpu_idle_exits` counts
+  completed cpuidle residencies on the selected CPUs, including activity
+  unrelated to the server; an unavailable cpuidle driver is not zero.
+- `perf` counts context switches and OS CPU migrations. `pmu` measures
+  user and kernel cycles and instructions separately when supported. Do
+  not compare incomplete or multiplexed events. If the user instruction
+  event is absent, Callgrind counts *userspace* instructions in a separate
+  execution; it changes scheduling, so treat it only as a direction check,
+  not as a substitute for native cycles or kernel instructions. For cache
+  transfers use `perf c2c` only where the PMU exposes sampled remote cache
+  responses (for example SPE on supported ARM hosts); retain the event
+  and sampling coverage. Do not substitute generic cache misses. If guest
+  counters are missing, report the transfer count as unavailable.
+- `strace` counts syscalls and a separate per-thread futex trace counts
+  wake returns of zero, positive and error (positive = wakes minus zeros
+  and errors). Neither measures kernel CPU. Candidate `scheduler` reports
+  `empty_spare`, queue moves, changed poll worker and worker wake causes.
+  The separately built Tokio 1.55.0 metrics server reports stolen tasks
+  and worker park exits; a Tokio steal count is not a count of every
+  changed poll worker. The patch is applied only to an archived stock
+  benchmark fixture, not to a product or timing build.
+
+For each host divide by checked replies and use paired candidate-minus-control
+user/kernel times, not a product of unrelated count and latency medians.
+Report the user and kernel differences as fractions of the contemporaneous
+CPU gap and include the residual; kernel activity outside the server's
+threads will not be in this split. Split out the dedicated lookout by
+thread. To assign time to wake, transfer, or lock paths within those
+buckets, need native samples on those paths or a matched intervention;
+otherwise those shares stay unassigned. Check whether the ARM64 contention
+and changed-poll-worker signals recur at comparable placement before
+interpreting the architecture difference.
+
+## One conditional design, not run
+
+[Present Ritsu](https://github.com/mkusaka/ritsu/blob/a7e91fa6/crates/ritsu/src/runtime.rs#L591-L619)
+wakes the inbox owner; its optional recruitment wakes one idle peer only
+for an unstarted movable job. [Tokio 1.55.0](https://docs.rs/tokio/1.55.0/src/tokio/runtime/scheduler/multi_thread/idle.rs.html)
+chooses one parked worker when none is searching; when it stops searching,
+the last searcher can notify another. [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/runtime/proc.go)
+`wakep` starts one new spinner when none exists, `resetspinning` hands
+on that duty, and `injectglist` can start several for a known runnable list.
+The candidate [already suppresses another call during search](../crates/ritsu-core-proto/src/duty.rs).
+Changing only the call inside delivery or for the thief has already failed
+to reduce calls; the higher threshold sent blocked-worker p99 past 7 ms
+([0438](decisions.md#decisions)). Go's preemption is not available for an
+arbitrary Rust poll.
+
+**If the extra CPU is on the transfer path, try a single take on the
+ordinary search of an offered queue with at most four movable tasks.**
+The worker that received the burst already pops its first task before the
+call. Leave the remaining tasks visible and offerable; change only how
+much the ordinary thief takes. Do not cap the patrol/blocked-turn rescue,
+leveling or larger steals. Before a run: predict at least 0.10 fewer moves
+and 0.05 fewer changes of poll worker per ARM64 burst reply, with at most
+0.05 additional run-queue lock attempts per reply. If repeated searches
+eat the saving, drop it. Even a reduction of 0.10 moves would need to save
+about 10 µs per avoided move to close the observed gap to present on its
+own. Do not try this if attribution points away from transfer cost.
+
+- **Help:** The last movable task remains stealable, and the fast call
+  and post-nap patrol still run. A thinner first steal could lengthen a
+  series behind a blocked owner. Lose no short tasks; held p99 must be at
+  most 3 ms on each pilot host. Record first and series help as well.
+- **Singles and depth:** Expect almost no activation in either single
+  cell; check both, especially the prior x86-64 64-connection p99 miss.
+  The calibrated one-worker depth cells cannot exercise this path. Recheck
+  both if built, but keep multi-worker depth open: shallow repeated trips
+  may increase queue locks even at high load. No new runtime setting.
+- **Proof boundary:** Review the run-queue take/refinement, task ownership
+  and [publish/park/help cut](core-park-proof.md#one-task-behind-a-blocked-turn).
+  Preserve offer visibility until the queue empties and prove a partial
+  take refines the same unique ownership transfer. Keep delivery, alarms,
+  wake tokens and the watcher clock unchanged. Use a negative control
+  that drops the last visible task; exercise the held and nap tests.
+
+For a report-only pilot use three hosts on each architecture, present,
+Tokio, unchanged candidate and the trial, with five rotated 10 s rounds
+and at least four valid common rounds per host. Include both burst and
+both single cells plus held help. A candidate is worth a full screen only
+if the predicted count changes hold and the paired host medians reach the
+existing 1.03 CPU and 1.10 single-p99 bounds without a held miss. The pilot
+cannot qualify the replacement. No new native count run or pilot was
+started: the development host is macOS and the lane has no authorized
+Linux dispatch or push. The collector has local tests, not hosted receipts.

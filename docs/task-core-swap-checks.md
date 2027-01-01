@@ -413,6 +413,11 @@ need a new rule from this pilot. The [one-worker ARM64 depth
 calibration](#depth-reviews-and-small-loads) is integrated for the next
 attempt; attempt 1 keeps its original verdict.
 
+The [ARM64 burst recount](task-core-arm-burst.md) finds more contended queue
+locks and more changes of poll worker than on x86-64, despite similar queue
+moves and fewer futex calls. It does not allocate the CPU gap. The next
+comparison includes Tokio and splits native thread time before any new pilot.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

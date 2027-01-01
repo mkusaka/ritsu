@@ -480,6 +480,7 @@ row itself only when new evidence confirms or refines it.
 | 0446 | 2027-01-01 | Wait for the HTTP/2 transport to close in protocol cells | adopted | A Tokio reference smoke checked all six replies but recorded one broken pipe on teardown, so the harness waits for the connection driver as well as the dispatcher without suppressing server errors. | [Teardown](progress.md#2027-01-01--observe-complete-http2-teardown-in-protocol-cells) |
 | 0447 | 2027-01-02 | Replace the current core with the shared prototype at `a7e91fa6` | rejected | In attempt 1, ARM64 burst CPU/reply was 1.126× present against 1.03 and x86-64 single-arrival p99 was 1.283× present against 1.10; ARM64 depth had no verdict. | [Stage 1](task-core-swap-checks.md#candidate-2-dispatch-record) |
 | 0448 | 2027-01-02 | Calibrate free ARM64 depth with one server worker | adopted | At 166/250 connections the two-worker ARM64 client hit 90% in 97/99 of 100 Tokio rounds despite busy servers, so use the x86-64 placement at 83/125 without changing depth per worker or any limit. | [Depth calibration](task-core-swap-checks.md#depth-reviews-and-small-loads) |
+| 0449 | 2027-01-02 | Take one task from a shallow queue in ordinary search | open | Only try it if transfer cost is measured, and require at least 0.10 fewer moves per ARM64 burst reply without weakening held p99 or adding more than 0.05 queue-lock attempts per reply. | [Conditional design](task-core-arm-burst.md#one-conditional-design-not-run) |
 
 ## Sources that disagree
 

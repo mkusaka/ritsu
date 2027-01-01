@@ -97,6 +97,10 @@ A [short stream read](http2-cpu.md#linux-short-read-trial) needs two distinct fa
 An [earlier alarm](http2-native-turns.md#counting-the-driver-after-rearming) can also stay registered when a deadline moves later. Check the actual time before expiring anything, refresh a changed waker and replace the alarm if a new deadline comes first.
 
 **Count the wait as well as the operation.** [Server-only echo counts](echo-cost.md#forced-park-changes-the-instruction-bill) differed by at most 3.0% between adjacent sample slopes when the peer verified a park, but by up to 30.6% in unforced short trains. An instruction budget that spans a wait needs an explicit batching and parking condition. Run the actual CPU and tail screen separately.
+Queue transfers, changes in a task's polling worker, OS CPU migrations,
+and cache-line transfers count different things. In the [ARM64 burst recount](task-core-arm-burst.md#recount-of-the-existing-runs),
+queue-transfer rates matched x86-64 while changes of polling worker did
+not; neither count assigns the CPU cost.
 
 An empty result can survive [enrollment](readiness-loop.md#retaining-a-miss-across-enrollment)
 if a generation sampled **before** the call still matches after enrollment.

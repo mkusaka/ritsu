@@ -4916,3 +4916,15 @@ not a scheduler change or proof. It trusts per-thread CPU accounting and
 runner topology. Qualify it with three controls-only ARM64 hosts and
 resample their valid rounds before any candidate screen; the paid
 multi-worker handoff and contention effects remain open.
+
+## 2027-01-02 — Recount the ARM64 burst before changing the scheduler
+
+The [recount and diagnostic recipe](task-core-arm-burst.md) put the paired
+ARM64 cost at +1.339 CPU µs/reply against present and +1.060 against Tokio.
+In separate counter runs the candidate changed poll worker 0.504 vs 0.407
+per reply on ARM64 vs x86-64 and saw 0.0184 vs 0.00394 contended run-queue
+lock attempts. These are leads, not attribution. The counter-reader tests
+and the archived Tokio metrics fixture smoke passed locally; neither is a
+native Linux measurement or a scheduler proof. No runtime code changed.
+Next: collect native time and counters for all three arms on both
+architectures before selecting an intervention.
