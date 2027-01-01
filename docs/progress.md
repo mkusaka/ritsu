@@ -4957,4 +4957,11 @@ three lag notices and the exact policy close if the room evicts the reader
 before that drain ends. In either case it still checks that the fast client
 keeps receiving and the room records exactly one eviction. The 21 release
 library and service tests passed on macOS. No runtime policy or limit changed.
-Next: full Checks on the merged HTTP, TLS and swap scanner inputs.
+[Full Checks on the merge](https://github.com/mkusaka/ritsu/actions/runs/53147904925)
+passed quick and both demo sizes. Stable, features and uring each failed
+Clippy: two swap regressions used wakers with empty wake methods so they
+could observe when the last reference was dropped. The fixtures now record
+unexpected wakes as well as retirement; a static no-op waker would remove
+the retirement check. Targeted Linux cross-target Clippy and the scope
+regression on macOS both exited 0. Next: repeat full Checks with the fixed
+fixtures.

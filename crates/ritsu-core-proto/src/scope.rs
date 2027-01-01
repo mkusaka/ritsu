@@ -627,7 +627,9 @@ mod tests {
         }
         struct Retires(mpsc::Sender<&'static str>);
         impl Wake for Retires {
-            fn wake(self: Arc<Self>) {}
+            fn wake(self: Arc<Self>) {
+                self.0.send("seat woke").unwrap();
+            }
         }
         impl Drop for Retires {
             fn drop(&mut self) {
