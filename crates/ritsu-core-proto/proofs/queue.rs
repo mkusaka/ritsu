@@ -88,13 +88,12 @@ fn lifetime<T,R>(a:&mut Queue<T,R>, b:&mut Queue<T,R>, pins:&mut VecDeque<T>, gr
         (Move::Collect(n,half),h) if group.len() == 0 => {
             proof { group@.to_multiset_ensures(); }
             assert(group@.to_multiset() =~= Multiset::empty());
-            *group = if half { a.take_half(n) } else { a.take(n) };
+            let count = if half { a.half(n) } else { n };
+            a.take_into(count, group);
             (h,None,None)
         },
         (Move::Deliver,h) => {
-            let mut taken = Vec::new();
-            std::mem::swap(group, &mut taken);
-            let mark = b.haul(j,taken);
+            let mark = b.keep(j,group);
             proof { group@.to_multiset_ensures(); }
             assert(group@.to_multiset() =~= Multiset::empty());
             (h,None,Some(mark))
@@ -147,8 +146,13 @@ fn transfer<T,R>(from:&mut Queue<T,R>, to:&mut Queue<T,R>, worker:usize, most:us
     ensures final(from).bag().add(final(to).bag()) =~= old(from).bag().add(old(to).bag()),
         final(from).fixed() == old(from).fixed(),
 {
-    let taken = if half { from.take_half(most) } else { from.take(most) };
-    to.haul(worker, taken).by_itself();
+    if half {
+        let mut taken = Vec::new();
+        from.take_into(from.half(most), &mut taken);
+        to.keep(worker, &mut taken).by_itself();
+    } else {
+        to.haul(worker, from.take(most)).by_itself();
+    }
 }
 
 fn hand_or_keep<T,R>(own:&mut Queue<T,R>, peer:&mut Queue<T,R>, me:usize, other:usize,

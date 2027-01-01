@@ -267,6 +267,7 @@ struct Own {
     /// When to look again.
     patrol: Instant,
     scratch: Scratch,
+    stolen: Vec<Runnable<Header>>,
     /// The last sleep has left wakers to call. True if it was one with a wait.
     kept: Option<bool>,
     /// For `place`, empty between two calls: the tasks for each worker, the lengths of the queues, and the turns of the
@@ -1053,19 +1054,29 @@ impl Shared {
     }
 
     /// Take half of the movable tasks of another worker, or its only one.
-    fn steal(&self, thief: usize, victim: usize) -> bool {
-        let mut locked = self.workers[victim].lock();
-        if !locked.has_offer(&self.driver.duty) {
-            return false;
+    fn steal(&self, thief: usize, victim: usize, taken: &mut Vec<Runnable<Header>>) -> bool {
+        taken.reserve(self.haul.min(HAUL));
+        loop {
+            let mut locked = self.workers[victim].lock();
+            if !locked.has_offer(&self.driver.duty) {
+                return false;
+            }
+            let half = locked.queue.half(self.haul);
+            if taken.capacity() < half {
+                // A custom haul can exceed the initial reservation. Retry after growing outside the lock.
+                drop(locked);
+                taken.reserve(half);
+                continue;
+            }
+            locked.queue.take_into(half, taken);
+            // The last one ends the offer.
+            locked.has_offer(&self.driver.duty);
+            break;
         }
-        let taken = locked.queue.take_half(self.haul);
-        // The last one ends the offer.
-        locked.has_offer(&self.driver.duty);
-        drop(locked);
         count(Count::Moves, taken.len());
         let mut own = self.workers[thief].lock();
         // Only a worker that still runs steals, so the queue is open.
-        own.haul(taken);
+        own.keep(taken);
         let pile = own.pile();
         drop(own);
         self.offer(pile);
@@ -1078,7 +1089,7 @@ impl Shared {
     }
 
     /// Look for spare work. Reads one word if there is none.
-    fn search(&self, place: &mut Me) -> bool {
+    fn search(&self, place: &mut Me, taken: &mut Vec<Runnable<Header>>) -> bool {
         let me = place.worker();
         let offers = self.driver.duty.offers(place);
         // Begin behind the own number, so that not everybody goes to the first queue.
@@ -1087,7 +1098,7 @@ impl Shared {
             while offers != 0 {
                 let peer = offers.trailing_zeros() as usize;
                 offers &= offers - 1;
-                if self.steal(me, peer) {
+                if self.steal(me, peer, taken) {
                     return true;
                 }
             }
@@ -1117,7 +1128,7 @@ impl Shared {
             let turns = self.workers[peer].turns.load(Relaxed);
             let stuck = patrol::note_turn(&mut own.seen[peer], turns);
             if stuck || idle {
-                self.steal(own.me, peer);
+                self.steal(own.me, peer, &mut own.stolen);
             }
             if !stuck && !idle {
                 if self.level {
@@ -1282,7 +1293,7 @@ impl Shared {
                 break;
             }
             let Some(task) = next else {
-                if !self.search(place) {
+                if !self.search(place, &mut own.stolen) {
                     let mut sleeper: Asleep<SWEEP> = Asleep::new(self, current, own);
                     if owned {
                         self.driver.duty.sleep_owned(place, &mut sleeper, false);
@@ -2188,6 +2199,7 @@ fn run_worker(home: Arc<Home>, homes: Homes, mut me: Me) {
         seen: vec![None; peers],
         patrol: sys::time::now(),
         scratch: Scratch::new(shared.batch),
+        stolen: Vec::new(),
         kept: None,
         groups: (0..peers).map(|_| Vec::new()).collect(),
         lengths: vec![0; peers],
