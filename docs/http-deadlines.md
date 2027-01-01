@@ -233,6 +233,26 @@ cargo +stable test --locked -p ritsu-http --lib \
 These are replays, not a proof of timer delivery for every interleaving or a
 measurement of either clock's cost. The review itself did not measure costs.
 
+## Interaction with HTTP/1.1 connection reuse
+
+A native HTTP/1.1 direct send or pool checkout requires a separate idle probe
+before a used connection can send again. It accepts only a confirmed absence of
+input, not EOF, unsolicited input, an error or a poll that could not check the
+stream. `FromTokio` can check TCP and Unix-domain sockets on Unix, and Tokio
+duplex streams everywhere, including beneath Ritsu TLS. Other `FromTokio` streams and all
+`FromFutures` streams cannot certify emptiness. The probe neither grants a
+new response timeout nor makes a connection with a failed exchange reusable.
+The server's final look on graceful shutdown uses the same stream contract,
+but an idle timeout does not run that shutdown look.
+
+HTTP/2 does not ask whether the wire is empty before starting another stream.
+Its connection driver must keep reading: DATA for another stream and connection
+control frames may legitimately be pending. Responses are matched to streams,
+and the driver and peer's GOAWAY govern whether a new stream can start. The
+native HTTP/2 deadline changes apply to the private server driver; the HTTP/2
+clients used through `ritsu-compat` run their own drivers and do not use the
+HTTP/1.1 pool's idle probe.
+
 ## Review follow-up
 
 - At the HTTP/1 server's accumulated body or minimum-rate deadline, run the

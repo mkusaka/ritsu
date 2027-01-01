@@ -1,7 +1,7 @@
 //! A buffered stream shared by both roles, and small future helpers.
 use crate::{proto::BodyDecoder, server::wait, server_input, BodyRate, Error};
 use ritsu::{
-    coop::{checkpoint, unconstrained, yield_now},
+    coop::{self, checkpoint, unconstrained, yield_now},
     io::{append_some, AsyncRead, AsyncWrite},
     time::{timeout, timeout_at},
 };
@@ -58,7 +58,7 @@ pub(crate) async fn attempt<F: Future>(
     let waker = Waker::from(woken.clone());
     for _ in 0..REPEATS {
         // Bound first, because the context may not live across the wait.
-        let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
+        let poll = coop::look(|| future.as_mut().poll(&mut Context::from_waker(&waker)));
         match look(poll, woken.0.swap(false, Ordering::AcqRel)) {
             Look::Done(output) => return Some(output),
             Look::Empty => return None,
@@ -190,7 +190,7 @@ impl<S: AsyncRead + AsyncWrite> Transport<S> {
         for _ in 0..2 {
             // A wake that came late, after the poll before, says nothing about this one.
             woken.0.store(false, Ordering::Release);
-            let poll = fill.as_mut().poll(&mut Context::from_waker(&waker));
+            let poll = coop::look(|| fill.as_mut().poll(&mut Context::from_waker(&waker)));
             seen = look(poll, woken.0.load(Ordering::Acquire));
             if !matches!(seen, Look::Unknown) {
                 break;

@@ -143,8 +143,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
 
     /// Send a request and wait for the head of its final response.
     ///
-    /// A connection that the server closed since the last response is refused
-    /// without sending anything. The headers must contain exactly one Host. Length and connection
+    /// A used connection is refused without sending anything if the server closed it
+    /// or sent more since the last response, or if the stream cannot tell, see
+    /// [ritsu::coop::look]. The headers must contain exactly one Host. Length and connection
     /// fields are added here and rejected if present. CONNECT has its own
     /// [method](Self::connect). Informational responses are skipped.
     pub async fn send(
@@ -495,7 +496,9 @@ impl<S: AsyncRead + AsyncWrite> ClientConnection<S> {
         if !checked.is_idle() {
             let connection = checked.connection;
             connection.phase = advance(connection.phase, Event::Fail);
-            return Err(Error::InvalidState("the server ended the idle connection"));
+            return Err(Error::InvalidState(
+                "the idle connection ended or cannot be checked",
+            ));
         }
         Ok(checked)
     }

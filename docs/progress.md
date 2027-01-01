@@ -4864,3 +4864,22 @@ not kept. [Counts and checks](http-deadlines.md#review-follow-up) are
 userspace instruction measurements and executable replays, not a proof of
 OS scheduling or timer delivery. Next: revisit exact seat alarms only if their
 bookkeeping can be shared without charging the request path.
+
+## 2027-01-01 — HTTP deadline and idle probe integration
+
+The [HTTP/1.1 idle check](tcb.md#http-idle-probe) now asks known Tokio streams
+for current input and refuses reuse for other adapted streams. `FromFutures`
+keeps the checked transfer count from round 28 as well as the wake that marks
+an inconclusive idle check. The [deadline and reuse rules](http-deadlines.md#interaction-with-http11-connection-reuse)
+remain separate. HTTP/2 routes frames to live streams and does not require an
+empty wire before opening another stream.
+
+Stable `cargo test --locked -p ritsu-http --features test-clock` and
+`cargo test --locked -p ritsu-compat --all-features` passed on macOS, as did
+`cargo test --locked -p ritsu-compat --all-features --test tokio_idle` in an
+ARM64 Linux container. Merged-source controls each exited 101 when they let
+stale readiness or unknown adapters stand for emptiness, omitted the Unix
+socket check, or removed a deadline guard. The untimed write control alone
+still passed because the explicit retry budget held; disabling both guards
+failed the expected test. These are replay and real-socket tests, not proofs
+of reactor or timer delivery. Next: full Checks on the integration branch.

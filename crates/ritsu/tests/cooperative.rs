@@ -432,3 +432,17 @@ fn unwinding_an_unconstrained_poll_restores_the_enclosing_exhausted_budget() {
         assert!(pin!(checkpoint()).as_mut().poll(&mut cx).is_pending());
     });
 }
+
+#[test]
+fn a_look_ends_with_its_poll() {
+    use ritsu::coop::{look, looks};
+    assert!(!looks());
+    look(|| {
+        look(|| assert!(looks()));
+        assert!(looks(), "the outer look continues");
+    });
+    assert!(!looks());
+    assert!(std::panic::catch_unwind(|| look(|| panic!("inside a look"))).is_err());
+    assert!(!looks(), "a panic ends the look");
+    look(|| std::thread::spawn(|| assert!(!looks())).join().unwrap());
+}
