@@ -63,6 +63,39 @@ fn aborted_holder_releases_permit() {
     assert!(sem.try_acquire().is_some());
 }
 
+#[test]
+fn premise_a_permit_is_handed_off_during_application_unwind() {
+    use std::{
+        future::Future,
+        panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    let semaphore = Semaphore::new(1);
+    let held = semaphore.try_acquire().unwrap();
+    let (mut first, mut second) = (pin!(semaphore.acquire()), pin!(semaphore.acquire()));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    let cause = catch_unwind(AssertUnwindSafe(move || {
+        let _held = held;
+        resume_unwind(Box::new(7));
+    }))
+    .unwrap_err();
+    assert_eq!(cause.downcast_ref::<i32>(), Some(&7));
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    let Poll::Ready(permit) = first.as_mut().poll(&mut cx) else {
+        panic!("oldest waiter lost the permit");
+    };
+    drop(permit);
+    let Poll::Ready(permit) = second.as_mut().poll(&mut cx) else {
+        panic!("successor lost the permit");
+    };
+    drop(permit);
+    assert_eq!(semaphore.available_permits(), 1);
+}
+
 mod lock_misuse {
     use ritsu::sync::{Mutex, RwLock};
     use std::{
