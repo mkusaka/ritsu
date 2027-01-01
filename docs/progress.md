@@ -5370,6 +5370,23 @@ then 34,975 and 34,925. The 16 KiB upload changes sign with the order, and in
 the first run the charge and page functions counted the same on both sides: no
 difference is established beyond the scheduling noise.
 
+## 2027-01-02 — Mini-Redis application port
+
+Ported the pinned upstream default application to the present Ritsu core.
+The [comparison](mini-redis-port.md) records eight ranked findings: native
+adds 106 production code lines and compat adds 73, without changing a Ritsu
+crate. In particular, a rejected `Send` handler future need not be `Sync`,
+and the TTL fixture must scope both worker tasks that read its clock.
+
+On macOS arm64 with stable 1.101.0, all-target checking and Clippy passed
+both variants. Targeted tests passed for TTL, subscribed/idle shutdown, and a
+16 KiB frame with pipelined commands on both arms, and blocking hostname
+resolution on native. Linux Checks runs the full upstream suite and the
+added cases for both arms. This is functional evidence, not a proof or timing
+result. It depends on OS loopback, the present scheduler and the locked
+libraries. Next: run the same suite on the signature-preserving core switch;
+review rejection diagnostics before freezing the API.
+
 ## 2027-01-02 — The private HTTP/2 driver retires old connections
 
 At `max_connection_age` the driver sends GOAWAY with the largest stream ID and a
@@ -5410,3 +5427,14 @@ mutation replay](security-runtime.md#rows-checked-again-on-the-new-core) at
 proofs; they do not prove native wake delivery or all pin/drop paths.
 Next: attribute ARM64 burst cost and replay the deadline-safe alarm path;
 freeze a revision only for a fresh stage 1 run under the same limits.
+
+## 2027-01-02 — Mini-Redis migration follow-up
+
+After merging `82d49303`, the named native flood trial failed: two command
+replies arrived before a queued publication. The subscription loop now
+switches first poll after each completed command or publication; the
+[two-frame regression](mini-redis-port.md#follow-up) passes on both arms.
+The boxed rejection test also passes: it keeps the typed cause without
+requiring the submitted future to be `Sync`. These are loopback and API
+checks, not fairness or scheduling proofs. Sustained-load latency and the
+replacement core remain unmeasured.

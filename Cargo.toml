@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
-exclude = [".tools", "perf/h2-server"]
+exclude = [".tools", "examples/mini-redis", "perf/h2-server"]
 members = ["crates/*", "crates/ritsu-check/models/loom", "crates/ritsu-check/models/shuttle"]
