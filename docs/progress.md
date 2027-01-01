@@ -4863,3 +4863,9 @@ nap extraction and with the full proof and documentation merges. No cell
 exceeded the 0.5% stop threshold. This compares assembly from the same paths;
 it neither tests native execution on both architectures nor judges CPU cost.
 Next: check correctness and smoke on one immutable ref before stage 1.
+
+The first [correctness run](https://github.com/mkusaka/ritsu/actions/runs/53133391529)
+stopped before the Windows tests. Its toolchain install used Bash variable
+syntax under the runner's default PowerShell, passing an empty toolchain
+name. Run the install under Bash, like the tests it prepares. The failed
+run does not qualify; repeat the full gate on the new revision.
