@@ -116,6 +116,78 @@ It exits 0 only if one layout passes every row, 1 if the shared layout has a mis
 and 2 otherwise. A pass here is not public replacement approval. Keep raw
 artifacts and runner logs.
 
+### Stage 2 fault-finding rehearsal
+
+The rehearsal starts from
+`a7e91fa624f75ec4da6a4164a7fa48fc81f7ed3645b176ddef5b8e4b84eacd1c`.
+That revision missed ARM64 burst CPU and x86-64 single-arrival p99 in stage 1.
+**Nothing in this rehearsal can pass a replacement condition.** The real stage
+2 follows a stage 1 pass and runs on the final hash. Keep rehearsal artifacts
+separate from adoption evidence; do not enter rehearsal observations as passes
+in `replacement-review.json` or reduce the judge's production sample sizes.
+
+Print the `stage2` plan in `perf/replacement_dispatch.py` for the published,
+immutable ref. For the rehearsal only, use hosts `[1,2,3]` throughout (including
+arrival overload), except `[1,2,3,4,5]` for `tail-busy`. Keep the planned round
+counts, controls, request windows and resource bounds. Use `ubuntu-24.04` and
+`github-arm64` (selects the standard `ubuntu-24.04-arm` runner). Start no more
+than six measuring jobs in total, including a running soak, and yield the
+slots to the replacement, ARM burst CPU and task-cell review pilots when they
+queue. Check the checkout, compiler and placement receipts, not just the run
+conclusion. Stop at the first correctness failure.
+
+A ten-round timing cell needs at least eight valid rounds on each of its
+three (or five) hosts for a rehearsal comparison. Reuse the per-cell validity
+rules below, report lost rounds and their reasons, and show both control
+ratios and the repeat where present. Reference spread is diagnostic in the
+free-runner screens, not a new rejection rule. For each judged metric print
+its distance from the unchanged limit: *near* within three ratio percentage
+points on either side (also mark which side), *inside* or *outside* otherwise,
+and *no verdict* without qualified samples. Express an absolute timing limit
+as a fraction of that limit before classifying; correctness and resource bounds
+remain hard. Keep report-only metrics separate. Calibrate a suspect harness
+with present against itself and Tokio before using the revised setup on the
+candidate. Compare counts from separate runs for a near or outside cell:
+lookout calls, alarms, wake and poll counts, CPU availability and checked
+replies distinguish candidate mechanisms from a late or saturated client.
+
+| Workload on both Linux architectures | Rehearsal observation |
+| --- | --- |
+| HTTP/1.1, HTTPS, WS, WSS, HTTP/2 cleartext and TLS; private native HTTP/2 separately | No verdict: no timed rehearsal artifacts. |
+| One CPU, half-CPU quota, two CPUs and comparative help | No verdict: no timed rehearsal artifacts or throttle receipts. |
+| Primitives and idle-task heap | No verdict: no rehearsal samples. Spawn, ping-pong and channels are timed reports; contended locks, timers, abort/join, files and processes still lack their matched timing workloads. |
+| Connection memory, quiet idle and lifecycle, at 2 and 8 workers | No verdict: no rehearsal samples. |
+| Arrival overload, admitted slow readers and recovery | No verdict: no rehearsal samples, drain inventories or leak-control results. |
+| Sustained tails, first burst after rest, and confirmation probes | No verdict: no rehearsal samples. |
+
+**Dispatch blocked.** `exp/stage2-rehearsal` is local only, and no published
+branch or tag points to the rehearsal hash. `workflow_dispatch` needs a
+published branch or tag; the prototype protocol workflow also requires
+`protocol_candidate` to equal its actual checkout. Do not dispatch on the
+moving candidate branch. No rehearsal jobs or harness repairs were made.
+The [archived 60-second x86-64 soak](https://github.com/mkusaka/ritsu/actions/runs/53146535060)
+has the correct checkout and finished 303 rounds without a finding, but it was
+a smoke, used Rust 1.100.1 and does not stand in for the long run. The 9,000 s
+candidate-only workflow uses standard GitHub-hosted `ubuntu-24.04` on this
+public repository, not a paid multicore runner. Verify its compiler receipt;
+the workflow uses the runner's unpinned stable toolchain, unlike the timed
+screens. Keep this soak and the final-hash soak separate.
+
+**Runner budget.** The dispatcher expands to 220 measuring jobs for the
+shared-layout stage 2 on both architectures, before correctness replays and
+soak (88 with the rehearsal host counts). The earlier estimate of about 70
+runner-hours is a planning figure, not a measured rehearsal result. Protocol
+alone budgets about 17.5 runner-hours (30 jobs at about 35 min), and the three
+quota plus three help workloads have about 20 hours of nominal sample windows
+before builds and delays (30 jobs, 10 rounds, 4 arms, roughly 10 s per workload).
+A 9,000 s soak adds 2.5 hours plus build time. If runner time is short, share
+builds where placement and runtime arms agree, and defer the bare help report
+(about 3.3 runner-hours of block time) and other duplicate, report-only windows
+until diagnosis needs them. Keep all judged tails, the planted loss and leak
+controls, both resource widths, recovery, and the final-hash soak. Defer
+private native HTTP/2 timings only if its separate release checks remain open;
+keep the native smoke.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after

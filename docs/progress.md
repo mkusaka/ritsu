@@ -4890,3 +4890,15 @@ The regression holds the transport open after the dispatcher completes. It
 failed with the dispatcher-only wait restored and passed with the repair.
 The local shared-queue smoke checked 720 replies across all three arms
 without timing them. Next: rerun the smoke and correctness gates on one revision.
+
+## 2027-01-02 — Stage 2 rehearsal preflight
+
+Recorded [the observation rules and budget](task-core-swap-checks.md#stage-2-fault-finding-rehearsal)
+before any rehearsal dispatch. The stage 2 and endurance planners printed
+shell syntax that passed `bash -n`; enumerating the measurement matrices
+gave 110 jobs per architecture as printed and 44 per architecture with the
+rehearsal host counts. This checks the plan, not a measurement or a proof.
+The remote had no branch or tag at the intended checkout, so no rehearsal
+workflow was started. The archived one-minute soak supplied only a smoke
+receipt. Next: obtain an immutable published ref for the exact checkout,
+then check paired controls before reading any rehearsal ratios.
