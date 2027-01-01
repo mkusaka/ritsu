@@ -86,7 +86,7 @@ SUITES = {
     "models": {"group": "proofs", "builds": ["crates/ritsu/loom", "crates/verus-memory/loom"], "proves": True, "minutes": 0.8},
     "liveness": {"group": "proofs", "proves": True, "minutes": 0.5, "fresh": 4.2},
     "runtime-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.5},
-    "io-controls": {"group": "proofs", "proves": True, "minutes": 0.8, "fresh": 5.0},
+    "io-controls": {"group": "proofs", "proves": True, "sources": ("crates/ritsu-http-proto/src",), "minutes": 0.8, "fresh": 5.0},
     "storage-controls": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 1.8},
     "weak-even": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.5},
     "weak-odd": {"group": "proofs", "proves": True, "minutes": 0.3, "fresh": 0.9},
@@ -134,7 +134,7 @@ OWN_TARGETS = ("tests", "benches", "examples")
 # Helpers for a person. No suite and no workflow starts them, which a test checks.
 BY_HAND = ("scripts/same-code.sh",)
 # Read by tests at run time, so no include names them.
-DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("http", "http-proto", "tls", "ws")}
+DATA = {f"crates/ritsu-{name}": ["fuzz/corpus/"] for name in ("compat", "http", "http-proto", "tls", "ws")}
 # Prose and recorded measurements. They matter only where a source includes or a script names them.
 RECORDS = (".md", ".csv", ".png", ".svg")
 # Its table names pages and files only as examples.
@@ -307,7 +307,7 @@ class Tree:
         # A workflow cannot change another one. Its scripts belong to it.
         workflows = {p for p in self.files if re.fullmatch(r"\.github/workflows/[\w-]+\.yml", p)}
         used = [self.called(suite) for suite in SUITES] + [self.scripts(self.named(p)) for p in workflows]
-        # A manifest matters to the suites that build its package. What it changes for others is in Cargo.lock.
+        # A manifest matters to the suites that build a member of the workspace, which the rules below add.
         found |= {p for p in self.files if re.fullmatch(r"crates/[^/]+/Cargo\.toml", p)}
         return (found | (workflows - WORKFLOWS) | {CHECK, *BY_HAND} | (self.files.keys() & KANI_ROOTS.keys())).union(*used) - ALWAYS
 
@@ -330,8 +330,12 @@ class Tree:
             if suite == "stable":
                 # test-run-proofs.py audits the Kani harness/control inventory.
                 found |= self.reach(self.files.keys() & KANI_ROOTS.keys(), include_missing=True)
-                # Package lists and licence comparisons also depend on non-code files.
-                found |= {p for p in self.files if re.fullmatch(r"(?:crates/[^/]+/)?(?:LICENSE-(?:MIT|APACHE)|README\.md)", p)}
+                # packages.sh packs whole crates, their proofs too, and compares the licences with these.
+                loom = self.under(*(f"{member}/loom" for member in members))
+                found |= (self.under("crates") - loom) | (self.files.keys() & {"LICENSE-MIT", "LICENSE-APACHE", "README.md"})
+            # Cargo reads the manifest of every workspace member before it builds any.
+            if any(f == WORKSPACE or re.fullmatch(r"crates/[^/]+", f) for f in rule.get("builds", [])):
+                found |= {f"{member}/Cargo.toml" for member in members}
             if rule.get("manifests"):
                 found |= {p for p in self.files if p.endswith("Cargo.toml")}
             if rule.get("proves"):
@@ -344,6 +348,10 @@ class Tree:
             # Scripts open production files and recorded measurements by name. They mention pages only in messages.
             found |= {p for p in self.files if ("/src/" in p and rule.get("proves") or p.startswith(("perf/", "docs/")) and not p.endswith(".md"))
                       and p.split("/")[-1] in words}
+            # For its cache the proof runner follows the modules of each source that a script reads.
+            # "lib.rs" is a name in many crates and no script reads one, so do not follow those.
+            if suite in ("library-proofs", "runtime-proofs"):
+                found |= self.reach(p for p in found if "/src/" in p and not p.endswith("/lib.rs"))
             self.chosen[suite] = found
         return self.chosen[suite]
 

@@ -44,6 +44,73 @@ and request errors by stage, exception and errno. There is no retry.
   alive tasks and used permits. Both use application socket and sleep lifetime
   gauges, not private driver registrations. All arms also report those gauges.
 
+## How long a connection keeps its seat
+
+After an overload no more clients arrive, but those that hold a seat can stay
+hostile. A client of `serve` holds one for at most
+
+```text
+B = setup_timeout + max_connection_age + 2 × (idle_timeout + header_timeout)
+  + 2 × (body + H + W) + write_timeout + 2 × drain_timeout
+body = min(body_total_timeout, 30 s + bytes of the body / 240)
+W    = 30 s + bytes of the response / 240
+```
+
+with the defaults of `min_body_rate` and `min_response_rate`. H is the time of
+the handler in one exchange. The last response but one can begin just before the
+greatest age, so two whole exchanges count. The idle and header limits count twice
+because one empty line before a request is skipped.
+
+| Largest response, defaults, H = 0 | B |
+| --- | ---: |
+| 1 KiB | 84 min |
+| 1 MiB | 3 h 50 min |
+| 8 MiB | 20 h 49 min |
+
+Most of the first row is the age of one hour, for a client that keeps sending
+requests. A silent client leaves after 60 s, or 130 s with an empty line as late as
+possible, plus the close. If every handler reads the body before it answers, one
+body and one H less count. The one response of 8 MiB alone can take 9.7 h.
+
+These remove the bound:
+
+| Missing limit | What a client can do | Instead |
+| --- | --- | --- |
+| `min_response_rate = None` | Each byte that it takes starts `write_timeout` again. A send of `ritsu-ws` is always like this: 200 bytes took 191 limits | Keep the rate, or put `ritsu::time::timeout` around the send |
+| A response without end | Take it at the smallest rate for ever. The age never cuts a response | End it in the handler |
+| `min_body_rate = None` and `body_total_timeout = MAX` | Send one byte before each `body_timeout` | One of the two is enough |
+| `max_connection_age = MAX` | Send requests for ever | Keep an age |
+| An upgraded connection | Nothing ends it but the handler | Limit it there, see [upgrades](../crates/ritsu-http/README.md#upgrades) |
+| HTTP/2, not public yet | A stream ends after 300 s, but a new one can follow | [Open](http2-api.md#limits-that-applications-meet) |
+
+What stands behind this: [a model](system-models.md) in which the client picks any
+event at any time, where TLC reaches B exactly, a [proof](http-server-proof.md#longest-hold)
+of B for all limits and sizes on the decisions of the server, and a replay of the
+model's paths, the longest among them, on the server in virtual time. Assumed are a
+clock, an operating system that reports events, a scheduler that runs a task when its
+limit ends, and handlers that end. A client waiting in the backlog has no seat. An
+accepted connection that waits for a place in a full runtime holds one, for as long
+as the other tasks take.
+
+**Measured next to other limits.** L is the limit for one write. In an ARM64 container a peer read
+one byte every 0.9 L over a real socket. A byte does not free space in the socket, so it is no progress:
+
+| Server or limit | Connection ended after |
+| --- | ---: |
+| HTTP/1.1 of `ritsu-http` | 1.0 L |
+| `ritsu::time::timeout` or Tokio's `timeout` around each write | 1.0 L |
+| Hyper on Tokio with a timer for each write | 1.0 L |
+| Hyper over `Compat` with a timer that looks at the socket first | 2.0 L, and 3.0 L if the peer reads 64 KiB |
+| Hyper without a timer for writes | Still open at the end of the test, 60 L |
+| HTTP/2, not public yet, L = 1 s, with 0.1 s of drain | 1.1–2.1 L, because the driver polls the socket every second |
+
+With a scripted stream every byte is progress. For a body of 200 bytes HTTP/1.1 ended after 14.7 L
+with a grace of 10 L, and HTTP/2 with its defaults after 30.0 s of a virtual clock. A Tokio `timeout` for each write
+took 187 L and Hyper with a timer for each write 188 L, which is until the last byte. One `ritsu::time::timeout` around
+the whole send ended exactly at its limit. These are single runs of scratch programs that are not in the
+repository. The two tests of `ritsu-http` that start with `one_byte_before_each_write_deadline` keep the bounds of
+its two servers.
+
 ## CPU protocol (fixed before measurement)
 
 Use `--cpu` or workflow `only=cpu`, one free x64 round, one worker,

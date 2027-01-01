@@ -4628,3 +4628,26 @@ cells, adds explicit serial and train cells, and records separate ARM64
 Callgrind and syscall samples. No post-cut ratio, throughput or p99 has been
 measured. Next: run the screen and test the per-function predictions against
 a stable same-fixture control, not historical totals.
+
+## 2026-12-31 — How long a hostile client can hold a connection
+
+The time after an overload is no longer a list of cases: a [model](system-models.md) picks
+every event, order and time, and requires each of 266 combinations to occur. The
+[bound B](overload.md#how-long-a-connection-keeps-its-seat) is exact there (160,051 states),
+[proved](http-server-proof.md#longest-hold) for all limits on the production decisions
+and met to the tick by 12 replayed paths on the server in virtual time. The proof
+trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
+
+Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## HTTP/1.1 integration and screen history
+
+The [planted-fault review](http1-request-cost.md#review-with-planted-faults)
+found tests for 29 of 30 faults on the candidate. This is test evidence, not
+an extension of the proof. The surviving fault cannot be distinguished by
+moving the test clock within one poll.
+
+Two earlier request-cost screens had no verdict and a third failed under its
+original rule. The [repeatable paired screen](http1-request-cost.md#what-stays-and-what-decides)
+still needs a matched ancestral control for the candidate. The instruction
+counts do not establish the 1.10× Hyper target for the train.

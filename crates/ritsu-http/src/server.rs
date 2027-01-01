@@ -597,7 +597,8 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
                 Ok(None) | Err(_) => (),
             }
         }
-        self.close(self.config.drain_timeout).await;
+        self.close(wait::linger(&self.config, Some(Duration::ZERO)))
+            .await;
         result
     }
 
@@ -642,7 +643,11 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     /// dropped. It is dropped at once, unless input is known to be unread and
     /// the response has its own end.
     async fn close(&mut self, linger: Duration) {
-        let half_closed = match self.io.close_write(wait::write(&self.config)).await {
+        let half_closed = match self
+            .io
+            .close_write(wait::limit(wait::Wait::Close, &self.config))
+            .await
+        {
             Ok(half_closed) => half_closed,
             Err(_) => return,
         };

@@ -222,6 +222,13 @@ This is glibc's default for buffers up to 32 MiB, not a cost of Ritsu. A service
 
 **Limits.** Six drains reject a held step of 8 MiB that recurs every four drains or more often, whatever the retention does meanwhile. A first step at the last drain looks like a single odd reading and passes. Free pages that were never touched count as free but not as resident and could hide a leak of the same size. Whether the free pages would keep growing over many more drains is open.
 
+**Recovery times.** Up to `e8989026` both Ritsu cores needed about 8.0 s in nearly every cycle and Tokio 5.0 s. The 3 s
+were one write deadline of the fixture. A Ritsu stream tries the socket on every poll, so at the deadline it still
+wrote bytes that the kernel had moved to a peer that read nothing, and the fixture started its timer again. Tokio waits for
+an event first. Since `bc7f3851` the fixture looks at the deadline before the socket, and all three arms needed 5.0 s in 36 cycles
+in a container with one and two CPUs. Do not compare recovery times across that commit. A timer around each write
+in an application [has the same effect](../crates/ritsu-compat/README.md#limits-for-untrusted-clients).
+
 A missing sample or failed assertion keeps its row open. Neither a local smoke nor these rehearsal builds qualifies the exact public replacement.
 
 **D. Paid, only if A–C give a credible route to passing.** Paid whole-core runners for the busy 8/12-worker verdicts and single-arrival CPU; x64 stops at 8 for lack of isolated client cores. `spread` is the 8/12 measurement; `set` alone does not exercise 12. `second` is historical (hard-coded arms) and must not be taken for candidate single-arrival evidence. Confirm the selected candidate setup and sample validity before paying for the full set. The full overload command needs a 32-core host; the short recovery gate is on free runners.

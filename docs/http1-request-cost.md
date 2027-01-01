@@ -22,7 +22,7 @@ instructions alone cannot approve a cut. In particular, the earlier
 [HTTP/1 proof cost trial](http-framing.md#http1-proof-costs) and its follow-ups
 showed that lower instruction counts do not reliably lower CPU cost.
 
-Adoption requires a paired free Linux screen on three x64 and three ARM64
+The original adoption rule called for a paired free Linux screen on three x64 and three ARM64
 hosts, comparing the candidate, an otherwise identical current-code control,
 its binary duplicate, the actual main revision, and Hyper/Tokio. Rotate
 arms within hosts. Report throughput, process CPU per verified request and
@@ -192,16 +192,26 @@ The depth-32 GET/1 cross-check gave **8,115 → 8,008** Ritsu and
 revision. More idle/readiness transitions are part of depth one; the difference
 between the two loads is not a parser-only measurement.
 
-Use [the dispatchable screen](../.github/workflows/http1-cost.yml) with separate
-full commit IDs for the matched `present` and for `main`. If Actions has not
-registered the workflow yet, land the independent screen-only commit without
-the cuts before dispatching the candidate. The same Rust fixture builds at
-all revisions, two pinned peers drive each server, and the duplicate uses the
-exact present binary. Ten rotated rounds per cell report verified requests/s,
-server process CPU/request and the worse of the two peer p99s. Run the three
-host pairs per architecture and keep the actual main and Hyper rows even
-though the adoption gate uses the matched control. Neither the local smoke
-nor the counts are timing evidence.
+The first two paired screens ([52933264994](https://github.com/mkusaka/ritsu/actions/runs/52933264994),
+[52933268859](https://github.com/mkusaka/ritsu/actions/runs/52933268859)) gave no verdict.
+[52976760335](https://github.com/mkusaka/ritsu/actions/runs/52976760335) failed under its
+original rule in ARM64 CPU/request for get1-paced and post1k-paced. See the
+[screen report and current rule](https://github.com/mkusaka/ritsu/blob/2841a283158fec363b2616172795ea362354d1d5fc13accfec3a8234296c8860/docs/http2-measure.md#request-cost-screens-one-method-for-http11-and-http2).
+The rule uses two builds per arm and requires an ancestral matched control.
+Its estimated 90% detection threshold for p99 losses is 7%, so smaller losses
+may go undetected. Neither local smoke nor instruction counts are timing evidence.
+
+## Review with planted faults
+
+Of 30 faults planted in a copy of the merge, 29 fail a test on the final
+candidate. Three needed a new test: a relative limit that starts after the
+first poll (`both_limits_count_the_time_inside_the_first_poll`), a retried
+write charged twice (`interrupted_writes_do_not_restart_the_progress_timeout`,
+10 s case), and an exchange that ends on another thread
+(`an_exchange_that_ends_on_another_thread_always_returns`). One survives:
+under test-clock an absolute limit may build its timer after the first poll.
+No observable difference was found because that clock cannot move within a
+poll. The status line is compared with the general encoder for all 500 statuses.
 
 ## Shape follow-up: flush before the next handler
 

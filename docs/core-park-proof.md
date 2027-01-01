@@ -556,6 +556,11 @@ cargo +stable test --locked -p ritsu-core-proto --lib room:: -- --nocapture
 cargo +stable test --locked -p ritsu-core-proto --test room_loom --test room_check -- --nocapture
 ```
 
+With `RUST_BACKTRACE=1` the debug build of `room_loom` aborts on macOS in
+`hostile_replacement_two_waiters` and `hostile_replacement_three_waiters`: a coroutine of Loom
+overflows its stack. This happened on main (`9719f8d6`) and on the replacement candidate alike. Both pass with
+`RUST_BACKTRACE=0`, and in a run with `--release`. It is not repaired.
+
 Unbounded stock conservation and wake coverage remain open. They require
 matched returns, fresh tickets, no carry into the stop bit and, for empty
 scan evidence, no return-sequence wrap between observations. Delivery

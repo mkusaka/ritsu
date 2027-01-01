@@ -359,12 +359,15 @@ run, and macOS is not covered. Missing evidence means normal selection.
   and joins the shared timer after all three cases. It does not test OS I/O.
 - Proofs and their controls read the sources and proofs of the three core
   crates, what the proofs of other crates include, and the scripts that the
-  suite starts.
+  suite starts. The proof runner also follows the modules of each source that a
+  proof script reads, so those count.
+- `packages.sh` packs whole crates, so every file below `crates` is an input of
+  `stable`.
 - Tests, benchmarks and examples count for the suites that build their own
   package. Cargo does not compile them for a package that depends on it.
-- A manifest of a crate counts for the suites that build the crate, for the
-  advisories and for the development compiler. What it changes for others is in
-  `Cargo.lock`.
+- Cargo reads the manifests of all workspace members before it builds any, so
+  they count for every suite that builds one. They also count for the advisories
+  and for the development compiler.
 - A file that no rule knows is an input of every suite. So are `ci.yml`,
   `suites.yml`, lock files and shared scripts. Helpers that only a person starts
   are listed in the script, and a test checks that no suite names them.
@@ -402,6 +405,7 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 | HTTP/1 server | `http_server` | Each response matches its request for whole and split input, short and vectored writes, and any number of interrupted reads; nothing follows a refusal. A [stable test](../crates/ritsu-http/tests/fuzz_server.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | HTTP client and pool | `http_client` | Response head and body agree with expected values, also if reads are interrupted any number of times; redirects respect origin boundaries and Host matches the connection authority | 60 s | 20 min |
 | HTTP client upload | `http_upload` | A streamed request body while a hostile server answers early, late or badly. Response, body and end agree with the parser; an answered request arrives whole, a refused one never looks complete with another body, and bytes after the answer prevent reuse. A [stable test](../crates/ritsu-http/tests/fuzz_upload.rs) runs it on stored and changed inputs | 60 s | 20 min |
+| Tokio streams below the HTTP client | `compat_budget` | An HTTP/1.1 client and its server over `FromTokio` in one Tokio task that runs out of budget at chosen moments. Bodies arrive whole, a cut one is an error, the end follows the last byte, an idle connection is reused, and a used one with an old answer or an end is refused without a byte written. A [stable test](../crates/ritsu-compat/tests/fuzz_budget.rs) runs it on stored and changed inputs | 60 s | 20 min |
 | URL and reference resolution | `http_url` | Display and parse round-trip; normalized targets survive request encoding with the origin authority | 60 s | 20 min |
 | HTTP/2 frames | `h2_frame` | Split reads preserve events, peer settings and end state | 60 s | 20 min |
 | HTTP/2 codec and stream state | `h2_connection` | Split reads preserve the action trace and result; queued data stays bounded | 60 s | 20 min |
@@ -418,14 +422,14 @@ of the last scheduled run. A cache cannot do that, because LONG_RUNNER keeps its
 | WebSocket frame decoder | `ws_frames` | Compare with a reference decoder and re-encode frames | 60 s | 20 min |
 | WebSocket frame encoder | `ws_encode` | Rejection preserves output length; reference decoding checks message count | 60 s | 20 min |
 
-**What has no target of its own.** The adapters of `ritsu-compat` move bytes and
-interpret none; their tests cover short, late and vectored calls. HPACK is also
+**What has no target of its own.** The other adapters of `ritsu-compat` move bytes
+and interpret none; their tests cover short, late and vectored calls. HPACK is also
 compared with the h2 crate in [a test](../crates/ritsu-compat/tests/hpack.rs). The
 HTTP/3 targets cover the protocol code only, because no QUIC driver exists yet. There
 is no HTTP/2 client. The accept loops in `serve.rs` and `h2/api.rs` choose a handler
 before any byte is read. `HttpsStream` in `ritsu-tls/src/http.rs` only forwards calls.
 
-**What the stored inputs reach.** On 2026-12-31 the 22 targets ran only their inputs
+**What the stored inputs reach.** On 2026-12-31 the 22 targets before `compat_budget` ran only their inputs
 from `fuzz/corpus`, built with `-Cinstrument-coverage`. They reached every module that
 interprets bytes of a peer. `upgrade.rs`, which hands early bytes to the next protocol,
 is reached thinly with 17%. Lines covered: 97% in `body.rs`, 90% in `scan.rs` and 88% in
@@ -434,7 +438,27 @@ is reached thinly with 17%. Lines covered: 97% in `body.rs`, 90% in `scan.rs` an
 `wire.rs` and 59% in `stream.rs` of TLS, 93% in `frame/rules.rs` and 80% in
 `session.rs` of WebSocket. Most of the rest are refusals, which changed inputs reach,
 and formatting. This counts lines, not states, and says nothing about the larger
-corpus that the daily runs keep.
+corpus that the daily runs keep. The lowest files that see bytes of a peer are
+`stream/poll.rs` with 42% and `transport.rs` with 51%, both of TLS. `hpack/huffman.rs`
+shows 0%, because the compiler builds its table.
+
+**Failures of the HTTP targets that were faults of the test,** not of the
+code under test. The times are single runs on a loaded ARM64 Mac.
+
+| Failure | Cause | Repair |
+| --- | --- | --- |
+| `h2_driver`, timeout in [the daily run](https://github.com/mkusaka/ritsu/actions/runs/52888423409) | The scripted peer copied up to two pages byte by byte for each vectored write, also if it then took a few bytes. That was about 90% of the samples of a profile | 69.9 s of CPU with sanitizer and coverage became 3.0 s, and 1.12 s without them became 0.08 s |
+| `h2_driver`, a timeout in CI and one in a local run | The peer cut every read and write to a few bytes without limit. The 27 bytes of the CI input caused 289,536 polls, the 39 bytes of the local one 246,500. On a branch that redesigns the stream tables the local input polls equally often | Since `07a9cd06` a direction moves everything at once after 10,000 short transfers. The CI input went from 8.3 s to 0.4 s of CPU with instrumentation |
+| `h2_driver`, "stream window" | The check refused an empty DATA frame with END_STREAM after the peer had made the window negative. [RFC 9113, section 6.9.1](https://www.rfc-editor.org/rfc/rfc9113#section-6.9.1) allows it | Only that frame is excused. The input is stored as `empty_end` |
+| `http_upload`, 2 GiB of memory after seven minutes, before it landed | Bodies of 45 KB written byte by byte under the sanitizer | Smaller pieces, then 720 MB at most in 400 s. A million cases without the sanitizer peaked at 7.6 MB, from which we infer that it was no leak |
+
+No poll without a transfer that the socket took or delivered was found in the two slow cases. That is read
+from the code and the counts, not proved. The local runs were short, from 60 s to 8 minutes for
+each target, and macOS has no leak check.
+
+`http_reference` excuses two differences from httparse, which refuses minor versions above 1
+and chunk sizes of more than 16 digits with leading zeros. RFC 9110, section 2.5 and RFC 9112,
+section 7.1 allow both.
 
 ## Before a branch lands
 

@@ -52,10 +52,22 @@ if __name__ == "__main__":
     server = "ritsu-http/proofs/http_server.rs"
     sources = {"steps": "ritsu-http/src/server_steps.rs", "transport_steps": "ritsu-http/src/transport_steps.rs",
                "wait": "ritsu-http/src/server_wait.rs"}
-    shared = ["ritsu-http/proofs/support/look.rs", "verus-async/proofs/shared/poll.rs"]
+    hold = "ritsu-http/proofs/support/hold.rs"
+    shared = [hold, "ritsu-http/proofs/support/look.rs", "verus-async/proofs/shared/poll.rs"]
     for module, routine, changes in [
-        ("wait", "idle", [("scan before input", "    config.idle_timeout\n", "    config.header_timeout\n")]),
-        ("wait", "scan", [("idle during a scan", "(config.header_timeout, Scanning", "(config.idle_timeout, Scanning")]),
+        ("wait", "limit", [
+            ("scan before input", "Wait::Idle => config.idle_timeout,", "Wait::Idle => config.header_timeout,"),
+            ("idle during a scan", "Wait::Head => config.header_timeout,", "Wait::Head => config.idle_timeout,"),
+            ("use body limit for output", "Wait::Write => config.write_timeout,", "Wait::Write => config.body_timeout,"),
+            ("use body limit for the end", "Wait::Close => config.write_timeout,", "Wait::Close => config.body_timeout,"),
+            ("restart idle during drain", "Wait::Drain => config.drain_timeout,", "Wait::Drain => config.idle_timeout,"),
+            ("restart idle close", "config.drain_timeout.saturating_sub(elapsed)", "config.drain_timeout"),
+            ("restart accumulated wait", ".saturating_sub(waited)", ".saturating_sub(0)"),
+            ("ignore total limit", ".body_total_timeout\n            .min(rate)", ".body_timeout\n            .min(rate)"),
+            ("ignore rate allowance", ".min(rate)", ""),
+            ("ignore piece limit", ".min(config.body_timeout)", ""),
+        ]),
+        ("wait", "scan", [("wait for a request during a scan", "limit(Wait::Head, config)", "limit(Wait::Idle, config)")]),
         ("wait", "arrival", [("scan at EOF", "Some(Ok(1..))", "Some(Ok(0..))"),
                              ("skip the shutdown probe", "None => Arrival::Probe", "None => Arrival::Close")]),
         ("wait", "charge", [("lose prior waits", "*total = total.saturating_add(elapsed);", "*total = elapsed;")]),
@@ -76,7 +88,6 @@ if __name__ == "__main__":
         ("wait", "drained", [("report End on expiry", "Err(_) => Ok(false),", "Err(_) => Ok(true),"),
                              ("report End on drain error", "Ok(done) => done,", "Ok(done) => Ok(true),")]),
         ("wait", "discard_after_close", [("linger on close-delimited output", "(unread && !until_close)\n}", "unread\n}")]),
-        ("wait", "linger", [("restart idle close", "drain_timeout.saturating_sub(t)", "drain_timeout")]),
         ("wait", "paced", [("restore blocked credit", "limit.min(t.saturating_sub(blocked))", "limit.min(t)"),
                            ("ignore write cap", "limit.min(t.saturating_sub(blocked))", "t.saturating_sub(blocked)")]),
         ("wait", "dispatch", [("handle CONNECT", "if connect {\n", "if false {\n"),
@@ -84,20 +95,12 @@ if __name__ == "__main__":
         ("wait", "settle", [("lose a returned core", "Some((returned?, Returned(())))", "None")]),
         ("wait", "complete", [("settle a failed handler as clean", "Some(error) => Err(error)",
                               "Some(error) => Ok(Clean(()))")]),
-        ("wait", "write", [("use body limit for output", "    config.write_timeout\n", "    config.body_timeout\n")]),
         ("wait", "conclude", [
             ("drain without a final", "match sending.conclude", "match steps::Sending::Complete.conclude"),
             ("drain a failed exchange", "unflushed, clean.is_some(), keep", "unflushed, true, keep"),
         ]),
-        ("wait", "drain_limit", [("restart idle during drain", "    config.drain_timeout\n", "    config.idle_timeout\n")]),
         ("wait", "resume", [("return before body end", "steps::reuse(done, shutdown)", "steps::reuse(true, shutdown)"),
                             ("reopen at shutdown", "steps::reuse(done, shutdown)", "steps::reuse(done, false)")]),
-        ("wait", "body", [
-            ("restart accumulated wait", ".saturating_sub(waited)", ".saturating_sub(0)"),
-            ("ignore total limit", ".body_total_timeout\n        .min(rate)", ".body_timeout\n        .min(rate)"),
-            ("ignore rate allowance", ".min(rate)", ""),
-            ("ignore piece limit", ".min(config.body_timeout)", ""),
-        ]),
         ("steps", "failure", [("treat panic as clean", "None => Some(panicked),\n    }", "None => None,\n    }")]),
         ("steps", "reject", [("keep a timed out request", "*keep = false;", "*keep = true;"),
                              ("lose rejection status", "*failure = Some(status);", "*failure = None;")]),
@@ -114,6 +117,16 @@ if __name__ == "__main__":
            also=[*shared, sources["transport_steps"], sources["wait"]])
     refuse("crates", sources["transport_steps"], server, TRANSPORT,
            also=[*shared, sources["steps"], sources["wait"]])
+    # The whole connection. The last is a claim about B, one tick too small.
+    refuse("crates", hold, server, [
+        ("restart the write limit at each byte", "n.sent = super::steps::credit(n.sent, k);",
+         "n.sent = super::steps::credit(n.sent, k); n.blocked = 0;"),
+        ("take another request at any age", "n.age < c.max_connection_age, streamed", "true, streamed"),
+        ("skip empty lines without end", "Event::Blank if !n.blank =>", "Event::Blank =>"),
+        ("drain again after the limit", "Event::Bad | Event::End | Event::Lost | Event::Expired => (n.at, n.spent) = wait_for(Wait::Close)",
+         "Event::Bad | Event::End | Event::Lost | Event::Expired => (n.at, n.spent) = wait_for(Wait::Drain)"),
+        ("claim a smaller bound", "(c.max_connection_age - 1 + 2", "(c.max_connection_age - 2 + 2"),
+    ], "--verify-only-module", "hold", also=[p for p in [*shared, *sources.values()] if p != hold])
     root = "ritsu-http-proto/proofs/framing.rs"
     crates = ROOT / "crates"
     files = reached([crates / root], {})

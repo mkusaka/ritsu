@@ -171,19 +171,22 @@ impl AsyncRead for Stream {
             pending::<()>().await;
         }
         if let Some(Step::Request) = self.steps.front() {
-            let idle = {
+            let (idle, blocked) = {
                 let world = self.world.lock().unwrap();
                 let mut log = world.log.iter().rev();
                 let last = log.find(|exchange| exchange.connection == self.number);
                 let answer = last.and_then(Exchange::answer);
-                !world.blocked || answer.is_some_and(|answer| answer.reusable)
+                let idle = answer.is_some_and(|answer| answer.reusable);
+                (idle, world.blocked)
             };
-            // An idle connection is silent. A client that waits for more meets the end,
-            // at once behind a blocked flush, where it drops each read after one poll.
-            // It has to wait for a timer: a read that wakes its own task counts as
-            // interrupted in `Transport::probe`, which then refuses the connection.
-            // Bytes that did arrive are earlier steps and never reach this wait.
+            // An idle connection is silent however long a look at it takes, and only a
+            // request ends that. Bytes that did arrive are earlier steps.
             if idle {
+                pending::<()>().await;
+            }
+            // A client that waits for more meets the end, at once behind a blocked flush,
+            // where it drops each read after one poll.
+            if !blocked {
                 ritsu::time::sleep(std::time::Duration::from_millis(1)).await;
             }
             self.steps.clear();
