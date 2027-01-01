@@ -4789,6 +4789,12 @@ The [paired screens](http2-measure.md#final-paired-screen-verdicts) did not
 time this tree. Next: full Checks and the fuzz workflow, including the TLS
 stream target with its updated harness.
 
+The first full Checks run rejected a test fixture's tuple type in Clippy
+and duplicate checked writes in the Hyper and Tokio adapters. A local type
+alias keeps the fixture cases unchanged, and one internal implementation
+now checks writes for all three adapters. Futures I/O still maps interruptions
+and would-block errors to a wake and retry. No transfer rules changed.
+
 ## 2027-01-01 — Retire the December handoff
 
 - **Scheduler (`handoff/20261229-shard`):** The old screen and its misses are

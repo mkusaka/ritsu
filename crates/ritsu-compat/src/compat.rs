@@ -1,8 +1,8 @@
 //! The wrapper shared by every integration.
-use ritsu::io::PollState;
+use ritsu::io::{PollState, PollWrite};
 use std::{
     io::{self, IoSlice},
-    task::Poll,
+    task::{Context, Poll},
 };
 
 pub(crate) fn bounded(
@@ -67,14 +67,33 @@ impl<T> Compat<T> {
     }
 }
 
+impl<T: PollWrite> Compat<T> {
+    pub(crate) fn write_checked(
+        &mut self,
+        cx: &mut Context<'_>,
+        src: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        bounded(self.inner.poll_write(&mut self.state, cx, src), || {
+            src.len()
+        })
+    }
+
+    pub(crate) fn write_vectored_checked(
+        &mut self,
+        cx: &mut Context<'_>,
+        src: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        bounded(
+            self.inner.poll_write_vectored(&mut self.state, cx, src),
+            || offered(src),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ritsu::io::PollWrite;
-    use std::{
-        pin::Pin,
-        task::{Context, Waker},
-    };
+    use std::{pin::Pin, task::Waker};
 
     struct Count(usize);
 
