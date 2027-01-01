@@ -550,6 +550,73 @@ def h2_mail():
          "budget.reserve(len, false) else"),
     ])
 
+def h2_delivery():
+    source = "h2/driver.rs"
+    taken = body(source, "fn input(&mut self, cx: &mut Context<'_>, now: u64) -> Result<(), Error>")
+    arm = group(taken, "Action::Data(key, _, _) | Action::Trailers(key) => {")
+    for old, new in [
+        ("let mut state = s.mail.lock();", "let state = &mut s.mail.state;"),
+        ("if let Action::Data(_, b, end) = action {", "if let Some((b, end)) = data {"),
+        ("else if let Some(Fields::Trailers(t)) = fields {", "else if let Some(t) = trailers {"),
+        ("drop(state); if let", "if let"), ("continue;", "return Ok(());"), ("drop(state); s.mail.changed",
+         "s.mail.changed"),
+    ]:
+        arm = replace(arm, old, new)
+
+    written = body(source, "fn written(&mut self, done: output::Chain<Command>, ready: &mut Ready) -> Result<(), Error>")
+    head = "for (id, len, resume) in [first, second].into_iter().flatten() {"
+    one = replace(group(written, head), "continue;", "return Ok(());")
+    for old, new in [("s.mail.lock().written(len, s.receipt.is_some())", "s.mail.state.written(len, s.receipt.is_some())")]:
+        one = replace(one, old, new)
+    merge = written[:written.index(head)]
+    # Verus has no specification for the comparison of &u32 with &mut u32.
+    for old, new in [("let mut first = output::finish(done.first);", ""),
+                     ("let mut second = output::finish(done.second);", ""),
+                     ("if a == b {", "if *a == *b {"), ("*m += n;", "*m += *n;")]:
+        merge = replace(merge, old, new)
+
+    # The facts that the projection takes as given, and the other places that pick a row.
+    wire = body("h2/mod.rs", "fn next(&mut self, now: u64) -> Result<Option<Frame<'_>>, Error>")
+    cut(wire, "if self.pos == self.end { return Ok(None); } self.partial.get_or_insert(now); "
+        "if let Some((stream, flags, len, filled)) = self.incoming {", ("self.incoming", "self.nothing"),
+        "a collected DATA frame comes out before anything is decoded")
+    whole = flat((HTTP / "src" / source).read_text())
+    for expected, wrong, label in [
+        ("let direct = self.wire.incoming.is_some(); let Some(f) = self.wire.next(now)? else { break };",
+         ("incoming.is_some()", "incoming.is_none()"), "a direct install needs a collected frame"),
+        ("routes::admit( &mut self.live, routes::open(key, mail, request, command, now + 300000), );",
+         ("open(key,", "open(last,"), "a new mailbox belongs to the stream that opened"),
+        ("let key = s.key; let handler = handler.clone(); let mail = s.mail.clone(); let endpoint = Endpoint { "
+         "request, mail: mail.clone(),", ("s.mail.clone()", "self.live[0].mail.clone()"),
+         "a handler gets the mailbox and the key of its own row"),
+        ("for (id, len, resume) in [first, second].into_iter().flatten()", ("[first, second]", "[first]"),
+         "both written commands are accounted"),
+        ("if self.streams.consume(key, state.through) != 0 {", ("consume(key,", "consume(last,"),
+         "a reader's progress opens its own window"),
+        (".then(|| state.take_command(output::held(&self.wire.payload, key.id())));", ("key.id()", "0"),
+         "the held bytes are counted per stream"),
+        ("if let Some(mail) = routes::claim(s, self.wire.flushed) {", ("self.wire.flushed", "self.wire.selected"),
+         "a receipt needs a finished flush"),
+        ("routes::cancel(&mut self.streams, &mut self.wire.controls, s.key, false)?;", ("s.key,", "last,"),
+         "a receipt resets its own stream"),
+    ]:
+        cut(whole, expected, wrong, label)
+
+    verify("h2_delivery", {"DELIVER": arm, "ONE": one, "MERGE": merge}, [
+        ("store the bytes in another stream", "keyed(&self.live, key).unwrap();",
+         "keyed(&self.live, key).unwrap(); let i = 0usize;"),
+        ("move the buffer of a frame that came in one read", "if direct && state.needs_page()",
+         "if state.needs_page()"),
+        ("install a page shorter than the frame", "&mut self.wire.buf, len, end)", "&mut self.wire.buf, len / 2, end)"),
+        ("forget the credit of a refused store", "self.return_credit = true; ", ""),
+        ("reset another stream", "self.reset(id, e);", "self.reset(0, e);"),
+        ("merge the writes of two streams", "if *a == *b {", "if true {"),
+        ("lose the first of two merged writes", "*m += *n;", "*m += 0;"),
+        ("count a merged write twice", "first = None;", ""),
+        ("return the bytes of a command before it is whole", "if whole {", "if !whole {"),
+        ("return the bytes to another stream", "let s = &mut self.live[i]; let (next",
+         "let s = &mut self.live[0]; let (next"),
+    ])
 
 if __name__ == "__main__":
     checkout()
@@ -557,3 +624,4 @@ if __name__ == "__main__":
     server()
     h2_wire()
     h2_mail()
+    h2_delivery()
