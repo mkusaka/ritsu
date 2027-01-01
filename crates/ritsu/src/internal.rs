@@ -44,6 +44,11 @@ pub mod budget {
     pub fn poll_available(cx: &mut Context<'_>) -> Poll<()> {
         crate::coop::poll_available(cx)
     }
+    /// Whether a read has to ask its source, see [`crate::coop::look`].
+    #[inline]
+    pub fn looks() -> bool {
+        crate::coop::looks()
+    }
     /// Charge an operation that has completed.
     #[inline]
     pub fn spend() {
