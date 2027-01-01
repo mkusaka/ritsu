@@ -4572,3 +4572,14 @@ and met to the tick by 12 replayed paths on the server in virtual time. The proo
 trusts the clock, the scheduler, the operating system, the adapter and that handlers end.
 
 Next: which greatest age does HTTP/2 need before its driver becomes public?
+
+## 2027-01-01 — Nightly mutation triage
+
+[Run 53081618274](checking.md#nightly-mutation-triage-2027-01-01) exposed six
+regression-test gaps among 28 new survivors. The other cases were equivalent,
+acceptable differences, or outside the nightly build or test scope. Tests
+cover channel observer behavior, rate-limit diagnostics and readiness under
+its opt-in feature; the existing Verus control covers the large HTTP header
+estimate. Neither the sampled shards nor their tests constitute a proof of
+the whole system. Next: rerun the six workloads on Linux and check the swap
+generator's early stop at external test modules before repartitioning.

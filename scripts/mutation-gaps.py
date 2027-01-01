@@ -5,6 +5,7 @@
 
 A line of the list holds, separated by two spaces, a verdict, a file, the mutation, the
 source line and a reason. The line stands in for its number, which changes too often.
+Mark an operator as [op] to distinguish it from another identical operator on the line.
 
     same             The behavior that anyone can observe is the same.
     accepted         A difference that is not worth a test. The reason says why.
@@ -42,10 +43,15 @@ def listed(text):
     return known, wrong
 
 
-def survivor(line, root=ROOT):
-    """Identify a line of missed.txt without its position."""
-    path, number, _, mutation = re.fullmatch(r"(.+?):(\d+):(\d+): (.+)", line).groups()
+def survivor(line, root=ROOT, mark=False):
+    """Identify a mutant by source, optionally marking the changed operator."""
+    path, number, column, mutation = re.fullmatch(r"(.+?):(\d+):(\d+): (.+)", line).groups()
     source = (root / path).read_text().splitlines()[int(number) - 1]
+    at = int(column) - 1
+    if mark and (match := re.match(r"replace ([^\w\s]+) with ", mutation)):
+        op = match[1]
+        if source.startswith(op, at):
+            source = f"{source[:at]}[{op}]{source[at + len(op):]}"
     return path, mutation, re.sub(r"\s+", " ", source.strip())
 
 
@@ -97,7 +103,10 @@ def judge(outputs, known, root=ROOT):
     missed += [(line, survivor(line, root)) for line in slow]
     noticed = count["caught"] + count["timeout"]
     total = noticed + count["missed"]
-    new = [(line, key) for line, key in missed if key not in known]
+    new = []
+    for line, key in missed:
+        if key not in known and (precise := survivor(line, root, mark=True)) not in known:
+            new.append((line, precise))
     share = f"{100 * noticed / total:.0f}%" if total else "none"
     report = [
         f"{noticed} of {total} mutations noticed, {share}, {count['timeout']} of them by a hang",

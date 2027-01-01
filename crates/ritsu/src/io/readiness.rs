@@ -1069,6 +1069,27 @@ mod tests {
 
     #[cfg(feature = "retained-readiness")]
     #[test]
+    fn the_report_is_visible_to_a_woken_future() {
+        struct Observe(Arc<Direction>, AtomicUsize);
+        impl Wake for Observe {
+            fn wake(self: Arc<Self>) {
+                self.1.store(self.0.generation(false), Ordering::Relaxed);
+            }
+        }
+        let direction = Arc::new(Direction::default());
+        let observer = Arc::new(Observe(direction.clone(), AtomicUsize::new(0)));
+        let waker = Waker::from(observer.clone());
+        let mut wait = std::pin::pin!(direction.futures.listen());
+        assert!(wait
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        direction.notify_guarded();
+        assert_eq!(observer.1.load(Ordering::Relaxed), 1);
+    }
+
+    #[cfg(feature = "retained-readiness")]
+    #[test]
     fn peer_wait_and_cancellation_cannot_hide_a_report() {
         let (a, _peer) = UnixStream::pair().unwrap();
         let a = Async::new(a).unwrap();
