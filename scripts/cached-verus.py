@@ -136,6 +136,13 @@ def note(word, arguments):
             file.write(f"{word}\t{' '.join(arguments)}\n")
 
 
+def report_inputs(files):
+    if folder := os.environ.get('RITSU_PROOF_INPUTS'):
+        # Report while a generated root and its symlinks still exist.
+        paths = sorted({str(Path(f).resolve()) for f in files}) if files is not None else None
+        (Path(folder) / f'{os.getpid()}.json').write_text(json.dumps(paths))
+
+
 def undecided(code, text):
     """Whether a control ended without a verdict of the solver."""
     # After a failed obligation the verifier looks for more errors in the same body
@@ -170,6 +177,7 @@ def run(verifier, arguments):
         place = STORE / key(verifier, arguments, root, libraries, files, names)
     except (Uncacheable, OSError) as error:
         note(f"direct ({error})", arguments)
+        report_inputs(None)
         result = subprocess.run([verifier, *arguments], capture_output=True)
         return replay(result.returncode, result.stdout, result.stderr)
     if not os.environ.get("RITSU_PROOF_FRESH") and (place / "answer.json").is_file():
@@ -178,12 +186,15 @@ def run(verifier, arguments):
             write(Path(output), (place / str(index)).read_bytes())
         os.utime(place)
         note("reused", arguments)
+        report_inputs(files.union(libraries))
         return replay(answer['code'], *(names.show(answer[k].encode('utf-8', 'surrogateescape')) for k in ('out', 'err')))
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "inputs.d"
         emit = f"--emit=dep-info={report}" + (",link" if written else "")
         result = subprocess.run([verifier, *arguments, emit], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         replay(result.returncode, result.stdout, result.stderr)
+        read, variables = listed(report) if report.is_file() else (set(), set())
+        report_inputs(files.union(read, libraries) if read and not variables else None)
         reason = None
         if result.returncode not in (0, 1) or (result.returncode and written):
             reason = f"exit {result.returncode}"
@@ -192,7 +203,6 @@ def run(verifier, arguments):
         elif not report.is_file():
             reason = "the compiler listed no inputs"
         else:
-            read, variables = listed(report)
             if missing := {Path(os.path.normpath(p)) for p in read} - files:
                 reason = f"the scan missed {sorted(map(str, missing))[:3]}"
             elif variables:

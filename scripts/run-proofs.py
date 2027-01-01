@@ -10,7 +10,8 @@ merge base with origin/main. See docs/proof-guide.md.
 
 A root is one Verus invocation. Its inputs are the files it reaches through
 include! and module declarations. A source check is a script that compares or
-projects production text, and its inputs are the files it opened last time.
+projects production text. Its inputs include the files the script opens and
+those the verifier reads through generated roots.
 A passing result is stored under a hash of the inputs and the verifier, so an
 edit to any of them runs the check again. Failures are never stored.
 """
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = ".tools/proof-cache"
 # Change this when the commands below change what a stored pass means.
 FORMAT = "1"
+SCRIPT_FORMAT = "2"
 SCRIPTS = [
     *(f"scripts/{name}.py" for name in (
         "future-cuts", "ordered-set", "shared-driver", "observer-cuts", "fair-queue", "http-fields",
@@ -136,8 +138,11 @@ class Checks:
         if self.kind(name) != "script":
             return inputs(self.root, name, self.scanned, include_missing=include_missing)
         try:
-            reads = json.loads(self.trace(name).read_text())["files"]
-        except (OSError, ValueError, KeyError, TypeError):
+            trace = json.loads(self.trace(name).read_text())
+            if trace.get("format") != SCRIPT_FORMAT:
+                return None
+            reads = trace["files"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
         return set().union(*(inputs(self.root, r, self.scanned, include_missing=include_missing) or {r} for r in reads), {name})
 
@@ -175,7 +180,7 @@ class Checks:
         else:
             verifier = self.weak if kind == "weak" else self.verus
             identity = [self.version(verifier), TLA_REVISION]
-        lines = [FORMAT, name, *identity]
+        lines = [SCRIPT_FORMAT if kind == "script" else FORMAT, name, *identity]
         lines += [f"{path} {self.digest(path)}" for path in sorted(files)]
         return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
@@ -274,9 +279,10 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "missing"
 
 
-def trace(output, script):
-    """Run one script in this process and record the repository files it opens."""
+def trace(output, script, proof_reads):
+    """Run one script and record the repository inputs of it and its verifier."""
     reads, output = set(), Path(output)
+    os.environ['RITSU_PROOF_INPUTS'] = str(proof_reads)
 
     def hook(event, arguments):
         if event == "open" and isinstance(arguments[0], (str, os.PathLike)):
@@ -303,6 +309,9 @@ def trace(output, script):
         traceback.print_exc()
     else:
         failed = False
+    reports = [json.loads(path.read_text()) for path in proof_reads.glob('*.json')]
+    for report in reports:
+        reads.update(Path(p).relative_to(ROOT).as_posix() for p in report or () if Path(p).is_relative_to(ROOT))
     files = kept()
     if failed:
         try:
@@ -311,9 +320,13 @@ def trace(output, script):
             before = {}
         explain(script, files, before if isinstance(before, dict) else {})
         return 1
+    if None in reports:
+        output.unlink(missing_ok=True)
+        print(f"Not storing a script pass: incomplete verifier inputs for {script}")
+        return 0
     commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, stdout=subprocess.PIPE, text=True).stdout.strip()
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps({"commit": commit, "files": {f: digest(ROOT / f) for f in files}}, indent=1))
+    output.write_text(json.dumps({"format": SCRIPT_FORMAT, "commit": commit, "files": {f: digest(ROOT / f) for f in files}}, indent=1))
     return 0
 
 
@@ -418,7 +431,8 @@ def select(checks, files):
 
 def main(arguments):
     if arguments[:1] == ["--trace"]:
-        return trace(*arguments[1:])
+        with tempfile.TemporaryDirectory() as folder:
+            return trace(*arguments[1:], Path(folder))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("names", nargs="*")
     parser.add_argument("--changed", nargs="?", const="", metavar="REV")

@@ -4965,3 +4965,20 @@ unexpected wakes as well as retirement; a static no-op waker would remove
 the retirement check. Targeted Linux cross-target Clippy and the scope
 regression on macOS both exited 0. Next: repeat full Checks with the fixed
 fixtures.
+
+## 2027-01-01 — Projected proof cache inputs
+
+Editing `stream/fault.rs` was not a reproducer: the runner already found it
+through `stream.rs`. A temporary TLS turn template module under a different
+name, reached only by the generated root, reproduced one reused script pass
+after editing that module. The new runner test makes that edit break the
+proof and expects exit 1; the old runner returned 0 without invoking Verus.
+The first common repair could still hit an old script key after a trace had
+been refreshed for a different template. Versioning script keys and traces
+excludes those entries without discarding the independently audited verifier
+answers. With the fix, the unchanged generated root reuses its pass and a
+module-only edit reruns the TLS checks and passes for the harmless edit.
+
+This checks cache invalidation, not any TLS protocol property. Complete proof
+results still depend on the verifier and its dependency report. Next: run
+full Checks with both layers of reuse disabled on the merged TLS and HTTP links.
