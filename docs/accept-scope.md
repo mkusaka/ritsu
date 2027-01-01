@@ -1,7 +1,17 @@
 # Who owns the work of an accepted connection?
 
-**Recommend a driver guard and one shared, timed scope per accept.** Give the
-server a way to end it from outside a blocked driver. Keep the normal call:
+**Keep the current defaults.** The proposal to cancel detached work on disconnect
+and cut connections at 900 s was withdrawn. Work a handler detaches can outlive
+its connection. `max_connection_age` stays one hour: HTTP/1.1 announces close at
+a response boundary; before native HTTP/2 becomes public it must send GOAWAY at
+that age, refuse new streams and let admitted streams finish under their existing
+limits. WebSockets are not subject to this age. This is a retirement policy,
+not a deadline for active work.
+
+The trial below remains useful for explicit opt-in limits on tasks, retained
+bytes, blocking jobs or lifetime. No default connection scope or public opt-in
+API is planned by this decision. The trial used a driver guard and one shared,
+timed scope per accept and proposed keeping the normal call:
 
 ```rust
 serve(listener, spawner, ServeConfig::default(), shutdown, handler).await?
@@ -11,8 +21,8 @@ No scope argument, separate request task or new required setting. Ordinary
 `spawner.spawn(work)` inside setup or a handler inherits the limit on the new
 core. Detaching gives up the result, not the charge. For a recoverable refusal,
 `Scope::current().unwrap().try_spawn(work)` in a served handler returns the
-unstarted future on failure. This is a proposal for migration, **not** the
-contract of today's server or of a manually driven `ServerConnection`.
+unstarted future on failure. These are trial semantics, not a migration plan
+or a contract of today's server or a manually driven `ServerConnection`.
 
 ## Control: what ends today
 
@@ -40,7 +50,38 @@ allows 5 s for cleanup (abort token cuts grace short). `running` reports
 unjoined drivers, not their escaped work. Dropping `serve` cancels without
 waiting. Bounds require a polled supervisor independent of stuck workers.
 
-## Proposed lifecycle and refusal rules
+## What is bounded today
+
+| Path | What its defaults bound |
+| --- | --- |
+| Public HTTP/1.1 | [Server phases](../crates/ritsu-http/src/server.rs) and [wait budgets](../crates/ritsu-http/src/server_wait.rs): 60 s awaiting the next request's first byte, 10 s for a partial head, and 30 s per body piece with 600 s cumulative read time and a minimum body rate. The body stopwatch excludes handler time between reads. Partial writes and flushes have 30 s stalls and a minimum response rate charged against write/flush time, not handler time. Drain is bounded separately (64 KiB/1 s). |
+| Private native HTTP/2 | [Driver](../crates/ritsu-http/src/h2/driver.rs) and [stream machine](../crates/ritsu-http-proto/src/h2/streams/machine.rs): wire idle and fixed 10 s frame, field-block, preface and SETTINGS deadlines, body and write stall/rate checks, and a separate 300 s stream age. Read and write pace use real time while demand is pending; connection age is not yet implemented. |
+| WebSocket after upgrade | The HTTP exchange ends. [WebSocket deadlines](../crates/ritsu-ws/README.md) govern its own I/O, not the total session age. |
+
+**Still open:** HTTP/1.1 has no whole-exchange or handler deadline. A handler
+can wait indefinitely without doing I/O, and a productive response with no end
+can run indefinitely. An H2 stream gets no time bound from connection age
+alone; the private driver's separate stream limit requests cancellation, not
+preemption. None of these limits ends forgotten detached work, interrupts a
+non-returning poll or running blocking job, or caps an entire upgraded session.
+See the [phase audit](http-deadlines.md#where-the-deadlines-live).
+
+## Why not a hard default cutoff?
+
+Source comparison checked 2027-01-01; dates below are commit dates. None of
+these defaults combines a hard 900 s connection cutoff with cancellation of
+independent work.
+
+| Source | What it does |
+| --- | --- |
+| Go `net/http` (2026-02-10) | [`Request.Context`](https://github.com/golang/go/blob/d90b98e65320778f3b1f99a6951ab20f04d218b3/src/net/http/request.go#L341-L357) is canceled when the client connection closes, an HTTP/2 request is canceled, or the handler returns. That is a signal, not termination of a [separately started goroutine](https://github.com/golang/go/blob/d90b98e65320778f3b1f99a6951ab20f04d218b3/src/runtime/proc.go#L5290-L5308); it must observe cancellation. [`http.Server`](https://github.com/golang/go/blob/d90b98e65320778f3b1f99a6951ab20f04d218b3/src/net/http/server.go#L2964-L3075) has phase/idle timeouts but no maximum connection age. |
+| Tokio (2026-12-20) | Dropping the [`JoinHandle`](https://github.com/tokio-rs/tokio/blob/5fb19a83dcd29e63fbd1c185c3a478607b67bd67/tokio/src/runtime/task/join.rs#L12-L36) detaches a spawned task; the handle is not its lifetime owner. |
+| grpc-go (2026-02-13) | [Age and grace](https://github.com/grpc/grpc-go/blob/782f2de44f597af18a120527e7682a6670d84289/keepalive/keepalive.go#L60-L82) default to infinity. A configured age starts [drain](https://github.com/grpc/grpc-go/blob/782f2de44f597af18a120527e7682a6670d84289/internal/transport/http2_server.go#L1217-L1229); the separate grace can force close. |
+| Tonic (2026-12-15) | [Age and grace are unset](https://github.com/hyperium/tonic/blob/37c6ece9efcdd3b3c6caf2f8ecad502c2ca0b2b9/tonic/src/transport/server/mod.rs#L146-L170). In this revision, [age alone starts graceful shutdown](https://github.com/hyperium/tonic/blob/37c6ece9efcdd3b3c6caf2f8ecad502c2ca0b2b9/tonic/src/transport/server/mod.rs#L974-L990); with grace set, the age timer instead force-closes at age plus grace without itself starting drain at age ([dispatch](https://github.com/hyperium/tonic/blob/37c6ece9efcdd3b3c6caf2f8ecad502c2ca0b2b9/tonic/src/transport/server/mod.rs#L1034-L1047)). |
+| Envoy (2026-01-13) | [`max_connection_duration`](https://github.com/envoyproxy/envoy/blob/6d9bb7d9a85d616b220d1f8fe67b61f82bbdb8d3/api/envoy/config/core/v3/protocol.proto#L323-L328) is unset by default. On an HTTP/2 connection, configured expiry [starts drain](https://github.com/envoyproxy/envoy/blob/6d9bb7d9a85d616b220d1f8fe67b61f82bbdb8d3/source/common/http/conn_manager_impl.cc#L779-L805), with a [shutdown notice before the final GOAWAY](https://github.com/envoyproxy/envoy/blob/6d9bb7d9a85d616b220d1f8fe67b61f82bbdb8d3/source/common/http/conn_manager_impl.cc#L1676-L1682). |
+| nginx (2026-02-04) | [`keepalive_time`](https://github.com/nginx/nginx/blob/1f57d8dc9d386b46ba7e156e25345b70843e7f55/src/http/ngx_http_core_module.c#L3894-L3895) defaults to one hour. Its [HTTP/1 check disables reuse](https://github.com/nginx/nginx/blob/1f57d8dc9d386b46ba7e156e25345b70843e7f55/src/http/ngx_http_core_module.c#L1354-L1364); HTTP/2 [checks while admitting a new stream](https://github.com/nginx/nginx/blob/1f57d8dc9d386b46ba7e156e25345b70843e7f55/src/http/v2/ngx_http_v2.c#L1323-L1361) and sends GOAWAY after admitting that stream, rather than timing out transfers. |
+
+## Trial lifecycle and refusal rules (not defaults)
 
 1. Keep the permit and create the owner immediately after accept, before setup.
    Move the guard into the driver future **before** admission, not on first
@@ -150,8 +191,8 @@ cargo +stable test --locked -p ritsu-core-proto --lib accepted_
 cargo +stable test --locked -p ritsu-core-proto --features test-clock --lib --test task_cost connection_ -- --nocapture
 ```
 
-Before adoption implement and test the outer wait, drain/permit transfer,
-protocol and job hooks above on the migrated server. Race admission against
+If an opt-in form is pursued, implement and test the outer wait, drain/permit
+transfer, protocol and job hooks it needs on the migrated server. Race admission against
 expiry and shutdown, check charge conservation and no post-seal entry, and
 exercise long transfers, reset, upgrade and reconnect under saturation. Reject
 on escaped work, early refund or starvation even if the performance gates pass.
