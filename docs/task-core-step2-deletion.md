@@ -15,6 +15,12 @@ before removing the old input. A missing successor is a coverage gap, not a pass
   the second worker. It checks join before and after cleanup and worker
   survival. This is a wake-driven migration, not a proof of every steal or
   the retired fixed driver's lookup and affinity contract.
+- `shutdown_joins_worker_after_cleanup_and_join_publication` checks one
+  real sealed roll: it keeps the task listed and the join pending during
+  destruction, observes cancellation while the join waker is held, and
+  checks that external shutdown only returns after that worker leaves.
+  Together with the outside-thread retirement tests this covers native
+  orderings; it does not replace the fixed universal temporal proof.
 
 ### Fixed runtime — 2,338 whole-file lines
 

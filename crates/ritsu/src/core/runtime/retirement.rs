@@ -379,6 +379,54 @@ fn migrated_task_delivers_hostile_callbacks_on_its_new_worker() {
 }
 
 #[test]
+fn shutdown_joins_worker_after_cleanup_and_join_publication() {
+    struct WakeGate(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+    impl Wake for WakeGate {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+            self.1.lock().unwrap().recv_timeout(LONG).unwrap();
+        }
+    }
+    within(|| {
+        let runtime = Builder::new(1).build().unwrap();
+        let spawner = runtime.spawner();
+        let (send, polled) = mpsc::channel();
+        let (cleaning, in_drop) = mpsc::channel();
+        let (finish_drop, drop_resume) = mpsc::channel();
+        let guard = OnDrop(Some(move || {
+            cleaning.send(()).unwrap();
+            drop_resume.recv_timeout(LONG).unwrap();
+        }));
+        let mut handle = runtime.spawn(async move {
+            let _guard = guard;
+            send.send(()).unwrap();
+            pending::<()>().await;
+        });
+        polled.recv_timeout(LONG).unwrap();
+        let (wake_started, in_wake) = mpsc::channel();
+        let (finish_wake, wake_resume) = mpsc::channel();
+        let waker = Waker::from(Arc::new(WakeGate(wake_started, Mutex::new(wake_resume))));
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut handle).poll(&mut cx).is_pending());
+        let (done, joined) = mpsc::channel();
+        let closer = thread::spawn(move || done.send(runtime.shutdown(LONG)).unwrap());
+        in_drop.recv_timeout(LONG).unwrap();
+        assert!(Pin::new(&mut handle).poll(&mut cx).is_pending());
+        assert!(spawner
+            .shared()
+            .with(0, |roll| roll.iter().count() == 1 && !roll.is_done()));
+        finish_drop.send(()).unwrap();
+        in_wake.recv_timeout(LONG).unwrap();
+        assert!(block_on(handle).unwrap_err().is_cancelled());
+        assert_eq!(joined.try_recv().err(), Some(mpsc::TryRecvError::Empty));
+        finish_wake.send(()).unwrap();
+        joined.recv_timeout(LONG).unwrap().unwrap();
+        closer.join().unwrap();
+        assert!(spawner.shared().with(0, |roll| roll.is_done()));
+    });
+}
+
+#[test]
 fn a_shutdown_waits_for_the_thread_that_destroys_the_last_task() {
     within(|| {
         let runtime = runtime();
