@@ -397,6 +397,22 @@ by a median 0.0037 per reply and eventfd writes were effectively unchanged
 (prediction: +0.10 each). Removing the cut did not fix ARM64 burst CPU.
 Do not select a replacement on these results.
 
+The [help-only retry](https://github.com/mkusaka/ritsu/actions/runs/53184685204)
+passed all six jobs. Median first-help p99 was 11.120 → 11.103 ms on x86-64
+and 11.600 → 11.973 ms on ARM64 (unchanged → immediate). Series p99 was
+1.076 → 1.073 ms and 1.117 → 1.122 ms. The highest per-host one-CPU held p99
+was 1.997 ms with immediate calls, below 3 ms; all 200 short tasks per arm
+and host ran. This covers neither the half-CPU gate nor the local-alarm
+trial. The latter still needs a deadline-safe design and its own replay.
+
+No product code or proof changed. Making the immediate arm a candidate
+would require relinking the delivery source guards and removing the
+now-unused held attendance proof step without dropping its replacement
+coverage. The park, queue ownership and post-nap patrol invariants do not
+need a new rule from this pilot. The [one-worker ARM64 depth
+calibration](#depth-reviews-and-small-loads) is integrated for the next
+attempt; attempt 1 keeps its original verdict.
+
 ### Rule of the free runners
 
 Set on 2027-01-01 before any run of the second candidate, for condition 2, depth, tail, burst after
