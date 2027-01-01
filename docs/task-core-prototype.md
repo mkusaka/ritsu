@@ -171,6 +171,178 @@ cause:** spawn, each wake and the end took the lock of the queue, although no ot
 touch such a task. Now they use a queue of the worker without a lock, and only a wake from another
 thread takes it.
 
+#### Task cell comparison, 2027-01-02
+
+**Keep typed rights.** Three sites are not a Rust minimum. Two compiled in one allocation
+at the same rounded counts, but only by moving the Sync implementation. Neither safe
+handoff passed the cost screen. The other single-allocation shortcut lost a destructor.
+None went to server timing. These are independent, rejected experiments, not supported
+build modes; do not apply their patches to a release or infer proof coverage for them.
+
+**Control:** `24c3defc`, ordinary Send tasks. The three sites are not the whole safety
+argument. `task/cell.rs:39–61` allows `Send` but not necessarily `Sync` payloads: it is
+only the container that can be shared. `Owned::new` does not check uniqueness itself.
+The callers in `task/rights.rs` grant access after Begin and end it before Pause or Finish;
+`task/word.rs:25–43` supplies the SeqCst handoff. A waker aliases the Arc, not the future:
+`task.rs:394–403` touches the word and schedules only on the idle edge. Neither a wake
+nor cancellation during poll can acquire a second stage. Never turn that into a shared
+reference to the stage to inspect its tag. `UnsafeCell` permits mutation through a shared
+container, not two mutable references to the payload. A suspended future can still borrow
+its own fields; the `!Unpin` case depends on Rust's pin and alias rules, not just the
+address staying equal. See Rust 1.101 `core/src/marker.rs:920–933,1021–1034` and the
+similar poll in Tokio 1.55.0 `runtime/task/core.rs:365–376`.
+
+The Arc never unwraps the stage. Poll and clearing it have separate unwind boundaries
+(`task.rs:180–196,358–370,454–466`). Assignment drops in place and installs Empty even
+on unwind; only a finished output is moved out. The poll panic wins if drop also panics.
+This is not protection from two panics during a single unwind. Nor is Finish the only
+possible destructor: a detached task made directly with `task::new`, outside the runtime
+roll, may lose its last waker while pending. The last Arc must then drop the live future
+in place, possibly on another thread. See `the_last_waker_drops_an_unregistered_future_in_place`
+in [task_history.rs](../crates/ritsu-core-proto/tests/task_history.rs). This review and
+that test do not prove unwinding, provenance, Arc lifetime or eventual reclamation.
+
+`a_mutable_self_borrow_survives_a_wake_and_worker_change` also keeps a real `&mut`
+into a Send but non-Sync async state across a self-wake and resumes on another thread.
+Both tests passed on the control under strict-provenance Miri with Stacked and Tree
+Borrows. A rustc 1.101 `-O --emit=llvm-ir` probe incrementing field zero through
+`&mut (u32, PhantomPinned)` lacked the `noalias` parameter attribute seen with
+`&mut (u32, ())`. This is compiler evidence, not a guarantee for every `!Unpin` type.
+
+**Screen fixed before running:** keep the public API, one ordinary allocation and the
+existing correctness checks. Compare small sleeper bytes and task work with a 10% budget;
+only a viable reduction in trusted code goes to free-host timing (10% task, 3% server).
+Counts cannot pass a timing gate. One Linux ARM64 container on a development Mac,
+official rustc 1.101.0 `4fe83d837`, Valgrind 3.24.0, `proto-lazy`. No elapsed times.
+Use a fresh archive per arm, not an extra backend in the runtime. On Linux:
+
+```sh
+out=$(mktemp -d)
+git archive d13c00e3 | tar -x -C "$out"
+cd "$out"
+# Apply one trial here, or none for the control.
+CARGO_INCREMENTAL=0 RUSTUP_TOOLCHAIN=1.101.0 python3 perf/task-cell/count.py
+cargo +1.101.0 test --locked -p ritsu-core-proto --no-fail-fast \
+  --test task_history --test runtime --test task_cost -- --test-threads 1 --nocapture
+```
+
+[Counts](https://github.com/mkusaka/ritsu/blob/d13c00e3/perf/task-cell/count.py): live allocator bytes per trivial sleeper from
+`counts memory proto`; median RSS growth over 999,000 tasks in three `bench` processes
+(range in parentheses). Cold allocations from `spawn_and_join_costs` with its small test
+header, not runtime RSS. Each work pair is **spawn-1 / yield-1**. Subtract 10,000 from
+20,000 operations inside one worker. Ir includes userspace libraries; RMW counts only
+executed read-modify-write instructions in the executable, not plain atomic loads,
+stores or fences. Round to the nearest operation. A second control gave 2,130 / 394 Ir
+and 32 / 7 RMW too. These are not the x86-64 binaries of 0165.
+
+| Arm | Own unsafe sites | Live B | RSS B | Allocations | RMW | Ir |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Typed rights | 3 | 112.8 | 129.3 (129.1–129.3) | 1 | 32 / 7 | 2,130 / 394 |
+| Concrete box | 2 | 120.8 | 144.7 (144.6–144.7) | 2 | 32 / 7 | 2,337 / 395 |
+| Proof PCell (missed drop) | 1 | 112.8 | 128.7 (128.6–132.3) | 1 | 32 / 7 | 2,121 / 394 |
+| Mutex take and restore | 0 | 136.8 | 161.7 (161.4–162.2) | 2 | 48 / 11 | 2,704 / 488 |
+| AtomicCell pointer | 2 | 112.8 | 129.3 (128.7–130.4) | 1 | 32 / 7 | 2,130 / 394 |
+| Atomic box take | 0 | 144.8 | 162.3 (161.8–162.4) | 2 | 45 / 9 | 2,607 / 419 |
+
+**0454 — Box only the future.** `git apply perf/task-cell/boxed.patch`. Expected a
+second allocation, ≥16 B more resident, unchanged RMW and ≤10% extra turn instructions.
+The resident gap was 15.4 B, just below the prediction but **11.9%** above control.
+`Pin<Box<F>>` moves without moving `F`; it needs no dyn metadata in the stage. Both
+cell sites stay. Pin creation moves to std (`alloc/src/boxed.rs:2121`), not a new crate.
+`task_cost` rejected two allocations (73 B versus 72 B requested); the other five tests,
+23 runtime tests, two original histories, 11 rights tests and eight Loom tests passed.
+No claim that boxing alone costs the three extra RMW of 0165.
+
+**0455 — Compile the proof cell.** In the archive run `python3 perf/task-cell/pcell.py`,
+then `cargo +1.101.0 fetch` both at the root and with `--manifest-path perf/baseline/Cargo.toml`
+to resolve the experiment-only vstd dependency. This compiles the actual cell module
+from `proofs/task_rights.rs:124–246`, retaining the real address comparison. Expected
+erasure to leave the same work but not close the trust boundary. The first extraction
+lacked the ghost `View` and replacing the model cell broke model builds. Keeping that
+view and the instrumented model cells compiled on stable with unused ghost warnings.
+Native counts were close, **not a demonstration of identical code**. The baseline lock
+gained 15 packages. No production dependency changed.
+
+The 23 runtime and six cost tests passed, but the last-waker test saw **zero drops
+instead of one**. In [vstd at fb52791](https://github.com/verus-lang/verus/blob/fb52791/source/vstd/cell/pcell.rs#L44-L51),
+`ManuallyDrop` suppresses implicit destruction. Four relevant unsafe sites are now in
+vstd: unconditional Send and Sync, borrow and borrow_mut (lines 92–94, 163, 179).
+Permissions are erased; ordinary Cargo does not check that the caller has one. The proof
+transfers permissions, but does not recover one at final Arc release. `into_inner` would
+also move a live pinned future. Require a verified in-place finalizer including abandoned
+and unwind paths, not an assumed token. Reject even if timing were free.
+
+**0456 — Take a concrete box under a short lock.** `git apply perf/task-cell/mutex.patch`.
+Keep the word and rights. After Begin the runner replaces the stage with Empty and owns
+the pinned box locally; no mutex spans a poll, user drop or waker callback. A racing wake
+sets QUEUED while RUNNING prevents a second runner. On Pending put the box back **before**
+Pause, so either the runner requeues or a later wake sees it. Cancellation, readiness and
+panic instead consume it before publishing the result. Keeping the box just in the queue
+entry misses the idle state: there is then no entry and any of many wakers may win.
+Expected two allocations and >10% extra RMW. The allocation test failed (89 B requested);
+the other five cost, 23 runtime, three history, 11 rights and eight Loom tests passed.
+The price was 25% more resident memory and four extra RMW per turn, not a better 0165.
+
+Count unsafe sites on the **native Send path**, not whole libraries or model substitutes.
+The box relies on two std pin operations (creation above and reborrow at `core/src/pin.rs:1418`).
+The mutex replaces our sharing and dereference with std's checked guard. In 1.101
+`std/src/sync/poison/mutex.rs` the relevant sites are Send/Sync for Mutex, Sync for its
+guard, unsafe lock body and guard constructor, mutable dereference and unlock on drop
+(lines 238, 257, 297, 497, 725, 742, 750). These seven sites and the two pin sites are
+not a transitive count of the allocator, platform lock or other shared dependencies.
+
+**0457 — Move only Sync.** `git apply perf/task-cell/pointer.patch` adds a direct
+experiment dependency on crossbeam-utils 0.8.23, already in both lockfiles. Predicted
+no extra bytes or RMW; counts agree. The 23 runtime, three history and six cost tests
+passed. `AtomicCell::as_ptr` is safe but gives no exclusive access. Nothing calls its
+atomic update methods here. Three relevant unsafe sites in `src/atomic/atomic_cell.rs`
+are the Send and Sync impls (47–48) and in-place drop (346–347); the raw borrow and
+pin are still ours. The model keeps the original instrumented cell. This is a real
+two-site, one-allocation build but **relocation, not a stronger invariant**. Do not add
+a production dependency and a second model adapter for it.
+
+**0458 — Lock-free future slot.** `git apply perf/task-cell/atomic.patch`. Same extra
+experiment dependency as 0457. The runner takes `Option<Pin<Box<F>>>` out of an
+`AtomicCell` and puts it back only on Pending, with exactly the wake rule of 0456.
+A compile-time assertion requires a lock-free slot. No spin for an empty slot: that
+would violate the right and aborts instead. This does not make the whole task lock-free.
+Output and waker still use short mutex sections. Besides the box and mutex sites above,
+count five in AtomicCell: the three of 0457 and the call and implementation of
+`atomic_swap` (195, 1141). `store` swaps too because the box needs drop (171–174).
+The model substitute uses a mutex, not evidence for the native exchange.
+
+Predicted two allocations, ≥16 B extra resident, 9 turn RMW and >10% more spawn work.
+The allocation test failed (97 B requested); the other five cost, 23 runtime and three
+history tests passed. Compared with 0456, the turn saved two RMW but the dedicated slot
+added eight live bytes. Compared with control, turn instructions rose only 6% but spawn
+instructions rose 22% and RSS 26%. This beats 0165 on **turn RMW alone** (9 vs 10);
+there is no claim of a cross-architecture speedup.
+
+**What would remove the remaining trust?** A shared address, an exclusive borrow and
+pinning through destruction are three different requirements. With today's layout the
+future shares an Arc with arbitrary wakers and the handle. `Pin<Arc<dyn …>>` preserves
+an address but does not yield `Pin<&mut …>`; `Arc::get_mut` needs uniqueness even
+against weak references. `pin-project-lite` 0.2.19 can project an already exclusive pin
+(`src/lib.rs:1152–1160`), not create it from a shared Arc. `pin!` on a poll-local value
+ends too early. Requiring `F: Unpin` would exclude ordinary async blocks.
+
+Rust 1.101 compile probes: `SyncView` (formerly Exclusive) is stable and projects a
+mutable pin, but needs one first; `&SyncView<T>` cannot yield `&mut T` (E0596).
+`Pin<Arc<T>>::as_mut` failed (E0599). `UnsafePinned`, `SyncUnsafeCell`, `Mutex::data_ptr`
+and `ThinBox` are unstable (E0658). Even `UnsafePinned` exposes raw access, not a checked
+poll permit. A thin box still has to live somewhere. A small audited crate could hide
+these sites, but must own the right constructors, handoff and final release too or it
+merely exports the same assumptions.
+
+The best case for paying for the safe box is that a future mistake in the word protocol
+need not create aliased mutable references, and a forgotten waker retains less memory
+after completion. That matters more than CPU. Yet 0165 was one design, not a lower
+bound: the box alone did not increase turn RMW, and changing the handoff changed them
+again. Reopen for a safe, pinned shared slot that checks or proves unique access and
+in-place cleanup on **every** exit, or storage that amortizes the second allocation
+without reusing an address still held by a waker. There is no evidence here that Rust
+forbids such a design, or that stabilizing a raw pointer API alone would provide it.
+
 ### Pins in Verus
 
 Tried with 0.2026.12.20.7c69201 on 2026-12-29:

@@ -266,6 +266,11 @@ Not everything here should be built. An idea fits if the answer to each question
 5. Is the ordinary case at most 3% worse?
 6. Does it replace a mechanism, or stand apart from the others? One more rule in the scheduler has to remove another one.
 
+Count the obligations, not just `unsafe` blocks. When a proof replaces a storage type,
+check implicit destruction as well as explicit transitions. In the [task cell trial](task-core-prototype.md#unsafe-code-and-its-alternatives)
+the proof cell had the same allocation and atomic counts but did not destroy a pending
+future at last release. Boxing alone and locking the transfer had different costs.
+
 **Take.** They fit as they are, and touch the scheduler little or not at all.
 
 | Order | Idea | From | Decided by |
