@@ -52,6 +52,24 @@ fn recover<F: Future<Output = Token>>(error: SpawnError<F>, kind: SpawnErrorKind
 }
 
 #[test]
+fn rejected_non_sync_future_reports_a_boxed_kind() {
+    fn submit(runtime: &Runtime) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let state = std::cell::Cell::new(42);
+        runtime
+            .spawn(async move { state.get() })
+            .map_err(|e| e.kind())?
+            .detach();
+        Ok(())
+    }
+
+    let runtime = Runtime::new(1, 1).unwrap();
+    let _held = runtime.spawn(pending::<()>()).unwrap();
+    let err = submit(&runtime).unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&SpawnErrorKind::Full));
+    assert_eq!(err.to_string(), "every eligible worker is at capacity");
+}
+
+#[test]
 fn every_rejection_returns_the_unstarted_future() {
     for start in runtimes::both() {
         let rt = start(2, 1).unwrap();

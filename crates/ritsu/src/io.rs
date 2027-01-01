@@ -101,8 +101,9 @@ impl TcpListener {
     /// Bind to an address and start to listen. Does not wait. Port 0 lets the
     /// system choose, see [`local_addr`](Self::local_addr).
     ///
-    /// This uses the settings of [`std::net::TcpListener::bind`]. `SocketBuilder`
-    /// offers others, such as a longer queue of waiting connections.
+    /// Unlike Tokio's bind, this takes one resolved address and does no name
+    /// lookup. It uses the settings of [`std::net::TcpListener::bind`].
+    /// [`SocketBuilder`] offers others, such as a longer queue of waiting connections.
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
         Async::<std::net::TcpListener>::bind(addr).map(Self)
     }
@@ -167,7 +168,8 @@ impl TcpStream {
         }
         Self::connect_any(&addresses, per_attempt).await
     }
-    /// Connect to an address. The system decides how long it tries, often more than
+    /// Connect to a resolved address. For a hostname and port use
+    /// [`Self::connect_host`]. The system decides how long it tries, often more than
     /// a minute, so wrap this in [`timeout`](crate::time::timeout). Dropping the future closes the socket,
     /// but the peer may already have seen the connection.
     pub async fn connect(addr: SocketAddr) -> io::Result<Self> {

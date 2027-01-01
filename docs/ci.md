@@ -1,8 +1,8 @@
 # What CI runs
 
-Every required check is a suite of [scripts/check.sh](../scripts/check.sh), so
-`bash scripts/check.sh NAME` repeats it on your machine. The Checks workflow
-decides which suites a commit can affect and groups them by setup and duration.
+Most required checks are suites of [scripts/check.sh](../scripts/check.sh), so
+`bash scripts/check.sh NAME` repeats them. The Checks workflow decides which
+suites a commit can affect and groups them by setup and duration.
 
 | Job | What it does |
 | --- | --- |
@@ -11,9 +11,10 @@ decides which suites a commit can affect and groups them by setup and duration.
 | One job for several suites | [Runs](../scripts/ci-run.py) them all, even if one fails, and reports each by name |
 | `windows` | Clippy and tests on Windows, plus a build check for all `ritsu-compat` features |
 | `api` | [Informational public API comparison](#public-api), outside the suite queue and pass cache |
+| `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 
-A page in docs normally ends with `quick`. The other jobs wait only for the
-decision. A failure of a quick check does not stop them. The grouped suites live in
+A page in docs normally selects only `quick` among the suites. The Mini-Redis
+jobs run independently; suite jobs wait for selection, not for `quick` to pass. The grouped suites live in
 [suites.yml](../.github/workflows/suites.yml), which only the Checks workflow
 calls.
 

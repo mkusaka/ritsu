@@ -5745,6 +5745,23 @@ under RC11 and IMM; both weakened controls reported stale values in
 The original fixed inputs remain. The next open question is how the final
 wake policy guarantees the fair visits assumed by the driver cut.
 
+## 2027-01-02 — Mini-Redis application port
+
+Ported the pinned upstream default application to the present Ritsu core.
+The [comparison](mini-redis-port.md) records eight ranked findings: native
+adds 106 production code lines and compat adds 73, without changing a Ritsu
+crate. In particular, a rejected `Send` handler future need not be `Sync`,
+and the TTL fixture must scope both worker tasks that read its clock.
+
+On macOS arm64 with stable 1.101.0, all-target checking and Clippy passed
+both variants. Targeted tests passed for TTL, subscribed/idle shutdown, and a
+16 KiB frame with pipelined commands on both arms, and blocking hostname
+resolution on native. Linux Checks runs the full upstream suite and the
+added cases for both arms. This is functional evidence, not a proof or timing
+result. It depends on OS loopback, the present scheduler and the locked
+libraries. Next: run the same suite on the signature-preserving core switch;
+review rejection diagnostics before freezing the API.
+
 ## 2027-01-02 — Record the core replacement trials
 
 Keep the fixed runtime. [Stage 1](task-core-swap-checks.md#stage-1-attempt-1-no-replacement)
@@ -5775,3 +5792,14 @@ eight obligations and rejects both early publication and returning the
 output without clearing its cell. Its boundary is runtime ownership and
 logical departure, with an OS join only on the no-deadline path. Fair user
 callbacks and polling remain premises, as does native wake delivery.
+
+## 2027-01-02 — Mini-Redis migration follow-up
+
+After merging `82d49303`, the named native flood trial failed: two command
+replies arrived before a queued publication. The subscription loop now
+switches first poll after each completed command or publication; the
+[two-frame regression](mini-redis-port.md#follow-up) passes on both arms.
+The boxed rejection test also passes: it keeps the typed cause without
+requiring the submitted future to be `Sync`. These are loopback and API
+checks, not fairness or scheduling proofs. Sustained-load latency and the
+replacement core remain unmeasured.

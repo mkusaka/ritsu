@@ -28,7 +28,9 @@ Version 1.0 is done when all of these hold:
 - The main invariants are proved, and the assumptions that remain are published.
 - Known attacks on the protocols, and vulnerabilities fixed in comparable
   runtimes and libraries, are checked against Ritsu. None that applies is open.
-- A long soak has passed, and a real application runs on Ritsu.
+- A long soak has passed, and a real application runs on Ritsu. The
+  [Mini-Redis port](mini-redis-port.md) exercises the present core; repeat its
+  tests on the replacement before relying on it for that core.
 
 ## Phases
 

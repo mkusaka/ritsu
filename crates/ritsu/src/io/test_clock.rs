@@ -332,8 +332,18 @@ impl TestClock {
 
     /// Make this the current clock during every poll of a future, on whichever
     /// thread it runs. Use it for tasks on [crate::Runtime] workers. Tasks
-    /// spawned by the future need their own scope. Dropping it drops the inner
-    /// future.
+    /// spawned by the future need their own scope; there is no runtime-wide
+    /// pause as in Tokio. Put a test watchdog outside the scope so it still
+    /// expires in real time. Dropping the scope drops the inner future.
+    ///
+    /// ```
+    /// use ritsu::{time::{self, TestClock}, Runtime};
+    ///
+    /// let runtime = Runtime::new(1, 4).unwrap();
+    /// let clock = TestClock::new();
+    /// let task = runtime.spawn(clock.scope(async { time::now() })).unwrap();
+    /// assert_eq!(runtime.block_on(task).unwrap(), clock.now());
+    /// ```
     pub fn scope<F: Future>(&self, future: F) -> impl Future<Output = F::Output> {
         let clock = self.clone();
         async move {
