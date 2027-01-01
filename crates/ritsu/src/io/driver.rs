@@ -22,7 +22,14 @@ pub struct Async<T: AsFd>(Io<T>);
 impl<T: AsFd> Async<T> {
     /// Set nonblocking mode and register in the current driver, if any.
     pub fn new(source: T) -> io::Result<Self> {
+        #[cfg(not(miri))]
         rustix::io::ioctl_fionbio(&source, true)?;
+        #[cfg(miri)]
+        {
+            use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+            // Miri's ioctl shim rejects rustix's erased variadic pointer.
+            fcntl_setfl(&source, fcntl_getfl(&source)? | OFlags::NONBLOCK)?;
+        }
         Self::from_nonblocking(source)
     }
 

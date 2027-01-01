@@ -156,6 +156,10 @@ impl Stock {
 
     /// As [`Self::collect`]. Nothing means that all parts were empty at one moment.
     fn collect_or_prove(&self) -> usize {
+        if let [only] = self.parts.as_ref() {
+            // One checked predecessor is already a snapshot of the whole stock.
+            return only.clear(false);
+        }
         let mut before = None;
         loop {
             let found = self.collect();

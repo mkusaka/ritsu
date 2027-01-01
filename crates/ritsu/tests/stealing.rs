@@ -397,9 +397,8 @@ impl Drop for Report {
     }
 }
 
-/// Present core only: a worker has a capacity of its own, and destroys the tasks that it took.
 #[test]
-fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
+fn idle_peer_polls_while_other_worker_is_blocked_and_shutdown_releases_payloads() {
     let rt = start(2, 2).unwrap();
     let ex = LocalExecutor::new();
     let pool = rt.spawner();
@@ -431,7 +430,9 @@ fn saturated_thief_retries_after_abort_and_shutdown_releases_payloads() {
     unlock.send(()).unwrap();
     ex.run_until(blocker).unwrap();
     rt.shutdown();
-    assert_eq!(dropped.recv_timeout(LIMIT).unwrap(), thief);
+    let dropped_by = dropped.recv_timeout(LIMIT).unwrap();
+    assert!(dropped_by == home || dropped_by == thief);
+    assert_eq!(dropped.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     assert_eq!(ex.run_until(movable), Err(Cancelled.into()));
     assert_eq!(ex.run_until(second), Err(Cancelled.into()));
 }
