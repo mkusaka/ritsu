@@ -13,7 +13,7 @@ use ritsu::{
     future::{either, Either},
     io::{AsyncRead, AsyncWrite},
     stream,
-    time::timeout,
+    time::{self, timeout},
 };
 use std::{
     collections::VecDeque,
@@ -95,7 +95,7 @@ impl Upload {
             }
         }
         if self.failure.is_some() {
-            self.ended = Some(ritsu::time::now());
+            self.ended = Some(time::now());
         }
     }
 
@@ -149,7 +149,7 @@ impl Upload {
         if !out.is_empty() {
             self.queue.push_back(Arc::new(out));
         } else if self.is_over() {
-            self.ended = Some(ritsu::time::now());
+            self.ended = Some(time::now());
         }
         Ok(())
     }
@@ -205,7 +205,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
     read: bool,
     write_timeout: Duration,
 ) -> Result<Option<usize>, Error> {
-    let mut moved = Instant::now();
+    let mut moved = time::now();
     let mut slice = SLICE;
     loop {
         checkpoint().await;
@@ -226,7 +226,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                 next.await
             };
             upload.accept(piece)?;
-            moved = Instant::now();
+            moved = time::now();
             continue;
         }
         // Without queued data, the stream still has to be flushed.
@@ -241,7 +241,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                     return Ok(Some(filled?));
                 }
             }
-            let left = write_timeout.saturating_sub(moved.elapsed());
+            let left = write_timeout.saturating_sub(time::now().saturating_duration_since(moved));
             let hold = slice.min(left);
             slice = (slice * 2).min(MAX_SLICE);
             if left.is_zero() {
@@ -270,7 +270,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
             match written {
                 Ok(_) if data.is_none() => {
                     if upload.is_over() {
-                        upload.ended = Some(ritsu::time::now());
+                        upload.ended = Some(time::now());
                     }
                 }
                 written => upload.settle(written),
@@ -279,7 +279,7 @@ pub(crate) async fn receive<S: AsyncRead + AsyncWrite>(
                 io.forget_flush();
             }
             *reading = false;
-            moved = Instant::now();
+            moved = time::now();
             slice = SLICE;
             // Do not let a fast upload hold back an answer.
             if read && !upload.is_over() {
