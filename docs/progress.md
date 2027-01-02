@@ -6123,3 +6123,22 @@ conversion and compiler. Review the unsafe adapters before any adoption.
 The later compatibility backport scopes the test clock and sequences
 SETTINGS; it is not part of the measurements. Next: can fewer exclusive
 visits preserve helper visibility, and what explains the Xeon stratum?
+
+## 2027-01-03 — Exclusive queue visits on the shared moving base
+
+**Stop after two rejections.** [One free N2](tokio-burst-gap.md#round-five-fewer-visits-still-over-budget),
+`prototype.yml` at `0aa45dda`, `groups=[]`, `checks=false`,
+`replacement_pilot=tokio-visits`. Against `853ea328`, pruning inspections
+removed 1.264 / 1.211 visits per burst reply at 64 / 1,000 connections.
+Also selecting during transfer removed 1.550 / 1.484 and cut RMW attempts
+by 3.027 / 3.429. Both still missed present CPU at both depths, despite
+held p99 ≤2.004 ms, no losses and ≤2.106 calls/sleep. No x86 or paid run.
+The earlier preference trial had already saved only 0.6% despite cutting
+worker changes by 80%. No preference rerun or production change.
+
+`BASELINE_RUST=stable python3 perf/tokio_visits.py --check` with 1.101.0
+and rust-src: native suites passed on both patches. Shuttle explored 823
+recheck and 71,489 transfer schedules and rejected both planted faults.
+The cuts use actual queue and sleep operations, not the complete runtime.
+They do not address candidate 3's timer-attendance hole. Open: why did
+similar visit savings reduce CPU only at the smaller depth?

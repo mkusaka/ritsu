@@ -1,6 +1,11 @@
 # ARM64 burst CPU with two work-sharing runtimes
 
-**Keep the present core.** On the [moving base](#round-four-where-the-cpu-goes),
+**Keep the present core.** [Reducing queue visits](#round-five-fewer-visits-still-over-budget)
+by about 31% got within the Tokio limit at 64 connections on one ARM64
+host, but neither prototype met the present CPU limit at either depth.
+At 1,000 both cost more than the unchanged moving base.
+
+On the [moving base](#round-four-where-the-cpu-goes),
 user instructions cost more cycles, especially at shared atomic helpers.
 Pinning connections saved 18.5% CPU at 64 connections but raised echo p99
 24% and left a short pinned task waiting 100 ms at p99. Tokio moves work
@@ -24,6 +29,119 @@ user cycles. Disabling regular help removed the switch excess but left
 [equal builds](#equal-arm64-targeting), [sampled functions](#where-user-cycles-land)
 and a [portable pilot](#portable-pilot-results).
 They use new hosts, not one additive breakdown.
+
+## Round five: fewer visits, still over budget
+
+**Reject B1 and B2.** On one free Neoverse N2, neither met the 1.03×
+present limit at either depth. At 1,000 connections **all ten paired
+rounds** missed it for each prototype. Taking the largest of the four CPU
+ratios per design, B1 is closer: **1.15215×** present at 1,000, **12.21
+percentage points** over the limit. It would need another **10.60%** cut
+there (`1 − 1.03 / 1.15215`), or a median paired excess of 1.457 µs/reply
+above the allowed CPU. B2 needs 10.81%. Even the unmodified base has a
+smaller worst miss (10.45 points). No x86-64 or paid pilot after that
+rejection; the x86-64 limit is untested. No third trial or limit change.
+
+[Screen 53336067419](https://github.com/mkusaka/ritsu/actions/runs/53336067419)
+at `0aa45dda`, `prototype.yml`, `groups=[]`, `checks=false`,
+`replacement_pilot=tokio-visits`. Shared base `853ea328`, two workers,
+Rust 1.101.0 (`4fe83d837`), Tokio 1.55.0. Server CPUs 0–1 and client
+2–3 on different physical cores. [B1](../perf/visits-b1.patch) skips a
+speculative inspection and the unused end-of-patrol check. [B2](../perf/visits-b2.patch)
+also selects a task while depositing a steal. Both patches apply only to
+the archived moving prototype. A and A+B were [not repeated](#round-five-before-implementation).
+
+### Paired CPU and echo latency
+
+Each absolute column is the median of ten starts. Each ratio is the median
+of **within-round ratios**, not a quotient of the displayed medians. CPU is
+`usage_usec / replies` in the server cgroup; summed thread CPU differed by
+less than 0.0018 µs/reply. Echo p99 is measured from scheduled arrival.
+
+| Connections | Arm | CPU µs/reply | CPU / present | CPU / Tokio | CPU / moving | p99 µs | p99 / moving |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | Present | 11.211 | 1.0000 | 0.9457 | 0.8814 | 43.00 | 0.9655 |
+| 64 | Tokio | 11.888 | 1.0574 | 1.0000 | 0.9281 | 47.35 | 1.0625 |
+| 64 | Moving | 12.737 | 1.1345 | 1.0775 | 1.0000 | 44.05 | 1.0000 |
+| 64 | B1 | 12.358 | 1.1109 | 1.0561 | 0.9786 | 43.50 | 0.9714 |
+| 64 | B2 | 12.065 | 1.0895 | 1.0278 | 0.9563 | 43.25 | 0.9764 |
+| 1,000 | Present | 12.137 | 1.0000 | 0.9305 | 0.8889 | 51.20 | 1.0339 |
+| 1,000 | Tokio | 13.174 | 1.0747 | 1.0000 | 0.9485 | 55.70 | 1.1128 |
+| 1,000 | Moving | 13.860 | 1.1250 | 1.0543 | 1.0000 | 49.50 | 1.0000 |
+| 1,000 | B1 | 13.920 | 1.1521 | 1.0485 | 1.0293 | 51.05 | 1.0279 |
+| 1,000 | B2 | 13.933 | 1.1548 | 1.0530 | 1.0150 | 50.30 | 0.9971 |
+
+B2's best cell, 64, saved 4.37% against moving (nine of ten starts cheaper)
+and cleared Tokio by only 0.22 points. It still missed present by 5.95
+points, or 0.654 µs/reply above the limit by paired differences. At 1,000,
+only four B2 starts beat moving; B1 beat it in three. The 0.26-point
+separation of their worst ratios is not evidence of a reliable ranking.
+The single host suffices to stop, not to estimate fleet-wide effects.
+
+### Exclusive queue visits and exact RMW attempts
+
+Three complete counted starts per row, **150,000 replies**. Totals are
+integer sums across each window's PC/operation records. `RMW` sums
+`swap` through `umin` in [probe order](../perf/atomic_sites.py), including
+failed and weak CAS attempts. It excludes loads, mutex-win and driver-claim
+markers, queue markers, control thread, C probes, libc and kernel. These
+are dynamic Rust wrapper attempts, not hardware retries. The counted server
+uses rebuilt std and LSE for all arms, unlike the portable native timings.
+A dash means the moving queue marker does not apply, not zero locking.
+
+| Connections | Arm | RMW total | RMW/reply | Queue visits | Visits/reply |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 64 | Present | 7,273,370 | 48.489 | — | — |
+| 64 | Tokio | 4,291,429 | 28.610 | — | — |
+| 64 | Moving | 6,211,653 | 41.411 | 761,544 | 5.077 |
+| 64 | B1 | 5,834,825 | 38.899 | 571,958 | 3.813 |
+| 64 | B2 | 5,757,635 | 38.384 | 528,993 | 3.527 |
+| 1,000 | Present | 7,303,142 | 48.688 | — | — |
+| 1,000 | Tokio | 4,377,236 | 29.182 | — | — |
+| 1,000 | Moving | 6,194,168 | 41.294 | 726,955 | 4.846 |
+| 1,000 | B1 | 5,778,530 | 38.524 | 545,255 | 3.635 |
+| 1,000 | B2 | 5,679,804 | 37.865 | 504,388 | 3.363 |
+
+B1 removed 1.264 / 1.211 visits per reply at 64 / 1,000, above the 0.3
+prediction. B2 removed another 0.286 / 0.272. Group each `queue_visit` in
+`sites-*.sites` once by the first `runtime.rs` frame outside `Locked::drop`:
+`work` is the normal selection visit, `steal` at 1097 or `take_half` is
+the victim, `steal` at 1103 or `search` is the destination. All visits
+reconcile; `has_work` includes patrol before B1 and the synchronized sleep
+check throughout. Do not ascribe the whole change to one call site: the
+number of transfers also changed.
+
+| Connections | Arm | `schedule` | `work` | `has_work` | Victim | Destination | `waits_at` |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | Moving | 150,000 | 311,703 | 155,646 | 82,781 | 58,643 | 2,771 |
+| 64 | B1 | 150,000 | 187,913 | 102,945 | 76,853 | 52,428 | 1,819 |
+| 64 | B2 | 150,000 | 133,101 | 103,557 | 82,480 | 57,259 | 2,596 |
+| 1,000 | Moving | 150,000 | 301,226 | 158,197 | 70,700 | 45,634 | 1,198 |
+| 1,000 | B1 | 150,000 | 184,326 | 102,559 | 66,890 | 40,714 | 766 |
+| 1,000 | B2 | 150,000 | 144,401 | 101,616 | 67,372 | 40,138 | 861 |
+
+Neither cut removed the one locked publication per reply. B2 took out
+1.550 / 1.484 visits and 3.027 / 3.429 RMW attempts per reply versus moving,
+yet its native CPU advantage disappeared at 1,000. Present was fastest
+with the **most** RMW attempts. The totals do not price an operation or
+identify its cache-line owner. These counts cannot establish why the two
+connection depths responded differently.
+
+### Held work and serial sleep
+
+| Arm | Held p99 ms, two CPUs | One CPU | Half quota | Calls/sleep, three slopes | Median |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Moving | 2.0003 | 1.9989 | 1.3343 | 2.110, 2.114, 2.106 | 2.110 |
+| B1 | 2.0030 | 2.0002 | 1.6521 | 2.098, 2.106, 2.106 | 2.106 |
+| B2 | 1.9957 | 1.9882 | 1.7265 | 2.102, 2.104, 2.112 | 2.104 |
+
+No loss in 1,800 blocks. Every half quota throttled and the disabled-help
+medians were ≥47.67 ms. All 100 native and 30 counted echo windows had
+50,000 sends, replies and latency samples each; worst launch p99 51.1 and
+77.6 µs respectively, minimum close-send share 0.798. No exclusions.
+The two patches each passed 11 blocking-waker, 14 lookout, 24 runtime and
+14 shutdown tests in the shared build. These checks do not establish a
+bound under preemption or resolve the alarm-attendance counterexample.
 
 ## Round five: before implementation
 
