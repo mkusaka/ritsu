@@ -6,6 +6,40 @@ mod arming;
 use arming::{waiting_work, Action, Cadence, State, Work};
 
 #[test]
+fn a_first_miss_needs_coverage_before_the_reader_can_block() {
+    // A byte arriving before ADD is reported by ADD. Later it generates an edge.
+    // A reader may block its worker indefinitely as soon as the poll returns.
+    for arrival in 0..=4 {
+        for attend in [false, true] {
+            let mut ready = false;
+            let mut subscribed = false;
+            let mut notified = false;
+            let mut consumed = false;
+            for step in 0..=4 {
+                if step == arrival && step >= 2 && attend {
+                    ready = true;
+                    notified = subscribed;
+                }
+                match step {
+                    0 if arrival == 0 => {
+                        consumed = true;
+                        break;
+                    }
+                    1 => ready = attend && arrival <= 1, // Register after WouldBlock.
+                    2 if ready => {
+                        consumed = true;
+                        break;
+                    }
+                    2 => subscribed = true,
+                    _ => {}
+                }
+            }
+            assert_eq!(consumed || notified, arrival == 0 || attend);
+        }
+    }
+}
+
+#[test]
 fn deferring_all_spawn_calls_fails_while_the_lookout_is_slow() {
     let mut lookout = State::new();
     lookout.enter(); // The free peer is asleep throughout.

@@ -128,6 +128,37 @@ fn a_blocked_worker_does_not_hold_up_the_sockets() {
 }
 
 #[test]
+fn adopted_tcp_registers_only_when_a_read_has_to_wait() {
+    within(|| {
+        let rt = Builder::new(2).build().unwrap();
+        let listener = std::net::TcpListener::bind(any_port()).unwrap();
+        let mut peer = connect(listener.local_addr().unwrap());
+        let (socket, _) = listener.accept().unwrap();
+        peer.write_all(b"a").unwrap();
+        let mut buf = [0];
+        assert_eq!(socket.peek(&mut buf).unwrap(), 1);
+        let meter = rt.spawner();
+        rt.block_on(rt.spawn(async move {
+            let mut stream = TcpStream::from_std(socket).unwrap();
+            stream.read_exact(&mut buf).await.unwrap();
+            assert_eq!(buf, *b"a");
+            assert_eq!(meter.inventory().sources, 0);
+            let mut next = std::pin::pin!(stream.read_exact(&mut buf));
+            poll_fn(|cx| {
+                assert!(next.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(meter.inventory().sources, 1);
+            peer.write_all(b"b").unwrap();
+            next.await.unwrap();
+        }))
+        .unwrap();
+        assert_eq!(rt.spawner().inventory().sources, 0);
+    });
+}
+
+#[test]
 fn a_thread_outside_uses_sockets_and_timers() {
     within(|| {
         let runtime = Builder::new(2).build().unwrap();

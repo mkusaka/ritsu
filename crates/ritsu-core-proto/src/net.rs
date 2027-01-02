@@ -50,6 +50,14 @@ fn accept(listener: &net::TcpListener) -> io::Result<net::TcpStream> {
 pub struct TcpStream(pub(crate) Async<net::TcpStream>);
 
 impl TcpStream {
+    /// Set nonblocking mode, also on duplicates. Registration and its errors
+    /// wait until an operation would block, as on a freshly accepted stream.
+    pub fn from_std(socket: net::TcpStream) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        // Unlike an accepted socket this one may already have duplicates.
+        Ok(Self(Async(crate::source::Io::new(socket))))
+    }
+
     /// Connect with the default socket options.
     pub async fn connect(address: SocketAddr) -> io::Result<Self> {
         crate::io::SocketBuilder::new().connect(address).await
