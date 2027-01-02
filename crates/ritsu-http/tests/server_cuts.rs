@@ -182,23 +182,30 @@ fn drop_after_each_poll() {
 
 #[test]
 fn finish_rejects_a_cancelled_fixed_write_even_if_its_length_was_debited() {
-    let (mut script, output) = Script::text(LAST);
-    script.write_size = 2;
-    let connection = ServerConnection::new(Paused(script), ServerConfig::default());
-    let result = within(connection.run(&|mut exchange| async move {
-        exchange.start(Status::OK, Headers::new(), Some(4)).await?;
-        let mut write = Box::pin(exchange.write(b"abcd"));
-        poll_fn(|cx| {
-            assert!(write.as_mut().poll(cx).is_pending()); // Before the first write.
-            assert!(write.as_mut().poll(cx).is_pending()); // After accepting "ab".
-            Poll::Ready(())
-        })
-        .await;
-        drop(write);
-        exchange.finish().await
-    }));
-    assert!(output.text().ends_with("\r\n\r\nab"));
-    assert!(matches!(result, Err(Error::InvalidState(_))), "{result:?}");
+    for explicit in [false, true] {
+        let (mut script, output) = Script::text(LAST);
+        script.write_size = 2;
+        let connection = ServerConnection::new(Paused(script), ServerConfig::default());
+        let result = within(connection.run(&|mut exchange| async move {
+            exchange.start(Status::OK, Headers::new(), Some(4)).await?;
+            let mut write = Box::pin(exchange.write(b"abcd"));
+            poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending()); // Before the first write.
+                assert!(write.as_mut().poll(cx).is_pending()); // After accepting "ab".
+                Poll::Ready(())
+            })
+            .await;
+            drop(write);
+            if explicit {
+                let result = exchange.finish().await;
+                assert!(matches!(result, Err(Error::InvalidState(_))), "{result:?}");
+                return result;
+            }
+            Ok(())
+        }));
+        assert!(output.text().ends_with("\r\n\r\nab"));
+        assert!(matches!(result, Err(Error::InvalidState(_))), "{result:?}");
+    }
 }
 
 #[test]

@@ -506,7 +506,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
             body,
         } = response;
         self.begin(status, headers, Some(body.len() as u64), false)?;
-        let body = match self.sending {
+        let body = match *self.body_output()? {
             Sending::Discard => &[],
             _ => &body[..],
         };
@@ -535,13 +535,18 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
         self.io.flush(wait::write(&self.config)).await
     }
 
-    async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+    // The framing state can already reflect bytes that did not reach the wire.
+    fn body_output(&mut self) -> Result<&mut Sending, Error> {
         if self.io.is_broken() {
             return Err(Error::InvalidState("an earlier write was interrupted"));
         }
+        Ok(&mut self.sending)
+    }
+
+    async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
         let limit = wait::write(&self.config);
         match self
-            .sending
+            .body_output()?
             .debit(data.len() as u64)
             .map_err(Error::InvalidState)?
         {
@@ -555,11 +560,7 @@ impl<S: AsyncRead + AsyncWrite> Core<S> {
     }
 
     async fn finish(&mut self, trailers: &Headers) -> Result<(), Error> {
-        // The advertised length is debited before writing, not on completion.
-        if self.io.is_broken() {
-            return Err(Error::InvalidState("an earlier write was interrupted"));
-        }
-        if self.sending.finish().map_err(Error::InvalidState)? {
+        if self.body_output()?.finish().map_err(Error::InvalidState)? {
             encode_last_chunk(&mut self.io.out, trailers)?;
             self.io.flush(wait::write(&self.config)).await?;
         }

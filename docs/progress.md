@@ -5605,3 +5605,13 @@ Checking the transport before any response body action returns `InvalidState`
 instead, without sending more. Stable macOS `cargo test --locked -p ritsu-http
 --test server_cuts` passed four cases, and `--test server` passed 40 with one
 ignored. These are output cut tests, not a new proof of scheduling or Drop.
+
+The follow-up replaces the separate write and finish checks with one framing
+accessor, also used by buffered responses. The same test commands passed
+again, with the fixed-write case now checking both explicit and automatic
+finish. The initial source projection could not distinguish the public and
+core `write` signatures; it now anchors the core method. The linked server
+check verified 52 items and refused both removal of the gate and bypassing
+it at finish. The streamed and buffered call sites are source checks, not
+proofs of their I/O. Native transport effects and arbitrary cancellation
+histories remain outside this evidence.
