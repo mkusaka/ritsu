@@ -1,0 +1,309 @@
+"""Diagnostic-only Rust site counts, futex caller stacks and separate Linux syscall timelines."""
+import argparse
+import bisect
+from collections import Counter, defaultdict
+import csv
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import subprocess
+import tempfile
+
+import baseline as b
+import protocells as p
+from defaults import Failure
+from fresh_lifecycle import ARMS, CARGO, build, prepare
+from fresh_spawn_trial import settings, task_names
+from help_cost import cut
+from quota_trace import Trace
+from stage2_attribution import order, phase
+
+BURST = '46a7227d156c8ed809c30f3f59386b8b72a2ce9e4a2f4a9d23ac868916967c4b'
+TARGET = 'aarch64-unknown-linux-gnu'
+EXTRA = ('wake_one', 'wake_miss', 'wake_all', 'wait_call', 'readable', 'accepted', 'spawn',
+         'first_poll', 'tell', 'attend_call', 'steal_attempt', 'stolen', 'reply', 'finished')
+
+
+def instrument(tree, home, library):
+    p.archive(p.ROOT, BURST, tree, 'perf/atomic_sites.py', 'perf/atomic_sites.c')
+    spec = importlib.util.spec_from_file_location('atomic_sites', tree / 'perf/atomic_sites.py')
+    sites = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sites)
+    assert len(sites.OPS) == 17 and len(sites.OPS) + len(EXTRA) <= 32
+    sites.probes(library)
+    sites.OPS += EXTRA
+    futex = library / 'std/src/sys/sync/futex/unix.rs'
+    cut(futex, 'unsafe { libc::syscall(SYS_futex, ptr, op, 1) > 0 }', '''let woke = unsafe { libc::syscall(SYS_futex, ptr, op, 1) > 0 };
+    crate::sync::atomic::count_site(if woke { 17 } else { 18 });
+    woke''')
+    cut(futex, 'libc::syscall(SYS_futex, ptr, op, i32::MAX);', '''libc::syscall(SYS_futex, ptr, op, i32::MAX);
+        crate::sync::atomic::count_site(19);''')
+    cut(futex, 'let r = unsafe {\n            cfg_select! {', '''crate::sync::atomic::count_site(20);
+        let r = unsafe {
+            cfg_select! {''')
+    source = tree / 'perf/atomic_sites.c'
+    cut(source, '#include <stdint.h>', '#include "fresh_wakes.c"\n#include <stdint.h>')
+    cut(source, '    uintptr_t pc =', '    if (op >= 17 && op <= 19) record_wake(op);\n    uintptr_t pc =')
+    cut(source, '    FILE *out =', '    dump_wakes();\n    FILE *out =')
+    packages = json.loads(subprocess.check_output([*CARGO, 'metadata', '--locked', '--format-version=1'], cwd=home))
+    tokio, = [x for x in packages['packages'] if x['name'] == 'tokio']
+    assert tokio['version'] == '1.55.0'
+    vendor = tree / 'tokio-1.55.0'
+    shutil.copytree(Path(tokio['manifest_path']).parent, vendor)
+    mark = 'std::sync::atomic::count_site'
+    cut(vendor / 'src/util/try_lock.rs', 'Some(LockGuard {', f'{mark}(16); Some(LockGuard {{')
+    proto = tree / 'crates/ritsu-core-proto/src'
+    claim = 'mark_claim(&mut &self.role, me.worker)'
+    cut(proto / 'marks.rs', claim, f'let won = {claim}; if won {{ {mark}(16); }} won')
+    cut(vendor / 'src/runtime/io/driver.rs', '    io.wake(ready);',
+        f'    if ready.is_readable() {{ {mark}(21); }} io.wake(ready);')
+    cut(proto / 'source.rs', 'self.report(event.readable,', f'if event.readable {{ {mark}(21); }} self.report(event.readable,')
+    cut(tree / 'crates/ritsu/src/io/linux.rs', '                interest.report_read(',
+        f'                {mark}(21); interest.report_read(')
+    cut(proto / 'runtime.rs', 'let pile = match self.driver.duty.tell(queued)',
+        f'{mark}(25); let pile = match self.driver.duty.tell(queued)')
+    cut(proto / 'driver.rs', 'if let Some(call) = self.duty.call(&mut by) {',
+        f'if let Some(call) = self.duty.call(&mut by) {{ {mark}(26);')
+    cut(proto / 'runtime.rs', 'taken.reserve(self.haul.min(HAUL));', f'{mark}(27); taken.reserve(self.haul.min(HAUL));')
+    cut(proto / 'runtime.rs', 'locked.queue.take_into(half, taken);',
+        f'locked.queue.take_into(half, taken); for _ in 0..half {{ {mark}(28); }}')
+    fixture = home / 'src/bin/protocells.rs'
+    cut(fixture, 'fn fresh_mark(stage: char, id: u64) {', '''fn fresh_mark(stage: char, id: u64) {
+    std::sync::atomic::count_site(match stage { 'A' => 22, 'S' => 23, 'P' => 24, _ => unreachable!() });''')
+    for needle, number in [('fn finished(counts: &Counts, result: Result<()>) {', 30),
+                           ('let id = req.uri().path().trim_start_matches(\'/\').parse()?;', 29),
+                           ('let bad = ritsu_http::Error::InvalidState("incorrect request body or identity");', 29)]:
+        cut(fixture, needle, f'{needle}\n    {mark}({number});')
+    cut(fixture, '                "stats" => {}', '''                "start" => { std::sync::atomic::count_site(100); line("started"); continue; }
+                "stop" => { std::sync::atomic::count_site(101); line("stopped"); continue; }
+                "stats" => {}''')
+    cut(fixture, 'fn main() -> Result<()> {', '''fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("verify") {
+        use std::sync::atomic::{self, Ordering::SeqCst};
+        let word = AtomicU64::new(0);
+        let mutex = std::sync::Mutex::new(());
+        atomic::count_site(102);
+        word.fetch_add(1, Relaxed);
+        assert_eq!(word.load(SeqCst), 1);
+        assert_eq!(word.load(Relaxed), 1);
+        assert!(word.compare_exchange(0, 1, SeqCst, SeqCst).is_err());
+        let guard = mutex.lock().unwrap();
+        assert!(mutex.try_lock().is_err());
+        drop(guard);
+        drop(mutex.try_lock().unwrap());
+        atomic::count_site(101);
+        return Ok(());
+    }''')
+    return sites, vendor, source
+
+
+def frames(binary, pcs):
+    if not pcs:
+        return {}
+    listing = subprocess.check_output(['addr2line', '-aifC', '-e', binary, *pcs], text=True)
+    return dict(zip(pcs, re.split('(?m)^0x[0-9a-f]+\n', listing)[1:], strict=True))
+
+
+def site_csv(raw, ops):
+    blocks = re.split(r'(?m)^(0x[0-9a-f]+) (\w+) (\d+)\n', raw.with_suffix('.sites').read_text())[1:]
+    with raw.with_suffix('.csv').open('w') as f:
+        writer = csv.writer(f)
+        writer.writerow(['pc', 'operation', 'count', 'phase', 'source', 'symbol'])
+        for at in range(0, len(blocks), 4):
+            pc, op, value, stack = blocks[at:at + 4]
+            lines = stack.splitlines()
+            pairs = list(zip(lines[::2], lines[1::2], strict=True))
+            symbol, source = next(((s, path) for s, path in pairs if re.search(r'/(?:crates|tokio-1.55.0|perf/receive)/', path)), pairs[0])
+            writer.writerow([pc, op, value, phase(pairs), source, symbol])
+    assert sum(map(int, blocks[2::4])) == sum(ops.values())
+
+
+def wake_csv(binary, raw, ops, names):
+    records = [line.split() for line in raw.with_suffix('.wakes').read_text().splitlines()]
+    stacks = frames(binary, sorted({pc for _, _, *pcs in records for pc in pcs}))
+    with raw.with_suffix('.callers').open('w') as f:
+        for pc, stack in stacks.items():
+            print(pc, stack, file=f)
+    with raw.with_suffix('.reasons.csv').open('w') as f:
+        writer = csv.writer(f)
+        writer.writerow(['tid', 'thread', 'op', 'callers'])
+        for tid, op, *pcs in records:
+            writer.writerow([tid, names.get(int(tid), 'unknown'), EXTRA[int(op) - 17], ' '.join(pcs)])
+    assert len(records) == sum(ops[k] for k in EXTRA[:3])
+
+
+def count(tree, home, out, cpus, host, client):
+    sysroot = subprocess.check_output(['rustc', '+' + b.RUST, '--print', 'sysroot'], text=True).strip()
+    library = tree / 'library'
+    shutil.copytree(Path(sysroot) / 'lib/rustlib/src/rust/library', library)
+    sites, vendor, source = instrument(tree, home, library)
+    obj = tree / 'atomic_sites.o'
+    subprocess.run(['cc', '-O2', '-std=gnu11', '-march=armv8-a+lse', '-mno-outline-atomics',
+                    '-c', source, '-o', obj], check=True)
+    flags = f'-Ctarget-feature=+lse,-outline-atomics -Crelocation-model=static -Cforce-unwind-tables=yes -Clink-arg={obj}'
+    env = dict(__CARGO_TESTS_ONLY_SRC_ROOT=str(library), RUSTC_BOOTSTRAP='1', RUSTFLAGS=flags,
+               CARGO_PROFILE_RELEASE_DEBUG='2', CARGO_PROFILE_RELEASE_STRIP='none')
+    extra = ['--config', f'paths=["{vendor}"]', '--target', TARGET, '-Zbuild-std=std,panic_unwind']
+    ordinary = tree / 'ordinary-client'
+    shutil.copy2(client, ordinary)
+    binaries = build(tree, home, out, extra, env)
+    raw = out / 'verify.txt'
+    with settings(ATOMIC_SITES=str(raw), FRESH_WAKES=str(raw.with_suffix('.wakes'))):
+        subprocess.run([binaries['candidate'], 'verify'], check=True)
+    verified = sites.symbolize(binaries['candidate'], raw)
+    assert {k: v for k, v in verified.items() if v} == dict(add=1, load=1, compare_exchange=4, swap=2, lock=1, try_lock=1)
+    with (out / 'operations.jsonl').open('w', buffering=1) as log:
+        for arm, label in order(ARMS, host):
+            names = {}
+            raw = out / f'{arm}-{label}.txt'
+
+            def observe(stage, proc):
+                if stage == 'ready':
+                    names.update(task_names(proc.pid))
+                    cmd, expected = 'start', 'started'
+                else:
+                    p.settled(proc, (1016, 1016), 1016)
+                    cmd, expected = 'stop', 'stopped'
+                print(cmd, file=proc.stdin, flush=True)
+                assert proc.stdout.readline().strip() == expected
+
+            # Separate keys keep the client on the ordinary Tokio binary even for the counted Tokio server.
+            with settings(ATOMIC_SITES=str(raw), FRESH_WAKES=str(raw.with_suffix('.wakes'))):
+                row = p.sample({'tokio': ordinary, 'server': binaries[arm]}, 'server', 'h1', 'fresh', 'paced',
+                               cpus, False, 2, observe=observe)
+            ops = sites.symbolize(binaries[arm], raw)
+            assert all(ops[k] == row['requests'] for k in ('accepted', 'spawn', 'first_poll', 'reply', 'finished'))
+            site_csv(raw, ops)
+            wake_csv(binaries[arm], raw, ops, names)
+            print(json.dumps(dict(arm=arm, label=label, operations=ops, **row)), file=log)
+
+
+# Linux asm-generic numbers on aarch64. Do not record pointers or buffers.
+CALLS = {21: 'epoll_ctl', 22: 'epoll_pwait', 57: 'close', 64: 'write', 66: 'writev', 98: 'futex',
+         206: 'sendto', 207: 'recvfrom', 210: 'shutdown', 211: 'sendmsg', 212: 'recvmsg',
+         242: 'accept4', 441: 'epoll_pwait2'}
+
+
+class Timeline(Trace):
+    def __call__(self, stage, proc):
+        if stage == 'ready':
+            self.pid = proc.pid
+            self.threads('before', proc.pid)
+            source = self.path / 'kernel.bt'
+            source.write_text(f'''
+BEGIN {{ printf("start\\n"); }}
+tracepoint:raw_syscalls:sys_enter /pid == {proc.pid}/ {{
+    $op = (args.id == 98 || args.id == 21) ? args.args[1] : 0;
+    printf("C %llu %d %ld %lu\\n", nsecs(monotonic), tid, args.id, $op);
+}}
+tracepoint:raw_syscalls:sys_exit /pid == {proc.pid}/ {{
+    printf("X %llu %d %ld %ld\\n", nsecs(monotonic), tid, args.id, args.ret);
+}}
+tracepoint:sched:sched_switch /pid == {proc.pid} && args.prev_state != 0/ {{
+    printf("B %llu %d 0 0\\n", nsecs(monotonic), tid);
+}}
+tracepoint:sched:sched_waking /pid == {proc.pid}/ {{
+    printf("W %llu %d %d 0\\n", nsecs(monotonic), tid, args.pid);
+}}
+interval:s:5 {{ exit(); }}
+END {{ printf("end\\n"); }}
+''')
+            self.launch(source)
+        else:
+            p.settled(proc, (1016, 1016), 1016)
+            self.threads('after', proc.pid)
+
+
+def summarize(lines, pid):
+    if lines.count('start') != 1 or lines.count('end') != 1:
+        raise ValueError('incomplete timeline')
+    counts, idle, wakes = Counter(), defaultdict(list), defaultdict(list)
+    events = []
+    for line in lines:
+        if line not in ('start', 'end'):
+            kind, tick, tid, number, arg = line.split()
+            events.append((int(tick), int(tid), kind, int(number), int(arg)))
+    pending = {}
+    for tick, tid, kind, number, arg in sorted(events):
+        if kind == 'B':
+            idle[tid].append(tick)
+        elif kind == 'W':
+            if pending.get(tid) == 'wake':
+                counts['kernel_targets'] += 1
+        elif kind == 'C':
+            name = CALLS.get(number, 'other')
+            if name == 'futex':
+                name = {0: 'wait', 1: 'wake', 9: 'wait'}.get(arg & 127, 'other_futex')
+            if name == 'epoll_ctl':
+                name += {1: '_add', 2: '_del', 3: '_mod'}[arg]
+            pending[tid] = name
+        elif kind == 'X':
+            name = pending.pop(tid, None)
+            if name is None:
+                # The acceptor was already waiting when the trace attached.
+                if number == 242 and arg >= 0:
+                    counts['accept4'] += 1
+                continue
+            counts[name] += 1
+            if name == 'wake':
+                counts['woken'] += max(0, arg)
+                if arg > 0:
+                    wakes[tid].append(tick)
+            elif name in ('recvfrom', 'recvmsg', 'sendto', 'sendmsg', 'writev'):
+                counts[f'{name}_bytes'] += max(0, arg)
+        else:
+            raise ValueError(kind)
+    for who in ('acceptor', 'other'):
+        gaps = []
+        for tid, ticks in wakes.items():
+            if (tid == pid) != (who == 'acceptor'):
+                continue
+            for tick in ticks:
+                at = bisect.bisect_right(idle[tid], tick)
+                if at < len(idle[tid]):
+                    gaps.append(idle[tid][at] - tick)
+        counts[f'{who}_next_block_n'] = len(gaps)
+        counts[f'{who}_next_block_median_ns'] = statistics.median(gaps) if gaps else None
+    return dict(counts)
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--out', type=Path, required=True)
+    cli.add_argument('--host', type=int, required=True)
+    args = cli.parse_args()
+    cpus = p.placement(False)
+    if not (b.ARM and b.LINUX and cpus[2] == 2 and cpus[3] and 'atomics' in Path('/proc/cpuinfo').read_text().split()
+            and os.getenv('GITHUB_ACTIONS') == 'true'):
+        cli.error('need a hosted ARM64 LSE runner and separate server, client and trace CPUs')
+    out = args.out.resolve()
+    out.mkdir(exist_ok=True)
+    (out / 'placement.json').write_text(json.dumps(cpus) + '\n')
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp)
+        p.archive(p.ROOT, 'HEAD', tree)
+        home = prepare(tree)
+        binaries = build(tree, home, out)
+        with (out / 'timeline.jsonl').open('w', buffering=1) as log:
+            for arm, label in order(ARMS, args.host):
+                trace = Timeline(out / f'trace-{arm}-{label}', tuple(map(int, cpus[0].split(','))),
+                                 [int(cpus[1])], int(cpus[3]))
+                try:
+                    with settings(RITSU_FRESH_MARKS=str(trace.path / 'marks.tsv')):
+                        row = p.sample(binaries, arm, 'h1', 'fresh', 'paced', cpus, False, 2, observe=trace)
+                    trace.finish()
+                except Failure as error:
+                    print(json.dumps(dict(arm=arm, label=label, tool_failure=str(error))), file=log)
+                    break
+                calls = summarize((trace.path / 'kernel.txt').read_text().splitlines(), trace.pid)
+                print(json.dumps(dict(arm=arm, label=label, calls=calls, **row)), file=log)
+        p.archive(p.ROOT, 'HEAD', tree, 'crates/ritsu-core-proto/src/net.rs')
+        count(tree, home, out, cpus, args.host, binaries['tokio'])
+
+
+if __name__ == '__main__':
+    main()

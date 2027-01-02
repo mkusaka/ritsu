@@ -70,10 +70,12 @@ jobs:
     if: inputs.replacement_pilot == 'stage2-attribution'
     uses: ./.github/workflows/stage2-attribution.yml
   fresh-lifecycle:
-    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && inputs.only == 'lifecycle'
+    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && startsWith(inputs.only, 'lifecycle')
     uses: ./.github/workflows/fresh-lifecycle.yml
+    with:
+      sites: ${{ inputs.only == 'lifecycle-sites' }}
   fresh-spawn-pilot:
-    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && inputs.only != 'lifecycle'
+    if: inputs.replacement_pilot == 'fresh-spawn-pilot' && !startsWith(inputs.only, 'lifecycle')
     uses: ./.github/workflows/fresh-spawn-pilot.yml
     with:
       retime: ${{ inputs.only == 'fresh-retime' }}

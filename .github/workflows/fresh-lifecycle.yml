@@ -1,5 +1,10 @@
 name: Fresh TCP lifecycle diagnostics
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      sites:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -8,11 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {mode: native, host: 1}
-          - {mode: native, host: 2}
-          - {mode: native, host: 3}
-          - {mode: tail-identity, host: 1}
+        include: ${{ fromJSON(inputs.sites && '[{"mode":"sites","host":1}]' || '[{"mode":"native","host":1},{"mode":"native","host":2},{"mode":"native","host":3},{"mode":"tail-identity","host":1}]') }}
     runs-on: ${{ matrix.mode == 'tail-identity' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     env:
       BASELINE_RUST: 1.101.0
@@ -28,11 +29,16 @@ jobs:
       - run: |
           mkdir results
           { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; uname -srmo; lscpu; } > results/environment.txt
-          if [[ "$MODE" == tail-identity ]]; then
+          if [[ "$MODE" != native ]]; then
             sudo apt-get update -q
             sudo apt-get install -qy bpftrace
             sudo sysctl -qw kernel.perf_event_paranoid=-1
+          fi
+          if [[ "$MODE" == tail-identity ]]; then
             python3 perf/fresh_spawn_trial.py "$MODE" --host "$HOST" --out results
+          elif [[ "$MODE" == sites ]]; then
+            rustup component add rust-src --toolchain "$BASELINE_RUST"
+            RITSU_FRESH_PACER_GUARD=1 python3 perf/fresh_sites.py --host "$HOST" --out results
           else
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --test fresh_spawn_schedule
             cargo "+$BASELINE_RUST" test --locked -p ritsu-core-proto --test net adopted_tcp
