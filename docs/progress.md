@@ -5560,3 +5560,17 @@ its local link validation with `python3 scripts/decisions.py`; external
 trial links pin GitHub commits and the measurements still depend on their
 original hosts, harnesses and validity checks. No new timing or proof claim.
 The residual ARM64 burst cost and the Xeon wake mechanism remain open.
+
+## 2027-01-02 — Profile capture and assertion trial
+
+The [profile entry point](prof-assert.md) builds a named operation or another
+Cargo binary with symbols, stores the viewer file and refuses a ranking above
+the unattributed-sample limit. An eight-test corpus exercises planted and
+harmless conditions, hard and advisory levels, and matched differences.
+Reproduce with `python3 scripts/test-prof-assert.py -v`. On stable 1.101.0,
+macOS ARM64, the fast capture showed both probe threads in 2.09 s; the
+scheduler capture also showed both but took 28.31 s. The first Linux fixture
+misparsed deleted mappings, and standalone Mac System Trace missed a probe
+thread. These are parser tests and native diagnostics, not performance proofs
+or a calibrated Ritsu threshold. The [native screen](prof-assert.md#evidence-and-tuning)
+needs three valid hosts before any sampled-share margin can be recommended.

@@ -521,6 +521,11 @@ row itself only when new evidence confirms or refines it.
 | 0487 | 2027-01-02 | Let one 1 ms active lookout wait cover a shared worker's next poll and use a direct queue timeout | rejected | Despite 2.054 / 2.058 calls per sleep and held p99 below 3 ms, paired sleep CPU was 1.539 / 1.315 times Tokio, HTTP took 7.442 / 7.118 calls and all four echo CPU medians rose on both architectures. | [Chain and controls](task-core-idle.md#one-task-and-one-deadline), [pilot](task-core-swap-checks.md#one-active-clock-results) |
 | 0488 | 2027-01-02 | Lengthen the lookout period to meet CPU and 3 ms held help together | rejected | At fixed 3 ms held p99 was already about 6 ms; with regular looks off ARM64 burst still cost 1.116× present and 1.049× Tokio. The no-look floor does not price a new placement design. | [Cost curve](help-cost.md#results) |
 
+| 0489 | 2027-01-02 | Use a validated native profile front end without a runtime dependency | open | Samply produced 1,872 CPU-bearing Mac samples in 2.09 s with no detected bad stacks, while the native viewers and scheduler sources still need separate coverage labels and a 5% quality cutoff. | [Profile trial](prof-assert.md#evidence-and-tuning) |
+| 0490 | 2027-01-02 | Use Gungraun alone for portable profile assertions | rejected | The 0.20.2 release has 0 macOS runner assets and the local reference exited 2, so its Linux companion capture alone cannot provide the portable profile entry point. | [Tool comparison](prof-assert.md#evidence-and-tuning) |
+| 0491 | 2027-01-02 | Keep sampled shares advisory and exact counts eligible to deny | adopted | The eight-case corpus exercises weighting, uncertainty and levels but no three-host duplicate result justifies a numeric CI share margin. | [Levels](prof-assert.md#rules-and-levels), [screen](prof-assert.md#criteria-before-collecting-data) |
+| 0492 | 2027-01-02 | Use standalone System Trace for the Mac CPU ranking | rejected | Its 781 usable samples showed one probe thread where the combined Time Profiler and Thread State Trace showed two threads and 1,825 samples, though the combined capture still took 28.31 s. | [Tuning](prof-assert.md#evidence-and-tuning) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.

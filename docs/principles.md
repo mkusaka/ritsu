@@ -303,6 +303,13 @@ Principle 1 came from faults that no test had looked for. [celld](https://github
 
 It does not run its model in CI and updates it by hand. The proofs of Ritsu read the production text, which is the stronger form.
 
+A profile check needs both a workload control and an observation control.
+Hold one host out of the same-binary spread estimate before counting false
+alarms; testing on the samples that set the margin cannot refute it. A quality
+gate can detect bad evidence, but it cannot turn an unknown result into
+absence. The [profile trial](prof-assert.md#evidence-and-tuning) tests those
+policy distinctions; native repeatability is a separate measurement.
+
 ## Where they fail
 
 | Principle | Counterexample |

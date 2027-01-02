@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Run the fixed duplicate/dose screen and combine the three host receipts."""
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+TOOL = SCRIPTS / "prof-assert.py"
+sys.path.insert(0, str(SCRIPTS))
+P = runpy.run_path(str(TOOL))
+DOSES = (0, 1, 2, 5, 10)
+REPEATS = 3
+N = "600000000"
+LEAF = "profassert_planted"
+
+
+def collect(binary, root):
+    root.mkdir(parents=True, exist_ok=False)
+
+    def record(event, name, dose):
+        out = root / name
+        cmd = [sys.executable, str(TOOL), "run", "--out", str(out), "--event", event, str(binary), "--", N]
+        result = subprocess.run(cmd, env=dict(os.environ, PROF_DOSE=str(dose)), capture_output=True, text=True)
+        receipt = f"{name}: exit {result.returncode}\n{result.stdout}{result.stderr}"
+        (root / f"{name}.txt").write_text(receipt)
+        if f"ok,{N},{dose}" in result.stdout and (out / "profile.json").is_file():
+            p = P["load"](out)
+            # Keep normalized evidence and receipts, not every full perf ring dump.
+            (out / "perf.data").unlink(missing_ok=True)
+            (out / "perf-script.txt").unlink(missing_ok=True)
+            return p
+        return None
+
+    event = "cycles"
+    first = record(event, "first-cycles", 0)
+    if first is None:
+        event = "cpu-clock"
+        first = record(event, "first-clock", 0)
+    if first is None:
+        print("Inconclusive: neither cycles nor CPU clock produced a target receipt and normalized profile")
+        return
+    for dose in DOSES:
+        for i in range(REPEATS):
+            arms = (("base", 0), ("trial", dose))
+            if (i + DOSES.index(dose)) % 2:
+                arms = arms[::-1]
+            for arm, value in arms:
+                record(event, f"{dose}-{i}-{arm}", value)
+    print(f"Collected {event} on one host; see artifact receipts for acquisition errors")
+
+
+def analyze(root):
+    hosts = sorted(root.glob("host-*"))
+    try:
+        if len(hosts) != 3:
+            raise ValueError("need three hosts")
+        anchor = P["load"](hosts[0] / "0-0-base")
+        labels = set()
+        paired = {dose: [] for dose in DOSES}
+        for host in hosts:
+            host_id = P["load"](host / "0-0-base")["host"]
+            labels.add(host_id)
+            for dose in DOSES:
+                for i in range(REPEATS):
+                    a, b = (P["load"](host / f"{dose}-{i}-{label}") for label in ("base", "trial"))
+                    for p in (a, b):
+                        P["compatible"](anchor, p)
+                        if p["sha256"] != anchor["sha256"] or p["host"] != host_id:
+                            raise ValueError("binary hash or within-host pairing changed")
+                    pair = P["controls"](a, [(host / f"{dose}-{i}-base", host / f"{dose}-{i}-trial")], "user")[0]
+                    paired[dose].append([P["bound"](arm, LEAF) for arm in pair])
+        if len(labels) != 3:
+            raise ValueError("controls did not run on three distinct hosts")
+    except (OSError, ValueError) as err:
+        print(f"Inconclusive: {err}; no sampled-share deny recommendation")
+        return
+    duplicates = paired[0]
+    upper = [max(b[1] - a[0], a[1] - b[0]) for a, b in duplicates]
+    spread = max(upper)
+    false_alarms = 0
+    for i, (a, b) in enumerate(duplicates):
+        held_out = i // REPEATS * REPEATS
+        training = upper[:held_out] + upper[held_out + REPEATS:]
+        false_alarms += max(b[0] - a[1], a[0] - b[1]) > max(training)
+    print(f"{anchor['settings'][2]} | exe {anchor['sha256']} | three hosts | nine duplicate pairs | spread ≤{spread:.3f} pp")
+    print(f"False alarms holding out each host in turn: {false_alarms}/9 (target 0/9)")
+    smallest = None
+    for dose in DOSES:
+        lower = [b[0] - a[1] for a, b in paired[dose]]
+        caught = sum(delta > spread for delta in lower)
+        print(f"{dose:2}% more loops: smallest conservative change {min(lower):+.3f} pp; caught {caught}/9")
+        if dose and caught == 9 and smallest is None:
+            smallest = dose
+    print(f"Smallest tested dose caught on every host: {smallest if smallest is not None else 'none'}")
+    print("Keep the sampled CI gate off: a fixture spread does not transfer to a Ritsu workload or bound a false-positive rate.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "collect":
+        collect(Path(sys.argv[2]).resolve(), Path(sys.argv[3]))
+    elif sys.argv[1] == "analyze":
+        analyze(Path(sys.argv[2]))
+    else:
+        raise SystemExit("expected collect BINARY DIRECTORY or analyze ARTIFACT_DIRECTORY")
