@@ -51,6 +51,15 @@ jobs:
             if [[ "$GROUP" == tokio-trace ]]; then extra+=(--trace-only); fi
             if [[ "$GROUP" == tokio-lines ]]; then extra+=(--lines-only); fi
             python3 perf/tokio_sites.py --host "$HOST" --out results "${extra[@]}"
+          elif [[ "$GROUP" == tokio-attribution ]]; then
+            sudo apt-get install -qy bpftrace
+            sudo sysctl -qw kernel.kptr_restrict=0
+            group=$(sudo mktemp -d /sys/fs/cgroup/ritsu-echo.XXXXXX)
+            trap 'sudo rmdir "$group"' EXIT
+            sudo chmod 0755 "$group"
+            uname -sr >> results/environment.txt
+            bpftrace --version >> results/environment.txt
+            python3 perf/tokio_attribution.py --host "$HOST" --out results --group "$group"
           elif [[ "$GROUP" == tokio-gap ]]; then
             uname -sr >> results/environment.txt
             python3 perf/tokio_gap.py --host "$HOST" --out results

@@ -19,6 +19,43 @@ user cycles. Disabling regular help removed the switch excess but left
 and a [portable pilot](#portable-pilot-results).
 They use new hosts, not one additive breakdown.
 
+## Round four: attribution plan
+
+Return to the **unmodified shared moving base** at `417b11f3` (same runtime
+as `37ec8bcf`), not the rejected queue or the five removals. Use its present
+and Tokio 1.55.0 controls too. On five free GitHub ARM64 hosts compare
+64 and 1,000 established connections, five 64-byte echoes each ms. Rotate
+all five arms for ten 10 s rounds per host, 500 ms warm-up. Same two CPU
+set even for one moving worker. The other control sends the same Send
+future to `start_pinned` on the accepting worker, not a separate local
+future wrapper. Use that route also for the short child in `probe help`
+(200 blocks, two workers, separate from echo). Predict that the pinned
+child cannot meet the 3 ms goal behind the 50 ms block. No adoption vote.
+
+Require 50,000 launches, replies and samples, launch p99 ≤100 µs, ≥75%
+close sends, disjoint cores and ≥8 common rounds. Pair before aggregating.
+Use host medians of paired ratios for effects. For an additive budget use
+**means of paired differences**, equal host weights. In separate repeated
+windows require the same arrival checks and exact counts for the duration.
+Use untraced scheduler CPU and cgroup user/system splits; cross-check with
+privilege-separated PMU counts and a cycle profile. Price mutually exclusive
+self samples only, retaining unknowns. Require ≥1,000 samples, ≤5% unknown
+weight and count, no loss, and compare repeats. Claim 80% only if named,
+non-overlapping costs net that much of each positive gap on both passes;
+otherwise report what is missing. No sum of overlapping interventions.
+
+- Predict more short sleeps and unproductive wakes if the kernel dominates.
+  Join switch-out, actual wake and next run, not futex *attempts*. Count
+  service through the next sleep, across preemption; distinguish positive
+  socket transfers from event delivery alone. Off-CPU wait isn't CPU cost.
+- If connection movement dominates, pinning should recover most (>50%) of
+  the gap and reduce changes of CPU per socket and data refills. Compare a
+  single worker; neither control fixes a worker to one CPU. Check both depths.
+- More instructions should track user cycles at comparable CPI. Check
+  effective cycles per CPU second and guest idle/frequency visibility before
+  blaming clock states. Compare caller activity to the worker acceptance
+  path, not to the [fresh listener](https://github.com/mkusaka/ritsu/blob/ed738ead129132f85c1cd8289b7da9d6b6321ddec4a351fc1c1070a2afe4fad2/docs/fresh-lifecycle.md#which-thread-accepts).
+
 ## Serialized retry pilot
 
 [Run 53301577387](https://github.com/mkusaka/ritsu/actions/runs/53301577387)
