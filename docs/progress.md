@@ -7716,3 +7716,10 @@ publishes callback entry before checking attendance and rechecks after
 releasing the event role or search claim. Neither the source links nor
 those schedules prove fairness, callback termination, or kernel delivery.
 The new Linux count windows are still due.
+
+The standalone seat now starts in the unused inline write slot, not a
+box. The native regression exercised no promotion, second-reader
+promotion and writer promotion, followed by cancellation and a single
+release. The readiness size gate, socket tests, and 136 Verus readiness
+obligations passed; the source link still does not prove the reference
+counter, kernel close, or callback code.

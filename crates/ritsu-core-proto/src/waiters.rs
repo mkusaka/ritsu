@@ -45,9 +45,71 @@ fn exchange_waiter<T>(slot: &mut T, mut value: T) -> T {
 pub struct Line<W> {
     last: Number,
     waiting: VecDeque<(Number, W)>,
-    // A charged socket uses the boxed table; the inline table stays small.
     #[cfg(all(unix, not(ritsu_model)))]
-    held: Option<crate::readiness::Held>,
+    _held: Option<crate::readiness::Held>,
+}
+
+// A seat occupies the unused write slot until a writer or second reader needs it.
+#[cfg_attr(verus_only, verus_verify)]
+pub struct Inline<W>(Slot<W>);
+
+#[cfg_attr(verus_only, verus_verify)]
+enum Slot<W> {
+    Waiting(W),
+    Empty(#[cfg(all(unix, not(ritsu_model)))] Option<crate::readiness::Held>),
+}
+
+#[cfg_attr(verus_only, verus_verify)]
+impl<W> Inline<W> {
+    #[cfg_attr(verus_only, verus_spec(out => ensures out.value() == None, !out.seated()))]
+    const fn empty() -> Self {
+        #[cfg(all(unix, not(ritsu_model)))]
+        {
+            Self(Slot::Empty(None))
+        }
+        #[cfg(not(all(unix, not(ritsu_model))))]
+        {
+            Self(Slot::Empty())
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == self.seated()))]
+    fn has_seat(&self) -> bool {
+        #[cfg(all(unix, not(ritsu_model)))]
+        {
+            matches!(self.0, Slot::Empty(Some(_)))
+        }
+        #[cfg(not(all(unix, not(ritsu_model))))]
+        {
+            false
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == (self.value() == None)))]
+    fn is_none(&self) -> bool {
+        matches!(self.0, Slot::Empty(..))
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => ensures out == old(self).value(), final(self).value() == None,
+        final(self).seated() == old(self).seated()))]
+    fn take(&mut self) -> Option<W> {
+        if self.is_none() {
+            return None;
+        }
+        match exchange_waiter(self, Self::empty()).0 {
+            Slot::Waiting(waiter) => Some(waiter),
+            Slot::Empty(..) => unreachable!("waiter present"),
+        }
+    }
+
+    #[cfg_attr(verus_only, verus_spec(out => requires !old(self).seated(),
+        ensures out == old(self).value(), final(self).value() == Some(waiter), !final(self).seated()))]
+    fn put(&mut self, waiter: W) -> Option<W> {
+        match exchange_waiter(self, Self(Slot::Waiting(waiter))).0 {
+            Slot::Waiting(old) => Some(old),
+            Slot::Empty(..) => None,
+        }
+    }
 }
 
 /// One waiter of each side needs no memory. Its number is the last one that was given.
@@ -58,7 +120,7 @@ pub struct Line<W> {
 #[cfg_attr(verus_only, verus_verify)]
 pub enum Table<W> {
     Few {
-        waiting: [Option<W>; 2],
+        waiting: [Inline<W>; 2],
         last: [NonZeroU32; 2],
     },
     Many(Box<[Line<W>; 2]>),
@@ -70,7 +132,7 @@ impl<W> Table<W> {
         out.entries(0).len() == 0, out.entries(1).len() == 0))]
     pub(crate) fn empty(initial: NonZeroU32) -> Self {
         Self::Few {
-            waiting: [None, None],
+            waiting: [Inline::empty(), Inline::empty()],
             last: [initial; 2],
         }
     }
@@ -100,7 +162,7 @@ impl<W> Line<W> {
             last,
             waiting,
             #[cfg(all(unix, not(ritsu_model)))]
-            held: None,
+            _held: None,
         }
     }
 
@@ -143,6 +205,14 @@ impl<W> Table<W> {
         if let Self::Few { waiting, last } = self {
             let read = Line::promote(last[0], waiting[0].take());
             let write = Line::promote(last[1], waiting[1].take());
+            #[cfg(all(unix, not(ritsu_model)))]
+            let write = match &mut waiting[1].0 {
+                Slot::Empty(held) => Line {
+                    _held: held.take(),
+                    ..write
+                },
+                Slot::Waiting(_) => write,
+            };
             *self = Self::Many(Box::new([read, write]));
         }
         match self {
@@ -159,8 +229,8 @@ impl<W> Table<W> {
         final(self).same(old(self), 1 - side as int),
     ))]
     pub(crate) fn put_alone(&mut self, side: Side, waiter: W) -> Option<W> {
-        match self {
-            Self::Few { waiting, last } => {
+        if let Self::Few { waiting, last } = self {
+            if !waiting[side as usize].has_seat() {
                 // An old ticket must not name this one.
                 let last = &mut last[side as usize];
                 #[cfg(verus_only)]
@@ -169,19 +239,16 @@ impl<W> Table<W> {
                     if q.len() > 0 { assert(q.drop_last() =~= Seq::empty()); }
                 }
                 *last = next_short(*last);
-                exchange_waiter(&mut waiting[side as usize], Some(waiter))
-            }
-            Self::Many(lines) => {
-                let line = &mut lines[side as usize];
-                // Dropping others here would run code of a user under the lock. They stay until
-                // the next edge.
-                let old = line.waiting.pop_back();
-                line.last = line.last.next();
-                line.waiting.push_back((line.last, waiter));
-                let (_, replaced) = old?;
-                Some(replaced)
+                return waiting[side as usize].put(waiter);
             }
         }
+        let line = &mut self.lines()[side as usize];
+        // Dropping others here would run user code under the lock. They stay until the next edge.
+        let old = line.waiting.pop_back();
+        line.last = line.last.next();
+        line.waiting.push_back((line.last, waiter));
+        let (_, replaced) = old?;
+        Some(replaced)
     }
 
     /// Replace the waiter of this number if it is still there. Otherwise add one at the end.
@@ -200,19 +267,19 @@ impl<W> Table<W> {
         if let Self::Few { waiting, last } = self {
             let (slot, last) = (&mut waiting[side as usize], &mut last[side as usize]);
             let next = next_short(*last);
-            if slot.is_none() && next.get() < u32::MAX {
+            if slot.is_none() && !slot.has_seat() && next.get() < u32::MAX {
                 *last = next;
-                return (Number::widen(next), exchange_waiter(slot, Some(waiter)));
+                return (Number::widen(next), slot.put(waiter));
             }
             if let Some(own) = number {
-                if slot.is_some() && own.0.get() == u64::from(last.get()) {
+                if !slot.is_none() && own.0.get() == u64::from(last.get()) {
                     #[cfg(verus_only)]
                     proof! {
                         let q = old(self).entries(side as int);
                         assert(found(q, own, 0));
                         assert(q.update(0, (q[0].0, waiter)) =~= seq![(q[0].0, waiter)]);
                     }
-                    return (own, exchange_waiter(slot, Some(waiter)));
+                    return (own, slot.put(waiter));
                 }
             }
         }
@@ -310,9 +377,10 @@ impl<W> Table<W> {
 #[cfg(all(unix, not(ritsu_model)))]
 impl<W> Table<W> {
     pub(crate) fn holding(held: crate::readiness::Held) -> Self {
-        let mut read = Line::promote(NonZeroU32::MIN, None);
-        read.held = Some(held);
-        Self::Many(Box::new([read, Line::promote(NonZeroU32::MIN, None)]))
+        Self::Few {
+            waiting: [Inline::empty(), Inline(Slot::Empty(Some(held)))],
+            last: [NonZeroU32::MIN; 2],
+        }
     }
 }
 
@@ -356,13 +424,24 @@ pub open spec fn found<W>(q: Seq<(Number, W)>, n: Number, i: int) -> bool {
     &&& q[i].0.ticket_id() == n.ticket_id()
     &&& forall|j: int| 0 <= j < i ==> (#[trigger] q[j]).0.ticket_id() != n.ticket_id()
 }
+impl<W> Inline<W> {
+    closed spec fn value(&self) -> Option<W> {
+        match self.0 { Slot::Waiting(w) => Some(w), Slot::Empty(..) => None }
+    }
+    pub closed spec fn seated(&self) -> bool {
+        #[cfg(all(unix, not(ritsu_model)))]
+        { match &self.0 { Slot::Empty(held) => held is Some, Slot::Waiting(_) => false } }
+        #[cfg(not(all(unix, not(ritsu_model))))]
+        { false }
+    }
+}
 impl<W> Table<W> {
     pub closed spec fn high(&self, s: int) -> Number {
         match self { Self::Few { last, .. } => wide(last[s]), Self::Many(lines) => lines[s].last }
     }
     pub closed spec fn entries(&self, s: int) -> Seq<(Number, W)> {
         match self {
-            Self::Few { waiting, last } => inline(wide(last[s]), waiting[s]),
+            Self::Few { waiting, last } => inline(wide(last[s]), waiting[s].value()),
             Self::Many(lines) => lines[s].waiting@,
         }
     }
@@ -375,7 +454,10 @@ impl<W> Table<W> {
     pub open spec fn alone(&self, before: &Self, s: int, w: W, old: Option<W>) -> bool {
         let q = before.entries(s);
         let top = before.high(s).ticket_id();
-        let max = if before is Few { u32::MAX as u64 } else { u64::MAX };
+        let max = match before {
+            Self::Few { waiting, .. } if !waiting[s].seated() => u32::MAX as u64,
+            _ => u64::MAX,
+        };
         &&& before is Few ==> q.len() <= 1 && top <= u32::MAX
         &&& self.high(s).ticket_id() == (if top < max { top + 1 } else { top as int })
         &&& old == (if q.len() == 0 { None } else { Some(q.last().1) })
@@ -598,12 +680,33 @@ mod tests {
         }
     }
 
+    #[cfg(all(unix, not(ritsu_model)))]
+    #[test]
+    fn a_seat_survives_promotion_and_waiter_cancellation() {
+        use super::super::readiness::{Held, Release};
+        use std::sync::mpsc::{channel, TryRecvError};
+
+        for promote in [None, Some(Side::Read), Some(Side::Write)] {
+            let (release, returned) = channel();
+            let mut table = Table::holding(Held(Release::new(move || release.send(()).unwrap())));
+            let (first, _) = table.put(Side::Read, None, 1);
+            assert!(matches!(table, Table::Few { .. }));
+            if let Some(side) = promote {
+                let (second, _) = table.put(side, None, 2);
+                assert!(matches!(table, Table::Many(_)));
+                assert_eq!(table.remove(side, second), Some(2));
+            }
+            assert_eq!(table.remove(Side::Read, first), Some(1));
+            assert_eq!(returned.try_recv(), Err(TryRecvError::Empty));
+            drop(table);
+            assert_eq!(returned.try_recv(), Ok(()));
+            assert_eq!(returned.try_recv(), Err(TryRecvError::Disconnected));
+        }
+    }
+
     /// A table without waiters that has given this number last.
     fn after<W>(last: u32) -> Table<W> {
-        Table::Few {
-            waiting: [None, None],
-            last: [NonZeroU32::new(last).unwrap(); 2],
-        }
+        Table::empty(NonZeroU32::new(last).unwrap())
     }
 
     /// Whoever keeps a ticket for 2^32 other waits must not reach the waiter of somebody else.

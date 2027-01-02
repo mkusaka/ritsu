@@ -710,6 +710,8 @@ row itself only when new evidence confirms or refines it.
 
 | 0676 | 2027-01-03 | Recheck shared-driver attendance while the lookout calls wakers | open | A deadline alone stranded timers and sockets in six native cases across both cores; recheck after role or search release before entering a worker callback. | [Schedules, controls and local counts](https://github.com/mkusaka/ritsu/blob/475e3e17/docs/audit-candidate-3.md#repair-and-checks) |
 
+| 0677 | 2027-01-03 | Keep the accepted seat in the idle write slot until promotion | open | The ordinary readiness bound stays 96 bytes on Linux and 104 on macOS including the source. Separate seat fields or an extra table variant did not fit; reuse the unused write slot and move its seat only when a writer or a second reader promotes. | [Registration link](core-park-proof.md#accepted-connection-seats) |
+
 ## Core experiment decisions by branch
 
 These are source-qualified references, not new numbers in the main ledger.
