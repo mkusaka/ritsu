@@ -7,6 +7,10 @@ on:
         type: choice
         options: [qualifying, pilot]
         default: qualifying
+      arm_stable_confirmation:
+        description: Repeat a matched ARM64 baseline comparison on current stable (not a pinned vote)
+        type: boolean
+        default: false
       runtimes:
         description: Runtimes in one comparison, see PROTOTYPES in perf/baseline.py
         default: ritsu,tokio,proto,proto-lazy
@@ -43,7 +47,7 @@ on:
       protocol_work:
         description: Three-core job (protocol load, memory, overload, or untimed plumbing smoke)
         type: choice
-        options: [protocol, memory, overload, smoke]
+        options: [protocol, memory, overload, smoke, calibrate]
         default: protocol
 permissions:
   contents: read
@@ -153,7 +157,10 @@ jobs:
           done
           python3 perf/baseline.py prototype-work --runtimes "$RUNTIMES" --only 'closed-64-64|closed-1000-64|paced-64|even-paced|busy-worker|blocked-worker' | tee -a "$GITHUB_STEP_SUMMARY"
   measure:
-    if: inputs.groups != '[]' && (inputs.arm_mode != 'pilot' || inputs.protocol_candidate == '')
+    if: inputs.protocol_work != 'calibrate' && inputs.groups != '[]' && (inputs.arm_mode != 'pilot' || inputs.protocol_candidate == '')
+    env:
+      BASELINE_RUST: ${{ inputs.arm_stable_confirmation && 'stable' || ((inputs.arm_mode == 'pilot' || inputs.runner != 'ubuntu-24.04') && '1.100.0' || '1.101.0') }}
+      REPLACEMENT_ATOMICS: ${{ inputs.arm_mode != 'pilot' && '1' || '0' }}
     runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || (inputs.runner == 'github-arm64' || inputs.runner == 'ubuntu-24.04-arm') && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: ${{ inputs.arm_mode == 'pilot' && 60 || 180 }}
     strategy:
@@ -174,7 +181,18 @@ jobs:
           go-version: 1.24.3
           cache: false
       - run: python3 perf/arm-host.py start results
-      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - if: inputs.arm_stable_confirmation && (runner.arch != 'ARM64' || inputs.arm_mode == 'pilot')
+        run: |
+          echo 'Current-stable confirmation requires free Linux ARM64' >&2
+          exit 2
+      - run: |
+          if [[ $BASELINE_RUST == stable ]]; then
+            rustup update stable --no-self-update
+          else
+            rustup toolchain install "$BASELINE_RUST" --profile minimal
+          fi
+      - if: runner.arch == 'ARM64' && env.REPLACEMENT_ATOMICS == '1'
+        run: command -v gdb || (sudo apt-get update -q && sudo apt-get install -qy gdb)
       - shell: bash
         run: |
           mkdir -p results
@@ -237,8 +255,53 @@ jobs:
           name: baseline-${{ matrix.group }}-${{ matrix.host }}
           path: results
           if-no-files-found: ignore
+  protocol-calibration:
+    if: inputs.protocol_work == 'calibrate'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        host: [1, 2, 3, 4]
+    env:
+      BASELINE_RUST: ${{ matrix.runner == 'ubuntu-24.04-arm' && '1.100.0' || '1.101.0' }}
+      REPLACEMENT_ATOMICS: '1'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: inputs.protocol_candidate != '' || inputs.arm_mode != 'qualifying' || inputs.groups != '[]' || inputs.checks || inputs.rounds != '10'
+        run: |
+          echo 'Calibration takes no candidate, paid runner, or unrelated work, and requires ten rounds.' >&2
+          exit 2
+      - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - if: runner.arch == 'ARM64'
+        run: command -v gdb || (sudo apt-get -o Acquire::Retries=3 update -q && sudo apt-get -o Acquire::Retries=3 install -qy gdb)
+      - run: python3 perf/arm-host.py start results
+      - name: Calibrate open protocol cells with present and Tokio only
+        run: |
+          { git rev-parse HEAD; rustc "+$BASELINE_RUST" -vV; lscpu -e; } > results/environment.txt
+          status=0
+          if [[ $HOST != 4 ]]; then
+            python3 perf/protocells.py --controls --calibration-load closed --rounds 10 --host "$HOST" --out results/closed || status=1
+          fi
+          python3 perf/protocells.py --controls --calibration-load paced --rounds 10 --host "$HOST" --out results/paced || status=1
+          exit "$status"
+      - if: always()
+        run: python3 perf/arm-host.py finish results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: protocol-calibration-${{ matrix.runner }}-${{ matrix.host }}
+          path: results
+          if-no-files-found: error
   protocols:
-    if: inputs.protocol_candidate != ''
+    if: inputs.protocol_work != 'calibrate' && inputs.protocol_candidate != ''
     # Overload and memory use timed load; smoke only checks plumbing.
     runs-on: ${{ inputs.arm_mode == 'pilot' && 'ubicloud-standard-4-arm-ubuntu-2404' || inputs.runner == 'github-arm64' && 'ubuntu-24.04-arm' || inputs.runner == 'ubuntu-24.04-arm' && ((inputs.protocol_work == 'smoke' && vars.ARM_RUNNER) || 'ubuntu-24.04-arm') || (inputs.protocol_work == 'smoke' && vars.SHORT_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 55
@@ -252,6 +315,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CANDIDATE: ${{ inputs.protocol_candidate }}
       PROTOCOL_WORK: ${{ inputs.protocol_work }}
+      BASELINE_RUST: ${{ (inputs.arm_mode == 'pilot' || inputs.runner != 'ubuntu-24.04') && '1.100.0' || '1.101.0' }}
+      REPLACEMENT_ATOMICS: ${{ inputs.arm_mode != 'pilot' && inputs.protocol_work != 'smoke' && '1' || '0' }}
       WIDTH: ${{ matrix.width }}
       HOST: ${{ matrix.host }}
       ROUNDS: ${{ inputs.rounds }}
@@ -261,6 +326,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup toolchain install "$BASELINE_RUST" --profile minimal
+      - if: runner.arch == 'ARM64' && env.REPLACEMENT_ATOMICS == '1'
+        run: command -v gdb || (sudo apt-get update -q && sudo apt-get install -qy gdb)
       - run: python3 perf/arm-host.py start results
       - name: Compare checked protocol cells on three cores
         shell: bash

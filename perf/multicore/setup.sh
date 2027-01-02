@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]] || { echo "Expected Ubuntu 24.04, found $PRETTY_NAME" >&2; exit 1; }
-rust=1.101.0 go=1.24.3
+rust=${BASELINE_RUST:-1.101.0} go=1.24.3
 case $(uname -m) in
     x86_64) arch=amd64 digest=3333f6ea53afa971e9078895eaa4ac7204a8c6b5c68c10e6bc9a33e8e391bdd8 ;;
     aarch64) arch=arm64 digest=a463cb59382bd7ae7d8f4c68846e73c4d589f223c589ac76871b66811ded7836 ;;
@@ -15,6 +15,7 @@ sudo systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer 
 export DEBIAN_FRONTEND=noninteractive
 sudo apt-get -o DPkg::Lock::Timeout=300 update -q
 sudo apt-get -o DPkg::Lock::Timeout=300 install -qy build-essential curl ca-certificates bpftrace util-linux
+if [[ ${REPLACEMENT_ATOMICS:-} == 1 ]]; then sudo apt-get install -qy gdb; fi
 # perf belongs to a kernel, but one of another version mostly works. Some packages of cloud
 # kernels lack the program. The set does not need it.
 for package in "linux-tools-$(uname -r)" linux-tools-generic; do

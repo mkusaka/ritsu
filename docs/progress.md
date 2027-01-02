@@ -7097,3 +7097,20 @@ All four controls and 32 held-outs per architecture checked. Retained only
 `echo-script` and `notify` instruction rows and the matching x86-64 function
 maps. No tolerance, fixture, other ledger row or denial rule changed. Next:
 replay the Linux counts on this train and dispatch one full Checks.
+
+## 2027-01-04 — Calibrate protocol placements without the candidate
+
+`chore/qualification-main` starts at the morning integration `d0ff1837` and
+changes no product crates. The candidate-specific adoption judge and its
+layout fixtures stay on the candidate-based branch. The portable judge
+passed the equal-repeat, plant, missing-host and narrow-placement controls.
+The local H1 smoke checked 12 replies across three fresh processes, the
+HTTP/2 fixture verified the close barrier, and the local quick suites passed.
+These are fixture and replay checks, not hosted performance evidence.
+
+[Run 53340383167](https://github.com/mkusaka/ritsu/actions/runs/53340383167)
+uses `cc7f1631` and eight free jobs for the [39 control cells](trials/protocol-control-headroom.md).
+No full Checks or candidate measurement was dispatched. The replay trusts
+host topology and the executable receipts; a narrow placement cannot pass
+for a wide one. Next: review the completed artifacts once and leave any
+unfit or missing cell open.

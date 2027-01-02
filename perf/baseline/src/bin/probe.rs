@@ -6,7 +6,14 @@
 //!
 //! The servers print their address and leave when stdin closes. A client in
 //! another process sends one request at a time or opens connections in turn.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[allow(
+    unsafe_code,
+    reason = "The receipt exports three debugger marker symbols."
+)]
+#[path = "../../../lse-probe.rs"]
+mod lse_probe;
 use std::{
     future::Future,
     io::Read,
@@ -640,6 +647,11 @@ impl Future for Bell {
 }
 
 fn main() {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if std::env::args().nth(1).as_deref() == Some("--lse-receipt") {
+        lse_probe::run();
+        return;
+    }
     std::env::set_var("SMOL_THREADS", WORKERS.to_string());
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [runtime, work, count, workers] = &args[..] {
