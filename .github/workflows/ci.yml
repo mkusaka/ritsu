@@ -72,6 +72,13 @@ jobs:
           cargo +1.95.0 check --locked --lib
           -p ritsu -p ritsu-http-proto -p ritsu-http -p ritsu-tls -p ritsu-ws -p ritsu-compat
           --features ritsu/macros,ritsu/process,ritsu/uring,ritsu-tls/http,ritsu-tls/webpki-roots,ritsu-ws/http,ritsu-compat/hyper,ritsu-compat/tokio-io,ritsu-compat/futures-io
+      - run: rustup target add --toolchain 1.95.0 thumbv7em-none-eabi
+      - name: Check wire code without std or alloc
+        env:
+          RUSTFLAGS: -D warnings
+        run: >-
+          cargo +1.95.0 check --locked --lib -p ritsu-http-proto
+          --target thumbv7em-none-eabi --no-default-features --features unstable-h3
 
   one-server:
     name: One server (curl)

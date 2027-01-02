@@ -1,6 +1,8 @@
 // Shared with proofs/framing.rs. The Rust wrapper emits these items as
 // written. The Verus wrapper adds contracts to the same function bodies.
-#[cfg(kani)]
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+#[cfg(all(kani, feature = "alloc"))]
 #[path = "kani_chunk_digit.rs"]
 mod kani_chunk_digit;
 
@@ -14,6 +16,7 @@ framing! {
         TooLong,
     }
 
+    #[cfg(feature = "alloc")]
     pub(super) fn line_byte(bytes: &mut Vec<u8>, cr: &mut bool, byte: u8, limit: usize) -> LineStep {
         if *cr {
             if byte != b'\n' {
@@ -35,6 +38,7 @@ framing! {
     }
 
     // Stop before any bytes belonging to the next line, body or message.
+    #[cfg(feature = "alloc")]
     pub(super) fn scan_line(bytes: &mut Vec<u8>, cr: &mut bool, input: &[u8], limit: usize) -> (usize, LineStep) {
         // After a CR, only LF may follow.
         let mut i = if *cr { 0 } else { super::plain::copy_plain(bytes, input, limit) };
@@ -48,6 +52,7 @@ framing! {
 
     // The head limit counts CRLF and any skipped leading blank. Apply
     // it before inspecting the next byte, even mid-line.
+    #[cfg(feature = "alloc")]
     pub(super) fn head_line(bytes: &mut Vec<u8>, cr: &mut bool, input: &[u8],
         limit: usize, total: &mut usize, cap: usize) -> Option<(usize, LineStep)> {
         if *total >= cap {
@@ -238,6 +243,7 @@ framing! {
     }
 
     // A u64 needs at most 20 decimal digits or 16 hexadecimal digits.
+    #[cfg(feature = "alloc")]
     fn write_number(out: &mut Vec<u8>, value: u64, radix: u64) {
         let mut scratch = [0u8; 20];
         let mut start = 20usize;
@@ -252,6 +258,7 @@ framing! {
         out.extend_from_slice(&scratch[start..]);
     }
 
+    #[cfg(feature = "alloc")]
     pub(super) fn write_length(out: &mut Vec<u8>, length: BodyLength) {
         match length {
             BodyLength::None => (),
@@ -273,6 +280,7 @@ framing! {
     }
 
     // Explicit bytes let the boundary proof inspect both CRLF pairs.
+    #[cfg(feature = "alloc")]
     pub(super) fn write_chunk(out: &mut Vec<u8>, data: &[u8]) {
         if !data.is_empty() {
             write_number(out, data.len() as u64, 16);
@@ -282,6 +290,7 @@ framing! {
         }
     }
 
+    #[cfg(feature = "alloc")]
     pub(super) fn write_terminator(out: &mut Vec<u8>) {
         // ASCII zero, CRLF, then the empty trailer line.
         out.extend_from_slice(&[48u8, 13, 10, 13, 10]);

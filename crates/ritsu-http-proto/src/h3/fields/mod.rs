@@ -14,9 +14,10 @@ use crate::{
     encode::is_forbidden_trailer, h2::hpack::bounds::charge, is_token, valid_host, valid_target,
     Headers, Method,
 };
+use alloc::vec::Vec;
 use check::Slots;
+use core::str::from_utf8;
 use join::Sections;
-use std::str::from_utf8;
 
 pub use crate::h2::streams::{Fields, Request};
 pub use join::{Read, Receiver};

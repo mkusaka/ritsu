@@ -4,12 +4,14 @@
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
-#[cfg(feature = "unstable-h3")]
+#[cfg(all(feature = "alloc", feature = "unstable-h3"))]
 pub mod fields;
 pub mod frame;
 #[cfg(feature = "unstable-h3")]
+#[cfg_attr(not(feature = "alloc"), allow(dead_code))]
 pub mod qpack;
 pub mod settings;
+#[cfg_attr(not(feature = "alloc"), allow(dead_code))]
 pub mod streams;
 pub mod varint;
 

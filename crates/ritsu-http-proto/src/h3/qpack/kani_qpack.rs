@@ -1,4 +1,5 @@
 use super::{decode, encode, number, stream, Block, Error, Instructions};
+use alloc::vec;
 
 #[kani::proof]
 #[kani::unwind(8)]

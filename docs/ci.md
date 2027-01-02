@@ -14,7 +14,7 @@ suites a commit can affect and groups them by setup and duration.
 | `Deterministic operation costs` | [Fixed-window costs](zero-cost-checks.md#fixed-window-operation-costs) on a standard Linux x86-64 runner, capped at four minutes |
 | `Mini-Redis (native)` / `Mini-Redis (compat)` | Independent Linux checks of the [standalone port](../examples/mini-redis/README.md), outside the suite queue and pass cache |
 | `One server (curl)` | Runs the [unstable server trial](one-server.md) with an HTTP/2-capable curl, then the demo service tests on that build |
-| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux with representative stable features at [the 1.95 floor](rust-version.md), within a five-minute job budget. It does not check fresh registry resolution. |
+| `Rust 1.95 (locked libraries)` | Checks the six user libraries on Linux at [the 1.95 floor](rust-version.md) with representative stable features and [the core-only HTTP wire code](no-alloc-protocol.md) on `thumbv7em-none-eabi`, within a five-minute job budget. It does not check fresh registry resolution. |
 
 A page in docs normally selects only `quick` among the suites. Mini-Redis,
 One server, deterministic costs and Rust 1.95 run independently. The stable suite runs the

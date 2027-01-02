@@ -2,6 +2,8 @@
 use super::{fmt, prefix, trim, Entries, Headers, InvalidHeader, PREFIX};
 #[cfg(verus_only)]
 use crate::packed::{fields, valid};
+#[cfg(feature = "alloc")]
+use alloc::{boxed::Box, vec::Vec};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -208,7 +210,7 @@ impl Incoming {
     ))]
     pub(crate) fn take(&mut self, mut empty: Self) -> Headers {
         self.finish();
-        std::mem::swap(self, &mut empty);
+        core::mem::swap(self, &mut empty);
         empty.headers
     }
 }

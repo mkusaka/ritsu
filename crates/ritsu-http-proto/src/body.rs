@@ -18,6 +18,8 @@ use super::{
     framing::{advance, bounded, invalid_suffix, magnitude, Line as WireLine, LineStep},
     scan::interpreted,
 };
+#[cfg(feature = "alloc")]
+use alloc::{boxed::Box, vec::Vec};
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

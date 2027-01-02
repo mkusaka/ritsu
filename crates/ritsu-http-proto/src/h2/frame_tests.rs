@@ -1,4 +1,5 @@
 use super::frame::{Codec, Error, Frame, Payload, SendError, PREFACE};
+use alloc::{vec, vec::Vec};
 
 fn wire(ty: u8, flags: u8, id: u32, bytes: &[u8]) -> Vec<u8> {
     let mut v = vec![

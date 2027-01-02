@@ -88,7 +88,9 @@ def check(root, cases, *, controls=True):
         # Expose constant shapes without dropping assertion or overflow checks.
         env["RUSTFLAGS"] += " -C opt-level=1 -C debug-assertions=yes -C overflow-checks=yes"
     if root == HTTP + "lib.rs":
-        env["RUSTFLAGS"] += ' --cfg=feature="unstable-h2" --cfg=feature="unstable-h3"'
+        env["RUSTFLAGS"] += (' --check-cfg=cfg(ritsu_http_core_only)'
+                             ' --cfg=feature="alloc" --cfg=feature="std"'
+                             ' --cfg=feature="unstable-h2" --cfg=feature="unstable-h3"')
     with tempfile.TemporaryDirectory(prefix="ritsu-kani-") as temp:
         work = Path(temp)
         args = [tool, "--output-format", "terse", "--target-dir", work / "out",

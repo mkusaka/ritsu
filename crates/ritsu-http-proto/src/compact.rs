@@ -2,6 +2,8 @@
 use super::packed::Entries;
 #[cfg(verus_only)]
 use super::packed::{fields, name, tail, valid, value, word};
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -116,7 +118,7 @@ pub(crate) fn compact<B: FnMut(usize, &[u8]) -> bool, T: FnMut(&str) -> bool>(
         let (size, key, _) = Entries(&text[from..end]).split().unwrap();
         let retain = match &mut keep {
             Keep::Bytes(f) => f(from, key),
-            Keep::Text(f) => match std::str::from_utf8(key) {
+            Keep::Text(f) => match core::str::from_utf8(key) {
                 Ok(name) => f(name),
                 Err(_) => false,
             },

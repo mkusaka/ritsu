@@ -1,4 +1,6 @@
 //! Shared with proofs/hpack.rs. All sizes include the RFC 7541 §4.1 overhead.
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
 #[cfg(verus_only)]
 use vstd::prelude::*;
 
@@ -418,7 +420,7 @@ fn repack(entries: &mut Arena, spare: &mut Arena) {
     }
     #[cfg(verus_only)]
     proof! { assert(spare@ =~= entries@); }
-    std::mem::swap(entries, spare);
+    core::mem::swap(entries, spare);
 }
 
 #[cfg_attr(verus_only, verus_spec(
